@@ -1,4 +1,3 @@
-import type { FeatureKey } from "@openwork/features"
 import type { Microsoft365Feature } from "@openwork/types/den/microsoft-365"
 import { z } from "zod"
 import { graphItemIdSchema } from "./microsoft-365-shared.js"
@@ -17,7 +16,6 @@ export type MicrosoftGraphResource = Readonly<{
   route: `/${string}`
   summary: string
   description: string
-  flag: FeatureKey
   permission: "connection" | Readonly<{ features: readonly [Microsoft365Feature, ...Microsoft365Feature[]]; label: string }>
   graph: Readonly<{
     path: string
@@ -34,7 +32,6 @@ export type MicrosoftGraphResource = Readonly<{
   audit: Readonly<{ action: string; resource: string; carriesContent: boolean; idParam?: string }>
 }>
 
-const flag = "microsoft365ReadResources"
 const mailRead: MicrosoftGraphResource["permission"] = { features: ["mailRead"], label: "Outlook mail read" }
 const teamsChannelList: MicrosoftGraphResource["permission"] = {
   features: ["teamsChannelList", "teamsChannelRead", "teamsChannelSend"],
@@ -70,7 +67,7 @@ export const microsoftGraphResources: readonly MicrosoftGraphResource[] = [
     route: "/mail-folders",
     summary: "List Outlook mail folders",
     description: "Lists the connected member's top-level mail folders with message and child folder counts. Hidden folders are not returned.",
-    flag, permission: mailRead,
+    permission: mailRead,
     graph: { path: "me/mailFolders", select: true, top: folderPage },
     fields: folderFields, params: {}, filters: {},
     output: { kind: "list", key: "folders" },
@@ -81,7 +78,7 @@ export const microsoftGraphResources: readonly MicrosoftGraphResource[] = [
     route: "/mail-folders/:folderId/children",
     summary: "List child folders of an Outlook mail folder",
     description: "Lists the immediate non-hidden child folders of a mail folder, with message and child folder counts.",
-    flag, permission: mailRead,
+    permission: mailRead,
     graph: { path: "me/mailFolders/{folderId}/childFolders", select: true, top: folderPage },
     fields: folderFields,
     params: { folderId: graphItemIdSchema.describe("Folder ID from the Outlook mail folders list.") }, filters: {},
@@ -93,7 +90,7 @@ export const microsoftGraphResources: readonly MicrosoftGraphResource[] = [
     route: "/mail-folders/:folderId/messages",
     summary: "List messages in an Outlook mail folder",
     description: "Lists message summaries, newest first, from a single folder. Can return only unread messages; does not load full message bodies.",
-    flag, permission: mailRead,
+    permission: mailRead,
     graph: { path: "me/mailFolders/{folderId}/messages", select: true, top: smallPage, orderBy: "receivedDateTime desc" },
     fields: {
       id: { from: "id", type: "string" },
@@ -122,7 +119,7 @@ export const microsoftGraphResources: readonly MicrosoftGraphResource[] = [
     route: "/profile",
     summary: "Read the connected member's Microsoft 365 profile",
     description: "Returns the member's own name, email, sign-in address, job title and office location when available.",
-    flag, permission: "connection",
+    permission: "connection",
     graph: { path: "me", select: true },
     fields: { ...userFields, jobTitle: { from: "jobTitle", type: "string" }, officeLocation: { from: "officeLocation", type: "string" } },
     params: {}, filters: {},
@@ -134,7 +131,7 @@ export const microsoftGraphResources: readonly MicrosoftGraphResource[] = [
     route: "/people",
     summary: "Find people in the Microsoft 365 directory by name",
     description: "Searches the organization's directory by display name and returns basic profiles with names, email and sign-in addresses.",
-    flag, permission: { features: ["directoryRead"], label: "Directory read" },
+    permission: { features: ["directoryRead"], label: "Directory read" },
     graph: { path: "users", select: true, top: smallPage, count: true, orderBy: "displayName", headers: { ConsistencyLevel: "eventual" } },
     fields: userFields, params: {},
     filters: { name: { schema: z.string().min(1).max(100).describe("Name to search for."), effect: "quotedSearch", property: "displayName" } },
@@ -146,7 +143,7 @@ export const microsoftGraphResources: readonly MicrosoftGraphResource[] = [
     route: "/teams",
     summary: "List the connected member's Teams teams",
     description: "Lists the teams the member has joined, with IDs, names and descriptions. Does not read chats or messages.",
-    flag, permission: teamsChannelList,
+    permission: teamsChannelList,
     graph: { path: "me/joinedTeams", select: false },
     fields: teamFields, params: {}, filters: {},
     output: { kind: "list", key: "teams" },
@@ -157,7 +154,7 @@ export const microsoftGraphResources: readonly MicrosoftGraphResource[] = [
     route: "/teams/:teamId/channels",
     summary: "List channels in a Teams team",
     description: "Lists the channels the member can see in a team, with names, descriptions, membership types and links. Does not read channel messages.",
-    flag, permission: teamsChannelList,
+    permission: teamsChannelList,
     graph: { path: "teams/{teamId}/channels", select: true },
     fields: { ...teamFields, membershipType: { from: "membershipType", type: "string" }, webUrl: { from: "webUrl", type: "string" } },
     params: { teamId: graphItemIdSchema.describe("Team ID from the joined teams list.") }, filters: {},

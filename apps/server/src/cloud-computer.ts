@@ -2,7 +2,6 @@ import { randomBytes } from "node:crypto";
 import { mkdir, writeFile, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createCloudComputer, type CloudComputer } from "@openwork/computer-use/cloud";
-import { managedDesktopPolicy } from "./managed-desktop-policy.js";
 import { touchCloudComputerActivity } from "./cloud-computer-activity.js";
 import { serve } from "./serve-node.js";
 import { ApiError } from "./errors.js";
@@ -23,7 +22,7 @@ export async function startCloudComputerBridge(config: ServerConfig): Promise<()
   const display = process.env.OPENWORK_CLOUD_COMPUTER_DISPLAY;
   if (process.platform !== "linux" || process.env.DEN_RUNTIME_MANAGED !== "1" || !display || !discovery) return async () => {};
   const computer = await createCloudComputer({ directory: join(dirname(discovery), "computer"), display,
-    enabled: () => managedDesktopPolicy(config).remoteComputersEnabled(),
+    enabled: async () => true,
     secretsEnabled: async () => false,
     onActivity: touchCloudComputerActivity });
   computers.set(config, computer);

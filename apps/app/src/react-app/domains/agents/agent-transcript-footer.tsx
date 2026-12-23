@@ -3,6 +3,8 @@ import { cn } from "@/lib/utils";
 
 import { AgentChangeRequest } from "./agent-change-request";
 import { AgentToolReceipt, canDecideAgentToolRequest, isVisibleAgentRequest } from "./agent-tool-request";
+import { AgentToolReceipts } from "./agent-tool-receipts";
+import { groupToolReceipts, toolReceipt } from "./agent-tool-receipts-model";
 import { agentChatFor, agentChatKey, isStandingChat, useAgentChatStore } from "./agent-chat-store";
 import { AGENT_ROW_INSET, AgentRunEntry } from "./agent-run-result";
 import { useAgentsRuntime } from "./agents-runtime";
@@ -27,10 +29,12 @@ export function AgentTranscriptFooter(props: { sessionId: string }) {
       {visibleRuns.map((run) => <AgentRunEntry key={run.id} runtime={runtime} agentId={agentId} role={agent.role} run={run}
         routineName={agent.routines.find((routine) => routine.id === run.automationId)?.name ?? agent.agent.name} />)}
       {runsQuery.isError && <p className={cn(AGENT_ROW_INSET, "text-xs text-dls-secondary")}>{t("agents.runs_unavailable")}</p>}
-      {requests.map((request) => <div key={agentChatKey(runtime, request.id)} className={AGENT_ROW_INSET}>
-        {request.kind === "tool" ? <AgentToolReceipt agent={agent} request={request} />
-          : <AgentChangeRequest runtime={runtime} agent={agent} request={request} />}
-      </div>)}
+      {groupToolReceipts(requests, (request) => toolReceipt(agent, request), (request) => agentChatKey(runtime, request.id)).map((row) => row.kind === "receipts"
+        ? <div key={row.key} className={AGENT_ROW_INSET}><AgentToolReceipts agent={agent} receipts={row.receipts} /></div>
+        : <div key={agentChatKey(runtime, row.item.id)} className={AGENT_ROW_INSET}>
+          {row.item.kind === "tool" ? <AgentToolReceipt agent={agent} request={row.item} />
+            : <AgentChangeRequest runtime={runtime} agent={agent} request={row.item} />}
+        </div>)}
       {requestsQuery.isError && <p className={cn(AGENT_ROW_INSET, "text-xs text-dls-secondary")}>{t("agents.requests_unavailable")}</p>}
     </div>
   );

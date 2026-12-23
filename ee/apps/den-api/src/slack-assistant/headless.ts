@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import {
   createHeadlessRunnerClient,
   defaultHeadlessRunnerDeps,
@@ -9,23 +10,30 @@ import {
   type RunnerRepeatLimits,
 } from "../headless-runner/client.js"
 import { isModelAccessRefusal } from "../headless-runner/model-access-refusal.js"
+import { PreferenceRefusal, resolveExperiencePreference } from "../model-preferences/resolve.js"
+import { sandboxSessionFields, type SandboxLinkResolver } from "../sandbox-link/runner-session.js"
+import type { organizationCloudModelSelection } from "../workbot/model.js"
 
 export { headlessRunnerConfig, stepLabel }
 export type HeadlessDeps = HeadlessRunnerDeps
 
+type SlackModelActor = HeadlessRunnerActor & { memberId: string }
+
 type SlackModelDeps = {
-  cloudModel: (actor: HeadlessRunnerActor, fallback?: string | null) => Promise<string | null>
+  preference: typeof resolveExperiencePreference
+  cloudModel: typeof organizationCloudModelSelection
 }
 
 export async function slackTurnModel(
-  installation: { organizationId: string; model: string | null },
-  actor: { userId: string },
-  suppliedDeps?: SlackModelDeps,
+  actor: SlackModelActor,
+  fallback: string | null,
+  deps: Partial<SlackModelDeps> = {},
 ) {
-  const deps: SlackModelDeps = suppliedDeps ?? await import("../workbot/model.js").then((policy) => ({
-    cloudModel: policy.organizationCloudModelSelection,
-  }))
-  const model = await deps.cloudModel({ organizationId: installation.organizationId, userId: actor.userId }, installation.model)
+  const preference = await (deps.preference ?? resolveExperiencePreference)(actor, "slack")
+  if (preference !== null) return preference.model
+
+  const cloudModel = deps.cloudModel ?? (await import("../workbot/model.js")).organizationCloudModelSelection
+  const model = await cloudModel(actor, fallback)
   if (!model) throw new Error("cloud_agent_model_unavailable")
   return model
 }
@@ -64,7 +72,19 @@ export type SlackRunStep = { id: string; label: string; status: "running" | "com
 
 export type SlackBackgroundTurn = { id: string; title: string; status: string }
 
-export type SlackSessionSettings = { instructions: string; reactions: boolean; tasks: boolean; computer?: boolean }
+export type SlackSessionSettings = {
+  files?: boolean
+  instructions: string
+  reactions: boolean
+  tasks: boolean
+  computer?: boolean
+  mcpScopes?: readonly string[]
+  agentChat?: { owner: string }
+}
+
+function agentChatSessionSettings(settings: SlackSessionSettings, owner: string) {
+  return { instructions: settings.instructions, computer: settings.computer, repeats: SLACK_REPEAT_LIMITS, profile: "agent_chat", owner, strict: true } as const
+}
 
 export const TASK_STARTED_LINE = "I'm on it in the background and will post the result here."
 
@@ -125,6 +145,7 @@ const unknownSession: RunnerFailure = { ok: false, error: "unknown_session", ret
 
 export type SlackRunnerOptions = {
   stepTurns?: () => Promise<boolean>
+  resolveSandboxLink?: SandboxLinkResolver
 }
 
 export function slackRunnerForActor(actor: HeadlessRunnerActor, suppliedDeps: HeadlessDeps | null = slackHeadlessDeps()): SlackRunner {
@@ -150,12 +171,16 @@ export function createSlackRunner(
   const client = createHeadlessRunnerClient(suppliedDeps)
 
   const send: SlackRunner["send"] = async (input) => {
-    if (input.settings) {
-      const saved = await client.putSession(input.sessionId, { ...input.settings, repeats: SLACK_REPEAT_LIMITS })
-      if (!saved.ok && (saved.status === 404 || saved.error === "invalid_session_id")) return unknownSession
+    const settings = input.settings
+    if (settings) {
+      const { mcpScopes: _scopes, ...sessionSettings } = settings
+      const saved = await client.putSession(input.sessionId, settings.agentChat
+        ? agentChatSessionSettings(settings, settings.agentChat.owner)
+        : { ...sessionSettings, repeats: SLACK_REPEAT_LIMITS })
+      if (!saved.ok && (saved.status === 404 || saved.error === "invalid_session_id" || saved.error === "session_profile_mismatch")) return unknownSession
       if (!saved.ok) return retryable(`headless_put_${saved.status}`)
     }
-    const execution: "steps" | undefined = (options.stepTurns ? await options.stepTurns().catch(() => false) : true) ? "steps" : undefined
+    const execution: "steps" | undefined = !settings?.agentChat && (options.stepTurns ? await options.stepTurns().catch(() => false) : true) ? "steps" : undefined
     let sent
     try {
       let model = input.model
@@ -168,19 +193,51 @@ export function createSlackRunner(
         if (existing) {
           model = existing.model ?? undefined
           modelAccessRequired ||= existing.modelAccessRequired === true
-        } else {
+        } else if (!model) {
           model = await input.resolveModel()
         }
       }
-      sent = await client.sendTurn(actor, {
-        sessionId: input.sessionId,
-        messageId: input.messageId,
-        prompt: input.prompt,
-        ...(model ? { model } : {}),
-        ...(modelAccessRequired ? { modelAccessRequired: true } : {}),
-        ...(execution ? { execution } : {}),
-      })
+      if (settings?.agentChat) {
+        if (!model) return { ok: false, error: "model_access_unavailable", retryable: false }
+        const { sessionId, messageId, prompt } = input
+        const issued = await suppliedDeps.mintToken({
+          ...actor,
+          ttlMs: suppliedDeps.maxTokenTtlMs,
+          sessionId,
+          messageId,
+          ...(settings.mcpScopes === undefined ? {} : { scopes: settings.mcpScopes }),
+          model,
+          ...(modelAccessRequired === undefined ? {} : { modelAccessRequired }),
+        })
+        const modelAccess = issued.modelAccess ?? await suppliedDeps.modelAccess?.(actor, { model })
+        if (!modelAccess) return { ok: false, error: "model_access_unavailable", retryable: false }
+        const chatTurn = { sessionId, messageId, prompt, model, modelAccess, agentChatToken: issued.token }
+        sent = await client.sendAgentChatTurn({ ...chatTurn, ...(issued.resumeGrant ? { resumeGrant: issued.resumeGrant } : {}) })
+        if (issued.resumeGrant && !sent.ok && sent.status === 400 && sent.error === "invalid_agent_chat_turn") {
+          const { revokeHeadlessResumeGrantsForTurn } = await import("../headless-runner/resume-grant-revocation.js")
+          await revokeHeadlessResumeGrantsForTurn({ ...actor, sessionId, messageId })
+          sent = await client.sendAgentChatTurn(chatTurn)
+        }
+      } else {
+        sent = await client.sendTurn(actor, {
+          sessionId: input.sessionId,
+          messageId: input.messageId,
+          prompt: input.prompt,
+          ...(model ? { model } : {}),
+          ...(modelAccessRequired ? { modelAccessRequired: true } : {}),
+          ...(execution ? { execution } : {}),
+          ...(input.settings?.mcpScopes?.length ? { mcpScopes: input.settings.mcpScopes } : {}),
+        })
+      }
     } catch (error) {
+      if (error instanceof PreferenceRefusal) {
+        const code = error.status === "unverified"
+          ? "slack_model_preference_unverified"
+          : error.reason === "budget_exhausted"
+            ? "slack_model_budget_exhausted"
+            : "slack_model_preference_blocked"
+        return { ok: false, error: code, retryable: false }
+      }
       if (isModelAccessRefusal(error)) return { ok: false, error: "model_access_unavailable", retryable: false }
       return retryable("headless_send_unavailable")
     }
@@ -196,7 +253,17 @@ export function createSlackRunner(
 
   return {
     async create(input) {
-      const created = await client.createSession({ title: input.title, repeats: SLACK_REPEAT_LIMITS, ...input.settings })
+      if (input.settings?.agentChat) {
+        const sessionId = `hs_slack_agent_${randomUUID().replaceAll("-", "")}`
+        const created = await client.putSession(sessionId, { ...agentChatSessionSettings(input.settings, input.settings.agentChat.owner), title: input.title })
+        if (!created.ok) return retryable(`headless_create_${created.status}`)
+        return { ok: true, sessionId }
+      }
+      const sessionSettings = input.settings ? (({ mcpScopes: _scopes, ...rest }) => rest)(input.settings) : undefined
+      const sandboxSettings = sessionSettings?.computer
+        ? await sandboxSessionFields(actor.organizationId, actor.userId, options.resolveSandboxLink)
+        : {}
+      const created = await client.createSession({ title: input.title, repeats: SLACK_REPEAT_LIMITS, ...sessionSettings, ...sandboxSettings })
       if (!created.ok) return retryable(`headless_create_${created.status}`)
       return { ok: true, sessionId: created.value.id }
     },
@@ -243,8 +310,9 @@ export function createSlackRunner(
       if (!read.ok) return retryable(`headless_read_${read.status}`)
       const snapshot = read.value
       const turn = snapshot.turns.find((entry) => entry.messageId === input.messageId)
+      const interruptedAgentChat = turn?.status === "interrupted" && turn.profile === "agent_chat"
 
-      if (turn?.status === "interrupted") {
+      if (turn?.status === "interrupted" && !interruptedAgentChat) {
         const resumed = await resume(input.sessionId, input.messageId, turn.model ?? undefined, turn.modelAccessRequired)
         if (!resumed.ok) return resumed
       }
@@ -253,8 +321,8 @@ export function createSlackRunner(
       const results = new Map(
         messages.flatMap((message) => (message.role === "tool" ? [[message.callId, message.isError] as const] : [])),
       )
-      const terminal = turn !== undefined && TERMINAL_TURN_STATUSES.has(turn.status)
-      const failed = turn?.status === "failed"
+      const terminal = interruptedAgentChat || (turn !== undefined && TERMINAL_TURN_STATUSES.has(turn.status))
+      const failed = interruptedAgentChat || turn?.status === "failed"
       const assistant = messages.flatMap((message) => (message.role === "assistant" ? [message] : []))
       const reacted = assistant
         .flatMap((message) => message.toolCalls)

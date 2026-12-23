@@ -1,7 +1,3 @@
-import type { FeatureKey, FeatureMap } from "@openwork/features"
-import { MICROSOFT_COLLABORATION_FLAG, MICROSOFT_COLLABORATION_OPENAPI_PATHS } from "../routes/org/microsoft-collaboration.js"
-import { MICROSOFT_GRAPH_RESOURCE_PREFIX, microsoftGraphResources } from "../routes/org/microsoft-graph-resources.js"
-
 export type CatalogAvailabilityContext = {
   generatedArtifactViewsEnabled: boolean
   managedDeploymentsEnabled: boolean
@@ -15,28 +11,21 @@ export function filterGmailThreadRead<T extends { path: string }>(catalog: reado
   return enabled ? catalog : catalog.filter((operation) => operation.path !== GMAIL_THREAD_READ_PATH)
 }
 
-const TEAMS_EVENT_TRANSCRIPT_PATH = "/v1/capabilities/microsoft-365/calendar-events/{eventId}/transcript"
-
-export function filterTeamsMeetingTranscripts<T extends { path: string }>(catalog: readonly T[], enabled?: boolean): readonly T[] {
-  return enabled ? catalog : catalog.filter(({ path }) => path !== TEAMS_EVENT_TRANSCRIPT_PATH)
-}
-
-const microsoftGraphResourceFlags = new Map<string, FeatureKey>([
-  ...microsoftGraphResources.map(({ route, flag }) => [
-    `${MICROSOFT_GRAPH_RESOURCE_PREFIX}${route.replace(/:(\w+)/g, "{$1}")}`,
-    flag,
-  ] as const),
-  ...MICROSOFT_COLLABORATION_OPENAPI_PATHS.map((path) => [path, MICROSOFT_COLLABORATION_FLAG] as const),
+const TEAMS_MESSAGING_OPERATION_IDS = new Set([
+  "getMicrosoft365TeamsChatMessage",
+  "getMicrosoft365TeamsChannelMessage",
+  "getMicrosoft365TeamsChannelReply",
+  "searchMicrosoft365TeamsMessages",
+  "sendMicrosoft365TeamsRichChatMessage",
+  "postMicrosoft365TeamsRichChannelMessage",
+  "replyMicrosoft365TeamsRichChannelMessage",
 ])
 
-export function filterMicrosoftGraphResources<T extends { path: string }>(catalog: readonly T[], features: Partial<FeatureMap>): readonly T[] {
-  return catalog.filter(({ path }) => {
-    const flag = microsoftGraphResourceFlags.get(path)
-    return !flag || features[flag] === true
-  })
+export function filterTeamsMessaging<T extends { operation: { operationId?: string } }>(catalog: readonly T[], enabled?: boolean): readonly T[] {
+  return enabled ? catalog : catalog.filter(({ operation }) => !TEAMS_MESSAGING_OPERATION_IDS.has(operation.operationId ?? ""))
 }
 
-const PERSONAL_AGENT_PATHS = ["/v1/personal-agents", "/v1/org/personal-agents", "/v1/org/personal-agent-policy", "/v1/org/personal-agent-events"]
+const PERSONAL_AGENT_PATHS = ["/v1/personal-agents", "/v1/record-permissions", "/v1/org/personal-agents", "/v1/org/personal-agent-policy", "/v1/org/personal-agent-events"]
 const TOOL_PERMISSION_PATHS = ["/v1/org/tool-permissions", "/v1/tool-approvals"]
 
 function underPath(path: string, prefixes: readonly string[]): boolean {
@@ -45,6 +34,12 @@ function underPath(path: string, prefixes: readonly string[]): boolean {
 
 export function filterPersonalAgents<T extends { path: string }>(catalog: readonly T[], enabled?: boolean): readonly T[] {
   return catalog.filter(({ path }) => !underPath(path, TOOL_PERMISSION_PATHS) && (enabled || !underPath(path, PERSONAL_AGENT_PATHS)))
+}
+
+const ORG_SECRET_PATHS = ["/v1/org/secrets", "/v1/org/my-secrets"]
+
+export function filterOrgSecrets<T extends { path: string }>(catalog: readonly T[], enabled?: boolean): readonly T[] {
+  return enabled ? catalog : catalog.filter(({ path }) => !underPath(path, ORG_SECRET_PATHS))
 }
 
 export function limitedAgentRunMayCall(operation: { method: string }): boolean {

@@ -1,5 +1,8 @@
 import { registerMcpEventRoutes } from "./mcp-events/routes.js"
+import { registerListenerRoutes } from "./listeners/routes.js"
+import { registerNotificationRoutes } from "./notifications/routes.js"
 import "./load-env.js"
+import { registerTeamsBot } from "./teams-assistant/index.js"
 import { registerSlackAssistantRoutes } from "./slack-assistant/routes.js"
 import { registerWorkbotRoutes } from "./workbot/routes.js"
 import { registerHeadlessRunnerRoutes } from "./headless-runner/routes.js"
@@ -7,7 +10,8 @@ import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { swaggerUI } from "@hono/swagger-ui"
 import { and, eq, isNull, sql } from "@openwork-ee/den-db/drizzle"
 import { MemberTable } from "@openwork-ee/den-db/schema"
-import { AGENT_SANDBOX_MODES_CAPABILITY_HEADER, AGENT_SANDBOX_ONLY_CAPABILITY_HEADER } from "@openwork/types/den/agent-permissions"
+import { PRIVATE_VALUE_LAYERS_CAPABILITY_HEADER } from "@openwork/types/den/private-value-layers"
+import { AGENT_MCP_SKILLS_CAPABILITY_HEADER, AGENT_PRIVATE_VALUES_CAPABILITY_HEADER, AGENT_SANDBOX_MODES_CAPABILITY_HEADER, AGENT_SANDBOX_ONLY_CAPABILITY_HEADER } from "@openwork/types/den/agent-permissions"
 import { cors } from "hono/cors"
 import { Hono } from "hono"
 import type { RequestIdVariables } from "hono/request-id"
@@ -21,9 +25,11 @@ import { publicRoute } from "./middleware/index.js"
 import { registerAdminMcpRoutes } from "./mcp/admin.js"
 import { registerAgentChatMcpRoutes } from "./mcp/agent-chat.js"
 import { registerAgentMcpRoutes } from "./mcp/agent.js"
+import { registerLibraryMcpRoutes } from "./mcp/library/route.js"
 import { registerExternalConnectionProxyRoutes } from "./mcp/external-connection-proxy.js"
 import { registerPublicMcpAppRoutes } from "./mcp/public-app-server.js"
 import { registerMcpRoutes } from "./mcp/index.js"
+import { registerPoppyRoutes } from "./poppy/index.js"
 import type { MemberTeamsContext, OrganizationContextVariables, UserOrganizationsContext } from "./middleware/index.js"
 import { buildOperationId, htmlResponse, jsonResponse } from "./openapi.js"
 import { publicOpenApiDocument } from "./openapi-public.js"
@@ -43,6 +49,7 @@ import { registerMcpTokenRoutes } from "./routes/mcp/index.js"
 import { registerAutomationRoutes } from "./routes/automations/index.js"
 import { registerToolPermissionRoutes } from "./routes/tool-permissions/index.js"
 import { registerPersonalAgentRoutes } from "./routes/personal-agents/index.js"
+import { registerRecordPermissionRoutes } from "./routes/record-permissions/index.js"
 import { registerComputerRunnerRoutes } from "./routes/computer-runners/index.js"
 import { registerDesktopComputerSourceRoutes } from "./routes/computer-sources/index.js"
 import { registerSessionRunnerRoutes } from "./routes/session-runners/index.js"
@@ -60,7 +67,10 @@ import { registerMeRoutes } from "./routes/me/index.js"
 import { registerOrgRoutes } from "./routes/org/index.js"
 import { registerTelemetryRoutes } from "./routes/telemetry/index.js"
 import { registerVersionRoutes } from "./routes/version/index.js"
+import { registerDownloadLinkRoutes } from "./routes/download-link/index.js"
 import { registerFeatureRoutes } from "./routes/features/index.js"
+import { registerFaviconRoutes } from "./routes/favicon/index.js"
+import { registerHostVerificationRoutes } from "./routes/host-verification/index.js"
 import { registerWebhookRoutes } from "./routes/webhooks/index.js"
 import { registerWorkerRoutes } from "./routes/workers/index.js"
 import { registerCloudCodingHelperRoute } from "./routes/cloud-coding-gateway/helper.js"
@@ -193,14 +203,21 @@ if (!env.corsHandledByEdge) {
     cors({
       origin: resolveStrictCorsOrigin,
       credentials: true,
-      allowHeaders: ["Content-Type", "Authorization", "X-Api-Key", "X-Request-Id", "X-OpenWork-Legacy-Org-Id", "X-OpenWork-Org-Id", "X-OpenWork-Audit-Correlation", "X-OpenWork-Browser-Upload-Permissions", "X-OpenWork-File-Send-Permissions", AGENT_SANDBOX_ONLY_CAPABILITY_HEADER, AGENT_SANDBOX_MODES_CAPABILITY_HEADER, AUTOMATION_MODEL_ATTENTION_CAPABILITY_HEADER, AUTOMATION_SCHEDULE_KINDS_HEADER],
+      allowHeaders: ["Content-Type", "Authorization", "X-Api-Key", "X-Request-Id", "X-OpenWork-Legacy-Org-Id", "X-OpenWork-Org-Id", "X-OpenWork-Audit-Correlation", "X-OpenWork-Browser-Upload-Permissions", "X-OpenWork-File-Send-Permissions", AGENT_SANDBOX_ONLY_CAPABILITY_HEADER, AGENT_SANDBOX_MODES_CAPABILITY_HEADER, AGENT_MCP_SKILLS_CAPABILITY_HEADER, AGENT_PRIVATE_VALUES_CAPABILITY_HEADER, PRIVATE_VALUE_LAYERS_CAPABILITY_HEADER, AUTOMATION_MODEL_ATTENTION_CAPABILITY_HEADER, AUTOMATION_SCHEDULE_KINDS_HEADER],
       allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-      exposeHeaders: ["Content-Length", "Content-Disposition", "X-Audit-Next-Cursor", "X-Audit-Snapshot-Sequence", "X-Audit-Resource-Scope"],
+      exposeHeaders: ["Content-Length", "Content-Disposition", "Retry-After", "X-Config-Automations-Omitted", "X-Audit-Next-Cursor", "X-Audit-Snapshot-Sequence", "X-Audit-Resource-Scope"],
       maxAge: 600,
     }),
   )
 }
 
+if (process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID) {
+  app.use("*", async (c, next) => {
+    const { permitsRestrictedApiPath } = await import("@openwork/types/den/managed-models-policy")
+    if (!permitsRestrictedApiPath(c.req.path, c.req.method)) return c.json({ error: "restricted_processing" }, 403)
+    await next()
+  })
+}
 app.use("*", sessionMiddleware)
 app.use("*", auditRequestMiddleware)
 app.use("*", confineConfigTokens)
@@ -227,6 +244,7 @@ app.get(
 app.get(
   "/health",
   describeRoute({
+    "x-mcp": false,
     tags: ["System"],
     security: [],
     summary: "Check den-api health",
@@ -251,6 +269,7 @@ app.get(
 app.get(
   "/ready",
   describeRoute({
+    "x-mcp": false,
     tags: ["System"],
     security: [],
     summary: "Check den-api readiness",
@@ -288,16 +307,25 @@ registerSessionRunnerRoutes(app, { automationService: env.automations.runtimeEna
 registerComputerRunnerRoutes(app)
 registerDesktopComputerSourceRoutes(app)
 registerAutomationRoutes(app, { enabled: env.automations.runtimeEnabled, sessionRunners: false })
-if (env.automations.runtimeEnabled) registerPersonalAgentRoutes(app)
+if (env.automations.runtimeEnabled) {
+  registerPersonalAgentRoutes(app)
+  registerRecordPermissionRoutes(app)
+}
 registerToolPermissionRoutes(app)
 registerRemoteSessionRoutes(app)
 registerOrgRoutes(app)
 registerSlackAssistantRoutes(app)
+registerTeamsBot(app)
 registerWorkbotRoutes(app)
 registerMcpEventRoutes(app)
+registerListenerRoutes(app)
+registerNotificationRoutes(app)
 registerHeadlessRunnerRoutes(app)
 registerVersionRoutes(app)
 registerFeatureRoutes(app)
+registerFaviconRoutes(app)
+registerHostVerificationRoutes(app)
+registerDownloadLinkRoutes(app)
 registerWebhookRoutes(app)
 registerInternalRoutes(app)
 registerWorkerRoutes(app)
@@ -305,7 +333,9 @@ registerCloudCodingHelperRoute(app)
 registerCloudCodingGatewayRoutes(app)
 registerMcpTokenRoutes(app)
 registerMcpRoutes(app)
+registerPoppyRoutes(app)
 registerAgentMcpRoutes(app)
+registerLibraryMcpRoutes(app)
 registerAgentChatMcpRoutes(app)
 registerExternalConnectionProxyRoutes(app)
 registerPublicMcpAppRoutes(app)
@@ -325,12 +355,12 @@ configureCloudWorkflowExecutor(async ({ organizationId, ownerMemberId, automatio
   )).limit(1)
   const userId = members[0]?.userId
   if (!userId) return { ok: false, message: "The Automation owner is no longer active.", retryable: false }
-  const { features: organizationFeatures, organizationToolPermissions } = await cachedOrganizationFeatureContext(normalizedOrganizationId, userId)
+  const { features: organizationFeatures } = await cachedOrganizationFeatureContext(normalizedOrganizationId, userId)
   const member = await resolveMcpMemberIdentity({ userId, organizationId })
   if (!member) return { ok: false, message: "The Automation owner is no longer active.", retryable: false }
   const catalog = await getCatalog(app as unknown as Hono, undefined)
   const scopes = new Set<string>(DEN_MCP_REQUESTED_SCOPES)
-  if (organizationToolPermissions) scopes.add(automationRunScope(automationRunId))
+  if (env.features.deployment === "cloud") scopes.add(automationRunScope(automationRunId))
   const principal = { userId, organizationId, scopes, payload: {} }
   const capabilityContext = createCapabilityRegistryContext({
     app: app as unknown as Hono,
@@ -342,7 +372,6 @@ configureCloudWorkflowExecutor(async ({ organizationId, ownerMemberId, automatio
     redirectUriBase: env.apiPublicUrl ?? "http://127.0.0.1",
     generatedArtifactViewsEnabled: env.generatedArtifactViewsEnabled,
     organizationFeatures,
-    organizationToolPermissions,
     usageSource: "automation",
   })
   const result = await executeMarketplaceCapability({
@@ -437,7 +466,9 @@ const openApiOptions: Parameters<typeof generateSpecs>[1] = {
       { name: "Managed deployments", description: "OpenWork installations in an organization's own cloud account: launch approval, installer milestones and health reports." },
       { name: "Automations", description: "Scheduled Automations, their runs, and desktop runner presence." },
       { name: "Tool permissions", description: "Organization rules and member approvals for external connector tools." },
+      { name: "Record permissions", description: "Rows that say who has read or write access to which record, and whether an agent asks a person first." },
       { name: "Agents", description: "A member's own agents: a Markdown brief, a tool policy, and routines that run as Cloud Automations." },
+      { name: "Notifications", description: "Messages a member sends themselves from a run, or that someone with the Notify members permission sends to other members: each person's notification list, and desktop banners claimed by one computer." },
       { name: "Devices", description: "Personal and shared computers, plus permission-gated team computer inventory for the current organization, including registered OpenWork instances. Inventory grants no control or access to private content." },
       { name: "Documents", description: "Connected Drive and OneDrive documents: listings, metadata and read-only previews." },
       { name: "Workbot", description: "The signed-in member's single Workbot conversation." },
@@ -455,6 +486,8 @@ const openApiOptions: Parameters<typeof generateSpecs>[1] = {
       { name: "GitHub", description: "GitHub App installation, repository discovery, and plugin import from GitHub." },
       { name: "Diagnostics", description: "Settings › Diagnostics: desktop app startups, model providers, connectors and installation services." },
       { name: "Telemetry", description: "Telemetry event ingestion and adoption analytics." },
+      { name: "Listeners", description: "Member-owned signed webhooks that run a Cloud Automation." },
+      { name: "Secrets", description: "Write-only organization secrets locked to a type, target, and execution boundary, plus blind-use permissions and rules." },
       { name: "Webhooks", description: "Signed inbound webhooks from third-party providers." },
       { name: "Admin", description: "Platform administration routes for allowlisted OpenWork administrators." },
       { name: "Deprecated", description: "Removed features that answer with 410 or an empty result for old clients." },

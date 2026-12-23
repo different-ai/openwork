@@ -1,20 +1,14 @@
 import { useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Copy, ExternalLink } from "lucide-react";
-import { DenApiError, markFeatureUsed, type DenClient } from "@/app/lib/den";
+import { DenApiError, type DenClient } from "@/app/lib/den";
 import { openDesktopUrl } from "@/app/lib/desktop";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 
 type BuiltAppShareLinkTarget = { client: DenClient; orgId: string; appId: string };
 
-export function BuiltAppShareLink({ client, orgId, appId, scope }: BuiltAppShareLinkTarget & { scope: readonly unknown[] }) {
-  const features = useQuery({
-    queryKey: ["built-app-share-link-feature", orgId, ...scope],
-    queryFn: () => client.getOrgFeatures(orgId),
-    staleTime: 60_000,
-  });
-  if (features.data?.artifactShareLinks !== true) return null;
+export function BuiltAppShareLink({ client, orgId, appId }: BuiltAppShareLinkTarget & { scope?: readonly unknown[] }) {
   return <OrganizationLink client={client} orgId={orgId} appId={appId} />;
 }
 
@@ -38,7 +32,6 @@ function OrganizationLink({ client, orgId, appId }: BuiltAppShareLinkTarget) {
       return;
     }
     setLinkStatus("copied");
-    markFeatureUsed("artifactShareLinks");
   }
 
   if (query.isPending || query.isFetching) return (

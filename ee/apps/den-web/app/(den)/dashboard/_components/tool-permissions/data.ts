@@ -1,4 +1,4 @@
-import { setToolPermissionRuleSchema, setToolPermissionWrittenRulesSchema, toolPermissionsSchema, type SetToolPermissionRule } from "@openwork/types/den/tool-permissions";
+import { isToolPermissionsUnavailable, setToolPermissionRuleSchema, setToolPermissionWrittenRulesSchema, toolPermissionsSchema, type SetToolPermissionRule } from "@openwork/types/den/tool-permissions";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getRequestError, requestJson } from "../../../_lib/den-flow";
 import { ORG_SCOPE_HEADER } from "../../../_lib/org-scope";
@@ -17,10 +17,18 @@ async function requestPermissions(orgId: string, url: string, body?: unknown) {
   return toolPermissionsSchema.parse(payload);
 }
 
-export function useToolPermissions(orgId: string, connectionId?: string) {
+export function useToolPermissions(orgId: string, connectionId?: string, enabled = true) {
   return useQuery({
     queryKey: permissionsKey(orgId, connectionId),
-    queryFn: () => requestPermissions(orgId, connectionId ? `${path}?connectionId=${encodeURIComponent(connectionId)}` : path),
+    enabled,
+    queryFn: async () => {
+      const url = connectionId ? `${path}?connectionId=${encodeURIComponent(connectionId)}` : path;
+      const { response, payload } = await requestJson(url, { headers: { [ORG_SCOPE_HEADER]: orgId } });
+      const code = typeof payload === "object" && payload !== null && "error" in payload ? payload.error : undefined;
+      if (isToolPermissionsUnavailable(response.status, code)) return null;
+      if (!response.ok) throw getRequestError(payload, response, "Could not load tool permissions. Try again.");
+      return toolPermissionsSchema.parse(payload);
+    },
   });
 }
 

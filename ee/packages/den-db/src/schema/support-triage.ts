@@ -29,6 +29,8 @@ export const SupportTriageThreadTable = mysqlTable("support_triage_thread", {
   labelApplied: boolean("label_applied").notNull().default(false),
   dispositionApplied: boolean("disposition_applied").notNull().default(false),
   slackState: varchar("slack_state", { length: 16, enum: ["pending", "sending", "delivered", "failed"] }).notNull().default("pending"),
+  linearIssueId: varchar("linear_issue_id", { length: 64 }),
+  linearIssueUrl: varchar("linear_issue_url", { length: 512 }),
   attempts: int("attempts").notNull().default(0),
   nextAttemptAt: timestamp("next_attempt_at", { fsp: 3 }).notNull().defaultNow(),
   leaseOwner: varchar("lease_owner", { length: 36 }),

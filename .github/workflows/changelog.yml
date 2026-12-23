@@ -80,7 +80,7 @@ jobs:
         if: steps.guard.outputs.stable == 'true'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
 
       - name: Gather release facts
         if: steps.guard.outputs.stable == 'true' && steps.dedupe.outputs.documented == 'false'
@@ -174,7 +174,7 @@ jobs:
 
       - name: Upload drafted files
         if: steps.guard.outputs.stable == 'true' && steps.dedupe.outputs.documented == 'false'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: changelog-draft
           path: |
@@ -237,7 +237,7 @@ jobs:
         if: steps.guard.outputs.stable == 'true'
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
 
       # Collected again here, by this checkout's script, so the check below does
       # not rely on anything the drafting job produced.
@@ -259,7 +259,7 @@ jobs:
 
       - name: Download drafted files
         if: steps.guard.outputs.stable == 'true' && steps.dedupe.outputs.documented == 'false'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: changelog-draft
           path: ${{ runner.temp }}/changelog-draft

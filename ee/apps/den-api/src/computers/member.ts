@@ -37,7 +37,7 @@ export function listedComputer(actor: RemoteDeviceActor, item: MemberComputer, p
   const access: ListedComputer["access"] = !ownerSetting ? null : scope
     ? { choice: "allow", scope: scope.surface, folders: scope.folders }
     : { choice: policy.owner.choice === null ? null : "off", folders: [] }
-  return { ...computer, state: computerState(computer), lastSeenAt: device.lastSeenAt, access, reach: reach(source, computer, reachAction, policy, capabilities) }
+  return { ...computer, platform: device.platform, state: computerState(computer), lastSeenAt: device.lastSeenAt, access, reach: reach(source, computer, reachAction, policy, capabilities) }
 }
 
 export async function listMemberComputers(actor: RemoteDeviceActor): Promise<ComputerListResponse> {

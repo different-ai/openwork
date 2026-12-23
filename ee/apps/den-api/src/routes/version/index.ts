@@ -17,6 +17,7 @@ export function registerVersionRoutes<T extends Env>(app: Hono<T>) {
   app.get(
     "/v1/app-version",
     describeRoute({
+      "x-mcp": false,
       tags: ["System"],
       security: [],
       summary: "Get desktop app version metadata",

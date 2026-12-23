@@ -4,18 +4,21 @@ import type { EnginePermissionRule } from "./managed-policy-rules.js";
 import { agentPermissionEngineV2Rules, type AgentPermissionRule, type EngineV2PermissionRule } from "./agent-permission-engine.js";
 import type { OrganizationMcpServers } from "./organization-mcp-names.js";
 import { nativeModelVariants } from "@openwork/types/cloud-model-fast";
+import { modelCompatibility as sharedModelCompatibility } from "@openwork/agent-rules/models/compatibility";
 import { gatewayBase } from "./gateway-quota.js";
 import { openworkAgentPermissionsV2PluginPath, openworkAutoRouteV2PluginPath, openworkContextV2PluginPath, openworkGatewayQuotaV2PluginPath, openworkMcpResultsV2PluginPath, openworkPrivateValuesV2PluginPath, openworkMcpReadinessV2PluginPath, openworkProviderFiltersV2PluginPath, openworkProviderKeysV2PluginPath, openworkProviderSyncV2PluginPath, openworkVisibleReasoningV2PluginPath } from "./openwork-extensions-plugin-path.js";
-import { DRIVE_UPLOAD_PERMISSION, GMAIL_DRAFT_PERMISSION, OUTLOOK_DRAFT_PERMISSION } from "./extensions/cloud-upload-constants.js";
+import { DRIVE_UPLOAD_PERMISSION, GMAIL_DRAFT_PERMISSION, OUTLOOK_DRAFT_PERMISSION, SLACK_UPLOAD_PERMISSION } from "./extensions/cloud-upload-constants.js";
 import { pathToFileURL } from "node:url";
 import { openworkSandboxV2PluginPath } from "./openwork-extensions-plugin-path.js";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { appendEngineOutputTail, createEngineStartupLineReader } from "./engine-output.js";
+import { engineSpawnTimeoutMs } from "./engine-spawn-timeout.js";
 import { resolveOpencodeHistoryDatabase } from "./opencode-history.js";
 import { providerCredentialBrokerSource } from "./opencode-v2-provider-channel.js";
+import { MANAGED_OPENCODE_LOCK_CHECK_MS, managedOpencodeLock } from "./managed-opencode-lock.js";
 
 export { installOpencodeV2Binary } from "./opencode-v2-binary.js";
 
@@ -46,6 +49,7 @@ export interface OpencodeV2ProviderSpec {
 }
 
 export interface ManagedOpencodeV2ServerOptions {
+  initialProviders?: { specs: OpencodeV2ProviderSpec[]; disabled: string[]; filters: OpencodeV2ProviderFilters };
   cloudSkillFoldersDirectory?: string;
   isolateProjectConfig?: () => Promise<boolean>;
   bin: string;
@@ -61,7 +65,9 @@ export interface ManagedOpencodeV2ServerOptions {
   privateValues?: { url: string; token: string };
   permissions?: () => Promise<EnginePermissionRule[]>;
   skills?: string[];
-  agentPermissions?: () => Promise<{ rules: AgentPermissionRule[]; organizationMcp: OrganizationMcpServers }>;
+  agentPermissions?: () => Promise<{ rules: AgentPermissionRule[]; organizationMcp: OrganizationMcpServers; managedConfig?: { hash: string; config: Record<string, unknown>; locked?: boolean } }>;
+  onManagedConfigApplied?: (hash: string | null) => void;
+  onManagedConfigRestored?: (hash: string) => void;
   onExit?: (error: Error) => void;
 }
 
@@ -104,6 +110,7 @@ export interface ManagedOpencodeV2Server extends OpencodeV2Connection {
   setProviders(specs: OpencodeV2ProviderSpec[], disabledProviderIds?: string[], providerFilters?: OpencodeV2ProviderFilters): Promise<void>;
   setSkills(directories: string[]): Promise<void>;
   refreshConfig(): Promise<void>;
+  forkAutomation(): Promise<ManagedOpencodeV2Server>;
   close(): Promise<void>;
 }
 
@@ -186,14 +193,13 @@ export function engineListsModel(provider: OpencodeV2ProviderSpec, model: Openco
   return passesModelFilters(provider, model) && !isDeprecatedModel(model);
 }
 
-const OPENAI_COMPATIBLE_PACKAGE = "@opencode/ai/providers/openai-compatible";
-
 export function modelCompatibility(config: Record<string, unknown>, modelId: string, providerPackage: string): Record<string, unknown> | undefined {
-  const declared = isRecord(config.compatibility) ? config.compatibility : undefined;
-  if (declared?.cacheFormat !== undefined || providerPackage !== OPENAI_COMPATIBLE_PACKAGE) return declared;
-  const upstreamId = typeof config.id === "string" ? config.id : modelId;
-  if (!/claude|anthropic/i.test(upstreamId) && !/claude|anthropic/i.test(modelId)) return declared;
-  return { ...declared, cacheFormat: "anthropic" };
+  return sharedModelCompatibility(config, modelId, providerPackage);
+}
+
+function isEngineV2PermissionRule(value: unknown): value is EngineV2PermissionRule {
+  return isRecord(value) && typeof value.action === "string" && typeof value.resource === "string"
+    && (value.effect === "allow" || value.effect === "ask" || value.effect === "deny");
 }
 
 export function renderOpencodeV2Config(input: {
@@ -220,6 +226,7 @@ export function renderOpencodeV2Config(input: {
   privateValuesPluginDirectory?: string;
   privateValues?: { url: string; token: string };
   cloudSkillFoldersDirectory?: string;
+  managedConfig?: Record<string, unknown>;
 }): Record<string, unknown> {
   const disabled = new Set(input.disabledProviderIds ?? []);
   const enabledProviders = input.providers.filter((provider) => !disabled.has(provider.id)
@@ -317,9 +324,17 @@ export function renderOpencodeV2Config(input: {
       ...(input.privateValues ? { options: input.privateValues } : {}),
     }] : []),
   ];
-  const contextWrites = [DRIVE_UPLOAD_PERMISSION, "drive_pull_file", "drive_push_file", GMAIL_DRAFT_PERMISSION, OUTLOOK_DRAFT_PERMISSION];
+  const managed = input.managedConfig ?? {};
+  const managedPermissions = Array.isArray(managed.permissions) ? managed.permissions.filter(isEngineV2PermissionRule) : [];
+  const managedPlugins = Array.isArray(managed.plugins) ? managed.plugins : [];
+  const managedSkills = Array.isArray(managed.skills) ? managed.skills.filter((entry): entry is string => typeof entry === "string") : [];
+  const skillFolders = [...new Set([...input.skills, ...managedSkills])];
+  const { $schema: _schema, providers: managedProviders, plugins: _plugins, permissions: _permissions, skills: _skills, ...managedRest } = managed;
+  const contextWrites = [DRIVE_UPLOAD_PERMISSION, "drive_pull_file", "drive_push_file", GMAIL_DRAFT_PERMISSION, OUTLOOK_DRAFT_PERMISSION, SLACK_UPLOAD_PERMISSION, "read_audio", "read_video"];
   const permissions: EngineV2PermissionRule[] = [
+    ...ENGINE_FEATURES_OPENWORK_REPLACES,
     ...(input.contextTools && input.contextPluginDirectory ? contextWrites.map(action => ({ action, resource: "*", effect: "ask" as const })) : []),
+    ...managedPermissions,
     ...agentPermissionEngineV2Rules(input.agentPermissionRules ?? []),
     ...(input.cloudSkillFoldersDirectory ? [
       { action: "external_directory", resource: `${input.cloudSkillFoldersDirectory}/*`, effect: "allow" as const },
@@ -328,13 +343,21 @@ export function renderOpencodeV2Config(input: {
     ...(input.permissions ?? []),
   ];
   return {
+    ...managedRest,
     $schema: "https://opencode.ai/config.json",
-    providers: providerConfig,
-    ...(plugins.length ? { plugins } : {}),
+    providers: { ...(isRecord(managedProviders) ? managedProviders : {}), ...providerConfig },
+    ...(plugins.length || managedPlugins.length ? { plugins: [...plugins, ...managedPlugins] } : {}),
     ...(input.permissions || permissions.length ? { permissions } : {}),
-    ...(input.skills.length ? { skills: [...input.skills] } : {}),
+    ...(skillFolders.length ? { skills: skillFolders } : {}),
   };
 }
+
+export const ENGINE_FEATURES_OPENWORK_REPLACES: EngineV2PermissionRule[] = [
+  { action: "automation*", resource: "*", effect: "deny" },
+  { action: "generate_*", resource: "*", effect: "deny" },
+  { action: "skill", resource: "opencode", effect: "deny" },
+  { action: "skill", resource: "report", effect: "deny" },
+];
 
 const ENGINE_INHERITED_ENV = [
   "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TMP", "TEMP",
@@ -399,7 +422,7 @@ async function createManagedOpencodeV2ServerInner(
 ): Promise<ManagedOpencodeV2Server> {
   const hostname = options.hostname ?? "127.0.0.1";
   const port = options.port ?? 0;
-  const bootTimeoutMs = options.bootTimeoutMs ?? 60_000;
+  const bootTimeoutMs = options.bootTimeoutMs ?? engineSpawnTimeoutMs();
   const instanceRoot = options.instanceId ? join(options.rootDir, "instances", options.instanceId) : options.rootDir;
   const configDir = join(instanceRoot, "config");
   const providerSyncPluginDirectory = join(instanceRoot, "provider-sync-plugin");
@@ -430,12 +453,17 @@ async function createManagedOpencodeV2ServerInner(
     } catch { return true; }
   })() : false;
   let url = "";
-  const providers = new Map<string, OpencodeV2ProviderSpec>();
+  const providers = new Map(options.initialProviders?.specs.map(spec => [spec.id, spec]));
   let skills: string[] = [...(options.skills ?? [])];
-  let disabledProviderIds: string[] = [];
-  let providerFilters: OpencodeV2ProviderFilters = {};
+  let disabledProviderIds: string[] = options.initialProviders?.disabled ?? [];
+  let providerFilters: OpencodeV2ProviderFilters = options.initialProviders?.filters ?? {};
   let writes: Promise<void> = Promise.resolve();
   let agentPermissionsPluginWritten = false;
+  let appliedManagedConfig: string | null = null;
+  let managedConfigLocked = false;
+  let lockStopped = false;
+  let lockTimer: ReturnType<typeof setInterval> | undefined;
+  const lock = managedOpencodeLock(join(configDir, "opencode.json"));
   const opencodeModelsUrl = (options.env?.OPENCODE_MODELS_URL ?? process.env.OPENCODE_MODELS_URL)?.replace(/\/+$/, "");
   const inherited = inheritedEngineEnv(options.env);
   if (options.env?.OPENCODE_CONFIG) inherited.OPENCODE_CONFIG = options.env.OPENCODE_CONFIG;
@@ -573,8 +601,11 @@ async function createManagedOpencodeV2ServerInner(
   }
 
   async function agentPermissionsConfig(read: NonNullable<ManagedOpencodeV2ServerOptions["agentPermissions"]>) {
-    const { rules, organizationMcp } = await read();
-    if (rules.length === 0) return {};
+    const { rules, organizationMcp, managedConfig } = await read();
+    appliedManagedConfig = managedConfig?.hash ?? null;
+    managedConfigLocked = managedConfig?.locked === true;
+    const managed = managedConfig ? { managedConfig: managedConfig.config } : {};
+    if (rules.length === 0) return managed;
     if (!agentPermissionsPluginWritten) {
       await mkdir(agentPermissionsPluginDirectory, { recursive: true, mode: 0o700 });
       await writeFile(join(agentPermissionsPluginDirectory, "package.json"), JSON.stringify({ type: "module" }), { mode: 0o600 });
@@ -582,7 +613,7 @@ async function createManagedOpencodeV2ServerInner(
         `export { default } from ${JSON.stringify(pathToFileURL(openworkAgentPermissionsV2PluginPath()).href)};\n`, { mode: 0o600 });
       agentPermissionsPluginWritten = true;
     }
-    return { agentPermissionRules: rules, organizationMcp, agentPermissionsPluginDirectory };
+    return { ...managed, agentPermissionRules: rules, organizationMcp, agentPermissionsPluginDirectory };
   }
 
   async function writeConfigNow(): Promise<void> {
@@ -609,15 +640,37 @@ async function createManagedOpencodeV2ServerInner(
       ...(options.agentPermissions ? await agentPermissionsConfig(options.agentPermissions) : {}),
       skills,
     }), null, 2)}\n`;
+    const restored = managedConfigLocked && await lock.changed();
     const current = await readFile(target, "utf8").catch(() => null);
-    if (current === next) return;
-    const temporary = `${target}.tmp-${randomBytes(8).toString("hex")}`;
-    await writeFile(temporary, next, { mode: 0o600 });
-    await rename(temporary, target);
+    if (current !== next) {
+      const temporary = `${target}.tmp-${randomBytes(8).toString("hex")}`;
+      await writeFile(temporary, next, { mode: 0o600 });
+      await rename(temporary, target);
+    }
+    if (managedConfigLocked) await lock.record(next);
+    else await lock.clear();
+    watchLock(managedConfigLocked && !lockStopped);
+    if (restored && appliedManagedConfig !== null) options.onManagedConfigRestored?.(appliedManagedConfig);
+    options.onManagedConfigApplied?.(appliedManagedConfig);
+  }
+
+  function watchLock(on: boolean): void {
+    if (!on) {
+      clearInterval(lockTimer);
+      lockTimer = undefined;
+      return;
+    }
+    if (lockTimer) return;
+    lockTimer = setInterval(() => {
+      void lock.changed().then((changed) => changed && !lockStopped ? writeConfig() : undefined).catch(() => undefined);
+    }, MANAGED_OPENCODE_LOCK_CHECK_MS);
+    lockTimer.unref();
   }
 
   async function close(): Promise<void> {
     closing = true;
+    lockStopped = true;
+    watchLock(false);
     lines.stop();
     if (child.connected) child.disconnect();
     if (closed || child.pid === undefined || child.exitCode !== null || child.signalCode !== null) {
@@ -670,6 +723,23 @@ async function createManagedOpencodeV2ServerInner(
       await writeConfig();
     },
     refreshConfig: writeConfig,
+    async forkAutomation() {
+      const instanceId = `automation-${randomBytes(16).toString("hex")}`;
+      const cleanup = () => rm(join(options.rootDir, "instances", instanceId), { recursive: true, force: true });
+      try {
+        const engine = await createManagedOpencodeV2Server({
+          ...options, instanceId, historyDatabase, skills, port: 0, onExit: undefined,
+          initialProviders: { specs: [...providers.values()], disabled: disabledProviderIds, filters: providerFilters },
+          onManagedConfigApplied: undefined, onManagedConfigRestored: undefined,
+        });
+        const stop = engine.close;
+        engine.close = async () => { await stop(); await cleanup(); };
+        return engine;
+      } catch {
+        await cleanup();
+        throw new Error("Could not start the Automation engine.");
+      }
+    },
     close,
   };
 

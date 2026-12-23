@@ -1,9 +1,11 @@
 import { and, eq } from "@openwork-ee/den-db/drizzle"
-import { MemberTable, OrganizationTable, ScimProviderTable, SsoProviderTable } from "@openwork-ee/den-db/schema"
+import { AuthUserTable, MemberTable, OrganizationTable, ScimProviderTable, SsoProviderTable } from "@openwork-ee/den-db/schema"
 import { emailDomainMatches } from "./account-linking-policy.js"
 import { db } from "./db.js"
 import { getOrganizationEntitlements } from "./entitlements.js"
-import { acceptPendingInvitationForBootstrapMembership, ensureBootstrapMembershipForOrganization } from "./orgs.js"
+import { acceptPendingInvitationForBootstrapMembership, claimPendingInvitationForScimUser, ensureBootstrapMembershipForOrganization } from "./orgs.js"
+import { cache } from "./cache.js"
+import { runPostOrganizationMemberChangeHooks } from "./organization-member-hooks.js"
 import { resolveStoredScimProvider } from "./scim-token-storage.js"
 import { restoreScimProvisionedMembership } from "./scim-reprovisioning.js"
 import { readSsoPerOrganization } from "./organization-sso-access.js"
@@ -104,6 +106,32 @@ export async function scimRequestOrganizationId(authorization: string | null | u
   return provider?.organizationId ?? null
 }
 
+async function emailOnVerifiedSsoDomain(organizationId: OrgId, email: string) {
+  const emailDomain = email.trim().toLowerCase().split("@")[1]
+  if (!emailDomain) return false
+  const domains = await db
+    .select({ domain: SsoProviderTable.domain })
+    .from(SsoProviderTable)
+    .where(and(eq(SsoProviderTable.organizationId, organizationId), eq(SsoProviderTable.domainVerified, true)))
+  return domains.some((entry) => emailDomainMatches(emailDomain, entry.domain))
+}
+
+async function claimInvitedPlaceholderForScimUser(input: { organizationId: OrgId; userId: UserId }) {
+  const [user] = await db.$primary
+    .select({ email: AuthUserTable.email })
+    .from(AuthUserTable)
+    .where(eq(AuthUserTable.id, input.userId))
+    .limit(1)
+  if (!user?.email || !await emailOnVerifiedSsoDomain(input.organizationId, user.email)) return null
+  const claim = await claimPendingInvitationForScimUser({ ...input, email: user.email })
+  if (!claim) return null
+  await cache.org.deleteMemberList(input.organizationId)
+  await cache.org.deleteMembership({ organizationId: input.organizationId, userId: input.userId })
+  await runPostOrganizationMemberChangeHooks({ organizationId: input.organizationId, memberId: claim.memberId, change: "added" })
+  return claim.memberId
+}
+
 export async function finishScimProvisionedMember(input: { organizationId: OrgId; userId: UserId }) {
+  if (await claimInvitedPlaceholderForScimUser(input)) return
   await restoreScimProvisionedMembership(input)
 }

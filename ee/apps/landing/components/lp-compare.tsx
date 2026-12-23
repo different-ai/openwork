@@ -50,7 +50,7 @@ type PageHeroProps = {
   heading: string;
   sub: string;
   children: ReactNode;
-  note?: string;
+  note?: ReactNode;
 };
 
 export function CompareHero({ heading, sub, children, note }: PageHeroProps) {

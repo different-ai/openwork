@@ -46,7 +46,7 @@ import {
   verifyPreclaimAssertion,
 } from "../../workspace-preclaim.js"
 import { DEFAULT_ORGANIZATION_LIMITS } from "../../organization-limits.js"
-import { denTypeIdSchema, forbiddenSchema, invalidRequestSchema, jsonResponse, notFoundSchema, unauthorizedSchema } from "../../openapi.js"
+import { denTypeIdSchema, forbiddenSchema, invalidRequestSchema, jsonResponse, notFoundSchema, singleOrgModeSchema, unauthorizedSchema } from "../../openapi.js"
 import { setSessionActiveOrganization } from "../../orgs.js"
 import { clampUtf8Bytes, PROJECTION_TEXT_MAX_BYTES } from "../org/plugin-system/projection-text.js"
 import type { AuthContextVariables } from "../../session.js"
@@ -259,6 +259,18 @@ async function enforceBootstrapRateLimit(headers: Headers) {
 
 type BootstrapTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
+async function lockWorkspaceBootstrap(tx: BootstrapTransaction, bootstrapId: typeof WorkspaceBootstrapTable.$inferSelect.id) {
+  const [bootstrap] = await tx.select().from(WorkspaceBootstrapTable)
+    .where(eq(WorkspaceBootstrapTable.id, bootstrapId)).limit(1).for("update")
+  return bootstrap
+}
+
+async function lockBootstrapOrganization(tx: BootstrapTransaction, organizationId: typeof OrganizationTable.$inferSelect.id) {
+  const [organization] = await tx.select().from(OrganizationTable)
+    .where(eq(OrganizationTable.id, organizationId)).limit(1).for("update")
+  return organization
+}
+
 async function transferProvisionalWorkspace(tx: BootstrapTransaction, claim: {
   organizationId: typeof OrganizationTable.$inferSelect.id
   organization: typeof OrganizationTable.$inferSelect
@@ -332,6 +344,7 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
   app.post(
     "/v1/bootstrap/workspace",
     describeRoute({
+      "x-mcp": false,
       tags: ["Bootstrap"],
       security: [],
       summary: "Create a provisional workspace for agent-first setup",
@@ -339,11 +352,16 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
       responses: {
         200: jsonResponse("Workspace bootstrap completed.", bootstrapWorkspaceResponseSchema),
         400: jsonResponse("The bootstrap request body was invalid.", invalidRequestSchema),
+        409: jsonResponse("Workspace bootstrap is disabled in single-org mode.", singleOrgModeSchema),
       },
     }),
     publicRoute,
     jsonValidator(bootstrapWorkspaceSchema),
     async (c) => {
+      if (env.orgMode === "single_org") {
+        return c.json({ error: "single_org_mode", message: "Workspace bootstrap is disabled in single-org mode." }, 409)
+      }
+
       const retryAfter = await enforceBootstrapRateLimit(c.req.raw.headers)
       if (retryAfter !== null) {
         c.header("Retry-After", String(retryAfter))
@@ -590,6 +608,7 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
   app.post(
     "/v1/bootstrap/claims/accept",
     describeRoute({
+      "x-mcp": false,
       tags: ["Bootstrap"],
       security: [{ bearerAuth: [] }],
       summary: "Claim a provisional workspace",
@@ -612,52 +631,35 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
       }
 
       const input = c.req.valid("json")
-      const now = new Date()
       const tokenHash = sha256(input.token)
       const normalizedUserId = normalizeDenTypeId("user", user.id)
 
-      const [pendingClaim] = await db
-        .select({ organizationId: WorkspaceClaimTable.organizationId })
+      const [pendingClaim] = await db.$primary
+        .select({ id: WorkspaceClaimTable.id, bootstrapId: WorkspaceClaimTable.bootstrapId, organizationId: WorkspaceClaimTable.organizationId })
         .from(WorkspaceClaimTable)
-        .where(and(eq(WorkspaceClaimTable.tokenHash, tokenHash), eq(WorkspaceClaimTable.status, "pending"), gt(WorkspaceClaimTable.expiresAt, now)))
+        .where(and(eq(WorkspaceClaimTable.tokenHash, tokenHash), eq(WorkspaceClaimTable.status, "pending"), gt(WorkspaceClaimTable.expiresAt, new Date())))
         .limit(1)
       if (pendingClaim) {
         const auditBlocked = await attributeBootstrap(c, { organizationId: pendingClaim.organizationId, userId: normalizedUserId })
         if (auditBlocked) return auditBlocked
       }
 
-      const result = await db.transaction(async (tx) => {
-        const [claim] = await tx
-          .select({
-            id: WorkspaceClaimTable.id,
-            organizationId: WorkspaceClaimTable.organizationId,
-            bootstrapId: WorkspaceClaimTable.bootstrapId,
-            role: WorkspaceClaimTable.role,
-            setupMemberId: WorkspaceBootstrapTable.setupMemberId,
-            organization: OrganizationTable,
-          })
-          .from(WorkspaceClaimTable)
-          .innerJoin(WorkspaceBootstrapTable, eq(WorkspaceClaimTable.bootstrapId, WorkspaceBootstrapTable.id))
-          .innerJoin(OrganizationTable, eq(WorkspaceClaimTable.organizationId, OrganizationTable.id))
-          .where(
-            and(
-              eq(WorkspaceClaimTable.tokenHash, tokenHash),
-              eq(WorkspaceClaimTable.status, "pending"),
-              gt(WorkspaceClaimTable.expiresAt, now),
-            ),
-          )
-          .limit(1)
-          .for("update")
-
-        if (!claim) {
-          return null
-        }
+      const result = pendingClaim ? await db.transaction(async (tx) => {
+        const bootstrap = await lockWorkspaceBootstrap(tx, pendingClaim.bootstrapId)
+        if (!bootstrap || bootstrap.status !== "provisional" || bootstrap.organizationId !== pendingClaim.organizationId) return null
+        const [claim] = await tx.select().from(WorkspaceClaimTable)
+          .where(eq(WorkspaceClaimTable.id, pendingClaim.id)).limit(1).for("update")
+        if (!claim || claim.tokenHash !== tokenHash || claim.bootstrapId !== bootstrap.id
+          || claim.organizationId !== bootstrap.organizationId || claim.status !== "pending") return null
+        const organization = await lockBootstrapOrganization(tx, bootstrap.organizationId)
+        const now = new Date()
+        if (!organization || claim.expiresAt <= now || bootstrap.expiresAt <= now) return null
 
         const transferred = await transferProvisionalWorkspace(tx, {
-          organizationId: claim.organizationId,
-          organization: claim.organization,
-          bootstrapId: claim.bootstrapId,
-          setupMemberId: claim.setupMemberId,
+          organizationId: organization.id,
+          organization,
+          bootstrapId: bootstrap.id,
+          setupMemberId: bootstrap.setupMemberId,
           role: claim.role,
           userId: normalizedUserId,
           now,
@@ -673,13 +675,13 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
           bootstrapId: claim.bootstrapId,
           memberId,
           organization: {
-            id: claim.organization.id,
-            name: claim.organization.name,
-            slug: claim.organization.slug,
+            id: organization.id,
+            name: organization.name,
+            slug: organization.slug,
             role: claim.role,
           },
         }
-      })
+      }) : null
 
       if (!result) {
         return c.json({ error: "claim_not_found", message: "This workspace claim link is missing, expired, or already used." }, 404)
@@ -709,6 +711,7 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
   app.post(
     "/v1/bootstrap/workspace/:bootstrapId/claim",
     describeRoute({
+      "x-mcp": false,
       tags: ["Bootstrap"],
       security: [{ bearerAuth: [] }],
       summary: "Create a claim code for a provisional workspace",
@@ -736,6 +739,7 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
   app.get(
     "/v1/bootstrap/workspace/:bootstrapId/claim",
     describeRoute({
+      "x-mcp": false,
       tags: ["Bootstrap"],
       security: [{ bearerAuth: [] }],
       summary: "Read the claim state of a provisional workspace",
@@ -809,9 +813,8 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
         return c.json({ error: "unauthorized" }, 401)
       }
       const input = c.req.valid("json")
-      const now = new Date()
       const normalizedUserId = normalizeDenTypeId("user", user.id)
-      const lookup = await lookupClaimCode(input.userCode, now)
+      const lookup = await lookupClaimCode(input.userCode)
       if (!lookup.ok) {
         return c.json({ error: "invalid_user_code", message: "This code is invalid or has expired. Ask your agent for a new one." }, 404)
       }
@@ -819,23 +822,20 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
       if (auditBlocked) return auditBlocked
 
       const result = await db.transaction(async (tx) => {
-        const [code] = await tx
-          .select({ id: WorkspaceClaimCodeTable.id, state: WorkspaceClaimCodeTable.state })
-          .from(WorkspaceClaimCodeTable)
-          .where(eq(WorkspaceClaimCodeTable.id, normalizeDenTypeId("workspaceClaimCode", lookup.codeId)))
-          .limit(1)
-          .for("update")
-        const [organization] = await tx
-          .select()
-          .from(OrganizationTable)
-          .where(eq(OrganizationTable.id, normalizeDenTypeId("organization", lookup.organizationId)))
-          .limit(1)
-        if (!code || code.state !== "pending" || !organization) return null
+        const bootstrap = await lockWorkspaceBootstrap(tx, normalizeDenTypeId("workspaceBootstrap", lookup.bootstrapId))
+        if (!bootstrap || bootstrap.status !== "provisional" || bootstrap.organizationId !== lookup.organizationId) return null
+        const [code] = await tx.select().from(WorkspaceClaimCodeTable)
+          .where(eq(WorkspaceClaimCodeTable.id, normalizeDenTypeId("workspaceClaimCode", lookup.codeId))).limit(1).for("update")
+        if (!code || code.bootstrapId !== bootstrap.id || code.organizationId !== bootstrap.organizationId || code.state !== "pending") return null
+        const organization = await lockBootstrapOrganization(tx, bootstrap.organizationId)
+        const now = new Date()
+        if (!organization || code.expiresAt <= now || bootstrap.expiresAt <= now) return null
+
         const transferred = await transferProvisionalWorkspace(tx, {
           organizationId: organization.id,
           organization,
-          bootstrapId: normalizeDenTypeId("workspaceBootstrap", lookup.bootstrapId),
-          setupMemberId: normalizeDenTypeId("member", lookup.setupMemberId),
+          bootstrapId: bootstrap.id,
+          setupMemberId: bootstrap.setupMemberId,
           role: "owner",
           userId: normalizedUserId,
           now,
@@ -846,10 +846,12 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
           .where(eq(WorkspaceClaimCodeTable.id, code.id))
         await tx.update(WorkspaceClaimTable)
           .set({ status: "cancelled" })
-          .where(and(eq(WorkspaceClaimTable.bootstrapId, normalizeDenTypeId("workspaceBootstrap", lookup.bootstrapId)), eq(WorkspaceClaimTable.status, "pending")))
+          .where(and(eq(WorkspaceClaimTable.bootstrapId, bootstrap.id), eq(WorkspaceClaimTable.status, "pending")))
         return {
           status: "claimed" as const,
           codeId: code.id,
+          bootstrapId: bootstrap.id,
+          acceptedAt: now,
           memberId: transferred.memberId,
           organization: { id: organization.id, name: organization.name, slug: organization.slug, role: "owner" },
         }
@@ -866,8 +868,8 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
         return c.json(result.body, 403)
       }
 
-      await revokePreclaimCredentials(lookup.bootstrapId, now)
-      await retirePreclaimAgent(lookup.bootstrapId, now)
+      await revokePreclaimCredentials(result.bootstrapId, result.acceptedAt)
+      await retirePreclaimAgent(result.bootstrapId, result.acceptedAt)
       await db.update(WorkspaceClaimCodeTable)
         .set({ state: "reconciled", reconciledAt: new Date() })
         .where(eq(WorkspaceClaimCodeTable.id, result.codeId))
@@ -875,7 +877,7 @@ export function registerBootstrapRoutes<T extends { Variables: AuthContextVariab
         await setSessionActiveOrganization(normalizeDenTypeId("session", session.id), result.organization.id)
       }
       await runPostOrganizationMemberChangeHooks({ organizationId: result.organization.id, memberId: result.memberId, change: "added" })
-      return c.json({ ok: true, organization: result.organization, ...(await teammateInvitesFor(lookup.bootstrapId, result.organization.role)) })
+      return c.json({ ok: true, organization: result.organization, ...(await teammateInvitesFor(result.bootstrapId, result.organization.role)) })
     },
   )
 }

@@ -215,17 +215,14 @@ async function deviceRows({ groups, metadata }: Loaded, viewer: Viewer, now: num
   const rules = readOrganizationComputerRules(metadata).rules
   const taskGroups = groups.filter(({ kind, newest }) => kind === "desktop" && newest.ownerMemberId && !newest.owner?.former && !newest.disconnectedAt
     && newest.runnerCapabilities?.includes(REMOTE_SESSION_DESKTOP_RUNNER_CAPABILITY))
-  const [features, grants] = await Promise.all([
-    taskGroups.length ? getOrganizationFeaturesByMember(viewer.actor.organizationId) : null,
-    grantsByDevice(viewer.actor.organizationId, groups.flatMap((group) => (
-      includeAllGrants ? [group.newest, ...group.merged] : recentSignIns(group, now)
-        .filter((device) => device.choice === "allow" && rules.runCode && canRunCode(device, group.kind))
-    ).map(({ id }) => id))),
-  ])
+  const grants = await grantsByDevice(viewer.actor.organizationId, groups.flatMap((group) => (
+    includeAllGrants ? [group.newest, ...group.merged] : recentSignIns(group, now)
+      .filter((device) => device.choice === "allow" && rules.runCode && canRunCode(device, group.kind))
+  ).map(({ id }) => id)))
+  const basePolicy = taskGroups.length ? remoteSessionAccessPolicy({ metadata }) : null
   const rows = groups.map((group) => {
     const { kind, newest, merged } = group
-    const policy = features && newest.ownerMemberId && !newest.owner?.former
-      ? remoteSessionAccessPolicy({ features: features.forMember(newest.ownerMemberId), metadata }) : null
+    const policy = basePolicy && newest.ownerMemberId && !newest.owner?.former ? basePolicy : null
     const runner = newest.runnerCapabilities && { capabilities: newest.runnerCapabilities, sessionAccess: newest.runnerSessionAccess }
     const access = remoteAccessOf(newest, runner, newest.disconnectedAt !== null, policy)
     const ownGrants = includeAllGrants ? [newest, ...merged].flatMap(({ id }) => grants.get(id) ?? []) : []

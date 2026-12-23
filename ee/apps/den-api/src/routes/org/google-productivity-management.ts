@@ -163,7 +163,7 @@ const fileFields = "id,name,mimeType,trashed,parents,webViewLink"
 const upstreamErrorSchema = z.object({ error: z.literal("google_api_error"), message: z.string() })
 
 function routeDescription(operationId: string, summary: string, response: z.ZodType) {
-  return describeRoute({ operationId, tags: ["Capability Sources"], summary, description: "Uses the calling member's selected Google account. Perform mutations only when explicitly requested; selecting or discovering a connector does not authorize a write. Do not automatically retry an uncertain mutation.", responses: {
+  return describeRoute({ "x-mcp": true, operationId, tags: ["Capability Sources"], summary, description: "Uses the calling member's selected Google account. Perform mutations only when explicitly requested; selecting or discovering a connector does not authorize a write. Do not automatically retry an uncertain mutation.", responses: {
     200: jsonResponse("Google-confirmed result.", response),
     400: jsonResponse("Invalid bounded request or missing confirmation.", invalidRequestSchema),
     401: jsonResponse("Sign in first.", unauthorizedSchema),

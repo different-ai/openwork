@@ -2,6 +2,7 @@ import { getMediaBadge } from "@/components/chat/utils";
 import { formatAttachmentBytes } from "@/app/lib/v2-prompt-context";
 
 import { humanizeCapabilityName } from "./composer-plus-menu-model";
+import { agentFaceColor, agentFaceLetter } from "@/react-app/design-system/agent-face";
 import { composerConnectorLogoUrls } from "@/react-app/design-system/connector-logos";
 import { composerPillTitle, type ComposerPill } from "./composer-pills";
 import { resolveExtensionIconSrc } from "@/react-app/design-system/extension-icon-src";
@@ -44,12 +45,12 @@ export type ChipIcon = keyof typeof CHIP_ICONS;
 export type BadgeTone = "violet" | "sky" | "cyan" | "gray";
 
 export type ComposerBadge = {
-  kind: "skill" | "connect-skill" | "connector" | "computer" | "session" | "agent" | "file" | "pasted";
+  kind: "skill" | "connect-skill" | "connector" | "computer" | "session" | "personal-agent" | "agent" | "file" | "pasted";
   label: string;
   meta?: string;
   title: string;
   tone: BadgeTone;
-  slot: { icon: ChipIcon } | { initial: string } | { logoUrls: string[]; fallback: ChipIcon; invertInDark?: boolean };
+  slot: { icon: ChipIcon } | { initial: string; faceClassName?: string } | { logoUrls: string[]; fallback: ChipIcon; invertInDark?: boolean };
   disclosure?: boolean;
 };
 
@@ -82,7 +83,20 @@ export function composerPillBadge(pill: ComposerPill): ComposerBadge {
       return { kind: "computer", label: `@${pill.target}`, title, tone: "sky", slot: { icon: pill.target === "cloud" ? "cloud" : "monitor" } };
     case "session":
       return sessionReferenceBadge(pill.title);
+    case "personal-agent":
+      return personalAgentBadge(pill.name);
   }
+}
+
+export function personalAgentBadge(name: string): ComposerBadge {
+  const label = name.trim() || "Agent";
+  return {
+    kind: "personal-agent",
+    label,
+    title: `Agent: ${label}`,
+    tone: "sky",
+    slot: { initial: agentFaceLetter(label) || "@", faceClassName: agentFaceColor(label).className },
+  };
 }
 
 function openworkMarkSlot(): ComposerBadge["slot"] {
@@ -109,9 +123,9 @@ export function lineCount(text: string): number {
   return text ? text.split(/\r\n|\r|\n/).length : 0;
 }
 
-export function pastedTextBadge(lines: number): ComposerBadge {
+export function pastedTextBadge(lines: number, links = 0): ComposerBadge {
   return {
-    kind: "pasted", label: "Pasted text", meta: `${lines} line${lines === 1 ? "" : "s"}`,
+    kind: "pasted", label: "Pasted text", meta: `${lines} line${lines === 1 ? "" : "s"}${links ? ` · ${links} link${links === 1 ? "" : "s"}` : ""}`,
     title: "Pasted text", tone: "gray", slot: { icon: "lines" }, disclosure: true,
   };
 }
@@ -174,11 +188,15 @@ export function composerBadgeSlotClass(badge: ComposerBadge, showsLogo: boolean)
 function createBadgeSlotDom(badge: ComposerBadge) {
   const { slot: content } = badge;
   const logoUrls = "logoUrls" in content ? content.logoUrls : [];
-  const slot = span(composerBadgeSlotClass(badge, logoUrls.length > 0));
   if ("initial" in content) {
+    const className = content.faceClassName
+      ? `${COMPOSER_BADGE_SLOT_CLASS} rounded-full text-white ${content.faceClassName}`
+      : composerBadgeSlotClass(badge, false);
+    const slot = span(className);
     slot.textContent = content.initial;
     return slot;
   }
+  const slot = span(composerBadgeSlotClass(badge, logoUrls.length > 0));
   const icon = "icon" in content ? content.icon : content.fallback;
   if (logoUrls.length === 0) {
     slot.append(createChipIconDom(icon, "size-3"));
@@ -213,11 +231,28 @@ export function renderComposerBadgeDom(dom: HTMLElement, badge: ComposerBadge, d
   if (disclosure) dom.append(disclosure);
 }
 
-export function renderAttachmentFileChipDom(dom: HTMLElement, input: { filename: string; mime: string; bytes?: number }) {
+function shortenMiddle(value: string, limit: number) {
+  const characters = Array.from(value);
+  if (characters.length <= limit) return value;
+  const tail = Math.ceil((limit - 1) * 0.6);
+  return `${characters.slice(0, limit - 1 - tail).join("")}…${characters.slice(-tail).join("")}`;
+}
+
+export function shortenAttachmentPath(path: string, limit = 30) {
+  if (path.length <= limit) return path;
+  const [root, ...rest] = path.split("/");
+  if (rest.length < 2) return shortenMiddle(path, limit);
+  let kept = 1;
+  while (kept < rest.length - 1 && `${root}/…/${rest.slice(-kept - 1).join("/")}`.length <= limit) kept += 1;
+  return shortenMiddle(`${root}/…/${rest.slice(-kept).join("/")}`, limit);
+}
+
+export function renderAttachmentFileChipDom(dom: HTMLElement, input: { filename: string; mime: string; bytes?: number; path?: string }) {
   dom.className = ATTACHMENT_CHIP_CLASS;
   const icon = span(ATTACHMENT_CHIP_ICON_CLASS);
   icon.append(createChipIconDom(attachmentChipIcon(input.filename, input.mime), "size-4"));
   const text = span("min-w-0");
-  text.append(span(ATTACHMENT_CHIP_NAME_CLASS, input.filename), span(ATTACHMENT_CHIP_META_CLASS, attachmentChipMeta(input)));
+  const name = input.path ? shortenAttachmentPath(input.path) : input.filename;
+  text.append(span(ATTACHMENT_CHIP_NAME_CLASS, name), span(ATTACHMENT_CHIP_META_CLASS, attachmentChipMeta(input)));
   dom.replaceChildren(icon, text);
 }

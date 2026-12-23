@@ -17,6 +17,7 @@ export function registerOrgFeatureUsageRoutes<T extends { Variables: OrgRouteVar
   app.post(
     "/v1/org/feature-usage",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Report features the caller used",
       description: "Clients report features a member just used, from the place the feature is exercised, so platform admins can see who uses which feature. Only features that are on for the caller are recorded; unknown keys are ignored. Stores the member, feature and day only. Best effort: always answers ok.",

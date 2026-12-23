@@ -3,6 +3,12 @@
 {{- define "openwork-ee.headlessRunner" -}}
 {{- $defaults := fromYaml `
 enabled: false
+runtime: node
+workerd:
+  replicas: 2
+  bucket: ""
+  existingSecret: ""
+  activate: false
 image:
   repository: ghcr.io/different-ai/openwork-headless-runner
   tag: ""
@@ -14,6 +20,17 @@ secret:
   apiTokenKey: HEADLESS_API_TOKEN
   callbackTokenKey: HEADLESS_DEN_CALLBACK_TOKEN
   grantKey: HEADLESS_GRANT_KEY
+differently:
+  url: ""
+  organizationId: ""
+  projectId: ""
+  template: ""
+  portMode: native
+  contractCommit: ""
+  seedName: ""
+  seedVersion: ""
+  apiKeySecret: ""
+  apiKeyKey: HEADLESS_DIFFERENTLY_API_KEY
 persistence:
   enabled: false
   existingClaim: ""
@@ -87,11 +104,11 @@ http://{{ include "openwork-ee.fullname" . }}-headless-runner:8795
 {{- end -}}
 
 {{- define "openwork-ee.companions.validate" -}}
-{{- range $name, $allowed := dict "headlessRunner" (list "enabled" "image" "model" "secret" "persistence" "resources") "workbot" (list "enabled" "image" "publicUrl" "secret" "ingress" "resources") -}}
+{{- range $name, $allowed := dict "headlessRunner" (list "enabled" "image" "model" "secret" "persistence" "resources" "differently" "runtime" "workerd") "workbot" (list "enabled" "image" "publicUrl" "secret" "ingress" "resources" "httpRoute") -}}
 {{- $raw := get $.Values $name -}}
 {{- if hasKey $.Values $name -}}
 {{- include "openwork-ee.companions.fields" (dict "name" $name "value" $raw "allowed" $allowed) -}}
-{{- range $child, $fields := dict "image" (list "repository" "tag") "model" (list "protocol" "alias") "persistence" (list "enabled" "existingClaim" "size" "storageClass") "secret" (ternary (list "existingSecret" "apiTokenKey" "callbackTokenKey" "grantKey") (list "existingSecret" "sessionSecretKey") (eq $name "headlessRunner")) "ingress" (list "enabled" "className" "annotations" "tlsSecretName") -}}
+{{- range $child, $fields := dict "workerd" (list "bucket" "existingSecret" "replicas" "activate") "image" (list "repository" "tag") "model" (list "protocol" "alias") "differently" (list "url" "organizationId" "projectId" "template" "portMode" "contractCommit" "seedName" "seedVersion" "apiKeySecret" "apiKeyKey") "persistence" (list "enabled" "existingClaim" "size" "storageClass") "secret" (ternary (list "existingSecret" "apiTokenKey" "callbackTokenKey" "grantKey") (list "existingSecret" "sessionSecretKey") (eq $name "headlessRunner")) "ingress" (list "enabled" "className" "annotations" "tlsSecretName") -}}
 {{- if hasKey $raw $child -}}
 {{- include "openwork-ee.companions.fields" (dict "name" (printf "%s.%s" $name $child) "value" (get $raw $child) "allowed" $fields) -}}
 {{- end -}}
@@ -111,8 +128,18 @@ http://{{ include "openwork-ee.fullname" . }}-headless-runner:8795
 {{- if and (not (kindIs "invalid" $r.persistence.storageClass)) (not (kindIs "string" $r.persistence.storageClass)) -}}{{- fail "headlessRunner.persistence.storageClass must be null or a string" -}}{{- end -}}
 {{- end -}}
 {{- if and $w.enabled (not $r.enabled) -}}{{- fail "workbot.enabled requires headlessRunner.enabled; external runners are not supported by this chart interface" -}}{{- end -}}
+{{- if and $r.enabled $r.differently.url -}}
+{{- if not (has $r.differently.portMode (list "native" "gateway")) -}}{{- fail "headlessRunner.differently.portMode must be native or gateway" -}}{{- end -}}
+{{- if not $r.differently.apiKeyKey -}}{{- fail "headlessRunner.differently.apiKeyKey is required" -}}{{- end -}}
+{{- end -}}
 {{- if $r.enabled -}}
-{{- if not $r.persistence.enabled -}}{{- fail "headlessRunner.enabled requires headlessRunner.persistence.enabled (no ephemeral SQLite)" -}}{{- end -}}
+{{- if not (has $r.runtime (list "node" "workerd-staging" "workerd")) -}}{{- fail "headlessRunner.runtime must be node, workerd-staging or workerd" -}}{{- end -}}
+{{- if ne $r.runtime "node" -}}
+{{- if or (not (regexMatch "^[1-9][0-9]*$" (toString $r.workerd.replicas))) (lt (int $r.workerd.replicas) 2) -}}{{- fail "workerd requires at least two replicas" -}}{{- end -}}
+{{- if not (regexMatch `^s3://[a-z0-9][a-z0-9.-]+/[a-zA-Z0-9_-]+$` $r.workerd.bucket) -}}{{- fail "workerd requires a dedicated s3://bucket/prefix" -}}{{- end -}}
+{{- if has $r.workerd.existingSecret (list "" $r.secret.existingSecret $w.secret.existingSecret (include "openwork-ee.secretName" .)) -}}{{- fail "workerd requires a dedicated existingSecret" -}}{{- end -}}
+{{- if and (eq $r.runtime "workerd") (ne $r.workerd.activate true) -}}{{- fail "set headlessRunner.workerd.activate=true only after checking the staged fleet or for a new installation" -}}{{- end -}}
+{{- else if not $r.persistence.enabled -}}{{- fail "headlessRunner.enabled requires headlessRunner.persistence.enabled (no ephemeral SQLite)" -}}{{- end -}}
 {{- if ne (include "openwork-ee.gatewayEnabled" .) "true" -}}{{- fail "headlessRunner.enabled requires gateway.enabled=true for member-scoped model access" -}}{{- end -}}
 {{- if not (has $r.model.protocol (list "anthropic" "openai" "openai-responses")) -}}{{- fail "headlessRunner.model.protocol must be anthropic, openai or openai-responses" -}}{{- end -}}
 {{- if or (not (kindIs "string" $r.model.alias)) (not (regexMatch `^gwm_[0-7][0-9a-hjkmnp-tv-z]{25}_[0-7][0-9a-hjkmnp-tv-z]{25}_[0-7][0-9a-hjkmnp-tv-z]{25}$` $r.model.alias)) -}}{{- fail "headlessRunner.model.alias must be an explicit configured Gateway model alias (gwm_...)" -}}{{- end -}}

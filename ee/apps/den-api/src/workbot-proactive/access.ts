@@ -4,23 +4,24 @@ import type { DenTypeId } from "@openwork-ee/utils/typeid"
 import { readWorkbotProactiveSettings, type WorkbotProactiveSettings } from "@openwork/types/den/workbot-proactive"
 import { db } from "../db.js"
 import { env } from "../env.js"
-import { organizationFeatureEnabled } from "../features.js"
 import { headlessRunnerConfig } from "../headless-runner/client.js"
 import { workbotOrigin } from "../workbot/config.js"
 import { listOrganizationsWithTeamAgents, resolveMemberWorkbotSettings } from "../workbot/team-settings.js"
 
 export async function proactiveAllowed(organizationId: string, userId?: string) {
   if (workbotOrigin() === null) return false
+  const { standardProcessingAllowed } = await import("../restricted-processing.js")
+  if (!await standardProcessingAllowed(organizationId)) return false
   if (!userId) return true
   return (await resolveMemberWorkbotSettings({ organizationId, userId })).enabled
 }
 
-export async function agentCheckGateAllowed(organizationId: string, userId?: string) {
-  return organizationFeatureEnabled(organizationId, "workbotAgentCheckGate", userId ? { userId } : {})
+export async function agentCheckGateAllowed(_organizationId: string, _userId?: string) {
+  return env.features.deployment === "cloud"
 }
 
-export async function agentSendCheckAllowed(organizationId: string, userId?: string) {
-  return organizationFeatureEnabled(organizationId, "workbotAgentSendCheck", userId ? { userId } : {})
+export async function agentSendCheckAllowed(_organizationId: string, _userId?: string) {
+  return env.features.deployment === "cloud"
 }
 
 export function agentEvaluationModelReady() {

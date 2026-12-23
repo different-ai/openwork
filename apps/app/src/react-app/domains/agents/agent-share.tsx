@@ -21,7 +21,7 @@ export function canChangeShare(actor: PersonalAgentRole, current: PersonalAgentR
 
 type ShareChange = { memberId: string; role: PersonalAgentShareRole | null };
 
-export function AgentShare({ agent, runtime }: { agent: PersonalAgentDetail; runtime: AgentsRuntime }) {
+export function AgentShare({ agent, runtime, triggerClassName }: { agent: PersonalAgentDetail; runtime: AgentsRuntime; triggerClassName?: string }) {
   const [open, setOpen] = useState(false);
   const [adding, setAdding] = useState(false);
   const { client, organizationId } = runtime;
@@ -58,7 +58,7 @@ export function AgentShare({ agent, runtime }: { agent: PersonalAgentDetail; run
 
   return (
     <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setAdding(false); }}>
-      <PopoverTrigger render={<Button variant="outline" size="sm" />}>
+      <PopoverTrigger render={<Button variant="outline" size="sm" className={triggerClassName} />}>
         <UserPlus aria-hidden="true" />{t("agents.share_button")}
       </PopoverTrigger>
       <PopoverContent align="end" className="w-96 gap-3 rounded-2xl">

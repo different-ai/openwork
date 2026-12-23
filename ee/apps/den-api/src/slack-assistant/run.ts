@@ -21,6 +21,7 @@ export const checkpointSchema = z.object({
   recipientUserId: z.string().optional(),
   recipientTeamId: z.string().optional(),
   finalStatus: z.enum(["active", "suspended"]).default("active"),
+  runnerError: z.string().optional(),
   startedAt: z.number().optional(),
   stillWorkingShown: z.boolean().default(false),
   quiet: z.boolean().default(false),
@@ -44,6 +45,16 @@ export const checkpointSchema = z.object({
   reported: z.array(z.string()).default([]),
   watchUntil: z.number().optional(),
   cloudCodingContinuation: z.object({ approvalId: z.string(), memberId: z.string() }).optional(),
+  agentChannel: z.object({
+    agentId: z.string(),
+    agentName: z.string(),
+    displayName: z.string(),
+    turnId: z.string(),
+    brief: z.string(),
+    organizationRules: z.string(),
+    computer: z.boolean(),
+    mcpScopes: z.array(z.string()),
+  }).optional(),
 })
 export type Checkpoint = z.infer<typeof checkpointSchema>
 
@@ -282,6 +293,7 @@ export async function advanceSlackRun(input: RunInput): Promise<Step> {
       if (!read.ok) return read.error === "unknown_session" ? startInFreshSession(input, cp) : retryLater(read, cp)
       const snapshot = read.snapshot
       if (snapshot.terminalError) {
+        cp.runnerError = snapshot.terminalError.code
         await appendText(input.slack, cp, failureText(snapshot.terminalError), now)
         cp.finalStatus = "suspended"
         cp.phase = "finish"
@@ -301,6 +313,7 @@ export async function advanceSlackRun(input: RunInput): Promise<Step> {
       const snapshot = read.snapshot
       if (cp.workbot) await noteBackground(input, cp, snapshot)
       if (snapshot.terminalError) {
+        cp.runnerError = snapshot.terminalError.code
         await appendText(input.slack, cp, failureText(snapshot.terminalError), now)
         cp.finalStatus = "suspended"
         cp.phase = "finish"
@@ -565,6 +578,7 @@ async function applyReply(input: RunInput, cp: Checkpoint, snapshot: SlackRunSna
     await input.persist?.(cp)
   }
   if (snapshot.terminalError) {
+    cp.runnerError = snapshot.terminalError.code
     await appendText(input.slack, cp, `\n\n${failureText(snapshot.terminalError)}`, now)
     cp.finalStatus = "suspended"
     cp.phase = "finish"
@@ -712,6 +726,7 @@ async function startInFreshSession(input: { clearSession: () => Promise<void>; p
   await input.clearSession()
   cp.sessionId = undefined
   cp.phase = "create"
+  cp.runnerError = undefined
   cp.sentText = ""
   cp.steps = {}
   cp.liveStep = undefined

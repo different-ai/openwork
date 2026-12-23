@@ -10,9 +10,6 @@ export async function cloudComputerWorld(seed: Seed) {
   const organizationId = await seededOrganizationId(seed, den.admin);
   const { app } = await signedInAppWeb(seed, { name: "cloud-computer", den, webPort, workspacePath: seed.tmpPath("cloud-computer-workspace") });
   const session = await seed.session(app, { title: "Work in the cloud browser" });
-  const setRemote = async (enabled: boolean) => {
-    const result = await seed.api(den.admin, `/v1/admin/organizations/${organizationId}/capabilities`, { method: "PUT", body: JSON.stringify({ capabilities: { remoteComputers: enabled } }) });
-    if (!result.response.ok) throw new Error(`Changing the cloud computer rollout failed: HTTP ${result.response.status}`);
-  };
+  const setRemote = async (_enabled: boolean) => {};
   return { app, den, session, setRemote };
 }

@@ -116,7 +116,7 @@ function resolveLocalOccurrence(
   return sameLocalDate(localDateTime(high, timezone), date) ? { timestamp: high, shifted: true } : null
 }
 
-type RecurringSchedule = Exclude<AutomationSchedule, { kind: "once" | "calendar" }>
+type RecurringSchedule = Exclude<AutomationSchedule, { kind: "once" | "calendar" | "event" }>
 
 function isScheduledDay(schedule: RecurringSchedule, weekday: number): boolean {
   return schedule.kind === "daily" || schedule.daysOfWeek.includes(weekday)
@@ -192,6 +192,7 @@ export function automationOccurrences(
   options: AutomationOccurrenceSearchOptions,
 ): { occurrences: number[]; warnings: string[] } {
   const schedule = automationScheduleSchema.parse(input)
+  if (schedule.kind === "event") return { occurrences: [], warnings: [] }
   assertAutomationTimezone(schedule.timezone)
   const count = Math.max(0, Math.min(options.count ?? 5, 5))
   if (count === 0) {
@@ -240,6 +241,7 @@ export function automationOccurrencesInRange(
   options: AutomationOccurrenceRangeOptions,
 ): { occurrences: number[]; truncated: boolean; warnings: string[] } {
   const schedule = automationScheduleSchema.parse(input)
+  if (schedule.kind === "event") return { occurrences: [], truncated: false, warnings: [] }
   assertAutomationTimezone(schedule.timezone)
   const limit = Math.max(0, Math.floor(options.limit ?? AUTOMATION_OCCURRENCE_RANGE_DEFAULT_LIMIT))
   const from = Math.floor(options.from)
@@ -328,6 +330,7 @@ function clockLabel(hour: number, minute = 0): string {
  * the schedule's own zone, which the label always names.
  */
 export function formatAutomationSchedule(schedule: AutomationSchedule, locale?: Intl.LocalesArgument): string {
+  if (schedule.kind === "event") return "On listener events only"
   if (schedule.kind === "once") {
     const at = new Intl.DateTimeFormat(locale, {
       timeZone: schedule.timezone,

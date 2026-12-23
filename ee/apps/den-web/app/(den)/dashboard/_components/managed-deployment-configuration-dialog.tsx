@@ -114,7 +114,7 @@ export function ConfigurationChangeForm({ deployment, draft, onDraft, planned, a
           {fixedConfigurationRows(deployment).map((row) => (
             <div key={row.field} className="flex min-h-10 items-center justify-between gap-4 border-b border-gray-100 py-2 last:border-b-0" data-field={row.field}>
               <dt className="shrink-0 text-gray-500">{row.label}</dt>
-              <dd className="flex min-w-0 items-center gap-2 text-right text-gray-700 [overflow-wrap:anywhere]">{row.value}<LockKeyhole aria-hidden className="size-4 shrink-0 text-gray-400" /></dd>
+              <dd className="flex min-w-0 items-center gap-2 text-right text-gray-700 [overflow-wrap:anywhere]">{row.value}<LockKeyhole aria-hidden className="size-4 shrink-0 text-[color:var(--dls-text-secondary)]" /></dd>
             </div>
           ))}
         </dl>

@@ -18,6 +18,7 @@ const deprecatedSkillHubResponse = {
 
 function deprecatedSkillHubRoute(summary: string) {
   return describeRoute({
+    "x-mcp": false,
     tags: ["Deprecated"],
     security: [],
     deprecated: true,

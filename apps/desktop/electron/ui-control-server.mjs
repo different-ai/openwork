@@ -22,9 +22,9 @@ export function createUiControlServer({
   computerProgram = undefined,
   computerScript = undefined,
   redactPrivate = undefined,
-  terminalBlock = undefined,
   privateValueUse = undefined,
   privateValuesOn = undefined,
+  privateValueSources = undefined,
 }) {
   let uiControlServer = null;
   let uiControlDiscoveryPath = null;
@@ -206,9 +206,12 @@ export function createUiControlServer({
           sendJsonResponse(response, 200, { ok: true, ...await redactPrivate(texts) });
           return;
         }
-        // Whether private values are on for this person, so the engine offers the tool only then.
         if (request.method === "POST" && url.pathname === "/private/state") {
-          sendJsonResponse(response, 200, { ok: true, enabled: typeof privateValuesOn === "function" && typeof privateValueUse === "function" && await privateValuesOn() === true });
+          const enabled = typeof privateValuesOn === "function" && typeof privateValueUse === "function" && await privateValuesOn() === true;
+          // The commands the person asked to remember as sources, so the agent can name one in a later chat. Each
+          // still shows its card; nothing here is a value.
+          const sources = enabled && typeof privateValueSources === "function" ? await privateValueSources().catch(() => []) : [];
+          sendJsonResponse(response, 200, { ok: true, enabled, ...(sources.length ? { sources } : {}) });
           return;
         }
         // Private values given to one program or one https request. The values are fetched, used and replaced in
@@ -218,13 +221,6 @@ export function createUiControlServer({
           const controller = new AbortController();
           response.once("close", () => { if (!response.writableEnded) controller.abort(); });
           sendJsonResponse(response, 200, await privateValueUse(await readJsonRequestBody(request), { signal: controller.signal }));
-          return;
-        }
-        // Whether the organization keeps password managers out of the agent's own terminal. The engine asks before
-        // it runs a command that names one.
-        if (request.method === "POST" && url.pathname === "/private/terminal") {
-          if (typeof terminalBlock !== "function") { sendJsonResponse(response, 200, { ok: true, blocked: false }); return; }
-          sendJsonResponse(response, 200, { ok: true, ...await terminalBlock() });
           return;
         }
         sendJsonResponse(response, 404, { ok: false, error: "Not found" });

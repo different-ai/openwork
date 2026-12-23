@@ -180,16 +180,19 @@ export function readGmailDraftIds(text: string): { draftId: string | null; messa
   }
 }
 
+function gmailMailboxPath(accountEmail?: string): string {
+  const email = accountEmail?.trim()
+  return email ? `u/0/?authuser=${encodeURIComponent(email)}` : "u/0/"
+}
+
 export function gmailDraftUrl(messageId: string | null, accountEmail?: string): string | null {
   if (!messageId) return null
-  const mailbox = accountEmail ? `u/?authuser=${encodeURIComponent(accountEmail)}` : "u/0/"
-  return `https://mail.google.com/mail/${mailbox}#drafts?compose=${encodeURIComponent(messageId)}`
+  return `https://mail.google.com/mail/${gmailMailboxPath(accountEmail)}#drafts?compose=${encodeURIComponent(messageId)}`
 }
 
 export function gmailThreadUrl(threadId: string | null | undefined, accountEmail?: string): string | null {
   if (!threadId) return null
-  const mailbox = accountEmail ? `u/?authuser=${encodeURIComponent(accountEmail)}` : "u/0/"
-  return `https://mail.google.com/mail/${mailbox}#all/${encodeURIComponent(threadId)}`
+  return `https://mail.google.com/mail/${gmailMailboxPath(accountEmail)}#all/${encodeURIComponent(threadId)}`
 }
 
 export function buildGmailDraftRaw(input: { to: string; cc?: string; bcc?: string; subject: string; body: string; quote?: GmailDraftQuote; headers?: { name: string; value: string }[]; attachments?: GmailDraftAttachment[] }): string {

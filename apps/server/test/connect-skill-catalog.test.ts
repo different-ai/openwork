@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  invalidateOpenWorkConnectSkillCatalogCache,
   readOpenWorkConnectSkillContent,
   readOpenWorkConnectSkillContents,
   readOpenWorkConnectSkillIndex,
@@ -271,5 +272,40 @@ describe("incremental sync with Den", () => {
     expect(await readOpenWorkConnectSkillSource(config, crmUrl, fetcher)).toBeNull();
     // Only skills the index lists.
     expect(await readOpenWorkConnectSkillSource(config, "skill://other/SKILL.md", fetcher)).toBeNull();
+  });
+
+  test("force refresh is rate-limited inside 30s and cache invalidation picks up newly published skills", async () => {
+    const state = { revision: "r1", skills: [skill("crm-sync", crmUrl, crmBody)], bodies: {} };
+    const den = syncDen(state);
+    expect((await readOpenWorkConnectSkillIndex(config, den.fetcher)).skills.map(entry => entry.name)).toEqual(["crm-sync"]);
+    expect(den.count("resources/read", "skill://index.json")).toBe(1);
+
+    // Publish a new skill without advancing the clock past the 30s cache TTL.
+    state.revision = "r2";
+    state.skills = [skill("crm-sync", crmUrl, crmBody), skill("notes", notesUrl, notesBody)];
+    expect((await readOpenWorkConnectSkillIndex(config, den.fetcher)).skills.map(entry => entry.name)).toEqual(["crm-sync"]);
+    expect(den.count("resources/read", "skill://index.json")).toBe(1);
+
+    // First forced read bypasses the 30s cache and merges the incremental diff immediately.
+    expect((await readOpenWorkConnectSkillIndex(config, den.fetcher, { force: true })).skills.map(entry => entry.name)).toEqual(["crm-sync", "notes"]);
+    expect(den.count("resources/read", "skill://index.json")).toBe(2);
+
+    // A back-to-back forced read inside the 30s cooldown is rate-limited and reuses the fresh cache.
+    state.revision = "r3";
+    state.skills = [skill("notes", notesUrl, notesBody)];
+    expect((await readOpenWorkConnectSkillIndex(config, den.fetcher, { force: true })).skills.map(entry => entry.name)).toEqual(["crm-sync", "notes"]);
+    expect(den.count("resources/read", "skill://index.json")).toBe(2);
+
+    // Explicit cache invalidation clears the cooldown and forces the next read to query Den immediately.
+    invalidateOpenWorkConnectSkillCatalogCache();
+    expect((await readOpenWorkConnectSkillIndex(config, den.fetcher)).skills.map(entry => entry.name)).toEqual(["notes"]);
+    expect(den.count("resources/read", "skill://index.json")).toBe(3);
+
+    // After the 30s forced-refresh cooldown elapses, force: true can bypass cache again.
+    state.revision = "r4";
+    state.skills = [skill("crm-sync", crmUrl, crmBody)];
+    later(30_000);
+    expect((await readOpenWorkConnectSkillIndex(config, den.fetcher, { force: true })).skills.map(entry => entry.name)).toEqual(["crm-sync"]);
+    expect(den.count("resources/read", "skill://index.json")).toBe(4);
   });
 });

@@ -6,13 +6,15 @@ import { runInNewContext } from "node:vm";
 import { test } from "node:test";
 import { fetchFiniteDesktopHttp } from "./finite-http-fetch.mjs";
 import { createDesktopTransferRegistry } from "./binary-transfer.mjs";
+import { fetchAgentContextDiagnosticsResponse } from "./agent-context-diagnostics-fetch.mjs";
 
-async function mainFetchHandler(desktopTransfers, fetcher = fetchFiniteDesktopHttp) {
+async function mainFetchHandler(desktopTransfers, fetcher = fetchFiniteDesktopHttp, externalFetch = noExternal) {
   const source = await readFile(new URL("./main.mjs", import.meta.url), "utf8");
   const match = source.match(/"__fetch": (async \(event, \.\.\.args\) => \{[\s\S]*?\n  \}),\n  "__cancelTransfer"/);
   assert.ok(match, "Main finite-fetch handler must be exercised, not a copied cancellation policy");
   return runInNewContext(`(${match[1]})`, {
-    fetchFiniteDesktopHttp: fetcher, electronNet: { fetch: noExternal }, desktopTransfers, URL, AbortSignal,
+    fetchFiniteDesktopHttp: fetcher, fetchAgentContextDiagnosticsResponse, electronNet: { fetch: externalFetch },
+    desktopTransfers, URL, AbortSignal, Uint8Array,
   });
 }
 
@@ -27,6 +29,48 @@ async function listen(handler) {
   } };
 }
 const noExternal = () => { throw new Error("Loopback must not use Chromium"); };
+
+test("main transports remote binary downloads and uploads as cloneable bytes", async () => {
+  const fixtures = [
+    ["image/png", [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]],
+    ["application/pdf", [0x25, 0x50, 0x44, 0x46, 0x2d]],
+  ];
+  const url = "https://workspace.example.test/files/raw";
+  for (const [contentType, signature] of fixtures) {
+    const bytes = Uint8Array.from([...signature, 0x00, ...Array.from({ length: 128 }, (_, i) => 0x80 + i)]);
+    const handler = await mainFetchHandler(createDesktopTransferRegistry(), fetchFiniteDesktopHttp, async (target, init) => {
+      assert.equal(target, url);
+      assert.equal(init.method, "POST");
+      assert.deepEqual(init.body, bytes);
+      return new Response(bytes, { status: 206, statusText: "Partial Content", headers: { "content-type": contentType } });
+    });
+    const result = structuredClone(await handler({}, url, structuredClone({ method: "POST", body: bytes })));
+    assert.equal(result.status, 206);
+    assert.equal(result.statusText, "Partial Content");
+    assert.deepEqual(result.headers, [["content-type", contentType]]);
+    assert.ok(result.body instanceof Uint8Array);
+    assert.deepEqual(result.body, bytes);
+  }
+});
+
+test("main preserves null and zero-length bodies without changing diagnostics text", async () => {
+  const url = "https://workspace.example.test/files/raw";
+  for (const status of [204, 205, 304]) {
+    const handler = await mainFetchHandler(createDesktopTransferRegistry(), fetchFiniteDesktopHttp, async () => new Response(null, { status }));
+    const result = await handler({}, url);
+    assert.equal(result.status, status);
+    assert.equal(result.body, null);
+  }
+  const empty = await mainFetchHandler(createDesktopTransferRegistry(), fetchFiniteDesktopHttp, async () => new Response(new Uint8Array()));
+  assert.deepEqual((await empty({}, url)).body, new Uint8Array());
+
+  const diagnostics = await mainFetchHandler(createDesktopTransferRegistry(), fetchFiniteDesktopHttp, async (_target, init) => {
+    assert.equal(init.redirect, "error");
+    return Response.json({ label: "résumé" });
+  });
+  const result = await diagnostics({}, url, { agentContextDiagnostics: { deadlineAtMs: Date.now() + 5_000 } });
+  assert.equal(result.body, '{"label":"résumé"}');
+});
 
 test("finite loopback GET and PATCH preserve authentication, directory, body and HTTP error without retries", async () => {
   const requests = [];
@@ -81,7 +125,7 @@ test("main permission replies preserve once/always/reject bodies and HTTP failur
         headers: { Authorization: "Bearer fixture-only", "x-opencode-directory": "/fixture/a", "Content-Type": "application/json" },
       });
       assert.equal(response.status, reply === "reject" ? 409 : 200);
-      assert.equal(response.body, "true");
+      assert.deepEqual(response.body, new TextEncoder().encode("true"));
       assert.equal(requests.at(-1).body, body);
       assert.equal(requests.at(-1).method, "POST");
       assert.equal(requests.at(-1).url, path);
@@ -228,6 +272,26 @@ for (const phase of ["headers", "body"]) {
     } finally { registry.cancel(owner, "permission"); await server.close(); }
   });
 }
+
+test("main's deadline still aborts while buffering a binary response", { timeout: 5_000 }, async () => {
+  const headersReceived = Promise.withResolvers();
+  const closed = Promise.withResolvers();
+  const server = await listen((_request, response) => {
+    response.once("close", closed.resolve);
+    response.writeHead(200, { "content-type": "image/png" });
+    response.write(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  });
+  try {
+    const handler = await mainFetchHandler(createDesktopTransferRegistry(), async (...args) => {
+      const response = await fetchFiniteDesktopHttp(...args);
+      headersReceived.resolve();
+      return response;
+    });
+    const rejected = assert.rejects(handler({}, server.url, { timeoutMs: 500 }), { name: "TimeoutError" });
+    await rejected;
+    await Promise.all([headersReceived.promise, closed.promise]);
+  } finally { await server.close(); }
+});
 
 test("remote, lookalike loopback, and HTTPS retain the exact Chromium fetch and its trust policy", async () => {
   for (const method of ["PATCH", "POST"]) for (const url of ["https://127.0.0.1/permission/per_1/reply", "https://localhost/permission/per_1/reply", "https://example.invalid/permission/per_1/reply", "http://127.0.0.1.example.invalid/permission/per_1/reply", "http://localhost.example.invalid/permission/per_1/reply", "http://192.168.1.1/permission/per_1/reply"]) {

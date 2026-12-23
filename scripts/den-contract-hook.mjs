@@ -9,6 +9,7 @@ export function isContractInput(path) {
     || /^ee\/packages\/[^/]+\/(src\/|package\.json$)/.test(path)
     || path.startsWith("packages/types/src/")
     || path.startsWith("packages/features/src/")
+    || path.startsWith("packages/agent-rules/src/")
     || path.startsWith("packages/mcp-apps/")
     || path.startsWith("packages/sdk/script/")
     || path.startsWith("scripts/den-contract")

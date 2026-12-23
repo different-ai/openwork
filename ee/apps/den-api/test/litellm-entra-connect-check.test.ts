@@ -121,3 +121,14 @@ test("connectCallbackPage renders verified detail and escaped warning notice whe
   assert.match(warned, /Missing &lt;model&gt; access\./)
   assert.doesNotMatch(warned, /<model>/)
 })
+
+test("connectCallbackPage shows the connector's logo only for a public service URL", () => {
+  const withLogo = connectCallbackPage({ ok: true, name: "Example", serviceUrl: "https://mcp.example.com/mcp" })
+  assert.match(withLogo, /class="status-icon has-logo"/)
+  assert.match(withLogo, /favicons\?sz=64&amp;domain=example\.com"/)
+  assert.match(withLogo, /referrerpolicy="no-referrer"/)
+
+  for (const serviceUrl of [undefined, null, "http://localhost:3000/mcp", "http://10.0.0.4/mcp", "https://tools.local/mcp", "not-a-url"]) {
+    assert.doesNotMatch(connectCallbackPage({ ok: true, name: "Example", serviceUrl }), /<img/)
+  }
+})

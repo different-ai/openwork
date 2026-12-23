@@ -1,3 +1,4 @@
+import { dashboardHost } from "./dashboard-host";
 import { workflowRunPreviewSchema, type WorkflowRunPreview } from "@openwork/types/workflows";
 import { seatPlanQuoteSchema, type SeatPlanQuote } from "@openwork/types/den/billing-plans";
 import { denApiCredentials, denBrowserEndpoint, isSameOriginBrowserRequest } from "./den-api-origin";
@@ -99,8 +100,19 @@ export type WorkflowRun = {
 type PosthogClient = {
   capture?: (eventName: string, properties?: Record<string, unknown>) => void;
   identify?: (distinctId: string, properties?: Record<string, unknown>) => void;
+  alias?: (alias: string, original?: string) => unknown;
   reset?: () => void;
+  has_opted_out_capturing?: () => boolean;
 };
+
+export function authAnalyticsEnabled() {
+  if (typeof window === "undefined") return false;
+  try {
+    return Boolean(window.posthog?.capture) && !window.posthog?.has_opted_out_capturing?.();
+  } catch {
+    return false;
+  }
+}
 
 declare global {
   interface Window {
@@ -111,6 +123,7 @@ declare global {
 export const PENDING_SOCIAL_SIGNUP_STORAGE_KEY = "openwork:web:pending-social-signup";
 export const AUTH_TOKEN_STORAGE_KEY = "openwork:web:auth-token";
 export const PENDING_AUTH_INTENT_STORAGE_KEY = "openwork:web:pending-auth-intent";
+export const LINKED_LANDING_VISITOR_STORAGE_KEY = "openwork:web:linked-landing-visitor";
 export const DEFAULT_AUTH_NAME = "OpenWork User";
 export const WORKSPACE_REAUTH_SECURITY_MESSAGE = "For security, confirm it's you before changing workspace settings.";
 
@@ -165,6 +178,20 @@ export function identifyPosthogUser(user: AuthUser) {
       email: user.email,
       name: user.name ?? undefined
     });
+  } catch {
+  }
+
+  linkLandingVisitor(user.id);
+}
+
+function linkLandingVisitor(userId: string) {
+  try {
+    const landingVisitorId = readWebAcquisition().landing_visitor_id;
+    if (!landingVisitorId || landingVisitorId === userId) return;
+    if (!window.posthog?.alias || window.posthog.has_opted_out_capturing?.()) return;
+    if (window.sessionStorage.getItem(LINKED_LANDING_VISITOR_STORAGE_KEY) === landingVisitorId) return;
+    window.sessionStorage.setItem(LINKED_LANDING_VISITOR_STORAGE_KEY, landingVisitorId);
+    window.posthog.alias(landingVisitorId, userId);
   } catch {
   }
 }
@@ -475,6 +502,17 @@ export async function requestResponse(path: string, init: RequestInit = {}, time
     headers.set("Content-Type", "application/json");
   }
 
+  const host = dashboardHost();
+  if (host) {
+    try {
+      return await host.request(path, { ...init, headers }, timeoutMs);
+    } catch (error) {
+      if (error instanceof Error && error.name === "TimeoutError") throw new DenRequestTimeoutError(timeoutMs, error);
+      if (init.signal?.aborted && error instanceof Error && error.name === "AbortError") throw new DenRequestCanceledError(error);
+      throw error;
+    }
+  }
+
   if (!headers.has("Authorization") && !path.startsWith("/api/auth/") && typeof window !== "undefined") {
     const token = window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY)?.trim() ?? "";
     if (token) headers.set("Authorization", "Bearer " + token);
@@ -485,8 +523,13 @@ export async function requestResponse(path: string, init: RequestInit = {}, time
     headers.set(ORG_SCOPE_HEADER, orgScope);
   }
 
-  const shouldAttachTimeout = !init.signal && timeoutMs > 0;
+  const shouldAttachTimeout = timeoutMs > 0;
   const timeoutController = shouldAttachTimeout ? new AbortController() : null;
+  const cancel = () => timeoutController?.abort();
+  if (timeoutController && init.signal) {
+    if (init.signal.aborted) cancel();
+    else init.signal.addEventListener("abort", cancel, { once: true });
+  }
   let didReachDashboardDeadline = false;
   const timeoutHandle = timeoutController
     ? setTimeout(() => {
@@ -505,7 +548,7 @@ export async function requestResponse(path: string, init: RequestInit = {}, time
       ...init,
       headers,
       credentials: init.credentials ?? denApiCredentials(endpoint, path),
-      signal: init.signal ?? timeoutController?.signal
+      signal: timeoutController?.signal ?? init.signal
     });
     if (path === "/v1/me" && response.status === 401 && typeof window !== "undefined") {
       await fetch("/api/auth/clear-session-cookie", {
@@ -522,6 +565,7 @@ export async function requestResponse(path: string, init: RequestInit = {}, time
     }
     throw error;
   } finally {
+    init.signal?.removeEventListener("abort", cancel);
     if (timeoutHandle) {
       clearTimeout(timeoutHandle);
     }

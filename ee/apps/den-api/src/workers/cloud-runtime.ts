@@ -2,32 +2,56 @@ import {
   createCloudRuntimeOrchestrator,
   type CloudRuntimeOrchestrator,
   type CloudRuntimeOrchestratorConfig,
+  type ProvisionMachine,
   type RuntimeInstanceStore,
 } from "@openwork-ee/cloud-runtime/orchestrator"
 import type { ProviderEndpointKind, SandboxProvider } from "@openwork/sandbox"
 import { createDaytonaProvider, DAYTONA_PROVIDER_ID } from "@openwork/sandbox-daytona"
+import { createFreestyleProvider } from "@openwork/sandbox-freestyle"
+import { COMPUTER_SIZES, type ComputerSize } from "@openwork/types/den/computer-sizes"
 import { env } from "../env.js"
 import { appLogger } from "../observability/logger.js"
 import { createDatabaseRuntimeInstanceStore } from "./cloud-runtime-store.js"
 
 export type CloudRuntimeProviderId = typeof env.provisionerMode
 
+export type CloudComputerSizeMachines = Partial<Record<ComputerSize, ProvisionMachine>>
+
+function daytonaSizeMachines(): CloudComputerSizeMachines {
+  const machines: CloudComputerSizeMachines = {}
+  for (const size of COMPUTER_SIZES) {
+    const configured = env.daytona.sizes[size]
+    const resources = configured.cpu !== undefined && configured.memory !== undefined && configured.disk !== undefined
+      ? { cpu: configured.cpu, memoryGb: configured.memory, diskGb: configured.disk }
+      : undefined
+    if (configured.snapshot) {
+      machines[size] = { image: { id: configured.snapshot, version: configured.snapshot }, ...(resources ? { resources } : {}) }
+    } else if (!env.daytona.snapshot && resources) {
+      machines[size] = { resources }
+    }
+  }
+  return machines
+}
+
 const providers: Record<string, {
   credentialConfigured: () => boolean
   imageVersion: () => string | null
+  sizeMachines: () => CloudComputerSizeMachines
   endpointKind: ProviderEndpointKind
   create: () => SandboxProvider
 }> = {
   [DAYTONA_PROVIDER_ID]: {
     credentialConfigured: () => Boolean(env.daytona.apiKey?.trim()),
     imageVersion: () => env.daytona.snapshot ?? null,
+    sizeMachines: daytonaSizeMachines,
     endpointKind: "signed-expiring",
     create: () => createDaytonaProvider({
       apiKey: env.daytona.apiKey ?? "",
       apiUrl: env.daytona.apiUrl,
       target: env.daytona.target,
       snapshot: env.daytona.snapshot ?? null,
-      ...(env.daytona.sandboxClass === "linux-vm" ? { platform: { os: "linux", isolation: "microvm" }, supportsPause: true } : {}),
+      platform: { os: "linux", isolation: env.daytona.sandboxClass === "linux-vm" ? "microvm" : "container" },
+      ...(env.daytona.sandboxClass === "linux-vm" ? { supportsPause: true } : {}),
       ...(env.daytona.sandboxClass === "linux-vm" && env.daytona.autoDeleteInterval > 0 ? { idleRetentionMinutes: env.daytona.autoDeleteInterval } : {}),
       image: env.daytona.image,
       resources: {
@@ -127,6 +151,14 @@ export function endpointKindForProvider(providerId: string): ProviderEndpointKin
   return entry ? entry.endpointKind : "stable"
 }
 
+export function cloudToolProvider(providerId: string) {
+  if (providerId === "freestyle" && env.cloudChatFreestyleApiKey) {
+    return createFreestyleProvider({ apiKey: env.cloudChatFreestyleApiKey, snapshot: "", firewall: { rules: [] } })
+  }
+  if (providerId !== env.provisionerMode || !cloudRuntimeAvailable()) return null
+  return providers[providerId].create()
+}
+
 export function getCloudRuntime(): CloudRuntimeOrchestrator {
   if (cachedRuntime) return cachedRuntime
   const entry = providers[env.provisionerMode]
@@ -145,7 +177,40 @@ export function getCloudRuntime(): CloudRuntimeOrchestrator {
   return cachedRuntime
 }
 
-export function currentCloudImageVersion(options: CloudRuntimeAvailabilityOptions = {}) {
+let sizeMachinesOverride: CloudComputerSizeMachines | null = null
+
+export function setCloudComputerSizeMachinesForTest(machines: CloudComputerSizeMachines | null) {
+  sizeMachinesOverride = machines
+}
+
+export function cloudComputerSizeMachines(options: CloudRuntimeAvailabilityOptions = {}): CloudComputerSizeMachines {
+  if (sizeMachinesOverride) return sizeMachinesOverride
   const entry = providers[options.provisionerMode ?? env.provisionerMode]
-  return entry ? entry.imageVersion() : null
+  return entry ? entry.sizeMachines() : {}
+}
+
+export class CloudComputerSizeUnavailableError extends Error {
+  readonly size: ComputerSize
+
+  constructor(size: ComputerSize) {
+    super(`Computer size ${size} is not configured on this deployment`)
+    this.name = "CloudComputerSizeUnavailableError"
+    this.size = size
+  }
+}
+
+export function cloudComputerSizeMachine(size: ComputerSize | null | undefined): ProvisionMachine | undefined {
+  if (!size) return undefined
+  const machine = cloudComputerSizeMachines()[size]
+  if (!machine) throw new CloudComputerSizeUnavailableError(size)
+  return machine
+}
+
+export function currentCloudImageVersion(options: CloudRuntimeAvailabilityOptions & { size?: ComputerSize | null } = {}) {
+  const entry = providers[options.provisionerMode ?? env.provisionerMode]
+  const deploymentVersion = entry ? entry.imageVersion() : null
+  if (!options.size) return deploymentVersion
+  const machine = cloudComputerSizeMachines(options)[options.size]
+  if (!machine) return null
+  return machine.image?.version ?? deploymentVersion
 }

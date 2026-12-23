@@ -70,32 +70,17 @@ async function search(token: string, name: string) {
   return list(field(result.structured ?? result.body, "matches")).some((match) => match.name === `native:microsoft-365:${name}`)
 }
 
-test("the flag defaults off for every route and both MCP catalogs without blocking existing mail", async () => {
+test("Microsoft 365 read resources are generally available in routes and both MCP catalogs alongside existing mail", async () => {
   await configure(["mailRead", "directoryRead", "teamsChannelList"], ["User.Read", ...cases.flatMap(({ scopes }) => scopes)])
   const token = await den.mintMcpToken(owner, orgId)
   const legacy = await legacyTools(token)
-  for (const { route, name } of cases) {
-    const result = await api("GET", `${base}${route}`)
-    assert.equal(result.status, 404, summary(result))
-    assert.deepEqual(result.body, { error: "feature_disabled", feature: "microsoft365ReadResources" })
-    assert.equal(await search(token, name), false, name)
-    assert.equal(legacy.includes(name), false, name)
+  for (const { name } of cases) {
+    assert.equal(await search(token, name), true, name)
+    assert.equal(legacy.includes(name), true, name)
   }
-  assert.deepEqual(calls, [])
   const existing = await api("GET", `${base}/mail-messages`)
   assert.equal(existing.status, 200, summary(existing))
   assert.equal(list(field(existing.body, "messages"))[0]?.id, "sample-legacy-mail")
-  const enabled = await den.setFeature(orgId, "microsoft365ReadResources", true)
-  assert.equal(enabled.status, 200, summary(enabled))
-})
-
-test("turning these resources on leaves the meeting transcript tool off", async () => {
-  const transcript = await api("GET", `${base}/calendar-events/sample-event/transcript`)
-  assert.equal(transcript.status, 404, summary(transcript))
-  assert.deepEqual(transcript.body, { error: "feature_disabled", feature: "teamsMeetingTranscripts" })
-  const token = await den.mintMcpToken(owner, orgId)
-  const found = await den.callMcpTool(token, "search_capabilities", { query: "Teams meeting transcript calendar event", type: "api", limit: 20 })
-  assert.equal(list(field(found.structured ?? found.body, "matches")).some((match) => String(match.name).endsWith("readMicrosoft365CalendarEventTranscript")), false)
 })
 
 test("every enabled resource requires a signed-in member", async () => {

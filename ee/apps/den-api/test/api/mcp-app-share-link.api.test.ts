@@ -52,10 +52,6 @@ test("a signed-in share link opens a non-site artifact only for its existing aud
   const viewer = await den.newMember(owner, orgId, "Share link viewer")
   const unshared = await den.newMember(owner, orgId, "Unshared teammate")
   const outside = await den.createOrg(await den.signUp("Outside member"), "Outside workspace")
-  for (const id of [orgId, outside.orgId]) {
-    const enabled = await den.setFeature(id, "artifactShareLinks", true)
-    assert.equal(enabled.status, 200, summary(enabled))
-  }
   const app = await createApp(await den.mintMcpToken(owner, orgId))
   const request = den.as(owner, orgId)
   const ownerLink = await request("GET", app.sharePath)

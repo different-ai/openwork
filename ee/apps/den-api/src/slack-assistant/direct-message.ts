@@ -18,7 +18,7 @@ export type WorkbotDirectMessageResult =
   | { ok: false; reason: WorkbotDirectMessageFailure; code?: string; retryAfterMs?: number }
 
 export type WorkbotDirectMessageTarget =
-  | { ok: true; connectionId: DenTypeId<"externalMcpConnection">; slackUserId: string }
+  | { ok: true; connectionId: DenTypeId<"externalMcpConnection">; slackUserId: string; teamId?: string }
   | { ok: false; reason: Exclude<WorkbotDirectMessageFailure, "slack_error"> }
 
 export type WorkbotSlackMember = Extract<WorkbotDirectMessageTarget, { ok: true }>
@@ -28,7 +28,7 @@ type ReadyInstallation = { connectionId: DenTypeId<"externalMcpConnection">; tea
 export type WorkbotDirectMessageDeps = {
   installations: (organizationId: DenTypeId<"organization">) => Promise<ReadyInstallation[]>
   linkedSlackUser: (input: { organizationId: DenTypeId<"organization">; userId: DenTypeId<"user">; installation: ReadyInstallation }) => Promise<string | null>
-  botToken: (connectionId: DenTypeId<"externalMcpConnection">) => Promise<string | null>
+  botToken: (connectionId: DenTypeId<"externalMcpConnection">, teamId?: string) => Promise<string | null>
   slack: (token: string, baseUrl?: string) => SlackCall
   sandboxApiBase?: (connectionId: DenTypeId<"externalMcpConnection">) => Promise<string | null>
 }
@@ -62,8 +62,12 @@ async function linkedSlackUser(input: { organizationId: DenTypeId<"organization"
   return null
 }
 
-async function botToken(connectionId: DenTypeId<"externalMcpConnection">) {
-  const [row] = await db.select({ botToken: Installation.botToken }).from(Installation).where(eq(Installation.connectionId, connectionId)).limit(1)
+async function botToken(connectionId: DenTypeId<"externalMcpConnection">, teamId?: string) {
+  const [row] = await db.$primary.select({ botToken: Installation.botToken }).from(Installation).where(and(
+    eq(Installation.connectionId, connectionId),
+    eq(Installation.enabled, true),
+    teamId ? eq(Installation.teamId, teamId) : undefined,
+  )).limit(1)
   return row?.botToken ?? null
 }
 
@@ -104,7 +108,7 @@ export async function resolveWorkbotDirectMessageTarget(
   if (!installations.length) return { ok: false, reason: "slack_app_not_installed" }
   for (const installation of installations) {
     const slackUserId = await deps.linkedSlackUser({ organizationId: input.organizationId, userId: input.userId, installation })
-    if (slackUserId) return { ok: true, connectionId: installation.connectionId, slackUserId }
+    if (slackUserId) return { ok: true, connectionId: installation.connectionId, slackUserId, teamId: installation.teamId }
   }
   return { ok: false, reason: "member_not_linked" }
 }
@@ -202,13 +206,15 @@ export async function sendWorkbotDirectMessageTo(
     const place = { channel: opened.data.channel.id, ...(message.threadTs ? { thread_ts: message.threadTs } : {}) }
     const onRejected = (code: string) => logSlackBlocksRejected("direct_message", code)
     const [lead, ...rest] = message.rich ?? []
+    let incomplete = false
+    const onPartial = () => { incomplete = true }
     const posted = z.object({ ts: z.string() }).safeParse(
       lead
-        ? await postSlackMessage(slack, place, lead, { onRejected })
+        ? await postSlackMessage(slack, place, lead, { onRejected, onPartial })
         : await slack("chat.postMessage", { ...place, text: message.text, unfurl_links: false, unfurl_media: false }),
     )
     if (!posted.success) return { ok: false, reason: "slack_error", code: "post_unconfirmed" }
-    const complete = await postSlackFollowUps(slack, place, rest, onRejected)
+    const complete = !incomplete && await postSlackFollowUps(slack, place, rest, onRejected)
     const sent: WorkbotDirectMessageResult = { ok: true, channelId: opened.data.channel.id, messageTs: posted.data.ts, ...(complete ? {} : { partial: true }) }
     if (!message.permalink) return sent
     const permalink = await slack("chat.getPermalink", { channel: opened.data.channel.id, message_ts: posted.data.ts }).then(slackPermalink, () => null)

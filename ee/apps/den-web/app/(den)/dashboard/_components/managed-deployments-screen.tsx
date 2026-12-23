@@ -138,8 +138,7 @@ export function ManagedDeploymentsScreen() {
     orgId, enabled, access, deployments, configuration, loading, loadedAt, error, actionError, setActionError, launch, setLaunch, busy,
     assistantsAvailable, available, runReauthableAction, replace, prepare, remove,
   } = useManagedDeployments();
-  const { orgContext, reauthDialogOpen } = useOrgDashboard();
-  const configUpdates = enabled && orgFeatureEnabled(orgContext, "managedDeploymentConfigUpdates");
+  const { reauthDialogOpen } = useOrgDashboard();
   const [configuringId, setConfiguringId] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -151,7 +150,7 @@ export function ManagedDeploymentsScreen() {
     setSelectedId(null); setDialogOpen(false); setDeploymentToRemove(null); setConfiguringId(null);
   }, [orgId, enabled, access.canViewDeployments]);
 
-  const configurationControls: ConfigurationControls | null = configUpdates ? {
+  const configurationControls: ConfigurationControls | null = enabled ? {
     onEdit: () => { setActionError(null); setConfiguringId(selected?.id ?? null); }, runReauthableAction, reauthDialogOpen, permissionReason: permissionLockReason("deployments.manage"),
     onResult: (deployment, next) => { replace(deployment); setLaunch(next); setCopied(false); setActionError(null); },
   } : null;

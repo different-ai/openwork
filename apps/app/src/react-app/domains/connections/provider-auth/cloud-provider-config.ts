@@ -224,6 +224,8 @@ export function isGatewayModelReady(
 
 export const GATEWAY_CONNECT_POLL_INTERVAL_MS = 10_000;
 export const GATEWAY_CONNECT_POLL_ATTEMPTS = 60;
+export const GATEWAY_CONNECT_SETTLE_INTERVAL_MS = 1_000;
+export const GATEWAY_CONNECT_SETTLE_ATTEMPTS = 30;
 export function subscribeWindowRefocus(wake: () => void): () => void {
   if (typeof window === "undefined" || typeof document === "undefined") return () => {};
   const onVisibility = () => { if (document.visibilityState === "visible") wake(); };
@@ -244,10 +246,14 @@ export async function connectGatewayProvider(input: {
   openUrl: (url: string) => void | Promise<void>;
   resync: () => Promise<unknown>;
   isConnected: () => boolean;
+  isSignedIn?: () => boolean;
+  settle?: () => Promise<unknown>;
   wait?: (ms: number) => Promise<void>;
   subscribeWake?: (wake: () => void) => () => void;
   pollIntervalMs?: number;
   attempts?: number;
+  settleIntervalMs?: number;
+  settleAttempts?: number;
 }): Promise<boolean> {
   if (input.signal.aborted) return false;
   const { authorizationUrl } = await input.startOAuth(input.provider.cloudProviderId, input.provider.credentialSetId, input.signal);
@@ -274,6 +280,9 @@ export async function connectGatewayProvider(input: {
   }));
   const attempts = input.attempts ?? GATEWAY_CONNECT_POLL_ATTEMPTS;
   const interval = input.pollIntervalMs ?? GATEWAY_CONNECT_POLL_INTERVAL_MS;
+  const settleInterval = input.settleIntervalMs ?? GATEWAY_CONNECT_SETTLE_INTERVAL_MS;
+  const settleAttempts = input.settleAttempts ?? GATEWAY_CONNECT_SETTLE_ATTEMPTS;
+  let settled = false;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     if (input.signal.aborted) return false;
     await wait(interval);
@@ -285,6 +294,19 @@ export async function connectGatewayProvider(input: {
     }
     if (input.signal.aborted) return false;
     if (input.isConnected()) return true;
+    if (settled || !input.settle || !input.isSignedIn?.()) continue;
+    settled = true;
+    for (let check = 0; check < settleAttempts; check += 1) {
+      await wait(settleInterval);
+      if (input.signal.aborted) return false;
+      try {
+        await input.settle();
+      } catch {
+        continue;
+      }
+      if (input.signal.aborted) return false;
+      if (input.isConnected()) return true;
+    }
   }
   return false;
 }

@@ -1,4 +1,17 @@
 import type { DenOrgSummary } from "@/app/lib/den";
+import type { DenAuthStatus } from "@/react-app/kernel/den-auth-context";
+
+export function resolveOrgOnboardingExit(input: {
+  hasToken: boolean;
+  hasPreparedBootstrap: boolean;
+  authStatus: DenAuthStatus;
+  fetchedEmptyOrgList: boolean;
+}): "signed-out" | "no-organizations" | null {
+  if (!input.hasToken) {
+    return !input.hasPreparedBootstrap && input.authStatus === "signed_out" ? "signed-out" : null;
+  }
+  return input.fetchedEmptyOrgList ? "no-organizations" : null;
+}
 
 type OrgOnboardingInitialSelectionState = {
   hasSelectedOrganization: boolean;

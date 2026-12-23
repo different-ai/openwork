@@ -96,7 +96,7 @@ async function readTeamOrganizations(rows: Rows): Promise<Map<string, number>> {
 
 async function readOrganizationActivity(rows: Rows, from: Date, to: Date) {
   const result = await rows(sql`${SELECT} m.organization_id AS org, COUNT(DISTINCT m.user_id) AS people, SUM(t.event_type = 'task.started') AS tasks
-    FROM telemetry_event t JOIN member m ON m.id = t.member_id
+    FROM telemetry_event t USE INDEX (telemetry_event_ts_window) STRAIGHT_JOIN member m ON m.id = t.member_id
     WHERE t.event_timestamp >= ${from} AND t.event_timestamp < ${to} AND ${TASK_EVENT} AND ${HUMAN_MEMBER}
     GROUP BY m.organization_id`)
   return new Map(result.map((row) => [String(row.org), { people: num(row.people), tasks: num(row.tasks) }]))
@@ -108,7 +108,7 @@ export async function computePulse({ now, rows }: MetricContext): Promise<Metric
   const windows = await readTaskUserWindows(rows, now)
   const daily = await rows(sql`${SELECT} DATE(t.event_timestamp) AS day, COUNT(DISTINCT m.user_id) AS people,
       SUM(t.event_type = 'task.started') AS started, SUM(t.event_type = 'task.completed') AS completed, SUM(t.event_type = 'task.failed') AS failed
-    FROM telemetry_event t JOIN member m ON m.id = t.member_id
+    FROM telemetry_event t USE INDEX (telemetry_event_ts_window) STRAIGHT_JOIN member m ON m.id = t.member_id
     WHERE t.event_timestamp >= ${new Date(dayTime(from))} AND t.event_timestamp <= ${now} AND ${TASK_EVENT} AND ${HUMAN_MEMBER}
     GROUP BY day`)
   const teams = await readTeamOrganizations(rows)

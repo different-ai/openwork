@@ -1,5 +1,6 @@
 import { isReasoningUIPart, isToolUIPart, type DynamicToolUIPart, type FileUIPart, type ToolUIPart, type UIMessage } from "ai"
 import type { ThreadStatus } from "@/lib/messages"
+import type { FileActionTarget } from "@/components/ui/file-actions/types"
 import { isAggregatableToolPart, type AggregateThought } from "../../lib/tool-aggregate"
 import { reasoningDurationMs } from "../../lib/text-activity"
 import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX } from "../../app/types"
@@ -12,6 +13,7 @@ const SAFE_DOWNLOAD_PROTOCOLS = new Set(["blob:", "data:"])
 
 interface MessageGroup {
   messages: UIMessageWithIndex[]
+  notices?: UIMessageWithIndex[]
 }
 
 export type UIMessageWithIndex = { index: number, message: UIMessage }
@@ -38,7 +40,9 @@ export function getLastTextPart(message: UIMessage): UIMessage | null {
   return lastTextPart ? { ...message, parts: [lastTextPart] } : null
 }
 
-export function getFileTitle(part: Pick<FileUIPart, "filename" | "url">) {
+export function getFileTitle(part: Pick<FileUIPart, "filename" | "url">, actionTarget?: FileActionTarget) {
+  const hasFilePath = actionTarget?.kind === "reference" || actionTarget?.kind === "scoped-file"
+  if ((part.filename || hasFilePath) && actionTarget?.kind !== "unsupported" && actionTarget?.name) return actionTarget.name
   if (part.filename) {
     return part.filename
   }
@@ -108,6 +112,11 @@ export function getMessageCompleted(message: UIMessage): number | null {
   return typeof completed === "number" ? completed : null
 }
 
+export function getMessageStopped(message: UIMessage): boolean {
+  const opencode = getMessageOpencodeMetadata(message)
+  return Boolean(opencode && "stopped" in opencode && opencode.stopped === true)
+}
+
 export function getRunStartedAt(messages: UIMessage[]): number | null {
   const newestReply = messages.findLast((message) => message.role === "assistant")
   let startedAt: number | null = null
@@ -173,8 +182,9 @@ export function isMessageGroup(item: MessageListItem): item is MessageGroup {
   return "messages" in item
 }
 
-export function groupMessages(messages: UIMessage[], status: ThreadStatus): MessageListItem[] {
+export function groupMessages(messages: UIMessage[], status: ThreadStatus, isNotice?: (message: UIMessage) => boolean): MessageListItem[] {
   const items: MessageListItem[] = []
+  const running = status === "streaming" || status === "submitted" || status === "retrying"
   let index = 0
 
   while (index < messages.length) {
@@ -187,13 +197,21 @@ export function groupMessages(messages: UIMessage[], status: ThreadStatus): Mess
     }
 
     const assistantMessages: UIMessageWithIndex[] = []
+    const notices: UIMessageWithIndex[] = []
 
-    while (index < messages.length && messages[index].role === "assistant") {
-      assistantMessages.push({ message: messages[index], index });
-      index++
+    while (index < messages.length) {
+      if (messages[index].role === "assistant") {
+        assistantMessages.push({ message: messages[index], index });
+        index++
+        continue
+      }
+      let next = index
+      while (next < messages.length && messages[next].role !== "assistant" && isNotice?.(messages[next])) next++
+      if (next === index || (next < messages.length ? messages[next].role !== "assistant" : !running)) break
+      for (; index < next; index++) notices.push({ message: messages[index], index })
     }
 
-    items.push({ messages: assistantMessages });
+    items.push(notices.length ? { messages: assistantMessages, notices } : { messages: assistantMessages });
   }
 
   return items
@@ -203,8 +221,20 @@ type AssistantRenderGroup =
   | { kind: "text"; text: string }
   | { kind: "reasoning"; text: string; isStreaming: boolean; durationMs?: number | null }
   | { kind: "file"; part: FileUIPart }
-  | { kind: "tool"; part: ToolUIPart | DynamicToolUIPart }
+  | { kind: "tool"; part: ToolUIPart | DynamicToolUIPart; repeat?: number }
   | { kind: "tool-aggregate"; parts: (ToolUIPart | DynamicToolUIPart)[]; thoughts: AggregateThought[] }
+
+function inputName(input: unknown): string | null {
+  return typeof input === "object" && input !== null && "name" in input && typeof input.name === "string" ? input.name : null
+}
+
+export function sameFailure(left: ToolUIPart | DynamicToolUIPart, right: ToolUIPart | DynamicToolUIPart): boolean {
+  return left.type === "dynamic-tool" && right.type === "dynamic-tool"
+    && left.state === "output-error" && right.state === "output-error"
+    && left.toolName === right.toolName
+    && inputName(left.input) === inputName(right.input)
+    && left.errorText.trim() === right.errorText.trim()
+}
 
 export function getAggregateOnlyParts(
   message: UIMessage,
@@ -341,6 +371,12 @@ export function getAssistantRenderGroups(
         } else {
           groups.push({ kind: "tool-aggregate", parts: [part], thoughts: [] })
         }
+        continue
+      }
+      const previous = groups.at(-1)
+      if (previous?.kind === "tool" && sameFailure(previous.part, part)) {
+        previous.part = part
+        previous.repeat = (previous.repeat ?? 1) + 1
         continue
       }
       groups.push({ kind: "tool", part })

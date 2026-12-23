@@ -1,4 +1,3 @@
-import { organizationFeatureEnabled } from "../features.js"
 import { eventThreadForPrincipal } from "../mcp-events/context.js"
 import { MAX_SUBSCRIPTION_TTL_MS } from "../mcp-events/protocol.js"
 import { SESSION_EVENT } from "../native-mcp-events/protocol.js"
@@ -23,7 +22,6 @@ export async function followRemoteSession(input: {
   const reference = typeof payload.commandId === "string" ? { commandId: payload.commandId }
     : typeof payload.sessionId === "string" ? { sessionId: payload.sessionId } : null
   if (!reference) return input.result
-  if (!await organizationFeatureEnabled(input.organizationId, "mcpThreads", { userId: input.principal.userId })) return input.result
   const withFields = (fields: Record<string, unknown>): RemoteSessionToolResult => {
     const next = { ...payload, ...fields }
     return { ...input.result, content: [{ type: "text", text: JSON.stringify(next) }], structuredContent: next }

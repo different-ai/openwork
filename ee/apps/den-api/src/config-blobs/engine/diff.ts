@@ -93,13 +93,14 @@ export type MatchedClassification = {
 }
 
 export type ClassifyMatchedInput = {
-  area: Pick<ConfigArea, "orderedArrays" | "arrayKeys" | "informationalFields" | "derivedFields" | "comparableSpec" | "informationalName" | "assignedKeys" | "cosmeticFields">
+  area: Pick<ConfigArea, "orderedArrays" | "arrayKeys" | "informationalFields" | "derivedFields" | "comparableSpec" | "legacyItemRev" | "informationalName" | "assignedKeys" | "cosmeticFields">
   blob: Pick<ConfigBlobItem, "name" | "key" | "rev" | "spec">
   localizedSpec: ConfigSpec
   target: ConfigItem
   threeWay: boolean
   override: boolean
   baseSpec?: ConfigSpec
+  legacyTargetRev?: string
 }
 
 export function classifyMatched(input: ClassifyMatchedInput): MatchedClassification {
@@ -117,8 +118,11 @@ export function classifyMatched(input: ClassifyMatchedInput): MatchedClassificat
   if (keyChanged) fields.unshift({ path: "key", from: target.key ?? null, to: blob.key ?? null })
 
   const base = input.threeWay ? blob.rev : undefined
-  if (base && base !== targetRev) {
-    if (oursRev === base && !input.override) {
+  const legacyOursRev = base ? area.legacyItemRev?.(blob) ?? undefined : undefined
+  const baseMatchesTarget = base !== undefined && (base === targetRev || (input.legacyTargetRev !== undefined && base === input.legacyTargetRev))
+  const baseMatchesOurs = base !== undefined && (base === oursRev || (legacyOursRev !== undefined && base === legacyOursRev))
+  if (base && !baseMatchesTarget) {
+    if (baseMatchesOurs && !input.override) {
       return {
         op: "untouched",
         fields,

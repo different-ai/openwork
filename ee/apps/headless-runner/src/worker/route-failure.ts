@@ -18,8 +18,18 @@ export const CELL_UNAVAILABLE_RETRY_SECONDS = 5
 
 export type CellRouteFailure = { reason: string }
 
+class CellConnectionLost extends Error {}
+
+export function rethrowCellFetchError(error: unknown): never {
+  if (error instanceof Error && error.message === "Network connection lost." && "retryable" in error && error.retryable === true) {
+    throw new CellConnectionLost(error.message, { cause: error })
+  }
+  throw error
+}
+
 export function cellRouteFailure(error: unknown): CellRouteFailure | null {
   if (!(error instanceof Error)) return null
+  if (error instanceof CellConnectionLost) return { reason: "owner_unreachable" }
   const kind = ROUTE_FAILURE.exec(error.message)?.[1]
   if (kind !== undefined) {
     const reason = REASONS[kind]

@@ -1,4 +1,4 @@
-import { createDenDb } from "@openwork-ee/den-db"
+import { createDenDb, readMySqlPoolConfigFromEnv } from "@openwork-ee/den-db"
 import { env } from "./env.js"
 import { dbQueryCounter } from "./observability/db-query-count.js"
 import { noteInventoryWrite } from "./inventory-writes.js"
@@ -10,6 +10,7 @@ export const { db, client, readClient } = createDenDb({
   mode: env.dbMode,
   planetscale: env.planetscale,
   readReplica: env.readReplica,
+  pool: env.dbMode === "mysql" ? readMySqlPoolConfigFromEnv(process.env) : undefined,
   readFromPrimary: shouldReadFromPrimary,
   logger: {
     logQuery(query: string, params: unknown[]) {

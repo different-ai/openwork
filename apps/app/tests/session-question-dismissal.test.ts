@@ -4,7 +4,7 @@ import { createClientV2 } from "../src/app/lib/opencode-v2-adapter";
 import { getReactQueryClient } from "../src/react-app/infra/query-client";
 import type { ComputerRequest } from "@openwork/types/desktop-ipc";
 import { useComputerStore } from "../src/react-app/domains/session/computer/computer-store";
-import { dismissSessionQuestion, submitAfterDismissingSessionQuestions } from "../src/react-app/domains/session/sync/session-question-dismissal";
+import { dismissSessionQuestion, replyToSessionQuestion, submitAfterDismissingSessionQuestions } from "../src/react-app/domains/session/sync/session-question-dismissal";
 import { permissionKey, questionKey } from "../src/react-app/domains/session/sync/session-sync";
 
 const workspaceId = "ws_steering";
@@ -52,8 +52,11 @@ function v1() {
 }
 
 const current = () => {};
+/** How many times each chat's private input was let go of. */
+const cleared = () => ({ target: useComputerStore.getState().privateInputCleared[sessionId] ?? 0, other: useComputerStore.getState().privateInputCleared[other] ?? 0 });
 
 test("steer waits for both runtime dismissals and leaves another conversation, permission and private decision untouched", async () => {
+  const before = cleared();
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const runtime = new Map([first, second, unrelated, privateDecision].map(question => [question.id, question]));
@@ -85,6 +88,8 @@ test("steer waits for both runtime dismissals and leaves another conversation, p
     await entered.promise;
     expect(events).toEqual(["list", `reject:${first.id}`]);
     expect(cache.getQueryData(questionKey(workspaceId, sessionId))).toEqual([first, second, privateDecision]);
+    // What was pasted into this chat's card is let go of before the steer is delivered, and no other chat's is.
+    expect(cleared()).toEqual({ target: before.target + 1, other: before.other });
   } finally {
     release.resolve();
   }
@@ -94,6 +99,24 @@ test("steer waits for both runtime dismissals and leaves another conversation, p
   expect(cache.getQueryData(questionKey(workspaceId, other))).toEqual([unrelated]);
   expect(cache.getQueryData(permissionKey(workspaceId, sessionId))).toEqual(permission);
   expect(useComputerStore.getState().requests[sessionId]).toBe(privateValue);
+  expect(cleared()).toEqual({ target: before.target + 1, other: before.other });
+});
+
+test("a steer lets go of the pasted private value even when it cannot reach the engine, and when there is no question", async () => {
+  const before = cleared();
+  useFetch(() => { throw new Error("offline"); });
+  seedCache();
+  await expect(submitAfterDismissingSessionQuestions(v1(), current, async () => "delivered")).rejects.toThrow("offline");
+  expect(cleared()).toEqual({ target: before.target + 1, other: before.other });
+  expect(useComputerStore.getState().requests[sessionId]).toBe(privateValue);
+
+  await expect(submitAfterDismissingSessionQuestions(v1(), () => { throw new Error("This conversation moved on."); }, async () => "delivered")).rejects.toThrow("moved on");
+  expect(cleared().target).toBe(before.target + 2);
+
+  useFetch(() => Response.json([unrelated]));
+  getReactQueryClient().removeQueries({ queryKey: questionKey(workspaceId, sessionId) });
+  expect(await submitAfterDismissingSessionQuestions(v1(), current, async () => "dismissed", async () => "unchanged dispatch")).toBe("unchanged dispatch");
+  expect(cleared()).toEqual({ target: before.target + 3, other: before.other });
 });
 
 for (const stillPending of [false, true]) {
@@ -117,7 +140,9 @@ for (const stillPending of [false, true]) {
       throw new Error(`Unexpected request ${request.method} ${path}`);
     });
     const cache = seedCache();
+    const before = cleared();
     const sending = submitAfterDismissingSessionQuestions(v1(), current, async () => { events.push("steer"); return "delivered"; });
+    expect(cleared().target).toBe(before.target + 1);
     const done = sending.then(value => ({ value }), (error: Error) => ({ error: error.message }));
     try {
       await rereadEntered.promise;
@@ -174,4 +199,47 @@ test("native v2 steer and manual Dismiss use the same session-scoped form deleti
   await dismissSessionQuestion(context, first.id);
   await submitAfterDismissingSessionQuestions(context, current, async () => { events.push("steer"); });
   expect(events).toEqual([`GET ${path}/${first.id}`, `DELETE ${path}/${first.id}`, `GET ${path}`, `DELETE ${path}/${first.id}`, "steer"]);
+});
+
+for (const state of ["gone", "pending", "unavailable"]) {
+  test(`answering a question after a reply fails when the session's pending list is ${state}`, async () => {
+    const cache = seedCache();
+    const events: string[] = [];
+    useFetch(request => {
+      const path = new URL(request.url).pathname;
+      events.push(`${request.method} ${path}`);
+      if (path === `/opencode/question/${first.id}/reply` && request.method === "POST") {
+        return Response.json({ name: "ReplyFailed" }, { status: 404 });
+      }
+      if (path === "/opencode/question" && request.method === "GET") {
+        if (state === "unavailable") return Response.json({ name: "ListFailed" }, { status: 503 });
+        return Response.json([{ ...first, sessionID: other }, second, ...(state === "pending" ? [first] : [])]);
+      }
+      throw new Error(`Unexpected request: ${request.method} ${path}`);
+    });
+    const reply = replyToSessionQuestion(v1(), first.id, [["Video"]]);
+    if (state === "gone") await expect(reply).resolves.toBeUndefined();
+    else await expect(reply).rejects.toThrow("ReplyFailed");
+    expect(events).toEqual([`POST /opencode/question/${first.id}/reply`, "GET /opencode/question"]);
+    expect(cache.getQueryData(questionKey(workspaceId, sessionId))).toEqual(state === "gone" ? [second, privateDecision] : [first, second, privateDecision]);
+    expect(cache.getQueryData(questionKey(workspaceId, other))).toEqual([unrelated]);
+  });
+}
+
+test.each(["skip", "answer"])("native v2 %s clears a form that is already gone", async action => {
+  const context = { ...v1(), client: createClientV2("http://fixture.invalid/opencode2", directory, {}) };
+  const path = `/opencode2/api/session/${sessionId}/form`;
+  const events: string[] = [];
+  useFetch(request => {
+    const requestPath = new URL(request.url).pathname;
+    events.push(`${request.method} ${requestPath}`);
+    if (requestPath === `${path}/${first.id}` && request.method === "GET") return new Response(null, { status: 404 });
+    if (requestPath === path && request.method === "GET") return Response.json({ data: [] });
+    throw new Error(`Unexpected request: ${request.method} ${requestPath}`);
+  });
+  const cache = seedCache();
+  const result = action === "skip" ? dismissSessionQuestion(context, first.id) : replyToSessionQuestion(context, first.id, [["Video"]]);
+  await expect(result).resolves.toBeUndefined();
+  expect(events).toEqual([`GET ${path}/${first.id}`, `GET ${path}`]);
+  expect(cache.getQueryData(questionKey(workspaceId, sessionId))).toEqual([second, privateDecision]);
 });

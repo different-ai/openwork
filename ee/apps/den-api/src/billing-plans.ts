@@ -2,6 +2,7 @@ import {
   BILLING_RETURN_DESKTOP,
   isPlanCheckoutTier,
   planTierRank,
+  planUnitAmount,
   withReturnParams,
   type BillingCheckoutReturnKind,
   type BillingReturnTo,
@@ -25,6 +26,23 @@ type StripeMetadata = Record<string, string | null | undefined> | null | undefin
 export function planTierFromSubscriptionMetadata(metadata: StripeMetadata): PlanCheckoutTier {
   const tier = metadata?.plan_tier?.trim()
   return isPlanCheckoutTier(tier) ? tier : "team"
+}
+
+export type PlanPriceIds = { team: string | undefined; enterprise: string | undefined }
+
+export function planTierForSubscription(input: { priceId: string | null; prices: PlanPriceIds; metadata: StripeMetadata }): PlanCheckoutTier {
+  if (input.priceId && input.priceId === input.prices.enterprise) return "enterprise"
+  if (input.priceId && input.priceId === input.prices.team) return "team"
+  return planTierFromSubscriptionMetadata(input.metadata)
+}
+
+export function planPriceId(plan: PlanCheckoutTier, prices: PlanPriceIds): string | undefined {
+  return plan === "enterprise" ? prices.enterprise : prices.team
+}
+
+export function seatPlanPricing(activePriceId: string | null, prices: PlanPriceIds) {
+  const tier = planTierForSubscription({ priceId: activePriceId, prices, metadata: null })
+  return { priceId: activePriceId ?? prices.team ?? null, unitAmount: planUnitAmount(tier) }
 }
 
 export function isPerPersonPlanMetadata(metadata: StripeMetadata): boolean {

@@ -4,7 +4,6 @@ import { Dialog } from "@base-ui/react/dialog";
 import { DEFAULT_GATEWAY_API_KEY_EXPIRY, type CreatedGatewayApiKey } from "@openwork/types/den/gateway-api-keys";
 import { KeyRound, Lock, Plug, Plus, X } from "lucide-react";
 import { useState } from "react";
-import { markFeatureUsed } from "../../_lib/feature-usage";
 import { DenBrandMark } from "../../_components/ui/brand-mark";
 import { DenButton } from "../../_components/ui/button";
 import { expiryFromDays, formatExpiry, useCreateGatewayApiKey } from "./gateway-api-keys-data";
@@ -45,7 +44,6 @@ export function GatewayToolSetupRow({ enabled, baseUrl }: { enabled: boolean; ba
             type="button"
             onClick={() => {
               setOpen(entry.id);
-              if (entry.id === "opencode") markFeatureUsed("gatewayOpenCodeSetup");
             }}
             aria-label={`Set up ${entry.name}`}
             title={entry.line}

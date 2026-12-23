@@ -118,6 +118,32 @@ export const PersonalAgentAudienceTable = mysqlTable(
 )
 
 /**
+ * A Slack channel an agent answers in. The channel belongs to the Slack
+ * workspace the organization installed OpenWork in (`slack_team_id` is copied
+ * from that install when the row is written), and one channel has at most one
+ * agent. Who may get an answer there is decided by the agent's shares and
+ * audiences, never by this row.
+ */
+export const PersonalAgentSlackChannelTable = mysqlTable(
+  "personal_agent_slack_channel",
+  {
+    id: denTypeIdColumn("personalAgentSlackChannel", "id").notNull().primaryKey(),
+    organization_id: denTypeIdColumn("organization", "organization_id").notNull(),
+    agent_id: denTypeIdColumn("personalAgent", "agent_id").notNull(),
+    slack_team_id: varchar("slack_team_id", { length: 64 }).notNull(),
+    slack_channel_id: varchar("slack_channel_id", { length: 64 }).notNull(),
+    channel_name: varchar("channel_name", { length: 80 }),
+    display_name: varchar("display_name", { length: 80 }),
+    created_by_member_id: denTypeIdColumn("member", "created_by_member_id").notNull(),
+    ...timestamps,
+  },
+  (table) => [
+    uniqueIndex("personal_agent_slack_channel_channel").on(table.slack_team_id, table.slack_channel_id),
+    index("personal_agent_slack_channel_agent").on(table.organization_id, table.agent_id),
+  ],
+)
+
+/**
  * One person's own account on a connection, lent to an agent so that everyone
  * who runs the agent acts through it on that connection. Only where the
  * organization allows shared logins.
@@ -151,6 +177,7 @@ export const PersonalAgentOrgPolicyTable = mysqlTable(
     monthly_budget_micros: bigint("monthly_budget_micros", { mode: "number", unsigned: true }),
     share_mode: mysqlEnum("share_mode", ["everyone", "admins"]).notNull().default("everyone"),
     shared_logins: boolean("shared_logins").notNull().default(false),
+    max_agents_per_member: int("max_agents_per_member", { unsigned: true }),
     updated_by_member_id: denTypeIdColumn("member", "updated_by_member_id").notNull(),
     ...timestamps,
   },

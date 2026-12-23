@@ -1,6 +1,6 @@
 import { desktopChallenge, desktopProofRequired } from "../desktop-access.js"
-import { DESKTOP_FREE_SESSION_HEADER, WORKBOT_FREE_GRANT_HEADER } from "@openwork/free-auto"
-import { sha256Hex, verifyWorkbotFreeGrant } from "@openwork/free-auto/node"
+import { CLOUD_CHAT_FREE_GRANT_HEADER, DESKTOP_FREE_SESSION_HEADER, WORKBOT_FREE_GRANT_HEADER } from "@openwork/free-auto"
+import { sha256Hex, verifyCloudChatFreeGrant, verifyWorkbotFreeGrant } from "@openwork/free-auto/node"
 import { checkDesktopFreeRequest } from "../guest/gate.js"
 import { resolveAnonymousClientAddress, verifyAnonymousToken } from "../guest/identity.js"
 import type { Context } from "hono"
@@ -57,10 +57,14 @@ export function createFreeMemberHandler(dependencies: FreeMemberDependencies = d
       if (new URL(c.req.url).search) return freeError(400, "invalid_request")
       const strict = (dependencies.requireDesktop ?? desktopProofRequired)(config)
       let desktopHash: string | undefined
-      const workbot = Boolean(config.workbotGrantSecret && verifyWorkbotFreeGrant(config.workbotGrantSecret, c.req.header(WORKBOT_FREE_GRANT_HEADER),
-        { keyId: key.id, organizationId: key.organization_id, memberId: key.org_membership_id }))
+      const claims = { keyId: key.id, organizationId: key.organization_id, memberId: key.org_membership_id }
+      const hosted = Boolean(config.workbotGrantSecret && (
+        verifyWorkbotFreeGrant(config.workbotGrantSecret, c.req.header(WORKBOT_FREE_GRANT_HEADER), claims)
+        || (method === "POST" && path === MEMBER_FREE_RESPONSES_PATH
+          && verifyCloudChatFreeGrant(config.workbotGrantSecret, c.req.header(CLOUD_CHAT_FREE_GRANT_HEADER), claims))
+      ))
       const verifyDesktop = async (bodyHash: string) => {
-        if (!strict || workbot) return null
+        if (!strict || hosted) return null
         const address = dependencies.clientAddress?.(c)
         const token = c.req.header(DESKTOP_FREE_SESSION_HEADER)
         const auth = c.req.header("authorization")
@@ -97,10 +101,10 @@ export function createFreeMemberHandler(dependencies: FreeMemberDependencies = d
       const prepared = prepareFreeRequest(parsed.value, config, freeSafetyIdentifier(principal), path === MEMBER_FREE_RESPONSES_PATH ? "responses" : "chat")
       const usageLog = dependencies.usageLog
       const upstream = new URL(prepared.protocol === "responses" ? FREE_OPENAI_RESPONSES_URL : FREE_OPENAI_CHAT_URL)
-      return dispatchFreeCompletion({ config, store, fetch: dependencies.fetch, principal, desktopHash, prepared, signal, controller,
+      return dispatchFreeCompletion({ config, store, fetch: dependencies.fetch, principal, desktopHash, prepared, signal, controller, request: c.req.raw,
         startUsageLog: usageLog ? (requestId, stream) => {
           const recorder = createRequestLogRecorder({ insertRequestLog: usageLog.insert, updateRequestLog: usageLog.update,
-            reporter: safeInferenceReporter(usageLog.reporter ?? sentryInferenceReporter) })
+            reporter: safeInferenceReporter(usageLog.reporter ?? sentryInferenceReporter), request: c.req.raw })
           recorder.start({ identity: { kind: "models", organizationId: key.organization_id, orgMembershipId: key.org_membership_id, inferenceKeyId: key.id },
             openworkRequestId: requestId, route: "openwork_free", protocol: prepared.protocol === "responses" ? "openai_responses" : "openai_chat", upstreamProviderId: "openai",
             upstreamHost: upstream.hostname, upstreamPath: upstream.pathname, method: "POST",

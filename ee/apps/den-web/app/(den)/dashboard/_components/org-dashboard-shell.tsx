@@ -28,8 +28,10 @@ import {
   getAuditLogsRoute,
   getBrandAppearanceRoute,
   getBillingRoute,
+  getCapabilitiesRoute,
   getConfigRoute,
   getComputersRoute,
+  getConnectedAppsRoute,
   getMyComputersRoute,
   getCustomLlmProvidersRoute,
   getDiagnosticsRoute,
@@ -60,6 +62,7 @@ import { useOrgListWindow } from "../../_lib/use-org-list-window";
 import { countLabel, organizationPlanLabel } from "../../_lib/plan-display";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { buildDenFeedbackUrl } from "../../_lib/feedback";
+import { useConnectedAppsAvailability } from "../_features/connected-apps/use-connected-apps-availability";
 import { OrgSelectionScreen } from "../_features/org-selection/org-selection-screen";
 import {
   buildDashboardNavSections,
@@ -234,7 +237,7 @@ export function WorkspaceFavicon({
   return null;
 }
 
-function getDashboardPageTitle(pathname: string, orgSlug: string | null) {
+function getDashboardPageTitle(pathname: string, orgSlug: string | null, workbotAdminPane: boolean) {
   if (!orgSlug) {
     return "Home";
   }
@@ -284,13 +287,16 @@ function getDashboardPageTitle(pathname: string, orgSlug: string | null) {
     return "Desktop policies";
   }
   if (pathname.startsWith(getWorkbotSettingsRoute(orgSlug))) {
-    return "Workbot";
+    return workbotAdminPane ? "Workbot settings" : "Workbot";
   }
   if (
     pathname.startsWith(getMarketplacesRoute(orgSlug))
     || pathname.startsWith(getBrandAppearanceRoute(orgSlug))
   ) {
     return "Advanced";
+  }
+  if (pathname.startsWith(getCapabilitiesRoute(orgSlug))) {
+    return "Control map";
   }
   if (pathname.startsWith(getConfigRoute(orgSlug))) {
     return "Config";
@@ -367,6 +373,7 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
   const prefetch = useDashboardPrefetch();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const connectedApps = useConnectedAppsAvailability().data === true;
   const [profilePromptDismissed, setProfilePromptDismissed] = useState(false);
   const searchBarRef = useRef<DenSearchBarHandle>(null);
   const commandPaletteWasOpenRef = useRef(false);
@@ -451,8 +458,12 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
     );
   }
 
-  const basePageTitle = getDashboardPageTitle(pathname, activeOrg?.slug ?? null);
-  const pageTitle = basePageTitle === "Permissions" ? "Roles" : basePageTitle;
+  const workbotAdminPane = orgFeatureEnabled(orgContext, "workbotAdminPane");
+  const basePageTitle = getDashboardPageTitle(pathname, activeOrg?.slug ?? null, workbotAdminPane);
+  const pageTitle = connectedApps && pathname === getConnectedAppsRoute() ? "Connected apps"
+    : basePageTitle === "Permissions" ? "Roles"
+    : basePageTitle === "My bot" && orgFeatureEnabled(orgContext, "workbotSettingsPage") ? "Workbot"
+    : basePageTitle;
   const shouldShowProfilePrompt = Boolean(
     user &&
       !profilePromptDismissed &&
@@ -482,12 +493,23 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
     managedDeployments: orgFeatureEnabled(orgContext, "managedDeployments"),
     personalAgents: orgFeatureEnabled(orgContext, "personalAgents"),
     cloudCoding: orgFeatureEnabled(orgContext, "cloudCoding"),
+    orgSecrets: orgFeatureEnabled(orgContext, "orgSecrets"),
+    orgSettingsNavigation: orgFeatureEnabled(orgContext, "orgSettingsNavigation"),
+    workbotSettingsPage: orgFeatureEnabled(orgContext, "workbotSettingsPage"),
+    capabilitiesView: orgFeatureEnabled(orgContext, "deploymentCapabilitiesView"),
     canManageDeploymentServices: orgContext?.canManageDeploymentServices === true,
 
     desktopPolicyScreenRemoved: desktopPolicyScreenRemoved(orgContext),
     workbotSettingsInTeams: workbotSettingsInTeams(orgContext),
+    workbotAdminPane,
     workbotEntry: workbot.entry,
   });
+
+  const connectedAppsLink = (closeMenu?: () => void) => connectedApps ? (
+    <Link href={getConnectedAppsRoute()} className="block rounded-lg px-2 py-1.5 text-[13px] font-medium text-[var(--dls-text-secondary)] hover:bg-[var(--dls-hover)]" onClick={() => { closeMenu?.(); setSidebarOpen(false); }}>
+      Connected apps
+    </Link>
+  ) : null;
 
   const orgSwitcher = isSingleOrgMode ? (
     <div className="flex w-full items-center justify-between gap-3 rounded-xl px-2 py-2">
@@ -560,6 +582,7 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
                     {user?.email ?? "OpenWork user"}
                   </p>
                 </div>
+                {connectedAppsLink(close)}
 
                 <div className="mx-2 my-1 h-px shrink-0 bg-gray-100" />
 
@@ -800,6 +823,7 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
       </nav>
 
       <div className="mt-auto shrink-0 p-3" data-testid="den-org-sidebar-footer">
+        {isSingleOrgMode ? connectedAppsLink() : null}
         {orgSwitcher}
 
         {orgBusy ? (

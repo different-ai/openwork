@@ -2,6 +2,7 @@ import * as Sentry from "@sentry/nextjs";
 import posthog from "posthog-js";
 import { captureWebAcquisition } from "./app/(den)/_lib/acquisition";
 import { beforeSendPosthog } from "./posthog-privacy";
+import { posthogUiHost } from "./posthog-ui";
 
 import { parseBrowserObservabilityEnv } from "./observability/browser-config";
 import {
@@ -16,14 +17,14 @@ if (typeof window !== "undefined") {
   captureWebAcquisition();
 }
 
-const posthogToken = process.env.NEXT_PUBLIC_POSTHOG_KEY;
+const restrictedBuild = Boolean(process.env.NEXT_PUBLIC_OPENWORK_RESTRICTED_BUILD);
+const posthogToken = restrictedBuild ? undefined : process.env.NEXT_PUBLIC_POSTHOG_KEY;
 if (process.env.NODE_ENV === "production" && posthogToken && typeof window !== "undefined"
   && window.location.origin === "https://app.openworklabs.com" && !window.posthog) {
   try {
     posthog.init(posthogToken, {
       api_host: "/ow",
-      ui_host: process.env.NEXT_PUBLIC_POSTHOG_HOST === "https://eu.i.posthog.com"
-        ? "https://eu.posthog.com" : "https://us.posthog.com",
+      ui_host: posthogUiHost(),
       defaults: "2026-05-30",
       persistence: "localStorage",
       cross_subdomain_cookie: false,
@@ -50,7 +51,7 @@ const config = parseBrowserObservabilityEnv({
   sentryTracesSampleRate: process.env.NEXT_PUBLIC_SENTRY_TRACES_SAMPLE_RATE,
 });
 
-if (config.backend === "sentry") {
+if (!restrictedBuild && config.backend === "sentry") {
   Sentry.init({
     dsn: config.dsn,
     tracesSampleRate: config.tracesSampleRate,

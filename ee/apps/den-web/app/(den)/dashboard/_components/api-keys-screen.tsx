@@ -1,5 +1,6 @@
 "use client";
 
+import { dashboardLocation, replaceDashboardLocation } from "../../_lib/dashboard-host";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Copy, KeyRound, Trash2 } from "lucide-react";
@@ -322,9 +323,9 @@ export function ApiKeysScreen() {
             setConfigDraft(EMPTY_CONFIG_TOKEN_DRAFT);
             setShowCreateForm(true);
         }
-        const url = new URL(window.location.href);
+        const url = new URL(dashboardLocation().href);
         url.searchParams.delete("new");
-        window.history.replaceState(null, "", url);
+        replaceDashboardLocation(url);
     }, [orgContext, newRequested, access.canManageApiKeys]);
 
     if (!orgContext) {
@@ -365,7 +366,7 @@ export function ApiKeysScreen() {
 
                     <DenCard className="mb-6">
                         {createdKey && access.canManageApiKeys ? (
-                            <div className="rounded-[24px] bg-[#0f172a] p-6 text-white">
+                            <div className="rounded-[24px] bg-[#0f172a] p-6 text-[#ffffff]">
                                 <div className="flex flex-wrap items-start justify-between gap-4">
                                     <div>
                                         <p className="text-[16px] font-semibold tracking-[-0.03em]">
@@ -380,7 +381,7 @@ export function ApiKeysScreen() {
                                 </div>
 
                                 <div className="mt-5 rounded-[20px] border border-white/10 bg-white/5 p-4">
-                                    <code className="block break-all text-[13px] leading-6 text-emerald-200">
+                                    <code className="block break-all text-[13px] leading-6 text-[#a7f3d0]">
                                         {createdKey}
                                     </code>
                                 </div>

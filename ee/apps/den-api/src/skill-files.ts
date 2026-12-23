@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 
 export type SkillFileEntry = { path: string; sha256: string; size: number; inline?: Uint8Array }
 export type SkillFileBody = { path: string; bytes: Uint8Array }
+export type SkillFileRef = { path: string; sha256: string; size: number }
 
 const MiB = 1024 * 1024
 export const SKILL_FILES_MAX_COUNT = 500
@@ -29,7 +30,7 @@ export function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex")
 }
 
-const strictUtf8 = new TextDecoder("utf-8", { fatal: true })
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 
 export function skillFileText(bytes: Uint8Array): string | null {
   if (bytes.includes(0)) return null
@@ -46,29 +47,87 @@ function decodeBase64(value: string): Uint8Array | null {
   return new Uint8Array(Buffer.from(compact, "base64"))
 }
 
-export function checkSkillFiles(value: unknown): { files: SkillFileBody[] } | { problem: SkillFilesProblem } {
-  if (!Array.isArray(value)) return { problem: { path: null, message: "files must be an array of { path, text } or { path, base64 }." } }
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/
+
+export function checkSkillFileEntries(
+  value: unknown,
+  options: { allowRefs?: boolean } = {},
+): { entries: SkillFileEntry[]; inline: SkillFileBody[]; refs: SkillFileRef[] } | { problem: SkillFilesProblem } {
+  const allowRefs = options.allowRefs === true
+  if (!Array.isArray(value)) {
+    return {
+      problem: {
+        path: null,
+        message: allowRefs
+          ? "files must be an array of { path, text }, { path, base64 }, or { path, sha256, size }."
+          : "files must be an array of { path, text } or { path, base64 }.",
+      },
+    }
+  }
   if (value.length > SKILL_FILES_MAX_COUNT) {
     return { problem: { path: null, message: `A skill can carry at most ${SKILL_FILES_MAX_COUNT} supporting files.` } }
   }
-  const files: SkillFileBody[] = []
+  const entries: SkillFileEntry[] = []
+  const inline: SkillFileBody[] = []
+  const refs: SkillFileRef[] = []
   const seen = new Set<string>()
   let total = 0
   for (const entry of value) {
     if (typeof entry !== "object" || entry === null || !("path" in entry) || typeof entry.path !== "string") {
-      return { problem: { path: null, message: "Each supporting file needs a string path, and text or base64." } }
+      return {
+        problem: {
+          path: null,
+          message: allowRefs
+            ? "Each supporting file needs a string path, and text, base64, or { sha256, size }."
+            : "Each supporting file needs a string path, and text or base64.",
+        },
+      }
     }
     const path = entry.path
     const text = "text" in entry && typeof entry.text === "string" ? entry.text : undefined
     const base64 = "base64" in entry && typeof entry.base64 === "string" ? entry.base64 : undefined
     const raw = "bytes" in entry && entry.bytes instanceof Uint8Array ? entry.bytes : undefined
-    if ([text, base64, raw].filter((value) => value !== undefined).length !== 1) {
-      return { problem: { path, message: "Each supporting file needs exactly one of text or base64." } }
-    }
+    const hasInlineKey = "text" in entry || "base64" in entry || "bytes" in entry
+    const hasRefKey = "sha256" in entry || "size" in entry
     const pathProblem = skillFilePathProblem(path)
     if (pathProblem) return { problem: { path, message: `Supporting file path ${pathProblem}.` } }
     if (seen.has(path)) return { problem: { path, message: "Supporting file paths must be unique." } }
     seen.add(path)
+
+    if (allowRefs && hasRefKey && !hasInlineKey) {
+      const sha256 = "sha256" in entry ? entry.sha256 : undefined
+      const size = "size" in entry ? entry.size : undefined
+      if (typeof sha256 !== "string" || !SHA256_HEX_RE.test(sha256)) {
+        return { problem: { path, message: "sha256 must be a 64-character lowercase hex digest." } }
+      }
+      if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) {
+        return { problem: { path, message: "size must be a non-negative integer." } }
+      }
+      if (size > SKILL_FILE_MAX_BYTES) {
+        return { problem: { path, message: `A supporting file can be at most ${SKILL_FILE_MAX_BYTES / MiB} MiB.` } }
+      }
+      total += size
+      if (total > SKILL_FILES_MAX_TOTAL_BYTES) {
+        return { problem: { path, message: `A skill's supporting files can total at most ${SKILL_FILES_MAX_TOTAL_BYTES / MiB} MiB.` } }
+      }
+      entries.push({ path, sha256, size })
+      refs.push({ path, sha256, size })
+      continue
+    }
+
+    if (hasRefKey) {
+      return {
+        problem: {
+          path,
+          message: allowRefs
+            ? "Each supporting file must use either inline content (text/base64) or a reference ({ sha256, size }), not both."
+            : "Each supporting file needs exactly one of text or base64.",
+        },
+      }
+    }
+    if ([text, base64, raw].filter((item) => item !== undefined).length !== 1) {
+      return { problem: { path, message: "Each supporting file needs exactly one of text or base64." } }
+    }
     const bytes = raw ?? (text !== undefined ? new Uint8Array(Buffer.from(text, "utf8")) : decodeBase64(base64!))
     if (!bytes) return { problem: { path, message: "base64 must be standard base64." } }
     if (bytes.byteLength > SKILL_FILE_MAX_BYTES) {
@@ -78,9 +137,27 @@ export function checkSkillFiles(value: unknown): { files: SkillFileBody[] } | { 
     if (total > SKILL_FILES_MAX_TOTAL_BYTES) {
       return { problem: { path, message: `A skill's supporting files can total at most ${SKILL_FILES_MAX_TOTAL_BYTES / MiB} MiB.` } }
     }
-    files.push({ path, bytes })
+    const sha256 = sha256Hex(bytes)
+    entries.push({ path, sha256, size: bytes.byteLength, inline: bytes })
+    inline.push({ path, bytes })
   }
-  return { files: files.sort((a, b) => a.path.localeCompare(b.path)) }
+  const byPath = (a: { path: string }, b: { path: string }) => a.path.localeCompare(b.path)
+  return { entries: entries.sort(byPath), inline: inline.sort(byPath), refs: refs.sort(byPath) }
+}
+
+export function checkSkillFiles(value: unknown): { files: SkillFileBody[] } | { problem: SkillFilesProblem } {
+  const checked = checkSkillFileEntries(value, { allowRefs: false })
+  if ("problem" in checked) return checked
+  return { files: checked.inline }
+}
+
+export function normalizedSkillPayloadFiles(payload: Record<string, unknown> | null): Record<string, unknown> | null {
+  if (!payload || !("files" in payload) || payload.files === undefined) return payload
+  const checked = checkSkillFileEntries(payload.files, { allowRefs: true })
+  if ("problem" in checked) return payload
+  const { files: _ignored, ...rest } = payload
+  const next = checked.entries.length > 0 ? { ...rest, files: storedSkillFileList(checked.entries) } : rest
+  return Object.keys(next).length > 0 ? next : null
 }
 
 export function selectSkillFilesBySize(entries: readonly { path: string; size: number | null }[]): { included: string[]; leftOut: string[] } {
@@ -103,6 +180,26 @@ export function selectSkillFilesBySize(entries: readonly { path: string; size: n
   return { included, leftOut }
 }
 
+export function checkSkillFileSizes(entries: readonly { path: string; size: number | null }[]): SkillFilesProblem | null {
+  if (entries.length > SKILL_FILES_MAX_COUNT) {
+    return { path: null, message: `A skill can carry at most ${SKILL_FILES_MAX_COUNT} supporting files; this one has ${entries.length}.` }
+  }
+  let total = 0
+  for (const entry of [...entries].sort((a, b) => a.path.localeCompare(b.path))) {
+    const pathProblem = skillFilePathProblem(entry.path)
+    if (pathProblem) return { path: entry.path, message: `Supporting file path ${pathProblem}.` }
+    if (entry.size === null) continue
+    if (entry.size > SKILL_FILE_MAX_BYTES) {
+      return { path: entry.path, message: `A supporting file can be at most ${SKILL_FILE_MAX_BYTES / MiB} MiB; this one is ${formatBytes(entry.size)}.` }
+    }
+    total += entry.size
+    if (total > SKILL_FILES_MAX_TOTAL_BYTES) {
+      return { path: entry.path, message: `A skill's supporting files can total at most ${SKILL_FILES_MAX_TOTAL_BYTES / MiB} MiB.` }
+    }
+  }
+  return null
+}
+
 function formatBytes(bytes: number): string {
   return bytes >= 1024 * 1024 && bytes % (1024 * 1024) === 0 ? `${bytes / (1024 * 1024)} MB` : `${Math.round(bytes / 1024)} KB`
 }
@@ -110,7 +207,7 @@ function formatBytes(bytes: number): string {
 export function skillFilesLeftOutMessage(input: { skillName: string; leftOut: number; total: number; atImport?: boolean }): string {
   const verb = input.atImport ? (input.leftOut === 1 ? "was" : "were") : "will be"
   return `${input.skillName}: ${input.leftOut} of ${input.total} supporting file${input.total === 1 ? "" : "s"} ${verb} left out. `
-    + `An import from GitHub brings text files only, up to ${formatBytes(SKILL_FILE_MAX_BYTES)} each, ${formatBytes(SKILL_FILES_MAX_TOTAL_BYTES)} and ${SKILL_FILES_MAX_COUNT} files in total.`
+    + `An import from GitHub brings files up to ${formatBytes(SKILL_FILE_MAX_BYTES)} each, ${formatBytes(SKILL_FILES_MAX_TOTAL_BYTES)} and ${SKILL_FILES_MAX_COUNT} files in total.`
 }
 
 export function storedSkillFileList(entries: readonly SkillFileEntry[]): Array<{ path: string; sha256: string; size: number }> {

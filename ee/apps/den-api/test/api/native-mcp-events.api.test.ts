@@ -109,7 +109,7 @@ test("computer reports and reads work with native events available", async () =>
   assert.equal((await rpc("events/list")).error, undefined)
 })
 
-test("advertises both event profiles and webhook-only catalog; validates modern routing headers", async () => {
+test("advertises both event profiles and a webhook and poll catalog; validates modern routing headers", async () => {
   const initialized = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fixture", version: "1" } })
   assert.deepEqual(field(initialized.result, "capabilities", "events"), {}, summary(initialized))
   assert.deepEqual(field(initialized.result, "capabilities", "extensions", "io.modelcontextprotocol/events"), {})
@@ -117,7 +117,7 @@ test("advertises both event profiles and webhook-only catalog; validates modern 
   assert.deepEqual(field(modern.result, "capabilities", "events"), {}, summary(modern))
   assert.deepEqual(field(modern.result, "capabilities", "extensions", "io.modelcontextprotocol/events"), {})
   const catalog = await rpc("events/list")
-  assert.deepEqual(list(field(catalog.result, "events")).map(event => [event.name, event.delivery]), [[SESSION, ["webhook"]], [COMPUTER, ["webhook"]]])
+  assert.deepEqual(list(field(catalog.result, "events")).map(event => [event.name, event.delivery]), [[SESSION, ["webhook", "poll"]], [COMPUTER, ["webhook", "poll"]]])
   const bad = await rpc("events/subscribe", input(), token, { "mcp-protocol-version": "2026-07-28", "mcp-method": "events/subscribe", "mcp-name": "wrong" })
   assert.equal(field(bad.error, "code"), -32020, summary(bad))
   assert.equal(challenges, 0)
@@ -248,11 +248,12 @@ test("remote-session reports publish only matching state changes and preserve no
   const runnerId = "lifecycle-test-runner"
   const minted = await den.as(org.owner, org.orgId)("POST", "/v1/session-runners/token", {
     runnerId, protocolVersion: 1, supportedExecutionTargets: ["desktop"], appVersion: "1.6.0", platform: "darwin", concurrency: 1,
-    capabilities: ["remote_session_v1", "remote_session_control_v1", "remote_session_recovery_v1", "remote_session_answer_v1"],
+    capabilities: ["remote_session_v1", "remote_session_control_v1", "remote_session_recovery_v1", "remote_session_answer_v1", "remote_session_access_v1", "remote_session_choice_v1"],
   })
   assert.equal(minted.status, 200, summary(minted))
   const runnerToken = text(field(minted.body, "token"), "desktop token")
   const call = (method: "POST" | "PUT", path: string, body: unknown) => den.request(runnerToken, method, path, { body })
+  assert.equal((await call("PUT", "/v1/session-runners/sessions", { access: "created", chosen: true, sessions: [] })).status, 200)
   assert.equal((await call("PUT", "/v1/session-runners/inventory", {
     computer: { label: "Lifecycle laptop", platform: "darwin", appVersion: "1.6.0" },
     workspaces: [{ workspaceId: "fixture-workspace", name: "Fixture", active: true, engine: "v2", defaultModel: null, models: [] }],

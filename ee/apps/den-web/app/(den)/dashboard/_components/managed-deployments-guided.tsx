@@ -10,7 +10,8 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { DenButton, buttonVariants } from "../../_components/ui/button";
 import { DenInput } from "../../_components/ui/input";
-import { getDeploymentsRoute, orgFeatureEnabled, permissionLockReason } from "../../_lib/den-org";
+import { openDashboardPopup } from "../../_lib/dashboard-host";
+import { getDeploymentsRoute, permissionLockReason } from "../../_lib/den-org";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { BackLink, ItemHeader, ItemPage, SectionTitle } from "./item-header";
 import { DetailRows, DisclosureGroup, DisclosureSection, ItemMenu, ItemPanel, ItemRow, ItemRowsSkeleton, type ItemMenuEntry } from "./item-list";
@@ -181,7 +182,7 @@ export function GuidedDeploymentsList() {
                     description={`${item.domainName} · ${cloudAccount(item)} · ${item.target.region}`}
                     comparison={<span className="w-16 shrink-0 text-right text-[13px] text-[var(--dls-text-secondary)]" data-deployment-version>{item.installedVersion ?? ""}</span>}
                     status={<span className={TONE_TEXT[status.tone]} data-deployment-status>{status.label}</span>}
-                    action={<ChevronRight aria-hidden className="h-4 w-4 text-gray-400" strokeWidth={1.5} />} />
+                    action={<ChevronRight aria-hidden className="h-4 w-4 text-[color:var(--dls-text-secondary)]" strokeWidth={1.5} />} />
                 );
               })}
             </ItemPanel>
@@ -205,9 +206,8 @@ export function GuidedDeploymentsList() {
 }
 
 export function GuidedDeploymentPage({ deploymentId }: { deploymentId: string }) {
-  const { orgSlug, orgContext, runReauthableAction, reauthDialogOpen } = useOrgDashboard();
+  const { orgSlug, runReauthableAction, reauthDialogOpen } = useOrgDashboard();
   const [configuring, setConfiguring] = useState(false);
-  const configUpdates = orgFeatureEnabled(orgContext, "managedDeploymentConfigUpdates");
   const router = useRouter();
   const {
     enabled, access, deployments, configuration, loading, error, actionError, setActionError, launch, setLaunch, replace, busy, assistantsAvailable, prepare, reopen, remove, saveAwsSignIn,
@@ -222,10 +222,10 @@ export function GuidedDeploymentPage({ deploymentId }: { deploymentId: string })
   const run = deployment?.run ?? null;
   const awaiting = Boolean(run && run.state === "awaiting_approval" && !run.expired && !approvalReserved(run));
   const activeLaunch = deployment ? currentHandoff(launch, deployment) : null;
-  const configurationControls: ConfigurationControls | null = configUpdates ? {
+  const configurationControls: ConfigurationControls = {
     onEdit: () => setConfiguring(true), runReauthableAction, reauthDialogOpen, permissionReason: permissionLockReason("deployments.manage"),
     onResult: (item, next) => { replace(item); setLaunch(next); setActionError(null); },
-  } : null;
+  };
 
   const reopenKey = deployment && run && run.kind !== "configure" && awaiting && canManage && canPrepare && !activeLaunch ? `${run.id} ${signIn?.portalUrl ?? ""} ${signIn?.roleName ?? ""}` : null;
   const attempted = useRef<string | null>(null);
@@ -308,7 +308,7 @@ function DeploymentView({ deployment, launch, reopening, busy, canManage, canPre
   }
 
   const menu: ItemMenuEntry[] = [
-    { label: `Open in ${cloud}`, onSelect: () => { window.open(deployment.consoleUrl, "_blank", "noopener,noreferrer"); } },
+    { label: `Open in ${cloud}`, onSelect: () => { openDashboardPopup(deployment.consoleUrl); } },
     ...(canManage && neverStarted ? [{
       label: "Remove", destructive: true, testId: "managed-deployment-remove", onSelect: onRemove,
       confirm: { title: `Remove ${deployment.name}?`, description: `This removes the deployment record and its pending approval from this workspace. ${cloud} resources and charges are unchanged. This cannot be undone.`, action: "Remove" },
@@ -380,7 +380,7 @@ function DeploymentView({ deployment, launch, reopening, busy, canManage, canPre
           const state = event ? (event.outcome === "succeeded" ? "ok" : "failing") : index === nextStep && run.state === "provisioning" && !run.expired ? "running" : "pending";
           return (
             <li key={step} className="flex min-h-10 items-center gap-3 py-2 text-[13px]">
-              {state === "ok" ? <CheckCircle2 aria-hidden className="size-4 text-gray-500" /> : state === "failing" ? <XCircle aria-hidden className="size-4 text-red-600" /> : <CircleDashed aria-hidden className={`size-4 ${state === "running" ? "text-gray-700 motion-safe:animate-pulse" : "text-gray-300"}`} />}
+              {state === "ok" ? <CheckCircle2 aria-hidden className="size-4 text-gray-500" /> : state === "failing" ? <XCircle aria-hidden className="size-4 text-red-600" /> : <CircleDashed aria-hidden className={`size-4 ${state === "running" ? "text-gray-700 motion-safe:animate-pulse" : "text-[color:var(--dls-text-secondary)]"}`} />}
               <span className={state === "pending" ? "text-[var(--dls-text-secondary)]" : "text-[var(--dls-text-primary)]"}>{!aws && step === "account_verified" ? "Google Cloud project and domain verified" : STEP_LABELS[step]}</span>
               {event ? <time className="ml-auto text-[var(--dls-text-secondary)]" dateTime={event.receivedAt}>{clock(event.receivedAt)}</time> : null}
             </li>

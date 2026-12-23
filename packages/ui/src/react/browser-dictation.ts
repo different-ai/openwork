@@ -154,6 +154,7 @@ export function createBrowserDictation(options: {
     try { recognition.stop() } catch { commit() }
   }
   return {
+    initialText: options.text,
     text: () => displayed,
     start() {
       options.onState("starting")

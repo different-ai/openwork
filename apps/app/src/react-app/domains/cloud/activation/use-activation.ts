@@ -8,7 +8,6 @@ import { AUTO_PROVIDER_ID } from "@/react-app/domains/models/model-catalog";
 import { isCloudManagedProviderKey } from "@/react-app/domains/connections/provider-auth/cloud-provider-config";
 import { providerCredentialScope, useProviderCredentialHealth } from "@/react-app/domains/connections/provider-auth/credential-health";
 import { useDenAuth } from "../den-auth-provider";
-import { useOrgFeature } from "../use-org-feature";
 import { activationHiddenStorageKey, createActivationReporter, draftUsesSkill, hasDeviceConnection, hasVerifiedDeviceProvider } from "./activation-model";
 import { createActivationCache } from "./activation-cache";
 
@@ -50,17 +49,16 @@ export function useActivation() {
     pendingFirstAnswer = null;
     void reportActivationEvent("first_response", durationMs);
   }, [state, prefixKey]);
-  const localSetup = useOrgFeature("activationLocalSetup");
   useEffect(() => {
-    if (!authorized || !localSetup) return;
+    if (!authorized) return;
     localSetupKey = prefixKey;
     reportDeviceConnection();
     return () => { if (localSetupKey === prefixKey) localSetupKey = null; };
-  }, [authorized, localSetup, prefixKey]);
+  }, [authorized, prefixKey]);
   const deviceProviderWorks = useProviderCredentialHealth((health) => hasVerifiedDeviceProvider(health, managedProvider));
   useEffect(() => {
-    if (state && localSetup && deviceProviderWorks) void reportActivationEvent("own_provider");
-  }, [state, localSetup, deviceProviderWorks]);
+    if (state && deviceProviderWorks) void reportActivationEvent("own_provider");
+  }, [state, deviceProviderWorks]);
   const denOrigin = denOriginComparisonKey(scope.baseUrl);
   const hiddenKey = authorized && denOrigin && organizationId && principalId
     ? activationHiddenStorageKey({ origin: denOrigin, organizationId, principalId })

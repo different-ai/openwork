@@ -7,7 +7,7 @@ import { resolvePastedTextPlaceholders } from "./composer/pasted-text";
 import { composerPillFromPart, composerPillText } from "./composer/composer-pills";
 
 export function pendingDraftTextParts(parts: readonly ComposerPart[]): UIMessage["parts"] | undefined {
-  const hasChip = parts.some((part) => part.type === "skill" || part.type === "connect-skill" || part.type === "connector" || part.type === "computer" || part.type === "session" || part.type === "paste" || part.type === "agent" || part.type === "file");
+  const hasChip = parts.some((part) => part.type === "skill" || part.type === "connect-skill" || part.type === "connector" || part.type === "computer" || part.type === "session" || part.type === "personal-agent" || part.type === "paste" || part.type === "agent" || part.type === "file");
   if (!hasChip) return undefined;
   return parts.flatMap<UIMessage["parts"][number]>((part) => {
     switch (part.type) {
@@ -15,7 +15,8 @@ export function pendingDraftTextParts(parts: readonly ComposerPart[]): UIMessage
       case "connect-skill":
       case "connector":
       case "computer":
-      case "session": {
+      case "session":
+      case "personal-agent": {
         const pill = composerPillFromPart(part);
         return [{ type: "text", text: composerPillText(pill), state: "done", providerMetadata: { opencode: { composerPill: pill } } }];
       }
@@ -37,7 +38,7 @@ export function pendingMessageParts(text: string, attachments: ComposerAttachmen
   const matched = new Set<number>();
   let attachmentsReady = true;
   for (const attachment of attachments) {
-    const filename = resolveAttachmentFileMetadata(attachment.file).filename;
+    const filename = attachment.path ?? resolveAttachmentFileMetadata(attachment.file).filename;
     const compressedFilename = attachment.kind === "image"
       ? resolveAttachmentFileMetadata({ name: `${attachment.file.name.replace(/\.[^.]+$/, "") || "image"}.jpg`, type: "image/jpeg" }).filename
       : filename;
@@ -50,7 +51,7 @@ export function pendingMessageParts(text: string, attachments: ComposerAttachmen
       : /^(data:|file:\/\/|https?:\/\/)/.test(part.url));
     if (usable) continue;
     attachmentsReady = false;
-    const preview = { type: "file", filename: attachment.name, mediaType: attachment.mimeType, url: attachment.previewUrl ?? "" } satisfies UIMessage["parts"][number];
+    const preview = { type: "file", filename: attachment.path ?? attachment.name, mediaType: attachment.mimeType, url: attachment.previewUrl ?? "" } satisfies UIMessage["parts"][number];
     if (part) parts[parts.indexOf(part)] = preview;
     else parts.push(preview);
   }

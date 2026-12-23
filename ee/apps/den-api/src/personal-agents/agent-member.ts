@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNull } from "@openwork-ee/den-db/drizzle"
 import {
+  CloudComputerGrantTable,
   ConfigObjectAccessGrantTable,
   ExternalMcpConnectionAccessGrantTable,
   MemberTable,
@@ -247,6 +248,9 @@ export async function archiveAgentMember(
     .update(MemberTable)
     .set({ removedAt: archivedAt })
     .where(and(eq(MemberTable.id, agent.memberId), eq(MemberTable.organizationId, organizationId)))
+  await tx
+    .delete(CloudComputerGrantTable)
+    .where(and(eq(CloudComputerGrantTable.organization_id, organizationId), eq(CloudComputerGrantTable.member_id, agent.memberId)))
 }
 
 export async function responsorAgentMember(

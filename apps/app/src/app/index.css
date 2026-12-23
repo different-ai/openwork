@@ -13,8 +13,13 @@
 
 @import "@fontsource-variable/ibm-plex-sans";
 
+@import "@openwork/artifacts/styles.css";
+@import "@openwork/remote-desktop/styles.css";
+
 @source "../../index.html";
 @source "../";
+@source "../../../../packages/artifacts/src/**/*.{ts,tsx}";
+@source "../../../../packages/remote-desktop/src/**/*.{ts,tsx}";
 @source inline("{bg,text,border}-{bronze,gold,brown,orange,tomato,red,ruby,crimson,pink,plum,purple,violet,iris,indigo,blue,cyan,teal,jade,green,grass,sky,mint,lime,yellow,amber,gray,mauve,slate,sage,olive,sand}-{1..12}");
 
 @custom-variant dark (&:is(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
@@ -243,6 +248,78 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+.markdown-content [data-openwork-file-list] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  max-width: 36rem;
+  padding-inline-start: 0;
+  list-style: none;
+}
+
+.markdown-content [data-openwork-file-list] > li {
+  flex: 1 0 100%;
+  min-width: 0;
+  margin: 0;
+}
+
+.markdown-content [data-openwork-file-list] > li > p,
+.markdown-content [data-openwork-file-list] [data-openwork-document-path] {
+  margin: 0;
+}
+
+.markdown-content [data-openwork-file-list] span:has(> [data-openwork-link-chevron]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  width: 100%;
+  border-color: var(--border);
+  border-radius: 0.5rem;
+  background: var(--background);
+  font-size: var(--text-sm);
+}
+
+.markdown-content [data-openwork-file-list] [data-openwork-link-href] {
+  gap: 0.75rem;
+  min-width: 0;
+  padding: 0.625rem 0.75rem;
+}
+
+.markdown-content [data-openwork-file-list] [data-openwork-link-chevron] {
+  padding-inline: 0.75rem;
+}
+
+.markdown-content [data-openwork-file-list] > [data-openwork-file-tile] {
+  flex: 0 1 11rem;
+}
+
+.markdown-content [data-openwork-file-tile] [data-openwork-link-href] {
+  display: block;
+  overflow: hidden;
+  padding: 0.375rem 0.625rem;
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.markdown-content [data-openwork-file-tile] [data-openwork-link-href] > svg {
+  display: none;
+}
+
+.markdown-content [data-openwork-file-tile] [data-openwork-link-chevron] {
+  padding-inline: 0.375rem;
+}
+
+.markdown-content [data-openwork-file-thumbnail] {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: 7rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--muted);
+  object-fit: cover;
+  object-position: top;
+  cursor: pointer;
+}
+
 .markdown-content [data-openwork-code-block] pre {
   margin: 0;
   background: transparent !important;
@@ -415,7 +492,9 @@ select:disabled {
 
 /* Let running task titles inherit the same hover color as completed ones. */
 @media (hover: hover) {
-  [data-subagent-run] > .group:hover .ow-text-shimmer {
+  [data-subagent-run] > .group:hover .ow-text-shimmer,
+  [data-compact-live]:hover .ow-text-shimmer,
+  [data-active-work] button:hover .ow-text-shimmer {
     background-image: none;
     color: inherit;
     animation: none;

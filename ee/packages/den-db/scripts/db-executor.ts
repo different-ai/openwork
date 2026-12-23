@@ -1,9 +1,8 @@
+import type { ConnectionOptions, ResultSetHeader } from "mysql2/promise"
+import type { Executor as RepairExecutor } from "../src/schema-repairs.ts"
 import { parseMySqlConnectionConfig } from "../src/mysql-config.ts"
 
-export type Executor = {
-  query: (sql: string, args?: (string | number)[]) => Promise<Record<string, unknown>[]>
-  close: () => Promise<void>
-}
+export type Executor = RepairExecutor & { close: () => Promise<void> }
 
 function toRecordRows(rows: unknown): Record<string, unknown>[] {
   if (!Array.isArray(rows)) return []
@@ -14,13 +13,17 @@ function toRecordRows(rows: unknown): Record<string, unknown>[] {
   return out
 }
 
-async function mysqlExecutor(databaseUrl: string): Promise<Executor> {
+export async function createMysqlExecutor(config: ConnectionOptions): Promise<Executor> {
   const mysql = await import("mysql2/promise")
-  const connection = await mysql.createConnection(parseMySqlConnectionConfig(databaseUrl))
+  const connection = await mysql.createConnection(config)
   return {
     async query(statement, args = []) {
       const [rows] = await connection.query(statement, args)
       return toRecordRows(rows)
+    },
+    async executeUpdate(statement, args) {
+      const [result] = await connection.execute<ResultSetHeader>(statement, args)
+      return result.affectedRows
     },
     close: () => connection.end(),
   }
@@ -30,9 +33,13 @@ async function planetscaleExecutor(host: string, username: string, password: str
   const { Client } = await import("@planetscale/database")
   const client = new Client({ host, username, password })
   return {
+    dialect: "planetscale",
     async query(statement, args = []) {
       const result = await client.execute(statement, args)
       return toRecordRows(result.rows)
+    },
+    async executeUpdate(statement, args) {
+      return (await client.execute(statement, args)).rowsAffected
     },
     async close() {},
   }
@@ -40,7 +47,7 @@ async function planetscaleExecutor(host: string, username: string, password: str
 
 export async function createExecutor(): Promise<Executor> {
   const databaseUrl = process.env.DATABASE_URL?.trim()
-  if (databaseUrl) return mysqlExecutor(databaseUrl)
+  if (databaseUrl) return createMysqlExecutor(parseMySqlConnectionConfig(databaseUrl))
 
   const host = process.env.DATABASE_HOST?.trim()
   const username = process.env.DATABASE_USERNAME?.trim()

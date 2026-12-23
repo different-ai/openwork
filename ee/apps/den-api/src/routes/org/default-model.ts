@@ -75,6 +75,7 @@ export function registerOrgDefaultModelRoutes<T extends { Variables: OrgRouteVar
   app.get(
     "/v1/org/default-model",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Get default models",
       description:
@@ -97,6 +98,7 @@ export function registerOrgDefaultModelRoutes<T extends { Variables: OrgRouteVar
   app.get(
     "/v1/org/default-model/options",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "List models for the default model",
       description:
@@ -119,6 +121,7 @@ export function registerOrgDefaultModelRoutes<T extends { Variables: OrgRouteVar
   app.put(
     "/v1/org/default-model/everyone",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Set the organization default model",
       description:
@@ -134,6 +137,7 @@ export function registerOrgDefaultModelRoutes<T extends { Variables: OrgRouteVar
   app.put(
     "/v1/org/default-model/teams/:teamId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Set a team's default model",
       description:

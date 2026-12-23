@@ -195,6 +195,7 @@ import {
   visibleReadiness,
 } from "../../capability-sources/external-mcp-readiness.js"
 import type { VisibleReadiness } from "../../capability-sources/external-mcp-readiness-identity.js"
+import { sandboxConnectionToolCatalog } from "../../sandbox-connection-catalog.js"
 
 const connectionParamsSchema = idParamSchema("connectionId", "externalMcpConnection")
 const logger = appLogger.child({ component: "mcp_connections" })
@@ -527,6 +528,11 @@ const connectionResponseSchema = z.object({
   exposeDirectly: z.boolean(),
   connected: z.boolean(),
   connectedAt: z.string().datetime().nullable(),
+  connectedMemberIds: z.array(z.string()).optional(),
+  toolPolicySummary: z.object({
+    allDisabled: z.boolean(),
+    disabledToolCount: z.number().int().nonnegative(),
+  }).optional(),
   createdByName: z.string().nullable().optional(),
   createdByYou: z.boolean().optional(),
   createdByOrgMembershipId: z.string().nullable().optional(),
@@ -638,10 +644,19 @@ const connectionToolPolicyResponseSchema = z.object({
   policy: connectionToolPolicySchema,
 }).meta({ ref: "ExternalMcpConnectionToolPolicyResponse" })
 
+const connectionToolListQuerySchema = z.object({
+  fallback: z.literal("catalog").optional(),
+})
+
 const connectionToolListResponseSchema = z.object({
   tools: z.array(connectionToolSchema),
   policy: connectionToolPolicySchema,
+  source: z.enum(["live", "catalog"]).optional(),
 }).meta({ ref: "ExternalMcpConnectionToolListResponse" })
+
+const connectionToolListBadRequestSchema = invalidRequestSchema.extend({
+  details: invalidRequestSchema.shape.details.optional(),
+}).meta({ ref: "ExternalMcpConnectionToolListBadRequest" })
 
 const connectionMcpAppSchema = z.object({
   serverName: z.string(),
@@ -898,22 +913,36 @@ function isConnectionConnected(row: ExternalMcpConnectionRow): boolean {
 async function connectedAccountStatesForConnections(input: {
   organizationId: DenTypeId<"organization">
   providerIds: Array<DenTypeId<"externalMcpConnection">>
-}): Promise<Map<string, { connected: boolean; connectedAt: Date | null }>> {
-  const states = new Map<string, { connected: boolean; connectedAt: Date | null }>()
+}): Promise<Map<string, { connected: boolean; connectedAt: Date | null; connectedMemberIds: string[] }>> {
+  const states = new Map<string, { connected: boolean; connectedAt: Date | null; connectedMemberIds: string[] }>()
   if (input.providerIds.length === 0) return states
   const rows = await db
-    .select({ providerId: ConnectedAccountTable.providerId, hasAccessToken: sql<boolean>`${ConnectedAccountTable.accessToken} IS NOT NULL AND ${ConnectedAccountTable.accessToken} <> ''`, connectedAt: ConnectedAccountTable.connectedAt })
+    .select({
+      providerId: ConnectedAccountTable.providerId,
+      orgMembershipId: ConnectedAccountTable.orgMembershipId,
+      hasAccessToken: sql<boolean>`${ConnectedAccountTable.accessToken} IS NOT NULL AND ${ConnectedAccountTable.accessToken} <> ''`,
+      connectedAt: ConnectedAccountTable.connectedAt,
+    })
     .from(ConnectedAccountTable)
     .where(and(
       eq(ConnectedAccountTable.organizationId, input.organizationId),
       inArray(ConnectedAccountTable.providerId, input.providerIds),
     ))
-  for (const providerId of input.providerIds) states.set(providerId, { connected: false, connectedAt: null })
+  const membersByProvider = new Map<string, Set<string>>()
+  for (const providerId of input.providerIds) {
+    states.set(providerId, { connected: false, connectedAt: null, connectedMemberIds: [] })
+    membersByProvider.set(providerId, new Set())
+  }
   for (const row of rows) {
     const state = states.get(row.providerId)
     if (!state || !row.hasAccessToken) continue
     state.connected = true
+    if (row.orgMembershipId) membersByProvider.get(row.providerId)?.add(row.orgMembershipId)
     if (!state.connectedAt || row.connectedAt.getTime() > state.connectedAt.getTime()) state.connectedAt = row.connectedAt
+  }
+  for (const [providerId, members] of membersByProvider) {
+    const state = states.get(providerId)
+    if (state) state.connectedMemberIds = [...members].sort()
   }
   return states
 }
@@ -1279,7 +1308,7 @@ async function callbackRedirectUri(connection: ExternalMcpConnectionRow) {
 
 type ConnectionResponseReads = {
   accounts: ReadonlyMap<string, ConnectedAccountRow | null>
-  accountStates: ReadonlyMap<string, { connected: boolean; connectedAt: Date | null }>
+  accountStates: ReadonlyMap<string, { connected: boolean; connectedAt: Date | null; connectedMemberIds: string[] }>
   grants: ReadonlyMap<string, Awaited<ReturnType<typeof listDirectExternalMcpConnectionAccess>>>
   oauthClients: ReadonlyMap<string, OrgOAuthClientRow | null>
 }
@@ -1338,6 +1367,7 @@ async function toConnectionResponse(
   })
   let connected = isConnectionConnected(row)
   let connectedAt = row.connectedAt
+  let connectedMemberIds: string[] | undefined
   let connectedForMe = connected && row.credentialMode === "shared"
   let grantedScopes = row.scope?.split(/\s+/).filter(Boolean) ?? []
   let callerCredentialHealth = row.credentialHealth
@@ -1353,9 +1383,10 @@ async function toConnectionResponse(
     fingerprint = readinessFingerprint(row, account)
     grantedScopes = account?.scopes ?? []
     if (options.includeAccess) {
-      const accountState = reads.accountStates.get(row.id) ?? { connected: false, connectedAt: null }
+      const accountState = reads.accountStates.get(row.id) ?? { connected: false, connectedAt: null, connectedMemberIds: [] }
       connected = accountState.connected
       connectedAt = accountState.connectedAt
+      connectedMemberIds = accountState.connectedMemberIds
     } else {
       connected = connectedForMe
       connectedAt = account?.accessToken ? account.connectedAt : null
@@ -1415,7 +1446,12 @@ async function toConnectionResponse(
     externalAccountId: callerExternalAccountId,
     connected,
     connectedAt: connectedAt ? connectedAt.toISOString() : null,
+    ...(options.includeAccess && connectedMemberIds ? { connectedMemberIds } : {}),
     ...(options.includeAccess ? {
+      toolPolicySummary: {
+        allDisabled: Boolean(row.toolPolicy?.allDisabled),
+        disabledToolCount: row.toolPolicy?.disabledTools?.length ?? 0,
+      },
       createdByName: options.createdByName ?? null,
       createdByYou: row.createdByOrgMembershipId === options.callerOrgMembershipId,
       createdByOrgMembershipId: row.createdByOrgMembershipId ?? null,
@@ -1599,7 +1635,6 @@ async function completeExternalMcpOAuthCallback(
     return invalidMcpOAuthCallback("Invalid or expired state.")
   }
 
-  const completionPage = (result: Parameters<typeof connectCallbackPage>[0]) => connectCallbackPage(result, workbotCallbackReturn(statePayload.workbotReturn, statePayload.providerId))
   const isScopedRoute = input.scopedConnectionId !== undefined
   const callbackMode = statePayload.version === 2 ? statePayload.callbackMode : "legacy-v1"
   if (!isScopedRoute && (statePayload.version !== 2 || callbackMode !== "shared-v1")) {
@@ -1631,6 +1666,7 @@ async function completeExternalMcpOAuthCallback(
   if (connection.kind !== "external_mcp") {
     return invalidMcpOAuthCallback("Native provider connectors do not use the external MCP OAuth callback.")
   }
+  const completionPage = (result: Parameters<typeof connectCallbackPage>[0]) => connectCallbackPage({ ...result, serviceUrl: connection.url }, workbotCallbackReturn(statePayload.workbotReturn, statePayload.providerId))
   const code = url.searchParams.get("code")
   const starterCheck = checkOAuthCallbackStarter({
     starterUserId: starter.userId,
@@ -1651,6 +1687,7 @@ async function completeExternalMcpOAuthCallback(
     const responseIssuer = url.searchParams.get("iss")
     return oauthCallbackConfirmationResponse(connectConfirmationPage({
       name: connection.name,
+      serviceUrl: connection.url,
       accountEmail: starter.email,
       organizationName: starter.organizationName,
       fields: {
@@ -1849,16 +1886,16 @@ async function completeExternalMcpOAuthCallback(
     }), 400)
   }
   await rotateReadinessCredentialBinding(connection, statePayload.orgMembershipId)
-  const refreshedConnection = await getExternalMcpConnection({ organizationId: connection.organizationId, connectionId: connection.id }, db.$primary)
-  const readiness = refreshedConnection ? await checkConnectionReadiness(refreshedConnection, statePayload.orgMembershipId, input.requestId) : null
   if (member) {
     const { bindSlackOAuthMember } = await import("../../slack-assistant/repository.js")
     try {
-      await bindSlackOAuthMember(connection, member.orgMembershipId)
+      await bindSlackOAuthMember(connection, member.orgMembershipId, undefined, { allowRelink: true })
     } catch {
-      return mcpOAuthCallbackHtml(completionPage({ ok: false, name: connection.name, message: "Slack connected, but the assistant identity could not be verified. Connect the Slack account for this workspace and try again." }), 400)
+      return mcpOAuthCallbackHtml(completionPage({ ok: false, name: connection.name, message: "Slack was connected for OpenWork, but not linked to the Slack assistant. Reconnect with your own account in this Slack workspace to try again." }), 400)
     }
   }
+  const refreshedConnection = await getExternalMcpConnection({ organizationId: connection.organizationId, connectionId: connection.id }, db.$primary)
+  const readiness = refreshedConnection ? await checkConnectionReadiness(refreshedConnection, statePayload.orgMembershipId, input.requestId) : null
   if (readiness?.status === "ready") void recordWorkbotConnection({ organizationId: statePayload.organizationId, memberId: statePayload.orgMembershipId }, {
     attemptId: statePayload.nonce, connectionId: connection.id, appId: "external_mcp",
   })
@@ -1978,9 +2015,6 @@ export async function createExternalConnectionResponse(
     authorizationServerIssuer: body.authorizationServerIssuer,
     requestedScopes: body.requestedScopes,
   })
-  if (body.requestSelectedScopesOnly === true && !payload.features.connectionSelectedScopesOnly) {
-    return c.json({ error: "feature_disabled", feature: "connectionSelectedScopesOnly" }, 404)
-  }
   if (body.requestSelectedScopesOnly === true && oauthConfiguration.requestedScopes.length === 0) {
     return c.json({ error: "invalid_request", message: REQUEST_SELECTED_SCOPES_ONLY_NEEDS_SCOPES }, 400)
   }
@@ -2116,9 +2150,6 @@ export async function replaceExternalConnectionResponse(
   const requestSelectedScopesOnly = body.authType === "oauth"
     && (body.requestSelectedScopesOnly
       ?? (!identityChanged && storedRequestSelectedScopesOnly && oauthConfigurationDefaults.requestedScopes.length > 0))
-  if (body.requestSelectedScopesOnly === true && !payload.features.connectionSelectedScopesOnly) {
-    return c.json({ error: "feature_disabled", feature: "connectionSelectedScopesOnly" }, 404)
-  }
   if (requestSelectedScopesOnly && oauthConfigurationDefaults.requestedScopes.length === 0) {
     return c.json({ error: "invalid_request", message: REQUEST_SELECTED_SCOPES_ONLY_NEEDS_SCOPES }, 400)
   }
@@ -2613,6 +2644,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
   app.post(
     "/v1/mcp-connections/discover",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       summary: "Discover external MCP connection requirements",
       description: "Side-effect-free requirements discovery for any organization member, through the same guarded fetch as connection setup. It performs no client registration, credential write, or connection creation.",
@@ -2667,12 +2699,10 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
       const discoveryHeaders = validateExternalMcpRequestHeaders(requestHeaders ?? [], "discover")
       if (!discoveryHeaders.ok) return c.json({ error: "invalid_request", message: discoveryHeaders.message }, 400)
       const canViewSettings = await hasPermission(c, "connections.view")
-      const { organization, currentMember } = c.get("organizationContext")
-      const cancelStreamOnRequestAbort = await organizationFeatureEnabled(organization.id, "mcpDiscoveryCancelStream", { userId: currentMember.userId })
       const response = streamSSE(c, (stream) => streamMcpDiscovery({
         stream,
         signal: c.req.raw.signal,
-        cancelStreamOnRequestAbort,
+        cancelStreamOnRequestAbort: true,
         discover: async (signal, onCheck) => requirementsForCaller(await discoverConnectionRequirements({
           serverUrl: url,
           fetch: withExternalMcpRequestHeaders(externalMcpDiscoveryFetch, url, discoveryHeaders.headers),
@@ -2688,6 +2718,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
   app.post(
     "/v1/mcp-connections/:connectionId/oauth/issuer-review",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       summary: "Review a changed External MCP OAuth issuer",
       description: "Requires the Manage connections permission. Repeats live OAuth discovery and either previews the issuers currently advertised by the MCP resource or explicitly confirms one. Confirming an issuer also needs a recent sign-in and is not available to API keys. Confirmation never trusts an unadvertised issuer. Changing issuers invalidates issuer-bound OAuth clients and credentials so members reconnect cleanly.",
@@ -2793,6 +2824,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
   app.get(
     "/v1/mcp-connections/presets",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "List predefined External MCP Connection presets",
       description: "Common third-party MCP servers (Notion, Linear, Stripe, Slack, ...) an admin can add with one click, prefilled with a real name and URL. Presets that need a pre-registered OAuth app include oauthCallbackUrl, the redirect URL to register in it. registrationStatus says what OpenWork last learned about signing in to each provider (for example dynamic_refused: the provider only accepts apps it approved), and is absent until checked.",
@@ -2817,6 +2849,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
   app.post(
     "/v1/mcp-connections/resolve",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       summary: "Resolve a free-form query to an MCP server",
       description: "Admin-only, side-effect-free smart resolution for the add-connection flow. Accepts a URL, a bare host, or a product name (\"vercel\"), matches curated presets, probes bounded well-known endpoint candidates through the SSRF-guarded discovery fetch, and returns the winning URL with its requirements discovery. It performs no client registration, credential write, or connection creation.",
@@ -2879,6 +2912,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
   app.get(
     "/v1/mcp-connections",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "List External MCP Connections",
       description: "scope=usable (default): connections the calling member has been granted (org-wide, direct, or via a team), with per-member connection status. scope=manageable: every org connection with access summaries — workspace owners and admins only. A connection a plugin created for its own MCP server is omitted while every plugin that owns it is archived or deleted; restoring the plugin lists it again.",
@@ -2936,6 +2970,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
   app.get(
     "/v1/mcp-connections/:connectionId/tool-policy",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Get the tool policy for an External MCP Connection",
       description: "Returns the admin-managed tool policy for one connection: whether every tool is disabled, the individual tool names that are disabled, and who last changed it. Disabled tools are hidden from capability search and Code Mode and refused when called. Workspace owners and admins only.",
@@ -2965,6 +3000,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
   app.put(
     "/v1/mcp-connections/:connectionId/tool-policy",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Update the tool policy for an External MCP Connection",
       description: "Replaces the connection's tool policy with the full desired state: allDisabled plus the complete list of disabled tool names (duplicates are collapsed). The policy takes effect immediately for capability search, Code Mode, and tool execution and records the calling admin as its author.",
@@ -3012,6 +3048,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
   app.post(
     "/v1/mcp-connections/readiness-checks",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Check connectors that have no stored status",
       description: "For an admin's connector list. For each listed connector with no stored status: copies any member's still-valid Ready check onto a per-member connector, otherwise checks it (initialize and tools/list, no tools executed) with the shared credential or the caller's own sign-in. Connectors that already have a status are left alone; use the per-connection check to re-check one. Requires connections.manage.",
@@ -3046,6 +3083,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
   app.post(
     "/v1/mcp-connections/:connectionId/check",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Check and record connection readiness",
       description: "Checks initialize and tools/list with Den-managed credentials, without executing tools. Stores the result and time. Requires connections.manage.",
@@ -3077,11 +3115,13 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
   app.get(
     "/v1/mcp-connections/:connectionId/tools",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "List tools exposed by an External MCP Connection",
-      description: "Uses the Den-managed credential available to the calling member to read the live MCP tools/list catalog. Granted members can inspect connections available under Your Connections; workspace owners and admins can also inspect connections they manage. Credentials and tool calls are never returned.",
+      description: "Uses the Den-managed credential available to the calling member to read the live MCP tools/list catalog. Granted members can inspect connections available under Your Connections; workspace owners and admins can also inspect connections they manage. Credentials and tool calls are never returned. Use fallback=catalog to see the built-in tool list for a sandbox sample connection you have not connected yet.",
       responses: {
         200: jsonResponse("External MCP tool catalog.", connectionToolListResponseSchema),
+        400: jsonResponse("The request is invalid or the connection is a native provider.", connectionToolListBadRequestSchema),
         401: jsonResponse("The caller must be signed in.", unauthorizedSchema),
         403: jsonResponse("The caller has not been granted access to this connection.", forbiddenSchema),
         404: jsonResponse("Unknown connection.", connectionNotFoundSchema),
@@ -3092,14 +3132,16 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
     orgMemberRoute(),
     resolveMemberTeamsMiddleware,
     paramValidator(connectionParamsSchema),
+    queryValidator(connectionToolListQuerySchema),
     async (c) => {
       const payload = c.get("organizationContext")
+      const { fallback } = c.req.valid("query")
       const { connectionId } = c.req.valid("param")
       const externalMcpConnectionId = normalizeDenTypeId("externalMcpConnection", connectionId)
       const connection = await getExternalMcpConnection({
         organizationId: payload.organization.id,
         connectionId: externalMcpConnectionId,
-      })
+      }, fallback === "catalog" ? db.$primary : undefined)
       if (!connection) {
         return c.json({ error: "connection_not_found", message: "Unknown connection." }, 404)
       }
@@ -3122,6 +3164,31 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
 
       const credential = await resolveExternalMcpToolCredential(connection, payload.currentMember.id)
       if (!credential.ok) {
+        if (
+          fallback === "catalog"
+          && connection.credentialMode === "per_member"
+          && !connection.oauthIssuerReviewRequiredAt
+          && credential.connectionStatus.state === "needs_connection"
+        ) {
+          const catalog = await sandboxConnectionToolCatalog({
+            organizationId: payload.organization.id,
+            externalKey: connection.externalKey,
+            url: connection.url,
+          })
+          if (catalog) {
+            return c.json({
+              tools: catalog.map((tool) => ({
+                name: tool.name,
+                ...(tool.title ? { title: tool.title } : {}),
+                ...(tool.description ? { description: tool.description } : {}),
+                inputSchema: { type: "object" },
+                annotations: { readOnlyHint: tool.readOnly },
+              })),
+              policy: toToolPolicyResponse(connection.toolPolicy, { includeAttribution: canViewAnyConnection }),
+              source: "catalog",
+            })
+          }
+        }
         return c.json({
           error: "connection_not_ready",
           message: credential.message,
@@ -3154,6 +3221,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
             } : {}),
           })),
           policy: toToolPolicyResponse(connection.toolPolicy, { includeAttribution: canViewAnyConnection }),
+          ...(fallback === "catalog" ? { source: "live" } : {}),
         })
       } catch (error) {
         const diagnostic = externalMcpDiagnosticForResponse(error, c.get("requestId"), "MCP_TOOL_DISCOVERY")
@@ -3175,6 +3243,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
   app.get(
     "/v1/mcp-connections/:connectionId/mcp-apps",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "List MCP Apps exposed by an External MCP Connection",
       description: "Enumerates the connection's app-visible MCP App launch tools in the exact reference shape desktop dashboard tiles use. Admin-only.",
@@ -3260,6 +3329,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
   app.post(
     "/v1/mcp-connections/:connectionId/tools/call",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       summary: "Manually run a tool from an External MCP Connection",
       description: "Workspace owner/admin diagnostic runner. Executes one named MCP tool with caller-supplied JSON arguments using the Den-managed shared credential or the calling admin's connected credential. Returns an ephemeral inspection of the actual tools/call HTTP request and response with credential and session headers redacted. The caller must already be granted access to the connection. Credentials, arguments, results, and inspection payloads are never written to logs.",
@@ -3383,6 +3453,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
   app.post(
     "/v1/mcp-connections",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Register a new External MCP Connection for the org",
       description: "Owners and admins can register any server. Other members can add one for themselves: an OAuth server where each person signs in (credentialMode per_member) or a server with no sign-in, shared with specific members or teams but never org-wide; the caller is always kept in its access. Registers a third-party MCP server by name + URL and grants access (org-wide, teams, or members). Use GET /v1/mcp-connections/presets for known server URLs (Notion, Linear, Stripe, Sentry, Slack, Context7). For credentialMode per_member, each member connects their own account afterwards — give the user links.signIn (a one-click browser sign-in page for this connection) when you cannot show a sign-in card, and share links.yourConnections so teammates know where to sign in. For servers with pre-registered OAuth apps, whitelist links.oauthCallback. API-key and OAuth-client credentials cannot be created through the agent surface; use the dashboard.",
@@ -3436,6 +3507,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
   app.put(
     "/v1/mcp-connections/by-key/:externalKey",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Create or replace an External MCP Connection by stable key",
       description: "Declarative upsert; needs the Manage connections permission (owners and admins by default). Creates a connection when the organization has not used the key, otherwise replaces the keyed connection without changing its stable identity. Replacing a connection someone else created also needs Edit any connection, and making a connection org-wide needs Share with everyone.",
@@ -3514,6 +3586,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
   app.delete(
     "/v1/mcp-connections/by-key/:externalKey",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       summary: "Remove an External MCP Connection by stable key",
       description: "Idempotently removes the connection identified by the organization-scoped stable key.",
@@ -3548,6 +3621,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
   app.put(
     "/v1/mcp-connections/:connectionId",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       summary: "Edit an External MCP Connection",
       description: "The workspace owner (or anyone with the Edit any connection permission) can edit any connection. Other org members can edit only connections they created. Making a connection org-wide needs the Share with everyone permission. Name and direct access changes preserve credentials. URL, authentication type, or credential-mode changes invalidate the old identity atomically. Secret fields are write-only optional replacements and are never returned. expectedUpdatedAt prevents stale edits.",
@@ -3604,6 +3678,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
   app.put(
     "/v1/mcp-connections/:connectionId/access",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Replace who can use an External MCP Connection",
       description: "Owners, admins, and the member who added the connection. Full-replace semantics: send the complete desired access set (orgWide, or memberIds + teamIds). Team and member ids come from GET /v1/org. A non-admin creator cannot grant org-wide access and always keeps their own access.",
@@ -3671,6 +3746,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
   app.delete(
     "/v1/mcp-connections/:connectionId",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       summary: "Remove an External MCP Connection",
       description: "Permanently deletes the connection together with its access grants, stored shared and per-member accounts, OAuth client registration, and plugin MCP requirement bindings. The workspace owner (or anyone with the Remove any connection permission) can remove any connection; other members only the connections they created. Session callers must have signed in recently, within the organization's admin re-authentication window (2 hours unless it sets another; 403 reauth); API-key callers are exempt.",
@@ -3786,6 +3862,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
   app.post(
     "/v1/mcp-connections/:connectionId/disconnect",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       summary: "Disconnect (clear credentials for) an External MCP Connection without removing it",
       description: "Needs the Disconnect any connection permission (owners and admins by default) and a recent sign-in. Signs out every shared or per-member account stored for this connection, while preserving the connection row, access grants, OAuth client configuration, and plugin bindings.",
@@ -3814,6 +3891,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
   app.post(
     "/v1/mcp-connections/:connectionId/credential-prompt",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Ask a person to enter the API key of an existing MCP connection",
       ...{ "x-mcp-search-aliases": ["add API key to connection", "enter connection key privately", "fix rejected connection key", "replace connector API key", "finish connector setup key", "switch connection to one shared key"] },
@@ -3976,6 +4054,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
   app.post(
     "/v1/mcp-connections/:connectionId/disconnect-my-account",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       summary: "Disconnect the calling member's account for a per-member External MCP Connection",
       description: "Removes only the caller's connected account for this MCP connection. The org-level connection, access grants, OAuth client configuration, and other members' accounts are preserved.",
@@ -4013,6 +4092,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
   app.get(
     "/v1/mcp-connections/:connectionId/connect/start",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       summary: "Begin the OAuth handshake for an External MCP Connection",
       description: "Runs RFC 9728 discovery, dynamic client registration if needed, and returns an authorize URL to redirect the admin's browser to.",
@@ -4301,6 +4381,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
   app.get(
     "/v1/mcp-connections/oauth/callback",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       security: [],
       summary: "Shared OAuth callback for External MCP Connections",
@@ -4323,6 +4404,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
   app.get(
     "/v1/mcp-connections/:connectionId",
     describeRoute({
+      "x-mcp": true,
       tags: ["Capability Sources"],
       summary: "Get an External MCP Connection",
       description: "Returns one manageable connection with its access summary. Workspace owners and admins only.",
@@ -4369,6 +4451,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
   app.get(
     "/v1/mcp-connections/:connectionId/connect/callback",
     describeRoute({
+      "x-mcp": false,
       tags: ["Authentication"],
       security: [],
       summary: "OAuth callback for an External MCP Connection",

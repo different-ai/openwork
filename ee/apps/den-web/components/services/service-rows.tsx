@@ -27,7 +27,7 @@ const SERVICE_ICONS: Record<ServiceId, LucideIcon> = {
   email: Mail,
 };
 
-const SUB_NOTES: ReadonlySet<ServiceNote> = new Set(["email_smtp", "email_resend"]);
+const SUB_NOTES: ReadonlySet<ServiceNote> = new Set(["email_smtp", "email_resend", "email_ses"]);
 
 function serviceTone(service: DeploymentServiceStatus): DiagnosticsTone {
   const state = serviceDisplayState(service);

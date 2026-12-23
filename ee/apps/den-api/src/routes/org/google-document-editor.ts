@@ -70,11 +70,6 @@ const sheetsSchema = z.object({ spreadsheetId: z.string(), sheets: z.array(sheet
 
 export function registerGoogleDocumentEditorRoutes<T extends { Variables: OrgRouteVariables }>(routeApp: Hono<T>, deps: GoogleWorkspaceActionDependencies) {
   const app = new Hono<{ Variables: OrgRouteVariables }>()
-  const guard: MiddlewareHandler<{ Variables: OrgRouteVariables }> = async (c, next) => {
-    const context = c.get("organizationContext")
-    if (!context?.features.workbotDocuments) return c.json({ error: "feature_disabled", message: "Documents is off for this workspace." }, 403)
-    await next()
-  }
   const description = (operationId: string, summary: string, schema: z.ZodType) => { const options: DescribeRouteOptions & { "x-mcp": false } = { operationId, tags: ["Documents"], "x-mcp": false, summary, description: "Requires organization membership, Workbot and Documents, and the member’s currently authorized Drive connection. Reads recheck provider access.", responses: { 200: jsonResponse("Document result.", schema), 400: jsonResponse("The file cannot be shown.", errorSchema), 409: jsonResponse("Reconnect or reload the changed file.", errorSchema) } }; return describeRoute(options) }
   const authorize = async (c: Parameters<typeof requestGoogleAction>[0], connectionId?: string) => {
     const context = c.get("organizationContext")
@@ -97,9 +92,7 @@ export function registerGoogleDocumentEditorRoutes<T extends { Variables: OrgRou
   const readDoc = async (c: Parameters<typeof requestGoogleAction>[0], selected: GoogleWorkspaceActionDependencies, fileId: string) => { const url = googleUrl("https://docs.googleapis.com", `/v1/documents/${fileId}`); url.searchParams.set("includeTabsContent", "true"); const result = await requestGoogleAction(c, selected, readScopes, url); if (!result.ok) return result; const data = docSchema.safeParse(await readGoogleActionJson(result.response)); return data.success ? { ok: true, data: data.data } as const : { ok: false, reply: failure(c, "Google could not return this document.") } as const }
 
   const itemSchema = z.object({ id: documentIdSchema, name: z.string(), mimeType: z.string(), modifiedTime: z.string().nullable(), size: z.number().nullable(), openUrl: z.string().nullable() })
-  app.get(`${base}/metadata`, description("getGoogleDriveDocumentMetadata", "Resolve an authorized Drive document link without downloading content", itemSchema), orgMemberRoute(), guard, paramValidator(params), queryValidator(z.object({}).strict()), async c => {
-    const context = c.get("organizationContext")
-    if (!context?.features.workbotWorkspaceAssistant) return c.json({ error: "feature_disabled", message: "Opening document links is off for this workspace." }, 403)
+  app.get(`${base}/metadata`, description("getGoogleDriveDocumentMetadata", "Resolve an authorized Drive document link without downloading content", itemSchema), orgMemberRoute(), paramValidator(params), queryValidator(z.object({}).strict()), async c => {
     const { fileId } = c.req.valid("param")
     const auth = await authorize(c); if (!auth.ok) return auth.reply
     const meta = await metadata(c, auth.selected, fileId); if (!meta.ok) return meta.reply
@@ -109,7 +102,7 @@ export function registerGoogleDocumentEditorRoutes<T extends { Variables: OrgRou
     return c.json({ id: file.id, name: file.name, mimeType: file.mimeType, modifiedTime: file.modifiedTime ?? null, size: size !== null && Number.isSafeInteger(size) && size >= 0 ? size : null, openUrl: file.webViewLink ?? `https://drive.google.com/file/d/${encodeURIComponent(file.id)}/view` })
   })
 
-  app.get(`${base}/editor`, description("openGoogleDriveDocumentEditor", "Open a read-only view of a Drive document", editorDocumentSchema), orgMemberRoute(), guard, paramValidator(params), queryValidator(query), async c => {
+  app.get(`${base}/editor`, description("openGoogleDriveDocumentEditor", "Open a read-only view of a Drive document", editorDocumentSchema), orgMemberRoute(), paramValidator(params), queryValidator(query), async c => {
     const { fileId } = c.req.valid("param"); const input = c.req.valid("query")
     const auth = await authorize(c, input.connectionId); if (!auth.ok) return auth.reply
     const meta = await metadata(c, auth.selected, fileId); if (!meta.ok) return meta.reply
@@ -154,7 +147,7 @@ export function registerGoogleDocumentEditorRoutes<T extends { Variables: OrgRou
     }
   })
 
-  app.get(`${base}/content`, description("readGoogleDriveDocumentContent", "Preview a Drive PDF or image, or play a video or audio file", z.unknown()), orgMemberRoute(), guard, paramValidator(params), queryValidator(z.object({ connectionId: connectionSchema })), async c => {
+  app.get(`${base}/content`, description("readGoogleDriveDocumentContent", "Preview a Drive PDF or image, or play a video or audio file", z.unknown()), orgMemberRoute(), paramValidator(params), queryValidator(z.object({ connectionId: connectionSchema })), async c => {
     const { fileId } = c.req.valid("param"); const auth = await authorize(c, c.req.valid("query").connectionId); if (!auth.ok) return auth.reply
     const meta = await metadata(c, auth.selected, fileId); if (!meta.ok) return meta.reply
     const slides = meta.file.mimeType === SLIDES

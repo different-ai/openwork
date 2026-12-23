@@ -19,7 +19,7 @@ export function createDeviceLoginControl(input: {
   const unsupported = () => ({ state: "unsupported", message: DEVICE_LOGIN_UNSUPPORTED } satisfies ReturnType<typeof input.flow.status>);
   function status(requestId?: string) {
     const current = input.flow.status(requestId);
-    if (requestId !== undefined && current.state === "failed") return current;
+    if (current.state === "failed" && (requestId !== undefined || current.reason === "activation_recovery")) return current;
     if (current.state === "pending" && input.flow.admittedAt() === null) return current;
     const feature = input.deploymentFeature();
     const observationFloor = Math.max(startingObservation, input.flow.admittedAt() ?? 0);

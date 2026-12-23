@@ -45,7 +45,7 @@ export async function denRemoteAccessOffWorld(seed: Seed) {
       members: { owner: { name: "Casey Rivera" }, manager: { name: "Alex Morgan" }, member: { name: "Riley Chen" } },
     } });
     if (!den.database) throw new Error("The remote access proof requires a disposable local database, never an attached Den");
-    const organizationId = await enableOrganizationCapabilities(seed, den.admin, { remoteTasksOptIn: true });
+    const organizationId = await enableOrganizationCapabilities(seed, den.admin, {});
     const request = (session: DenSession, path: string, body?: unknown, method = body === undefined ? "GET" : "POST") =>
       denFetch(session, path, { method, headers: { authorization: `Bearer ${session.token}`, "x-openwork-org-id": organizationId }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     const send = async (session: DenSession, path: string, body?: unknown, method?: string) => {
@@ -187,9 +187,7 @@ export async function denRemoteAccessOffWorld(seed: Seed) {
         computer.choice = choice;
         await report(computer);
       },
-      async setFeature(key: "remoteTasksOptIn", enabled: boolean) {
-        await send(den.admin, `/v1/admin/organizations/${organizationId}/capabilities`, { capabilities: { [key]: enabled } }, "PUT");
-      },
+      async setFeature(_key: "remoteTasksOptIn", _enabled: boolean) {},
       async [Symbol.asyncDispose]() { await stack.disposeAsync(); },
     };
   } catch (error) { await stack.disposeAsync(); throw error; }

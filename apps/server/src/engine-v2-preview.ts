@@ -1,6 +1,7 @@
 import { startupPhase } from "./startup-phase.js";
+import { createAutomationEngines, type AutomationEngineRequest } from "./automation-engines.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
-import { assertSandboxEngineIdle, sandboxPolicyPending } from "./sandbox-engine-transition.js";
+import { assertSandboxEngineIdle, probeV2EngineIdle, sandboxPolicyPending } from "./sandbox-engine-transition.js";
 import { localSandboxRuntime } from "./local-sandbox-runtime.js";
 import { applySandboxSettings, readAppliedSandboxSettings, readSandboxSettings } from "./sandbox-settings-store.js";
 import { withEngineSwitchFence } from "./engine-switch-fence.js";
@@ -9,18 +10,19 @@ import { engineAutoUpgradeRetry, waitForEngineIdle, type EngineAutoUpgradeRetry 
 import { createV2ContextBridge } from "./opencode-v2-context-bridge.js";
 import { createV2PrivateValuesBridge } from "./opencode-v2-private-values-bridge.js";
 import type { PrepareDriveUpload } from "./extensions/approved-drive-upload.js";
-import { createV2ProviderSessionBridge } from "./opencode-v2-provider-session.js";
+import { createV2ProviderSessionBridge, providerSessionIdentity } from "./opencode-v2-provider-session.js";
+import { verifyBudgetTransport } from "./provider-budget-transport.js";
+import { loopbackFetch } from "./server-fetch.js";
 import type { CloudProviderDenSession } from "./cloud-provider-sync.js";
 import { ApiError } from "./errors.js";
 import { adoptOriginalHistory, opencodeV1DatabasePath, originalHistoryUsesV2, resolveOpencodeHistoryDatabase } from "./opencode-history.js";
-import { executionRules } from "./managed-policy-rules.js";
 import { agentPermissionEngineMcpDenial, agentPermissionRulesOf } from "./agent-permission-engine.js";
 import { CONNECT_MCP_APP_HOST_CAPABILITY_HEADER, registeredOrganizationMcpServers } from "./connect-mcp-server-catalog.js";
 import { waitForEngineSkillChanges } from "./opencode-v2-skill-settle.js";
 import { MCP_READINESS_RPC_ID } from "./opencode-v2-mcp-readiness.js";
 import { captureServerException } from "./telemetry.js";
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { withCloudCodingWorkerProof } from "./cloud-coding-worker-proof.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
@@ -133,10 +135,36 @@ export interface RuntimeProviderRecordLike {
   models?: Record<string, unknown>;
 }
 
+type VerifiedProviderBudgetTransport = { route: string; url: string; apiBaseUrl: string; organizationId: string };
+
+async function verifyV2BridgeBudgetTransport(
+  bridge: Pick<Awaited<ReturnType<typeof createV2ProviderSessionBridge>>, "url" | "token">,
+  session: CloudProviderDenSession,
+  sessionId: string,
+  receipt: unknown,
+  signal: AbortSignal,
+): Promise<VerifiedProviderBudgetTransport | null> {
+  try {
+    const response = await loopbackFetch(bridge.url, {
+      headers: { Authorization: `Bearer ${bridge.token}` }, redirect: "error",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(1500)]),
+    });
+    if (!response.ok) return null;
+    const binding: unknown = await response.json();
+    if (!isRecord(binding) || binding.identity !== providerSessionIdentity(session) || typeof binding.inferenceKey !== "string") return null;
+    const transport = verifyBudgetTransport(binding.inferenceKey, new URL(bridge.url).origin, sessionId, receipt);
+    return transport && { ...transport, apiBaseUrl: session.baseUrl, organizationId: session.orgId };
+  } catch { return null; }
+}
+
 export interface EngineV2Preview {
+  automation: Pick<ReturnType<typeof createAutomationEngines>, "connection" | "release"> & {
+    acquire(directory: string, input: AutomationEngineRequest, signal: AbortSignal): Promise<void>;
+  };
   start(): void;
   setForcePolicy(policy: { upgrade: boolean }): EngineV2PreviewStatus;
   status(): EngineV2PreviewStatus;
+  verifyProviderBudgetTransport(sessionId: string, input: unknown, signal: AbortSignal): Promise<VerifiedProviderBudgetTransport | null>;
   setEnabled(enabled: boolean): Promise<EngineV2PreviewStatus>;
   setChatRouting(chatRouting: boolean): Promise<EngineV2PreviewStatus>;
   connection(): { url: string; username: string; password: string } | undefined;
@@ -145,14 +173,14 @@ export interface EngineV2Preview {
   assertProjectConfigReady(): Promise<void>;
   ensureProjectIsolation(options?: { deferBusy?: boolean }): Promise<void>;
   projectIsolationStatus(): Promise<{ pending: boolean; effectiveAllowHostExecution: boolean }>;
+  reloadConfig(timeoutMs: number): Promise<void>;
   refreshProviders(): Promise<void>;
   refreshGatewayInventory(): void;
-  syncWorkspaceMcp(workspaceId: string, directory: string, options?: { reconnect?: string[]; servers?: string[] }): Promise<void>;
+  syncWorkspaceMcp(workspaceId: string, directory: string, options?: { reconnect?: string[]; servers?: string[]; background?: boolean }): Promise<void>;
   settleWorkspaceMcp(workspaceId: string, directory: string, server: string): Promise<void>;
   warmWorkspace(workspaceId: string, directory: string): void;
   settleWorkspaceSkills(directory: string): Promise<void>;
   setV2Only(enabled: boolean): Promise<EngineV2PreviewStatus>;
-  syncSystemProxy(): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -607,14 +635,102 @@ interface McpLocation {
   applied: Map<string, string>;
   attempts: Map<string, { fingerprint: string; at: number }>;
   tail?: Promise<McpFailures>;
-  queued?: { promise: Promise<McpFailures>; reconnect: Set<string> };
+  queued?: { promise: Promise<McpFailures>; reconnect: Set<string>; background: boolean };
 }
 
-type McpFailures = ReadonlyMap<string, string>;
+export type WorkspaceMcpHostPolicy = "allowed" | "sandbox_only" | "unavailable";
+
+export interface WorkspaceMcpDesiredEntry {
+  config: Record<string, unknown>;
+  fingerprint: string;
+}
+
+export interface WorkspaceMcpReconcilePlan {
+  remove: string[];
+  update: Array<{ name: string; entry: WorkspaceMcpDesiredEntry }>;
+  register: Array<{ name: string; entry: WorkspaceMcpDesiredEntry }>;
+  restart: Array<{ name: string; fingerprint: string }>;
+  clearAttempts: string[];
+}
+
+export async function resolveWorkspaceMcpHostPolicy(input: {
+  policy: Pick<ReturnType<typeof managedDesktopPolicy>, "assertHostExecution" | "cachedHostExecutionState">;
+  background: boolean;
+  needsMutation: boolean;
+}): Promise<WorkspaceMcpHostPolicy> {
+  if (input.background && !input.needsMutation) {
+    const cached = await input.policy.cachedHostExecutionState();
+    if (cached === "sandbox_only") return "sandbox_only";
+    if (cached === "allowed") return "allowed";
+    return "unavailable";
+  }
+  return input.policy.assertHostExecution().then(
+    () => "allowed",
+    (error: unknown) => (error instanceof ApiError && error.code === "sandbox_only" ? "sandbox_only" : "unavailable"),
+  );
+}
+
+export function planWorkspaceMcpReconcile(input: {
+  configured: ReadonlyMap<string, WorkspaceMcpDesiredEntry>;
+  applied: ReadonlyMap<string, string>;
+  live: ReadonlyMap<string, string> | undefined;
+  reconnect: ReadonlySet<string>;
+  backedOff: (name: string, fingerprint: string) => boolean;
+  hostPolicy: WorkspaceMcpHostPolicy;
+}): WorkspaceMcpReconcilePlan {
+  const desired = input.hostPolicy === "sandbox_only" ? new Map<string, WorkspaceMcpDesiredEntry>() : input.configured;
+  const plan: WorkspaceMcpReconcilePlan = { remove: [], update: [], register: [], restart: [], clearAttempts: [] };
+  for (const [name, appliedFingerprint] of input.applied) {
+    const wanted = desired.get(name);
+    if (!wanted) plan.remove.push(name);
+    else if (wanted.fingerprint !== appliedFingerprint) {
+      if (input.hostPolicy === "unavailable") plan.remove.push(name);
+      else if (input.hostPolicy === "allowed" && !input.backedOff(name, wanted.fingerprint)) {
+        plan.update.push({ name, entry: wanted });
+      }
+    }
+  }
+  if (input.hostPolicy !== "allowed") return plan;
+  for (const [name, entry] of desired) {
+    const status = input.live?.get(name);
+    if (input.applied.has(name) && input.applied.get(name) !== entry.fingerprint) continue;
+    if (!input.applied.has(name) || (input.live && status === undefined)) {
+      if (!input.backedOff(name, entry.fingerprint)) plan.register.push({ name, entry });
+      continue;
+    }
+    const unhealthy = status === "failed" || status === "disabled" || (status === "needs_auth" && input.reconnect.has(name));
+    if (status === "connected") plan.clearAttempts.push(name);
+    else if (unhealthy && !input.backedOff(name, entry.fingerprint)) plan.restart.push({ name, fingerprint: entry.fingerprint });
+  }
+  return plan;
+}
+
+type McpFailures = ReadonlyMap<string, unknown>;
 
 async function rejectMcpFailures(run: Promise<McpFailures>, names?: readonly string[]): Promise<void> {
   const failures = [...await run].filter(([name]) => !names || names.includes(name));
-  if (failures.length) throw new Error(failures.map(([name, message]) => `${name}: ${message}`).join("; "));
+  if (!failures.length) return;
+  if (failures.length === 1 && failures[0][1] instanceof ApiError) throw failures[0][1];
+  throw new Error(failures.map(([name, cause]) => `${name}: ${errorMessage(cause)}`).join("; "));
+}
+
+export async function reconnectWorkspaceMcp(
+  active: Pick<ManagedOpencodeV2Server, "fetchJson">,
+  directory: string,
+  name: string,
+): Promise<void> {
+  try {
+    const result = await active.fetchJson(`/api/experimental/mcp/${encodeURIComponent(name)}/connect`, {
+      method: "POST", directory, timeoutMs: 30_000,
+    });
+    if (result.status !== 204) throw new ApiError(502, "mcp_reconnect_failed", `${name}: reconnect failed (${result.status})`);
+  } catch (error) {
+    if (!(error instanceof Error) || error.name !== "TimeoutError") throw error;
+    const live = await readLiveMcpStatus(active, directory);
+    if (live?.get(name) !== "connected") {
+      throw new ApiError(504, "mcp_reconnect_timeout", `${name}: the connection timed out. Try reconnecting.`);
+    }
+  }
 }
 
 async function readLiveMcpStatus(
@@ -685,8 +801,6 @@ export function createEngineV2Preview(options: {
   });
   let allowRunning = true;
   const systemProxy = createEngineSystemProxy(config);
-  let sidecarSystemProxy = false;
-  let systemProxySync: Promise<void> = Promise.resolve();
   let running = false;
   let version: string | undefined;
   let pid: number | undefined;
@@ -700,6 +814,23 @@ export function createEngineV2Preview(options: {
   let lastWarning: string | undefined;
   const warn = (message: string) => { lastWarning = `${new Date().toISOString()} ${message}`; };
   let sidecar: ManagedOpencodeV2Server | undefined;
+  const automationEngines = createAutomationEngines();
+  const automation: EngineV2Preview["automation"] = {
+    connection: automationEngines.connection,
+    release: automationEngines.release,
+    async acquire(directory, input, signal) {
+      const policy = managedDesktopPolicy(config);
+      await policy.assertHostExecution();
+      await policy.assertAgentPermission("mcp", "openwork-cloud");
+      await ensureProjectIsolation();
+      await ensureWorkspaceReady(directory);
+      const remote = mapRuntimeMcpToV2({
+        type: "remote", url: input.url, oauth: false, headers: { Authorization: `Bearer ${input.token}` },
+      }, "openwork-cloud");
+      if (!remote || !sidecar || !chatRouting || !running) throw new ApiError(503, "automation_engine_unavailable", "The Automation engine is not ready.");
+      await automationEngines.acquire(sidecar, directory, input, remote, signal);
+    },
+  };
   let contextBridge: Awaited<ReturnType<typeof createV2ContextBridge>> | undefined;
   let providerSessionBridge: Awaited<ReturnType<typeof createV2ProviderSessionBridge>> | undefined;
   let privateValuesBridge: Awaited<ReturnType<typeof createV2PrivateValuesBridge>> | undefined;
@@ -728,7 +859,7 @@ export function createEngineV2Preview(options: {
     });
   }
 
-  function syncWorkspaceMcp(workspaceId: string, directory: string, options: { reconnect?: string[]; servers?: string[] } = {}): Promise<void> {
+  function syncWorkspaceMcp(workspaceId: string, directory: string, options: { reconnect?: string[]; servers?: string[]; background?: boolean } = {}): Promise<void> {
     const named = options.servers ?? options.reconnect;
     let location = mcpLocations.get(directory);
     if (!location) {
@@ -738,20 +869,27 @@ export function createEngineV2Preview(options: {
     location.workspaceId = workspaceId;
     if (location.queued) {
       for (const name of options.reconnect ?? []) location.queued.reconnect.add(name);
+      if (!options.background) location.queued.background = false;
       return rejectMcpFailures(location.queued.promise, named);
     }
     const owner = location;
     const reconnect = new Set(options.reconnect);
+    const queuedState = { reconnect, background: options.background === true };
     const promise = (owner.tail ?? Promise.resolve()).catch(() => undefined).then(() => {
       if (owner.queued?.promise === promise) owner.queued = undefined;
-      return reconcileWorkspaceMcp(directory, owner, reconnect);
+      return reconcileWorkspaceMcp(directory, owner, queuedState.reconnect, queuedState.background);
     });
-    owner.queued = { promise, reconnect };
+    owner.queued = {
+      promise,
+      reconnect,
+      get background() { return queuedState.background; },
+      set background(value: boolean) { queuedState.background = value; },
+    };
     owner.tail = promise;
     return rejectMcpFailures(promise, named);
   }
 
-  async function reconcileWorkspaceMcp(directory: string, location: McpLocation, reconnect: ReadonlySet<string>): Promise<McpFailures> {
+  async function reconcileWorkspaceMcp(directory: string, location: McpLocation, reconnect: ReadonlySet<string>, background: boolean): Promise<McpFailures> {
     const active = sidecar;
     if (!active) throw new Error("OpenCode v2 is not running");
     await assertProjectConfigReady();
@@ -761,9 +899,8 @@ export function createEngineV2Preview(options: {
     const mcpRules = agentPermissionRules.some((rule) => rule.action === "mcp");
     if (mcpRules) await active.refreshConfig();
     const organizationMcp = mcpRules ? await registeredOrganizationMcpServers(config, [location.workspaceId]) : {};
-    const hostAllowed = await managedDesktopPolicy(config).assertHostExecution().then(() => true, () => false);
-    const desired = new Map(Object.entries(runtime).flatMap(([name, value]) => {
-      if (!hostAllowed || agentPermissionEngineMcpDenial(agentPermissionRules, name, value, organizationMcp)) return [];
+    const configured = new Map(Object.entries(runtime).flatMap(([name, value]) => {
+      if (agentPermissionEngineMcpDenial(agentPermissionRules, name, value, organizationMcp)) return [];
       const mapped = mapRuntimeMcpToV2(value, name);
       return mapped ? [[name, { config: mapped, fingerprint: JSON.stringify(mapped) }] as const] : [];
     }));
@@ -773,6 +910,16 @@ export function createEngineV2Preview(options: {
       const attempt = attempts.get(name);
       return !reconnect.has(name) && attempt?.fingerprint === fingerprint && Date.now() - attempt.at < waits.mcpRetryMs;
     };
+    const optimistic = planWorkspaceMcpReconcile({ configured, applied, live, reconnect, backedOff, hostPolicy: "allowed" });
+    const needsMutation = optimistic.update.length > 0 || optimistic.register.length > 0 || optimistic.restart.length > 0;
+    const hostPolicy = await resolveWorkspaceMcpHostPolicy({
+      policy: managedDesktopPolicy(config),
+      background,
+      needsMutation,
+    });
+    const plan = hostPolicy === "allowed"
+      ? optimistic
+      : planWorkspaceMcpReconcile({ configured, applied, live, reconnect, backedOff, hostPolicy });
     const remove = async (name: string) => {
       const result = await active.fetchJson(`/api/experimental/mcp/${encodeURIComponent(name)}`, { method: "DELETE", directory, timeoutMs: 15_000 });
       if (result.status !== 204 && result.status !== 404) throw new Error(`OpenCode v2 MCP removal failed (${result.status})`);
@@ -795,32 +942,18 @@ export function createEngineV2Preview(options: {
       await managedDesktopPolicy(config).assertHostExecution();
       attempts.set(name, { fingerprint, at: Date.now() });
       warn(`MCP ${name}: connection ${live?.get(name) ?? "missing"}; reconnecting`);
-      const result = await active.fetchJson(`/api/experimental/mcp/${encodeURIComponent(name)}/connect`, { method: "POST", directory, timeoutMs: 30_000 });
-      if (result.status !== 204) warn(`MCP ${name}: reconnect failed (${result.status})`);
+      await reconnectWorkspaceMcp(active, directory, name);
     };
+    for (const name of plan.clearAttempts) attempts.delete(name);
     const tasks: Array<[string, Promise<void>]> = [];
-    for (const name of applied.keys()) {
-      const wanted = desired.get(name);
-      if (!wanted) tasks.push([name, remove(name)]);
-      else if (wanted.fingerprint !== applied.get(name) && !backedOff(name, wanted.fingerprint)) {
-        tasks.push([name, remove(name).then(() => register(name, wanted.config, wanted.fingerprint))]);
-      }
-    }
-    for (const [name, { config: mcpConfig, fingerprint }] of desired) {
-      const status = live?.get(name);
-      if (applied.has(name) && applied.get(name) !== fingerprint) continue;
-      if (!applied.has(name) || (live && status === undefined)) {
-        if (!backedOff(name, fingerprint)) tasks.push([name, register(name, mcpConfig, fingerprint)]);
-        continue;
-      }
-      const unhealthy = status === "failed" || status === "disabled" || (status === "needs_auth" && reconnect.has(name));
-      if (status === "connected") attempts.delete(name);
-      else if (unhealthy && !backedOff(name, fingerprint)) tasks.push([name, restart(name, fingerprint)]);
-    }
-    const failures = new Map<string, string>();
+    for (const name of plan.remove) tasks.push([name, remove(name)]);
+    for (const { name, entry } of plan.update) tasks.push([name, remove(name).then(() => register(name, entry.config, entry.fingerprint))]);
+    for (const { name, entry } of plan.register) tasks.push([name, register(name, entry.config, entry.fingerprint)]);
+    for (const { name, fingerprint } of plan.restart) tasks.push([name, restart(name, fingerprint)]);
+    const failures = new Map<string, unknown>();
     const results = await Promise.allSettled(tasks.map(([, task]) => task));
     results.forEach((result, index) => {
-      if (result.status === "rejected") failures.set(tasks[index][0], errorMessage(result.reason));
+      if (result.status === "rejected") failures.set(tasks[index][0], result.reason);
     });
     return failures;
   }
@@ -943,7 +1076,7 @@ export function createEngineV2Preview(options: {
 
   function checkMcpHealth(): void {
     for (const [directory, location] of mcpLocations) {
-      void syncWorkspaceMcp(location.workspaceId, directory).catch((error) => warn(`MCP: ${errorMessage(error)}`));
+      void syncWorkspaceMcp(location.workspaceId, directory, { background: true }).catch((error) => warn(`MCP: ${errorMessage(error)}`));
     }
   }
 
@@ -1092,6 +1225,26 @@ export function createEngineV2Preview(options: {
     void mirrorInFlight;
   }
 
+  async function reloadConfig(timeoutMs: number): Promise<void> {
+    await managedDesktopPolicy(config).assertHostExecution();
+    await assertProjectConfigReady();
+    await withEngineSwitchFence(config, { from: "v2", to: "v2", rejectActive: true, operation: async () => {
+      const active = sidecar;
+      if (!chatRouting || !running || !active) {
+        throw new ApiError(503, "engine_v2_preview_not_running", "OpenCode v2 is not ready to reload.");
+      }
+      const activity = await probeV2EngineIdle(active);
+      if (activity === "busy") throw new ApiError(409, "engine_busy", "Wait for current tasks to finish before reloading.");
+      if (activity === "unknown") {
+        throw new ApiError(409, "engine_activity_unavailable", "OpenWork could not check whether tasks have finished. The engine was not reloaded.");
+      }
+      const response = await active.fetchJson("/api/location/reload", { method: "POST", timeoutMs }).catch(() => undefined);
+      if (response?.status !== 204) throw new ApiError(502, "opencode_reload_failed", "OpenCode v2 reload did not complete.");
+      workspaceReadiness.clear();
+      await Promise.all(Array.from(mcpLocations, ([directory, location]) => syncWorkspaceMcp(location.workspaceId, directory)));
+    } });
+  }
+
   async function refreshProviders(): Promise<void> {
     if (!running || !sidecar) throw new Error("OpenCode v2 is not running");
     scheduleMirror();
@@ -1105,6 +1258,7 @@ export function createEngineV2Preview(options: {
     unsubscribe = undefined;
     workspaceReadiness.clear();
     sidecar = undefined;
+    await automationEngines.stop();
     mcpLocations.clear();
     if (mcpHealthTimer) clearInterval(mcpHealthTimer);
     mcpHealthTimer = undefined;
@@ -1120,7 +1274,11 @@ export function createEngineV2Preview(options: {
     const valuesBridge = privateValuesBridge;
     privateValuesBridge = undefined;
     try {
-      await Promise.all([bridge?.close(), sessionBridge?.close(), valuesBridge?.close(), active?.close()]);
+      try {
+        await bridge?.close();
+      } finally {
+        await Promise.all([sessionBridge?.close(), valuesBridge?.close(), active?.close()]);
+      }
     } catch (error) {
       lastError = errorMessage(error);
     }
@@ -1134,7 +1292,7 @@ export function createEngineV2Preview(options: {
     await rm(join(rootDir, "cloud-skills"), { recursive: true, force: true });
     const opencodeModelsUrl = await resolveOpencodeModelsUrl();
     await applySandboxSettings(config);
-    contextBridge = options.hostReadRequest ? await createV2ContextBridge(options.hostReadRequest, connection, options.prepareDriveUpload, options.fileSends, config) : undefined;
+    contextBridge = options.hostReadRequest ? await createV2ContextBridge(options.hostReadRequest, connection, options.prepareDriveUpload, options.fileSends, config, options.providerSession) : undefined;
     providerSessionBridge = options.providerSession ? await createV2ProviderSessionBridge(() =>
       options.providerSession?.() ?? null) : undefined;
     await privateValuesBridge?.close();
@@ -1142,8 +1300,7 @@ export function createEngineV2Preview(options: {
     const globalSkills = globalSkillDirectories();
     const historyDatabase = await selectHistoryDatabase();
     const policy = managedDesktopPolicy(config);
-    const startedWithSystemProxy = systemProxy.wanted();
-    const systemProxyEnv = startedWithSystemProxy ? await systemProxy.env() : {};
+    const systemProxyEnv = systemProxy.wanted() ? await systemProxy.env() : {};
     const managed = await createManagedOpencodeV2Server({
       ...(policy.projectIsolationTransition() && contextBridge?.sandbox ? {
         isolateProjectConfig: async () => {
@@ -1160,21 +1317,21 @@ export function createEngineV2Preview(options: {
       rootDir,
       instanceId: engineInstanceId(),
       env: { ...systemProxyEnv, OPENCODE_MODELS_URL: opencodeModelsUrl },
-      permissions: async () => {
-        const runtime = await readGlobalRuntimeOpencodeConfig(config);
-        return executionRules(runtime.managedPolicy?.execution);
-      },
       skills: [globalSkills.openwork, globalSkills.agentLegacy],
       agentPermissions: async () => {
-        const rules = agentPermissionRulesOf((await readGlobalRuntimeOpencodeConfig(config)).managedPolicy);
-        if (rules.length === 0) return { rules, organizationMcp: {} };
+        const policy = (await readGlobalRuntimeOpencodeConfig(config)).managedPolicy;
+        const rules = agentPermissionRulesOf(policy);
+        const managed = policy?.managedOpencodeConfig;
+        const managedConfig = managed ? { managedConfig: { hash: managed.hash, config: managed.config, locked: managed.locked === true } } : {};
+        if (rules.length === 0) return { rules, organizationMcp: {}, ...managedConfig };
         const workspaceIds = (await listRuntimeOpencodeConfigRows(config)).map((row) => row.workspaceId);
-        return { rules, organizationMcp: await registeredOrganizationMcpServers(config, workspaceIds) };
+        return { rules, organizationMcp: await registeredOrganizationMcpServers(config, workspaceIds), ...managedConfig };
       },
+      onManagedConfigApplied: (hash) => managedDesktopPolicy(config).managedOpencodeConfigApplied(hash),
+      onManagedConfigRestored: (hash) => managedDesktopPolicy(config).managedOpencodeConfigRestored(hash),
       onExit: (error) => engineExited(managed, error),
     });
     sidecar = managed;
-    sidecarSystemProxy = startedWithSystemProxy;
     if (!enabled || !allowRunning) {
       await closeSidecar();
       return;
@@ -1262,30 +1419,6 @@ export function createEngineV2Preview(options: {
     reportEngineFailure("exit", error);
     void closeSidecar().then(scheduleRestart);
   }
-
-  async function applySystemProxy(): Promise<void> {
-    if (!systemProxy.available || stopping) return;
-    await systemProxy.record(await managedDesktopPolicy(config).systemProxyEnabled());
-    if (startPromise) await startPromise.catch(() => undefined);
-    const mismatched = () => sidecar !== undefined && sidecarSystemProxy !== systemProxy.wanted();
-    if (!mismatched() || stopping) return;
-    await withEngineSwitchFence(config, { from: "v2", to: "v2", rejectActive: true, operation: async () => {
-      const active = sidecar;
-      if (!active || !mismatched() || stopping || !enabled || !allowRunning) return;
-      await assertSandboxEngineIdle(active);
-      await stopRuntime();
-      if (stopping || !enabled) return;
-      allowRunning = true;
-      await start().catch(recordStartError);
-    } });
-  }
-  function syncSystemProxy(): Promise<void> {
-    systemProxySync = systemProxySync.then(applySystemProxy).catch(() => undefined);
-    return systemProxySync;
-  }
-
-  const signedOutSystemProxyCheck = systemProxy.available ? setTimeout(() => { void syncSystemProxy(); }, 30_000) : undefined;
-  signedOutSystemProxyCheck?.unref?.();
 
   async function stopRuntime(): Promise<void> {
     allowRunning = false;
@@ -1462,7 +1595,6 @@ export function createEngineV2Preview(options: {
 
   async function stop(): Promise<void> {
     stopping = true;
-    clearTimeout(signedOutSystemProxyCheck);
     autoUpgradeAbort.abort(new Error("Automatic upgrade paused while OpenWork closes."));
     await autoUpgradeJob;
     await v2OnlyJob;
@@ -1480,7 +1612,20 @@ export function createEngineV2Preview(options: {
     } else if (enabled && engineOrigin !== "reverted" && !(autoUpgradeEnabled && !chatRouting && !chosenV1Manually())) void start().catch(recordStartError);
   }
   if (!options.deferStart) startWhenReady();
-  return { start: startWhenReady, syncSystemProxy, setForcePolicy, setV2Only, status, setEnabled, setChatRouting, connection, ensureWorkspaceReady, assertSandboxReady, assertProjectConfigReady, ensureProjectIsolation, projectIsolationStatus, refreshProviders,
+  return { start: startWhenReady, setForcePolicy, setV2Only, status, setEnabled, setChatRouting, connection, ensureWorkspaceReady, assertSandboxReady, assertProjectConfigReady, ensureProjectIsolation, projectIsolationStatus, reloadConfig, refreshProviders,
+    verifyProviderBudgetTransport: async (sessionId, input, signal) => {
+      const bridge = providerSessionBridge;
+      const session = options.providerSession?.();
+      if (!chatRouting || !running || !bridge || !session || !isRecord(input) || !isRecord(input.receipt)
+        || typeof input.receipt.mac !== "string" || !/^[a-f0-9]{64}$/.test(input.receipt.mac)
+        || typeof input.scopeProof !== "string" || !/^[a-f0-9]{64}$/.test(input.scopeProof)) return null;
+      const proof = createHmac("sha256", session.token).update(`provider-budget-scope:${input.receipt.mac}`).digest();
+      if (!timingSafeEqual(proof, Buffer.from(input.scopeProof, "hex"))) return null;
+      const verified = await verifyV2BridgeBudgetTransport(bridge, session, sessionId, input.receipt, signal);
+      const current = options.providerSession?.();
+      return !signal.aborted && chatRouting && running && bridge === providerSessionBridge && current
+        && providerSessionIdentity(current) === providerSessionIdentity(session) ? verified : null;
+    },
     refreshGatewayInventory: () => { providerSessionBridge?.invalidateInventory(); },
-    syncWorkspaceMcp, settleWorkspaceMcp, warmWorkspace, settleWorkspaceSkills, stop };
+    automation, syncWorkspaceMcp, settleWorkspaceMcp, warmWorkspace, settleWorkspaceSkills, stop };
 }

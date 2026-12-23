@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { PLUGIN_AGENT_INDEX } from "@openwork/types/plugin-agents";
 import { z } from "zod";
 
 import {
@@ -16,6 +17,8 @@ const OPENWORK_CLOUD_MCP_NAME = "openwork-cloud";
 const SKILL_INDEX_URI = "skill://index.json";
 const SKILL_INDEX_SCHEMA = "https://schemas.agentskills.io/discovery/0.2.0/schema.json";
 const CATALOG_CACHE_TTL_MS = 30_000;
+const CATALOG_FORCE_COOLDOWN_MS = 30_000;
+const CATALOG_FORCE_COOLDOWN_MAX = 64;
 const SKILL_BODY_RETRY_MAX = 512;
 const SKILL_BODY_RETRY_MS = 10 * 60_000;
 const SKILL_SYNC_META_KEY = "io.openwork/skills";
@@ -60,6 +63,7 @@ export type OpenWorkConnectSkill = z.infer<typeof skillIndexSchema>["skills"][nu
 export type OpenWorkConnectSkillIndex = { skills: OpenWorkConnectSkill[]; delivery?: "native" };
 type CloudIndex = { cloud: Record<string, unknown>; index: OpenWorkConnectSkillIndex };
 const catalogCache = new Map<string, { expiresAt: number; value: Promise<OpenWorkConnectSkillIndex | null> }>();
+const forcedCatalogRefreshAt = new Map<string, number>();
 type SyncedIndex = { index: OpenWorkConnectSkillIndex; etags: Map<string, string>; revision?: string; syncedAt: number };
 const syncedIndexes = new Map<string, SyncedIndex>();
 const readers = new Map<string, { usedAt: number; fetcher: McpFetch; reader: Promise<McpResourceReader | null> }>();
@@ -135,16 +139,38 @@ export async function readMcpSkillIndex(config: Record<string, unknown>, fetcher
   return { skills: index.skills, ...delivery };
 }
 
-async function readIndexCached(cloud: Record<string, unknown>, fetcher: McpFetch): Promise<OpenWorkConnectSkillIndex | null> {
+function recordForcedCatalogRefresh(cacheKey: string, now: number): void {
+  forcedCatalogRefreshAt.delete(cacheKey);
+  forcedCatalogRefreshAt.set(cacheKey, now);
+  while (forcedCatalogRefreshAt.size > CATALOG_FORCE_COOLDOWN_MAX) {
+    const oldest = forcedCatalogRefreshAt.keys().next().value;
+    if (oldest === undefined) break;
+    forcedCatalogRefreshAt.delete(oldest);
+  }
+}
+
+async function readIndexCached(
+  cloud: Record<string, unknown>,
+  fetcher: McpFetch,
+  force = false,
+): Promise<OpenWorkConnectSkillIndex | null> {
+  const now = Date.now();
   const cacheKey = configKey(cloud);
   const cached = catalogCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) return await cached.value;
+  const lastForcedAt = forcedCatalogRefreshAt.get(cacheKey);
+  const canForceBypass = force && (lastForcedAt === undefined || now - lastForcedAt >= CATALOG_FORCE_COOLDOWN_MS);
+  if (!canForceBypass && cached && cached.expiresAt > now) return await cached.value;
+  if (canForceBypass) recordForcedCatalogRefresh(cacheKey, now);
   const value = readMcpSkillIndex(cloud, fetcher).catch(() => null);
-  catalogCache.set(cacheKey, { expiresAt: Date.now() + CATALOG_CACHE_TTL_MS, value });
+  catalogCache.set(cacheKey, { expiresAt: now + CATALOG_CACHE_TTL_MS, value });
   return await value;
 }
 
-async function readWorkingCloudIndex(config: ServerConfig, fetcher: McpFetch): Promise<CloudIndex | null> {
+async function readWorkingCloudIndex(
+  config: ServerConfig,
+  fetcher: McpFetch,
+  force = false,
+): Promise<CloudIndex | null> {
   const serverCloud = await readConnectCloudMcp(config);
   const candidates: Array<{ cloud: Record<string, unknown>; source: "server" | "workspace" }> = [];
   const globalCloud = await readGlobalRuntimeMcpConfig(config, OPENWORK_CLOUD_MCP_NAME);
@@ -160,7 +186,7 @@ async function readWorkingCloudIndex(config: ServerConfig, fetcher: McpFetch): P
     const key = JSON.stringify(candidate.cloud);
     if (seen.has(key)) continue;
     seen.add(key);
-    const index = await readIndexCached(candidate.cloud, fetcher);
+    const index = await readIndexCached(candidate.cloud, fetcher, force);
     if (index === null) continue;
     if (candidate.source === "workspace") {
       await writeConnectCloudMcp(config, candidate.cloud).catch(() => {
@@ -171,12 +197,21 @@ async function readWorkingCloudIndex(config: ServerConfig, fetcher: McpFetch): P
   return null;
 }
 
+export async function readOpenWorkConnectAgents(config: ServerConfig, fetcher: McpFetch = externalFetch): Promise<unknown> {
+  const cloud = await readGlobalRuntimeMcpConfig(config, OPENWORK_CLOUD_MCP_NAME) ?? await readConnectCloudMcp(config);
+  if (!cloud) return { agents: [] };
+  const reader = await sessionReader(cloud, fetcher);
+  const text = await reader?.read(PLUGIN_AGENT_INDEX);
+  return text ? JSON.parse(text) : { agents: [] };
+}
+
 export async function readOpenWorkConnectSkillIndex(
   config: ServerConfig,
   fetcher: McpFetch = externalFetch,
+  options: { force?: boolean } = {},
 ): Promise<OpenWorkConnectSkillIndex> {
   try {
-    return (await readWorkingCloudIndex(config, fetcher))?.index ?? { skills: [] };
+    return (await readWorkingCloudIndex(config, fetcher, options.force === true))?.index ?? { skills: [] };
   } catch {
     return { skills: [] };
   }
@@ -250,8 +285,14 @@ export async function readOpenWorkConnectSkillContent(
   return (await readOpenWorkConnectSkillContents(config, [url], {}, fetcher)).get(url) ?? null;
 }
 
+export function invalidateOpenWorkConnectSkillCatalogCache(): void {
+  catalogCache.clear();
+  forcedCatalogRefreshAt.clear();
+}
+
 export function resetOpenWorkConnectSkillCatalogCacheForTests(): void {
   catalogCache.clear();
+  forcedCatalogRefreshAt.clear();
   skillBodyRetryAt.clear();
   syncedIndexes.clear();
   readers.clear();

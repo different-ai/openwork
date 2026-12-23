@@ -18,6 +18,7 @@ import {
   type SandboxModelOptions,
   type SandboxState,
 } from "@openwork/types/den/sandbox-organizations"
+import { isBillingPlanTier } from "@openwork/types/den/billing-plans"
 import { customAlphabet } from "nanoid"
 import { externalMcpOAuthConfigurationDefaults } from "./capability-sources/external-mcp-auth-policy.js"
 import { createExternalMcpConnection } from "./capability-sources/external-mcp-connections.js"
@@ -31,6 +32,7 @@ import { setOrganizationPlanByAdmin } from "./admin-organization-plan.js"
 import { utcDate } from "./organization-plan.js"
 import { updateOrganizationMetadata } from "./organization-metadata.js"
 import { env } from "./env.js"
+import { sendSandboxTrialEndedEmails } from "./lifecycle-emails/sandbox-trial-ended.js"
 import { cache } from "./cache.js"
 import { ensureMemberGatewayKey } from "./gateway-keys.js"
 import { runPostOrganizationMemberChangeHooks } from "./organization-member-hooks.js"
@@ -39,6 +41,7 @@ import { getInvitationOrigin } from "./routes/org/shared.js"
 import { addSandboxMicrosoft365, SANDBOX_MICROSOFT_APP_KEYS, SANDBOX_MICROSOFT_EXTERNAL_KEY, SandboxMicrosoftUnavailableError } from "./sandbox-microsoft-365.js"
 import { getExternalMcpConnectionByExternalKey } from "./capability-sources/external-mcp-connections.js"
 import { addSandboxSlack, SANDBOX_SLACK_EXTERNAL_KEY, SandboxSlackUnavailableError } from "./sandbox-slack.js"
+import { enableSandboxDemoFeatures, seedSandboxStarterData } from "./sandbox-starter.js"
 
 type UserId = DenTypeId<"user">
 type SandboxRow = typeof SandboxOrganizationTable.$inferSelect
@@ -71,8 +74,8 @@ const ROLES_BELOW_JOIN_ROLE: Record<SandboxJoinRole, string[]> = {
 }
 
 function readPlanTier(metadata: unknown): NonNullable<Sandbox["planTier"]> {
-  const plan = metadataRecord(metadataRecord(metadata).plan)
-  return plan.tier === "team" || plan.tier === "enterprise" ? plan.tier : "free"
+  const tier = metadataRecord(metadataRecord(metadata).plan).tier
+  return isBillingPlanTier(tier) ? tier : "free"
 }
 
 async function setSandboxPlan(organizationId: DenTypeId<"organization">, memberLimit: number, expiresAt: Date) {
@@ -280,6 +283,16 @@ export async function createSandbox(actor: UserId, input: SandboxCreateInput, op
   await addSandboxModels({ id, organizationId, ownerMemberId: owner.id, name: input.name, creditUsd: input.creditUsd, modelIds: input.modelIds }).catch((error: unknown) => {
     appLogger.error("sandbox gateway provider failed", { organization_id: organizationId, error: error instanceof Error ? error.message : "unknown" })
   })
+  if (input.demoFeatures !== false) {
+    await enableSandboxDemoFeatures({ organizationId, actorUserId: actor }).catch((error: unknown) => {
+      appLogger.error("sandbox demo features failed", { organization_id: organizationId, error: error instanceof Error ? error.message : "unknown" })
+    })
+  }
+  if (input.starterData !== false) {
+    await seedSandboxStarterData({ organizationId, ownerMemberId: owner.id }).catch((error: unknown) => {
+      appLogger.error("sandbox starter data failed", { organization_id: organizationId, error: error instanceof Error ? error.message : "unknown" })
+    })
+  }
   let microsoft = false
   if (connectors.length > 0 && input.connectorBaseUrl && options.callbackBaseUrl && env.features.deployment === "cloud") {
     microsoft = await addSandboxMicrosoft365({ organizationId, ownerMemberId: owner.id, workplaceUrl: input.connectorBaseUrl, callbackBaseUrl: options.callbackBaseUrl })
@@ -461,6 +474,8 @@ export function startSandboxExpiryLoop(intervalMs = SANDBOX_EXPIRY_INTERVAL_MS) 
     if (running) return
     running = closeExpiredSandboxes()
       .catch((error: unknown) => { appLogger.error("sandbox expiry failed", { error: error instanceof Error ? error.message : "unknown" }) })
+      .then(() => sendSandboxTrialEndedEmails())
+      .then(() => undefined, (error: unknown) => { appLogger.error("sandbox trial ended emails failed", { error: error instanceof Error ? error.message : "unknown" }) })
       .finally(() => { running = null })
   }
   const timer = setInterval(run, intervalMs)

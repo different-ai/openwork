@@ -2,10 +2,11 @@ import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, posix, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, resolve, win32 } from "node:path";
 import type { MicrosandboxMount } from "@openwork/sandbox-microsandbox";
 
 import { runtimeStorageDir } from "./runtime-db.js";
+import { sandboxWorkspace, windowsGuestFolder, windowsSandboxFolder } from "./sandbox-paths.js";
 import type { ServerConfig } from "./types.js";
 
 export function protectedMountPaths(config: ServerConfig) {
@@ -16,13 +17,17 @@ export class SandboxProtectedMountError extends Error {}
 
 type Grant = { path: string; effect: "allow" | "ask" | "deny" };
 
-function inside(child: string, parent: string): boolean {
+function inside(child: string, parent: string, windows = process.platform === "win32"): boolean {
+  if (windows) {
+    const relative = win32.relative(parent, child);
+    return relative !== ".." && !relative.startsWith("..\\") && !win32.isAbsolute(relative);
+  }
   return child === parent || child.startsWith(`${parent}/`);
 }
 
-export function sandboxMountGrants(workspace: string, externalDirectory: Readonly<Record<string, unknown>>, readOnly = false): MicrosandboxMount[] {
-  if (process.platform === "win32") throw new Error("Local microsandbox mounts require macOS or Linux.");
-  const root = resolve(workspace);
+export function sandboxMountGrants(workspace: string, externalDirectory: Readonly<Record<string, unknown>>, readOnly = false, platform = process.platform): MicrosandboxMount[] {
+  const windows = platform === "win32";
+  const root = windows ? windowsSandboxFolder(workspace) : posix.resolve(workspace);
   if (root === "/") throw new Error("The host root cannot be a sandbox workspace.");
   const rules: Grant[] = [];
   for (const [pattern, value] of Object.entries(externalDirectory)) {
@@ -34,8 +39,9 @@ export function sandboxMountGrants(workspace: string, externalDirectory: Readonl
       rules.push({ path: "/", effect: value });
       continue;
     }
-    const path = pattern.endsWith("/*") ? pattern.slice(0, -2) : "";
-    if (!path || !isAbsolute(path) || /[?*\[\]{}!]/.test(path) || path === "/" || posix.normalize(path) !== path) {
+    const folder = pattern.endsWith("/*") || (windows && pattern.endsWith("\\*")) ? pattern.slice(0, -2) : "";
+    const path = windows ? windowsSandboxFolder(folder) : folder;
+    if (!path || /[?*\[\]{}!]/.test(path) || (!windows && (!posix.isAbsolute(path) || path === "/" || posix.normalize(path) !== path))) {
       throw new Error("The sandbox needs concrete Authorized Folders entries; this external-directory pattern cannot be mounted safely.");
     }
     rules.push({ path, effect: value });
@@ -45,16 +51,20 @@ export function sandboxMountGrants(workspace: string, externalDirectory: Readonl
     const rule = rules[index];
     if (rule.effect !== "allow") continue;
     const later = rules.slice(index + 1);
-    if (later.some(next => next.effect !== "allow" && (next.path === "/" || inside(rule.path, next.path)))) continue;
-    if (later.some(next => next.effect !== "allow" && inside(next.path, rule.path))) {
+    if (later.some(next => next.effect !== "allow" && (next.path === "/" || inside(rule.path, next.path, windows)))) continue;
+    if (later.some(next => next.effect !== "allow" && inside(next.path, rule.path, windows))) {
       throw new Error("An Authorized Folder contains a restricted subtree; a live bind mount cannot enforce that exception.");
     }
     folders.add(rule.path);
   }
-  if (rules.some(rule => rule.effect !== "allow" && rule.path !== "/" && inside(rule.path, root))) {
+  if (rules.some(rule => rule.effect !== "allow" && rule.path !== "/" && inside(rule.path, root, windows))) {
     throw new Error("The workspace contains a restricted subtree that cannot be enforced by a live bind mount.");
   }
-  return [...folders].sort().map(path => ({ hostPath: path, guestPath: path, access: readOnly ? "ro" : "rw" }));
+  return [...folders].sort().map(path => ({
+    hostPath: path,
+    guestPath: path === root ? sandboxWorkspace(root, platform) : windows ? windowsGuestFolder(path) : path,
+    access: readOnly ? "ro" : "rw",
+  }));
 }
 
 async function canonicalCandidate(path: string): Promise<string> {
@@ -75,8 +85,8 @@ export class SandboxFolderError extends Error {
 
 function restrictionPaths(externalDirectory: Readonly<Record<string, unknown>>): string[] {
   return Object.entries(externalDirectory)
-    .filter(([path, value]) => value !== "allow" && path.startsWith("/") && path.endsWith("/*"))
-    .map(([path]) => path.slice(0, -2));
+    .filter(([path, value]) => value !== "allow" && isAbsolute(path) && (path.endsWith("/*") || (process.platform === "win32" && path.endsWith("\\*"))))
+    .map(([path]) => resolve(path.slice(0, -2)));
 }
 
 function validateMount(mount: MicrosandboxMount, hostPath: string, directory: boolean, protectedPaths: string[], restrictions: string[]): MicrosandboxMount {
@@ -86,6 +96,9 @@ function validateMount(mount: MicrosandboxMount, hostPath: string, directory: bo
   }
   if (restrictions.some(path => inside(path, hostPath) || inside(hostPath, path))) {
     throw new Error("A sandbox bind aliases a restricted Authorized Folder subtree.");
+  }
+  if (process.platform === "win32" && win32.relative(windowsSandboxFolder(mount.hostPath), windowsSandboxFolder(hostPath)) !== "") {
+    throw new SandboxFolderError(mount.hostPath);
   }
   return { ...mount, hostPath };
 }

@@ -104,7 +104,7 @@ export async function managedDeploymentConfigurationWorld(seed: Seed, { place }:
     const result = await seed.api(owner, `/v1/admin/organizations/${organizationId}/capabilities`, { method: "PUT", body: JSON.stringify({ capabilities }) });
     if (!result.response.ok) throw new Error(`Setting ${Object.keys(capabilities).join(", ")} failed: HTTP ${result.response.status} ${result.text.slice(0, 300)}`);
   };
-  await setFeatures({ managedDeployments: true, managedDeploymentAssistants: true, managedDeploymentConfigUpdates: false });
+  await setFeatures({ managedDeployments: true });
   // A workspace admin can see deployments; only the owner can manage them.
   const teammateId = organizationSchema.parse((await seed.api(teammate, "/v1/org")).body).currentMember.id;
   const promoted = await seed.api(owner, `/v1/members/${encodeURIComponent(teammateId)}/role`, { method: "POST", body: JSON.stringify({ role: "admin" }) });
@@ -268,14 +268,10 @@ export async function managedDeploymentConfigurationWorld(seed: Seed, { place }:
     account: ACCOUNT, deploymentId, installedVersion: installation.version,
     /** The deployment as Den's API lists it for the owner (a read). */
     deployment: () => deployment(),
-    /** An operator turns configuration changes on or off for this workspace, as /admin does. */
-    async setConfigurationChanges(enabled: boolean) {
-      await setFeatures({ managedDeploymentConfigUpdates: enabled });
-    },
-    /** Exercise the deployment detail route when guided AWS sign-in is also enabled. */
-    async setGuidedApproval(enabled: boolean) {
-      await setFeatures({ managedDeploymentAwsSignIn: enabled });
-    },
+    /** Configuration changes are GA whenever managedDeployments is enabled. */
+    async setConfigurationChanges(_enabled: boolean) {},
+    /** Guided AWS sign-in is GA whenever managedDeployments is enabled. */
+    async setGuidedApproval(_enabled: boolean) {},
     /**
      * The owner or the workspace admin asks Den's API directly for a change, with a request that is otherwise
      * valid: the deployment as their own view shows it, with the given edits. Returns how Den answered.

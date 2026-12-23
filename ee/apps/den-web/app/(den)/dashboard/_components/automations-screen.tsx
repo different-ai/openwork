@@ -8,10 +8,7 @@ import { DenButton } from "../../_components/ui/button";
 import { DenSkeleton } from "../../_components/ui/skeleton";
 import { DenPageHeader } from "../../_components/ui/page-header";
 import { AUTOMATION_CARD_CLASS, CARD_TITLE_CLASS, DASHBOARD_PAGE_CLASS, SECTION_TITLE_CLASS } from "../../_components/ui/dashboard-styles";
-import { orgFeatureEnabled } from "../../_lib/den-org";
-import { markFeatureUsed } from "../../_lib/feature-usage";
 import { useDenFlow } from "../../_providers/den-flow-provider";
-import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { StatusDot } from "../_features/computers/computer-parts";
 import { WorkflowArtifactResult } from "./workflow-artifact-result";
 import {
@@ -78,8 +75,6 @@ export function AutomationsScreen() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { runtimeConfig } = useDenFlow();
-  const { orgContext } = useOrgDashboard();
-  const archiveRestoreEnabled = orgFeatureEnabled(orgContext, "automationArchiveRestore");
   const restore = useRestoreAutomation();
   const automationId = searchParams.get("automation")?.trim() || null;
   const runId = searchParams.get("run")?.trim() || null;
@@ -105,7 +100,7 @@ export function AutomationsScreen() {
   if (listQuery.error) return <div className={`${DASHBOARD_PAGE_CLASS} text-[13px] text-[var(--ow-danger)]`}>{listQuery.error.message}</div>;
 
   if (!automationId) {
-    const items = listQuery.data?.items.filter((item) => archiveRestoreEnabled || item.automation.state !== "archived") ?? [];
+    const items = listQuery.data?.items ?? [];
     const groups = groupItems(items);
     return (
       <div className={DASHBOARD_PAGE_CLASS} data-automations-monitor>
@@ -156,10 +151,8 @@ export function AutomationsScreen() {
             <p className="mt-1 text-[12px] text-[var(--dls-text-secondary)]">Revision {detail.revision.version} · {placementLabel(detail.revision.executionTarget)} · {formatAutomationSchedule(detail.revision.schedule)}</p>
           </div>
         </div>
-        {archiveRestoreEnabled && detail.automation.state === "archived" ? (
-          <DenButton variant="secondary" size="sm" loading={restore.isPending} onClick={() => restore.mutate(detail.automation.id, {
-            onSuccess: () => markFeatureUsed("automationArchiveRestore"),
-          })}>Restore</DenButton>
+        {detail.automation.state === "archived" ? (
+          <DenButton variant="secondary" size="sm" loading={restore.isPending} onClick={() => restore.mutate(detail.automation.id)}>Restore</DenButton>
         ) : <ManageLink item={detail} openworkWebUrl={runtimeConfig.openworkWebUrl} />}
       </div>
       {restore.error && restore.variables === detail.automation.id ? <p role="alert" className="mt-3 text-[13px] text-[var(--ow-danger)]">{restore.error.message}</p> : null}
@@ -217,7 +210,7 @@ export function AutomationsScreen() {
               {runQuery.data.run.error ? <div className="rounded-xl bg-red-50 p-3 text-[12px] text-red-600">{runQuery.data.run.error.message}</div> : null}
               {selectedSnapshot.data
                 ? <WorkflowArtifactResult snapshot={selectedSnapshot.data} lastSuccessful={selectedSnapshot.data.receiptId === latestSnapshot.data?.receiptId} />
-                : runQuery.data.run.validatedResult !== undefined
+                : runQuery.data.run.validatedResult != null
                   ? <pre className="overflow-auto whitespace-pre-wrap rounded-xl bg-gray-950 p-3 font-mono text-[11px] text-gray-100">{JSON.stringify(runQuery.data.run.validatedResult, null, 2)}</pre>
                   : runQuery.data.run.resultSummary
                     ? <p className="whitespace-pre-wrap text-[13px] leading-6 text-[var(--dls-text-primary)]">{runQuery.data.run.resultSummary}</p>

@@ -9,7 +9,7 @@ import type { NativeProviderConnectionEntry } from "../capability-sources/native
 import { listExternalMcpTools } from "../capability-sources/external-mcp-client-runtime.js"
 import { createExternalMcpLifecycleDeadline, EXTERNAL_MCP_TOOL_LIFECYCLE_TIMEOUT_MS } from "../capability-sources/external-mcp-client.js"
 import { isToolDisabled } from "../capability-sources/external-mcp-tool-policy.js"
-import { NATIVE_OAUTH_PROVIDERS } from "../capability-sources/provider-registry.js"
+import { isNativeCapabilityPath } from "../capability-sources/provider-registry.js"
 import { personalAgentCredentialMember } from "../personal-agents/shared-logins.js"
 import type { McpPrincipal } from "./auth.js"
 import type { InternalApp, McpToolOperation } from "./catalog.js"
@@ -141,11 +141,8 @@ function toolResultError(value: unknown): string {
   return text || "Capability execution failed."
 }
 
-const NATIVE_CAPABILITY_PATH_PREFIXES = Object.keys(NATIVE_OAUTH_PROVIDERS)
-  .map((providerKey) => `/v1/capabilities/${providerKey}/`)
-
 export function isCredentialBoundNativeOperation(operation: Pick<McpToolOperation, "path">): boolean {
-  return NATIVE_CAPABILITY_PATH_PREFIXES.some((pathPrefix) => operation.path.startsWith(pathPrefix))
+  return isNativeCapabilityPath(operation.path)
 }
 
 export function buildDenCatalogToolTree(input: {
@@ -298,6 +295,7 @@ export async function buildExternalMcpToolTree(input: {
   organizationId: string
   member: McpMemberIdentity | null
   scopes: ReadonlySet<string>
+  browserApprovalUserId?: string
   redirectUriBase: string
   namespaceContext?: CodemodeConnectionNamespaceContext
   required?: readonly RequiredCapability[]
@@ -358,6 +356,7 @@ export async function buildExternalMcpToolTree(input: {
         organizationId: input.organizationId,
         member: memberIdentity,
         scopes: input.scopes,
+        browserApprovalUserId: input.browserApprovalUserId,
         connectionId: connection.id,
         toolName: tool.name,
         args: stripUndefinedEntries(args),

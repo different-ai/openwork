@@ -14,7 +14,6 @@ import type { ActivationClientEvent, ActivationEventRequest } from "@openwork/ty
 import { computeActivationState, type ActivationFacts } from "./activation-steps.js"
 import { calculateDesktopPolicyForOrgMember } from "./desktop-policies.js"
 import { db } from "./db.js"
-import { organizationFeatureEnabled } from "./features.js"
 import type { MemberTeamSummary, OrganizationContext } from "./orgs.js"
 import { roleIncludesOwner } from "./organization-member-guards.js"
 import { resolveMemberPermissionsFromContext } from "./permissions/resolve.js"
@@ -38,7 +37,6 @@ function eventId(actor: Actor, type: string) {
 }
 
 export async function recordActivationEvent(actor: Actor & { userId: string }, event: ActivationEventRequest, source: "app" | "workbot") {
-  if (event.step === "connector" && !(await organizationFeatureEnabled(actor.organizationId, "activationLocalSetup", { userId: actor.userId }))) return
   const type = CLIENT_EVENT_TYPES[event.step]
   await db.insert(TelemetryEventTable).values({
     id: eventId(actor, type),
@@ -61,8 +59,7 @@ export async function readActivationFacts(input: { organizationContext: Organiza
   const reportedIds = Object.values(CLIENT_EVENT_TYPES).map((type) => eventId(actor, type))
   const now = new Date()
 
-  const [localSetup, permissions, reported, others, pending, invitedByMe, owners, gatewayProvider, addedProvider, connections, desktopPolicy, orgProvider] = await Promise.all([
-    organizationFeatureEnabled(organizationId, "activationLocalSetup", { userId: member.userId }),
+  const [permissions, reported, others, pending, invitedByMe, owners, gatewayProvider, addedProvider, connections, desktopPolicy, orgProvider] = await Promise.all([
     resolveMemberPermissionsFromContext(organizationContext, memberTeams.map((team) => team.id)),
     db.select({ type: TelemetryEventTable.event_type, durationMs: TelemetryEventTable.duration_ms })
       .from(TelemetryEventTable)
@@ -150,7 +147,7 @@ export async function readActivationFacts(input: { organizationContext: Organiza
     },
     readyConnectionName: ready?.name ?? null,
     connectionOnDevice: Boolean(reportedType("connector")),
-    localSetup,
+    localSetup: true,
     ownerName: owners.find((row) => roleIncludesOwner(row.role))?.name ?? null,
     dismissed: Boolean(reportedType("dismiss")),
   }

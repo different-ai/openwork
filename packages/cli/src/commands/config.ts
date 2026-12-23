@@ -1,5 +1,6 @@
-import { readFileSync, writeFileSync } from "node:fs"
-import { api, ApiError } from "../api.ts"
+import { writeFileSync } from "node:fs"
+import { api, apiBinary, apiPutBinary, ApiError } from "../api.ts"
+import { readConfigArchiveAsset, readConfigArchiveBlob, readConfigInput, type ConfigInput } from "../config-archive.ts"
 import type { Session } from "../config.ts"
 import { confirmDestructive, noArgs, oneArg, openSession, withRecentSignIn, type Context } from "../context.ts"
 import { parseApplyReport, parseChangeRequest, parseChangeRequests, parseConfigAreas, parsePlan, type ApplyReport, type ChangeRequest, type FieldChange, type Plan, type PlanItem, type PlanSummary } from "../den-config.ts"
@@ -8,18 +9,39 @@ import { field, items, strings, text } from "../json.ts"
 import { emit, table } from "../output.ts"
 
 const BASE = "/v1/config-blobs"
+const SKILL_FILES_CHECK_BATCH = 5_000
 const POLL_MS = 2000
 const ANALYSIS_POLLS = 150
 const APPLY_POLLS = 450
 const BLOCKING_FLAGS = new Set(["needs_mapping", "needs_input", "ref_unresolved", "drift", "collision.unique", "conflict.identity", "blocked"])
 const CHANGE_MARKS: Record<string, string> = { create: "+", update: "~", rename: "~", delete: "-" }
 
+function mapConfigScopeError(session: Session, error: unknown): never {
+  if (!(error instanceof ApiError) || error.code !== "config_scope_required") throw error
+  throw new CliError("config_scope_required", `${session.source} is not a config token with the ${text(error.details, "scope")} scope. Create a config token in Settings › API keys, or sign in with \`openwork auth login\`.`, error.details)
+}
+
 async function configApi(context: Context, session: Session, method: string, path: string, body?: unknown): Promise<unknown> {
   try {
     return await api(context.io, session, method, `${BASE}${path}`, body)
   } catch (error) {
-    if (!(error instanceof ApiError) || error.code !== "config_scope_required") throw error
-    throw new CliError("config_scope_required", `${session.source} is not a config token with the ${text(error.details, "scope")} scope. Create a config token in Settings › API keys, or sign in with \`openwork auth login\`.`, error.details)
+    mapConfigScopeError(session, error)
+  }
+}
+
+async function configBinaryDownload(context: Context, session: Session, path: string): Promise<{ bytes: Uint8Array; contentType: string; headers: Headers }> {
+  try {
+    return await apiBinary(context.io, session, `${BASE}${path}`, { accept: "application/zip, application/json" })
+  } catch (error) {
+    mapConfigScopeError(session, error)
+  }
+}
+
+async function configPutBinary(context: Context, session: Session, path: string, bytes: Uint8Array): Promise<unknown> {
+  try {
+    return await apiPutBinary(context.io, session, `${BASE}${path}`, bytes)
+  } catch (error) {
+    mapConfigScopeError(session, error)
   }
 }
 
@@ -33,17 +55,22 @@ function importMode(context: Context): string {
   return mode
 }
 
-function readConfigFile(path: string): unknown {
-  let contents: string
-  try {
-    contents = readFileSync(path, "utf8")
-  } catch {
-    throw new CliError("file_not_found", `Could not read ${path}.`)
+async function uploadArchiveAssets(context: Context, session: Session, input: ConfigInput): Promise<void> {
+  if (input.kind !== "zip" || input.refs.length === 0) return
+  const missing = new Set<string>()
+  for (let offset = 0; offset < input.refs.length; offset += SKILL_FILES_CHECK_BATCH) {
+    const batch = input.refs.slice(offset, offset + SKILL_FILES_CHECK_BATCH)
+    const answer = await configApi(context, session, "POST", "/skill-files/check", { files: batch })
+    for (const hash of strings(answer, "missing")) missing.add(hash)
   }
-  try {
-    return JSON.parse(contents)
-  } catch {
-    throw new CliError("invalid_config_file", `${path} is not valid JSON.`)
+  const toUpload = input.refs.filter((ref) => missing.has(ref.sha256))
+  if (toUpload.length === 0) return
+  context.io.err(`Uploading ${toUpload.length} skill supporting ${toUpload.length === 1 ? "file" : "files"}...`)
+  for (const ref of toUpload) {
+    const entry = input.entriesByHash.get(ref.sha256)
+    if (!entry) throw new CliError("invalid_config_file", `${input.archivePath} is missing skill supporting file ${ref.sha256.slice(0, 12)}.`)
+    const bytes = readConfigArchiveAsset(input.archivePath, entry, ref.sha256, ref.size)
+    await configPutBinary(context, session, `/skill-files/${encodeURIComponent(ref.sha256)}`, bytes)
   }
 }
 
@@ -90,7 +117,7 @@ function itemLines(item: PlanItem): string[] {
 function planText(plan: Plan): string {
   const areas = plan.areas.flatMap((area) => {
     const lines = area.items.flatMap(itemLines)
-    return lines.length ? [`${area.label || area.area} (${area.area})`, ...lines] : []
+    return lines.length ? [`${area.label || area.area} (${area.area})`, ...(area.reviewNote ? [`  ${area.reviewNote}`] : []), ...lines] : []
   })
   const issues = plan.issues.filter((issue) => issue.level !== "info").map((issue) => `${issue.level}: ${issue.message}`)
   const kept = plan.mode === "mirror" && plan.summary.untouched > 0
@@ -134,8 +161,9 @@ async function readPlan(context: Context, session: Session, id: string): Promise
   return { plan, answer }
 }
 
-async function upload(context: Context, session: Session, blob: unknown, mode: string): Promise<{ request: ChangeRequest; plan: Plan; answer: unknown }> {
-  const body = { blob, mode, ...(context.flags.title ? { title: context.flags.title } : {}) }
+async function upload(context: Context, session: Session, input: ConfigInput, mode: string): Promise<{ request: ChangeRequest; plan: Plan; answer: unknown }> {
+  await uploadArchiveAssets(context, session, input)
+  const body = { blob: input.blob, mode, ...(context.flags.title ? { title: context.flags.title } : {}) }
   const created = parseChangeRequest(await configApi(context, session, "POST", "/change-requests", body))
   const { request } = await waitWhile(context, session, created.id, ["uploaded", "analyzing"], ANALYSIS_POLLS)
   if (request.status === "invalid") throw new CliError("invalid_config_file", ["This file cannot be imported.", ...request.errors].join("\n"))
@@ -158,7 +186,25 @@ export async function pull(context: Context): Promise<void> {
   noArgs(context)
   const session = await openSession(context)
   const query = context.flags.areas ? `?areas=${encodeURIComponent(context.flags.areas)}` : ""
-  const blob = await withRecentSignIn(context, session, (current) => configApi(context, current, "GET", `/export${query}`))
+  const downloaded = await withRecentSignIn(context, session, (current) => configBinaryDownload(context, current, `/export${query}`))
+  if (downloaded.contentType.includes("application/zip")) {
+    if (!context.flags.out) {
+      throw new CliError("archive_requires_out", "This export includes large skill supporting files and is a ZIP archive. Pass --out <file.zip> to save it.")
+    }
+    const { blob, assetCount } = readConfigArchiveBlob(downloaded.bytes)
+    const omitted = items(blob, "omitted").map((area) => `${text(area, "area")} (${text(area, "reason")})`)
+    if (omitted.length) context.io.err(`Left out of the file: ${omitted.join(", ")}`)
+    writeFileSync(context.flags.out, downloaded.bytes)
+    const exported = strings(blob, "scope")
+    emit(
+      context.io,
+      context.json,
+      { file: context.flags.out, format: "zip", areas: exported, skillFiles: assetCount, omitted },
+      `Saved ${exported.length} areas${assetCount > 0 ? ` and ${assetCount} skill ${assetCount === 1 ? "file" : "files"}` : ""} to ${context.flags.out}.`,
+    )
+    return
+  }
+  const blob: unknown = JSON.parse(Buffer.from(downloaded.bytes.buffer, downloaded.bytes.byteOffset, downloaded.bytes.byteLength).toString("utf8"))
   const omitted = items(blob, "omitted").map((area) => `${text(area, "area")} (${text(area, "reason")})`)
   if (omitted.length) context.io.err(`Left out of the file: ${omitted.join(", ")}`)
   const contents = JSON.stringify(blob, null, 2)
@@ -171,20 +217,33 @@ export async function pull(context: Context): Promise<void> {
   emit(context.io, context.json, { file: context.flags.out, areas: exported, omitted }, `Saved ${exported.length} areas to ${context.flags.out}.`)
 }
 
-/** Show what importing a file would change, without storing anything. Answers saved from earlier imports are not applied to this preview. */
-export async function diff(context: Context): Promise<void> {
-  const blob = readConfigFile(oneArg(context, "config file"))
+function outcome(context: Context, plan: Plan, changeRequestId: string | null = null, report?: ApplyReport | null): number {
+  const blocked = plan.areas.flatMap(area => area.items.filter(isBlocked).map(item => ({
+    area: area.area, name: item.name, why: [...item.flags.filter(flag => BLOCKING_FLAGS.has(flag)), ...item.reasons].join("; "),
+  })))
+  const skipped = plan.areas.flatMap(area => area.items.filter(item => item.op === "skip").map(item => ({
+    area: area.area, name: item.name, why: item.reasons.join("; ") || "Skipped by the configuration plan",
+  })))
+  const status = plan.summary.blocking ? "blocked" : !changeCount(plan.summary) ? "unchanged" : report === undefined ? "planned" : "applied"
+  const warnings = [...plan.issues.filter(issue => issue.level !== "info").map(issue => issue.message), ...(report?.warnings ?? [])]
+  context.io.out(JSON.stringify({ status, summary: plan.summary, skipped, blocked, errors: [], warnings, changeRequestId }))
+  return status === "blocked" ? 1 : status === "unchanged" ? 0 : 2
+}
+
+export async function diff(context: Context): Promise<number> {
+  const input = readConfigInput(oneArg(context, "config file"))
   const session = await openSession(context)
-  const { plan, answer } = await previewImport(context, session, blob, importMode(context))
-  emit(context.io, context.json, answer, planText(plan))
+  const { plan } = await previewImport(context, session, input.blob, importMode(context))
+  if (context.io.interactive && !context.json) context.io.err(planText(plan))
+  return outcome(context, plan)
 }
 
 /** Upload a file as a change request and wait for its plan. Nothing is written to the organization until someone approves it. */
-export async function push(context: Context): Promise<void> {
+export async function push(context: Context): Promise<void | number> {
   if (context.flags.dryRun) return diff(context)
-  const blob = readConfigFile(oneArg(context, "config file"))
+  const input = readConfigInput(oneArg(context, "config file"))
   const session = await openSession(context)
-  const { request, plan } = await upload(context, session, blob, importMode(context))
+  const { request, plan } = await upload(context, session, input, importMode(context))
   emit(context.io, context.json, { changeRequest: { id: request.id, status: request.status, planHash: plan.planHash }, summary: plan.summary }, [
     `Change request ${request.id} is ready for review.`,
     planText(plan),
@@ -192,20 +251,22 @@ export async function push(context: Context): Promise<void> {
   ].join("\n"))
 }
 
-function refuseBlockedPlan(plan: Plan, id: string): void {
-  if (plan.summary.blocking === 0) return
-  throw new CliError("decisions_needed", [
+function blockedPlan(context: Context, plan: Plan, id: string): number {
+  const message = [
     `${plan.summary.blocking} items in change request ${id} need a decision before it can be deployed:`,
     blockedText(plan),
     `Answer them in the dashboard under Settings › Config, then run \`openwork config deploy --request ${id}\`.`,
-  ].join("\n"), { changeRequest: { id }, summary: plan.summary })
+  ].join("\n")
+  context.io.err(context.json ? JSON.stringify({ error: "decisions_needed", message }) : message)
+  return outcome(context, plan, id)
 }
 
 async function withdraw(context: Context, session: Session, id: string): Promise<boolean> {
   return configApi(context, session, "POST", requestPath(id, "/cancel")).then(() => true, () => false)
 }
 
-async function applyAndWait(context: Context, session: Session, id: string, planHash: string): Promise<void> {
+async function applyAndWait(context: Context, session: Session, id: string, plan: Plan): Promise<number> {
+  const planHash = plan.planHash
   await withRecentSignIn(context, session, (current) => configApi(context, current, "POST", requestPath(id, "/apply"), { planHash })).catch((error: unknown) => {
     if (!(error instanceof ApiError) || error.status !== 409) throw error
     throw new CliError(error.code, `${error.message} Change request ${id} stays open: check it with \`openwork config status ${id}\`.`, error.details)
@@ -213,9 +274,7 @@ async function applyAndWait(context: Context, session: Session, id: string, plan
   context.io.err(`Applying change request ${id}...`)
   const { request, report } = await waitWhile(context, session, id, ["approved", "queued", "applying"], APPLY_POLLS)
   if (request.status === "applied") {
-    emit(context.io, context.json, { deployed: true, changeRequest: { id, status: request.status }, report },
-      [`Deployed: ${report?.applied ?? 0} applied, ${report?.unchanged ?? 0} unchanged, ${report?.skipped ?? 0} skipped.`, ...(report?.warnings ?? [])].join("\n"))
-    return
+    return outcome(context, plan, id, report)
   }
   if (request.status === "failed") {
     throw new CliError("deploy_failed", [
@@ -232,14 +291,14 @@ function requireSomeoneToConfirm(context: Context): void {
   throw new CliError("confirmation_required", "Aborted. Pass --force to deploy when no one is at the terminal.")
 }
 
-async function deployRequest(context: Context, session: Session, id: string): Promise<void> {
-  const { plan, answer } = await readPlan(context, session, id)
-  refuseBlockedPlan(plan, id)
-  if (context.flags.dryRun) return emit(context.io, context.json, answer, planText(plan))
+async function deployRequest(context: Context, session: Session, id: string): Promise<number> {
+  const { plan } = await readPlan(context, session, id)
+  if (plan.summary.blocking) return blockedPlan(context, plan, id)
+  if (context.flags.dryRun) return outcome(context, plan, id)
   requireSomeoneToConfirm(context)
   context.io.err(planText(plan))
   if (!context.flags.force && !(await context.io.confirm(`Apply change request ${id} to the organization?`))) throw new CliError("aborted", "Aborted.")
-  return applyAndWait(context, session, id, plan.planHash)
+  return applyAndWait(context, session, id, plan)
 }
 
 /**
@@ -249,35 +308,31 @@ async function deployRequest(context: Context, session: Session, id: string): Pr
  * imports. A declined or empty request is withdrawn; one that needs decisions
  * stays open for the dashboard.
  */
-export async function deploy(context: Context): Promise<void> {
+export async function deploy(context: Context): Promise<number> {
   const session = await openSession(context)
   if (context.flags.request) {
     noArgs(context)
     return deployRequest(context, session, context.flags.request)
   }
-  const blob = readConfigFile(oneArg(context, "config file, or --request <id>"))
+  const input = readConfigInput(oneArg(context, "config file, or --request <id>"))
   const mode = importMode(context)
-  const preview = await previewImport(context, session, blob, mode)
-  if (context.flags.dryRun) return emit(context.io, context.json, preview.answer, planText(preview.plan))
-  if (changeCount(preview.plan.summary) === 0 && preview.plan.summary.blocking === 0) return nothingToDeploy(context, preview.plan)
+  const preview = await previewImport(context, session, input.blob, mode)
+  if (context.flags.dryRun) return outcome(context, preview.plan)
+  if (changeCount(preview.plan.summary) === 0 && preview.plan.summary.blocking === 0) return outcome(context, preview.plan)
   requireSomeoneToConfirm(context)
 
-  const { request, plan } = await upload(context, session, blob, mode)
-  refuseBlockedPlan(plan, request.id)
+  const { request, plan } = await upload(context, session, input, mode)
+  if (plan.summary.blocking) return blockedPlan(context, plan, request.id)
   if (changeCount(plan.summary) === 0) {
     await withdraw(context, session, request.id)
-    return nothingToDeploy(context, plan)
+    return outcome(context, plan)
   }
   context.io.err(planText(plan))
   if (!context.flags.force && !(await context.io.confirm("Apply this plan to the organization?"))) {
     const withdrawn = await withdraw(context, session, request.id)
     throw new CliError("aborted", withdrawn ? `Aborted. Change request ${request.id} was withdrawn.` : `Aborted. Change request ${request.id} is still open: withdraw it with \`openwork config cancel ${request.id}\`.`)
   }
-  return applyAndWait(context, session, request.id, plan.planHash)
-}
-
-function nothingToDeploy(context: Context, plan: Plan): void {
-  emit(context.io, context.json, { deployed: false, summary: plan.summary }, "Nothing to deploy: the organization already matches the file.")
+  return applyAndWait(context, session, request.id, plan)
 }
 
 export async function requests(context: Context): Promise<void> {

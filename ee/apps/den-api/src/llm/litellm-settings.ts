@@ -67,28 +67,83 @@ export function liteLlmCatalogProvider(provider: { settings: Record<string, unkn
 
 const ATTENTION_STATUSES = ["not_in_litellm", "no_key_to_mirror", "no_models", "error"] as const
 
-export async function liteLlmStatus(provider: { id: typeof GatewayCredentialSetTable.$inferSelect.gateway_provider_id; provider_id: string; settings: Record<string, unknown> }, primary = false): Promise<GatewayLiteLlmStatus | undefined> {
+export type LiteLlmStatusMember = {
+  id: typeof MemberTable.$inferSelect.id
+  name: string | null
+  email: string | null
+}
+
+export type LiteLlmStatusCredentialRow = {
+  credentialSetId: typeof GatewayCredentialSetTable.$inferSelect.id
+  subject: string
+  status: string
+  memberId: typeof MemberTable.$inferSelect.id | null
+}
+
+export type LiteLlmStatusIssuedKeyRow = {
+  memberId: typeof GatewayLiteLlmIssuedKeyTable.$inferSelect.org_membership_id
+  slot: string
+  status: string
+}
+
+export type LiteLlmStatusPreloaded = {
+  setIds: readonly typeof GatewayCredentialSetTable.$inferSelect.id[]
+  credentials: readonly LiteLlmStatusCredentialRow[]
+  issuedRows?: readonly LiteLlmStatusIssuedKeyRow[]
+  people?: readonly LiteLlmStatusMember[]
+}
+
+export function liteLlmStatusLookupMemberIds(
+  settings: LiteLlmSettings,
+  issuedRows: readonly Pick<LiteLlmStatusIssuedKeyRow, "memberId" | "slot" | "status">[],
+): Array<typeof MemberTable.$inferSelect.id> {
+  const attentionRows = issuedRows.filter((row) => row.slot === "member" && ATTENTION_STATUSES.some((status) => status === row.status))
+  const tokenSignIn = isLiteLlmEntraSignIn(settings) || isLiteLlmOidcSignIn(settings)
+  const check = tokenSignIn ? settings.signInCheck : null
+  const checkMemberId = check && isDenTypeId("member", check.memberId) ? check.memberId : null
+  return [...attentionRows.slice(0, 50).map((row) => row.memberId), ...(checkMemberId ? [checkMemberId] : [])]
+}
+
+export async function liteLlmStatus(
+  provider: { id: typeof GatewayCredentialSetTable.$inferSelect.gateway_provider_id; provider_id: string; settings: Record<string, unknown> },
+  primary = false,
+  preloaded?: LiteLlmStatusPreloaded,
+): Promise<GatewayLiteLlmStatus | undefined> {
   const settings = isLiteLlmProviderId(provider.provider_id) ? readLiteLlmSettings(provider.settings) : null
   if (!settings) return undefined
   const reader = primary ? db.$primary : db
-  const set = await reader.select().from(GatewayCredentialSetTable).where(eq(GatewayCredentialSetTable.gateway_provider_id, provider.id))
-  const credentials = set.length ? await reader.select({ subject: GatewayProviderCredentialTable.subject, status: GatewayProviderCredentialTable.status, memberId: GatewayProviderCredentialTable.org_membership_id })
-    .from(GatewayProviderCredentialTable).where(inArray(GatewayProviderCredentialTable.credential_set_id, set.map((row) => row.id))) : []
+  let credentials: ReadonlyArray<Pick<LiteLlmStatusCredentialRow, "subject" | "status" | "memberId">>
+  if (preloaded) {
+    const setIds = new Set(preloaded.setIds)
+    credentials = setIds.size ? preloaded.credentials.filter((row) => setIds.has(row.credentialSetId)) : []
+  } else {
+    const set = await reader.select().from(GatewayCredentialSetTable).where(eq(GatewayCredentialSetTable.gateway_provider_id, provider.id))
+    credentials = set.length ? await reader.select({ subject: GatewayProviderCredentialTable.subject, status: GatewayProviderCredentialTable.status, memberId: GatewayProviderCredentialTable.org_membership_id })
+      .from(GatewayProviderCredentialTable).where(inArray(GatewayProviderCredentialTable.credential_set_id, set.map((row) => row.id))) : []
+  }
   const syncSubject = settings.mode === "org" ? "org" : LITELLM_ADMIN_CREDENTIAL_SUBJECT
   let baseUrl: string | null = null
   try { baseUrl = typeof provider.settings.upstreamBaseUrl === "string" ? normalizeLiteLlmBaseUrl(provider.settings.upstreamBaseUrl).adminBaseUrl : null } catch { baseUrl = null }
   const issued = settings.mode === "member" && settings.keySource === "issued"
   const entra = isLiteLlmEntraSignIn(settings)
   const oidc = isLiteLlmOidcSignIn(settings)
-  const issuedRows = issued ? await reader.select({ memberId: GatewayLiteLlmIssuedKeyTable.org_membership_id, slot: GatewayLiteLlmIssuedKeyTable.slot, status: GatewayLiteLlmIssuedKeyTable.status })
-    .from(GatewayLiteLlmIssuedKeyTable).where(eq(GatewayLiteLlmIssuedKeyTable.gateway_provider_id, provider.id)) : []
+  const issuedRows = issued
+    ? preloaded?.issuedRows !== undefined
+      ? preloaded.issuedRows
+      : await reader.select({ memberId: GatewayLiteLlmIssuedKeyTable.org_membership_id, slot: GatewayLiteLlmIssuedKeyTable.slot, status: GatewayLiteLlmIssuedKeyTable.status })
+          .from(GatewayLiteLlmIssuedKeyTable).where(eq(GatewayLiteLlmIssuedKeyTable.gateway_provider_id, provider.id))
+    : []
   const attentionRows = issuedRows.filter((row) => row.slot === "member" && ATTENTION_STATUSES.some((status) => status === row.status))
   const tokenSignIn = entra || oidc
   const check = tokenSignIn ? settings.signInCheck : null
   const checkMemberId = check && isDenTypeId("member", check.memberId) ? check.memberId : null
   const lookupIds = [...attentionRows.slice(0, 50).map((row) => row.memberId), ...(checkMemberId ? [checkMemberId] : [])]
-  const people = lookupIds.length ? await reader.select({ id: MemberTable.id, name: AuthUserTable.name, email: AuthUserTable.email }).from(MemberTable)
-    .innerJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId)).where(inArray(MemberTable.id, lookupIds)) : []
+  const people = preloaded?.people !== undefined
+    ? preloaded.people
+    : lookupIds.length
+      ? await reader.select({ id: MemberTable.id, name: AuthUserTable.name, email: AuthUserTable.email }).from(MemberTable)
+          .innerJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId)).where(inArray(MemberTable.id, lookupIds))
+      : []
   const signInCheck: GatewayLiteLlmSignInCheck | null = check
     ? { ...check, memberName: people.find((entry) => entry.id === check.memberId)?.name ?? null }
     : null

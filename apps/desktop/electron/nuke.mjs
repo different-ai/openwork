@@ -1,3 +1,4 @@
+import { UPDATE_GRACE_FILENAME } from "./update-grace.mjs";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -378,7 +379,7 @@ function resolveNukePlan(input) {
     pendingPath,
     scopeToProfile,
     scopeDeletePaths,
-    preservePaths: uniquePaths([preserveBootstrapPath, paths.join(homedir, ".opencode", "bin")], paths, platform),
+    preservePaths: uniquePaths([preserveBootstrapPath, paths.join(userDataPath, UPDATE_GRACE_FILENAME), paths.join(homedir, ".opencode", "bin")], paths, platform),
     legacyBootstrapPath: paths.resolve(legacyBootstrapPath) === paths.resolve(bootstrapPath) ? null : legacyBootstrapPath,
     platform,
   };

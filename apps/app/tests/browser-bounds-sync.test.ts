@@ -18,6 +18,94 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
+test("fullscreen media hides the native browser until exit, even without a resize", async () => {
+  const { computeBrowserBounds, createBrowserBoundsSync, observeBrowserBounds } = boundsSyncMod;
+  const content = document.body.appendChild(document.createElement("div"));
+  content.getBoundingClientRect = () => new DOMRect(300, 20, 400, 400);
+  const video = document.body.appendChild(document.createElement("video"));
+  const calls: string[] = [];
+  const sync = createBrowserBoundsSync({
+    show: async () => { calls.push("show"); },
+    hide: async () => { calls.push("hide"); },
+  }, "session", (error) => { throw error; });
+  const measure = () => sync.sync(computeBrowserBounds(content), 1, false);
+  const watcher = observeBrowserBounds({
+    content, view: window, extendedOccluders: false,
+    onSync: measure, onInvalidate: sync.invalidate,
+  });
+  const original = Object.getOwnPropertyDescriptor(document, "fullscreenElement");
+  const fullscreen = async (element: Element | null) => {
+    Object.defineProperty(document, "fullscreenElement", { configurable: true, value: element });
+    document.dispatchEvent(new Event("fullscreenchange"));
+    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+  };
+  try {
+    measure();
+    await fullscreen(document.documentElement);
+    expect(calls).toEqual(["show"]);
+    await fullscreen(video);
+    expect(calls).toEqual(["show", "hide"]);
+    await fullscreen(null);
+    expect(calls).toEqual(["show", "hide", "show"]);
+  } finally {
+    watcher.dispose();
+    sync.dispose();
+    if (original) Object.defineProperty(document, "fullscreenElement", original);
+    else Reflect.deleteProperty(document, "fullscreenElement");
+  }
+});
+
+test("side-panel browser hides only for overlapping visible menus, but still hides for an open dialog anywhere", async () => {
+  const { hasNativeBrowserOccluder } = await import("../src/react-app/domains/session/panel/utils");
+  const raf = createFakeAnimationFrames();
+  const originalRaf = window.requestAnimationFrame;
+  const originalCancel = window.cancelAnimationFrame;
+  window.requestAnimationFrame = raf.requestAnimationFrame;
+  window.cancelAnimationFrame = raf.cancelAnimationFrame;
+  const content = document.body.appendChild(document.createElement("div"));
+  const options = { bounds: { x: 300, y: 20, width: 400, height: 400 }, exclude: null, doc: document };
+  const outcomes: boolean[] = [];
+  const watcher = boundsSyncMod.observeBrowserBounds({
+    content, view: window, extendedOccluders: false,
+    onSync: () => { outcomes.push(hasNativeBrowserOccluder(options)); },
+    onInvalidate: () => {},
+  });
+  const menu = document.createElement("div");
+  let rect = new DOMRect(20, 20, 180, 100);
+  menu.getBoundingClientRect = () => rect;
+  Object.defineProperty(menu, "getClientRects", { value: () => [rect] });
+  menu.setAttribute("role", "menu");
+  const flush = async () => { await Promise.resolve(); raf.flush(); };
+  try {
+    document.body.append(menu);
+    await flush();
+    expect(outcomes).toEqual([false]);
+    rect = new DOMRect(250, 20, 180, 100);
+    menu.style.left = "250px";
+    await flush();
+    expect(outcomes).toEqual([false, true]);
+    menu.setAttribute("aria-hidden", "true");
+    await flush();
+    menu.remove();
+    await flush();
+    const popup = document.createElement("div");
+    popup.setAttribute("role", "listbox");
+    Object.defineProperty(popup, "getClientRects", { value: () => [rect] });
+    popup.getBoundingClientRect = () => rect;
+    document.body.append(popup);
+    expect(hasNativeBrowserOccluder(options)).toBe(false);
+    expect(hasNativeBrowserOccluder({ ...options, extendedOccluders: true })).toBe(true);
+    popup.setAttribute("role", "dialog");
+    rect = new DOMRect(0, 0, 100, 100);
+    await flush();
+    expect(outcomes).toEqual([false, true, false, false, true]);
+  } finally {
+    watcher.dispose();
+    window.requestAnimationFrame = originalRaf;
+    window.cancelAnimationFrame = originalCancel;
+  }
+});
+
 function createFakeAnimationFrames() {
   let nextId = 1;
   const queued = new Map<number, FrameRequestCallback>();

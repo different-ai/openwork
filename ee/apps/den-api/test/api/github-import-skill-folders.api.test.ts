@@ -8,12 +8,14 @@ import { after, test } from "node:test"
 import { bootDen, field, list, startFakeHttpServer, summary } from "./harness.js"
 
 const skill = (name: string) => `---\nname: ${name}\ndescription: The ${name} skill.\n---\n\nDo the ${name} thing.`
-const repositoryFiles: Record<string, string> = {
+const brandImage = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0xfe, 0x10])
+const repositoryFiles: Record<string, string | Uint8Array> = {
   "README.md": "# Skills\n",
   "LICENSE": "MIT\n",
   "angular-developer/SKILL.md": skill("angular-developer"),
   "angular-developer/references/routing.md": "# Routing\nThe routing proof phrase.\n",
   "angular-developer/references/signals.md": "# Signals\n",
+  "angular-developer/references/brand.png": brandImage,
   "angular-new-app/SKILL.md": skill("angular-new-app"),
 }
 
@@ -56,7 +58,7 @@ test("a repository of plain skill folders imports only the skills the caller nam
   assert.equal(field(plan, "classification"), "skill_folders_repo")
   assert.equal(field(plan, "requiresSkillSelection"), true)
   const skills = list(field(plan, "skills"))
-  assert.deepEqual(skills.map((entry) => [entry.name, entry.supportingFileCount]), [["angular-developer", 2], ["angular-new-app", 0]])
+  assert.deepEqual(skills.map((entry) => [entry.name, entry.supportingFileCount]), [["angular-developer", 3], ["angular-new-app", 0]])
 
   // Without a manifest, "import everything" is never assumed.
   const unnamed = await call("POST", "/v1/plugins/import-mcps-from-github-url", { githubUrl })
@@ -73,6 +75,12 @@ test("a repository of plain skill folders imports only the skills the caller nam
   const loaded = await den.callMcpTool(token, "get_skill", { name: "angular-developer", file: "references/routing.md" })
   assert.equal(loaded.isError, false, loaded.raw.slice(0, 400))
   assert.match(loaded.text, /routing proof phrase/)
+  const listed = await den.callMcpTool(token, "get_skill", { name: "angular-developer" })
+  assert.deepEqual(list(field(listed.structured, "files")).map((file) => [file.path, file.size]), [
+    ["references/brand.png", brandImage.byteLength],
+    ["references/routing.md", Buffer.byteLength(String(repositoryFiles["angular-developer/references/routing.md"]))],
+    ["references/signals.md", Buffer.byteLength("# Signals\n")],
+  ])
 })
 
 test("a link straight to one skill folder offers that skill with its files", async () => {
@@ -83,7 +91,7 @@ test("a link straight to one skill folder offers that skill with its files", asy
   const preview = await call("POST", "/v1/plugins/import-mcps-from-github-url/preview", { githubUrl })
   assert.equal(preview.status, 200, summary(preview))
   const skills = list(field(preview.body, "item", "skills"))
-  assert.deepEqual(skills.map((entry) => [entry.name, entry.sourcePath, entry.supportingFileCount]), [["angular-developer", "SKILL.md", 2]])
+  assert.deepEqual(skills.map((entry) => [entry.name, entry.sourcePath, entry.supportingFileCount]), [["angular-developer", "SKILL.md", 3]])
 
   const imported = await call("POST", "/v1/plugins/import-mcps-from-github-url", { githubUrl, selectedSkillKeys: [String(skills[0]?.skillKey)] })
   assert.ok(imported.status === 200 || imported.status === 201, summary(imported))

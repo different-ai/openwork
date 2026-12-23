@@ -17,6 +17,7 @@ import { isActiveAutomationOwner } from "./automations/authority.js"
 import { automationDesktopLeaseOwner, automationRunnerRowId } from "./automations/repository.js"
 import { cache } from "./cache.js"
 import { db } from "./db.js"
+import { shouldReadFromPrimary } from "./read-routing.js"
 import { recordRemoteDeviceEvent, type RemoteDeviceDatabase } from "./remote-device-events.js"
 import { detachableCommands, detachedCommandValues } from "./remote-sessions/commands.js"
 import type { AuthContextVariables } from "./session.js"
@@ -94,14 +95,22 @@ export async function reconnectIfSignedInAgain(
   }
   if (options.database) await reconnect(options.database)
   else await db.transaction(reconnect)
+  await cache.org.invalidateRunnerStanding({
+    organizationId: disconnection.organizationId,
+    ownerMemberId: disconnection.ownerMemberId,
+  })
   return "connected"
 }
 
 export type RunnerStanding = "active" | "inactive" | "disconnected"
 
 export async function runnerStanding(identity: { organizationId: string; ownerMemberId: string; runnerId: string }): Promise<RunnerStanding> {
-  if (!await isActiveAutomationOwner(identity)) return "inactive"
-  return await findDisconnection(identity.organizationId, identity.ownerMemberId, identity.runnerId) ? "disconnected" : "active"
+  const load = async (): Promise<RunnerStanding> => {
+    if (!await isActiveAutomationOwner(identity)) return "inactive"
+    return await findDisconnection(identity.organizationId, identity.ownerMemberId, identity.runnerId) ? "disconnected" : "active"
+  }
+  if (shouldReadFromPrimary()) return load()
+  return cache.org.runnerStanding({ ...identity, load })
 }
 
 export async function runnerDisconnected(identity: { organizationId: string; ownerMemberId: string; runnerId: string }): Promise<boolean> {
@@ -273,6 +282,10 @@ export async function disconnectDesktop(input: {
   })
 
   await releaseDesktopWork({ ...scope, installId }, now)
+  await cache.org.invalidateRunnerStanding({
+    organizationId: input.organizationId,
+    ownerMemberId: input.ownerMemberId,
+  })
   const signedOut = await endDesktopSignIn({
     organizationId: input.organizationId, ownerMemberId: input.ownerMemberId,
     authSessionId: runner?.authSessionId ?? null, actorSessionId: input.actor.sessionId,

@@ -7,9 +7,15 @@ Most users just use the [desktop app](https://openworklabs.com/download). Self-h
 
 Want hosted workspaces, team Collections, or shared providers without running infra? Use [OpenWork Cloud](/cloud/get-started) instead. Rolling this out across a company? [Book a call](https://calendar.app.google/86QpCENvhfEzDFLu5) about [Enterprise](/cloud/enterprise).
 
-<Note>
-  Want to try the self-hosted control plane before planning production infrastructure? Start the [pull-only Docker Compose evaluation stack](/self-host/evaluate-with-docker-compose). It uses published images and does not require cloning or building the repository.
-</Note>
+## Start with what you want to run
+
+- **Try self-hosting on one machine.** [Evaluate with Docker Compose](/self-host/evaluate-with-docker-compose) using published images. No repository clone or build is required.
+- **Roll out desktop workflows for your team.** Start with [Phase 1 of the phased rollout](/self-host/phased-rollout#phase-1-core-control-plane-ai-gateway-and-enterprise-desktop): deploy Den web, Den API, MySQL, and AI Gateway, then connect Enterprise Desktop for local files and workflows.
+- **Let members chat from a browser.** After Phase 1 on Kubernetes, [add Workbot and the private headless runner](/self-host/workbot-kubernetes). Members can chat and use connected MCP tools without a computer sandbox. [OpenWork Web](/cloud/run-in-the-cloud/shared-workspace) is available only on OpenWork Cloud.
+- **Let Workbot operate a browser on your infrastructure.** Opening Workbot in a browser does not give the agent a browser it can operate. Plan a separate computer sandbox and check [which workloads can run in sandboxes on your own server](/self-host/sandbox-link).
+- **Run scheduled work on your infrastructure.** [Run Cloud Automations on your self-hosted runner](/start-here/do-work-with-it/automations#run-an-automation-on-your-self-hosted-runner) without needing to enable browser chat.
+
+For repeatable setup of teams, providers, connectors, and desktop policies, see [Provision organization configuration](/self-host/declarative-configuration).
 
 ## Deployment options
 
@@ -40,13 +46,12 @@ for image details.
 
 OpenWork is split into normal services:
 
-- **OpenWork app**: the desktop or web client people use.
-- **OpenWork server**: the workspace runtime and API. The desktop runs its own local server; a self-hosted server provides the runtime for its web client.
-- **Den web**: the web app for sign-in and organization administration if you want a cloud-style setup.
-- **Den controller**: the control plane for authentication, teams, access, and provisioning.
-- **OpenWork Gateway**: optional model-request routing and metering service from `ee/apps/gateway`, including the existing OpenWork Models proxy. This is not the separate `den-gateway` Web proxy.
+- **Den web**: the **OpenWork dashboard** for sign-in, organization settings, connectors, and SSO/SCIM.
+- **Den API**: the control plane for authentication, teams, access, and MCP traffic.
+- **OpenWork AI Gateway** (optional): model routing and usage metering.
+- **Headless runner and Workbot** (optional, Helm `v0.18.74+`): browser chat, connected MCP tools, and Cloud Automations; optionally pair with [sandboxes on your own server](/self-host/sandbox-link).
 
-For a standalone workspace runtime, deploy OpenWork server and use its web client. The desktop app does not offer Share workspace or Connect to remote workspace; its embedded server listens only on loopback. If you also need OpenWork Cloud-style accounts, teams, and organization management, deploy Den web, Den controller, and optionally OpenWork Gateway.
+See the [phased rollout guide](/self-host/phased-rollout) for the deployment order and what to verify before adding Workbot, Cloud Automations, or self-hosted sandboxes.
 
 For Kubernetes installs, use the published Helm chart:
 
@@ -82,7 +87,7 @@ To keep organization names, wordmarks, and desktop icons inside your deployment,
 
 Our hosted deployment uses Render for long-running services and worker provisioning. Render gives us service deploys, env vars, health checks, logs, and worker builds without asking us to operate raw AWS services directly. If you want to run closer to AWS yourself, use the same service boundaries on ECS/Fargate, EC2, Kubernetes, or another container platform.
 
-In production, hosted OpenWork runs the Cloud app and Den controller as scaled Render services with at least two instances. Render load balances traffic across healthy instances, removes failing instances from routing, and restarts failed instances. Den controller application instances are stateless replicas; shared control-plane state is stored in PlanetScale.
+In production, hosted OpenWork runs the Cloud app and Den controller as scaled Render services with at least two instances. Render load balances traffic across healthy instances, removes failing instances from routing, and restarts failed instances. Shared control-plane state is stored in PlanetScale. For self-hosted Kubernetes deployments running multiple Den API replicas, connect Redis (`DATABASE_REDIS_URL`) before raising `denApi.replicaCount` (see [Add Redis and scale Den API on Kubernetes](/self-host/scale-kubernetes)).
 
 The production shape is straightforward:
 
@@ -141,7 +146,7 @@ For self-hosted deployments, configure the desktop `baseUrl` to the public Den w
 
 These three pieces cover most features, but do not include:
 
-- Remote code execution through sandboxes
+- Browser chat, Cloud Automations, and server-side sandboxes (add [Workbot](/self-host/workbot-kubernetes) and optional [self-hosted sandboxes](/self-host/sandbox-link) later)
 - Analytics
 - Telemetry through OpenTelemetry
 - Transactional email for invitations and lifecycle messages
@@ -151,7 +156,7 @@ These three pieces cover most features, but do not include:
 OpenWork does not require many third-party services for the core runtime. These are optional or deployment-specific:
 
 - Render: our current hosted service and worker deployment path.
-- Daytona: optional sandbox provider for cloud workers.
+- Daytona: sandbox provider used for hosted OpenWork Cloud workers (tested against hosted `daytona.io`); not required for self-hosted Den or Workbot.
 - Vercel: optional Den web hosting and worker DNS automation.
 - PostHog: optional analytics for public web surfaces. You can point it at self-hosted PostHog with `NEXT_PUBLIC_POSTHOG_HOST`, or remove/clear the key in your self-hosted web build if you do not want analytics. The Den API sends product events only when `POSTHOG_KEY` is set; leave it unset to send nothing.
 - Loops: optional user sync and lifecycle messaging.
@@ -162,7 +167,7 @@ OpenWork does not require many third-party services for the core runtime. These 
 
 Skip the server. [**OpenWork Cloud**](/cloud/get-started) runs hosted workers for your team.
 
-Cloud also gives you org-wide primitives you'd otherwise have to build: [Collections](/cloud/share-with-your-team/collections), [shared LLM providers](/cloud/share-with-your-team/managed-llm-provider), [RBAC](/cloud/members-and-rbac), and [OpenWork Web](/cloud/run-in-the-cloud/shared-workspace).
+Cloud also gives you org-wide primitives you'd otherwise have to operate yourself: [Collections](/cloud/share-with-your-team/collections), [shared LLM providers](/cloud/share-with-your-team/managed-llm-provider), [RBAC](/cloud/members-and-rbac), and hosted [OpenWork Web](/cloud/run-in-the-cloud/shared-workspace) (offered on OpenWork Cloud only).
 
 ## Looking for support for a larger rollout?
 

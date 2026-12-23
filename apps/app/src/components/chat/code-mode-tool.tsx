@@ -16,7 +16,7 @@ import { codeModeToolCalls } from "@/lib/code-mode-tools";
 import type { CurrentToolLifecycle } from "@/lib/current-tool-lifecycle";
 import { isToolPartInFlight } from "@/lib/tool-activity";
 import { cn } from "@/lib/utils";
-import { resolveConnectorToolIdentity, type ConnectorToolIdentity } from "@/react-app/domains/connections/connector-tool-identity";
+import { resolveConnectorToolIdentity, type ConnectorToolIdentity } from "@/react-app/kernel/connector-tool-identity";
 
 export function isToolLookup(call: DynamicToolUIPart) {
   return call.toolName === "search" || call.toolName.endsWith("search_capabilities")

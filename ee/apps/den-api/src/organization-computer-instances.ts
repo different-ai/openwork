@@ -10,6 +10,7 @@ const columns = {
   imageVersion: WorkerTable.image_version, provider: CloudRuntimeInstanceTable.provider_id, region: CloudRuntimeInstanceTable.region,
   lastHeartbeatAt: WorkerTable.last_heartbeat_at, lastActiveAt: WorkerTable.last_active_at,
   createdAt: WorkerTable.created_at, updatedAt: WorkerTable.updated_at,
+  size: WorkerTable.size,
 }
 function query(where: SQL) {
   return db.select(columns).from(WorkerTable)
@@ -19,13 +20,14 @@ function query(where: SQL) {
     .where(where)
 }
 type Row = Awaited<ReturnType<typeof query>>[number]
-function view(row: Row): OrganizationComputerInstance {
+function view(row: Row, includeSize: boolean): OrganizationComputerInstance {
   return {
     id: row.id, name: row.name, destination: row.destination, status: row.status,
     owner: row.ownerName !== null || row.ownerEmail !== null ? { memberId: row.ownerMemberId, name: row.ownerName, email: row.ownerEmail } : null,
     version: row.imageVersion, provider: row.provider, region: row.region,
     lastSeenAt: row.lastHeartbeatAt?.toISOString() ?? null, lastActiveAt: row.lastActiveAt?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
+    ...(includeSize ? { size: row.size } : {}),
   }
 }
 export type OrganizationInstanceFilters = {
@@ -34,6 +36,7 @@ export type OrganizationInstanceFilters = {
   instanceDestination?: "local" | "cloud"
   instanceStatus?: "provisioning" | "healthy" | "failed" | "stopped"
   instanceProvider?: string
+  includeSize?: boolean
 }
 export async function listOrganizationComputerInstances(organizationId: DenTypeId<"organization">, filters: OrganizationInstanceFilters = {}) {
   const page = Math.max(1, filters.instancePage ?? 1)
@@ -51,9 +54,9 @@ export async function listOrganizationComputerInstances(organizationId: DenTypeI
     db.select({ total: sql<number>`count(*)` }).from(WorkerTable)
       .leftJoin(CloudRuntimeInstanceTable, eq(CloudRuntimeInstanceTable.worker_id, WorkerTable.id)).where(where),
   ])
-  return { instances: rows.map(view), instancesTotal: Number(counts[0]?.total ?? 0), instancePage: page, instancePageSize: pageSize }
+  return { instances: rows.map((row) => view(row, filters.includeSize === true)), instancesTotal: Number(counts[0]?.total ?? 0), instancePage: page, instancePageSize: pageSize }
 }
-export async function readOrganizationComputerInstance(organizationId: DenTypeId<"organization">, id: DenTypeId<"worker">) {
+export async function readOrganizationComputerInstance(organizationId: DenTypeId<"organization">, id: DenTypeId<"worker">, options: { includeSize?: boolean } = {}) {
   const [row] = await query(and(eq(WorkerTable.org_id, organizationId), eq(WorkerTable.id, id))!).limit(1)
-  return row ? { instance: view(row) } : null
+  return row ? { instance: view(row, options.includeSize === true) } : null
 }

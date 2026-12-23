@@ -1,5 +1,4 @@
 import { z } from "zod"
-import { markFeaturesUsed } from "../feature-usage.js"
 import { canonicalArguments } from "../mcp-events/protocol.js"
 import { checkRateLimit } from "../utils/rate-limit.js"
 import { fingerprint, NativeEventError } from "./protocol.js"
@@ -22,7 +21,6 @@ export async function pollNativeEvent(actor: NativeActor, input: z.infer<typeof 
   const previous = CURSOR.exec(input.cursor ?? "")
   const known = previous?.[1] === subscription
   const changed = known && previous[2] !== observation
-  markFeaturesUsed({ organizationId: actor.organizationId, memberId: actor.memberId, keys: ["mcpThreads"] })
   return {
     resultType: "complete" as const,
     events: changed && source.emit ? [{ eventId: fingerprint([subscription, observation]), name: input.name, timestamp: new Date().toISOString(), data: source.data }] : [],

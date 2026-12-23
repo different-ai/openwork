@@ -95,7 +95,7 @@ export default defineConfig(({ command, isPreview }) => {
       "import.meta.env.VITE_OPENWORK_BUILD_SHA": JSON.stringify(shortBuildSha),
       "import.meta.env.VITE_OPENWORK_MCP_APP_SANDBOX_VERSION": JSON.stringify(MCP_APP_SANDBOX_PROXY_VERSION),
     },
-    optimizeDeps: { include: ["react/compiler-runtime"] },
+    optimizeDeps: { include: ["react/compiler-runtime"], esbuildOptions: { target: "esnext" } },
     plugins: [
       {
         name: "openwork-dev-server-id",
@@ -104,6 +104,20 @@ export default defineConfig(({ command, isPreview }) => {
             res.setHeader("Content-Type", "application/json");
             res.end(JSON.stringify({ appRoot }));
           });
+        },
+      },
+      {
+        name: "organization-settings-browser-adapters",
+        enforce: "pre",
+        resolveId(source, importer) {
+          if (source === "@openwork-ee/utils") return resolve(appRoot, "../../ee/packages/utils/src/index.ts");
+          if (source === "@openwork-ee/utils/typeid") return resolve(appRoot, "../../ee/packages/utils/src/typeid.ts");
+          if (!importer?.includes("/ee/apps/den-web/")) return;
+          if (source === "next/dynamic") return resolve(appRoot, "../../ee/packages/organization-settings/src/dynamic.ts");
+          if (source === "next/navigation" || source === "next/link" || source.endsWith("/_providers/den-flow-provider")) {
+            return resolve(appRoot, "../../ee/packages/organization-settings/src/navigation.tsx");
+          }
+          if (source.startsWith("next/") || source === "server-only") this.error("Server module in organization settings: " + source);
         },
       },
       tailwindcss(),
@@ -133,6 +147,7 @@ export default defineConfig(({ command, isPreview }) => {
       },
     },
     resolve: {
+      dedupe: ["react", "react-dom", "@tanstack/react-query"],
       alias: {
         "@": resolve(appRoot, "src"),
       },

@@ -15,24 +15,7 @@ test("Microsoft 365 offers each connector permission exactly once with all new s
   }
 });
 
-test("the rollout gates new permissions but lets admins clear a selected permission when off", () => {
-  const off = visibleNativePermissionGroups(MICROSOFT_365_PERMISSION_GROUPS, () => false, []);
-  assert.equal(off.some(({ name }) => name === "People"), false);
-  assert.equal(off.flatMap(({ permissions }) => permissions).some(({ key }) => optIn.includes(key)), false);
-  const on = visibleNativePermissionGroups(MICROSOFT_365_PERMISSION_GROUPS, (key) => key === "microsoft365ReadResources", []);
-  const shown = on.flatMap(({ permissions }) => permissions.map(({ key }) => key));
-  assert.deepEqual(
-    shown,
-    MICROSOFT_365_PERMISSION_GROUPS.flatMap(({ permissions }) => permissions.map(({ key }) => key)).filter(
-      (key) => key !== "teamsTranscriptRead" && key !== "teamsChannelRead" && key !== "teamsChannelSend",
-    ),
-  );
-  const allOn = visibleNativePermissionGroups(
-    MICROSOFT_365_PERMISSION_GROUPS,
-    (key) => key === "microsoft365ReadResources" || key === "teamsMeetingTranscripts" || key === "microsoft365CollaborationTools",
-    [],
-  );
-  assert.deepEqual(allOn, MICROSOFT_365_PERMISSION_GROUPS);
-  const selected = visibleNativePermissionGroups(MICROSOFT_365_PERMISSION_GROUPS, () => false, ["directoryRead"]);
-  assert.deepEqual(selected.flatMap(({ permissions }) => permissions.map(({ key }) => key)).filter((key) => optIn.includes(key)), ["directoryRead"]);
+test("all Microsoft 365 permission groups are visible without rollout flags", () => {
+  const shown = visibleNativePermissionGroups(MICROSOFT_365_PERMISSION_GROUPS, () => false, []);
+  assert.deepEqual(shown, MICROSOFT_365_PERMISSION_GROUPS);
 });

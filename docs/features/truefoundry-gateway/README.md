@@ -1,7 +1,7 @@
 # AI Gateway: TrueFoundry
 
 - **Feature key:** `truefoundryGateway`, retired 2026-11: always on, on cloud and self-hosted
-- **Author:** @OmarMcAdam
+- **Author:** team@openworklabs.com
 - **Public docs:** `packages/docs/ai-gateway/truefoundry.mdx`
 
 ## What it does

@@ -31,6 +31,7 @@ export type WorkbotHost = {
   calmChat?: boolean
   sideChats?: boolean
   conversationMentions?: boolean
+  officeVisualReview?: boolean
   account?: { email: string; organizationName: string; signOut(): Promise<void>; switchWorkspace(): void }
   identity?: { principalId: string; organizationId: string }
 }

@@ -26,18 +26,7 @@ app.use("*", async (c, next) => {
   if (c.res.status !== 101) c.header("X-Robots-Tag", "noindex, nofollow, noarchive");
 });
 
-function healthPath(path: string) {
-  return path === "/health" || path === "/ready";
-}
-
-app.use("*", async (c, next) => {
-  if (healthPath(c.req.path)) {
-    await next();
-    return;
-  }
-
-  return inferenceAccessLogger(c, next);
-});
+app.use("*", inferenceAccessLogger);
 
 if (env.corsOrigins.length > 0) {
   app.use(
@@ -96,7 +85,7 @@ if (shouldServeLocalModelCatalog) {
   }
 }
 
-registerAnonymousInferenceRoutes(app);
+if (!process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID) registerAnonymousInferenceRoutes(app);
 registerProxyRoutes(app);
 registerWebhookRoutes(app);
 registerRollupRoutes(app, { adminToken: env.adminToken, runRollups });

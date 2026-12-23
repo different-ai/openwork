@@ -65,6 +65,7 @@ export type SandboxLifecyclePolicy = {
 }
 
 export type SandboxSpec = {
+  metadata?: Readonly<Record<string, unknown>>
   workerId?: string
   idempotencyKey: string
   image: ImageRef | null

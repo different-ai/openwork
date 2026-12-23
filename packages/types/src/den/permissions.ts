@@ -79,6 +79,13 @@ export const PERMISSIONS = {
     defaultOn: ADMIN,
     sensitive: true,
   },
+  "computers.create": {
+    area: "desktop",
+    label: "Set up cloud computers",
+    description: "Create a cloud computer for members who have OpenWork Web, so it is ready before they first use it. Does not turn OpenWork Web on for anyone, and does not grant control or access to files, sessions or screen content.",
+    defaultOn: ADMIN,
+    sensitive: true,
+  },
 
   "organization.update": {
     area: "organization",
@@ -125,6 +132,13 @@ export const PERMISSIONS = {
     area: "members",
     label: "Remove members",
     defaultOn: ADMIN,
+    sensitive: true,
+  },
+  "notifications.send_to_members": {
+    area: "members",
+    label: "Notify members",
+    description: "Send a notification to other members, or to everyone in the organization: their OpenWork notification list, and when asked a desktop banner, Slack DM or email.",
+    defaultOn: OWNER_ONLY,
     sensitive: true,
   },
   "teams.view": {

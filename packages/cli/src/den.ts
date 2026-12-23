@@ -1,3 +1,4 @@
+import { CliError } from "./io.ts"
 import { count, field, isRecord, items, optionalText, requiredText, strings, text } from "./json.ts"
 
 export type User = { id: string; email: string; name: string | null }
@@ -154,7 +155,7 @@ export type CreatedConnector = Connector & { signInLink: string | null; nextStep
 export type ConnectorPreset = { id: string; name: string; description: string; url: string; authType: string; needsOAuthApp: boolean }
 export type ConnectorTool = { name: string; description: string; readOnly: boolean }
 export type ConnectorToolPolicy = { allDisabled: boolean; disabledTools: string[] }
-export type ConnectorTools = { tools: ConnectorTool[]; policy: ConnectorToolPolicy }
+export type ConnectorTools = { tools: ConnectorTool[]; policy: ConnectorToolPolicy; source?: "live" | "catalog" }
 
 function parseAccess(value: unknown): Access | null {
   const access = field(value, "access")
@@ -195,17 +196,38 @@ export function parseConnectorPresets(body: unknown): ConnectorPreset[] {
   }))
 }
 
-/** A tool is read-only only when its server says so. An unmarked tool counts as one that can change something. */
+/** A tool is read-only only when its server says so and does not also mark it destructive. An unmarked tool counts as one that can change something. */
 export function parseConnectorTools(body: unknown): ConnectorTools {
   const policy = field(body, "policy")
+  const source = field(body, "source")
   return {
     tools: items(body, "tools").map((tool) => ({
       name: requiredText(tool, "name"),
       description: text(tool, "description"),
-      readOnly: field(field(tool, "annotations"), "readOnlyHint") === true,
+      readOnly: field(field(tool, "annotations"), "readOnlyHint") === true && field(field(tool, "annotations"), "destructiveHint") !== true,
     })),
     policy: { allDisabled: field(policy, "allDisabled") === true, disabledTools: strings(policy, "disabledTools") },
+    ...(source === "live" || source === "catalog" ? { source } : {}),
   }
+}
+
+export type StoredToolRule = { subjectKind: string; subjectId: string | null; subjectName: string; toolName: string; rule: string }
+
+export function parseToolPermissionRules(body: unknown): StoredToolRule[] {
+  return items(body, "rules").map((entry) => {
+    const subject = field(entry, "subject")
+    return {
+      subjectKind: text(subject, "kind"),
+      subjectId: optionalText(subject, "id"),
+      subjectName: text(subject, "name"),
+      toolName: text(entry, "toolName"),
+      rule: text(entry, "rule"),
+    }
+  })
+}
+
+export function parseWrittenToolRules(body: unknown): string {
+  return text(body, "writtenRules")
 }
 
 export type SpendLimit = { timeframe: string; microUsd: number }
@@ -248,15 +270,27 @@ export function parseSpendStatus(body: unknown): SpendStatus {
   }
 }
 
-export type ModelGroup = { id: string; name: string; modelIds: string[]; status: string }
-export type CredentialSet = { id: string; name: string; status: string; configured: boolean }
+export type ModelProfile = { model: string; options: Record<string, unknown> }
+export type ModelGroup = { id: string; name: string; modelIds: string[]; status: string; profile?: ModelProfile }
+export type CredentialSet = { id: string; name: string; status: string; configured: boolean; credentialMode: string }
 export type ModelAudience = { type: string; teamId: string | null; memberId: string | null }
 export type ModelGrant = { id: string; modelGroupId: string; credentialSetId: string; audience: ModelAudience }
-export type ModelProvider = { id: string; providerId: string; name: string; status: string; groups: ModelGroup[]; credentialSets: CredentialSet[]; grants: ModelGrant[] }
-export type CatalogModel = { id: string; name: string }
+export type ModelProvider = { id: string; providerId: string; name: string; status: string; modelIds: string[]; groups: ModelGroup[]; credentialSets: CredentialSet[]; grants: ModelGrant[] }
+export type CatalogModel = { id: string; name: string; deprecated: boolean }
+
+function deprecatedModel(model: unknown): boolean {
+  return field(field(model, "config"), "status") === "deprecated"
+}
 
 function parseModelGroup(group: unknown): ModelGroup {
-  return { id: requiredText(group, "id"), name: text(group, "name"), modelIds: strings(group, "modelIds"), status: text(group, "status") }
+  const profile = field(group, "profile")
+  const result: ModelGroup = { id: requiredText(group, "id"), name: text(group, "name"), modelIds: strings(group, "modelIds"), status: text(group, "status") }
+  if (profile != null) {
+    const options = field(profile, "options")
+    if (!isRecord(options)) throw new CliError("unexpected_response", "Invalid profile options in the provider inventory.")
+    result.profile = { model: requiredText(profile, "model"), options }
+  }
+  return result
 }
 
 function parseModelGrant(grant: unknown): ModelGrant {
@@ -275,14 +309,44 @@ export function parseModelProviders(body: unknown): ModelProvider[] {
     providerId: text(provider, "providerId"),
     name: text(provider, "name"),
     status: text(provider, "status"),
+    modelIds: strings(provider, "modelIds"),
     groups: items(provider, "modelGroups").map(parseModelGroup),
-    credentialSets: items(provider, "credentialSets").map((set) => ({ id: requiredText(set, "id"), name: text(set, "name"), status: text(set, "status"), configured: field(set, "configured") === true })),
+    credentialSets: items(provider, "credentialSets").map((set) => ({ id: requiredText(set, "id"), name: text(set, "name"), credentialMode: text(set, "credentialMode"), status: text(set, "status"), configured: field(set, "configured") === true })),
     grants: items(provider, "accessGrants").map(parseModelGrant),
   }))
 }
 
 export function parseCatalogModels(body: unknown): CatalogModel[] {
-  return items(body, "models").map((model) => ({ id: requiredText(model, "id"), name: text(model, "name") }))
+  return items(body, "models").map((model) => ({ id: requiredText(model, "id"), name: text(model, "name"), deprecated: deprecatedModel(model) }))
+}
+
+export function parseModelInventory(body: unknown) {
+  const invalid = (): never => { throw new CliError("unexpected_response", "The gateway returned an invalid model inventory.") }
+  if (!Array.isArray(field(body, "inferenceProviders"))) invalid()
+  return items(body, "inferenceProviders").map((provider) => {
+    if (!Array.isArray(field(provider, "models"))) invalid()
+    const modelRow = (model: unknown, signInRequired: boolean) => ({
+      id: optionalText(model, "upstreamModelId") ?? invalid(),
+      alias: optionalText(model, "id") ?? invalid(),
+      name: text(model, "name"),
+      group: text(model, "modelGroupName"),
+      ...(field(model, "modelProfile") === true ? { modelProfile: text(model, "name") } : {}),
+      credentialSet: text(model, "credentialSetName"),
+      deprecated: deprecatedModel(model),
+      signInRequired,
+    })
+    return {
+      id: optionalText(provider, "id") ?? invalid(),
+      providerId: text(provider, "providerId"),
+      name: text(provider, "name"),
+      complete: field(provider, "modelAssignmentsComplete") === true,
+      credentialStatus: text(provider, "credentialStatus"),
+      models: [
+        ...items(provider, "models").map((model) => modelRow(model, false)),
+        ...items(provider, "authorizationRequests").flatMap((request) => items(request, "models").map((model) => modelRow(model, true))),
+      ],
+    }
+  })
 }
 
 export function parseCreatedModelGroup(body: unknown): ModelGroup {
@@ -318,6 +382,7 @@ function clock(schedule: unknown): string {
 export function describeSchedule(schedule: unknown): string {
   const kind = text(schedule, "kind")
   const days = items(schedule, "daysOfWeek").map((day) => (typeof day === "number" ? DAY_NAMES[day] ?? String(day) : String(day))).join(",")
+  if (kind === "event") return "on listener events only"
   if (kind === "daily") return `daily ${clock(schedule)}`
   if (kind === "weekly") return `${days} ${clock(schedule)}`
   if (kind === "interval") return `every ${count(schedule, "everyHours")}h ${days}`.trim()
@@ -395,7 +460,7 @@ export type Computer = {
 }
 
 /** A cloud computer OpenWork runs for a member. */
-export type CloudComputer = { id: string; name: string; status: string; owner: string | null; provider: string | null; lastSeenAt: string | null }
+export type CloudComputer = { id: string; name: string; status: string; owner: string | null; provider: string | null; lastSeenAt: string | null; size?: string | null }
 export type Computers = { devices: Computer[]; cloud: CloudComputer[]; total: number }
 
 function ownerOf(value: unknown): string | null {
@@ -423,6 +488,7 @@ export function parseComputers(body: unknown): Computers {
     owner: ownerOf(instance),
     provider: optionalText(instance, "provider"),
     lastSeenAt: optionalText(instance, "lastSeenAt"),
+    ...(field(instance, "size") === undefined ? {} : { size: optionalText(instance, "size") }),
   }))
   return { devices, cloud, total: count(body, "total") || devices.length }
 }

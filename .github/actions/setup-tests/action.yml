@@ -15,10 +15,10 @@ runs:
     - name: Setup Node
       uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
       with:
-        node-version: 24.22.1
+        node-version: 24.24.0
 
     - name: Setup pnpm
-      uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       with:
         version: 11.4.0
 
@@ -101,7 +101,9 @@ runs:
           exit 1
         fi
 
-        install_dir="$HOME/.opencode/bin"
+        # Workspaces under RUNNER_TEMP can be inside HOME. A ~/.opencode
+        # directory makes the engine discover a project config and install plugins.
+        install_dir="$tmp_dir/bin"
         mkdir -p "$install_dir"
         cp "$bin_path" "$install_dir/opencode"
         chmod 755 "$install_dir/opencode"

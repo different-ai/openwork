@@ -421,6 +421,7 @@ export function registerAdminSecurityRoutes<T extends { Variables: AuthContextVa
   app.get(
     "/v1/admin/security",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Get security signals across all organizations",
       description: "Returns threshold-based findings for the last `days` days: sign-up bursts, unverified and disposable sign-ups, accounts used from many networks, organization, API key, app registration and invitation bursts, new platform admins, model spend spikes, and bot-like use (automation-tool sign-ins, model use around the clock, free allowance used up on day one). Findings are prompts for review, not verdicts.",
@@ -437,6 +438,7 @@ export function registerAdminSecurityRoutes<T extends { Variables: AuthContextVa
   app.get(
     "/v1/admin/security/requests",
     describeRoute({
+      "x-mcp": false,
       tags: ["Admin"],
       summary: "Get refused and failed platform requests for the last 24 hours",
       description: "Returns hourly counts of refused, rate-limited and failed requests that had no trusted organization (sign-in, token, app registration and stale-credential calls), the busiest endpoints, and findings for failed sign-ins, rate limiting and refusal spikes. No addresses are stored or returned.",

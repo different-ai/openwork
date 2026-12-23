@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { remoteSessionAccessModeSchema } from "@openwork/types/automations"
+import { computerSizeSchema } from "@openwork/types/den/computer-sizes"
 
 /**
  * Remote devices: Den's access-controlled registry of the computers a
@@ -352,6 +353,7 @@ export const organizationComputerInstanceSchema = z.object({
   lastSeenAt: timestampSchema.nullable(),
   lastActiveAt: timestampSchema.nullable(),
   createdAt: timestampSchema,
+  size: computerSizeSchema.nullable().optional(),
 })
 export type OrganizationComputerInstance = z.infer<typeof organizationComputerInstanceSchema>
 export type OrganizationRegisteredInstance = OrganizationComputerInstance

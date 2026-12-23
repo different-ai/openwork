@@ -31,7 +31,7 @@ import { z } from "zod";
  *
  * To add a permission: add a definition below and enforce it wherever that
  * action can happen. Only engine actions belong in agent-permission-engine.ts;
- * browser_upload, file_send, host_execution, sandbox_opt_out, mcp_skill and the four private_value
+ * browser_upload, file_send, host_execution, sandbox_opt_out, mcp_skill and the five private_value
  * actions are enforced by the OpenWork host and must never enter the engine grammar.
  *
  * host_execution is the sandbox-only switch: blocking it means the agent's
@@ -65,6 +65,7 @@ export const AGENT_SANDBOX_MODES_CAPABILITY_HEADER = "X-OpenWork-Sandbox-Modes";
 export const AGENT_MCP_SKILLS_CAPABILITY_HEADER = "X-OpenWork-Mcp-Skill-Permissions";
 /** Desktops that enforce the private-value permissions say so; Den keeps their rules from the ones that do not. */
 export const AGENT_PRIVATE_VALUES_CAPABILITY_HEADER = "X-OpenWork-Private-Value-Permissions";
+export const PRIVATE_INPUT_ONLY_HEADER = "X-OpenWork-Private-Input-Only";
 export const AGENT_PRIVATE_VALUE_PERMISSION_KEYS = ["privateValueFills", "privateValueCommands", "privateValuePaste", "privateValueTerminal", "privateValueRuns"] as const;
 export const AGENT_PRIVATE_VALUE_PERMISSION_ACTIONS = ["private_value_fill", "private_value_command", "private_value_paste", "private_value_terminal", "private_value_run"] as const;
 /** What blocking computer use blocks too: everything else the agent does in apps. */
@@ -246,7 +247,7 @@ export const agentPermissionDefinitions = [
     key: "privateValueTerminal",
     section: "privateValues",
     label: "Let the agent run its private-value programs in its own terminal",
-    description: "Off keeps every program the agent has used to get a private value out of its own terminal, where it would read what the program prints. No list of names: any program named as a source counts. The same programs still work through the card the member approves.",
+    description: "Older desktops keep source programs out of the terminal by default. New desktops use command permissions instead. Replace an explicit block with command rules before upgrading.",
     action: "private_value_terminal",
     control: "toggle",
     patterns: null,
@@ -785,11 +786,11 @@ const SANDBOX_ONLY_LEGACY_BLOCKED_ACTIONS = ["shell", "edit", "external_director
  */
 export function agentPermissionRulesForClient(
   rules: readonly AgentPermissionRule[],
-  supports: { browserUploads: boolean; fileSends: boolean; sandboxOnly: boolean; sandboxModes?: boolean; privateValues?: boolean; mcpSkills?: boolean },
+  supports: { browserUploads: boolean; fileSends: boolean; sandboxOnly: boolean; sandboxModes?: boolean; privateValues?: boolean; privateInputOnly?: boolean; mcpSkills?: boolean },
 ): AgentPermissionRule[] {
   let delivered: AgentPermissionRule[] = [...rules];
   if (!supports.privateValues) delivered = withoutPrivateValueRules(delivered);
-  else if (matchingAgentPermissionRule(delivered, "private_value_terminal", "*") === null) {
+  else if (!supports.privateInputOnly && matchingAgentPermissionRule(delivered, "private_value_terminal", "*") === null) {
     delivered.push({ action: "private_value_terminal", resource: "*", effect: "deny", source: AGENT_PERMISSION_EVERYONE });
   }
   if (!supports.sandboxModes) delivered = withoutSandboxOptOutRules(delivered);

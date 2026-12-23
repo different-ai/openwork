@@ -235,8 +235,15 @@ const DEPLOYMENT_LABELS: Record<ConfigBlobSource["deployment"], string> = {
   self_hosted: "self-hosted OpenWork",
 };
 
+export function formatByteSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  const mb = bytes / (1024 * 1024);
+  return `${mb >= 10 ? Math.round(mb) : mb.toFixed(1)} MB`;
+}
+
 export function importFileSummary(
-  file: { source: ConfigBlobSource | null; exportedAt: string | null; areaCount: number },
+  file: { source: ConfigBlobSource | null; exportedAt: string | null; areaCount: number; assetCount?: number; assetBytes?: number },
   currentOrganizationId: string | null,
   locale?: string,
 ): string {
@@ -251,7 +258,10 @@ export function importFileSummary(
     origin = `Exported${on}`;
   }
   const areas = `${file.areaCount} ${file.areaCount === 1 ? "area" : "areas"}`;
-  return origin ? `${origin}. ${areas}.` : `${areas}.`;
+  const assets = file.assetCount && file.assetCount > 0
+    ? `, ${file.assetCount} skill ${file.assetCount === 1 ? "file" : "files"}${file.assetBytes !== undefined ? ` (${formatByteSize(file.assetBytes)})` : ""}`
+    : "";
+  return origin ? `${origin}. ${areas}${assets}.` : `${areas}${assets}.`;
 }
 
 export type ConfigStep = "match" | "references" | "secrets" | "people" | "review";
@@ -513,8 +523,8 @@ export function formatFieldPath(path: string): string {
 
 export const RESTORE_ACTION_LABEL = "Restore previous config";
 
-export function canRestoreRequest(request: Pick<ConfigChangeRequestSummary, "status" | "revertedByChangeRequestId">, runCount: number): boolean {
-  return (request.status === "applied" || request.status === "failed") && !request.revertedByChangeRequestId && runCount > 0;
+export function canRestoreRequest(request: Pick<ConfigChangeRequestSummary, "status" | "revertedByChangeRequestId" | "areas">, runCount: number): boolean {
+  return (request.status === "applied" || request.status === "failed") && !request.revertedByChangeRequestId && runCount > 0 && request.areas.some((area) => area !== "members.automations");
 }
 
 export function deletesHeading(restore: boolean): string {
@@ -571,6 +581,29 @@ export function formatRunCounts(counts: ConfigApplyReport["counts"]): string {
   if (counts.not_reached > 0) parts.push(`${counts.not_reached} not reached`);
   if (counts.skipped > 0) parts.push(`${counts.skipped} not run`);
   return parts.length > 0 ? parts.join(", ") : "Nothing to apply";
+}
+
+export function summarizeApplyRun(run: Pick<ConfigApplyReport, "items" | "counts" | "automationReviewSkips">) {
+  const paused = run.items.filter((item) => item.area === "members.automations" && item.status === "applied" && item.op === "create").length;
+  const reviewSkips = run.automationReviewSkips ?? [];
+  const alreadyImported = reviewSkips.filter((skip) => skip.alreadyImported).reduce((total, skip) => total + skip.count, 0);
+  const reviewOmissions = reviewSkips.filter((skip) => !skip.alreadyImported);
+  const leftOut = reviewOmissions.reduce((total, skip) => total + skip.count, 0);
+  const automationSkips = run.items.filter((item) => item.area === "members.automations" && item.status === "skipped").length;
+  const omitted = leftOut + automationSkips;
+  const unchanged = run.counts.noop + alreadyImported;
+  const hasAutomationOutcome = paused + omitted + alreadyImported > 0;
+  const done = run.counts.applied - paused;
+  const summary = hasAutomationOutcome ? [
+    ...(done > 0 ? [`${done} done`] : []),
+    ...(paused > 0 ? [`${paused} imported paused`] : []),
+    ...(omitted > 0 ? [`${omitted} left out`] : []),
+    ...(unchanged > 0 ? [`${unchanged} unchanged`] : []),
+    ...(run.counts.failed > 0 ? [`${run.counts.failed} failed`] : []),
+    ...(run.counts.not_reached > 0 ? [`${run.counts.not_reached} not reached`] : []),
+    ...(run.counts.skipped > automationSkips ? [`${run.counts.skipped - automationSkips} not run`] : []),
+  ].join(", ") : formatRunCounts(run.counts);
+  return { paused, omitted, reviewOmissions, alreadyImported, summary };
 }
 
 export function runRequester(run: Pick<ConfigApplyReport, "requestedBy">): string {

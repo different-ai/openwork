@@ -27,13 +27,15 @@ const summary = (row: NativeSubscription) => ({ resultType: "complete" as const,
 type SubscribeInput = Omit<z.infer<typeof subscribeSchema>, "delivery"> & {
   delivery: z.infer<typeof subscribeSchema>["delivery"] | { mode: "thread"; watchId: string; sessionId: string }
 }
+type ForwardedSource = { connectionId: string; upstreamName: string; scopes: string[] }
+const CLEARED_UPSTREAM = { upstreamId: null, upstreamSecret: null, upstreamRemoteId: null, upstreamExpiresAt: null }
 
-export async function createNativeSubscription(actor: NativeActor, input: SubscribeInput) {
+export async function createNativeSubscription(actor: NativeActor, input: SubscribeInput, forwarded?: ForwardedSource) {
   await nativeAccess(actor)
   if (Buffer.byteLength(canonicalArguments(input.arguments)) > 16_384) throw new NativeEventError(-32602, "Event filters are too large")
   if (await checkRateLimit(`native-mcp-event:${actor.organizationId}:${actor.memberId}`, 20, 60_000, Date.now()) !== null) throw new NativeEventError(-32025, "Too many subscription requests", { limit: "requests", max: 20 })
   const delivery = input.delivery
-  const source = await readNativeSource(actor, input.name, input.arguments, delivery.mode === "thread" ? delivery.sessionId : undefined)
+  const source = forwarded ? { data: null } : await readNativeSource(actor, input.name, input.arguments, delivery.mode === "thread" ? delivery.sessionId : undefined)
   const destination = delivery.mode === "thread" ? `thread:${delivery.sessionId}` : delivery.url
   const identity = subscriptionIdentity(actor, input.name, input.arguments, destination)
   const expiresAt = new Date(Date.now() + Math.max(60_000, Math.min(input.ttlMs ?? MAX_SUBSCRIPTION_TTL_MS, MAX_SUBSCRIPTION_TTL_MS)))
@@ -54,6 +56,9 @@ export async function createNativeSubscription(actor: NativeActor, input: Subscr
       previousSecret: rotating ? existing.secret : active ? existing.previousSecret : null,
       rotateUntil: rotating ? new Date(Date.now() + 5 * 60_000) : active ? existing.rotateUntil : null,
       verifiedAt: existing?.verifiedAt ?? null,
+      connectionId: forwarded ? normalizeDenTypeId("externalMcpConnection", forwarded.connectionId) : null,
+      upstreamName: forwarded?.upstreamName ?? null, scopes: forwarded?.scopes ?? null,
+      ...(active ? {} : CLEARED_UPSTREAM),
       observation: active ? existing.observation : fingerprint(source.data), sequence: active ? existing.sequence : 0, status: "verifying", expiresAt,
     }
     if (existing) {
@@ -82,11 +87,21 @@ export async function createNativeSubscription(actor: NativeActor, input: Subscr
   }
 }
 
+export async function terminateNativeSubscription(row: Pick<NativeSubscription, "id" | "organizationId">, error = new NativeEventError(-32024, "Event source no longer available")) {
+  await db.transaction(async tx => {
+    const [live] = await tx.select().from(Subscription).where(eq(Subscription.id, row.id)).for("update").limit(1)
+    if (live?.status !== "active") return
+    await tx.update(Subscription).set({ status: "terminated", availableAt: new Date() }).where(eq(Subscription.id, row.id))
+    await tx.update(Delivery).set({ status: "skipped", payload: null }).where(and(eq(Delivery.subscriptionId, row.id), eq(Delivery.status, "pending")))
+    await tx.insert(Delivery).values({ id: randomBytes(24).toString("hex"), subscriptionId: row.id, organizationId: row.organizationId, payload: JSON.stringify({ type: "terminated", error: { code: error.code, message: error.message, data: error.data } }) })
+  })
+}
+
 export async function stopNativeSubscription(id: string) {
   await db.transaction(async tx => {
     const [row] = await tx.select().from(Subscription).where(eq(Subscription.id, id)).for("update").limit(1)
     if (!row) return
-    await tx.update(Subscription).set({ status: "stopped" }).where(eq(Subscription.id, id))
+    await tx.update(Subscription).set({ status: "stopped", availableAt: new Date() }).where(eq(Subscription.id, id))
     await tx.update(Delivery).set({ status: "skipped", payload: null }).where(and(eq(Delivery.subscriptionId, id), eq(Delivery.status, "pending")))
     if (row.threadWatchId) await tx.update(ThreadWatch).set({ status: "stopped" }).where(eq(ThreadWatch.id, row.threadWatchId))
   })

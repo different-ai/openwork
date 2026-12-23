@@ -11,7 +11,6 @@ import {
   OpenworkServerError,
   type OpenworkMcpAppResource,
   type OpenworkMcpAppToolResult,
-  type OpenworkServerClient,
 } from "@/app/lib/openwork-server";
 import { keptMcpAppResultIdentity } from "@/app/lib/mcp-app-result-cache";
 import { McpAppSandboxView, sameMcpAppDocument, type PreservedMcpAppResult } from "@/components/chat/mcp-app-frame";
@@ -41,10 +40,7 @@ import {
 } from "./dashboard-tile-cache";
 import type { DashboardMcpAppEntry } from "./dashboard-mcp-app-entry";
 
-export type DashboardLaunchEndpoint = {
-  client: OpenworkServerClient;
-  workspaceId: string;
-};
+export type DashboardLaunchEndpoint = Pick<McpAppOrigin, "client" | "workspaceId">;
 
 const EMPTY_ARGUMENTS: Record<string, unknown> = {};
 

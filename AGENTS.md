@@ -13,14 +13,17 @@ own files, built on OpenCode. This repo is public.
   fixture, or evidence identify a customer, prospect, partner, or outside
   person, or expose internal ticket IDs. Escalate a leak instead of rewriting
   history.
-* **Feature flags.** Any change to product behavior that users can see goes
-  behind a flag (`add-a-feature`). When unsure, flag.
+* **Feature flags.** Flag changes that expose new features or UI shifts
+  directly to live users, or carry rollout risk (perf work, rewrites, new
+  engines), so they can be rolled out or killed without a deploy
+  (`add-a-feature`). Never stack a new flag under an existing active flag:
+  build under the parent flag until it is GA. Bug fixes, polish, and refactors
+  ship without a flag.
 * **UI follows `DESIGN.md`.** Cite its rule ids in the PR and attach
   screenshots.
-* **Generated contracts.** Never commit or hand-edit OpenAPI or
-  `packages/sdk/src/gen/**`. Never regenerate a Drizzle migration snapshot to
-  resolve a conflict.
-* **Code.** pnpm only. Reuse `@/components`; end users are non-technical.
+* **Migrations.** Never regenerate a Drizzle migration snapshot to resolve a
+  conflict.
+* **Code.** Reuse `@/components`; end users are non-technical.
 * **Fix the root cause.** A workaround you find is debt to remove, not a
   pattern to copy. Never write a comment or doc that justifies a shortcut.
 * **Checks.** Run `pnpm check` before you say you are done. It is the

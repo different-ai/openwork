@@ -6,6 +6,7 @@ import { DenButton } from "../app/(den)/_components/ui/button";
 import { AdminDashboard, QuickFind } from "./admin/admin-dashboard";
 import { AdminControlCenter } from "./admin/control-center/admin-control-center";
 import { Check, Copy, Download, Search, Trash2 } from "lucide-react";
+import { isBillingPlanTier, type BillingPlanTier } from "@openwork/types/den/billing-plans";
 import { planEndLabel } from "../app/(den)/_lib/plan-display";
 import { mapFeatures } from "@openwork/features";
 import { denApiCredentials, denBrowserEndpoint } from "../app/(den)/_lib/den-api-origin";
@@ -14,6 +15,7 @@ import { adminOrganizationHref, useAdminListLocation, type AdminDataSection } fr
 import { AdminDeferredContent } from "./admin/admin-deferred-content";
 import { AdminAccessScreen } from "./admin/admin-access-screen";
 import { AdminRecentOrganizationsPanel, AdminRecentOrganizationsStrip } from "./admin/admin-recent-organizations";
+import { PosthogPersonLink } from "./admin/posthog-person-link";
 import { parseAdminOrganizationFeatures, type AdminOrganizationFeatures } from "./admin/admin-organization-feature-controls";
 
 type AccessState = "ready" | "signed-out" | "forbidden" | "error";
@@ -153,7 +155,7 @@ type AdminOrganization = {
   updatedAt: string | null;
   memberCount: number;
   plan: {
-    tier: "free" | "team" | "enterprise";
+    tier: BillingPlanTier;
     source: string;
   };
   seatLimit: number;
@@ -163,7 +165,7 @@ type AdminOrganization = {
   userLimit: number | null;
   endsAt: string | null;
   ended: boolean;
-  paidBy: "none" | "stripe_team";
+  paidBy: "none" | "stripe";
   features: AdminOrganizationFeatures | null;
   openworkWebAccess: AdminOpenWorkWebAccess;
 };
@@ -438,7 +440,7 @@ function parseAdminPayload(payload: unknown): AdminPayload | null {
         }
 
         const plan = isRecord(value.plan) ? value.plan : {};
-        const tier = plan.tier === "team" || plan.tier === "enterprise" ? plan.tier : "free";
+        const tier = isBillingPlanTier(plan.tier) ? plan.tier : "free";
 
         return {
           id: value.id,
@@ -458,7 +460,7 @@ function parseAdminPayload(payload: unknown): AdminPayload | null {
           userLimit: typeof value.userLimit === "number" ? value.userLimit : null,
           endsAt: toStringValue(value.endsAt),
           ended: value.ended === true,
-          paidBy: value.paidBy === "stripe_team" ? value.paidBy : "none",
+          paidBy: value.paidBy === "stripe" ? value.paidBy : "none",
           features: isRecord(value.featureStates) || isRecord(value.capabilities)
             ? parseAdminOrganizationFeatures(value.featureStates, value.capabilities)
             : null,
@@ -779,7 +781,7 @@ function buildFixtureOrganization(index: number, includeFeatures = false): Admin
     ended: false,
     paidBy: "none",
     features: includeFeatures ? mapFeatures((key) => {
-      const enabled = target && key === "workbotDocuments";
+      const enabled = target && key === "browserDemonstrations";
       return { enabled, source: "everyone", everyone: enabled, killed: false, override: null, overrideApplies: true };
     }) : null,
     openworkWebAccess: {
@@ -1309,12 +1311,14 @@ function BillingPill({ billing }: { billing: AdminBillingStatus | null }) {
   );
 }
 
+const PLAN_PILL_PALETTES: Record<BillingPlanTier, string> = {
+  free: "border-slate-200 bg-slate-100 text-slate-600",
+  team: "border-sky-200 bg-sky-50 text-sky-700",
+  enterprise: "border-violet-200 bg-violet-50 text-violet-700",
+};
+
 function PlanPill({ tier }: { tier: AdminOrganization["plan"]["tier"] }) {
-  const palette = tier === "enterprise"
-    ? "border-violet-200 bg-violet-50 text-violet-700"
-    : tier === "team"
-      ? "border-sky-200 bg-sky-50 text-sky-700"
-      : "border-slate-200 bg-slate-100 text-slate-600";
+  const palette = PLAN_PILL_PALETTES[tier];
 
   return (
     <span className={`inline-flex items-center rounded-md border px-2.5 py-1 text-xs font-medium ${palette}`}>
@@ -2320,6 +2324,7 @@ export function DenAdminPanel({ initialPayload, section }: { initialPayload: unk
                     <div className="grid gap-4">
                       <MetaCell label="Auth providers" value={user.authProviders.length > 0 ? user.authProviders.map(formatProvider).join(", ") : "No provider records"} />
                       <MetaCell label="Latest worker" value={user.latestWorkerCreatedAt ? `${formatRelativeTime(user.latestWorkerCreatedAt)} · ${formatDateTime(user.latestWorkerCreatedAt)}` : "No workers created"} />
+                      <PosthogPersonLink userId={user.id} />
                     </div>
 
                     <div className="grid gap-4">

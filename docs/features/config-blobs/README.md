@@ -1,7 +1,7 @@
 # Config blobs (internal name)
 
 - **Feature key:** none. Built behind `configBlobs`; generally available on cloud and self-hosted since 2026-11-12 (the key is retired in `packages/features/src/resolve.ts`).
-- **Author:** @OmarMcAdam
+- **Author:** team@openworklabs.com
 - **Status:** shipped: export, change requests, plan-time preflight, apply, restore, config tokens, all 26 areas ([inventory.md](./inventory.md)). What remains is in [plan.md](./plan.md#status-2026-11-09).
 
 ## What it is

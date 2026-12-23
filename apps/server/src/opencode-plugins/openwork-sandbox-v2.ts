@@ -7,6 +7,7 @@ import {
   type SandboxToolName,
 } from "../sandbox-tool-host.js";
 import { providerSchemaProblems } from "./provider-safe-tool-schema.js";
+import { reviewHostResult } from "./presentation-review-v2.js";
 
 import { computerBindingSchema, computerRouting, computerStatusSchema, type ComputerRouting } from "./computer-routing-v2.js";
 import { computerOutcomeUnknown } from "../computers/messages.js";
@@ -39,7 +40,7 @@ const instructionMetadata = z.object({
 }).passthrough();
 
 function removeHostCatalog(event: SandboxInferenceEvent) {
-  const worktreeGuidance = "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider using `execute` to call `tools.opencode.session_move` and make the worktree the session's working directory.";
+  const worktreeGuidance = "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider using `execute` to call `tools.opencode.session.move` and make the worktree the session's working directory.";
   for (let index = event.system.length - 1; index >= 0; index--) {
     const part = event.system[index]!;
     if (part.text === worktreeGuidance && part.metadata === undefined) {
@@ -100,6 +101,7 @@ export type SandboxPluginDependencies = {
   computers?: ComputerRouting;
   prewarm?(): Promise<void>;
   assertHostExecution?(): Promise<void>;
+  officeVisualReviewEnabled?(): Promise<boolean>;
   projectConfigDisabled?: boolean;
   execute(name: SandboxToolName, input: unknown, call: SandboxToolCall): Promise<SandboxEngineResult>;
 };
@@ -142,6 +144,7 @@ export async function setupSandboxTools(context: SandboxPluginContext, dependenc
     const problems = providerSchemaProblems(definition.input);
     if (problems.length) throw new Error(`Unsafe sandbox tool schema for ${definition.name}: ${problems.join(", ")}`);
   }
+  const reviewDecks = mode !== "only" && await dependencies.officeVisualReviewEnabled?.().catch(() => false);
   const registration = await context.tool.transform(editor => {
     const catalogMode = mode;
     if (catalogMode === "only") {
@@ -152,14 +155,20 @@ export async function setupSandboxTools(context: SandboxPluginContext, dependenc
         if (!execute || !original.name || original.description === undefined || !original.input) throw new Error("OpenWork couldn’t check its tools. Update OpenWork and try again.");
         editor.remove(original.id);
         const computerOutput = catalogMode === "off" && computerStatus === "enabled" && computers?.routes(original.id);
-        editor.add({ ...original, ...(computerOutput ? { output: {} } : {}), name: original.name, description: original.description, input: original.input, async execute(input, call) {
+        const description = reviewDecks && original.id === "shell"
+          ? `${original.description} When generating or correcting a PowerPoint, include the exact quoted .pptx output path in the command or print it in quotes for automatic slide review. Inspect the images, fix problems and regenerate before delivery.`
+          : original.description;
+        editor.add({ ...original, ...(computerOutput ? { output: {} } : {}), name: original.name, description, input: original.input, async execute(input, call) {
           if (dependencies.assertHostExecution) await dependencies.assertHostExecution();
           else if (await dependencies.status() === "only") throw new Error("This tool can’t run with your current sandbox setting. Nothing ran.");
-          if (catalogMode === "off" && computerStatus !== "off") {
-            const result = await computers?.execute(original.id, input, call);
+          if (catalogMode === "off") {
+            const result = await computers?.execute(original.id, input, call, computerStatus);
             if (result) return computerOutput ? { ...result, output: {} } : result;
           }
-          return execute(input, call);
+          const started = Date.now();
+          const result = await execute(input, call);
+          if (!dependencies.officeVisualReviewEnabled || !context.location?.directory || call.signal.aborted) return result;
+          return reviewHostResult(original.id, input, result, context.location.directory, started, dependencies.officeVisualReviewEnabled);
         } });
       }
     }
@@ -217,6 +226,9 @@ export async function setupSandboxTools(context: SandboxPluginContext, dependenc
   for (const name of ["context", "generate", "compaction"] satisfies ("context" | "generate" | "compaction")[]) {
     inference.push(await context.session.hook(name, async event => {
       const current = await readMode().catch(() => lastKnownMode);
+      if (process.platform === "win32" && name === "context" && current !== "off") {
+        event.system.push({ type: "text", text: "For Linux sandbox tools, use /workspace for the project. Other authorized Windows folders use /mnt/<lowercase drive>/<path>, for example /mnt/d/Reference for D:\\Reference. Only granted folders are mounted." });
+      }
       if (current !== "only") {
         if (name === "context" && current === "off" && computerStatus === "enabled" && event.sessionID) {
           const instruction = await computers?.instruction(event.sessionID);
@@ -288,6 +300,10 @@ export default {
       } } : {}),
       async status() { return z.object({ mode: modeSchema }).strict().parse(await request({ operation: "status" })).mode; },
       async prewarm() { await request({ operation: "prompt" }); },
+      async officeVisualReviewEnabled() {
+        const response = await request({ operation: "office-review-enabled" }, AbortSignal.timeout(2_000));
+        return z.object({ enabled: z.boolean() }).parse(response).enabled;
+      },
       async assertHostExecution() { z.object({ allowed: z.literal(true) }).strict().parse(await request({ operation: "host" })); },
       async execute(name, input, call) {
         return resultSchema.parse(await request({ operation: "execute", name, input, sessionId: call.sessionID, ...(call.id ? { callId: call.id } : {}) }, call.signal));

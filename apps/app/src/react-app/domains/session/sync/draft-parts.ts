@@ -8,7 +8,9 @@ import type { ComposerDraft, ComposerPart } from "@/app/types";
 import {
   composerAttachmentsToWorkspaceFileParts,
   type ChatAttachmentWorkspaceEndpoint,
+  type InlineAttachmentParts,
 } from "./attachment-file-part";
+import type { MediaAnalysisModel } from "./media-understanding";
 import {
   firstLineLocalFileParts,
   isReadInlineablePath,
@@ -31,7 +33,8 @@ export async function draftToParts(
   draft: ComposerDraft,
   workspaceRoot: string,
   sessionId: string,
-  endpoint: ChatAttachmentWorkspaceEndpoint | null,
+  endpoint: ChatAttachmentWorkspaceEndpoint | InlineAttachmentParts | null,
+  mediaAnalysis?: { model: MediaAnalysisModel; assertCurrent?: () => void },
 ) {
   const parts: Array<TextPartInput | FilePartInput | AgentPartInput> = [];
   const root = workspaceRoot.trim();
@@ -71,18 +74,32 @@ export async function draftToParts(
   };
 
   const attachmentFileById = new Map<string, FilePartInput>();
-  if (draft.attachments.length > 0) {
-    if (!endpoint) {
+  const inline = endpoint && "inline" in endpoint ? endpoint : null;
+  const workspace = endpoint && !("inline" in endpoint) ? endpoint : null;
+  if (draft.attachments.length > 0 && inline) {
+    const files = await inline.inline(draft.attachments);
+    for (const [index, attachment] of draft.attachments.entries()) {
+      const filePart = files[index];
+      if (filePart) attachmentFileById.set(attachment.id, filePart);
+    }
+  } else if (draft.attachments.length > 0) {
+    if (!workspace) {
       throw new Error("Workspace endpoint is unavailable; attachments could not be copied for tool access.");
     }
     const uploaded = await composerAttachmentsToWorkspaceFileParts({
       attachments: draft.attachments,
-      endpoint,
+      endpoint: workspace,
       sessionId,
       workspaceRoot: root,
+      ...(mediaAnalysis ? { mediaAnalysis: {
+        ...mediaAnalysis,
+        question: (draft.resolvedText || draft.text).replace(/\[attachment [^\]]+\]/g, "").trim()
+          || "Summarize the recording and note the times of important events.",
+      } } : {}),
     });
     if (uploaded) {
       parts.push(uploaded.note);
+      if (uploaded.mediaContext) parts.push(uploaded.mediaContext);
       for (const [index, attachment] of draft.attachments.entries()) {
         const filePart = uploaded.files[index];
         if (filePart) attachmentFileById.set(attachment.id, filePart);
@@ -166,7 +183,7 @@ export async function draftToParts(
         parts.push({ type: "agent", name: part.name });
         continue;
       }
-      if (part.type === "skill" || part.type === "connect-skill" || part.type === "connector" || part.type === "computer" || part.type === "session") {
+      if (part.type === "skill" || part.type === "connect-skill" || part.type === "connector" || part.type === "computer" || part.type === "session" || part.type === "personal-agent") {
         parts.push(...composerPillPromptParts(composerPillFromPart(part)));
         continue;
       }

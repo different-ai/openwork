@@ -1,5 +1,8 @@
-import { useId, useRef, useState, type ReactNode } from "react"
-import { EyeOff, KeyRound, Monitor, SquareTerminal } from "lucide-react"
+import { useId, useRef, useState } from "react"
+import { ChevronRight, EyeOff, KeyRound, Lock, Monitor, SquareTerminal } from "lucide-react"
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
+import { PrivateValueWhy, revealHidden as revealPrivateText, visiblePrivateValueText } from "./private-value-why"
+import { PrivateValueSplitButton, privateValuePrimary } from "./private-value-split-button"
 import { useLocation, useNavigate } from "react-router"
 import type { PrivateValueFill, PrivateValueUse, ComputerRequest } from "@openwork/types/desktop-ipc"
 
@@ -10,6 +13,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { settingsNavigationFromPathname } from "@/react-app/shell/workspace-routes"
 
 import { browserSecretKindLabel } from "../panel/browser-secrets"
+import { usePrivateInputCleared } from "./computer-store"
 
 function appLabel(appId: string | undefined) {
   const name = appId?.split(".").filter(Boolean).at(-1)
@@ -18,20 +22,7 @@ function appLabel(appId: string | undefined) {
 
 const SCRIPT_APPS = { applescript: "AppleScript", jxa: "JavaScript for Automation", blender: "Blender" } as const
 
-const HIDDEN_CHARACTERS = /[\u0000-\u0008\u000B-\u000C\u000E-\u001F\u007F-\u009F\u00AD\u061C\u115F-\u1160\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]/gu
-
-function revealHidden(text: string): { parts: ReactNode[]; hidden: number } {
-  const parts: ReactNode[] = []
-  let last = 0
-  for (const match of text.matchAll(HIDDEN_CHARACTERS)) {
-    const at = match.index ?? 0
-    parts.push(text.slice(last, at))
-    parts.push(<mark key={at} className="rounded bg-amber-3 px-0.5 text-amber-11">{`<U+${(match[0].codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}>`}</mark>)
-    last = at + match[0].length
-  }
-  parts.push(text.slice(last))
-  return { parts, hidden: (parts.length - 1) / 2 }
-}
+const revealHidden = (text: string) => revealPrivateText(text, false)
 
 function ScriptCode({ code, label }: { code: string; label: string }) {
   const { parts, hidden } = revealHidden(code)
@@ -65,7 +56,7 @@ function ScriptRequest({ sessionId, request, script }: { sessionId: string; requ
     <div className="overflow-hidden border-b border-dls-border bg-transparent" data-testid="session-computer-request" data-reason="script">
       <div className="flex flex-col gap-3 px-4 py-3">
         <div className="flex min-w-0 items-start gap-3">
-          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border border-dls-border bg-dls-hover text-dls-secondary">
+          <div className="mt-0.5 flex size-4 shrink-0 items-center justify-center text-dls-secondary">
             <Monitor size={16} strokeWidth={1.9} />
           </div>
           <div className="min-w-0 flex-1">
@@ -111,7 +102,7 @@ function FilesRequest({ sessionId, request, files }: { sessionId: string; reques
     <div className="overflow-hidden border-b border-dls-border bg-transparent" data-testid="session-computer-request" data-reason="files">
       <div className="flex flex-col gap-3 px-4 py-3">
         <div className="flex min-w-0 items-start gap-3">
-          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border border-dls-border bg-dls-hover text-dls-secondary">
+          <div className="mt-0.5 flex size-4 shrink-0 items-center justify-center text-dls-secondary">
             <Monitor size={16} strokeWidth={1.9} />
           </div>
           <div className="min-w-0 flex-1">
@@ -165,7 +156,7 @@ function CredentialRequest({ sessionId, request, credential }: { sessionId: stri
     <div className="overflow-hidden border-b border-dls-border bg-transparent" data-testid="session-computer-request" data-reason="credential">
       <div className="flex flex-col gap-3 px-4 py-3">
         <div className="flex min-w-0 items-start gap-3">
-          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border border-dls-border bg-dls-hover text-dls-secondary">
+          <div className="mt-0.5 flex size-4 shrink-0 items-center justify-center text-dls-secondary">
             <Monitor size={16} strokeWidth={1.9} />
           </div>
           <div className="min-w-0 flex-1">
@@ -221,7 +212,7 @@ function SecretRequest({ sessionId, request, site, secret }: { sessionId: string
     <div className="overflow-hidden border-b border-dls-border bg-transparent" data-testid="session-computer-request" data-reason="credential" data-credential="secret">
       <div className="flex flex-col gap-3 px-4 py-3">
         <div className="flex min-w-0 items-start gap-3">
-          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border border-dls-border bg-dls-hover text-dls-secondary">
+          <div className="mt-0.5 flex size-4 shrink-0 items-center justify-center text-dls-secondary">
             <KeyRound size={16} strokeWidth={1.9} />
           </div>
           <div className="min-w-0 flex-1">
@@ -260,11 +251,12 @@ function valuePlace(field: string) {
 }
 
 function ValuesRequest({ sessionId, request, site, use, fills }: { sessionId: string; request: ComputerRequest; site: string | undefined; use: PrivateValueUse | undefined; fills: PrivateValueFill[] }) {
-  const [busy, setBusy] = useState<"allow" | "always" | "dismiss" | null>(null)
+  const [busy, setBusy] = useState<"allow" | "always" | "always_everywhere" | "dismiss" | null>(null)
   const [error, setError] = useState("")
   const [switched, setSwitched] = useState<boolean[]>(() => fills.map(() => false))
   const [filled, setFilled] = useState<boolean[]>(() => fills.map(() => false))
   const [keep, setKeep] = useState<boolean[]>(() => fills.map(() => false))
+  const [remember, setRemember] = useState<boolean[]>(() => fills.map(() => false))
   const handles = useRef<Array<SecretFieldHandle | null>>([])
   const formId = useId()
   const at = (index: number, value: boolean) => (current: boolean[]) => current.map((item, position) => position === index ? value : item)
@@ -275,17 +267,23 @@ function ValuesRequest({ sessionId, request, site, use, fills }: { sessionId: st
   const pasting = typed.some(Boolean)
   const ready = typed.every((needed, index) => !needed || filled[index] === true)
 
-  async function answer(next: "allow" | "always" | "dismiss") {
+  const decision = request.credential?.decision
+  const revealHidden = (text: string) => revealPrivateText(text, Boolean(decision))
+  const canRemember = !decision && request.credential?.remember === true
+  const remembering = fills.map((fill, index) => canRemember && remember[index] === true && fill.command !== undefined && fill.remembered !== true && !typed[index])
+
+  async function answer(next: "allow" | "always" | "always_everywhere" | "dismiss") {
     if (busy || (next !== "dismiss" && !ready)) return
     setBusy(next)
     setError("")
     try {
       const given = next !== "dismiss" && pasting
-        ? { values: typed.map((needed, index) => needed ? handles.current[index]?.take() ?? null : null), keep: typed.map((needed, index) => needed && keep[index] === true && fills[index]?.ask !== undefined) }
+        ? { values: typed.map((needed, index) => needed ? handles.current[index]?.take() ?? null : null), keep: typed.map((needed, index) => needed && (decision ? next !== "allow" : keep[index] === true && fills[index]?.ask !== undefined)) }
         : {}
-      await desktopBridge.computerAnswerRequest({ sessionId, answer: next, id: request.id, ...given })
+      const remembered = next !== "dismiss" && remembering.some(Boolean) ? { remember: remembering } : {}
+      await desktopBridge.computerAnswerRequest({ sessionId, answer: next, id: request.id, ...given, ...remembered })
     } catch (cause) {
-      setError(`That wasn't saved. ${cause instanceof Error ? cause.message : String(cause)}`)
+      setError(decision ? "That wasn't saved." : `That wasn't saved. ${cause instanceof Error ? cause.message : String(cause)}`)
     } finally {
       setBusy(null)
     }
@@ -306,6 +304,122 @@ function ValuesRequest({ sessionId, request, site, use, fills }: { sessionId: st
   const running = fills.filter((fill, index) => fill.command !== undefined && !typed[index]).length
   const keyed = fills.some((fill, index) => fill.unlock !== undefined && needed[index] === true)
   const pastingField = fills.some((fill, index) => fill.unlock === undefined && typed[index] === true)
+  const manualInput = decision && where && canPaste && !hidden && !sealed.length && !decision.notice && !keyed && fills.length > 0
+    && fills.every((fill, index) => fill.ask !== undefined && !fill.kept && typed[index])
+    && decision.offers.some(offer => offer.scope === "once" && offer.available)
+  function pasteControl(fill: PrivateValueFill, index: number) {
+    if (!where || !typed[index]) return null
+    const label = fill.ask === undefined ? `Paste the value for ${shown[index]?.field}` : `Paste ${fill.ask}`
+    return <SecretField id={`${formId}-${index}`} label={visiblePrivateValueText(label)} labelHidden placeholder={fill.unlock ? "Paste the key here" : "Paste it here"} multiline={fill.field === "textarea"}
+      disabled={busy !== null} testId="session-computer-credential-paste" className="min-w-0 max-w-full bg-dls-surface [&_input]:min-w-0" handleRef={(handle) => { handles.current[index] = handle }}
+      onValueChange={(has) => setFilled(at(index, has))} onSubmit={decision && !manualInput ? undefined : () => void answer("allow")} />
+  }
+
+  function switchControl(fill: PrivateValueFill, index: number) {
+    if (!where || !canPaste || (fill.ask !== undefined && !fill.kept)) return null
+    return <div><Button type="button" variant="link" size="sm" className={decision ? "h-auto p-0 text-xs font-normal text-dls-secondary underline decoration-dls-border underline-offset-2 hover:text-dls-text" : "h-auto p-0 text-[12px]"} disabled={busy !== null} data-testid="session-computer-credential-switch" onClick={() => {
+      if (decision && fill.needs && !swapped[index] && !fills.some((other, i) => i !== index && !swapped[i] && other.needs === fill.needs && other.command?.[0] === fill.command?.[0])) {
+        fills.forEach((row, position) => { if (row.unlock === fill.needs && row.program === fill.command?.[0]) handles.current[position]?.clear() })
+      }
+      setSwitched(at(index, switched[index] !== true)); setFilled(at(index, false))
+    }}>{fill.ask !== undefined ? (typed[index] ? "Use the one you kept" : "Paste a different one") : (typed[index] ? "Run the command instead" : "Paste it instead")}</Button></div>
+  }
+
+  if (manualInput) {
+    return <section data-testid="session-computer-request" data-reason="credential" data-credential="values" aria-labelledby={`${formId}-title`} className="space-y-3 border-b border-dls-border px-4 py-3" onKeyDown={event => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return
+      event.preventDefault()
+      event.stopPropagation()
+      void answer("dismiss")
+    }}>
+      <div className="space-y-1 wrap-anywhere">
+        <h3 id={`${formId}-title`} data-testid="session-computer-credential-title" className="text-sm font-medium">{one ? shown[0]?.source.parts : "Private inputs"}</h3>
+        <p dir="ltr" data-testid="session-computer-credential-site" className="max-h-24 overflow-auto text-xs text-dls-secondary">{use?.kind === "run" ? "Run once: " : use ? "Send once: " : "Fill once on "}{where.parts}</p>
+      </div>
+      {fills.map((fill, index) => <div key={index} className="space-y-1 text-xs wrap-anywhere">
+        {!one && <label htmlFor={`${formId}-${index}`}>{shown[index]?.source.parts}</label>}
+        {use && <p className="text-dls-secondary">{shown[index]?.field}</p>}
+        {pasteControl(fill, index)}
+      </div>)}
+      {decision.lock && <p className="text-xs text-dls-secondary">{revealHidden(decision.lock).parts}</p>}
+      {error && <p role="alert" className="text-xs text-red-11">{error}</p>}
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <span className="mr-auto flex items-center gap-1.5 text-xs text-dls-secondary"><Lock className="size-3.5" aria-hidden="true" />Hidden from the agent</span>
+        <Button type="button" size="sm" variant="ghost" disabled={busy !== null} data-testid="session-computer-credential-dismiss" onClick={() => void answer("dismiss")}>Cancel</Button>
+        <Button type="button" size="sm" disabled={!ready || busy !== null} data-testid="session-computer-credential-allow" onClick={() => void answer("allow")}>{use?.kind === "run" ? "Run once" : use ? "Send once" : "Continue"}</Button>
+      </div>
+    </section>
+  }
+
+  if (decision) {
+    const { title, suggested, notice, lock } = decision
+    const offers = swapped.some(Boolean)
+      ? decision.offers.map((offer) => offer.scope === "once" ? offer : { ...offer, available: false, lockedReason: "A value pasted in place of a command is used once." })
+      : decision.offers
+    const primary = privateValuePrimary(offers, suggested)
+    const choose = (scope: typeof suggested) => void answer(scope === "once" ? "allow" : scope === "chat" ? "always" : "always_everywhere")
+    const Icon = title.action === "run" ? SquareTerminal : KeyRound
+    const entries = fills.flatMap((fill, index) => fill.unlock === undefined ? [{ fill, index }] : [])
+    return <section data-testid="session-computer-request" data-reason="credential" data-credential="values" tabIndex={0} aria-labelledby={`${formId}-title`}
+      className="border-b border-dls-border px-4 py-3 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring" onKeyDown={(event) => {
+        if (event.defaultPrevented || event.repeat || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+        const target = event.target
+        if (!(target instanceof HTMLElement) || !event.currentTarget.contains(target) || event.currentTarget.querySelector('[aria-haspopup][aria-expanded="true"]')) return
+        if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); void answer("dismiss") }
+        if (event.key === "Enter" && primary && where && ready && !target.closest('button,a,input,textarea,select,[contenteditable],[role="button"]')) { event.preventDefault(); event.stopPropagation(); choose(primary.scope) }
+      }}>
+      <div className="flex min-w-0 items-start gap-3">
+        <div className="mt-0.5 flex size-4 shrink-0 items-center justify-center text-dls-secondary"><Icon size={16} strokeWidth={1.5} aria-hidden="true" /></div>
+        <div className="@container min-w-0 flex-1 space-y-1.5 text-[12px] leading-5 wrap-anywhere text-dls-secondary">
+          <h3 id={`${formId}-title`} data-testid="session-computer-credential-title" className="text-[13px] font-medium text-dls-text">
+            Use {title.secrets.length > 2 ? `${title.secrets.length} private values` : title.secrets.map((name, i) => <span key={i}>{i > 0 && " and "}<code>{revealHidden(name).parts}</code></span>)} to {title.action === "run" ? "run" : title.action === "send" ? "send a request to" : title.field ? <>fill the {revealHidden(title.field).parts} field on</> : "fill a field on"} <code dir="ltr" data-testid="session-computer-credential-site">{revealHidden(title.place).parts}</code>?
+          </h3>
+          {one ? <p>{revealHidden(decision.state).parts}</p> : <ul className="grid grid-cols-2 gap-x-3 divide-y divide-dls-border @sm:grid-cols-[repeat(3,minmax(0,1fr))_max-content]" data-testid="session-computer-credential-fills">
+            {entries.map(({ fill, index }, order) => <li key={index} data-testid="session-computer-credential-fill" className="col-span-full grid grid-cols-subgrid items-baseline py-1">
+              <code className="text-dls-text">{revealHidden(title.secrets[order] ?? "").parts}</code>
+              <span>{typed[index] ? "A value you paste" : fill.command ? <>From {revealHidden(fill.command[0]?.split(/[\\/]/).at(-1) ?? "").parts}</> : "Kept in this chat"}</span>
+              <code>{revealHidden(title.place).parts}</code>
+              {!typed[index] && switchControl(fill, index)}
+            </li>)}
+          </ul>}
+          {notice && <p data-testid={notice.tone === "warning" ? "session-computer-credential-hidden" : undefined} className={notice.tone === "warning" ? "font-medium text-amber-11" : undefined}>{revealHidden(notice.text).parts}</p>}
+          {lock && <p data-testid="session-computer-credential-lock" className="flex items-start gap-1.5 text-dls-secondary"><Lock className="mt-1 size-3 shrink-0" aria-hidden="true" />{revealHidden(lock).parts}</p>}
+          <ul data-testid={one ? "session-computer-credential-fills" : undefined} className="space-y-1.5 empty:hidden">
+            {fills.map((fill, index) => {
+              if (!needed[index]) return null
+              const key = fill.unlock !== undefined
+              const field = pasteControl(fill, index)
+              const toggle = one || key || field ? switchControl(fill, index) : null
+              if (!field && !toggle && !key) return null
+              const name = fill.ask ?? title.secrets[entries.findIndex((entry) => entry.index === index)] ?? ""
+              return <li key={index} data-testid={one || key ? "session-computer-credential-fill" : undefined} data-row={key ? "key" : "field"} data-source={typed[index] ? "paste" : fill.command ? "command" : "kept"} className="space-y-1">
+                {(field || key || !one) && <label htmlFor={field ? `${formId}-${index}` : undefined} className="font-medium text-dls-text">{revealHidden(name).parts}</label>}
+                {key && <p>Given to <code>{revealHidden(fill.program).parts}</code> as <code>{revealHidden(fill.unlock).parts}</code></p>}
+                {field}{toggle}
+              </li>
+            })}
+          </ul>
+          <Collapsible>
+            <CollapsibleTrigger data-testid="session-computer-credential-details" className="group inline-flex items-center gap-1 rounded-sm hover:text-dls-text focus-visible:ring-2 focus-visible:ring-ring"><ChevronRight className="size-3.5 group-data-panel-open:rotate-90" aria-hidden="true" />Technical details</CollapsibleTrigger>
+            <CollapsibleContent><div className="my-1 space-y-1.5 border-l border-dls-border pl-3">
+              <code className="block whitespace-pre-wrap text-dls-text" dir="ltr">{where?.parts}</code>
+              {fills.map((fill, index) => <div key={index}>{fill.command && <code className="block whitespace-pre-wrap" dir="ltr">{shown[index]?.source.parts}</code>}
+                {fill.field !== undefined && <p>{revealHidden(`${use ? "" : "Into "}${shown[index]?.field ?? ""}`).parts}</p>}
+                {fill.needs && <p>Unlock with <code>{revealHidden(fill.needs).parts}</code></p>}
+              </div>)}
+              {sealed.map((entry) => <p key={entry.name}>Keep <code>{revealHidden(entry.name).parts}</code> from <code>{revealHidden(entry.from).parts}</code> for <code>{entry.for.parts}</code> in this chat.</p>)}
+            </div></CollapsibleContent>
+          </Collapsible>
+          <div className="flex flex-wrap items-center justify-between gap-x-3"><p className="flex items-center gap-1.5" data-testid="session-computer-credential-unseen"><EyeOff className="size-3.5" aria-hidden="true" />The model never sees {one && !keyed ? "this value" : "these values"}.</p><PrivateValueWhy trace={decision.trace} changedBy={decision.changedBy} /></div>
+          {error && <p role="alert" className="text-red-11">{error}</p>}
+        </div>
+      </div>
+      <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+        <Button type="button" size="sm" variant="ghost" disabled={busy !== null} data-testid="session-computer-credential-dismiss" className="text-dls-secondary" onClick={() => void answer("dismiss")}>Don't allow <kbd aria-hidden="true" className="font-mono text-xs opacity-65">esc</kbd></Button>
+        <PrivateValueSplitButton offers={offers} suggested={suggested} lock={lock} busy={busy !== null} disabled={!ready || !where} onChoose={choose} />
+      </div>
+    </section>
+  }
   const sent = use?.kind === "request"
   const explained = use ? (sent
       ? `OpenWork gets each value${running > 0 ? `, running ${running === 1 ? "the command" : "the commands"} on ${request.computer} as you,` : ""} and sends this one request with them. The agent sees the answer with every value hidden. Check the address is the site you meant.`
@@ -318,12 +432,12 @@ function ValuesRequest({ sessionId, request, site, use, fills }: { sessionId: st
     : `OpenWork types what you kept for this chat into the page. Check the address is the site you meant.`
   const keptUse = use !== undefined && fills.some((fill) => fill.unlock === undefined && fill.ask !== undefined && fill.kept === true)
   const always = where !== null && request.standing !== false && !pasting
-  const covered = !use || !keptUse ? null : revealHidden(use.kind === "run" ? use.command[0]?.split(/[\\/]/).pop() ?? "" : use.origin.replace(/^https:\/\//, ""))
+  const everywhere = always && request.credential?.everywhere === true
   return (
     <div className="overflow-hidden border-b border-dls-border bg-transparent" data-testid="session-computer-request" data-reason="credential" data-credential="values">
       <div className="flex flex-col gap-3 px-4 py-3">
         <div className="flex min-w-0 items-start gap-3">
-          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border border-dls-border bg-dls-hover text-dls-secondary">
+          <div className="mt-0.5 flex size-4 shrink-0 items-center justify-center text-dls-secondary">
             {running > 0 ? <SquareTerminal size={16} strokeWidth={1.9} /> : <KeyRound size={16} strokeWidth={1.9} />}
           </div>
           <div className="min-w-0 flex-1">
@@ -364,11 +478,15 @@ function ValuesRequest({ sessionId, request, site, use, fills }: { sessionId: st
                     {key
                       ? <div className="text-[12px] leading-5 text-dls-secondary" data-testid="session-computer-credential-field">Given to <span dir="ltr" style={{ unicodeBidi: "bidi-override" }} className="wrap-anywhere font-mono">{row.program?.parts}</span> as <span className="font-mono">{fill.unlock}</span>, for this run only{keptHere && !typed[index] ? ", from what you kept for this chat" : ""}</div>
                       : <div className="text-[12px] leading-5 text-dls-secondary" data-testid="session-computer-credential-field">{use ? row.field : <>Into {row.field}</>}{keptHere && !typed[index] ? ", from what you kept for this chat" : ""}{fill.needs !== undefined && !typed[index] ? <>, with <span className="font-mono">{fill.needs}</span> set</> : null}</div>}
-                    {where && typed[index] ? (
-                      <SecretField id={`${formId}-${index}`} label={asked ? `Paste ${fill.ask}` : `Paste the value for ${row.field}`} labelHidden placeholder={key ? "Paste the key here" : "Paste it here"} multiline={fill.field === "textarea"}
-                        disabled={busy !== null} testId="session-computer-credential-paste" className="bg-dls-surface"
-                        handleRef={(handle) => { handles.current[index] = handle }}
-                        onValueChange={(has) => setFilled(at(index, has))} onSubmit={() => void answer("allow")} />
+                    {pasteControl(fill, index)}
+                    {!asked && !key && fill.remembered === true && !typed[index] ? (
+                      <div className="text-[12px] leading-5 text-dls-secondary" data-testid="session-computer-credential-remembered">You asked OpenWork to remember this command. You are still asked before each use.</div>
+                    ) : null}
+                    {where && canRemember && !asked && !key && fill.remembered !== true && !typed[index] ? (
+                      <label className="flex items-center gap-2 text-[12px] leading-5 text-dls-secondary">
+                        <Checkbox checked={remember[index] === true} disabled={busy !== null} data-testid="session-computer-credential-remember" onCheckedChange={(checked) => setRemember(at(index, checked === true))} />
+                        Remember this command for other chats. It is listed in Settings, and you are still asked each time.
+                      </label>
                     ) : null}
                     {where && typed[index] && asked && canKeep ? (
                       <label className="flex items-center gap-2 text-[12px] leading-5 text-dls-secondary">
@@ -376,14 +494,7 @@ function ValuesRequest({ sessionId, request, site, use, fills }: { sessionId: st
                         Keep for this chat, in memory only
                       </label>
                     ) : null}
-                    {where && canPaste && (!asked || keptHere) ? (
-                      <div>
-                        <Button type="button" variant="link" size="sm" className="h-auto p-0 text-[12px]" disabled={busy !== null} data-testid="session-computer-credential-switch"
-                          onClick={() => { setSwitched(at(index, switched[index] !== true)); setFilled(at(index, false)) }}>
-                          {asked ? (typed[index] ? "Use the one you kept" : "Paste a different one") : (typed[index] ? "Run the command instead" : "Paste it instead")}
-                        </Button>
-                      </div>
-                    ) : null}
+                    {switchControl(fill, index)}
                   </li>
                 )
               })}
@@ -393,7 +504,7 @@ function ValuesRequest({ sessionId, request, site, use, fills }: { sessionId: st
                 <EyeOff size={14} strokeWidth={1.9} className="mt-[3px] shrink-0" aria-hidden="true" />
                 <span>
                   The model never sees {fills.length === 1 ? "this value" : "these values"}.
-                  {always && covered ? <> Always covers any {sent ? "request to" : "command that starts with"} <span dir="ltr" style={{ unicodeBidi: "bidi-override" }} className="wrap-anywhere font-mono" data-testid="session-computer-credential-covered">{covered.parts}</span> with {fields === 1 ? "this value" : "these values"} in this chat.</> : null}
+                  {always ? <span data-testid="session-computer-credential-covered"> Always covers exactly {use ? (sent ? "this request" : "this command") : one ? "this source into this field on this site" : "these sources into these fields on this site"}{keptUse ? (fields === 1 ? " with the value you kept" : " with the values you kept") : ""}, and nothing else.{everywhere ? " In every chat, it is kept on this computer until you remove it in Settings." : ""}</span> : null}
                 </span>
               </div>
             ) : null}
@@ -403,7 +514,8 @@ function ValuesRequest({ sessionId, request, site, use, fills }: { sessionId: st
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
           <Button type="button" variant="ghost" size="sm" disabled={busy !== null} aria-busy={busy === "dismiss"} data-testid="session-computer-credential-dismiss" onClick={() => void answer("dismiss")}>{use ? (sent ? "Don't send" : "Don't run") : running > 0 && !pastingField ? "Don't run" : "Don't fill"}</Button>
-          {always ? <Button type="button" variant="outline" size="sm" disabled={busy !== null} aria-busy={busy === "always"} data-testid="session-computer-credential-always" onClick={() => void answer("always")}>{!use || (keptUse && sent) ? "Always for this site in this chat" : keptUse ? "Always for this program in this chat" : sent ? "Always for this request in this chat" : "Always for this command in this chat"}</Button> : null}
+          {everywhere ? <Button type="button" variant="outline" size="sm" disabled={busy !== null} aria-busy={busy === "always_everywhere"} data-testid="session-computer-credential-always-everywhere" onClick={() => void answer("always_everywhere")}>Always, in every chat</Button> : null}
+          {always ? <Button type="button" variant="outline" size="sm" disabled={busy !== null} aria-busy={busy === "always"} data-testid="session-computer-credential-always" onClick={() => void answer("always")}>{!use ? "Always for this site in this chat" : sent ? "Always for this request in this chat" : "Always for this command in this chat"}</Button> : null}
           {where ? <Button type="button" size="sm" disabled={busy !== null || !ready} aria-busy={busy === "allow"} data-testid="session-computer-credential-allow" onClick={() => void answer("allow")}>{use ? (sent ? "Send" : "Run") : running > 0 ? "Run and fill" : "Fill"}</Button> : null}
         </div>
       </div>
@@ -412,9 +524,10 @@ function ValuesRequest({ sessionId, request, site, use, fills }: { sessionId: st
 }
 
 export function ComputerRequestPanel({ sessionId, request }: { sessionId: string; request: ComputerRequest }) {
+  const cleared = usePrivateInputCleared(sessionId)
   if (request.reason === "script" && request.script) return <ScriptRequest sessionId={sessionId} request={request} script={request.script} />
   if (request.reason === "files" && request.files) return <FilesRequest sessionId={sessionId} request={request} files={request.files} />
-  if (request.reason === "credential" && request.credential?.fills) return <ValuesRequest sessionId={sessionId} request={request} site={request.credential.site} use={request.credential.use} fills={request.credential.fills} />
+  if (request.reason === "credential" && request.credential?.fills) return <ValuesRequest key={`${sessionId}\n${request.id}\n${cleared}`} sessionId={sessionId} request={request} site={request.credential.site} use={request.credential.use} fills={request.credential.fills} />
   if (request.reason === "credential" && request.credential?.secret) return <SecretRequest sessionId={sessionId} request={request} site={request.credential.site} secret={request.credential.secret} />
   if (request.reason === "credential" && request.credential) return <CredentialRequest sessionId={sessionId} request={request} credential={request.credential} />
   return <SetupRequest sessionId={sessionId} request={request} />
@@ -448,7 +561,7 @@ function SetupRequest({ sessionId, request }: { sessionId: string; request: Comp
     <div className="overflow-hidden border-b border-dls-border bg-transparent" data-testid="session-computer-request" data-reason={request.reason}>
       <div className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex min-w-0 items-start gap-3">
-          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border border-dls-border bg-dls-hover text-dls-secondary">
+          <div className="mt-0.5 flex size-4 shrink-0 items-center justify-center text-dls-secondary">
             <Monitor size={16} strokeWidth={1.9} />
           </div>
           <div className="min-w-0">

@@ -23,8 +23,12 @@ const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query
 const { ReactSessionComposer } = await import("../src/react-app/domains/session/surface/composer/composer");
 const { SessionReferenceProvider } = await import("../src/components/chat/session-reference-context");
 const { SessionReferenceChip } = await import("../src/components/chat/composer-pill");
+const { SessionExtensionsProvider } = await import("../src/react-app/kernel/session-extensions");
+const { CloudEngineCatalogContext } = await import("../src/react-app/kernel/cloud-catalog-state");
+type EngineCatalog = import("../src/react-app/kernel/cloud-catalog-state").CloudCatalogControls;
 type Inventory = import("../src/components/chat/session-reference").SessionReferenceInventory;
 type ComposerProps = Parameters<typeof ReactSessionComposer>[0];
+type SessionExtensions = Parameters<typeof SessionExtensionsProvider>[0]["value"];
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
 
@@ -92,7 +96,7 @@ function composerProps(draft: string, onDraftChange: (value: string) => void, on
   };
 }
 
-async function mountComposer(initial = "", overrides: Partial<ComposerProps> = {}) {
+async function mountComposer(initial = "", overrides: Partial<ComposerProps> = {}, mentionableAgents?: SessionExtensions["mentionableAgents"], engineCatalog: EngineCatalog | null = null) {
   const host = document.createElement("div");
   document.body.append(host);
   const drafts: string[] = [];
@@ -100,14 +104,33 @@ async function mountComposer(initial = "", overrides: Partial<ComposerProps> = {
   const sent: string[] = [];
   let current = initial;
   let setExternalDraft: (value: string) => void = () => {};
+  const Nothing = () => null;
+  const Passthrough = ({ children }: { children: React.ReactNode }) => children;
+  const extensions: SessionExtensions = {
+    SidebarSection: Nothing,
+    HeaderTitle: Passthrough,
+    Greeting: Nothing,
+    ProposalCard: Nothing,
+    TranscriptFooter: Nothing,
+    Panel: Nothing,
+    proposalCards: Boolean(mentionableAgents),
+    ownedSessionIds: new Set(),
+    hiddenSidebarSessionIds: new Set(),
+    composerPlaceholders: new Map(),
+    mentionableAgents,
+  };
   function Harness() {
     const [draft, setDraft] = useState(initial);
     setExternalDraft = (value) => { current = value; setDraft(value); };
     return (
       <QueryClientProvider client={new QueryClient()}>
-        <SessionReferenceProvider inventories={inventories} onOpenReference={(reference) => opened.push(reference.sessionId)}>
-          <ReactSessionComposer {...composerProps(draft, (value) => { current = value; drafts.push(value); setDraft(value); }, () => sent.push(current))} {...overrides} />
-        </SessionReferenceProvider>
+        <SessionExtensionsProvider value={extensions}>
+          <SessionReferenceProvider inventories={inventories} onOpenReference={(reference) => opened.push(reference.sessionId)}>
+            <CloudEngineCatalogContext.Provider value={engineCatalog}>
+              <ReactSessionComposer {...composerProps(draft, (value) => { current = value; drafts.push(value); setDraft(value); }, () => sent.push(current))} {...overrides} />
+            </CloudEngineCatalogContext.Provider>
+          </SessionReferenceProvider>
+        </SessionExtensionsProvider>
       </QueryClientProvider>
     );
   }
@@ -331,6 +354,27 @@ test("model and effort edits wait for a session's bound model instead of editing
   }
 });
 
+test.each([false, true])("passes the Cloud engine's model failure to the picker (existing chat: %s) without hiding computers", async (existing) => {
+  const catalog = {
+    cloudCatalogState: "error",
+    cloudCatalogMessage: "Couldn’t load models. Try again.",
+    onRetryCloudCatalog: noop,
+  } satisfies EngineCatalog;
+  const view = await mountComposer("Retained draft", {
+    sessionId: existing ? "ses_current" : undefined,
+    cloudModelCatalog: existing,
+    runModeControl: <button type="button" data-fixture-computer>Choose computer</button>,
+  }, undefined, catalog);
+  try {
+    expect(capturedModelControls).toMatchObject({ cloudCatalog: existing, ...catalog });
+    expect(view.host.querySelector("[data-fixture-computer]")).not.toBeNull();
+    expect(view.editor.textContent).toContain("Retained draft");
+  } finally {
+    await act(async () => { view.root.unmount(); });
+    view.host.remove();
+  }
+});
+
 test("a sent reference shows the current title and opens the task; a missing task is marked unavailable", async () => {
   const host = document.createElement("div");
   document.body.append(host);
@@ -356,4 +400,25 @@ test("a sent reference shows the current title and opens the task; a missing tas
   const unavailable = [...host.querySelectorAll<HTMLElement>("[data-composer-badge='session']")].filter((chip) => !chip.closest("a"));
   expect(unavailable.map((chip) => chip.textContent)).toEqual(["Deleted taskUnavailable", "Login secretsUnavailable"]);
   await act(async () => { root.unmount(); });
+});
+
+test("@ mentions list active personal agents across spaces and insert an inline agent chip", async () => {
+  const view = await mountComposer("", { inlineSuggestions: true }, [
+    { id: "pga_sales", name: "Sales Coach", routineCount: 1, paused: false },
+    { id: "pga_videos", name: "Release videos", routineCount: 1, paused: true },
+  ]);
+  const mentionOptions = () => [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Mentions"] [role="option"]')];
+
+  await view.typeText(view.editor, "check @Sales Coach");
+  expect(mentionOptions()).toHaveLength(1);
+  expect(mentionOptions()[0]?.textContent).toContain("Sales Coach");
+  expect(mentionOptions()[0]?.querySelector("[data-agent-face]")).not.toBeNull();
+
+  await press(view.editor, "Enter");
+  expect(view.draft()).toBe("check [personal-agent pga_sales Sales Coach] ");
+  expect(view.sent).toHaveLength(0);
+  const badge = view.editor.querySelector<HTMLElement>("[data-composer-badge='personal-agent']");
+  expect(badge?.textContent).toContain("Sales Coach");
+  await act(async () => { view.root.unmount(); });
+  view.host.remove();
 });

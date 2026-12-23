@@ -26,12 +26,12 @@ const settings = workspaceLimitSettingsSchema.meta({ ref: "WorkspaceLimitSetting
 const noStore = { "cache-control": "no-store" }
 
 export function registerAdminWorkspaceCreateLimit<T extends { Variables: AuthContextVariables }>(app: Hono<T>) {
-  app.get(base, describeRoute({ tags, summary: "List workspace creation limits",
+  app.get(base, describeRoute({ "x-mcp": false, tags, summary: "List workspace creation limits",
     description: "Returns the deployment default and the per-email and per-domain limits. The most specific match applies to each person.",
     responses: { ...errors, 200: jsonResponse("Limits.", settings) } }),
   adminRoute(), async c => c.json(await readWorkspaceLimitSettings(), 200, noStore))
 
-  app.put(`${base}/rules`, describeRoute({ tags, summary: "Add or change a per-email or per-domain workspace limit",
+  app.put(`${base}/rules`, describeRoute({ "x-mcp": false, tags, summary: "Add or change a per-email or per-domain workspace limit",
     description: "Values are normalized first: lowercase, +tags removed, and Gmail dots removed, so aliases share one rule. A domain limit applies to each person at that domain.",
     responses: { ...errors, 200: jsonResponse("Updated limits.", settings) } }),
   adminRoute(), jsonValidator(workspaceLimitRuleInputSchema), async c => {
@@ -41,7 +41,7 @@ export function registerAdminWorkspaceCreateLimit<T extends { Variables: AuthCon
     return c.json(await readWorkspaceLimitSettings(), 200, noStore)
   })
 
-  app.delete(`${base}/rules/:scope/:value`, describeRoute({ tags, summary: "Remove a per-email or per-domain workspace limit",
+  app.delete(`${base}/rules/:scope/:value`, describeRoute({ "x-mcp": false, tags, summary: "Remove a per-email or per-domain workspace limit",
     description: "Matching people fall back to the next most specific limit.",
     responses: { ...errors, ...notFound, 200: jsonResponse("Updated limits.", settings) } }),
   adminRoute(), paramValidator(z.object({ scope: workspaceLimitRuleScopeSchema, value: z.string().min(3).max(320) })), async c => {
@@ -50,7 +50,7 @@ export function registerAdminWorkspaceCreateLimit<T extends { Variables: AuthCon
     return c.json(await readWorkspaceLimitSettings(), 200, noStore)
   })
 
-  app.get("/v1/admin/users/:userId/workspace-limit", describeRoute({ tags, summary: "Read one person's workspace creation limit",
+  app.get("/v1/admin/users/:userId/workspace-limit", describeRoute({ "x-mcp": false, tags, summary: "Read one person's workspace creation limit",
     description: "Returns the normalized email, the limit that applies and which rule set it, and how many workspaces the person currently has across alias accounts.",
     responses: { ...errors, ...notFound, 200: jsonResponse("Limit status.", workspaceCreateLimitStatusSchema) } }),
   adminRoute(), paramValidator(z.object({ userId: denTypeIdSchema("user") })), async c => {

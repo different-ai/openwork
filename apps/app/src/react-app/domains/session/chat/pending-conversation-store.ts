@@ -3,20 +3,26 @@ import type { Session } from "@opencode-ai/sdk/v2/client";
 import { create } from "zustand";
 import { snapshotComposerSessionState, type ComposerSessionState } from "../surface/composer-state-store";
 import type { NewSessionDestination } from "./new-session-destination";
-import { createDraftFirstSend } from "./draft-first-send";
-import { useWorkbenchStore, workbenchSessionKey } from "./workbench-store";
+import { createDraftFirstSend, FirstSendComputerError, publishDraftFirstSend } from "./draft-first-send";
+import { usePendingComputerStore } from "../surface/composer/pending-computer-store";
+import { useWorkbenchStore, workbenchSideChatsOf } from "./workbench-store";
 import type { ResolvedWorkspaceEndpoint } from "@/app/lib/workspace-endpoint";
 import { composerAutoSendScopeKey, type ComposerAutoSendPayload } from "../surface/composer-auto-send";
+import { attemptFirstSubmit, blockFirstSubmit } from "@/app/lib/analytics";
+import { firstSubmitErrorReason } from "../sync/first-submit-error";
 
 export type PendingConversation = {
   id: string;
   scope: string | null;
   destination: NewSessionDestination;
   submitted: ComposerSessionState;
+  computerDraftKey: string;
+  bindingRevision?: string;
   phase: "creating" | "creation-failed" | "sandbox-deferred" | "persisted";
   error: unknown;
   sandboxNote?: string;
   sessionId?: string;
+  unpublishedSessionId?: string;
   session?: Session;
   groupAssigned: boolean;
 };
@@ -29,6 +35,7 @@ export function pendingConversationAutoSendPayload(entry: PendingConversation, e
   return {
     scopeKey: composerAutoSendScopeKey({ draftScope: entry.scope, workspaceId: endpoint.workspaceId, opencodeBaseUrl: endpoint.opencodeBaseUrl, sessionId }),
     composer: entry.submitted,
+    ...(entry.bindingRevision ? { bindingRevision: entry.bindingRevision } : {}),
   };
 }
 
@@ -46,8 +53,12 @@ export function bindPendingConversationWorkspace(id: string, workspaceId: string
 export function withPendingSessionPublication(lists: Record<string, Session[]>, conversations: Record<string, PendingConversation>, scope: string | null) {
   const next = { ...lists };
   for (const entry of Object.values(conversations)) {
-    if (entry.scope !== scope || !entry.session) continue;
+    if (entry.scope !== scope) continue;
     const workspaceId = entry.destination.workspaceId;
+    if (entry.unpublishedSessionId && next[workspaceId]) {
+      next[workspaceId] = next[workspaceId].filter(session => session.id !== entry.unpublishedSessionId);
+    }
+    if (!entry.session) continue;
     if (!next[workspaceId]?.some((session) => session.id === entry.sessionId)) next[workspaceId] = [entry.session, ...(next[workspaceId] ?? [])];
   }
   return next;
@@ -65,13 +76,12 @@ export function publishPendingSideChat(entry: PendingConversation, session: Sess
   const parent = entry.destination.parent;
   if (!parent) return;
   const workbench = useWorkbenchStore.getState();
-  const side = workbench.sideChats[workbenchSessionKey(parent)];
-  if (side?.pendingConversationId !== entry.id) return;
+  const side = workbenchSideChatsOf(workbench, parent).find((chat) => chat.pendingConversationId === entry.id);
+  if (!side) return;
   const tab = { workspaceId: entry.destination.workspaceId, workspaceTitle, sessionId: session.id, title: session.title };
   workbench.openTab(tab);
-  workbench.setSideChat(parent, tab);
-  workbench.focusPane(workbench.focusedPane);
-  workbench.closeTab(side);
+  useWorkbenchStore.getState().replaceSideChat(side, tab);
+  useWorkbenchStore.getState().closeTab(side);
 }
 
 function update(id: string, patch: Partial<PendingConversation>) {
@@ -81,42 +91,81 @@ function update(id: string, patch: Partial<PendingConversation>) {
   });
 }
 
-export function beginPendingConversation(input: Pick<PendingConversation, "scope" | "destination" | "submitted">) {
+export function beginPendingConversation(input: Pick<PendingConversation, "scope" | "destination" | "submitted">, draftKey?: string | null) {
   if (!input.scope) throw new Error("Wait for your account to finish loading before sending.");
   const id = crypto.randomUUID();
+  const computerDraftKey = `pending-conversation:${id}`;
   const conversation: PendingConversation = {
-    ...input, id, submitted: snapshotComposerSessionState(input.submitted),
+    ...input, id, submitted: snapshotComposerSessionState(input.submitted), computerDraftKey,
     phase: "creating", error: null, groupAssigned: !input.destination.groupId,
   };
+  if (draftKey) {
+    const choices = usePendingComputerStore.getState();
+    const choice = choices.choices[draftKey];
+    if (choice) {
+      choices.choose(computerDraftKey, choice);
+      choices.clear(draftKey);
+    }
+  }
   usePendingConversationStore.setState((state) => ({ conversations: { ...state.conversations, [id]: conversation } }));
   return conversation;
 }
 
-export function createPendingConversation<T extends { session: Session }>(id: string, create: () => Promise<T>, publish: (created: T) => void) {
+export function createPendingConversation<T extends { session: Session }>(
+  id: string,
+  create: () => Promise<T>,
+  publish: (created: T) => void,
+  applyComputer?: (created: T, draftKey: string, retry: boolean) => Promise<void | string>,
+) {
   const once = createDraftFirstSend<T>();
   const run = () => {
     const current = usePendingConversationStore.getState().conversations[id];
     if (!current || current.phase === "persisted") return Promise.resolve();
     update(id, { phase: "creating", error: null, sandboxNote: undefined });
-    return once.run(id, create, async (created) => {
-      update(id, { phase: "persisted", sessionId: created.session.id, session: created.session, error: null });
+    return once.run(id, create, (created) => publishDraftFirstSend(() => {
+      update(id, { phase: "persisted", unpublishedSessionId: undefined, sessionId: created.session.id, session: created.session, error: null });
       publish(created);
       retries.delete(id);
-    }).catch((error: unknown) => {
+    }, applyComputer && (async () => {
+      update(id, { unpublishedSessionId: created.session.id });
+      const bindingRevision = await applyComputer(created, current.computerDraftKey, current.unpublishedSessionId === created.session.id);
+      if (bindingRevision) update(id, { bindingRevision });
+    }))).catch((error: unknown) => {
       if (usePendingConversationStore.getState().conversations[id]?.sessionId) {
         update(id, { error });
         return;
       }
-      const disposition = sandboxSendDisposition(error);
-      if (disposition.kind === "deferred") update(id, { phase: "sandbox-deferred", sandboxNote: disposition.note });
-      else update(id, { phase: "creation-failed", error });
+      blockFirstSubmit(firstSubmitErrorReason(error));
+      if (!(error instanceof FirstSendComputerError)) {
+        const disposition = sandboxSendDisposition(error);
+        if (disposition.kind === "deferred") {
+          update(id, { phase: "sandbox-deferred", sandboxNote: disposition.note });
+          return;
+        }
+      }
+      update(id, { phase: "creation-failed", error });
     });
   };
   retries.set(id, run);
   return run();
 }
 
+export function discardPendingSideChat(id: string) {
+  const entry = usePendingConversationStore.getState().conversations[id];
+  if (!entry?.destination.parent || entry.phase === "creating" || entry.phase === "persisted") return false;
+  retries.delete(id);
+  usePendingComputerStore.getState().clear(entry.computerDraftKey);
+  for (const attachment of entry.submitted.attachments) if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
+  usePendingConversationStore.setState((state) => {
+    const conversations = { ...state.conversations };
+    delete conversations[id];
+    return { conversations };
+  });
+  return true;
+}
+
 export function retryPendingConversation(id: string, submitted?: ComposerSessionState) {
+  if (!submitted && retries.has(id)) attemptFirstSubmit();
   if (submitted) update(id, { submitted: snapshotComposerSessionState(submitted) });
   return retries.get(id)?.() ?? Promise.resolve();
 }

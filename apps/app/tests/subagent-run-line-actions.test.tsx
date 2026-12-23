@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, expect, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { act } from "react"
 import type { Root } from "react-dom/client"
+import type { RunningJob } from "../src/app/lib/background-shell-tasks"
 import type { TaskToolPart } from "../src/lib/build-in-tools"
 
 type RunLineModule = typeof import("../src/components/chat/subagent-run-line")
@@ -113,4 +114,29 @@ test("running helpers are counted by the Agents list's rule: an activity record 
 
   await act(async () => { queryClient.setQueryData(statusKey(WORKSPACE, "ses_b"), { type: "idle" }) })
   expect(container.querySelector("[data-count]")?.textContent).toBe("ses_a,ses_c")
+})
+
+test.each([
+  { label: "control: full history and all five busy", visible: 5, busy: 5, withJobs: false },
+  { label: "paginated tail contains only two calls", visible: 2, busy: 5, withJobs: true },
+  { label: "only two activity records have hydrated", visible: 5, busy: 2, withJobs: true },
+])("counts five distinct running children — $label", async ({ visible, busy, withJobs }) => {
+  const workspace = `ws_run_line_${visible}_${busy}`
+  const children = ["ses_one", "ses_two", "ses_three", "ses_four", "ses_five"]
+  for (const id of children.slice(0, busy)) store.getState().setRunStatus(workspace, id, { type: "busy" })
+  const jobs: RunningJob[] | undefined = withJobs ? [
+    ...children.map((childSessionId): RunningJob => ({
+      id: `job_${childSessionId}`, kind: "subagent", childSessionId, agent: "general", label: "Review", startedAt: 1,
+    })),
+    { id: "job_script", kind: "codemode", label: "Script", startedAt: 1 },
+  ] : undefined
+  const visibleIds = [...children.slice(0, visible), children[0]!, "ses_idle"]
+  function Count() {
+    return <span>{runLine.useRunningSubagentIds(workspace, visibleIds, jobs).join(",")}</span>
+  }
+  const container = document.createElement("div")
+  document.body.append(container)
+  root = createRoot(container)
+  await act(async () => root?.render(<Count />))
+  expect(container.textContent).toBe(children.join(","))
 })

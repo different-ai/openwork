@@ -9,6 +9,7 @@ import {
 import { DenAuthError, denRequest, isAllowedApiBaseUrl, isRecord, normalizeBaseUrl, signOut, type DenSession, type Fetch } from "./den.ts"
 import { subscribeSharedInventory } from "./inventory-events.ts"
 import { inventoryRetry } from "./inventory-retry.ts"
+import { registerOrgGraph } from "./graph/server.ts"
 import {
   fetchDirectServers,
   mcpServerEntries,
@@ -462,6 +463,11 @@ export function createPlugin(deps: { fetch?: Fetch; now?: () => number; retryMs?
           console.warn(`[OpenWork] ${message}`)
         })
       }
+      let closeGraph: (() => Promise<void>) | null = null
+      void registerOrgGraph(ctx, { fetch: fetcher, apiBaseUrl: () => options.apiBaseUrl, now }).then((close) => {
+        if (disposed) return close()
+        closeGraph = close
+      }).catch(() => {})
       void refresh()
       const events = new AbortController()
       void (async () => {
@@ -493,6 +499,7 @@ export function createPlugin(deps: { fetch?: Fetch; now?: () => number; retryMs?
         stopStream()
         clearInterval(timer)
         events.abort()
+        await closeGraph?.()
         await remoteLoading
         await remote.current?.close()
       }

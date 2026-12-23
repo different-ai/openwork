@@ -1,3 +1,4 @@
+import { maskedClientSecret } from "./deployment-bindings.js"
 import { and, eq, getTableConfig, MySqlTable, sql } from "@openwork-ee/den-db/drizzle"
 import * as denSchema from "@openwork-ee/den-db/schema"
 import { AuditEventResourceTable, AuthApiKeyTable, AuthUserTable, InvitationTable, MemberTable, OrganizationTable } from "@openwork-ee/den-db/schema"
@@ -9,9 +10,12 @@ import {
   CONFIG_BLOB_FORMAT,
   CONFIG_BLOB_FORMAT_VERSION,
   CONFIG_BLOB_MAX_BYTES,
+  CONFIG_BLOB_MAX_ITEMS_PER_AREA,
+  CONFIG_BLOCKING_FLAGS,
   CONFIG_CHANGE_REQUEST_OPEN_STATUSES,
   CONFIG_DECISIONS_FILE_FORMAT,
   EMPTY_CONFIG_DECISIONS,
+  collectConfigSkillFileRefs,
   configBlobSchema,
   flattenConfigAreas,
   isConfigRef,
@@ -38,6 +42,7 @@ import {
   type ConfigImportMode,
   type ConfigPlan,
   type ConfigSecretInput,
+  type ConfigSkillFileRef,
   type ConfigSpec,
   type ResolvedConfigSecret,
 } from "@openwork/types/den/config-blobs"
@@ -59,11 +64,19 @@ import { getOrganizationFeatures, type FeatureMap } from "../features.js"
 import { appLogger } from "../observability/logger.js"
 import { updateOrganizationMetadata } from "../organization-metadata.js"
 import { resolvePermissionsForMember } from "../permissions/resolve.js"
+import { configActorForMembership } from "./actor.js"
+import { APPROVAL_EXPIRED_ERROR, applyingApproval, approvalExpired, approvalsSatisfied, createClaimedChangeRequestApplier, currentApprovals } from "./apply-claim.js"
 import type { ConfigActor, ConfigArea, ConfigAreaContext, ConfigItem } from "./area.js"
+import { AUTOMATION_ALREADY_IMPORTED, AUTOMATIONS_AREA, importedAutomationIds } from "./areas/members-automations.js"
 import { ConfigApplyError } from "./areas/route-support.js"
+import { computeLegacySkillTargetRevs } from "./areas/plugins-skills.js"
+import { ConfigArchiveError, serializeConfigBlobForDownload, type ConfigDownloadPayload } from "./archive.js"
+import { checkSkillFileBlobs, readLegacyInlineSkillFiles, storeSkillFileBlob, verifyStoredSkillFiles, type MissingSkillFile } from "../skill-file-blobs.js"
+import { SKILL_FILE_MAX_BYTES, checkSkillFileEntries, sha256Hex } from "../skill-files.js"
 import {
   baseHash as computeBaseHash,
   buildPlan,
+  envSecretKey,
   planRefTargets,
   checkWrittenItems,
   CONFIG_APPLY_INTERRUPTED_CODE,
@@ -72,6 +85,7 @@ import {
   findSecrets,
   parseStoredExecution,
   pendingReportItems,
+  preflightKey,
   readItemsFor,
   runPreflight,
   summarizeReport,
@@ -84,7 +98,8 @@ import {
   type PeopleRedactor,
 } from "./engine/index.js"
 import { configSecretEnvPolicy, readConfigSecretEnv } from "./env-secrets.js"
-import { getConfigInstanceId } from "./instance.js"
+import { expandSecretEnv } from "./engine/secrets.js"
+import { getConfigInstanceId, readConfigInstanceId } from "./instance.js"
 import { configBlobSchemaUrl } from "./json-schema.js"
 import { CONFIG_AREAS, getConfigArea } from "./registry.js"
 import {
@@ -131,7 +146,7 @@ const MAX_ANALYSIS_ATTEMPTS = 3
 
 export class ConfigBlobError extends Error {
   constructor(
-    readonly status: 400 | 401 | 403 | 404 | 409 | 413 | 503,
+    readonly status: 400 | 401 | 403 | 404 | 409 | 413 | 502 | 503,
     readonly body: { error: string; message?: string; [key: string]: unknown },
     readonly headers: Record<string, string> = {},
   ) {
@@ -316,7 +331,9 @@ async function assembleBlob(org: Pick<ConfigOrganization, "id" | "slug" | "name"
   return blob
 }
 
-export async function exportBlob(org: ConfigOrganization, caller: ConfigCaller, areas: readonly ConfigAreaKey[] | null): Promise<ConfigBlob> {
+type AutomationOmission = "size" | "permission" | "token-scope"
+
+export async function exportBlob(org: ConfigOrganization, caller: ConfigCaller, areas: readonly ConfigAreaKey[] | null, onAutomationOmitted?: (reason: AutomationOmission) => void): Promise<ConfigBlob> {
   const deployment = configDeployment()
   const requested = areas ?? CONFIG_AREAS.map((area) => area.key)
   const omitted: Array<{ area: ConfigAreaKey; reason: string }> = []
@@ -325,34 +342,153 @@ export async function exportBlob(org: ConfigOrganization, caller: ConfigCaller, 
     const area = registeredArea(key)
     const unsupported = area ? unsupportedReason(area, deployment, org.features)?.replace(/ here$/, ` in ${org.name}`) ?? null : "not available on this server"
     if (!area || unsupported) omitted.push({ area: key, reason: unsupported ?? "not available on this server" })
-    else if (!tokenAllows(caller.tokenAreas, key)) omitted.push({ area: key, reason: "outside this config token's areas" })
-    else if (!caller.can(area.viewPermission)) omitted.push({ area: key, reason: `needs the ${area.viewPermission} permission` })
-    else keys.push(key)
+    else if (!tokenAllows(caller.tokenAreas, key) || !caller.can(area.viewPermission)) {
+      if (key === AUTOMATIONS_AREA) {
+        onAutomationOmitted?.(tokenAllows(caller.tokenAreas, key) ? "permission" : "token-scope")
+        if (areas === null) continue
+      }
+      omitted.push({ area: key, reason: !tokenAllows(caller.tokenAreas, key) ? "outside this config token's areas" : `needs the ${area.viewPermission} permission` })
+    } else keys.push(key)
   }
   if (keys.length === 0) {
     throw new ConfigBlobError(403, { error: "nothing_to_export", message: "You can't export any of these areas.", omitted })
   }
   const exported = await exportAreas(areaContext(org.id, caller, org.features), keys)
-  const blob = await assembleBlob(org, exported, omitted)
+  const included = areas === null ? exported.filter(({ area, items }) => area.key !== AUTOMATIONS_AREA || items.length > 0) : exported
+  let blob = await assembleBlob(org, included, omitted)
+  const automations = included.find(({ area }) => area.key === AUTOMATIONS_AREA)
+  const automationExportBytes = automations ? Buffer.byteLength(JSON.stringify(blob, null, 2), "utf8") : 0
+  let sizedDownload: ConfigBlob | undefined
+  if (automations && (automations.items.length > CONFIG_BLOB_MAX_ITEMS_PER_AREA || automationExportBytes > CONFIG_BLOB_MAX_BYTES)) {
+    if (areas !== null) {
+      const automationBlob = included.length === 1 ? blob : await assembleBlob(org, [automations], [])
+      const automationsExceedLimit = automations.items.length > CONFIG_BLOB_MAX_ITEMS_PER_AREA
+        || Buffer.byteLength(JSON.stringify(automationBlob, null, 2), "utf8") > CONFIG_BLOB_MAX_BYTES
+      throw new ConfigBlobError(413, {
+        error: "export_too_large", bytes: automationExportBytes,
+        message: automationsExceedLimit
+          ? "Desktop Automations exceed the Config file limit and cannot be exported in one file."
+          : "This selection exceeds the Config file limit. Export fewer areas, or export Automations on their own.",
+      })
+    }
+    const previousAreas = included.filter(({ area }) => area.key !== AUTOMATIONS_AREA)
+    const reason = "Desktop Automations were left out because including them would exceed the file limit. Export Automations separately."
+    blob = await assembleBlob(org, previousAreas, [...omitted, { area: AUTOMATIONS_AREA, reason }])
+    const people = await peopleRedactorFor(org.id, caller)
+    sizedDownload = people ? people.blob(blob) : blob
+    const bytes = Buffer.byteLength(JSON.stringify(sizedDownload, null, 2), "utf8")
+    if (bytes > CONFIG_BLOB_MAX_BYTES) {
+      throw new ConfigBlobError(413, {
+        error: "export_too_large", bytes,
+        message: "This export exceeds the Config file limit. Export fewer areas at a time.",
+      })
+    }
+    onAutomationOmitted?.("size")
+  }
   if (blob.baseHash) await recordExport({ organizationId: org.id, baseHash: blob.baseHash, areas: blob.scope, blob })
+  if (sizedDownload) return sizedDownload
   const people = await peopleRedactorFor(org.id, caller)
   return people ? people.blob(blob) : blob
 }
 
-async function loadActor(organizationId: OrganizationId, memberId: string | null): Promise<ConfigActor | null> {
-  if (!memberId) return null
+async function serializeForDownload(organizationId: OrganizationId, blob: ConfigBlob, format: "auto" | "zip"): Promise<ConfigDownloadPayload> {
+  try {
+    return await serializeConfigBlobForDownload({ organizationId, blob, format })
+  } catch (error) {
+    if (error instanceof ConfigArchiveError) {
+      throw new ConfigBlobError(error.status, { error: error.code, message: error.message })
+    }
+    throw error
+  }
+}
+
+export async function exportConfigDownload(
+  org: ConfigOrganization,
+  caller: ConfigCaller,
+  areas: readonly ConfigAreaKey[] | null,
+  format: "auto" | "zip" = "auto",
+): Promise<ConfigDownloadPayload & { automationOmission?: AutomationOmission }> {
+  let automationOmission: AutomationOmission | undefined
+  const blob = await exportBlob(org, caller, areas, (reason) => { automationOmission = reason })
+  return { ...await serializeForDownload(org.id, blob, format), ...(automationOmission ? { automationOmission } : {}) }
+}
+
+export async function downloadBeforeSnapshot(
+  organizationId: OrganizationId,
+  id: string,
+  caller: Pick<ConfigCaller, "can" | "tokenAreas">,
+  format: "auto" | "zip" = "auto",
+): Promise<ConfigDownloadPayload> {
+  const snapshot = await getBeforeSnapshot(organizationId, id, caller)
+  const parsed = parseEnvelope(snapshot)
+  if (!parsed.ok) return { kind: "json", json: JSON.stringify(snapshot, null, 2) }
+  return serializeForDownload(organizationId, parsed.value.blob, format)
+}
+
+const SKILLS_AREA_KEY: ConfigAreaKey = "plugins.skills"
+
+function requireSkillImportAccess(caller: ConfigCaller): void {
+  if (canImport(caller, SKILLS_AREA_KEY)) return
+  const outside = !tokenAllows(caller.tokenAreas, SKILLS_AREA_KEY)
+  const missing = missingImportPermissions(caller, [SKILLS_AREA_KEY])
+  throw new ConfigBlobError(403, {
+    error: "forbidden",
+    message: `You can't upload skill files for ${areaLabel(SKILLS_AREA_KEY)}${outside ? ": outside this config token's areas" : ""}${missing.length > 0 ? `${outside ? ";" : ":"} importing an area needs permission to view and to manage it (missing ${missing.join(", ")})` : ""}.`,
+    areas: [SKILLS_AREA_KEY],
+    requiredPermissions: missing.length > 0 ? missing : managePermissions([SKILLS_AREA_KEY]),
+  })
+}
+
+export async function checkConfigSkillFiles(
+  org: Pick<ConfigOrganization, "id">,
+  caller: ConfigCaller,
+  files: readonly ConfigSkillFileRef[],
+): Promise<{ present: string[]; missing: string[] }> {
+  requireSkillImportAccess(caller)
+  return checkSkillFileBlobs(org.id, files)
+}
+
+export async function uploadConfigSkillFile(
+  org: Pick<ConfigOrganization, "id">,
+  caller: ConfigCaller,
+  sha256: string,
+  bytes: Uint8Array,
+): Promise<{ sha256: string; size: number }> {
+  requireSkillImportAccess(caller)
+  if (bytes.byteLength > SKILL_FILE_MAX_BYTES) {
+    throw new ConfigBlobError(413, {
+      error: "skill_file_too_large",
+      message: `A skill supporting file can be at most ${SKILL_FILE_MAX_BYTES / (1024 * 1024)} MiB.`,
+    })
+  }
+  const actual = sha256Hex(bytes)
+  if (actual !== sha256) {
+    throw new ConfigBlobError(400, {
+      error: "sha256_mismatch",
+      message: "The uploaded skill supporting file did not match its SHA-256 digest.",
+    })
+  }
+  return storeSkillFileBlob(org.id, bytes)
+}
+
+async function loadMembership(organizationId: OrganizationId, memberId: string) {
+  if (!memberId) return undefined
   let id: MemberId
   try {
     id = normalizeDenTypeId("member", memberId)
   } catch {
-    return null
+    return undefined
   }
   const [row] = await db.$primary
-    .select({ id: MemberTable.id, userId: MemberTable.userId })
+    .select({ id: MemberTable.id, userId: MemberTable.userId, removedAt: MemberTable.removedAt })
     .from(MemberTable)
     .where(and(eq(MemberTable.organizationId, organizationId), eq(MemberTable.id, id)))
     .limit(1)
-  return row?.userId ? { memberId: row.id, userId: row.userId } : null
+  return row
+}
+
+async function loadActorIdentity(organizationId: OrganizationId, memberId: string | null): Promise<ConfigActor | null> {
+  return memberId ? configActorForMembership(await loadMembership(organizationId, memberId), "identity") : null
 }
 
 async function loadPeople(organizationId: OrganizationId): Promise<Map<string, string>> {
@@ -381,12 +517,22 @@ function canReadPeople(caller: Pick<ConfigCaller, "can" | "tokenAreas">): boolea
   return canView(caller, PEOPLE_AREA_KEY)
 }
 
-function planFor(plan: ConfigPlan, caller: Pick<ConfigCaller, "can" | "tokenAreas">, people: PeopleRedactor | null): ConfigPlan {
+function planFor(plan: ConfigPlan, caller: Pick<ConfigCaller, "can" | "tokenAreas">, people: PeopleRedactor | null, reviewOpen = true): ConfigPlan {
   const shown = people ? people.plan(plan) : plan
-  if (!shown.refTargets) return shown
   const { refTargets, ...rest } = shown
-  const visible = refTargets.filter((entry) => canView(caller, entry.area))
-  return visible.length > 0 ? { ...rest, refTargets: visible } : rest
+  const areas = rest.areas.map((area) => {
+    if (area.area !== AUTOMATIONS_AREA) return area
+    const legacyPausedWarning = "warning: Imports paused with no next run."
+    const items = area.items.map((item) => item.reasons?.includes(legacyPausedWarning)
+      ? { ...item, reasons: item.reasons.filter((reason) => reason !== legacyPausedWarning) }
+      : item)
+    const willCreate = items.some((item) => item.op === "create" && !item.flags.some((flag) => CONFIG_BLOCKING_FLAGS.includes(flag)))
+    return reviewOpen && willCreate
+      ? { ...area, items, reviewNote: "Imported Desktop Automations arrive paused with no next run." }
+      : { ...area, items }
+  })
+  const visible = refTargets?.filter((entry) => canView(caller, entry.area))
+  return visible?.length ? { ...rest, areas, refTargets: visible } : { ...rest, areas }
 }
 
 async function peopleRedactorFor(organizationId: OrganizationId, caller: Pick<ConfigCaller, "can" | "tokenAreas">): Promise<PeopleRedactor | null> {
@@ -511,7 +657,7 @@ function runNotFound(): ConfigBlobError {
 export async function getChangeRequestPlan(organizationId: OrganizationId, id: string, caller: Pick<ConfigCaller, "can" | "tokenAreas">): Promise<{ plan: ConfigPlan | null; decisions: ConfigDecisions }> {
   const row = await loadVisible(organizationId, id, caller)
   const people = await peopleRedactorFor(organizationId, caller)
-  return { plan: row.plan ? planFor(row.plan, caller, people) : row.plan, decisions: row.decisions ?? EMPTY_CONFIG_DECISIONS }
+  return { plan: row.plan ? planFor(row.plan, caller, people, row.status === "needs_review" || row.status === "approved") : row.plan, decisions: row.decisions ?? EMPTY_CONFIG_DECISIONS }
 }
 
 export async function getBeforeSnapshot(organizationId: OrganizationId, id: string, caller: Pick<ConfigCaller, "can" | "tokenAreas">): Promise<unknown> {
@@ -527,11 +673,14 @@ export type SubmitInput = { blob: unknown; mode: ConfigImportMode; title?: strin
 
 type ParsedEnvelope = { blob: ConfigBlob; areas: Partial<Record<ConfigAreaKey, ConfigBlobArea>> }
 
-function parseEnvelope(raw: unknown): { ok: true; value: ParsedEnvelope } | { ok: false; errors: string[] } {
+export function parseEnvelope(raw: unknown): { ok: true; value: ParsedEnvelope } | { ok: false; errors: string[] } {
   const parsed = configBlobSchema.safeParse(raw)
   if (!parsed.success) return { ok: false, errors: parsed.error.issues.slice(0, 50).map((issue) => `${issue.path.join(".") || "blob"}: ${issue.message}`) }
   const flat = flattenConfigAreas(parsed.data.areas)
   if (flat.errors.length > 0) return { ok: false, errors: flat.errors.slice(0, 50) }
+  for (const area of CONFIG_AREAS) {
+    if (area.secretFields.length) flat.areas[area.key]?.items.forEach((item, i) => expandSecretEnv(area.secretFields, item.spec, `${area.key}/${i}`))
+  }
   return { ok: true, value: { blob: { ...parsed.data, areas: nestConfigAreas(flat.areas) }, areas: flat.areas } }
 }
 
@@ -543,13 +692,13 @@ function blobBytes(blob: unknown): number {
   }
 }
 
-function checkSubmission(caller: ConfigCaller, raw: unknown, options: { internal?: boolean } = {}): { blob: ConfigBlob; scope: ConfigAreaKey[] } {
+function checkSubmission(caller: ConfigCaller, raw: unknown, options: { internal?: boolean } = {}): { blob: ConfigBlob; scope: ConfigAreaKey[]; areas: Partial<Record<ConfigAreaKey, ConfigBlobArea>> } {
   if (!options.internal && blobBytes(raw) > CONFIG_BLOB_MAX_BYTES) {
     throw new ConfigBlobError(413, { error: "blob_too_large", message: `Config files are limited to ${CONFIG_BLOB_MAX_BYTES / (1024 * 1024)} MB.` })
   }
   const envelope = parseEnvelope(raw)
   if (!envelope.ok) throw new ConfigBlobError(400, { error: "invalid_blob", message: envelope.errors[0] ?? "This isn't an OpenWork config file.", errors: envelope.errors })
-  const { blob } = envelope.value
+  const { blob, areas } = envelope.value
   const scope = CONFIG_AREA_KEYS.filter((key) => blob.scope.includes(key))
   const denied = scope.filter((area) => !canImport(caller, area))
   if (denied.length > 0) {
@@ -562,13 +711,105 @@ function checkSubmission(caller: ConfigCaller, raw: unknown, options: { internal
       requiredPermissions: missing.length > 0 ? missing : managePermissions(denied),
     })
   }
-  return { blob, scope }
+  return { blob, scope, areas }
+}
+
+type SkillFileValidationResult =
+  | { ok: true; unuploadedCount: number }
+  | { ok: false; code: "invalid_skill_files" | "missing_skill_files"; errors: string[]; missing?: MissingSkillFile[] }
+
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+async function validateBlobSkillFiles(
+  organizationId: OrganizationId,
+  areas: Partial<Record<ConfigAreaKey, ConfigBlobArea>>,
+  options: { requireStoredRefs: boolean },
+): Promise<SkillFileValidationResult> {
+  const skills = areas[SKILLS_AREA_KEY]
+  if (!skills || skills.items.length === 0) return { ok: true, unuploadedCount: 0 }
+  const errors: string[] = []
+  const refs: Array<{ path: string; sha256: string; size: number }> = []
+  for (const item of skills.items) {
+    if (item.spec.type !== "skill" || !isRecordValue(item.spec.content)) continue
+    const payload = isRecordValue(item.spec.content.payload) ? item.spec.content.payload : null
+    if (!payload || !("files" in payload) || payload.files === undefined) continue
+    const checked = checkSkillFileEntries(payload.files, { allowRefs: true })
+    if ("problem" in checked) {
+      const detail = checked.problem.path ? `${checked.problem.message} (${checked.problem.path})` : checked.problem.message
+      errors.push(`${areaLabel(SKILLS_AREA_KEY)} "${item.name}": ${detail}`)
+      continue
+    }
+    for (const ref of checked.refs) {
+      refs.push({ path: `${item.name}/${ref.path}`, sha256: ref.sha256, size: ref.size })
+    }
+  }
+  if (errors.length > 0) return { ok: false, code: "invalid_skill_files", errors }
+  if (refs.length === 0) return { ok: true, unuploadedCount: 0 }
+  if (!options.requireStoredRefs) {
+    const checked = await checkSkillFileBlobs(organizationId, refs)
+    return { ok: true, unuploadedCount: checked.missing.length }
+  }
+  const verified = await verifyStoredSkillFiles(organizationId, refs)
+  if (verified.ok) return { ok: true, unuploadedCount: 0 }
+  const sample = verified.missing.slice(0, 5).map((entry) => {
+    const label = entry.path ?? entry.sha256.slice(0, 12)
+    return entry.reason === "missing" ? `${label} (not uploaded)` : `${label} (${entry.reason.replace("_", " ")})`
+  }).join(", ")
+  const extra = verified.missing.length > 5 ? ` and ${verified.missing.length - 5} more` : ""
+  return {
+    ok: false,
+    code: "missing_skill_files",
+    errors: [`The upload is incomplete: ${verified.missing.length} skill supporting file${verified.missing.length === 1 ? " is" : "s are"} missing or damaged (${sample}${extra}). Upload the full config archive and try again.`],
+    missing: verified.missing,
+  }
+}
+
+async function envSecretsInPlace(
+  ctx: ConfigAreaContext,
+  areas: Partial<Record<ConfigAreaKey, ConfigBlobArea>>,
+  targetItems: ReadonlyMap<ConfigAreaKey, readonly ConfigItem[]>,
+  secretInputs: readonly ConfigSecretInput[],
+): Promise<Set<string>> {
+  const inPlace = new Set<string>()
+  const allowEnv = configAllowEnv()
+  const inputs = new Map(secretInputs.map((input) => [input.path, input]))
+  for (const key of CONFIG_AREA_KEYS) {
+    const area = registeredArea(key)
+    const blobArea = areas[key]
+    if (!area?.secretInPlace || !blobArea) continue
+    const names = new Set<string>()
+    for (const item of blobArea.items) {
+      for (const occurrence of findSecrets(area, item.spec)) {
+        const input = inputs.get(occurrence.path)
+        const name = input ? (input.decision === "env" ? input.env : null) : occurrence.placeholder.keep ? null : occurrence.placeholder.env ?? null
+        if (name) names.add(name)
+      }
+    }
+    const values = [...names].flatMap((name) => {
+      const value = readConfigSecretEnv(name, allowEnv)
+      return value === null || maskedClientSecret(value) ? [] : [{ name, value }]
+    })
+    if (values.length === 0) continue
+    for (const target of targetItems.get(key) ?? []) {
+      for (const occurrence of findSecrets(area, target.spec)) {
+        if (occurrence.placeholder.set !== true) continue
+        for (const { name, value } of values) {
+          if (await area.secretInPlace(ctx, target, occurrence.field, value)) inPlace.add(envSecretKey(key, target.id, occurrence.field, name))
+        }
+      }
+    }
+  }
+  return inPlace
 }
 
 export type ConfigDryRunResult = { plan: ConfigPlan | null; errors: string[] }
 
 export async function dryRunChangeRequest(org: ConfigOrganization, caller: ConfigCaller, input: Pick<SubmitInput, "blob" | "mode">): Promise<ConfigDryRunResult> {
-  const { blob } = checkSubmission(caller, input.blob)
+  const { blob, areas } = checkSubmission(caller, input.blob)
+  const fileCheck = await validateBlobSkillFiles(org.id, areas, { requireStoredRefs: false })
+  if (!fileCheck.ok) return { plan: null, errors: fileCheck.errors }
   const planned = await planChangeRequest({
     organizationId: org.id,
     blob: input.blob,
@@ -579,9 +820,16 @@ export async function dryRunChangeRequest(org: ConfigOrganization, caller: Confi
     decisions: null,
     secretInputs: null,
     apiKeyId: caller.apiKeyId,
-  })
+  }, { dryRun: true })
   const people = await peopleRedactorFor(org.id, caller)
   if ("invalid" in planned) return { plan: null, errors: people ? planned.invalid.map(people.text) : planned.invalid }
+  if (fileCheck.unuploadedCount > 0) {
+    planned.plan.issues.push({
+      level: "info",
+      area: SKILLS_AREA_KEY,
+      message: `${fileCheck.unuploadedCount} skill supporting file${fileCheck.unuploadedCount === 1 ? "" : "s"} will be uploaded when this archive is submitted.`,
+    })
+  }
   return { plan: planFor(planned.plan, caller, people), errors: people ? planned.fatal.map(people.text) : planned.fatal }
 }
 
@@ -595,9 +843,18 @@ async function earlierAnswers(org: ConfigOrganization, blob: ConfigBlob): Promis
   return { ...EMPTY_CONFIG_DECISIONS, matches, refs, skips, renames, reusedFrom: earlier.id }
 }
 
-export async function submitChangeRequest(org: ConfigOrganization, caller: ConfigCaller, input: SubmitInput, options: { source?: "ui" | "api" | "revert"; revertsChangeRequestId?: ConfigChangeRequestId; decisions?: ConfigDecisions } = {}): Promise<ConfigChangeRequestSummary> {
+export async function submitChangeRequest(org: ConfigOrganization, caller: ConfigCaller, input: SubmitInput, options: { source?: "ui" | "api" | "revert"; revertsChangeRequestId?: ConfigChangeRequestId; decisions?: ConfigDecisions; heldUntil?: Date } = {}): Promise<ConfigChangeRequestSummary> {
   const source = options.source ?? (caller.apiKeyId ? "api" : "ui")
-  const { blob, scope } = checkSubmission(caller, input.blob, { internal: source === "revert" })
+  const { blob, scope, areas } = checkSubmission(caller, input.blob, { internal: source === "revert" })
+  const fileCheck = await validateBlobSkillFiles(org.id, areas, { requireStoredRefs: true })
+  if (!fileCheck.ok) {
+    throw new ConfigBlobError(400, {
+      error: fileCheck.code,
+      message: fileCheck.errors[0] ?? "Skill supporting files are incomplete or invalid.",
+      errors: fileCheck.errors,
+      ...(fileCheck.missing ? { missing: fileCheck.missing } : {}),
+    })
+  }
   const row = await createChangeRequest({
     organizationId: org.id,
     status: "uploaded",
@@ -617,7 +874,7 @@ export async function submitChangeRequest(org: ConfigOrganization, caller: Confi
     baseHash: blob.baseHash ?? null,
     decisions: options.decisions ?? (source === "revert" ? null : await earlierAnswers(org, blob)),
     autoApply: input.autoApply,
-    availableAt: new Date(),
+    availableAt: options.heldUntil ?? new Date(),
     ...(options.revertsChangeRequestId ? { revertsChangeRequestId: options.revertsChangeRequestId } : {}),
   })
   if (caller.apiKeyId) await supersedeOpenRequestsFromApiKey({ organizationId: org.id, apiKeyId: caller.apiKeyId, areas: scope, exceptId: row.id })
@@ -730,19 +987,24 @@ type PlanSource = Pick<ConfigChangeRequestRow, "organizationId" | "blob" | "mode
   & Partial<Pick<ConfigChangeRequestRow, "sourceKind" | "revertsChangeRequestId">>
 
 async function planningActor(row: PlanSource): Promise<ConfigActor | null> {
-  return await loadActor(row.organizationId, row.createdByMemberId)
-    ?? await loadActor(row.organizationId, row.approvals[row.approvals.length - 1]?.memberId ?? null)
+  return await loadActorIdentity(row.organizationId, row.createdByMemberId)
+    ?? await loadActorIdentity(row.organizationId, row.approvals[row.approvals.length - 1]?.memberId ?? null)
 }
 
-async function planChangeRequest(row: PlanSource, overrides: { decisions?: ConfigDecisions; secretInputs?: ConfigSecretInput[] } = {}): Promise<Planned | { invalid: string[] }> {
+async function planChangeRequest(row: PlanSource, overrides: { decisions?: ConfigDecisions; secretInputs?: ConfigSecretInput[]; dryRun?: boolean } = {}): Promise<Planned | { invalid: string[] }> {
   const envelope = parseEnvelope(row.blob)
   if (!envelope.ok) return { invalid: envelope.errors }
   const { blob, areas } = envelope.value
+  if (!overrides.dryRun) {
+    const fileCheck = await validateBlobSkillFiles(row.organizationId, areas, { requireStoredRefs: true })
+    if (!fileCheck.ok) return { invalid: fileCheck.errors }
+  }
   const actor = await planningActor(row)
   if (!actor) return { invalid: ["The person who uploaded this change is no longer a member of the organization."] }
   const features = await getOrganizationFeatures(row.organizationId)
   const ctx = areaContext(row.organizationId, actor, features)
   const deployment = configDeployment()
+  if (blob.source) ctx.importSource = { instanceId: blob.source.instanceId, organizationId: blob.source.organization.id }
   const scope = CONFIG_AREA_KEYS.filter((key) => blob.scope.includes(key))
   const needed = neededAreas(scope, areas)
   const targetItems = new Map<ConfigAreaKey, ConfigItem[]>()
@@ -752,7 +1014,7 @@ async function planChangeRequest(row: PlanSource, overrides: { decisions?: Confi
     if (!area || unsupportedReason(area, deployment, features)) continue
     targetItems.set(key, await area.exportItems(ctx))
   }
-  const instanceId = await getConfigInstanceId()
+  const instanceId = await readConfigInstanceId()
   const sourceInstanceId = blob.source?.instanceId
   const sameOrganization = blob.source?.organization.id === row.organizationId && sourceInstanceId === instanceId
   const decisions = overrides.decisions ?? row.decisions ?? EMPTY_CONFIG_DECISIONS
@@ -761,6 +1023,14 @@ async function planChangeRequest(row: PlanSource, overrides: { decisions?: Confi
   if (grouped) await addLinkedTargetItems({ ctx, areas, targetItems, aliases: grouped.aliases })
   const access = await planningAccessFor(row.organizationId, actor, row.apiKeyId)
   const directory = await loadDirectory(row.organizationId)
+  const legacyTargetRevs = sameOrganization && areas[SKILLS_AREA_KEY]
+    ? await computeLegacySkillTargetRevs({
+      organizationId: row.organizationId,
+      blobItems: areas[SKILLS_AREA_KEY].items,
+      targetItems: targetItems.get(SKILLS_AREA_KEY) ?? [],
+      isRevert: row.sourceKind === "revert",
+    })
+    : undefined
   const planInput: Parameters<typeof buildPlan>[0] = {
     areas: CONFIG_AREAS,
     blobAreas: areas,
@@ -774,11 +1044,13 @@ async function planChangeRequest(row: PlanSource, overrides: { decisions?: Confi
     secretInputs,
     people: directory.people,
     allowEnv: configAllowEnv(),
+    envSecretsInPlace: await envSecretsInPlace(ctx, areas, targetItems, secretInputs),
     deployment,
     features,
     ...(sourceInstanceId ? { sourceInstanceId } : {}),
     sameOrganization,
     baseSpecs: sameOrganization ? await baseSpecsFor(row.organizationId, row.baseHash) : undefined,
+    ...(legacyTargetRevs && legacyTargetRevs.size > 0 ? { legacyTargetRevs } : {}),
     ctx,
   }
   const restoredId = row.sourceKind === "revert" ? restoredChangeRequestId(row.revertsChangeRequestId ?? null) : null
@@ -789,10 +1061,15 @@ async function planChangeRequest(row: PlanSource, overrides: { decisions?: Confi
     }
     planInput.restore = { created }
   }
+  if (areas[AUTOMATIONS_AREA]) {
+    const imported = await importedAutomationIds(ctx)
+    planInput.preflight = new Map(areas[AUTOMATIONS_AREA].items.flatMap((item) => item.id && imported.has(item.id)
+      ? [[preflightKey(AUTOMATIONS_AREA, item.id), { skip: AUTOMATION_ALREADY_IMPORTED }]] as const : []))
+  }
   let result = buildPlan(planInput)
   if (result.fatalErrors.length === 0) {
     const verdicts = await runPreflight(result.execution, CONFIG_AREAS, ctx)
-    if (verdicts.size > 0) result = buildPlan({ ...planInput, preflight: verdicts })
+    if (verdicts.size > 0) result = buildPlan({ ...planInput, preflight: new Map([...planInput.preflight ?? [], ...verdicts]) })
   }
   if (grouped) addAliasProvenance(result.plan, grouped.provenance)
   const refTargets = planRefTargets(result.plan, { scope, targetItems, members: directory.names, visibleAreas: access.visibleAreas })
@@ -802,15 +1079,6 @@ async function planChangeRequest(row: PlanSource, overrides: { decisions?: Confi
   }
   if (restoredId) result.plan.issues.push(...await restoreIssues(row.organizationId, restoredId, areas))
   return { plan: result.plan, execution: result.execution, fatal: result.fatalErrors, ctx }
-}
-
-function currentApprovals(row: Pick<ConfigChangeRequestRow, "approvals" | "approvedPlanHash" | "planHash">): ConfigChangeRequestApproval[] {
-  return row.planHash && row.approvedPlanHash === row.planHash ? row.approvals : []
-}
-
-function approvalsSatisfied(approvals: readonly ConfigChangeRequestApproval[], settings: ConfigBlobSettings): boolean {
-  const distinct = new Set(approvals.map((approval) => approval.memberId))
-  return distinct.size >= (settings.requireSecondApprover ? 2 : 1)
 }
 
 async function planPatch(row: ConfigChangeRequestRow, planned: Planned | { invalid: string[] }, options: { dropApprovals?: boolean } = {}): Promise<ChangeRequestPatch> {
@@ -867,7 +1135,7 @@ async function replan(row: ConfigChangeRequestRow, caller: ConfigCaller, change:
   const updated = await updateChangeRequest(row.organizationId, row.id, [row.status], { ...change, ...patch })
   if (!updated) throw new ConfigBlobError(409, { error: "change_request_moved_on", message: "This change moved on while you were editing it. Reload and try again." })
   const people = await peopleRedactorFor(row.organizationId, caller)
-  return { changeRequest: await summaryFor(updated, caller), plan: updated.plan ? planFor(updated.plan, caller, people) : updated.plan }
+  return { changeRequest: await summaryFor(updated, caller), plan: updated.plan ? planFor(updated.plan, caller, people, updated.status === "needs_review" || updated.status === "approved") : updated.plan }
 }
 
 async function loadEditable(organizationId: OrganizationId, id: string, caller: ConfigCaller): Promise<ConfigChangeRequestRow> {
@@ -989,7 +1257,7 @@ export async function approveChangeRequest(organizationId: OrganizationId, id: s
   return summaryFor(await approveRow(row, caller, planHash), caller)
 }
 
-export async function requestApply(organizationId: OrganizationId, id: string, caller: ConfigCaller, planHash: string | undefined): Promise<ConfigChangeRequestSummary> {
+export async function requestApply(organizationId: OrganizationId, id: string, caller: ConfigCaller, planHash: string | undefined, options: { heldUntil?: Date } = {}): Promise<ConfigChangeRequestSummary> {
   let row = await loadVisible(organizationId, id, caller)
   if (row.status === "queued" || row.status === "applying") return summaryFor(row, caller)
   if (row.status === "needs_review" && planHash) row = await approveRow(row, caller, planHash)
@@ -1008,7 +1276,7 @@ export async function requestApply(organizationId: OrganizationId, id: string, c
   if (!approvalsSatisfied(currentApprovals(row), settings)) {
     throw new ConfigBlobError(409, { error: "change_request_not_approved", message: "This change needs another approval.", status: row.status })
   }
-  const updated = await updateChangeRequest(organizationId, row.id, ["approved"], { status: "queued", availableAt: new Date(), applyRequestedBy: applyRequest(caller) })
+  const updated = await updateChangeRequest(organizationId, row.id, ["approved"], { status: "queued", availableAt: options.heldUntil ?? new Date(), applyRequestedBy: applyRequest(caller) })
   if (!updated) throw new ConfigBlobError(409, { error: "change_request_moved_on", message: "This change moved on. Reload and try again." })
   return summaryFor(updated, caller)
 }
@@ -1056,6 +1324,17 @@ function revertBlob(snapshot: unknown, afterRevs: Record<string, string>): unkno
   return { ...parsed.data, areas: nestConfigAreas(areas), secrets: undefined }
 }
 
+async function materializeLegacySkillBlobs(organizationId: OrganizationId, blob: ConfigBlob): Promise<void> {
+  const collected = collectConfigSkillFileRefs(blob)
+  if (collected.refs.length === 0) return
+  const presence = await checkSkillFileBlobs(organizationId, collected.refs)
+  if (presence.missing.length === 0) return
+  const legacy = await readLegacyInlineSkillFiles(organizationId, presence.missing)
+  for (const bytes of legacy.values()) {
+    await storeSkillFileBlob(organizationId, bytes)
+  }
+}
+
 export async function revertChangeRequest(org: ConfigOrganization, id: string, caller: ConfigCaller): Promise<ConfigChangeRequestSummary> {
   const row = await loadVisible(org.id, id, caller)
   if (row.status !== "applied" && row.status !== "failed") {
@@ -1071,6 +1350,8 @@ export async function revertChangeRequest(org: ConfigOrganization, id: string, c
     }
   }
   await authorizeWrites(caller, row.areas)
+  const snapshotEnvelope = parseEnvelope(row.beforeSnapshot)
+  if (snapshotEnvelope.ok) await materializeLegacySkillBlobs(org.id, snapshotEnvelope.value.blob)
   const runs = await listApplyRuns(org.id, row.id, db.$primary)
   const afterRevs: Record<string, string> = {}
   for (const run of [...runs].reverse()) Object.assign(afterRevs, run.report.afterRevs ?? {})
@@ -1211,6 +1492,15 @@ function resolveSecretValues(execution: ExecutionPlan, inputs: readonly ConfigSe
     if (value !== null) secrets.set(needed.path, { $secret: needed.path, decision: "value", value })
     else missing.push(`${needed.path}: environment variable ${needed.env ?? "(none)"} is not allowed or not set on this server`)
   }
+  for (const op of execution.ops) {
+    for (const secret of op.secrets) {
+      if (!/(^|\.)(oauthClientSecret|clientSecret)$/.test(secret.field)) continue
+      const resolved = secrets.get(secret.path)
+      if (resolved?.decision === "value" && maskedClientSecret(resolved.value)) {
+        missing.push(`${secret.field}: masked client secret; supply the original value from your secret manager`)
+      }
+    }
+  }
   return { secrets, missing }
 }
 
@@ -1228,14 +1518,7 @@ async function afterRevsOf(ctx: ConfigAreaContext, items: readonly ConfigApplyRe
   return out
 }
 
-export const CONFIG_APPROVAL_MAX_AGE_MS = 24 * 60 * 60 * 1000
-const APPROVAL_EXPIRED_ERROR = "Approval expired: changes are applied within 24 hours of their last approval. Review and approve it again."
 const LEASE_LOST_ERROR = "Another worker took over this apply, so it stopped before its next change. Check the apply report, then fix and upload again, or restore the previous config."
-
-function approvalExpired(approval: ConfigChangeRequestApproval, now = Date.now()): boolean {
-  const at = Date.parse(approval.at)
-  return !Number.isFinite(at) || now - at > CONFIG_APPROVAL_MAX_AGE_MS
-}
 
 async function isRecordedExport(sourceOrgId: string | null, hash: string | null): Promise<boolean> {
   if (!sourceOrgId || !hash) return false
@@ -1246,11 +1529,6 @@ async function isRecordedExport(sourceOrgId: string | null, hash: string | null)
     return false
   }
   return (await findExportByBaseHash(organizationId, hash)) !== null
-}
-
-function applyingApproval(row: ConfigChangeRequestRow): ConfigChangeRequestApproval | null {
-  const approvals = currentApprovals(row)
-  return approvals[approvals.length - 1] ?? null
 }
 
 class ConfigLeaseLostError extends Error {
@@ -1310,25 +1588,19 @@ async function applyExecution(claim: ClaimedChangeRequest): Promise<{ execution:
   return { execution: planned.execution, features: planned.ctx.features }
 }
 
-export async function applyClaimedChangeRequest(claim: ClaimedChangeRequest): Promise<ConfigChangeRequestStatus | null> {
-  const organizationId = claim.organizationId
-  const settings = await getConfigBlobSettings(organizationId)
-  const approval = applyingApproval(claim)
-  if (!approval || !approvalsSatisfied(currentApprovals(claim), settings)) {
-    await releaseClaim(claim, { status: "needs_review", approvals: [], approvedPlanHash: null, errors: ["The approval no longer matches this plan."] })
-    return "needs_review"
-  }
-  if (approvalExpired(approval)) {
-    await releaseClaim(claim, { status: "needs_review", approvals: [], approvedPlanHash: null, applyRequestedBy: null, errors: [APPROVAL_EXPIRED_ERROR] })
-    return "needs_review"
-  }
+export const applyClaimedChangeRequest = createClaimedChangeRequestApplier<ClaimedChangeRequest>({
+  getSettings: getConfigBlobSettings,
+  loadMembership,
+  releaseClaim,
+  applyAsActor: applyClaimedChangeRequestAsActor,
+})
 
-  const actor = await loadActor(organizationId, approval.memberId)
+async function applyClaimedChangeRequestAsActor(claim: ClaimedChangeRequest, approval: ConfigChangeRequestApproval, actor: ConfigActor): Promise<ConfigChangeRequestStatus | null> {
+  const organizationId = claim.organizationId
   const refusal = async (message: string): Promise<ConfigChangeRequestStatus> => {
     await releaseClaim(claim, { status: "failed", errors: [storedError(message)], secretInputs: null })
     return "failed"
   }
-  if (!actor) return refusal("The person who approved this change is no longer a member of the organization.")
   if (approval.apiKeyId && !await apiKeyUsable(approval.apiKeyId)) return refusal("The config token that approved this change was revoked or expired.")
   if (approval.apiKeyId) {
     const token = await getApiKeySessionById(approval.apiKeyId)
@@ -1361,6 +1633,9 @@ export async function applyClaimedChangeRequest(claim: ClaimedChangeRequest): Pr
   if (missing.length > 0) return refusal(`Nothing was applied: ${missing.join("; ")}.`)
 
   const ctx = areaContext(organizationId, { ...actor, apiKeyId: approval.apiKeyId ?? null }, chosen.features)
+  if (claim.sourceInstanceId && claim.sourceOrgId) {
+    ctx.importSource = { instanceId: claim.sourceInstanceId, organizationId: claim.sourceOrgId, changeRequestId: claim.id }
+  }
   const org = await db.$primary.select({ id: OrganizationTable.id, slug: OrganizationTable.slug, name: OrganizationTable.name }).from(OrganizationTable).where(eq(OrganizationTable.id, organizationId)).limit(1)
   const target = org[0]
   if (!target) return refusal("The organization no longer exists.")
@@ -1379,12 +1654,13 @@ export async function applyClaimedChangeRequest(claim: ClaimedChangeRequest): Pr
       items: [...(checked.before.get(key) ?? [])].sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)),
     }))
     const beforeSnapshot = await assembleBlob(target, snapshotAreas, [])
+    await materializeLegacySkillBlobs(organizationId, beforeSnapshot)
     if (!await releaseClaimKeepLease(claim, { beforeSnapshot })) return null
   }
 
   const auditActor: AuditActor = { type: "user", id: actor.userId, memberId: actor.memberId, ...(approval.apiKeyId ? { credentialId: approval.apiKeyId } : {}) }
   const requestedBy = claim.applyRequestedBy ?? { memberId: approval.memberId, at: approval.at, ...(approval.apiKeyId ? { apiKeyId: approval.apiKeyId } : {}) }
-  const requester = requestedBy.memberId === actor.memberId ? actor : await loadActor(organizationId, requestedBy.memberId)
+  const requester = requestedBy.memberId === actor.memberId ? actor : await loadActorIdentity(organizationId, requestedBy.memberId)
   const initiatingActor: AuditActor = requester
     ? { type: "user", id: requester.userId, memberId: requester.memberId, ...(requestedBy.apiKeyId ? { credentialId: requestedBy.apiKeyId } : {}) }
     : auditActor
@@ -1412,6 +1688,14 @@ export async function applyClaimedChangeRequest(claim: ClaimedChangeRequest): Pr
   const names = await loadMemberNames(organizationId, [requestedBy.memberId, actor.memberId])
   const startedAt = new Date()
   const requestedByApiKeyName = requestedBy.apiKeyId ? await apiKeyName(requestedBy.apiKeyId) : null
+  const automationReviewSkips = new Map<string, NonNullable<ConfigApplyReport["automationReviewSkips"]>[number]>()
+  for (const item of claim.plan?.areas.find((area) => area.area === AUTOMATIONS_AREA)?.items ?? []) {
+    if (item.op !== "skip") continue
+    const reason = storedError(item.reasons?.at(-1) ?? "Left out in Review.")
+    const existing = automationReviewSkips.get(reason)
+    if (existing) existing.count++
+    else automationReviewSkips.set(reason, { reason, count: 1, alreadyImported: reason === AUTOMATION_ALREADY_IMPORTED })
+  }
   const baseReport: ConfigApplyReport = {
     runId: "",
     attempt: 0,
@@ -1424,6 +1708,7 @@ export async function applyClaimedChangeRequest(claim: ClaimedChangeRequest): Pr
     failure: null,
     items: pendingReportItems(execution),
     warnings: [],
+    ...(automationReviewSkips.size ? { automationReviewSkips: [...automationReviewSkips.values()] } : {}),
   }
   const runRow = await createApplyRun({
     organizationId,

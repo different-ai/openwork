@@ -5,6 +5,7 @@ import { mergeSnapshotAndLiveMessages } from "../sync/message-merge";
 import { applyRevertCursor, dropDuplicateTurnErrors } from "../sync/transcript-reconcile";
 import { snapshotToUIMessages } from "../sync/usechat-adapter";
 import { parseConnectSkillToken } from "./composer/connect-skill-token";
+import { parsePersonalAgentToken, personalAgentMentionText } from "./composer/personal-agent-token";
 import { parseSessionReferenceToken, sessionReferenceText } from "./composer/session-reference-token";
 import { parseSlashCommandInvocation } from "./composer/slash-command";
 
@@ -148,10 +149,11 @@ export function applyHistorySourceChanges(history: LatestSessionHistory, source:
   if (source === history.source) return history;
   const before = historyIndex(history.source);
   const displayed = historyIndex(history.messages);
+  const keepInsertionAnchors = source.some(({ id }) => !before.has(id) && !displayed.has(id));
   const changes = source.flatMap((message) => {
     const previous = history.source[before.get(message.id) ?? -1];
-    if (sameHistoryValue(message, previous)) return [];
     const current = history.messages[displayed.get(message.id) ?? -1];
+    if (sameHistoryValue(message, previous)) return keepInsertionAnchors && current ? [current] : [];
     return [current ? reconcileHistoryMessage(message, current, previous) : message];
   });
   if (source.length === history.source.length && source.every((message, index) => message.id === history.source[index].id)) {
@@ -200,6 +202,8 @@ export function deriveComposerHistory(messages: readonly UIMessage[]): string[] 
         if (skill && part.text === `/${skill.slug}`) return [token];
         const session = parseSessionReferenceToken(token);
         if (session && part.text === sessionReferenceText(session)) return [token];
+        const personalAgent = parsePersonalAgentToken(token);
+        if (personalAgent && part.text === personalAgentMentionText(personalAgent)) return [token];
         unsafe = true;
       }
       if (parseSlashCommandInvocation(part.text.replace(/\s+/g, " "))) unsafe = true;

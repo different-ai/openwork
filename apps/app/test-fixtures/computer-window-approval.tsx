@@ -5,7 +5,6 @@ import { TooltipProvider } from "../src/components/ui/tooltip"
 import "../src/app/index.css"
 
 async function invoke(command: string, ...args: unknown[]) {
-  if (command === "computerFollow") return null
   const input = command === "computerPresentation" ? { visible: args[1] } : args[0]
   const route = command === "computerPresentation" ? "presentation" : command === "computerInteract" ? "decision" : command === "computerSnapshot" ? "snapshot" : "stop"
   const response = await fetch(`/fixture/${route}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input) })

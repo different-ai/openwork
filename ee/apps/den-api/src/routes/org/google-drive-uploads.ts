@@ -129,12 +129,14 @@ export function registerGoogleDriveUploadRoutes<T extends { Variables: OrgRouteV
     })
   }
   app.post("/v1/capabilities/google-workspace/drive-upload-sessions", describeRoute({
+    "x-mcp": true,
     operationId: "createGoogleDriveUploadSession", tags: ["Capability Sources"],
     summary: "Prepare a resumable Google Drive upload, or a replacement of an existing file's content, for a client with local file transport",
     description: sessionDescription,
     responses: { 200: jsonResponse("Secret upload session; file not yet uploaded.", driveUploadSessionResponseSchema), ...responseErrors },
   }), orgMemberRoute(), jsonValidator(driveUploadSessionBodySchema), async (c) => handler(c, c.req.valid("json")))
   app.post("/v1/direct-uploads/google-workspace/drive-upload-sessions", describeRoute({
+    "x-mcp": false,
     operationId: "prepareHostGoogleDriveUploadSession", tags: ["Direct uploads"],
     summary: "Prepare a Google Drive session for host file transport", description: sessionDescription,
     responses: { 200: jsonResponse("Secret upload session for host transport.", driveUploadSessionResponseSchema), ...responseErrors },

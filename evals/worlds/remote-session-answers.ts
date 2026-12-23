@@ -58,7 +58,8 @@ export async function remoteSessionAnswers(seed: Seed) {
     body: JSON.stringify({
       runnerId: "studio-mac-runner", protocolVersion: 1, supportedExecutionTargets: ["desktop"], appVersion: "0.0.0-proof",
       platform: "darwin", concurrency: 1,
-      capabilities: ["remote_session_v1", "remote_session_control_v1", "remote_session_recovery_v1", "remote_session_answer_v1"],
+      capabilities: ["remote_session_v1", "remote_session_control_v1", "remote_session_recovery_v1", "remote_session_answer_v1",
+        "remote_session_access_v1", "remote_session_choice_v1"],
     }),
   });
   const runnerToken = field(minted.body, "token");
@@ -73,6 +74,8 @@ export async function remoteSessionAnswers(seed: Seed) {
     if (!result.response.ok) throw new Error(`Runner ${path} failed: HTTP ${result.response.status} ${result.text.slice(0, 300)}`);
     return result.body;
   };
+  // Its owner allows tasks from their other devices, as they would in Settings > Devices.
+  await runnerCall("/v1/session-runners/sessions", { access: "created", chosen: true, sessions: [] }, "PUT");
   await runnerCall("/v1/session-runners/inventory", {
     computer: { label: COMPUTER, platform: "darwin", appVersion: "0.0.0-proof" },
     workspaces: [{ workspaceId: WORKSPACE, name: "Release", active: true, engine: "v2", defaultModel: null, models: [] }],
@@ -117,21 +120,26 @@ export async function remoteSessionAnswers(seed: Seed) {
   }] };
   let clock = Date.now();
   const report = (body: Record<string, unknown>) => runnerCall(`/v1/remote-session-commands/${commandId}/session`, { engine: "v2", messageCount: 2, ...body, observedAt: ++clock });
-  await report({ status: "waiting", waitingFor: "question", pending: question });
+  await report({ status: "running", waitingFor: null, pending: null, messageCount: 1 });
 
   const permission = { kind: "permission", requestId: "per_publish", title: "Run a command", detail: "Publish the draft release",
     command: "gh release create v2.4.0 --draft --notes-file release-notes.md" };
   const answers: Answer[] = [];
-  let pending: typeof question | typeof permission | null = question;
+  let pending: typeof question | typeof permission | null = null;
+  // Between two of its checks with Den the computer takes nothing: not a read, not an answer.
+  let checking = true;
+  let requestsTaken = 0;
+  // A request answered on that computer itself is gone there before this screen hears of it.
+  let answeredThere: string | null = null;
   let branch = "dev";
   let done = "";
   const transcript = () => ({
-    title: TITLE, status: pending ? "waiting" : "idle", waitingFor: pending?.kind ?? null, lastError: null, historyScope: "full",
-    messageCount: pending ? 2 : 3, from: "end", nextCursor: null, pending,
+    title: TITLE, status: pending ? "waiting" : done ? "idle" : "running", waitingFor: pending?.kind ?? null, lastError: null, historyScope: "full",
+    messageCount: done ? 3 : pending ? 2 : 1, from: "end", nextCursor: null, pending,
     messages: [
       { id: "msg_task", role: "user", createdAt: 1, text: "Draft the release notes from the merged pull requests.", truncated: false, toolCalls: [], error: null },
-      { id: "msg_ask", role: "assistant", createdAt: 2, text: "I found 14 merged pull requests. Which branch should the notes cover?", truncated: false, toolCalls: [], error: null },
-      ...(pending ? [] : [{ id: "msg_done", role: "assistant", createdAt: 3, text: done, truncated: false, toolCalls: [], error: null }]),
+      ...(pending || done ? [{ id: "msg_ask", role: "assistant", createdAt: 2, text: "I found 14 merged pull requests. Which branch should the notes cover?", truncated: false, toolCalls: [], error: null }] : []),
+      ...(done ? [{ id: "msg_done", role: "assistant", createdAt: 3, text: done, truncated: false, toolCalls: [], error: null }] : []),
     ],
   });
   // The other computer's request loop: one request at a time, as a desktop runner works.
@@ -140,19 +148,24 @@ export async function remoteSessionAnswers(seed: Seed) {
   void (async () => {
     while (Date.now() < stopAt) {
       try {
+        if (!checking) {
+          await new Promise((resolve) => setTimeout(resolve, 50).unref());
+          continue;
+        }
         const listed = await runnerCall("/v1/remote-session-requests/pending");
         const items = field(listed, "items");
         const item = Array.isArray(items) ? items[0] : undefined;
         const requestId = field(item, "requestId");
         if (typeof requestId === "string") {
           const claimed = await runnerCall(`/v1/remote-session-requests/${requestId}/claim`, {});
+          requestsTaken += 1;
           const assignment = field(claimed, "assignment");
           const action = field(assignment, "action");
           const input = field(assignment, "input");
           if (action === "read") {
             await runnerCall(`/v1/remote-session-requests/${requestId}/complete`, { status: "done", outcome: { action: "read", result: transcript() } });
           } else if (action === "answer" && isRecord(input) && typeof input.requestId === "string") {
-            if (!pending || input.requestId !== pending.requestId) {
+            if (!pending || input.requestId !== pending.requestId || input.requestId === answeredThere) {
               await runnerCall(`/v1/remote-session-requests/${requestId}/complete`, { status: "failed", error: { code: "stale_request", message: "That question is no longer pending. Read the task again." } });
             } else {
               const answer: Answer = input.kind === "question" && Array.isArray(input.answers)
@@ -204,5 +217,26 @@ export async function remoteSessionAnswers(seed: Seed) {
     question: question.questions[0],
     /** What the other computer received from the person. */
     answers: () => [...answers],
+    permission,
+    /** The task works a few seconds more, then reaches its question; resolves when Den has the computer's report. */
+    async askQuestion() {
+      await new Promise((resolve) => setTimeout(resolve, 3_000).unref());
+      pending = question;
+      await report({ status: "waiting", waitingFor: "question", pending: question });
+      return Date.now();
+    },
+    /** The computer is between two checks with Den (false), or checking again (true). */
+    setChecking(value: boolean) { checking = value; },
+    /** How many requests (reads and answers) the computer has taken from Den so far. */
+    requestsTaken: () => requestsTaken,
+    /** Someone answers the open request on that computer itself; this screen has not heard yet. */
+    answerOnThatComputer() { answeredThere = pending?.requestId ?? null; },
+    /** The computer reports what its own answer led to. */
+    async reportDecidedThere() {
+      pending = null;
+      done = `Release notes drafted from ${branch}; publishing was decided on ${COMPUTER}.`;
+      await report({ status: "idle", waitingFor: null, pending: null, messageCount: 3, finalText: done });
+      return done;
+    },
   };
 }

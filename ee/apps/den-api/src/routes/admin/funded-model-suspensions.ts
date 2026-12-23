@@ -18,10 +18,10 @@ const mutationResponses = { ...responses, 404: { description: "Account or suspen
 const tags = ["Admin"]
 const path = "/v1/admin/users/:userId/funded-model-suspensions"
 export function registerFundedModelSuspensions<T extends { Variables: AuthContextVariables }>(app: Hono<T>) {
-  app.get(path, describeRoute({ tags, summary: "Inspect funded model suspensions for an account",
+  app.get(path, describeRoute({ "x-mcp": false, tags, summary: "Inspect funded model suspensions for an account",
     description: "Returns active suspension status across organizations and recent operator decisions.", responses }),
     adminRoute(), paramValidator(params), async c => c.json(await fundedSuspensionStatus(c.req.valid("param").userId), 200, { "cache-control": "no-store" }))
-  app.post(path, describeRoute({ tags, summary: "Suspend funded model access across organizations",
+  app.post(path, describeRoute({ "x-mcp": false, tags, summary: "Suspend funded model access across organizations",
     description: "Record an explicit provider request against the confirmed OpenWork user. Repeating the same reference preserves the original decision.", responses: mutationResponses }),
     adminRoute(), paramValidator(params), jsonValidator(z.strictObject({ reference: providerCaseId, verified: z.literal("provider_requested_account_suspension") })), async c => {
       const { userId } = c.req.valid("param")
@@ -30,7 +30,7 @@ export function registerFundedModelSuspensions<T extends { Variables: AuthContex
       if (outcome === "conflict") return c.json({ error: "suspension_conflict" }, 409)
       return c.json(await fundedSuspensionStatus(userId), 200, { "cache-control": "no-store" })
     })
-  app.post(path + "/release", describeRoute({ tags, summary: "Release a specific provider-requested suspension",
+  app.post(path + "/release", describeRoute({ "x-mcp": false, tags, summary: "Release a specific provider-requested suspension",
     description: "Record the provider's separate reinstatement reference. Other active restrictions on the account continue to apply.", responses: mutationResponses }),
     adminRoute(), paramValidator(params), jsonValidator(z.strictObject({ reference: providerCaseId, releaseReference: providerCaseId, verified: z.literal("provider_authorized_reinstatement") })), async c => {
       const { userId } = c.req.valid("param")

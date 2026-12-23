@@ -220,12 +220,10 @@ export function assessCloudMcpSubmissionReadiness(input: {
   if (!health.usable) {
     return { ready: false, health, issue: failureIssue(health) };
   }
-  if (
-    health.engine.status !== "connected" ||
-    !health.tools.direct.checked ||
-    !hasEvery(health.tools.direct.present, REQUIRED_DIRECT_TOOL_IDS) ||
-    health.tools.direct.missing.length > 0
-  ) {
+  const directToolsReady = health.tools.direct.checked
+    ? hasEvery(health.tools.direct.present, REQUIRED_DIRECT_TOOL_IDS) && health.tools.direct.missing.length === 0
+    : hasEvery(health.tools.present, REQUIRED_PROJECTED_TOOL_IDS) && health.tools.missing.length === 0;
+  if (health.engine.status !== "connected" || !directToolsReady) {
     return {
       ready: false,
       health,

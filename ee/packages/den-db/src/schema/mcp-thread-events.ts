@@ -33,9 +33,13 @@ export const McpEventSubscriptionTable = mysqlTable("mcp_event_subscription", {
   model: varchar("model", { length: 512 }).notNull(),
   scopes: compatJsonColumn<string[]>("scopes").notNull(),
   status: varchar("status", { length: 16 }).notNull(),
+  delivery: varchar("delivery", { length: 16 }).notNull().default("webhook"),
+  nextPollAt: timestamp("next_poll_at", { fsp: 3 }),
+  pollIntervalMs: int("poll_interval_ms"),
+  pollFailures: int("poll_failures").notNull().default(0),
   expiresAt: timestamp("expires_at", { fsp: 3 }).notNull(),
   createdAt: timestamp("created_at", { fsp: 3 }).notNull().defaultNow(),
-}, (t) => [index("mcp_event_subscription_thread").on(t.organizationId, t.memberId, t.sessionId), index("mcp_event_subscription_expiry").on(t.status, t.expiresAt)])
+}, (t) => [index("mcp_event_subscription_thread").on(t.organizationId, t.memberId, t.sessionId), index("mcp_event_subscription_expiry").on(t.status, t.expiresAt), index("mcp_event_subscription_poll").on(t.delivery, t.nextPollAt)])
 
 /** Receipt id is SHA-256(subscription id, event id); it is also the runner's idempotent message id. */
 export const McpEventReceiptTable = mysqlTable("mcp_event_receipt", {
@@ -67,13 +71,20 @@ export const McpNativeSubscriptionTable = mysqlTable("mcp_native_subscription", 
   verificationToken: varchar("verification_token", { length: 48 }),
   verificationUntil: timestamp("verification_until", { fsp: 3 }),
   threadWatchId: varchar("thread_watch_id", { length: 64 }),
+  connectionId: denTypeIdColumn("externalMcpConnection", "connection_id"),
+  upstreamName: varchar("upstream_name", { length: 256 }),
+  upstreamId: varchar("upstream_id", { length: 64 }),
+  upstreamSecret: encryptedTextColumn("upstream_secret"),
+  upstreamRemoteId: varchar("upstream_remote_id", { length: 512 }),
+  upstreamExpiresAt: timestamp("upstream_expires_at", { fsp: 3 }),
+  scopes: compatJsonColumn<string[]>("scopes"),
   observation: varchar("observation", { length: 64 }).notNull(),
   sequence: int("sequence").notNull().default(0),
   status: varchar("status", { length: 16 }).notNull(),
   expiresAt: timestamp("expires_at", { fsp: 3 }).notNull(),
   availableAt: timestamp("available_at", { fsp: 3 }).notNull().defaultNow(),
   createdAt: timestamp("created_at", { fsp: 3 }).notNull().defaultNow(),
-}, (t) => [uniqueIndex("mcp_native_subscription_identity").on(t.identity), index("mcp_native_subscription_queue").on(t.status, t.availableAt)])
+}, (t) => [uniqueIndex("mcp_native_subscription_identity").on(t.identity), uniqueIndex("mcp_native_subscription_upstream").on(t.upstreamId), index("mcp_native_subscription_queue").on(t.status, t.availableAt)])
 
 export const McpNativeDeliveryTable = mysqlTable("mcp_native_delivery", {
   id: varchar("id", { length: 64 }).notNull().primaryKey(),

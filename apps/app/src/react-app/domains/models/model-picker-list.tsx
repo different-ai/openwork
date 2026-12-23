@@ -1,14 +1,13 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
-import { Building, Check, Cloud, Laptop, Lock, Pin, PinOff, Sparkles } from "lucide-react";
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { Building, Check, Cloud, Headphones, Laptop, Lock, Pin, PinOff, Sparkles, Video } from "lucide-react";
 import type { ModelOption, ModelRef } from "@/app/types";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ActionContextMenu } from "@/components/ui/action-context-menu";
 import { ProviderIcon } from "@/react-app/design-system/provider-icon";
 import { AutoPickerRecovery, useObservedAutoAccessSnapshot } from "@/react-app/domains/cloud/auto-access-ui";
 import { freeAutoSwitchedOff } from "@/app/lib/inference-access";
-import { markFeatureUsed } from "@/app/lib/den";
-import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { MenuAction } from "@/components/ui/action-menu-model";
 import { Command, CommandCollection, CommandGroup, CommandGroupLabel, CommandHeader, CommandInput, CommandItem, CommandList, CommandPanel } from "@/components/ui/command";
@@ -18,6 +17,7 @@ import { PickerNotice } from "./picker-notice";
 import { resolveSearchIntent, searchIntentSummary, searchIntentTag, searchModels } from "./model-search";
 import { useModelShortcutsStore } from "@/react-app/domains/shortcuts/model-shortcuts-store";
 import { formatChord, resolveShortcutOs } from "@/react-app/domains/shortcuts/shortcut-keys";
+import { ModelPickerMediaContext } from "@/react-app/kernel/model-picker-media";
 
 export function ModelSourceIcon({ model }: { model: ModelRef & { source?: ModelOption["source"] } }) {
   const source = modelSource(model);
@@ -43,6 +43,11 @@ function ModelLoadingRows({ rows = 3, label = "Loading models", still = false }:
   </div>;
 }
 
+export type ModelPickerListCatalogState = ModelPickerCatalogState & {
+  emptyMessage?: string;
+  errorMessage?: string;
+};
+
 export type ModelPickerListProps = {
   options: readonly ModelOption[];
   current: ModelRef;
@@ -54,7 +59,7 @@ export type ModelPickerListProps = {
   leading?: ReactNode;
   searchInputRef?: Ref<HTMLInputElement>;
   autoFocusSearch?: boolean;
-  catalogState?: ModelPickerCatalogState;
+  catalogState?: ModelPickerListCatalogState;
   retainedSelection?: RetainedModelSelection;
   onConnectProvider?: () => void;
   onOpenProviderSettings?: () => void;
@@ -85,6 +90,7 @@ function menuChord(label: string, chord: string) {
 function ModelPickerRows({ options, current, query, onQueryChange, onSelect, focusAlternative = false, footer, leading, searchInputRef, autoFocusSearch = true,
   catalogState, retainedSelection, onConnectProvider, onOpenProviderSettings, onSetWorkspaceDefault, currentBehaviorValue, openWorkModelsSyncing, onReloadWorkspace,
 }: ModelPickerListProps) {
+  const mediaCapabilities = useContext(ModelPickerMediaContext);
   const favorites = useModelCollectionsStore((state) => state.favorites);
   const recent = useModelCollectionsStore((state) => state.recent);
   const modelShortcuts = useModelShortcutsStore((state) => state.shortcuts);
@@ -93,7 +99,6 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
     return new Map(modelShortcuts.map((shortcut) => [modelRefKey({ providerID: shortcut.action.providerID, modelID: shortcut.action.modelID }), formatChord(shortcut.keys, os)]));
   }, [modelShortcuts]);
   const searching = query.trim().length > 0;
-  const providerFilterSyncFix = useDesktopFeature("providerFilterSyncFix");
   const [providerId, setProviderId] = useState("");
   const providers = useMemo(() => {
     const available = options.filter((option) => !option.disabled);
@@ -106,17 +111,13 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
       label: provider.source && listed.some((other) => other.id !== provider.id && other.name === provider.name) ? `${provider.name} · ${provider.source}` : provider.name,
     })).sort((a, b) => a.label.localeCompare(b.label));
   }, [options]);
-  const selectedProvider = providerFilterSyncFix ? providers.find((provider) => provider.id === providerId) : undefined;
+  const selectedProvider = providers.find((provider) => provider.id === providerId);
   const scopedOptions = useMemo(() => {
-    if (!providerFilterSyncFix) return options;
     const labels = new Map(providers.filter((provider) => provider.label !== provider.name).map((provider) => [provider.id, provider.label]));
     const scoped = selectedProvider ? options.filter((option) => option.providerID === selectedProvider.id) : options;
     return labels.size ? scoped.map((option) => labels.has(option.providerID) ? { ...option, description: labels.get(option.providerID) } : option) : scoped;
-  }, [options, providers, selectedProvider, providerFilterSyncFix]);
-  const search = useMemo(() => searching ? searchModels(scopedOptions, query, { providerFilterSyncFix }) : null, [searching, scopedOptions, query, providerFilterSyncFix]);
-  useEffect(() => {
-    if (searching && providerFilterSyncFix) markFeatureUsed("providerFilterSyncFix");
-  }, [searching, providerFilterSyncFix]);
+  }, [options, providers, selectedProvider]);
+  const search = useMemo(() => searching ? searchModels(scopedOptions, query) : null, [searching, scopedOptions, query]);
   const groups: ModelGroup[] = search
     ? search.matches.length ? [{ value: SEARCH_GROUP, items: search.matches.map((match) => match.option) }] : []
     : modelGroups(scopedOptions, favorites, recent, query);
@@ -149,7 +150,7 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
     onQueryChange("");
     root.current?.querySelector<HTMLInputElement>('[aria-label="Search all models"]')?.focus({ preventScroll: true });
   };
-  const providerRecovery = providerFilterSyncFix && search?.modelWords.length && (search.providerQuery || selectedProvider)
+  const providerRecovery = search?.modelWords.length && (search.providerQuery || selectedProvider)
     ? { query: search.providerQuery ?? "", label: search.provider?.label ?? selectedProvider?.label } : undefined;
   const retry = async () => {
     if (!catalogState?.onRetry || retryBusy) return;
@@ -162,7 +163,8 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
   const hasOptions = options.some((option) => !option.disabled);
   const loading = catalogState?.state === "loading";
   const failed = catalogState?.state === "error" || retryFailed;
-  const empty = !loading && !hasOptions && !query.trim() && !failed;
+  const emptyMessage = !loading && !hasOptions && !failed ? catalogState?.emptyMessage : undefined;
+  const empty = !loading && !hasOptions && !query.trim() && !failed && !emptyMessage;
   const retained = retainedSelection && modelRefKey(retainedSelection.model) === modelRefKey(current)
     && !options.some((option) => modelRefKey(option) === modelRefKey(current) && !option.disabled) ? retainedSelection : undefined;
   const retainedCopy = retained ? retainedModelCopy(retained.reason) : null;
@@ -185,7 +187,7 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
   }}>
     <Command items={groups} filter={null} value={query} onValueChange={onQueryChange}>
       <CommandHeader className={leading ? "flex items-center gap-0" : undefined}>{leading}<CommandInput ref={searchInputRef} autoFocus={autoFocusSearch} aria-label="Search all models" placeholder="Search models…" className="h-8 text-base sm:text-base md:text-base lg:text-sm" /></CommandHeader>
-      {providerFilterSyncFix && providers.length > 1 ? <div className="border-b border-border px-2 py-1">
+      {providers.length > 1 ? <div className="border-b border-border px-2 py-1">
         <Select value={selectedProvider?.id ?? ""} onValueChange={(value) => { setProviderId(value ?? ""); onQueryChange(""); }}>
           <SelectTrigger aria-label="Filter models by provider" size="sm" className="w-full rounded-md border-0 bg-transparent px-2 font-normal shadow-none">
             <SelectValue>{selectedProvider?.label ?? "All providers"}</SelectValue>
@@ -214,8 +216,8 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
           {[providerMiss ? (search.modelWords.length ? `No “${search.modelWords.join(" ")}” on ${providerMiss.label}. Showing other providers.` : `${providerMiss.label} has no models here.`) : null,
             searchIntentSummary(search.intent)].filter(Boolean).join(" ")}
         </p> : null}
-        {!loading && groups.length === 0 && query.trim() ? <div role="status" className="flex flex-col items-center gap-1 px-4 py-7 text-center text-sm">
-          <p>No models match “{query.trim()}”</p><p className="text-muted-foreground">{providerFilterSyncFix ? "Try another model name or provider." : providerMiss ? `${providerMiss.label} isn't connected in this workspace.` : "Try a shorter name, or search by provider."}</p>
+        {!loading && !emptyMessage && !(failed && catalogState?.errorMessage) && groups.length === 0 && query.trim() ? <div role="status" className="flex flex-col items-center gap-1 px-4 py-7 text-center text-sm">
+          <p>No models match “{query.trim()}”</p><p className="text-muted-foreground">Try another model name or provider.</p>
           <Button size="sm" variant="outline" className="mt-2" onClick={providerRecovery ? () => onQueryChange(providerRecovery.query) : clearSearch}>{providerRecovery ? `Show all ${providerRecovery.label} models` : "Clear search"}</Button>
         </div> : null}
         {empty ? <div role="status" className="flex flex-col items-center gap-1 px-4 py-7 text-center text-sm" data-testid="model-catalog-empty">
@@ -234,6 +236,10 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
               const meta = isAutoRouterModel(option) ? subtitle
                 : [MIXED_GROUPS.has(group.value) ? option.description?.trim() : null, modelStateLabel(option),
                   active && failed ? "Availability not verified" : null].filter(Boolean).join(" · ");
+              const media = blocked || option.gatewayAuthorization ? undefined : mediaCapabilities.get(key);
+              const audio = Boolean(media?.audio.length);
+              const video = Boolean(media?.video.length);
+              const mediaLabel = audio && video ? "Accepts audio and video" : audio ? "Accepts audio" : video ? "Accepts video" : undefined;
               const applies = search ? searchIntentTag(option, search.intent) : null;
               const pinLabel = pinned.has(key) ? "Unpin" : "Pin to top";
               const actions: MenuAction[] = [
@@ -246,6 +252,7 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
                 value={`${group.value}:${key} ${name} ${subtitle}`} disabled={blocked}
                 data-model-key={key} data-checked={active} data-testid={`model-option-${option.providerID}-${option.modelID}`}
                 aria-label={`${name}, ${subtitle}, ${MODEL_SOURCE_LABELS[modelSource(option)]}${active ? ", current model" : ""}`}
+                aria-description={mediaLabel}
                 tabIndex={blocked ? -1 : 0} className="group/model min-h-9 gap-2.5 rounded-lg px-2 py-1.5 text-sm data-disabled:opacity-55"
                 onFocus={() => setHighlighted(option)} onClick={() => select(option)}
                 onKeyDown={(event) => { if (event.key === "Enter" && event.target === event.currentTarget) { event.preventDefault(); select(option); } }}
@@ -255,6 +262,13 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
                   <span className={`block truncate${active ? " font-medium" : ""}`} title={name}>{name}</span>
                   {meta ? <span className="block truncate text-xs text-muted-foreground" title={meta}>{meta}</span> : null}
                 </span>
+                {mediaLabel ? <Tooltip>
+                  <TooltipTrigger render={<span />} data-model-input-capabilities className="inline-flex shrink-0 items-center gap-1 text-muted-foreground opacity-0 transition-opacity duration-150 group-hover/model:opacity-70 group-focus-visible/model:opacity-70 motion-reduce:transition-none">
+                    {audio ? <Headphones aria-hidden="true" className="size-4" strokeWidth={1.5} /> : null}
+                    {video ? <Video aria-hidden="true" className="size-4" strokeWidth={1.5} /> : null}
+                  </TooltipTrigger>
+                  <TooltipContent>{mediaLabel}</TooltipContent>
+                </Tooltip> : null}
                 {applies ? <span data-testid="model-search-applies" className="shrink-0 text-xs text-muted-foreground">{applies}</span> : null}
                 {shortcutLabels.get(key) ? <kbd data-testid="model-shortcut-key" className="shrink-0 rounded border border-border/70 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted-foreground">{shortcutLabels.get(key)}</kbd> : null}
                 <span className="flex size-6 shrink-0 items-center justify-center">{!fixed && !blocked ? <Button type="button" variant="ghost" size="icon-sm" aria-label={`${pinLabel}: ${name}`} title={pinLabel}
@@ -272,7 +286,10 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
         {failed && !verified && hasOptions && !query.trim() ? <ModelLoadingRows rows={2} label="Other models not loaded" still /> : null}
       </CommandPanel>
       {failed ? <PickerNotice tone={verified ? "neutral" : "error"} role="alert" testId="model-catalog-error" action={<Button size="sm" variant="outline" disabled={!catalogState?.onRetry || retryBusy || catalogState.refreshing} onClick={() => void retry()}>Retry</Button>}>
-        {verified ? <>Showing models from <time dateTime={verified.toISOString()}>{verified.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}</time>. Couldn’t refresh just now.</> : hasOptions ? "Couldn’t load the rest of your models. Pinned models still work." : "Couldn’t load your models. Try again."}
+        {catalogState?.errorMessage ?? (verified ? <>Showing models from <time dateTime={verified.toISOString()}>{verified.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}</time>. Couldn’t refresh just now.</> : hasOptions ? "Couldn’t load the rest of your models. Pinned models still work." : "Couldn’t load your models. Try again.")}
+      </PickerNotice> : null}
+      {emptyMessage ? <PickerNotice testId="model-catalog-empty" action={catalogState?.onRetry ? <Button size="sm" variant="outline" disabled={retryBusy || catalogState.refreshing} onClick={() => void retry()}>Check again</Button> : null}>
+        {emptyMessage}
       </PickerNotice> : null}
       {retainedCopy && !query.trim() ? <PickerNotice action={<>
         {retained?.reason === "unavailable" && catalogState?.onRetry ? <Button size="sm" variant="outline" disabled={retryBusy || catalogState.refreshing} onClick={() => void retry()}>Refresh</Button> : null}

@@ -9,8 +9,8 @@ import { organizationFeatureEnabled } from "../../features.js"
 import { appLogger } from "../../observability/logger.js"
 import { slackClient } from "../../slack-assistant/protocol.js"
 import { resolveSlackActor, type InstallationRow } from "../../slack-assistant/repository.js"
-import { decideCloudCodingApproval, getCloudCodingApproval } from "../gateway/approvals.js"
-import { recordGatewayEvent } from "../gateway/audit.js"
+import { getCloudCodingApproval } from "../gateway/approvals.js"
+import { decideAndSyncCloudCodingApproval } from "../gateway/service.js"
 import { refreshCloudCodingSlackNotice } from "./notices.js"
 import { slackRequester } from "./messages.js"
 
@@ -44,8 +44,7 @@ export async function handleCloudCodingSlackAction(c: Context, installation: Ins
   }
   const capture = auditChangeCapture(c)
   const scope = { organizationId: actor.organizationId, memberId: actor.memberId }
-  const result = await decideCloudCodingApproval(scope, approvalId, click.decision, (tx, row) =>
-    recordGatewayEvent(tx, capture, click.decision === "allow_once" ? "cloud_coding.push.approved" : "cloud_coding.push.denied", row))
+  const result = await decideAndSyncCloudCodingApproval(scope, approvalId, click.decision, capture)
   if (result === "not_pending") {
     const current = await getCloudCodingApproval(scope, approvalId)
     const status = current?.status

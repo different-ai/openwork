@@ -1,9 +1,8 @@
 import { expect, jest, test } from "bun:test";
-import { registerRetiredErrorFence, startSyncStreamLifecycle, type SyncStreamPhase } from "../src/react-app/domains/session/sync/sync-stream-lifecycle";
+import { startSyncStreamLifecycle, type SyncStreamPhase } from "../src/react-app/domains/session/sync/sync-stream-lifecycle";
 
 test("a watchdog-aborted subscription cannot retire its replacement", async () => {
   jest.useFakeTimers();
-  const unregisterFence = registerRetiredErrorFence(() => true);
   const first = Promise.withResolvers<AsyncIterable<unknown>>();
   const second = Promise.withResolvers<AsyncIterable<unknown>>();
   const releaseStream = Promise.withResolvers<void>();
@@ -42,7 +41,6 @@ test("a watchdog-aborted subscription cannot retire its replacement", async () =
     expect(subscriptions.map((signal) => signal.aborted)).toEqual([true, true]);
   } finally {
     lifecycle.dispose();
-    unregisterFence();
     releaseStream.resolve();
     jest.useRealTimers();
   }

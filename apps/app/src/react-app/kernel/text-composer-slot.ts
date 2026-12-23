@@ -27,8 +27,23 @@ export type TextComposerConversationMentions = {
 };
 
 export type TextComposerProps = {
+  images?: {
+    items: readonly { id: string; name: string; url: string }[];
+    busy: boolean;
+    error?: string;
+    onAdd: (files: File[]) => void;
+    onRemove: (id: string) => void;
+  };
+  scope?: string;
+  tools?: {
+    loading: boolean;
+    skills: readonly { title: string; description: string; granted: boolean }[];
+    connections: readonly { name: string; blocked: boolean; lockedByOrganization: boolean }[];
+    onManage: (section: "skills" | "connectors") => void;
+  };
   label: string;
   draft: string;
+  focusRequest?: number;
   onDraftChange: (draft: string) => void;
   onSend: () => void | Promise<void>;
   disabled: boolean;

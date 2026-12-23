@@ -31,6 +31,9 @@ export type AgentMcpMember = AgentMcpAudience
 
 export type ScopedAgentMcpHttpHandlers = {
   fetch: (audience: AgentMcpAudience, request: Request, server: McpServer) => Promise<Response>
+  listen: (audience: AgentMcpAudience, request: Request, server: McpServer, id: string | number | null) => Promise<Response>
+  draining: () => boolean
+  closeSubscriptions: () => Promise<void>
   notify: {
     toolsChanged: (member: AgentMcpMember) => void
     resourcesChanged: (member: AgentMcpMember) => void
@@ -94,35 +97,63 @@ class ScopedAgentMcpEventBus implements ServerEventBus {
   }
 }
 
+export function subscriptionsDrainingResponse(id: string | number | null): Response {
+  return Response.json({
+    jsonrpc: "2.0",
+    id,
+    error: {
+      code: -32000,
+      message: "Den is restarting. Open the subscription again to keep receiving list changes.",
+    },
+  }, { status: 503, headers: { "content-type": "application/json", "retry-after": "1" } })
+}
+
 export function createScopedAgentMcpHttpHandlers(
   onerror?: (error: Error) => void,
 ): ScopedAgentMcpHttpHandlers {
   const bus = new ScopedAgentMcpEventBus(onerror)
   const requestServer = new AsyncLocalStorage<McpServer>()
-  const handler = createMcpHandler(() => {
+  let draining = false
+  const serverFactory = () => {
     const server = requestServer.getStore()
     if (!server) throw new Error("Agent MCP request server was not prepared.")
     return server
-  }, {
-    legacy: "stateless",
+  }
+  const options = {
+    legacy: "stateless" as const,
     onerror,
     bus,
     maxRequestBodySize: AGENT_MCP_MAX_REQUEST_BYTES,
-  })
+  }
+  const execution = createMcpHandler(serverFactory, { ...options, maxSubscriptions: 0 })
+  const subscriptions = createMcpHandler(serverFactory, options)
 
   const notify: ScopedAgentMcpHttpHandlers["notify"] = {
     toolsChanged(member) {
-      bus.publishTo({ memberKey: memberKey(member) }, () => handler.notify.toolsChanged())
+      bus.publishTo({ memberKey: memberKey(member) }, () => execution.notify.toolsChanged())
     },
     resourcesChanged(member) {
-      bus.publishTo({ memberKey: memberKey(member) }, () => handler.notify.resourcesChanged())
+      bus.publishTo({ memberKey: memberKey(member) }, () => execution.notify.resourcesChanged())
     },
   }
   return {
     fetch(audience, request, server) {
-      return bus.run(audience, () => requestServer.run(server, () => handler.fetch(request)))
+      return bus.run(audience, () => requestServer.run(server, () => execution.fetch(request)))
+    },
+    async listen(audience, request, server, id) {
+      if (draining) return subscriptionsDrainingResponse(id)
+      const response = await bus.run(audience, () => requestServer.run(server, () => subscriptions.fetch(request)))
+      if (draining) await subscriptions.close()
+      return response
+    },
+    draining: () => draining,
+    async closeSubscriptions() {
+      draining = true
+      await subscriptions.close()
     },
     notify,
-    close: () => handler.close(),
+    async close() {
+      await Promise.all([execution.close(), subscriptions.close()])
+    },
   }
 }

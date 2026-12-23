@@ -2,6 +2,7 @@ import { libraryConnectorLink, myAgentLink } from "../agent-links.js"
 import { markFeaturesUsed } from "../feature-usage.js"
 import { assertFundedUserAllowed } from "../openai-safety/account-suspensions.js"
 import { env } from "../env.js"
+import { resolveExperiencePreference } from "../model-preferences/resolve.js"
 import { appLogger } from "../observability/logger.js"
 import { readMemberGmailArrivals, readMemberGoogleCalendar } from "../routes/org/google-workspace.js"
 import { organizationCloudModel } from "../workbot/model.js"
@@ -51,7 +52,7 @@ export function defaultAgentWakeDeps(): AgentBriefWakeDeps {
     teamPolicy: async (member) => teamAgentPolicy(await resolveMemberTeamAgent(member)),
     user: activeMemberUser,
     calendar: readMemberGoogleCalendar,
-    model: (actor) => organizationCloudModel(actor),
+    model: async (actor) => (await resolveExperiencePreference(actor, "workbot"))?.model ?? organizationCloudModel(actor),
     sessionId: agentSessionId,
     messageId: agentMessageId,
     told: toldAgentItems,
@@ -74,7 +75,6 @@ export function defaultAgentWakeDeps(): AgentBriefWakeDeps {
     requestedChecks: readAgentCheckRequests,
     checkGate: async ({ organizationId, memberId, userId }) => {
       if (!(await agentCheckGateAllowed(organizationId, userId))) return null
-      markFeaturesUsed({ organizationId, memberId, keys: ["workbotAgentCheckGate"] })
       return {
         mail: (input) => readMemberGmailArrivals({ organizationId, orgMembershipId: memberId, ...input }),
         model: checkGateModel ? async (request, skipAt) => {
@@ -83,9 +83,8 @@ export function defaultAgentWakeDeps(): AgentBriefWakeDeps {
         } : null,
       }
     },
-    sendCheck: async ({ organizationId, memberId, userId }) => {
+    sendCheck: async ({ organizationId, userId }) => {
       if (!sendCheck || !(await agentSendCheckAllowed(organizationId, userId))) return null
-      markFeaturesUsed({ organizationId, memberId, keys: ["workbotAgentSendCheck"] })
       return async (input) => {
         await assertFundedUserAllowed(userId)
         return sendCheck(input)

@@ -1,4 +1,5 @@
 import type { ConnectLinkVerifyFailure, ConnectLinkVerifyResult } from "./connect-link.js";
+import type { PrivateValueLayerId, PrivateValueMemberDial, PrivateValueScope } from "./den/private-value-layers.js";
 import type { WorkspaceWire } from "./workspace.js";
 
 export type OpencodeExecutionEnvEntry = {
@@ -202,6 +203,7 @@ export type DesktopBootstrapConfig = {
   enterpriseActivation?: {
     activatedAt: string;
     denBaseUrl: string;
+    denApiBaseUrl?: string | null;
   } | null;
 };
 
@@ -238,6 +240,9 @@ export type OpencodeConfigFile = {
 
 export type UpdaterEnvironment = {
   supported: boolean;
+  managed: boolean;
+  pending: boolean;
+  policySource: "device" | "den" | null;
   reason: string | null;
   executablePath: string | null;
   appBundlePath: string | null;
@@ -281,7 +286,7 @@ export type DesktopFetchInit = {
   redirect?: "error";
   method?: string;
   headers?: Record<string, string>;
-  body?: string;
+  body?: string | Uint8Array<ArrayBuffer>;
   timeoutMs?: number;
   agentContextDiagnostics?: {
     deadlineAtMs: number;
@@ -292,7 +297,7 @@ export type DesktopFetchResult = {
   status: number;
   statusText: string;
   headers: [string, string][];
-  body: string;
+  body: Uint8Array<ArrayBuffer> | ArrayBuffer | string | null;
 };
 
 /**
@@ -338,42 +343,89 @@ export type ComputerRequest = {
   standing?: boolean;
   script?: { app: "applescript" | "jxa" | "blender"; code: string };
   files?: { app: string; names: string[]; site?: string; canRemember?: boolean; save?: boolean };
-  credential?: { site?: string; use?: PrivateValueUse; app?: string; appId?: string; secret?: { label: string; kind: BrowserSecretKind; field: string }; fills?: PrivateValueFill[]; paste?: false; keep?: false };
+  credential?: { decision?: PrivateValueDecision; site?: string; use?: PrivateValueUse; app?: string; appId?: string; secret?: { label: string; kind: BrowserSecretKind; field: string }; fills?: PrivateValueFill[]; paste?: false; keep?: false; everywhere?: true; remember?: true };
 };
 
 /**
- * One field the built-in browser fills with a value the agent never sees: the field's input type, and where the
- * value comes from. `command` is the program and arguments that print it. `ask` is the name under which the person
- * pastes it into the card; `kept` says one pasted earlier is kept for this chat. A command that reads a key from
- * its environment names the variable in `needs`; that key is its own row after the fields, with the variable in
- * `unlock`, the command it is for in `program`, and the name under which the person pastes it in `ask`.
+ * Where private values go other than a page: a program and its arguments, or one https request. A request's
+ * `digest` stands for everything it sends (method, whole address, headers and body, each value still a place), so
+ * an "Always" given to one request covers no other.
  */
 export type PrivateValueUse =
   | { kind: "run"; command: string[] }
-  | { kind: "request"; method: string; url: string; origin: string; seal?: PrivateValueSeal[] };
+  | { kind: "request"; method: string; url: string; origin: string; digest?: string; seal?: PrivateValueSeal[] };
 
 /** A value a request's JSON answer keeps for the chat instead of showing: its name, the path it is taken from, and the one https origin it may later be sent to. */
 export type PrivateValueSeal = { name: string; from: string; for: string };
 
+/**
+ * One field the built-in browser fills with a value the agent never sees: the field's input type, and where the
+ * value comes from. `command` is the program and arguments that print it; `remembered` says the person asked
+ * OpenWork to remember exactly this command as a source. `ask` is the name under which the person pastes it into
+ * the card; `kept` says one pasted earlier is kept for this chat. A command that reads a key from its environment
+ * names the variable in `needs`; that key is its own row after the fields, with the variable in `unlock`, the
+ * command it is for in `program`, and the name under which the person pastes it in `ask`.
+ */
 export type PrivateValueFill =
-  | { field: string; command: string[]; needs?: string; ask?: undefined; kept?: undefined; unlock?: undefined; program?: undefined }
+  | { field: string; command: string[]; needs?: string; remembered?: true; ask?: undefined; kept?: undefined; unlock?: undefined; program?: undefined }
   | { field: string; ask: string; kept?: true; command?: undefined; needs?: undefined; unlock?: undefined; program?: undefined }
   | { unlock: string; program: string; ask: string; kept?: true; field?: undefined; command?: undefined; needs?: undefined };
 
-/** One of the person's own switches for private values, in Settings under Computer use. */
+/** The main process's decision, as shown on the consent card. */
+export type PrivateValueDecision = {
+  title: { secrets: string[]; action: "run" | "send" | "fill"; place: string; field?: string };
+  state: string;
+  offers: Array<{ scope: PrivateValueScope; label: string; covers: string; available: boolean; lockedReason?: string }>;
+  suggested: PrivateValueScope;
+  lock?: string;
+  notice?: { tone: "neutral" | "warning"; text: string };
+  trace: Array<{ layer: PrivateValueLayerId; name: string; text: string; effect: "blocks" | "asks" | "bounds" | "allows" | "passes"; locked?: true; decisive?: true }>;
+  changedBy: string;
+};
+
+/** A value-free record of one chat decision and the action still available. */
+export type PrivateValueReceipt = {
+  id: string; at: number; sessionId: string;
+  state: "used" | "approved" | "blocked" | "declined";
+  secrets: string[]; action: "run" | "send" | "fill"; place: string;
+  by: { layer: PrivateValueLayerId; name: string };
+  decided: string; approval?: PrivateValueScope; automatic: boolean; failed?: true;
+  offer: "stop" | "ask_next_time" | "request_access" | null;
+  done: "stopped" | "asking" | "requested" | null;
+};
+
+/** The secret permissions and recent receipts visible in one chat. */
+export type PrivateValueChatState = {
+  enabled: boolean;
+  keys: Array<{ id: string; secret: string; place: string; by: string; scope: "chat" | "always" | "organization"; uses: number; stoppable: boolean }>;
+  handsOff: { on: boolean; available: boolean; lockedReason?: string };
+  receipts: PrivateValueReceipt[];
+};
+
+/** One of the person's own switches for private values, in Settings under Permissions. */
 export type PrivateValueSwitch = "commands" | "paste" | "keep";
 
 /**
  * What Settings shows about private values. No value is in it. `organization` says what the person's
- * organization set and they cannot change: `blocked`, `limited` to some websites or commands, or `ask` every time.
+ * organization set and they cannot change: `blocked`, `limited` to some websites, commands or programs, or `ask`
+ * every time. Each `always` holds for one chat until OpenWork quits (`chat`) or is kept for the signed-in member
+ * until removed (`always`). `remembered` are the source commands the person asked to remember; none grants
+ * anything.
  */
 export type PrivateValueSettings = {
   enabled: boolean;
   switches: Record<PrivateValueSwitch, boolean>;
-  organization: { fills: "blocked" | "limited" | "ask" | null; commands: "blocked" | "limited" | null; paste: "blocked" | null };
-  always: Array<{ id: string; sessionId: string; site: string; field: string; command?: string; kept?: true; blocked: boolean }>;
+  ask: { dial: PrivateValueMemberDial; max: PrivateValueMemberDial; lockedReason?: string };
+  secrets: Array<{
+    id: string; name: string; source: string; askAnyway?: true;
+    uses: Array<{ id: string; kind: "always" | "chat" | "exact" | "kept" | "remembered" | "organization"; place: string; by: string; at?: number; sessionId?: string; blocked: boolean; removable: boolean }>;
+  }>;
+  activity: Array<{ id: string; at: number; sessionId: string; secret: string; place: string; result: "used" | "declined" | "blocked" | "off" | "failed"; by: string; approval?: PrivateValueScope; automatic: boolean }>;
+  organization: { fills: "blocked" | "limited" | "ask" | null; commands: "blocked" | "limited" | null; runs: "blocked" | "limited" | null; paste: "blocked" | null };
+  always: Array<{ id: string; scope: "chat" | "always"; sessionId: string; site: string; field: string; command?: string; kept?: true; at?: number; blocked: boolean }>;
   kept: Array<{ id: string; sessionId: string; site?: string; program?: string; label: string }>;
-  recent: Array<{ at: number; sessionId: string; site: string; field: string; source: "command" | "paste" | "kept"; program?: string; result: string }>;
+  remembered: Array<{ id: string; label: string; command: string; at: number; blocked: boolean }>;
+  recent: Array<{ at: number; sessionId: string; site: string; field: string; source: "command" | "paste" | "kept"; program?: string; result: string; approval?: "once" | "chat" | "always" }>;
 };
 
 /** What a saved browser secret is: a password, a one-time code, or an API key or token. */
@@ -416,7 +468,7 @@ export type ComputerCrewMember = {
   app: string | null;
   state: "working" | "waiting" | "paused" | "done";
   intent: string | null;
-  frame?: { mimeType: "image/png"; data: string; width: number; height: number };
+  frame?: { mimeType: "image/jpeg"; data: string; width: number; height: number };
 };
 
 /** Settings: the computer every chat uses and whether it is set up. */
@@ -463,7 +515,7 @@ export type ComputerPresentation = {
   mode?: string;
   status?: string;
   canContinue?: boolean;
-  frame?: { sequence: number; capturedAt: number; width: number; height: number; mimeType: "image/png"; data: string };
+  frame?: { sequence: number; capturedAt: number; width: number; height: number; mimeType: "image/jpeg"; data: string };
   inputs: { sequence: number; at: number; action: string; phase: string; x?: number; y?: number }[];
 };
 
@@ -523,7 +575,6 @@ export type DesktopCommandMap = {
   computerDevices: { args: []; result: ComputerDevicesSnapshot };
   desktopDeviceIdentity: { args: []; result: DesktopDeviceIdentity };
   computerPresentation: { args: [sessionId: string, visible: boolean]; result: ComputerPresentation | null };
-  computerFollow: { args: [sessionId: string, watching: boolean]; result: void };
   computerInteract: {
     args: [input: { sessionId: string; id: string; action: "takeover" | "resume" }];
     result: void;
@@ -532,7 +583,7 @@ export type DesktopCommandMap = {
   computerDismissSetup: { args: [setupId?: string]; result: void };
   computerChoose: { args: [targetId: string]; result: ComputerStatus };
   computerHalt: { args: [sessionId: string]; result: ComputerSnapshot };
-  computerAnswerRequest: { args: [input: { sessionId: string; answer: "dismiss" | "allow" | "always" | "remember"; id?: string; values?: Array<string | null>; keep?: boolean[] }]; result: ComputerSnapshot };
+  computerAnswerRequest: { args: [input: { sessionId: string; answer: "dismiss" | "allow" | "always" | "always_everywhere" | "remember"; id?: string; values?: Array<string | null>; keep?: boolean[]; remember?: boolean[] }]; result: ComputerSnapshot };
   computerOpenSavedFile: { args: [input: { sessionId: string; path: string; reveal?: boolean }]; result: DesktopWorkspaceFileOpenResult };
   computerChatFiles: { args: [input: { sessionId: string }]; result: { files: Array<{ path: string; bytes: number; modifiedAt: number }> } };
   computerChatImage: { args: [input: { sessionId: string; path: string }]; result: { data: Uint8Array<ArrayBuffer>; contentType: string } | null };
@@ -540,7 +591,12 @@ export type DesktopCommandMap = {
   computerRemoveFileGrant: { args: [id: string]; result: { ok: boolean } };
   computerListPrivateValues: { args: []; result: PrivateValueSettings };
   computerSetPrivateValueSwitch: { args: [name: PrivateValueSwitch, enabled: boolean]; result: { ok: boolean } };
-  computerRemovePrivateValue: { args: [kind: "always" | "kept", id: string]; result: { ok: boolean } };
+  computerPrivateValueChat: { args: [sessionId: string]; result: PrivateValueChatState };
+  computerSetPrivateValueHandsOff: { args: [sessionId: string, on: boolean]; result: { ok: boolean } };
+  computerPrivateValueReceiptAction: { args: [sessionId: string, receiptId: string, action: "stop" | "ask_next_time" | "request_access" | "undo"]; result: { ok: boolean } };
+  computerStopPrivateValueKey: { args: [sessionId: string, keyId: string]; result: { ok: boolean } };
+  computerSetPrivateValueAsk: { args: [dial: PrivateValueMemberDial]; result: { ok: boolean } };
+  computerRemovePrivateValue: { args: [kind: "always" | "kept" | "remembered" | "grant" | "ask_anyway", id: string]; result: { ok: boolean } };
   computerSetRemoteEnabled: { args: [enabled: boolean]; result: boolean };
   computerRecordableOverlay: { args: []; result: boolean };
   computerSetRecordableOverlay: { args: [enabled: boolean]; result: boolean };
@@ -559,15 +615,26 @@ export type DesktopCommandMap = {
   getDesktopBootstrapConfig: { args: []; result: DesktopBootstrapConfig };
   debugDesktopBootstrapConfig: { args: []; result: unknown };
   clearDesktopBootstrapConfig: { args: []; result: unknown };
+  resolveEnterpriseActivationTarget: {
+    args: [input: { baseUrl: string; allowPrompt?: boolean }];
+    result:
+      | { status: "approved"; webOrigin: string; apiOrigin: string; apiBaseUrl?: string; approvalToken?: string; alreadyBound?: boolean }
+      | { status: "declined"; webOrigin: string; apiOrigin: string }
+      | { status: "confirmation_required"; reason: "desktop_confirmation_required"; webOrigin: string; apiOrigin: string; message: string }
+      | { status: "unavailable" | "invalid"; reason?: string; message?: string; webOrigin?: string; apiOrigin?: string };
+  };
   setDesktopBootstrapConfig: {
-    args: [config: Partial<DesktopBootstrapConfig>];
+    args: [config: Partial<DesktopBootstrapConfig> & { enterpriseApprovalToken?: string }];
     result: DesktopBootstrapConfig;
   };
 
   connectLinkVerify: { args: [rawUrl: string]; result: ConnectLinkVerifyResult };
   connectLinkAccept: {
     args: [rawUrl: string];
-    result: { ok: true; config: DesktopBootstrapConfig } | ConnectLinkVerifyFailure;
+    result:
+      | { ok: true; config: DesktopBootstrapConfig }
+      | ConnectLinkVerifyFailure
+      | { ok: false; code: "activation_declined"; message: string };
   };
   nukeOpenworkAndOpencodeConfigPreview: { args: [options?: NukeOptions]; result: NukeManifestPreview };
   nukeOpenworkAndOpencodeConfigAndExit: { args: [options?: NukeOptions]; result: NukeReceipt };

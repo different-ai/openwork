@@ -1,3 +1,4 @@
+import { CLOUD_INVENTORY_CHANGED_EVENT } from "@/react-app/infra/org-feature-polling";
 import { createDenClient, readDenSettings, type DenExternalMcpConnection } from "@/app/lib/den";
 import { markStartupStep, trackStartupOrgTools } from "@/app/lib/startup-diagnostics";
 import {
@@ -135,7 +136,7 @@ export function loadOrgMcpConnections(input: {
   return orgMcpConnectionsCache.load(input);
 }
 
-export const CLOUD_INVENTORY_CHANGED_EVENT = "openwork-cloud-inventory-changed";
+export { CLOUD_INVENTORY_CHANGED_EVENT };
 
 function notifyCloudInventoryChanged() {
   if (typeof window !== "undefined") {

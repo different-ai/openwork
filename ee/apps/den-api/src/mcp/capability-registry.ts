@@ -1,3 +1,5 @@
+import { agentSlackPostingTools, approvedSlackChannel } from "../personal-agents/slack-posting.js"
+import { readSubjectToolPolicy } from "../tool-permissions/rules.js"
 import type { CloudCodingTaskOrigin } from "../cloud-coding/tasks.js"
 import { Tool, toolError } from "@openwork/codemode"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
@@ -7,16 +9,18 @@ import { Effect } from "effect"
 import { z } from "zod"
 import { connectionActionAppSchemaVersion } from "@openwork/types/connection-action-app"
 import { organizationFeatureEnabled, type FeatureMap } from "../features.js"
+import { artifactStorageSupported } from "../mcp-app-storage/index.js"
 import { markFeaturesUsed } from "../feature-usage.js"
 import { AuditUnavailableError, auditUnavailableToolResult, runMcpServiceAction, serviceAuditResourceId, serviceErrorStatus, toolResultStatus, type McpAuditPrincipal } from "../audit/mcp-service-audit.js"
 import type { AuditServiceActionName } from "../audit/service-actions.js"
 import { cloudCodingSource } from "../cloud-coding/mcp/capabilities.js"
 import { isPlatformAdminUserId } from "../middleware/admin.js"
 import { mcpPrincipalCredentialId, type McpPrincipal } from "./auth.js"
-import { catalogOperationAvailableToCapabilities, filterGmailThreadRead, filterMicrosoftGraphResources, filterPersonalAgents, filterTeamsMeetingTranscripts } from "./catalog-availability.js"
-import { OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, personalAgentRemoteSessionToolForExecution } from "../personal-agents/builtin-connection.js"
-import { personalAgentConnectionToolFilter, personalAgentConnectorAccess } from "../personal-agents/connector-access.js"
-import { PERSONAL_AGENT_UNAPPROVABLE_WRITE, personalAgentPolicyRefusal, personalAgentRunDispatchRefusal } from "../personal-agents/permissions-dispatch.js"
+import { catalogOperationAvailableToCapabilities, filterGmailThreadRead, filterOrgSecrets, filterPersonalAgents, filterTeamsMessaging } from "./catalog-availability.js"
+import { slackDeliveryHint } from "./slack-delivery.js"
+import { decidedBySecretGrant, OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, personalAgentOperationAlwaysRefused, personalAgentRemoteSessionToolForExecution } from "../personal-agents/builtin-connection.js"
+import { personalAgentConnectionToolFilter, personalAgentConnectorAccess, SLACK_DM_AGENT_TOOLS } from "../personal-agents/connector-access.js"
+import { PERSONAL_AGENT_UNAPPROVABLE_WRITE, personalAgentExecutionContext, personalAgentPolicyRefusal, personalAgentRunDispatchRefusal } from "../personal-agents/permissions-dispatch.js"
 import { toolPermissionRefusal } from "../tool-permissions/dispatch.js"
 import { isLimitedAgentRun, LIMITED_AGENT_RUN_MESSAGE, personalAgentExecution } from "./workbot-turn-limits.js"
 import type { InternalApp, McpToolOperation } from "./catalog.js"
@@ -86,12 +90,17 @@ import {
 } from "./remote-session-capabilities.js"
 import { followRemoteSession } from "./remote-session-events.js"
 import { eventThreadForPrincipal } from "../mcp-events/context.js"
+import { slackPostAttribution } from "./slack-post-attribution.js"
 import { DEN_MCP_WRITE_SCOPE } from "./scopes.js"
 import {
+  AGENT_SLACK_DM_ONLY_MESSAGE,
   executeSlackSendAsBot,
   isSlackSendAsBotCapabilityName,
   searchSlackSendAsBotCapability,
 } from "./slack-send-as-bot.js"
+import { getInstallation, isSlackAssistantConnection, isSlackConnection } from "../slack-assistant/repository.js"
+import { resolveSlackUploadAccess } from "../slack-uploads/access.js"
+import { isSlackUploadFilesCapabilityName, searchSlackUploadFilesCapability, slackUploadFilesPreflight } from "./slack-upload-files.js"
 import { headlessRunTokenId } from "./headless-run-token.js"
 import {
   compareCapabilityMatches,
@@ -105,8 +114,9 @@ import {
 import { externalToolContent } from "./tool-content.js"
 import { capabilityCallInput } from "./capability-tool.js"
 import { computerSource } from "./computer-capabilities.js"
+import { harnessFeedbackSource, type HarnessFeedbackAction } from "./harness-feedback-capabilities.js"
 
-export const CAPABILITY_SOURCE_KINDS = ["catalog", "native", "externalMcp", "marketplace", "builtinSkill", "remoteSession", "computers", "slackSendAsBot", "cloudCoding", "admin"] as const
+export const CAPABILITY_SOURCE_KINDS = ["catalog", "native", "externalMcp", "marketplace", "builtinSkill", "remoteSession", "computers", "slackSendAsBot", "slackUploadFiles", "cloudCoding", "harnessFeedback", "admin"] as const
 export type CapabilitySourceKind = (typeof CAPABILITY_SOURCE_KINDS)[number]
 
 const SCRIPT_SOURCE_KINDS: readonly CapabilitySourceKind[] = CAPABILITY_SOURCE_KINDS.filter((kind) => kind !== "admin")
@@ -120,7 +130,9 @@ export type ParsedCapability =
   | { kind: "remoteSession"; name: string; action: RemoteSessionAction }
   | { kind: "computers"; name: string }
   | { kind: "slackSendAsBot"; name: string }
-  | { kind: "cloudCoding"; name: string; action: "start" | "status" | "repositories" }
+  | { kind: "slackUploadFiles"; name: string }
+  | { kind: "cloudCoding"; name: string; action: "start" | "status" | "repositories" | "finish" }
+  | { kind: "harnessFeedback"; name: string; action: HarnessFeedbackAction }
   | { kind: "admin"; name: string; toolName: string }
 
 export type ExecuteCapabilityToolResult = {
@@ -153,10 +165,12 @@ export type CapabilityRegistryContext = {
   redirectUriBase: string
   generatedArtifactViewsEnabled: boolean
   managedDeploymentsEnabled: boolean
-  artifactStorageEnabled?: boolean
-  toolPermissionsEnabled?: boolean
   slackRichMessagesEnabled?: boolean
+  slackFileUploadsEnabled?: boolean
+  hasSlackUploadConnection: () => Promise<boolean>
   conversationMentionsEnabled?: boolean
+  agentCloudCodingEnabled?: boolean
+  agentSlackDmEnabled?: boolean
   limitedAgentRun: boolean
   agentExecution: boolean
   agentToolFilter: (connectionId: string) => Promise<((toolName: string) => boolean) | null>
@@ -166,6 +180,7 @@ export type CapabilityRegistryContext = {
   resolvePlatformAdmin: () => Promise<boolean>
   resolveNamespaceContext: () => Promise<CodemodeConnectionNamespaceContext>
   audit: McpAuditPrincipal | null
+  browserApprovalUserId?: string
   usageSource: CapabilityUsageSource
 }
 
@@ -179,9 +194,9 @@ export type CapabilityRegistryContextInput = {
   cloudCodingCaller?: CloudCodingTaskOrigin | null
   redirectUriBase: string
   generatedArtifactViewsEnabled: boolean
-  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "microsoft365ReadResources" | "microsoft365CollaborationTools" | "personalAgents" | "artifactStorage" | "teamsMeetingTranscripts" | "slackRichMessages" | "conversationMentions">>
-  organizationToolPermissions?: boolean
+  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "teamsMessaging" | "personalAgents" | "slackRichMessages" | "slackFileUploads" | "conversationMentions" | "cloudCoding" | "orgSecrets">>
   audit?: McpAuditPrincipal | null
+  browserApprovalUserId?: string
   usageSource: CapabilityUsageSource
   sourceKinds?: readonly CapabilitySourceKind[]
 }
@@ -211,18 +226,16 @@ export function createCapabilityRegistryContext(input: CapabilityRegistryContext
     const access = await agentAccess
     return access ? personalAgentConnectionToolFilter(access, connectionId) : null
   }
+  const catalog = filterTeamsMessaging(input.catalog, input.organizationFeatures.teamsMessaging)
   return {
     app: input.app,
     env: input.env,
-    catalog: filterPersonalAgents(
-      filterMicrosoftGraphResources(
-        filterTeamsMeetingTranscripts(
-          filterGmailThreadRead(input.catalog, input.organizationFeatures.gmailThreadRead),
-          input.organizationFeatures.teamsMeetingTranscripts,
-        ),
-        input.organizationFeatures,
+    catalog: filterOrgSecrets(
+      filterPersonalAgents(
+        filterGmailThreadRead(catalog, input.organizationFeatures.gmailThreadRead),
+        input.organizationFeatures.personalAgents,
       ),
-      input.organizationFeatures.personalAgents,
+      input.organizationFeatures.orgSecrets,
     ),
     principal: input.principal,
     organizationId: input.organizationId,
@@ -231,10 +244,24 @@ export function createCapabilityRegistryContext(input: CapabilityRegistryContext
     redirectUriBase: input.redirectUriBase,
     generatedArtifactViewsEnabled: input.generatedArtifactViewsEnabled,
     managedDeploymentsEnabled: input.organizationFeatures.managedDeployments === true,
-    artifactStorageEnabled: input.organizationFeatures.artifactStorage === true,
-    toolPermissionsEnabled: input.organizationToolPermissions,
     slackRichMessagesEnabled: input.organizationFeatures.slackRichMessages === true,
+    slackFileUploadsEnabled: input.organizationFeatures.slackFileUploads === true,
+    hasSlackUploadConnection: async () => {
+      if (!input.member) return false
+      const { codemodeExternalMcpConnections } = await resolveNamespaceContext()
+      for (const connection of codemodeExternalMcpConnections) {
+        if (connection.authType !== "oauth" || connection.credentialMode !== "per_member") continue
+        if (!isSlackConnection(connection) && !isSlackAssistantConnection(connection, await getInstallation(connection.id))) continue
+        const access = await resolveSlackUploadAccess({
+          organizationId: input.organizationId, orgMembershipId: input.member.orgMembershipId, connectionId: connection.id,
+        })
+        if (access.ok) return true
+      }
+      return false
+    },
     conversationMentionsEnabled: input.organizationFeatures.conversationMentions === true,
+    agentCloudCodingEnabled: Boolean(input.organizationFeatures.personalAgents && input.organizationFeatures.cloudCoding),
+    agentSlackDmEnabled: input.organizationFeatures.personalAgents === true,
     limitedAgentRun: isLimitedAgentRun(input.principal.scopes),
     agentExecution,
     agentToolFilter,
@@ -244,6 +271,7 @@ export function createCapabilityRegistryContext(input: CapabilityRegistryContext
     resolvePlatformAdmin,
     resolveNamespaceContext,
     audit: input.audit ?? null,
+    browserApprovalUserId: input.browserApprovalUserId,
     usageSource: input.usageSource,
   }
 }
@@ -271,8 +299,16 @@ export function workflowExecutionAudit(ctx: Pick<CapabilityRegistryContext, "aud
   })
 }
 
-export function slackSendAsBotAvailable(ctx: Pick<CapabilityRegistryContext, "member" | "principal">): boolean {
+export function slackSendAsBotAvailable(ctx: Pick<CapabilityRegistryContext, "member" | "principal" | "agentExecution" | "agentSlackDmEnabled">): boolean {
+  if (ctx.agentExecution && ctx.agentSlackDmEnabled !== true) return false
   return ctx.member !== null && ctx.principal.scopes.has(DEN_MCP_WRITE_SCOPE)
+}
+
+const SLACK_DM_AGENT_TOOL = SLACK_DM_AGENT_TOOLS[0]
+
+function slackSendAsBotTarget(body: unknown): unknown {
+  const normalized = normalizeToolBody(body)
+  return typeof normalized === "object" && normalized !== null && !Array.isArray(normalized) && "target" in normalized ? normalized.target : undefined
 }
 
 const remoteSessionAuditActions: Partial<Record<RemoteSessionAction, AuditServiceActionName>> = {
@@ -342,6 +378,7 @@ const externalCapabilityErrorPayloadSchema = z.object({
   requiredScope: z.enum(["mcp:read", "mcp:write"]).optional(),
   referenceId: z.string().optional(),
   retryable: z.boolean().optional(),
+  approvalUrl: z.url().optional(),
   providerError: externalMcpProviderErrorOutputSchema.optional(),
   connectionStatus: z.unknown().optional(),
   capability: z.string().optional(),
@@ -373,6 +410,7 @@ export function externalCapabilityErrorToolResult(
     ...(result.requiredScope ? { requiredScope: result.requiredScope } : {}),
     ...(result.referenceId === undefined ? {} : { referenceId: result.referenceId }),
     ...(result.retryable === undefined ? {} : { retryable: result.retryable }),
+    ...(result.error === "needs_approval" && result.approvalUrl ? { approvalUrl: result.approvalUrl } : {}),
     ...(result.providerError ? { providerError: result.providerError } : {}),
     ...(result.connectionStatus ? { connectionStatus: result.connectionStatus } : {}),
     ...(result.capability ? { capability: result.capability } : {}),
@@ -535,25 +573,30 @@ export function openWorkOperations(ctx: CapabilityRegistryContext): readonly Mcp
   return ctx.catalog.filter((operation) => !isCredentialBoundNativeOperation(operation) && catalogOperationAvailableToCapabilities(availability, operation))
 }
 
+async function openWorkOperationFilter(ctx: CapabilityRegistryContext): Promise<(operation: McpToolOperation) => boolean> {
+  const visible = await ctx.agentToolFilter(OPENWORK_CONNECTION_ID)
+  return (operation) => (ctx.agentExecution && decidedBySecretGrant(operation)) || Boolean(visible?.(operation.name))
+}
+
 const catalogSource: CapabilitySource = {
   kind: "catalog",
-  parseName: (name) => name.includes(":") || isSlackSendAsBotCapabilityName(name) ? null : { kind: "catalog", name },
+  parseName: (name) => name.includes(":") || isSlackSendAsBotCapabilityName(name) || isSlackUploadFilesCapabilityName(name) ? null : { kind: "catalog", name },
   search: async (ctx, query, limit) => {
     if (!ctx.sourceFilter.api) return []
-    const visible = await ctx.agentToolFilter(OPENWORK_CONNECTION_ID)
-    if (!visible) return []
+    const visible = await openWorkOperationFilter(ctx)
     return searchCapabilities(
-      openWorkOperations(ctx).filter((operation) => visible(operation.name)),
+      openWorkOperations(ctx).filter((operation) => visible(operation) && (!ctx.agentExecution || !personalAgentOperationAlwaysRefused(operation))),
       query,
       limit,
     ).map((match) => ({ ...match, scriptPath: codemodeScriptPath("den", match.name) }))
   },
   enumerate: async (ctx) => {
-    const visible = await ctx.agentToolFilter(OPENWORK_CONNECTION_ID)
-    return visible ? leavesFromBuilt(buildDenCatalogToolTree({
-      ...ctx,
-      catalog: ctx.catalog.filter((operation) => catalogOperationAvailableToCapabilities(ctx, operation) && visible(operation.name)),
-    })) : []
+    const visible = await openWorkOperationFilter(ctx)
+    const catalog = ctx.catalog.filter((operation) =>
+      catalogOperationAvailableToCapabilities(ctx, operation)
+      && visible(operation)
+      && (!ctx.agentExecution || !personalAgentOperationAlwaysRefused(operation)))
+    return catalog.length ? leavesFromBuilt(buildDenCatalogToolTree({ ...ctx, catalog })) : []
   },
   execute: async (ctx, parsed, input) => {
     if (!parsedForKind(parsed, "catalog")) return unknownCapabilityResult(input.name)
@@ -654,6 +697,7 @@ const externalMcpSource: CapabilitySource = {
       organizationId: ctx.organizationId,
       member: ctx.member,
       scopes: ctx.principal.scopes,
+      browserApprovalUserId: ctx.usageSource === "agent" ? ctx.browserApprovalUserId : undefined,
       redirectUriBase: ctx.redirectUriBase,
       namespaceContext: await ctx.resolveNamespaceContext(),
       required,
@@ -667,6 +711,7 @@ const externalMcpSource: CapabilitySource = {
         organizationId: ctx.organizationId,
         member: ctx.member,
         connectionId: parsed.connectionId,
+        live: { redirectUriBase: ctx.redirectUriBase },
       })
       if (!probe.ok) {
         return capabilityErrorResult({ error: probe.error, message: probe.message })
@@ -680,13 +725,15 @@ const externalMcpSource: CapabilitySource = {
         _meta: connectionActionAppMeta(payload.connectionId),
       }
     }
+    const runTokenId = parsed.toolName === "slack_send_message" ? headlessRunTokenId(ctx.principal.payload) : null
     const result = await executeExternalCapability({
+      threadRun: runTokenId ? { runTokenId, userId: ctx.principal.userId, organizationId: ctx.organizationId } : undefined,
       organizationId: ctx.organizationId,
       member: ctx.member,
       scopes: ctx.principal.scopes,
+      browserApprovalUserId: ctx.usageSource === "agent" ? ctx.browserApprovalUserId : undefined,
       connectionId: parsed.connectionId,
       toolName: parsed.toolName,
-      toolPermissionsEnabled: ctx.toolPermissionsEnabled,
       args: normalizeToolBody(input.body),
       schemaDigest: input.schemaDigest,
       ...(input.requireSchemaMatch ? { requireSchemaMatch: true } : {}),
@@ -783,11 +830,11 @@ const builtinSkillSource: CapabilitySource = {
     description: skill.description,
     readOnly: true,
     authority: "den",
-    run: async () => (await executeBuiltinSkillCapability(skill.capability, ctx.organizationId, { storage: ctx.artifactStorageEnabled === true }))?.content ?? "",
+    run: async () => (await executeBuiltinSkillCapability(skill.capability, ctx.organizationId, { storage: artifactStorageSupported }))?.content ?? "",
   }))),
   execute: async (ctx, parsed, input) => {
     if (!parsedForKind(parsed, "builtinSkill")) return unknownCapabilityResult(input.name)
-    const result = await executeBuiltinSkillCapability(parsed.name, ctx.organizationId, { storage: ctx.artifactStorageEnabled === true })
+    const result = await executeBuiltinSkillCapability(parsed.name, ctx.organizationId, { storage: artifactStorageSupported })
     return result
       ? { content: textContent(JSON.stringify(result, null, 2)) }
       : unknownCapabilityResult(input.name)
@@ -845,7 +892,6 @@ const remoteSessionSource: CapabilitySource = {
         tool,
         actingMemberId: ctx.member.orgMembershipId,
         teamIds: ctx.member.teamIds,
-        toolPermissionsEnabled: ctx.toolPermissionsEnabled,
       })
       if (refusal) return capabilityErrorResult(refusal)
     } else if (ctx.limitedAgentRun) {
@@ -886,12 +932,53 @@ const slackSendAsBotSource: CapabilitySource = {
   parseName: (name) => isSlackSendAsBotCapabilityName(name) ? { kind: "slackSendAsBot", name } : null,
   search: async (ctx, query) => {
     if (!(ctx.sourceFilter.api || ctx.sourceFilter.mcp) || !slackSendAsBotAvailable(ctx)) return []
+    if (ctx.agentExecution) {
+      const visible = await ctx.agentToolFilter(OPENWORK_CONNECTION_ID)
+      if (!visible?.(SLACK_DM_AGENT_TOOL.name)) return []
+    }
     return searchSlackSendAsBotCapability(query, { rich: ctx.slackRichMessagesEnabled === true })
   },
   enumerate: () => Promise.resolve([]),
   execute: async (ctx, parsed, input) => {
     if (!parsedForKind(parsed, "slackSendAsBot")) return unknownCapabilityResult(input.name)
-    const run = () => executeSlackSendAsBot({
+    let agentName: string | undefined
+    let approvedChannel: { teamId: string; channelId: string } | undefined
+    if (ctx.agentExecution) {
+      if (!slackSendAsBotAvailable(ctx) || !ctx.member) return unknownCapabilityResult(input.name)
+      const permission = {
+        scopes: ctx.principal.scopes,
+        connection: { id: OPENWORK_CONNECTION_ID, name: OPENWORK_CONNECTION_NAME, organizationId: ctx.organizationId },
+        actingMemberId: ctx.member.orgMembershipId,
+        teamIds: ctx.member.teamIds,
+      }
+      let channelTool
+      if (slackSendAsBotTarget(input.body) !== "me") {
+        const body = normalizeToolRecord(input.body)
+        const channelId = body?.target === "channel" && typeof body.channelId === "string" ? body.channelId.trim() : ""
+        const execution = personalAgentExecution(ctx.principal.scopes)
+        const actor = execution && await personalAgentExecutionContext(execution, ctx.organizationId, ctx.member.orgMembershipId, ctx.principal.userId)
+        if (!actor || actor.paused || !channelId) return capabilityErrorResult({ error: "policy_blocked", message: AGENT_SLACK_DM_ONLY_MESSAGE })
+        const policy = await readSubjectToolPolicy({ organizationId: ctx.organizationId, kind: "agent", id: actor.agentId })
+        const rules = policy.tools[OPENWORK_CONNECTION_ID] ?? {}
+        const approvals = agentSlackPostingTools(actor.agentId, rules).filter(({ name }) => name.endsWith(`:${channelId}`) && rules[name] !== "block")
+        const teamId = approvals.length === 1 ? approvals[0].name.split(":")[2] : ""
+        channelTool = approvedSlackChannel(actor.agentId, teamId, channelId, rules)
+        if (!channelTool) return capabilityErrorResult({ error: "policy_blocked", message: AGENT_SLACK_DM_ONLY_MESSAGE })
+        agentName = actor.agentName
+        approvedChannel = { teamId, channelId }
+      }
+      const refusal = await toolPermissionRefusal({
+        ...permission,
+        tool: channelTool ? { ...channelTool, annotations: { readOnlyHint: false } } : SLACK_DM_AGENT_TOOL,
+        ...(channelTool ? { parentToolName: SLACK_DM_AGENT_TOOL.name } : {}),
+      })
+      if (refusal) return capabilityErrorResult(refusal)
+    }
+    const run = async () => executeSlackSendAsBot({
+      approvedChannel,
+      attribution: ctx.member && slackSendAsBotTarget(input.body) === "channel"
+        ? await slackPostAttribution({ organizationId: ctx.organizationId, memberId: ctx.member.orgMembershipId, scopes: ctx.principal.scopes, agentName })
+        : undefined,
       organizationId: ctx.organizationId,
       userId: ctx.principal.userId,
       memberId: ctx.member?.orgMembershipId ?? null,
@@ -906,6 +993,44 @@ const slackSendAsBotSource: CapabilitySource = {
       if (error instanceof AuditUnavailableError) return auditUnavailableToolResult()
       throw error
     }
+  },
+}
+
+function slackUploadRun(ctx: CapabilityRegistryContext) {
+  const runTokenId = headlessRunTokenId(ctx.principal.payload)
+  if (!runTokenId || !ctx.member || !ctx.slackFileUploadsEnabled || ctx.agentExecution || ctx.limitedAgentRun
+    || !ctx.principal.scopes.has(DEN_MCP_WRITE_SCOPE)) return null
+  return { runTokenId, organizationId: ctx.organizationId, userId: ctx.principal.userId, orgMembershipId: ctx.member.orgMembershipId }
+}
+
+const slackUploadFilesSource: CapabilitySource = {
+  kind: "slackUploadFiles",
+  parseName: (name) => isSlackUploadFilesCapabilityName(name) ? { kind: "slackUploadFiles", name } : null,
+  search: async (ctx, query) => {
+    if (!(ctx.sourceFilter.api || ctx.sourceFilter.mcp) || ctx.limitedAgentRun || ctx.agentExecution
+      || !ctx.member || !ctx.principal.scopes.has(DEN_MCP_WRITE_SCOPE)) return []
+    const matches = searchSlackUploadFilesCapability(query, { enabled: ctx.slackFileUploadsEnabled === true })
+    const run = slackUploadRun(ctx)
+    if (matches.length && run && await (await import("../slack-uploads/thread-run.js")).slackFileThread(run)) {
+      return matches.map((match) => ({
+        ...match,
+        summary: "Attach a generated file from this Slack conversation to the same thread as the requesting member.",
+        argumentsSchema: { type: "object", properties: { fileId: { type: "string", minLength: 1, maxLength: 200 } }, required: ["fileId"], additionalProperties: false },
+        hint: "Execute with fileId from list_saved_files. Ask for the exact confirmation before delivery. Only a confirmed Slack file receipt means it was attached.",
+      }))
+    }
+    return matches.length > 0 && await ctx.hasSlackUploadConnection() ? matches : []
+  },
+  enumerate: () => Promise.resolve([]),
+  execute: async (ctx, parsed, input) => {
+    if (!parsedForKind(parsed, "slackUploadFiles")) return unknownCapabilityResult(input.name)
+    const run = slackUploadRun(ctx)
+    if (run && !input.requireReadOnly && normalizeToolRecord(input.body)?.fileId !== undefined) {
+      const { uploadThreadFile } = await import("../slack-uploads/thread-run.js")
+      const result = await uploadThreadFile(run, normalizeToolBody(input.body))
+      return { content: textContent(JSON.stringify(result)), structuredContent: result, isError: !result.uploaded }
+    }
+    return { content: textContent(JSON.stringify(slackUploadFilesPreflight)), structuredContent: slackUploadFilesPreflight }
   },
 }
 
@@ -959,7 +1084,9 @@ export const CAPABILITY_SOURCES: Record<CapabilitySourceKind, CapabilitySource> 
   remoteSession: remoteSessionSource,
   computers: computerSource,
   slackSendAsBot: slackSendAsBotSource,
+  slackUploadFiles: slackUploadFilesSource,
   cloudCoding: cloudCodingSource,
+  harnessFeedback: harnessFeedbackSource,
   admin: adminSource,
 }
 
@@ -993,8 +1120,12 @@ export function createCapabilityRegistry(sources: Record<CapabilitySourceKind, C
       )))).flat()
         .sort(compareCapabilityMatches)
         .slice(0, input.limit)
+      const toolNames = matches.map(({ name }) => parseExternalCapabilityName(name)?.toolName ?? name)
       return {
-        matches,
+        matches: matches.map((match, index) => {
+          const hint = slackDeliveryHint(toolNames[index], toolNames)
+          return hint ? { ...match, hint: [match.hint, hint].filter(Boolean).join(" ") } : match
+        }),
         ...(externalCoverageHint ? { externalCoverageHint } : {}),
       }
     },
@@ -1011,7 +1142,7 @@ export function createCapabilityRegistry(sources: Record<CapabilitySourceKind, C
         }
         const refusal = await personalAgentRunDispatchRefusal(ctx.principal.scopes, ctx.organizationId)
         if (refusal) return capabilityErrorResult(refusal)
-        if (ctx.agentExecution && capabilityHasNoApprovalPath(parsed)) {
+        if (ctx.agentExecution && capabilityHasNoApprovalPath(parsed, ctx)) {
           return capabilityErrorResult(personalAgentPolicyRefusal(PERSONAL_AGENT_UNAPPROVABLE_WRITE))
         }
         const call = capabilityCallInput(
@@ -1047,10 +1178,11 @@ export function createCapabilityRegistry(sources: Record<CapabilitySourceKind, C
   }
 }
 
-function capabilityHasNoApprovalPath(parsed: ParsedCapability): boolean {
-  if (parsed.kind === "admin" || parsed.kind === "slackSendAsBot") return true
+function capabilityHasNoApprovalPath(parsed: ParsedCapability, ctx: Pick<CapabilityRegistryContext, "agentCloudCodingEnabled" | "agentSlackDmEnabled">): boolean {
+  if (parsed.kind === "admin") return true
+  if (parsed.kind === "slackSendAsBot") return ctx.agentSlackDmEnabled !== true
   if (parsed.kind === "computers") return parsed.name !== "computers:list"
-  if (parsed.kind === "cloudCoding") return parsed.action === "start"
+  if (parsed.kind === "cloudCoding") return ctx.agentCloudCodingEnabled === true ? false : parsed.action === "start"
   return parsed.kind === "remoteSession" && !["read", "list", "targets", "status", "attach"].includes(parsed.action)
 }
 

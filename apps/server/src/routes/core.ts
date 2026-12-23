@@ -7,7 +7,7 @@ import {
   writeConnectState,
 } from "../connect-state.js";
 import type { CloudMcpLiveStatusObserver } from "../cloud-mcp-health.js";
-import { readOpenWorkConnectSkillContent, readOpenWorkConnectSkillContents, readOpenWorkConnectSkillIndex, readOpenWorkConnectSkillSource, renderOpenWorkConnectSkillInstruction } from "../connect-skill-catalog.js";
+import { readOpenWorkConnectAgents, readOpenWorkConnectSkillContent, readOpenWorkConnectSkillContents, readOpenWorkConnectSkillIndex, readOpenWorkConnectSkillSource, renderOpenWorkConnectSkillInstruction } from "../connect-skill-catalog.js";
 import { cloudSkillFoldersRoot } from "../cloud-skill-folders-root.js";
 import { managedDesktopPolicy } from "../managed-desktop-policy.js";
 import { MCP_SERVER_SKILL_ID_PREFIX, readMcpServerSkillCatalog, readMcpServerSkillContent } from "../mcp-server-skill-catalog.js";
@@ -295,8 +295,13 @@ export function registerCoreRoutes(options: RegisterCoreRoutesOptions): void {
     });
   });
 
-  addRoute(routes, "GET", "/experimental/connect/skills", "client", async (_ctx) => {
-    const { skills, delivery } = await readOpenWorkConnectSkillIndex(config);
+  addRoute(routes, "GET", "/experimental/connect/agents", "client", async () => {
+    return jsonResponse(await readOpenWorkConnectAgents(config));
+  });
+
+  addRoute(routes, "GET", "/experimental/connect/skills", "client", async (ctx) => {
+    const force = ctx.url.searchParams.get("force") === "1";
+    const { skills, delivery } = await readOpenWorkConnectSkillIndex(config, undefined, { force });
     return jsonResponse({
       ok: true,
       schemaVersion: 1,
@@ -391,8 +396,9 @@ export function registerCoreRoutes(options: RegisterCoreRoutesOptions): void {
     }
     const approvedDriveFile = takeApprovedDriveUpload(ctx.request);
     if (approvedDriveFile) ensureWritable(config);
+    const approvedInChat = takeFileSendApproved(ctx.request);
     const body = await readJsonBody(ctx.request);
-    return jsonResponse(await callExperimentalExtensionAction(config, env, body, await getConnectSnapshot(config, { ...connectSnapshotBaseOptions, ...connectSnapshotOptionsFromBody(body) }), ctx.request.signal, approvedDriveFile));
+    return jsonResponse(await callExperimentalExtensionAction(config, env, body, await getConnectSnapshot(config, { ...connectSnapshotBaseOptions, ...connectSnapshotOptionsFromBody(body) }), ctx.request.signal, approvedDriveFile, approvedInChat));
   });
 
   addRoute(routes, "POST", "/experimental/drive-files/call", "client", async (ctx) => {

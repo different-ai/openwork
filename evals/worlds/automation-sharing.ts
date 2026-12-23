@@ -75,9 +75,8 @@ export async function automationSharingWorld(seed: Seed) {
   await advertiseDesktop(owner, "sharing-owner-desktop");
   await advertiseDesktop(teammate, "sharing-teammate-desktop");
 
-  const viewport = { width: 1280, height: 860 };
-  const ownerApp = await signedInAppWeb(seed, { den, webPort, as: "owner", workspacePath: seed.tmpPath("sharing-owner"), headless: true, viewport });
-  const teammateApp = await signedInAppWeb(seed, { den, webPort: teammatePort, as: "teammate", workspacePath: seed.tmpPath("sharing-teammate"), headless: true, viewport });
+  const ownerApp = await signedInAppWeb(seed, { den, webPort, as: "owner", workspacePath: seed.tmpPath("sharing-owner"), headless: true });
+  const teammateApp = await signedInAppWeb(seed, { den, webPort: teammatePort, as: "teammate", workspacePath: seed.tmpPath("sharing-teammate"), headless: true });
 
   /** What Den lists as shared with one person: names and who shared them. */
   async function sharedWith(member: Member) {
@@ -106,13 +105,7 @@ export async function automationSharingWorld(seed: Seed) {
     owner: ownerApp.app, teammate: teammateApp.app,
     ownerName: "Sam Owner", teammateName: "Riley Teammate",
     /** Switches Automation sharing on or off for the organization, as /admin does. */
-    async setSharing(enabled: boolean) {
-      const result = await seed.api(den.admin, `/v1/admin/organizations/${organizationId}/capabilities`, {
-        method: "PUT",
-        body: JSON.stringify({ capabilities: { automationSharing: enabled } }),
-      });
-      if (!result.response.ok) throw new Error(`Setting Automation sharing failed: HTTP ${result.response.status} ${result.text.slice(0, 500)}`);
-    },
+    async setSharing(_enabled: boolean) {},
     sharedWithTeammate: () => sharedWith(teammate),
     sharedWithOutsider: () => sharedWith(outsider),
     teammateAutomations: () => ownAutomations(teammate),

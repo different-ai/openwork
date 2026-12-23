@@ -79,7 +79,7 @@ export async function readFreeAutoConversions(input: z.infer<typeof querySchema>
 }
 
 export function registerAdminFreeAutoConversionsRoutes<T extends { Variables: AuthContextVariables }>(app: Hono<T>) {
-  app.get("/v1/admin/free-auto/conversions", describeRoute({ tags: ["Admin"], summary: "Get observed behavior after the free Auto limit",
+  app.get("/v1/admin/free-auto/conversions", describeRoute({ "x-mcp": false, tags: ["Admin"], summary: "Get observed behavior after the free Auto limit",
     description: "Cohorts by personal-limit observation date, deduplicated by known account or anonymous client-reported journey. Counts subsequent sign-ins, new accounts, and positively paid subscriptions started within 30 days of a limit. Guest links use a random client correlation ID, never IP matching. Historical guest behavior is not backfilled. Search and stage affect the bounded 50-row list, not cohort totals.",
     responses: { 200: jsonResponse("Free Auto conversions returned.", adminFreeAutoConversionsSchema), 400: jsonResponse("Invalid query.", invalidRequestSchema),
       401: jsonResponse("Authentication required.", unauthorizedSchema), 403: jsonResponse("Platform admin access required.", forbiddenSchema) },

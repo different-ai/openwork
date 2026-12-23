@@ -1,7 +1,6 @@
 import type { Hono, MiddlewareHandler } from "hono"
 import { describeRoute } from "hono-openapi"
 import { z } from "zod"
-import { requireFeature } from "../../features.js"
 import { paramValidator, queryValidator } from "../../middleware/index.js"
 import { invalidRequestSchema, jsonResponse, unauthorizedSchema } from "../../openapi.js"
 import { graphError, graphErrorStatus, needsConnectionSchema, pagingDescription, upstreamErrorSchema, type Microsoft365Access } from "./microsoft-365-shared.js"
@@ -20,6 +19,7 @@ export function registerMicrosoftGraphResourceRoutes<T extends { Variables: OrgR
     app.get(
       `${MICROSOFT_GRAPH_RESOURCE_PREFIX}${row.route}`,
       describeRoute({
+        "x-mcp": true,
         operationId: row.operationId,
         tags: ["Capability Sources"],
         summary: row.summary,
@@ -29,13 +29,11 @@ export function registerMicrosoftGraphResourceRoutes<T extends { Variables: OrgR
           400: jsonResponse("A request parameter is invalid.", invalidRequestSchema),
           401: jsonResponse("The caller must be signed in.", unauthorizedSchema),
           403: jsonResponse("The connection is blocked by organization policy.", policyBlockedSchema),
-          404: jsonResponse("This Microsoft 365 resource is disabled.", z.object({ error: z.literal("feature_disabled"), feature: z.literal(row.flag) })),
           409: jsonResponse("The calling member has not connected Microsoft 365 or is missing permission.", needsConnectionSchema),
           502: jsonResponse("Microsoft Graph rejected the request.", upstreamErrorSchema),
         },
       }),
       memberRoute,
-      requireFeature(row.flag),
       paramValidator(schemas.params),
       queryValidator(schemas.query),
       async (c) => {

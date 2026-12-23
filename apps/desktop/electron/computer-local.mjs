@@ -7,6 +7,7 @@ import { existsSync } from "node:fs";
 import { release } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { computerDiagnosticsVariable, createComputerDiagnostics } from "./computer-diagnostics.mjs";
 
 const defaultAppRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const helperName = "OpenWork Computer Use.app";
@@ -69,6 +70,7 @@ async function bounded(work, timeoutMs, signal) {
  *   onSetupReturn?: () => unknown,
  *   permissionEntry?: () => Promise<string>,
  *   recordableOverlay?: () => boolean,
+ *   diagnosticsDirectory?: () => string,
  *   timeouts?: Partial<Record<"probe" | "handshake" | "call" | "close" | "setupPoll" | "setupLifetime", number>>,
  * }} [options]
  */
@@ -83,8 +85,21 @@ export function createLocalComputerAdapter({
   onSetupReturn = () => {},
   permissionEntry = async () => "",
   recordableOverlay = () => false,
+  diagnosticsDirectory = undefined,
   timeouts = {},
 } = {}) {
+  // What each helper connection did and how long it took, kept on this computer.
+  // Asked for at the first connection, once the app has settled where its data lives.
+  let diagnostics = null;
+  const connectionDiagnostics = () => {
+    if (!diagnosticsDirectory) return null;
+    try {
+      diagnostics ??= createComputerDiagnostics({ directory: diagnosticsDirectory(), tools: toolNames });
+      return diagnostics.connection();
+    } catch {
+      return null;
+    }
+  };
   const limits = { probe: 5_000, handshake: 5_000, call: 120_000, close: 7_000, setupPoll: 1_000, setupLifetime: 300_000, ...timeouts };
   // Do not pass provider credentials, Node preload flags or dynamic-loader overrides.
   const env = Object.fromEntries(["HOME", "LOGNAME", "PATH", "SHELL", "TERM", "USER", "TMPDIR"]
@@ -406,7 +421,11 @@ export function createLocalComputerAdapter({
       signal?.throwIfAborted();
       await dismissSetup();
       const state = await inspect();
-      if (state.readiness !== "ready") throw new Error(state.detail);
+      const trace = connectionDiagnostics();
+      if (state.readiness !== "ready") {
+        trace?.record("host.unready", { readiness: state.readiness });
+        throw new Error(state.detail);
+      }
       const { Client, StdioClientTransport, uiNotificationSchema } = await loadMcp();
       signal?.throwIfAborted();
       const client = new Client({ name: "openwork-computer", version: "1.0.0" }, { capabilities: {}, enforceStrictCapabilities: true });
@@ -419,7 +438,10 @@ export function createLocalComputerAdapter({
       const delivery = background ? { OPENWORK_COMPUTER_USE_DELIVERY: "background" } : {};
       // The person's opt-in to show overlays in screen recordings; the helper hides them from capture otherwise.
       const recordable = recordableOverlay() === true ? { OPENWORK_COMPUTER_USE_RECORDABLE_OVERLAY: "1" } : {};
-      const transport = new StdioClientTransport({ command: state.binary, args: ["mcp-embedded"], env: { ...env, ...shown, ...delivery, ...recordable }, stderr: "ignore" });
+      const openedAt = Date.now();
+      const logged = trace ? { [computerDiagnosticsVariable]: "1" } : {};
+      const transport = new StdioClientTransport({ command: state.binary, args: ["mcp-embedded"], env: { ...env, ...shown, ...delivery, ...recordable, ...logged }, stderr: trace ? "pipe" : "ignore" });
+      if (trace && transport.stderr) trace.read(transport.stderr);
       let closed = false;
       let terminationConfirmed = false;
       let busy = false;
@@ -431,6 +453,7 @@ export function createLocalComputerAdapter({
         transport.onclose = () => {
           closed = true; terminationConfirmed = true;
           lifetime.abort(new Error("Computer Use disconnected."));
+          trace?.record("host.close", { ms: Date.now() - openedAt });
           resolve(); onClose();
         };
       });
@@ -470,7 +493,9 @@ export function createLocalComputerAdapter({
           }
         }, limits.handshake, signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal);
         if (closed) throw new Error("Computer Use disconnected during setup.");
+        trace?.record("host.connect", { ms: Date.now() - openedAt, ok: true });
       } catch (error) {
+        trace?.record("host.connect", { ms: Date.now() - openedAt, ok: false });
         try { await close(); } catch (cleanupError) {
           throw new AggregateError([error, cleanupError], "Computer Use connection failed and native session release could not be confirmed.");
         }
@@ -505,11 +530,15 @@ export function createLocalComputerAdapter({
           signal?.throwIfAborted();
           if (busy) throw new Error("Computer Use calls must be sequential.");
           busy = true;
+          const calledAt = Date.now();
+          let ok = false;
           try {
             // Only signal and a capped deadline are caller-configurable, never transport settings.
             // Raw MCP images stay in this result for the main-process/plugin consumer.
-            return await bounded((options) => client.callTool({ name, arguments: args }, undefined, options),
+            const result = await bounded((options) => client.callTool({ name, arguments: args }, undefined, options),
               Math.min(timeoutMs, limits.call), signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal);
+            ok = result?.isError !== true;
+            return result;
           } catch (error) {
             try { await close(); } catch (cleanupError) {
               throw new AggregateError([error, cleanupError], "Computer Use call failed and native session release could not be confirmed.");
@@ -517,6 +546,7 @@ export function createLocalComputerAdapter({
             throw error;
           } finally {
             busy = false;
+            trace?.record("host.call", { tool: name, ms: Date.now() - calledAt, ok });
           }
         },
         close,

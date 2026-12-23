@@ -7,6 +7,10 @@ export function formatAgentMoney(micros: number) {
   return usd.format(micros / 1_000_000);
 }
 
+export function agentLimitLabel(count: number) {
+  return `${count} ${count === 1 ? "agent" : "agents"}`;
+}
+
 function roleLabel(role: string) {
   return role === "manager" ? "Manager" : role === "collaborator" ? "Collaborator" : "Member";
 }
@@ -83,6 +87,11 @@ export function agentEventSentence(action: string, detail: PersonalAgentEventDet
       return "changed the tool rules for every agent";
     }
     case "organization.budget_set": return budget ? `set the spending limit for every agent to ${budget} a month` : "removed the spending limit for every agent";
+    case "organization.agent_limit_set": {
+      const most = typeof detail.maxAgentsPerMember === "number" ? detail.maxAgentsPerMember : null;
+      if (most === null) return "removed the limit on how many agents each member may have";
+      return `limited each member to ${agentLimitLabel(most)}`;
+    }
     default: return `recorded ${action.replace(/[._-]+/g, " ").trim() || "a change"}`;
   }
 }

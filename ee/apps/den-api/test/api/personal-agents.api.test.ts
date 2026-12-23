@@ -278,7 +278,6 @@ test("a routine is an ordinary Automation that carries the agent's id and pins i
     const refused = await asLee(method, path, body)
     assert.equal(refused.status, 404, `${method} ${path}: ${summary(refused)}`)
   }
-  assert.equal((await den.setFeature(orgId, "automationSharing", true)).status, 200)
   const shared = await asDana("PUT", `/v1/automations/${routineId}/sharing`, { orgWide: false, memberIds: [lee.memberId], teamIds: [] })
   assert.equal(shared.status, 400, summary(shared))
   assert.equal(field(shared.body, "error"), "personal_agent_routine_not_shareable")

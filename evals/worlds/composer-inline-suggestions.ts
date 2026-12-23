@@ -2,7 +2,6 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { configureProvider } from "./chat.ts";
 import type { Seed } from "@openwork/env";
-import { enableOrganizationCapabilities } from "./organization-capabilities.ts";
 import { denForAppWeb, signedInAppWeb } from "./signed-in-app-web.ts";
 
 export async function composerInlineSuggestions(seed: Seed) {
@@ -33,6 +32,6 @@ export async function composerInlineSuggestions(seed: Seed) {
   if (!task || !draftTask) throw new Error("Expected two tasks");
   return {
     app, task, draftTask,
-    enableInlineSuggestions: () => enableOrganizationCapabilities(seed, den.admin, { composerInlineSuggestions: true }),
+    enableInlineSuggestions: async () => {},
   };
 }

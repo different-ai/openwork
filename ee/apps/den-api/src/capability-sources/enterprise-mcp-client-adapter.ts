@@ -34,6 +34,7 @@ import {
   type ExternalMcpDiagnosticPhase,
 } from "./external-mcp-diagnostics.js"
 import {
+  isToolCallRequest,
   withExternalMcpToolCallInspection,
   type ExternalMcpToolCallInspector,
 } from "./external-mcp-tool-inspection.js"
@@ -205,6 +206,7 @@ type OperationInput = {
   lifecycleDeadline?: ExternalMcpLifecycleDeadline
   operationTimeoutMs?: number
   toolCallInspector?: ExternalMcpToolCallInspector
+  authorizeToolRequest?: (toolCall: boolean, endpointPost: boolean) => boolean
 }
 
 function createOperationClient(
@@ -242,8 +244,16 @@ function createOperationClient(
           return networkFetch(resource, { ...init, redirect: "manual" })
         }
       : networkFetch
+  const authorizeToolRequest = input.authorizeToolRequest
+  const dispatchFetch: typeof guardedFetch = authorizeToolRequest ? async (url, init) => {
+    const endpointPost = init?.method === "POST" && new URL(String(url)).href === new URL(input.connection.url).href
+    if (!authorizeToolRequest(isToolCallRequest(init), endpointPost)) {
+      throw new Error("OpenWork refused a second or redirected connector write.")
+    }
+    return fetchForCaller(url, { ...init, redirect: "error" })
+  } : fetchForCaller
   const diagnosticFetch = createExternalMcpDiagnosticFetch({
-    fetch: fetchForCaller,
+    fetch: dispatchFetch,
     endpoint: input.connection.url,
     tracker,
   })
@@ -278,7 +288,6 @@ async function runEnterpriseMcpOperation<T>(input: OperationInput & {
       memberApiKey = await resolveMemberApiKey(input.connection, input.member.orgMembershipId)
     }
     const requestSelectedScopesOnly = input.connection.oauthConfiguration?.requestSelectedScopesOnly === true
-      && await organizationFeatureEnabled(input.connection.organizationId, "connectionSelectedScopesOnly")
     const client = createOperationClient(input, tracker, memberApiKey)
     return await input.operation(client, toEnterpriseConnection(input.connection, input.member, tracker, memberApiKey, requestSelectedScopesOnly))
   } catch (error) {
@@ -404,8 +413,17 @@ export function callExternalMcpTool(input: ExternalMcpToolCallInput) {
 
 export function callListedExternalMcpTool(input: ExternalMcpToolCallInput & {
   beforeCall: (tools: Awaited<ReturnType<typeof listExternalMcpTools>>) => void | Promise<void>
+  singleDispatch?: boolean
 }) {
+  let armed = false
+  let dispatched = false
   return runEnterpriseMcpOperation({
+    authorizeToolRequest: input.singleDispatch ? (toolCall, endpointPost) => {
+      if (!toolCall) return !armed || !endpointPost
+      if (!armed || dispatched || !endpointPost) return false
+      dispatched = true
+      return true
+    } : undefined,
     connection: input.connection,
     member: input.member,
     diagnosticReferenceId: input.diagnosticReferenceId,
@@ -416,7 +434,10 @@ export function callListedExternalMcpTool(input: ExternalMcpToolCallInput & {
       redirectUri: input.redirectUri,
       toolName: input.toolName,
       arguments: input.args,
-      beforeCall: input.beforeCall,
+      beforeCall: async (tools) => {
+        await input.beforeCall(tools)
+        armed = true
+      },
     }),
   })
 }
@@ -503,7 +524,7 @@ export function inspectExternalMcpToolCall(input: ExternalMcpToolCallInput) {
 }
 
 export function requestExternalMcpEvents(input: ExternalMcpResourceInput & {
-  method: "events/list" | "events/subscribe" | "events/unsubscribe"
+  method: "events/list" | "events/subscribe" | "events/unsubscribe" | "events/poll"
   params: Record<string, unknown>
 }) {
   return runEnterpriseMcpOperation({

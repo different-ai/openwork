@@ -75,19 +75,24 @@ enum InputDelivery: String {
         return entries.first { $0.shortcut == chord }?.path
     }
 
-    /// Steps a background session still takes the front for: menu shortcuts
-    /// (background keys never reach an app's menus), modified clicks (apps drop
-    /// modifier state from process-targeted clicks), hover and drags (tracking
-    /// areas and drag-and-drop follow the real pointer), and keys to Chromium,
-    /// Electron and Catalyst apps when this macOS cannot sign them (`signedKeys`).
-    static func stepNeedsFront(_ action: Action, route: PointerRoute, signedKeys: Bool = KeyAuthentication.available) -> Bool {
+    /// Steps a background session still takes the front for: Command shortcuts the
+    /// app's menus do not list (background keys never reach an app's menus), modified
+    /// clicks (apps drop modifier state from process-targeted clicks), hover and drags
+    /// (tracking areas and drag-and-drop follow the real pointer), and keys to Chromium,
+    /// Electron and Catalyst apps when this macOS cannot sign them (`signedKeys`) or to an
+    /// app that would not take them in the background (`keysNeedFront`). `inMenus` says
+    /// whether the app lists a Command shortcut as a menu command, which runs without the front.
+    static func stepNeedsFront(_ action: Action, route: PointerRoute, signedKeys: Bool = KeyAuthentication.available,
+                               keysNeedFront: Bool = false, inMenus: (Action) -> Bool = { _ in false }) -> Bool {
+        let keys = keysNeedFront || route == .skyLight && !signedKeys
         switch action {
         // A Command shortcut outside the key list runs only as its menu command, which needs no front.
         case .key(let key, let flags) where NativeKey.isMenuShortcut(key, flags): return false
-        case .key(_, let flags): return flags.contains(.maskCommand) || route == .skyLight && !signedKeys
-        case .type, .enterValue: return route == .skyLight && !signedKeys
-        case .focused(.key(_, let flags)): return flags.contains(.maskCommand) || route == .skyLight && !signedKeys
-        case .focused: return route == .skyLight && !signedKeys
+        case .key(_, let flags) where flags.contains(.maskCommand): return !inMenus(action)
+        case .key: return keys
+        case .type, .enterValue: return keys
+        case .focused(.key(_, let flags)): return flags.contains(.maskCommand) || keys
+        case .focused: return keys
         case .click(_, _, let flags): return !flags.isEmpty
         case .move, .drag, .rightClick, .hold, .saveAs, .openInPanel: return true
         case .showMenu: return false

@@ -22,15 +22,17 @@ import {
   AuditChevron, AuditLocked, AuditReadFailure, AuditSkeleton, AuditTimeline, AuditUsage,
   auditActionSentence, auditActorLabel, auditLabel, auditOriginLabels, auditOutcomeLabels, auditOutcomeStatus, auditResourceLabel, auditSummaryClass, auditTechnicalSummaryClass,
 } from "./audit-logs-details";
+import { EnterprisePlanNotice } from "./enterprise-plan-notice";
 
 export function getAuditAccess(input: {
   orgId: string | null; orgContext: DenOrgContext | null; orgBusy: boolean; orgError: string | null; mutationBusy: string | null;
-}): "checking" | "error" | "unavailable" | "locked" | "allowed" {
+}): "checking" | "error" | "unavailable" | "locked" | "enterprise_required" | "allowed" {
   if (input.orgBusy || input.mutationBusy === "switch-organization") return "checking";
   if (input.orgError) return "error";
   if (!input.orgId || !input.orgContext || input.orgId !== input.orgContext.organization.id) return "checking";
   if (!input.orgContext.capabilities.auditLogs) return "unavailable";
-  return getOrgAccessFlags(input.orgContext.currentMember.role, input.orgContext.currentMember.isOwner, input.orgContext.currentMember.permissions).canViewAuditLogs ? "allowed" : "locked";
+  if (!getOrgAccessFlags(input.orgContext.currentMember.role, input.orgContext.currentMember.isOwner, input.orgContext.currentMember.permissions).canViewAuditLogs) return "locked";
+  return input.orgContext.entitlements.auditLogs ? "allowed" : "enterprise_required";
 }
 
 function auditStateLine(shown: number, more: boolean, filtered: boolean) {
@@ -51,6 +53,7 @@ export function AuditLogsScreen() {
   if (access === "error") return <AuditPage><DenNotice tone="error" message="Could not verify workspace access. Try again." /><DenButton variant="secondary" onClick={() => void dashboard.refreshOrgData()}>Retry access check</DenButton></AuditPage>;
   if (access === "checking") return <AuditPage><AuditSkeleton /></AuditPage>;
   if (access === "unavailable") return <AuditPage><AuditLocked unavailable /></AuditPage>;
+  if (access === "enterprise_required") return <AuditPage><EnterprisePlanNotice feature="Audit logs" detail="Audit history and exports are unavailable on this plan." /></AuditPage>;
   if (access === "locked" || !dashboard.orgContext || !dashboard.orgId) return <AuditPage><AuditLocked /></AuditPage>;
   const member = dashboard.orgContext.currentMember;
   return <AuditLogsContent key={JSON.stringify([dashboard.orgId, member.id, member.userId, member.role, member.isOwner, member.permissions])} scope={{ orgId: dashboard.orgId, memberId: member.id }} members={dashboard.orgContext.members} />;

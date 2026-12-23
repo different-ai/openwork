@@ -11,6 +11,7 @@ export type ConnectorRoute = {
   client: ConnectorRouteClient;
   requestHeaders: McpRequestHeaderInput[];
   requestedScopes?: string[];
+  requestSelectedScopesOnly?: boolean;
 };
 
 export const MAX_REQUEST_HEADERS = 4;

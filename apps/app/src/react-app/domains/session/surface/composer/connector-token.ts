@@ -1,10 +1,5 @@
-function sanitizeConnectorName(name: string) {
-  return name.replace(/[\[\]\n\r]/g, "").trim();
-}
-
-export function encodeConnectorToken(name: string) {
-  return `[connector ${sanitizeConnectorName(name)}]`;
-}
+import { encodeConnectorToken } from "@/react-app/kernel/capability-draft";
+export { encodeConnectorToken };
 
 export function parseConnectorToken(segment: string): string | null {
   const match = segment.match(/^\[connector (.+)\]$/);

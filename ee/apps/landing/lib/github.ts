@@ -157,7 +157,7 @@ export const getGithubData = async () => {
     releaseTag: pick?.tag_name || "",
     downloads: {
       macos: dmg?.browser_download_url || FALLBACK_RELEASE,
-      windows: exe?.browser_download_url || FALLBACK_RELEASE,
+      windows: windowsX64?.browser_download_url || exe?.browser_download_url || FALLBACK_RELEASE,
       linux:
         linuxAppImageX64?.browser_download_url ||
         linuxTarX64?.browser_download_url ||

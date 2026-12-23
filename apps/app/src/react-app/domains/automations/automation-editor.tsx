@@ -200,6 +200,7 @@ export function AutomationEditor(props: AutomationEditorProps) {
     }),
     [input.model, modelOptions, props.providerCatalog],
   )
+  if (input.schedule.kind === "event") return null
   const pinnedWorkflow = props.pinnedWorkflow
   const cloud = placement === "cloud"
 

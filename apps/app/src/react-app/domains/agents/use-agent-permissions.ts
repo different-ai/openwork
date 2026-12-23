@@ -6,7 +6,7 @@ import type {
   PersonalAgentToolCatalog,
   PersonalAgentToolPolicy,
 } from "@openwork/types/den/personal-agents";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { t } from "@/i18n";
@@ -86,12 +86,11 @@ export function agentToolsKey(scope: AgentScope, agentId: string) {
   return [...agentsQueryRoot(scope), "tools", agentId] as const;
 }
 
-export function useAgentToolsQuery(runtime: AgentsRuntime, agentId: string, enabled = true) {
-  const { client, organizationId } = runtime;
+export function useAgentToolsQuery(runtime: AgentsRuntime | null, agentId: string, enabled = true) {
   return useQuery({
-    queryKey: agentToolsKey(runtime, agentId),
-    queryFn: () => client.getPersonalAgentTools(organizationId, agentId),
-    enabled,
+    queryKey: runtime ? agentToolsKey(runtime, agentId) : ["agents", "tools", "unavailable"],
+    queryFn: runtime ? () => runtime.client.getPersonalAgentTools(runtime.organizationId, agentId) : skipToken,
+    enabled: enabled && runtime !== null,
   });
 }
 

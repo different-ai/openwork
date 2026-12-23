@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
 import type { DynamicToolUIPart } from "ai"
 import { connectionFromChatToolPart } from "../src/components/tools/error-attribution"
-import { isRemoteThreadStatusCheck, remoteThreadFollowUpFromToolPart, remoteThreadFromToolPart } from "../src/lib/remote-session-thread"
-import { resolveConnectorToolIdentity, type ConnectorToolIdentity } from "../src/react-app/domains/connections/connector-tool-identity"
+import { isRemoteThreadStatusCheck, remoteThreadActivitiesFromToolPart, remoteThreadFollowUpFromToolPart, remoteThreadFromToolPart } from "../src/lib/remote-session-thread"
+import { resolveConnectorToolIdentity, type ConnectorToolIdentity } from "../src/react-app/kernel/connector-tool-identity"
 
 /**
  * OpenWork Connect can list every connection action as its own tool
@@ -75,6 +75,21 @@ test("a per-action tool and connection_status draw the connection card their res
   expect(connectionFromChatToolPart(call("linear_list_issues", {}, JSON.stringify({ connectionStatus: needsSignIn })))).toBeNull()
   // Ordinary discovery stays quiet.
   expect(connectionFromChatToolPart(call("openwork-cloud_search_capabilities", { query: "linear" }, JSON.stringify({ matches: [{ connectionStatus: needsSignIn }] })))).toBeNull()
+})
+
+test("Cloud receipts and later status-only history reopen the delegated chat on its original runtime", () => {
+  const cloud = (cloudChat?: boolean) => remoteThreadFromToolPart(call(
+    "openwork-cloud_remote-session_create", { prompt: "Review the plan" },
+    JSON.stringify({ target: "cloud", sessionId: "ses_example", cloudChat }),
+  ))
+  expect(cloud(true)).toMatchObject({ cloudChat: true, target: "cloud", key: "cloud:ses_example" })
+  expect(cloud()?.cloudChat).toBeUndefined()
+  const sessionId = `ses_owcloud${"f".repeat(32)}`
+  const recovered = remoteThreadActivitiesFromToolPart(call("openwork-cloud_remote-session_status", {
+    threads: [{ sessionId }, { sessionId: "ses_legacy" }],
+  }))
+  expect(recovered[0]?.start).toMatchObject({ cloudChat: true, sessionId })
+  expect(recovered[1]?.start.cloudChat).toBeUndefined()
 })
 
 test("remote-session tools start and follow a task like remote-session capabilities", () => {

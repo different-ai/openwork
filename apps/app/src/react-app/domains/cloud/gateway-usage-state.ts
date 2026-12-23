@@ -91,8 +91,18 @@ export function corroboratesGatewayUsageError(evidence: GatewayUsageErrorEvidenc
   ));
 }
 
-export function allGatewayUsageBuckets(status: Pick<GatewayUsageStatus, "buckets" | "providers">): GatewayUsageBucket[] {
-  return [...status.buckets, ...(status.providers ?? []).flatMap((provider) => provider.buckets)];
+export function gatewayUsageNoticeCoverage(notice: ReturnType<typeof gatewayUsageNoticeState>, status?: GatewayUsageStatus) {
+  const blocked = notice === "blocked" && status?.buckets.some((bucket) => bucket.hardLimit && bucket.usedMicroUsd >= bucket.allowanceMicroUsd);
+  return (error?: { kind: string; gatewayUsage?: GatewayUsageErrorEvidence } | null): boolean => {
+    if (!blocked || !error) return false;
+    return error.gatewayUsage ? corroboratesGatewayUsageError(error.gatewayUsage, status)
+      : error.kind === "rate-limited" || error.kind === "gateway-usage-limit";
+  };
+}
+
+export function allGatewayUsageBuckets(status: Pick<GatewayUsageStatus, "buckets" | "providers" | "externalBudgets">): GatewayUsageBucket[] {
+  const excluded = new Set(status.externalBudgets?.filter((budget) => !budget.partial).map(({ providerId }) => providerId));
+  return [...status.buckets, ...(status.providers ?? []).filter((provider) => !excluded.has(provider.providerId)).flatMap((provider) => provider.buckets)];
 }
 
 export type GatewayUsageScopeView = {
@@ -101,6 +111,8 @@ export type GatewayUsageScopeView = {
 };
 
 export function gatewayUsageForProvider(status: GatewayUsageStatus, gatewayProviderId: string | null | undefined): GatewayUsageScopeView {
+  const external = status.externalBudgets?.find((entry) => entry.providerId === gatewayProviderId && !entry.partial);
+  if (external) return { status: { ...status, state: "unlimited", buckets: [] }, providerName: external.providerName };
   const provider = gatewayProviderId ? status.providers?.find((entry) => entry.providerId === gatewayProviderId) : undefined;
   if (!provider) return { status, providerName: null };
   return { status: { ...status, state: provider.state, buckets: provider.buckets }, providerName: provider.providerName };

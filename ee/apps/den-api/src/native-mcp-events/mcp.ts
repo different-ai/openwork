@@ -4,8 +4,15 @@ import { runMcpServiceAction, type McpAuditPrincipal } from "../audit/mcp-servic
 import { pollNativeEvent, pollSchema } from "./poll.js"
 import { catalog, NativeEventError } from "./protocol.js"
 import { createNativeSubscription, subscribeSchema, unsubscribeNative, unsubscribeSchema } from "./service.js"
+import { isForwardedEventName, listForwardedEvents, pollForwardedEvent, subscribeForwardedEvent, unsubscribeForwardedEvent } from "./forwarding.js"
 
-export function registerNativeMcpEvents(server: McpServer, actor: McpAuditPrincipal, request: Request, canWrite: boolean, options: { poll?: boolean } = {}) {
+export function registerNativeMcpEvents(server: McpServer, actor: McpAuditPrincipal, request: Request, canWrite: boolean, options: { poll?: boolean; forward?: { scopes: readonly string[] } } = {}) {
+  const forward = options.forward
+  const forwarded = (name: string) => {
+    if (!isForwardedEventName(name)) return false
+    if (!forward) throw new NativeEventError(-32023, "Unknown event", { kind: "event" })
+    return true
+  }
   const run = async <T>(method: string, name: string | undefined, action: () => Promise<T>) => {
     const expectedName = name && /^[\x20-\x7e]+$/.test(name) ? name : name ? `=?base64?${Buffer.from(name).toString("base64")}?=` : undefined
     const modern = (request.headers.get("mcp-protocol-version") ?? "") >= "2026-07-28"
@@ -17,14 +24,19 @@ export function registerNativeMcpEvents(server: McpServer, actor: McpAuditPrinci
       throw new ProtocolError(-32603, "Event operation failed")
     }
   }
-  server.server.setRequestHandler("events/list", { params: z.object({ cursor: z.string().optional() }).passthrough() }, () => run("events/list", undefined, async () => ({ resultType: "complete", events: catalog(options.poll === true) })))
-  if (options.poll) server.server.setRequestHandler("events/poll", { params: pollSchema }, input => run("events/poll", input.name, () => pollNativeEvent(actor, input)))
+  server.server.setRequestHandler("events/list", { params: z.object({ cursor: z.string().optional() }).passthrough() }, () => run("events/list", undefined, async () => ({
+    resultType: "complete", events: [...catalog(options.poll === true), ...(forward ? await listForwardedEvents(actor, forward.scopes) : [])],
+  })))
+  if (options.poll || forward) server.server.setRequestHandler("events/poll", { params: pollSchema }, input => run("events/poll", input.name, async (): Promise<Record<string, unknown>> => {
+    if (forward && forwarded(input.name)) return pollForwardedEvent({ ...actor, scopes: forward.scopes }, input)
+    return pollNativeEvent(actor, input)
+  }))
   server.server.setRequestHandler("events/subscribe", { params: subscribeSchema }, input => run("events/subscribe", input.name, async () => {
     if (!canWrite) throw new NativeEventError(-32024, "Subscriptions require mcp:write")
-    return runMcpServiceAction("native_mcp_event.subscribe", actor, null, () => createNativeSubscription(actor, input))
+    return runMcpServiceAction("native_mcp_event.subscribe", actor, null, () => forward && forwarded(input.name) ? subscribeForwardedEvent({ ...actor, scopes: forward.scopes }, input) : createNativeSubscription(actor, input))
   }))
   server.server.setRequestHandler("events/unsubscribe", { params: unsubscribeSchema }, input => run("events/unsubscribe", input.name, async () => {
     if (!canWrite) throw new NativeEventError(-32024, "Subscriptions require mcp:write")
-    return runMcpServiceAction("native_mcp_event.unsubscribe", actor, null, () => unsubscribeNative(actor, input))
+    return runMcpServiceAction("native_mcp_event.unsubscribe", actor, null, () => forward && forwarded(input.name) ? unsubscribeForwardedEvent(actor, input) : unsubscribeNative(actor, input))
   }))
 }

@@ -3,6 +3,7 @@ import type { Session } from "@opencode-ai/sdk/v2/client";
 import { describeOpencodeConfigError } from "@openwork/types/opencode-config-error";
 import { createClient, unwrap } from "@/app/lib/opencode";
 import { createClientV2, isOpencodeV2BaseUrl } from "@/app/lib/opencode-v2-adapter";
+import { sessionWorkHeld } from "@/app/lib/opencode-interruption";
 import { deleteNativeSession } from "@/app/lib/opencode-session-native";
 import { OpenworkServerError, type OpenworkWorkspaceInfo } from "@/app/lib/openwork-server";
 import type { ResolvedWorkspaceEndpoint } from "@/app/lib/workspace-endpoint";
@@ -46,12 +47,14 @@ const nativeRouteSessionList: RouteSessionListTransport = async ({ endpoint, lim
   return client.session.list({ limit });
 };
 
+const v2RouteClient = (endpoint: ResolvedWorkspaceEndpoint) =>
+  createClientV2(`${endpoint.mountedBaseUrl}/opencode2`, undefined, { token: endpoint.token });
+
 export const v2RouteSessionList: RouteSessionListTransport = async ({ endpoint, limit, cursor }) =>
-  createClientV2(`${endpoint.mountedBaseUrl}/opencode2`, undefined, {
-    token: endpoint.token,
-  }).listSessionsPage({ limit, cursor });
+  v2RouteClient(endpoint).listSessionsPage({ limit, cursor });
 
 export async function routeSessionEndpoint(endpoint: ResolvedWorkspaceEndpoint): Promise<ResolvedWorkspaceEndpoint> {
+  if (!endpoint.client) return endpoint;
   const status = await endpoint.client.getEngineV2PreviewStatus().catch((error: unknown) => {
     if (error instanceof OpenworkServerError && error.status === 404) return null;
     throw error;
@@ -65,8 +68,15 @@ export async function createRouteSessionOnEngine(
   endpoint: ResolvedWorkspaceEndpoint,
   directory?: string,
   link?: SessionLink,
+  options?: { requireSideChatLink?: boolean },
 ): Promise<{ session: Session; endpoint: ResolvedWorkspaceEndpoint }> {
   const native = await routeSessionEndpoint(endpoint);
+  if (options?.requireSideChatLink) {
+    if (link?.kind !== "side" || !isOpencodeV2BaseUrl(native.opencodeBaseUrl)) {
+      throw new Error(t("session_management.side_chat_engine_unsupported"));
+    }
+    if (sessionWorkHeld(native.opencodeBaseUrl, link.parentID)) throw new Error(t("session_management.side_chat_parent_unavailable"));
+  }
   if (isOpencodeV2BaseUrl(native.opencodeBaseUrl)) {
     const client = createClientV2(native.opencodeBaseUrl, directory, { token: native.token });
     return { session: unwrap(await client.session.create({ directory, ...(link ? { link } : {}) })), endpoint: native };
@@ -92,6 +102,20 @@ export async function listRouteSessions(
   endpoint: ResolvedWorkspaceEndpoint,
   transport: RouteSessionListTransport = nativeRouteSessionList,
 ): Promise<RouteSession[]> {
+  if (transport === v2RouteSessionList && !endpoint.client) {
+    const client = v2RouteClient(endpoint);
+    if (client.archivedSessions === "separate") {
+      const [active, archived] = await Promise.all([
+        listRouteSessionPages(endpoint, transport),
+        listRouteSessionPages(endpoint, ({ limit, cursor }) => client.listSessionsPage({ limit, cursor, archived: true })),
+      ]);
+      return [...new Map([...archived, ...active].map((session) => [session.id, session])).values()];
+    }
+  }
+  return listRouteSessionPages(endpoint, transport);
+}
+
+async function listRouteSessionPages(endpoint: ResolvedWorkspaceEndpoint, transport: RouteSessionListTransport): Promise<RouteSession[]> {
   let limit = 200;
   let cursor: string | undefined;
   const cursors = new Set<string>();
@@ -369,6 +393,8 @@ export function mergeRouteWorkspaces(
     const merged = match
       ? {
           ...workspace,
+          ...(match.chatHome && workspace.workspaceType === "local" && normalizeDirectoryPath(match.path) === normalizeDirectoryPath(workspace.path)
+            ? { chatHome: true, firstLaunchChatHome: match.firstLaunchChatHome } : {}),
           displayName: workspace.displayName?.trim()
             ? workspace.displayName
             : match.displayName,
@@ -390,6 +416,7 @@ export function mergeRouteWorkspaces(
   );
 
   const missingDesktop = desktopWorkspaces.filter((workspace) => {
+    if (workspace.chatHome) return false;
     if (mergedIds.has(workspace.id)) return false;
     const normalizedPath = normalizeDirectoryPath(workspace.path ?? "");
     if (normalizedPath && mergedPaths.has(normalizedPath)) return false;

@@ -36,8 +36,8 @@ import { recordWorkbotTelemetry, workbotTelemetrySchema, workbotTelemetryService
 import { resolvePermissionsForMember } from "../permissions/resolve.js"
 import { WORKBOT_OAUTH_CLIENT_ID, workbotOrigin } from "./config.js"
 import { cloudCodingPushApprovalListSchema, cloudCodingPushApprovalSchema, cloudCodingPushDecisionInputSchema } from "@openwork/types/den/cloud-coding"
-import { cloudCodingApprovalView, decideCloudCodingApproval, getCloudCodingApproval, listCloudCodingApprovals } from "../cloud-coding/gateway/approvals.js"
-import { recordGatewayEvent } from "../cloud-coding/gateway/audit.js"
+import { cloudCodingApprovalView, getCloudCodingApproval, listCloudCodingApprovals } from "../cloud-coding/gateway/approvals.js"
+import { decideAndSyncCloudCodingApproval } from "../cloud-coding/gateway/service.js"
 import { markFeaturesUsed } from "../feature-usage.js"
 import { headlessRunTokenId } from "../mcp/headless-run-token.js"
 import { workbotConnectRequestSchema } from "./connect-return-schema.js"
@@ -51,6 +51,7 @@ import { remoteDeviceListResponseSchema, remoteDeviceWorkbotReportSchema } from 
 import { memberSessionListResponseSchema } from "@openwork/types/den/remote-sessions"
 import { listMemberRemoteSessions } from "../mcp/remote-session-capabilities.js"
 import { listMemberRemoteDevices, reportWorkbotComputer } from "../remote-devices.js"
+import { PreferenceRefusal, resolveExperiencePreference } from "../model-preferences/resolve.js"
 
 type WorkbotRouteOptions = DescribeRouteOptions & { "x-mcp": false }
 const describeWorkbotRoute = (options: WorkbotRouteOptions) => describeRoute(options)
@@ -62,6 +63,7 @@ const sessionSchema = z.object({
   enabled: z.boolean(),
   canSchedule: z.boolean(),
   computer: z.boolean().optional(),
+  workbotDifferently: z.boolean().optional(),
   browser: z.boolean().optional(),
   browserDemonstrations: z.boolean().optional(),
   browserRecovery: z.boolean().optional(),
@@ -93,8 +95,10 @@ const sessionSchema = z.object({
   calmChat: z.boolean().optional(),
   devices: z.boolean().optional(),
   conversationMentions: z.boolean().optional(),
+  officeVisualReview: z.boolean().optional(),
   commandPalette: z.boolean().optional(),
   model: z.string().nullable().optional(),
+  modelFromRunToken: z.boolean().optional(),
   verifyModel: z.boolean().optional(),
   gatewayModels: z.boolean().optional(),
   stepTurns: z.boolean(),
@@ -106,6 +110,7 @@ const runTokenSchema = z.object({
   token: z.string(),
   expiresAt: z.iso.datetime(),
   resumeGrant: z.string().optional(),
+  model: z.string().optional(),
   modelAccess: headlessModelAccessSchema.optional(),
   indexCapability: z.string().optional(),
 }).meta({ ref: "WorkbotRunToken" })
@@ -142,6 +147,38 @@ function rangeHeaders(headers: Headers): Record<string, string> {
 }
 
 type Member = Resolved & { features: FeatureMap; workbot: MemberWorkbotSettings }
+
+function workbotPreference(resolved: Resolved) {
+  return resolveExperiencePreference({ ...resolved.principal, memberId: resolved.memberId }, "workbot")
+}
+
+async function workbotPreferencePreflight(resolved: Resolved) {
+  try {
+    return await workbotPreference(resolved)
+  } catch (error) {
+    if (error instanceof PreferenceRefusal) return error
+    throw error
+  }
+}
+
+async function legacyWorkbotDefaultModel(actor: Resolved["principal"], chosen: string | null) {
+  const managed = workbotUsesManagedDefault(chosen) ? await workbotIncludedDefaultModel(actor, chosen) : null
+  return managed ?? chosen ?? (await cloudAgentModelCatalog(actor).catch(() => null))?.defaultModel ?? WORKBOT_DEFAULT_MODEL_ID
+}
+
+function workbotPreferenceFailure(error: PreferenceRefusal) {
+  const failure = { error: "workbot_turn_access_denied" as const }
+  switch (error.reason) {
+    case "budget_exhausted":
+      return { ...failure, reason: "model_access_unavailable", message: "You’ve reached the spending limit for Workbot’s selected model. Ask a workspace admin about increasing your limit." }
+    case "no_usable_model":
+    case "team_conflict":
+      return { ...failure, reason: "gateway_model_unavailable", message: "No Workbot model is available under your workspace’s defaults. Ask a workspace admin to check your model access and defaults." }
+    default:
+      return { ...failure, reason: "model_access_unavailable", message: "Workbot couldn’t verify its model access. Try again, or ask a workspace admin to check the model setup." }
+  }
+}
+
 type WorkbotOff = { status: 403 | 404; error: string; message: string }
 const WORKBOT_OFF: WorkbotOff = { status: 403, error: "workbot_not_enabled", message: "Workbot is off for you in this workspace." }
 const WORKBOT_CALENDAR_OFF: WorkbotOff = { status: 403, error: "workbot_calendar_not_enabled", message: "Workbot's Calendar is off for you in this workspace." }
@@ -336,8 +373,7 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
     const scope = await workbotPushApprovalScope(c, true)
     if (scope instanceof Response) return scope
     const { decision } = c.req.valid("json")
-    const approval = await decideCloudCodingApproval(scope, c.req.param("approvalId"), decision,
-      (tx, row) => recordGatewayEvent(tx, auditChangeCapture(c), decision === "allow_once" ? "cloud_coding.push.approved" : "cloud_coding.push.denied", row))
+    const approval = await decideAndSyncCloudCodingApproval(scope, c.req.param("approvalId"), decision, auditChangeCapture(c))
     if (!approval) return c.json(pushApprovalNotFound, 404)
     if (approval === "not_pending") return c.json({ error: "approval_not_pending", message: "This push approval is no longer waiting for a decision." }, 409)
     return c.json(await cloudCodingApprovalView(approval))
@@ -359,14 +395,14 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
     if (auditBlocked) return auditBlocked
     if (!resolved.scopes.has(DEN_MCP_READ_SCOPE)) return c.json({ error: "insufficient_scope" }, 403)
     const { organization, memberId, user } = resolved
-    const [permissions, access, allowed, subscribed] = await Promise.all([
+    const [permissions, access, allowed, subscribed, preference] = await Promise.all([
       resolvePermissionsForMember({ organizationId: organization.id, memberId: normalizeDenTypeId("member", memberId) }),
       getMemberInferenceAccess({ organizationId: organization.id, memberId: normalizeDenTypeId("member", memberId), userId: normalizeDenTypeId("user", user.id) }),
       organizationAllowsManagedModels(organization.id),
       organizationHasOngoingInferenceSubscription(organization.id),
+      workbotPreferencePreflight(resolved),
     ])
-    const chosen = resolved.workbot.model
-    const managedLuna = workbotUsesManagedDefault(chosen)
+    const managedLuna = preference === null && workbotUsesManagedDefault(resolved.workbot.model)
     const managed = managedLuna ? await workbotManagedLunaState({ organizationId: organization.id, userId: user.id }).catch(() => null) : null
     const purchaseEligible = allowed && !subscribed && !managed?.paid && Boolean(env.stripe.secretKey && env.stripe.inferencePriceId && env.openRouterManagementApiKey) && permissions.has("billing.manage") && permissions.has("inference.view")
     const afterUpgrade = managedLuna && managed?.allowed === true && ["free", "exhausted"].includes(managed.free.kind) && purchaseEligible
@@ -440,35 +476,35 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
       const canSchedule = (await cloudAutomationRuntime(organization.id).catch(() => "web")) === "headless"
       const { features, workbot } = await withWorkbotSettings(resolved)
       const on = workbot.enabled
-      const chosen = workbot.model
-      const managed = workbotUsesManagedDefault(chosen) ? await workbotIncludedDefaultModel({ organizationId: organization.id, userId: user.id }, chosen) : null
-      const model = managed
-        ?? chosen ?? (await cloudAgentModelCatalog({ organizationId: organization.id, userId: user.id }).catch(() => null))?.defaultModel ?? WORKBOT_DEFAULT_MODEL_ID
+      const preference = on ? await workbotPreferencePreflight(resolved) : null
+      const model = !on || preference instanceof PreferenceRefusal ? null
+        : preference?.model ?? await legacyWorkbotDefaultModel(resolved.principal, workbot.model)
       return c.json({
         user,
         organization: { id: organization.id, name: organization.name, brandAppName: workbot.name },
         memberId,
         enabled: on,
-        computer: features.remoteComputers,
-        browser: features.remoteComputers,
+        computer: true,
+        workbotDifferently: on && features.workbotDifferently,
+        browser: true,
         browserRecovery: env.features.deployment === "cloud",
-        browserDemonstrations: features.browserDemonstrations && features.remoteComputers,
-        browserLiveView: features.remoteComputers,
+        browserDemonstrations: features.browserDemonstrations,
+        browserLiveView: true,
         canSchedule,
         calendar: on,
-        documents: on && features.workbotDocuments,
+        documents: on,
         nativeDictation: true,
-        workspaceAssistant: on && features.workbotWorkspaceAssistant,
-        guidedNavigation: on && features.workbotWorkspaceAssistant,
+        workspaceAssistant: on,
+        guidedNavigation: on,
         driveFiles: true,
         accountMenu: true,
         workingStatus: true,
         quickReply: true,
-        browserChat: features.remoteComputers,
+        browserChat: true,
         instantOpen: true,
         profileSheet: true,
         centeredProfile: true,
-        browserPreview: features.remoteComputers,
+        browserPreview: true,
         remoteTasks: true,
         profileNav: true,
         quietCalendar: true,
@@ -479,15 +515,17 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
         profileComputers: true,
         deviceActivity: true,
         openworkApps: true,
-        calmChat: features.workbotCalmChat,
+        calmChat: true,
         devices: on,
         conversationMentions: on && features.conversationMentions,
+        officeVisualReview: on && features.officeVisualReview,
         commandPalette: true,
         model,
+        modelFromRunToken: true,
         gatewayModels: true,
         stepTurns: true,
         sessionCells: true,
-        mobile: features.workbotMobile,
+        mobile: true,
       })
     },
   )
@@ -570,6 +608,26 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
       const actor = await devicesFor(c, false)
       if (actor instanceof Response) return actor
       return c.json({ devices: await listMemberRemoteDevices(actor, { canManageShared: false }) })
+    },
+  )
+  app.post(
+    "/v1/workbot/office-visual-review/usage",
+    describeWorkbotRoute({
+      tags: ["Workbot"], operationId: "reportWorkbotOfficeVisualReview", "x-mcp": false,
+      summary: "Record that the signed-in member opened a visual Office preview",
+      description: "For Workbot only. Records the feature and day for the token's member. No file information is sent.",
+      responses: { ...deviceResponses, 204: { description: "Usage accepted." }, 404: jsonResponse("Visual review is off.", signedOutSchema) },
+    }),
+    tokenRoute,
+    async (c) => {
+      const resolved = await resolveMember(c)
+      if (resolved instanceof Response) return resolved
+      const auditBlocked = await attributeWorkbot(c, resolved)
+      if (auditBlocked) return auditBlocked
+      if (!resolved.scopes.has(DEN_MCP_READ_SCOPE) || !resolved.scopes.has(DEN_MCP_WRITE_SCOPE)) return c.json({ error: "insufficient_scope" }, 403)
+      if (resolved.features.officeVisualReview !== true) return c.json({ error: "feature_disabled" }, 404)
+      markFeaturesUsed({ organizationId: resolved.organization.id, memberId: normalizeDenTypeId("member", resolved.memberId), keys: ["officeVisualReview"] })
+      return c.body(null, 204)
     },
   )
   app.get(
@@ -775,9 +833,6 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
       const inner = c.req.path.slice("/v1/workbot/documents".length)
       const editor = /^\/v1\/documents\/(?:google-drive|microsoft-365)\/files\/[A-Za-z0-9_-]{1,512}\/(editor|content|metadata)$/.exec(inner)
       if (inner !== "/v1/capabilities/google-workspace/drive-files" && inner !== "/v1/documents/microsoft-365/files" && !editor) return c.json({ error: "not_found" }, 404)
-      const features = resolved.features
-      if (editor?.[1] === "metadata" && !features.workbotWorkspaceAssistant) return c.json({ error: "feature_disabled", message: "Opening document links is off for this workspace." }, 403)
-      if (!features.workbotDocuments) return c.json({ error: "workbot_documents_not_enabled", message: "Documents is off for this workspace." }, 403)
       if (!resolved.scopes.has(DEN_MCP_READ_SCOPE)) return c.json({ error: "insufficient_scope" }, 403)
       const url = new URL(c.req.url)
       const headers = new Headers({ accept: "application/json", "x-den-internal-mcp-principal": createInternalMcpPrincipalHeader({ userId: resolved.principal.userId, organizationId: resolved.principal.organizationId, credentialId: resolved.credentialId }) })
@@ -797,7 +852,7 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
       "x-mcp": false,
       summary: "A short-lived token for one Workbot turn",
       description:
-        "For the Workbot app only. Mints the member-scoped MCP token a Workbot turn uses to reach the person's connected apps on the headless runner, for at most an hour. With `sessionId` and `messageId`, and where turns keep going on their own for the workspace, also returns a resume grant for that turn. With `sessionId` and where the session index is on for the workspace, also returns an index capability for that session. With scoped model access, also returns the member’s Gateway or managed Models route and bearer credential for the exact selected model, rechecking access for every turn. This response is server-to-server only and must not be forwarded to a browser or logged. Refused when Workbot is off for the member.",
+        "For the Workbot app only. Mints the member-scoped MCP token a Workbot turn uses to reach the person's connected apps on the headless runner, for at most an hour. With `sessionId` and `messageId`, and where turns keep going on their own for the workspace, also returns a resume grant for that turn. With `sessionId` and where the session index is on for the workspace, also returns an index capability for that session. With scoped model access, also returns the member’s Gateway or managed Models route and bearer credential for the exact selected model, rechecking access for every turn. Returns the exact selected alias as `model`; when no model is supplied, resolves the member’s current Workbot default first. This response is server-to-server only and must not be forwarded to a browser or logged. Refused when Workbot is off for the member.",
       responses: {
         200: jsonResponse("The token.", runTokenSchema),
         401: jsonResponse("The token is missing, expired or revoked, or the membership ended.", unauthorizedSchema),
@@ -821,13 +876,9 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
       const retryAfter = await checkRateLimit(`workbot-run-token:${principal.organizationId}:${principal.userId}`, RUN_TOKENS_PER_WINDOW, RUN_TOKEN_WINDOW_MS, Date.now())
       if (retryAfter !== null) return c.json({ error: "rate_limited" as const, retryAfter }, 429)
       const { ttlMs = DEN_MCP_HEADLESS_RUN_TOKEN_MAX_TTL_MS, sessionId, messageId, model: requestedModel } = c.req.valid("json")
-      let model = requestedModel
       try {
-        const features = resolved.features
-        const chosen = model ? null : resolved.workbot.model
-        if (!model && workbotUsesManagedDefault(chosen)) {
-          model = await workbotIncludedDefaultModel(principal, chosen) ?? undefined
-        }
+        const model = requestedModel ?? (await workbotPreference(resolved))?.model
+          ?? await legacyWorkbotDefaultModel(principal, resolved.workbot.model)
         const scopes = workbotTurnLimitScopes(memberAgentSettings(resolved.workbot, organization.metadata).sources)
         const { token, resumeGrant, modelAccess, indexCapability } = await mintHeadlessTurnCredentials({
           ...principal, ttlMs, readOnly, sessionId, messageId, model, indexKind: "workbot", memberId: resolved.memberId,
@@ -836,11 +887,13 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
         return c.json({
           token,
           expiresAt: new Date(Date.now() + ttlMs).toISOString(),
+          model,
           ...(resumeGrant ? { resumeGrant } : {}),
           ...(modelAccess ? { modelAccess } : {}),
           ...(indexCapability ? { indexCapability } : {}),
         })
       } catch (error) {
+        if (error instanceof PreferenceRefusal) return c.json(workbotPreferenceFailure(error), 403)
         return c.json({ error: "workbot_turn_access_denied", reason: error instanceof CloudAgentGatewayAccessError ? error.reason : "model_access_unavailable" }, 403)
       }
     },

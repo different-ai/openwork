@@ -13,6 +13,7 @@ export type ProviderPlacement = "in-sandbox" | "host-machine" | "client-machine"
 export type LogFormat = "pretty" | "json";
 
 export interface WorkspaceConfig {
+  chatHome?: boolean;
   id?: string;
   path: string;
   name?: string;
@@ -29,6 +30,7 @@ export interface WorkspaceConfig {
 }
 
 export interface WorkspaceInfo {
+  chatHome?: boolean;
   id: string;
   name: string;
   path: string;
@@ -88,6 +90,7 @@ export type DesktopFreeHost = Partial<DesktopFreeSigner> & {
 };
 
 export interface ServerConfig {
+  desktopWorkspaceMcpApps?: boolean;
   host: string;
   port: number;
   token: string;
@@ -114,6 +117,7 @@ export interface ServerConfig {
   resumeInterruptedTasks?: boolean;
   anonymousInference?: { desktop: DesktopFreeHost };
   trustedDenOrigin?: string;
+  onDesktopUpdateModeAnswered?: () => Promise<void>;
   engineSystemProxyEnv?: () => Promise<Record<string, string>>;
   freshInstallEngine?: "v2";
   engineAutoUpgrade?: boolean;

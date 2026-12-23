@@ -28,6 +28,8 @@ export type SidebarSessionItem = {
   time?: {
     updated?: number | null;
     created?: number | null;
+    busy?: number | null;
+    idle?: number | null;
     archived?: number | null;
   };
   directory?: string | null;
@@ -106,6 +108,7 @@ export type ComposerPart =
   | { type: "file"; path: string; label?: string }
   | { type: "computer"; target: "cloud" | "desktop" }
   | { type: "session"; workspaceId: string; sessionId: string; title: string }
+  | { type: "personal-agent"; agentId: string; name: string }
   | { type: "paste"; id: string; label: string; text: string; lines: number };
 
 export type ComposerAttachment = {
@@ -116,6 +119,7 @@ export type ComposerAttachment = {
   kind: "image" | "file";
   file: File;
   previewUrl?: string;
+  path?: string;
 };
 
 export type SlashCommandOption = {

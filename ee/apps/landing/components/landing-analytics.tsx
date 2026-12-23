@@ -7,7 +7,7 @@ import {
   captureLandingAttribution,
   readLandingAttribution,
 } from "../lib/attribution";
-import { capturePosthogEvent } from "../lib/posthog-client";
+import { capturePosthogEvent, readPosthogDistinctId } from "../lib/posthog-client";
 
 const CLOUD_ORIGIN = "https://app.openworklabs.com";
 
@@ -47,10 +47,11 @@ export function LandingAnalytics() {
 
       if (url.origin === CLOUD_ORIGIN) {
         const attribution = readLandingAttribution();
-        const decorated = appendAttributionToCloudUrl(url.toString(), attribution);
+        const decorated = appendAttributionToCloudUrl(url.toString(), attribution, readPosthogDistinctId());
         if (decorated !== anchor.href) {
           anchor.href = decorated;
         }
+        if (url.pathname.startsWith("/dashboard/") || url.pathname === "/organization") return;
         capturePosthogEvent("cloud_signup_clicked", {
           source_path: sourcePath,
           target_path: url.pathname,
@@ -61,6 +62,7 @@ export function LandingAnalytics() {
 
       if (
         isCalHost(url.hostname) ||
+        (url.protocol === "https:" && url.href === process.env.NEXT_PUBLIC_CAL_URL) ||
         (url.origin === window.location.origin && url.pathname === "/enterprise" && url.hash === "#book")
       ) {
         capturePosthogEvent("book_demo_clicked", {

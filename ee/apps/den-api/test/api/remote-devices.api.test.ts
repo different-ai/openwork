@@ -22,7 +22,7 @@ import { bootDen, field, list, summary, text } from "./harness.js"
  * Devices (feature `remoteDevices`): what a member, Workbot and an organization admin
  * see of the same registry, through the real routes and a real database.
  */
-const den = await bootDen()
+const den = await bootDen({ env: { DEN_DEPLOYMENT: "self_hosted" } })
 after(() => den.close())
 const { db } = await import("../../src/db.js")
 const { pruneRemoteDeviceEvents } = await import("../../src/remote-devices.js")
@@ -77,7 +77,7 @@ test("a desktop reports itself, and what changes afterwards is recorded once", a
   assert.ok(listed)
   assert.deepEqual(
     { id: listed.id, kind: listed.kind, provider: listed.provider, label: listed.label, access: listed.access, availability: listed.availability, appVersion: listed.appVersion, canRename: listed.canRename },
-    { id, kind: "desktop", provider: "openwork_desktop", label: "Milo's MacBook Pro", access: "mine", availability: "online", appVersion: "1.4.0", canRename: false },
+    { id, kind: "desktop", provider: "openwork_desktop", label: "Milo's MacBook Pro", access: "mine", availability: "online", appVersion: "1.4.0", canRename: true },
   )
   // A signed-in desktop would only report itself back, so it is disconnected, not removed.
   assert.deepEqual([listed.canRemove, listed.canDisconnect, listed.disconnectedAt], [false, true, null])
@@ -110,9 +110,15 @@ test("a desktop reports itself, and what changes afterwards is recorded once", a
   assert.equal((await asOwner("DELETE", `/v1/remote-devices/${id}`)).status, 404, "an admin does not manage someone's own computer")
   assert.equal((await asElsewhere("GET", `/v1/remote-devices/${id}`)).status, 404)
 
-  // Desktops name themselves.
-  const rename = await asMember("PATCH", `/v1/remote-devices/${id}`, { label: "Renamed" })
-  assert.equal(rename.status, 403, summary(rename))
+  assert.equal((await den.setFeature(orgId, "computers", false)).status, 200)
+  try {
+    const [restricted] = devicesOf(await asMember("GET", "/v1/remote-devices"))
+    assert.equal(restricted?.canRename, false)
+    const rename = await asMember("PATCH", `/v1/remote-devices/${id}`, { label: "Renamed" })
+    assert.equal(rename.status, 403, summary(rename))
+  } finally {
+    assert.equal((await den.setFeature(orgId, "computers", true)).status, 200)
+  }
 })
 
 test("the desktop and its runner are one computer, and a desktop that only registered a runner is listed too", async () => {
@@ -136,7 +142,7 @@ test("the desktop and its runner are one computer, and a desktop that only regis
   const studio = devices.find((device) => device.id !== macbook?.id)
   assert.deepEqual([studio?.kind, studio?.label, studio?.availability, studio?.appVersion, studio?.computerId], ["desktop", "Mac", "online", "1.2.0", null])
   // The desktop that takes remote tasks says what other devices may do there; the one that takes none says nothing.
-  assert.deepEqual([macbook?.remoteAccess, studio?.remoteAccess], [{ effective: "created", chosen: false, reason: null }, null])
+  assert.deepEqual([macbook?.remoteAccess, studio?.remoteAccess], [{ effective: "off", chosen: false, reason: "update_required" }, null])
   // Listing again copies nothing twice.
   assert.equal(devicesOf(await asMember("GET", "/v1/remote-devices")).length, 2)
 
@@ -440,7 +446,7 @@ test("owners and regular org admins inspect all members and shared computers, ne
     const macbook = page.devices.find((device) => device.label === "Milo's MacBook Pro")!
     assert.ok(macbook)
     assert.deepEqual([macbook.owner?.email, macbook.shared, macbook.availability], [member.email, false, "online"])
-    assert.deepEqual(macbook.remoteAccess, { effective: "created", chosen: false, reason: null })
+    assert.deepEqual(macbook.remoteAccess, { effective: "off", chosen: false, reason: "update_required" })
     assert.ok(page.devices.filter((device) => device.kind === "vm" || device.computerId === null).every((device) => device.remoteAccess === null), "only a desktop that takes tasks says anything about remote access")
     // Both hold Disconnect team computers: a live desktop is disconnected, never just removed.
     assert.deepEqual([macbook.owner?.former, macbook.disconnectedAt, macbook.canDisconnect, macbook.canRemove], [false, null, true, false])

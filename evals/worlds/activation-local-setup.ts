@@ -42,11 +42,8 @@ export async function activationLocalSetup(seed: Seed) {
   return {
     app: side.app,
     first, second,
-    /** An operator turns `activationLocalSetup` on or off for this organization, as /admin does. */
-    async setLocalSetup(enabled: boolean) {
-      const result = await seed.api(den.admin, `/v1/admin/organizations/${organizationId}/capabilities`, { method: "PUT", body: JSON.stringify({ capabilities: { activationLocalSetup: enabled } }) });
-      if (result.response.status !== 200) throw new Error(`Setting the feature failed: HTTP ${result.response.status} ${result.text.slice(0, 300)}`);
-    },
+    /** Local setup is GA; kept as a no-op for proof compatibility. */
+    async setLocalSetup(_enabled: boolean) {},
     /** What Den reports for the owner (a read, never a write). */
     async activation() {
       const result = await denFetch(den.ref, "/v1/me/activation", { headers: { authorization: `Bearer ${den.admin.token}`, "x-openwork-org-id": organizationId } });

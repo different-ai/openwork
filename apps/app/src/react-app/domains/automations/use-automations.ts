@@ -51,25 +51,12 @@ export function useAutomationListQuery(context: AutomationsDenContext) {
   })
 }
 
-function useAutomationFeatureEnabled(context: AutomationsDenContext, feature: "automationSharing" | "automationArchiveRestore") {
-  const features = useQuery({
-    queryKey: ["den", "org-features", context.organizationId],
-    queryFn: () => context.client!.getOrgFeatures(context.organizationId!),
-    enabled: context.ready,
-    staleTime: 30_000,
-    retry: false,
-    refetchInterval: AUTOMATIONS_SLOW_POLL_MS,
-    refetchIntervalInBackground: true,
-  })
-  return context.ready && features.data?.[feature] === true
-}
-
 export function useAutomationSharingEnabled(context: AutomationsDenContext) {
-  return useAutomationFeatureEnabled(context, "automationSharing")
+  return context.ready
 }
 
 export function useAutomationArchiveRestoreEnabled(context: AutomationsDenContext) {
-  return useAutomationFeatureEnabled(context, "automationArchiveRestore")
+  return context.ready
 }
 
 export function useSharedAutomationsQuery(context: AutomationsDenContext, enabled: boolean) {

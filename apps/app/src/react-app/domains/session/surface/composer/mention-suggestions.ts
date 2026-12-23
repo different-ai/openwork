@@ -1,5 +1,6 @@
 import fuzzysort from "fuzzysort";
 import type { SessionReferenceCandidate } from "@/components/chat/session-reference";
+import { filterComputerPickerRows, type ComputerPickerRow } from "./computer-picker-model";
 import type { ComposerMentionKind } from "./mention-encoding";
 import { filterSessionReferenceCandidates } from "./session-reference-search";
 
@@ -11,7 +12,20 @@ export type MentionItem = {
   description?: string;
 };
 
-export type MentionSuggestion = MentionItem | { id: string; kind: "task"; candidate: SessionReferenceCandidate };
+export type PersonalAgentMentionCandidate = {
+  id: string;
+  name: string;
+  routineCount?: number;
+  paused?: boolean;
+};
+
+export type ComputerMentionSuggestion = { id: string; kind: "computer-target"; row: ComputerPickerRow };
+
+export type MentionSuggestion =
+  | MentionItem
+  | { id: string; kind: "task"; candidate: SessionReferenceCandidate }
+  | { id: string; kind: "personal-agent"; agent: PersonalAgentMentionCandidate }
+  | ComputerMentionSuggestion;
 export type MentionTrigger = { query: string; offset: number };
 
 export function isSingleWordMentionQuery(query: string) {
@@ -33,16 +47,46 @@ export function filterMentionItems(items: MentionItem[], query: string, limit = 
     : items.slice(0, limit);
 }
 
+export function filterPersonalAgentCandidates(
+  agents: readonly PersonalAgentMentionCandidate[],
+  query: string,
+  limit = 4,
+): PersonalAgentMentionCandidate[] {
+  const trimmed = query.trim();
+  if (!trimmed) return agents.slice(0, limit);
+  return fuzzysort.go(trimmed, agents, { keys: ["name"], limit }).map((entry) => entry.obj);
+}
+
+export function computerMentionSuggestions(
+  computers: readonly ComputerPickerRow[],
+  query: string,
+): ComputerMentionSuggestion[] {
+  const candidates = computers.filter((row) => !row.disabled && !row.selected);
+  return filterComputerPickerRows(candidates, query, 4)
+    .map((row) => ({ id: `computer:${row.id}`, kind: "computer-target", row }));
+}
+
 export function inlineMentionSuggestions(
   items: MentionItem[],
   candidates: readonly SessionReferenceCandidate[],
   query: string,
   currentSessionId?: string,
+  personalAgents: readonly PersonalAgentMentionCandidate[] = [],
+  sessionAgents?: ReadonlyMap<string, { agentId: string | null }>,
+  computers: readonly ComputerPickerRow[] = [],
 ): MentionSuggestion[] {
   const nonTasks = isSingleWordMentionQuery(query) ? filterMentionItems(items, query, 4) : [];
+  const agents = filterPersonalAgentCandidates(personalAgents, query, 4);
+  const shownAgentIds = new Set(agents.map((agent) => agent.id));
+  const tasks = candidates.filter((candidate) => {
+    const agentId = sessionAgents?.get(candidate.sessionId)?.agentId;
+    return !agentId || !shownAgentIds.has(agentId);
+  });
   return [
+    ...agents.map((agent): MentionSuggestion => ({ id: `personal-agent:${agent.id}`, kind: "personal-agent", agent })),
+    ...computerMentionSuggestions(computers, query),
     ...nonTasks,
-    ...filterSessionReferenceCandidates(candidates, query, { excludeSessionId: currentSessionId, limit: 4, titleOnly: true })
+    ...filterSessionReferenceCandidates(tasks, query, { excludeSessionId: currentSessionId, limit: 4, titleOnly: true })
       .map((candidate): MentionSuggestion => ({ id: `task:${candidate.workspaceId}:${candidate.sessionId}`, kind: "task", candidate })),
   ];
 }

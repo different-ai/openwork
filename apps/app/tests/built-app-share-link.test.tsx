@@ -46,8 +46,7 @@ async function settleQuery() {
   await act(async () => { await Bun.sleep(10); });
 }
 
-function setup({ enabled = true, owner = true, response = () => Response.json({ url: shareUrl }) }: {
-  enabled?: boolean | ((memberId: string) => boolean);
+function setup({ owner = true, response = () => Response.json({ url: shareUrl }) }: {
   owner?: boolean;
   response?: () => Response;
 } = {}) {
@@ -69,18 +68,13 @@ function setup({ enabled = true, owner = true, response = () => Response.json({ 
     client, orgId: activeOrgId, scope: [baseUrl, memberId, activeOrgId, apiBaseUrl], identityVerified: true, canManage: false, orgName: "Artifacts",
   }));
   const fetchMock = spyOn(globalThis, "fetch").mockImplementation(async (url) => {
-    if (String(url).endsWith("/v1/org")) {
-      return Response.json({ features: { artifactShareLinks: typeof enabled === "function" ? enabled(memberId) : enabled } });
-    }
     if (url === `${apiBaseUrl}/v1/mcp-apps/${appId}/share-link`) return response();
     throw new Error(`Unexpected request: ${url}`);
   });
   const copy = spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
-  const usage = spyOn(den, "markFeatureUsed").mockImplementation(() => {});
-  restoreMocks.push(() => context.mockRestore(), () => fetchMock.mockRestore(), () => copy.mockRestore(), () => usage.mockRestore());
+  restoreMocks.push(() => context.mockRestore(), () => fetchMock.mockRestore(), () => copy.mockRestore());
   return {
     copy,
-    usage,
     linkRequests: () => fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/share-link")),
     async render() {
       await act(async () => root.render(
@@ -107,22 +101,12 @@ async function click(label: string) {
   await settleQuery();
 }
 
-test("an off feature leaves the organization audience editor unchanged without requesting the link", async () => {
-  const dialog = setup({ enabled: false });
-  await dialog.render();
-  expect(document.body.textContent).not.toContain(heading);
-  expect(document.querySelector('[aria-label="Checking the organization link"]')).toBeNull();
-  expect(document.querySelector('[data-testid="library-share-page"]')).not.toBeNull();
-  expect(dialog.linkRequests()).toHaveLength(0);
-});
-
-test("copying the organization's link writes exactly the server URL and marks the feature used", async () => {
+test("copying the organization's link writes exactly the server URL", async () => {
   const dialog = setup();
   await dialog.render();
   const linkHeading = [...document.querySelectorAll("h3")].find((element) => element.textContent === heading);
   expect(linkHeading?.closest('[role="tabpanel"]')?.getAttribute("aria-labelledby")).toBe(document.querySelector('[role="tab"]')?.id);
   expect(document.body.textContent).toContain(shareUrl);
-  expect(dialog.usage).not.toHaveBeenCalled();
   expect(dialog.linkRequests().map(([url, options]) => ({
     url,
     method: options?.method,
@@ -131,7 +115,6 @@ test("copying the organization's link writes exactly the server URL and marks th
   }))).toEqual([{ url: `${apiBaseUrl}/v1/mcp-apps/${appId}/share-link`, method: "GET", cache: "no-store", org: orgId }]);
   await click("Copy link");
   expect(dialog.copy.mock.calls).toEqual([[shareUrl]]);
-  expect(dialog.usage.mock.calls).toEqual([["artifactShareLinks"]]);
   expect(document.body.textContent).toContain("Link copied.");
 });
 
@@ -167,16 +150,6 @@ test("a non-owner can see the link without access to the audience editor", async
   expect(document.body.textContent).toContain(shareUrl);
   expect(document.body.textContent).toContain("Ask them for access.");
   expect(document.querySelector('[data-testid="library-share-page"]')).toBeNull();
-});
-
-test("the feature decision does not carry over to another member of the same organization", async () => {
-  const dialog = setup({ enabled: (memberId) => memberId === "member_1" });
-  await dialog.render();
-  expect(document.body.textContent).toContain(shareUrl);
-  dialog.switchScope("member_2", orgId);
-  await dialog.render();
-  expect(document.body.textContent).not.toContain(shareUrl);
-  expect(dialog.linkRequests()).toHaveLength(1);
 });
 
 test("an invalid link is not shown", async () => {

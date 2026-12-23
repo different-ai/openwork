@@ -15,6 +15,8 @@ export type DifferentlyProviderOptions = {
   classification?: string
   platform?: SandboxPlatform
   endpoints?: boolean
+  portMode?: "gateway"
+  requiredCapabilities?: readonly string[]
   resources?: { cpu: number; memoryGb: number; diskGb: number }
   lifecycle?: { pause: boolean; stop: boolean }
   discoverLifecycle?: boolean
@@ -56,12 +58,44 @@ function trimTrailingSlashes(value: string): string {
   return value.slice(0, end)
 }
 
-type PoolView = { enabled?: boolean; health?: string; capabilities?: string[] }
+type PoolView = { pool?: string; enabled?: boolean; health?: string; capabilities?: string[] }
 
 async function readPools(options: Pick<DifferentlyProviderOptions, "url" | "apiKey">, deps: { fetch?: typeof fetch; timeoutMs?: number }): Promise<PoolView[]> {
-  const response = await (deps.fetch ?? fetch)(`${trimTrailingSlashes(options.url)}/v1/capabilities`, { headers: { Authorization: `Bearer ${options.apiKey}` }, signal: AbortSignal.timeout(deps.timeoutMs ?? 3000) })
+  const response = await (deps.fetch ?? fetch)(`${trimTrailingSlashes(options.url)}/v1/capabilities`, { headers: { Authorization: `Bearer ${options.apiKey}` }, redirect: "error", signal: AbortSignal.timeout(deps.timeoutMs ?? 3000) })
   if (!response.ok) throw new Error(`capabilities answered HTTP ${response.status}`)
   return ((await response.json()) as { items?: PoolView[] }).items ?? []
+}
+
+/** Check the published template and pool inventory during connection setup. */
+export async function verifyDifferentlyTemplate(
+  options: Pick<DifferentlyProviderOptions, "url" | "apiKey" | "placement"> & { template: string; requiredCapabilities: readonly string[] },
+  deps: DifferentlyProviderDeps = {},
+): Promise<void> {
+  const response = await (deps.fetch ?? fetch)(`${trimTrailingSlashes(options.url)}/v1/templates`, {
+    headers: { Authorization: `Bearer ${options.apiKey}` },
+    redirect: "error", signal: AbortSignal.timeout(3000),
+  })
+  if (!response.ok) throw differentlyError(response.status, await response.json().catch(() => null))
+  const body: unknown = await response.json()
+  const items = typeof body === "object" && body !== null && "items" in body && Array.isArray(body.items) ? body.items : []
+  const template: unknown = items.find((item: unknown) =>
+    typeof item === "object" && item !== null && "name" in item && item.name === options.template)
+  const incompatible = (message: string) => new SandboxError({
+    providerId: DIFFERENTLY_PROVIDER_ID, code: "invalid_state", retryable: false, message,
+  })
+  if (typeof template !== "object" || template === null) throw incompatible(`Differently template "${options.template}" is unavailable. Choose an approved template in Differently.`)
+  const templatePools = "pools" in template && Array.isArray(template.pools) ? template.pools : []
+  const images = "images" in template && typeof template.images === "object" && template.images !== null ? Object.keys(template.images) : []
+  const pools = (await readPools(options, deps)).filter(({ pool, enabled, health }) =>
+    pool && enabled && health === "healthy"
+    && (!templatePools.length || templatePools.includes(pool))
+    && (!images.length || images.includes(pool))
+    && (!options.placement?.allowedPools?.length || options.placement.allowedPools.includes(pool)))
+  if (!pools.length) throw incompatible("The selected Differently template has no healthy, enabled pool.")
+  if (!pools.some(pool => options.requiredCapabilities.every(capability => pool.capabilities?.includes(capability)))) {
+    const missing = pools.map(pool => `${pool.pool}: ${options.requiredCapabilities.filter(capability => !pool.capabilities?.includes(capability)).join(", ")}`)
+    throw incompatible(`The selected Differently template needs pool capabilities: ${missing.join("; ")}.`)
+  }
 }
 
 /**
@@ -88,11 +122,17 @@ export async function differentlyLifecycle(options: Pick<DifferentlyProviderOpti
   return { pause: everywhere("lifecycle.pause-resume"), stop: everywhere("lifecycle.stop-start") }
 }
 
+class DifferentlyRequestError extends SandboxError {
+  constructor(input: ConstructorParameters<typeof SandboxError>[0], readonly differentlyCode?: string) {
+    super(input)
+  }
+}
+
 /** Maps Differently's stable error codes (never its messages) onto OpenWork's taxonomy. */
 export function differentlyError(status: number, body: ErrorBody | null): SandboxError {
   const code = codes[body?.error?.code ?? ""] ?? (status === 404 ? "not_found" : status === 409 ? "conflict" : status === 401 || status === 403 ? "auth" : status === 429 ? "rate_limited" : status >= 500 ? "transient" : "unknown")
   const retryable = code === "invalid_state" && body?.error?.code !== "invalid_state" ? false : undefined
-  return new SandboxError({ providerId: DIFFERENTLY_PROVIDER_ID, code, message: body?.error?.message ?? `Differently answered HTTP ${status}`, ...(retryable === undefined ? {} : { retryable }) })
+  return new DifferentlyRequestError({ providerId: DIFFERENTLY_PROVIDER_ID, code, message: body?.error?.message ?? `Differently answered HTTP ${status}`, ...(retryable === undefined ? {} : { retryable }) }, body?.error?.code)
 }
 
 /** Differently sandboxes as OpenWork compute, with run, files, pause and snapshot blocks. */
@@ -124,7 +164,7 @@ export function createDifferentlyProvider(options: DifferentlyProviderOptions, d
     else if (init.body !== undefined) { headers["Content-Type"] = "application/json"; body = JSON.stringify(init.body) }
     let response: Response
     try {
-      response = await send(base + path, { method, headers, body, ...(init.timeoutMs ? { signal: AbortSignal.timeout(init.timeoutMs) } : {}) })
+      response = await send(base + path, { method, headers, body, redirect: "error", ...(init.timeoutMs ? { signal: AbortSignal.timeout(init.timeoutMs) } : {}) })
     } catch (error) {
       const timedOut = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")
       throw new SandboxError({ providerId: id, code: timedOut ? "timeout" : "transient", ...(timedOut ? { retryable: false } : {}), message: timedOut ? "Operation exceeded its deadline; outcome may be unknown" : `Differently is unreachable: ${error instanceof Error ? error.message : String(error)}`, cause: error })
@@ -202,7 +242,7 @@ export function createDifferentlyProvider(options: DifferentlyProviderOptions, d
 
   const provider: SandboxProvider = {
     id,
-    describe: () => ({ stopResume: lifecycle ? lifecycle.pause || lifecycle.stop : true, callsOffPause: true, persistentStorage: false, memorySnapshotRestore: false, warmPool: false, endpointKind: "stable", exec: true, regions: [], createEnvironment: true, detachedExec: false, endpoints: options.endpoints ?? true, platform: options.platform ?? { os: "linux", isolation: "unknown" } }),
+    describe: () => ({ stopResume: lifecycle ? lifecycle.pause || lifecycle.stop : true, callsOffPause: true, persistentStorage: false, memorySnapshotRestore: false, warmPool: false, endpointKind: options.portMode === "gateway" ? "signed-expiring" : "stable", exec: true, regions: [], createEnvironment: true, detachedExec: false, endpoints: options.endpoints ?? true, platform: options.platform ?? { os: "linux", isolation: "unknown" } }),
     currentImage: () => options.template ? { id: options.template, version: options.template } : null,
     async create(spec, opts) {
       if (spec.storage.length) unsupported("storage attachments")
@@ -212,20 +252,28 @@ export function createDifferentlyProvider(options: DifferentlyProviderOptions, d
       const resources = spec.resources ?? options.resources
       const discovering = discoverLifecycle()
       const deadline = now() + opts.timeoutMs
-      const response = await call("POST", "/v1/sandboxes", {
+      const request = {
         headers: { "Idempotency-Key": spec.idempotencyKey },
         body: {
           ...(image ? image.id.startsWith("snp_") ? { fromSnapshot: image.id } : { template: image.id } : {}),
           ...(resources ? { resources: { cpu: resources.cpu, memoryMiB: Math.round(resources.memoryGb * 1024), diskGiB: resources.diskGb } } : {}),
+          ...(options.requiredCapabilities?.length ? { capabilities: [...options.requiredCapabilities] } : {}),
           ...(options.placement ? { placement: options.placement } : {}),
           ...(options.classification ? { classification: options.classification } : {}),
           ...(minutes ? { ttlSeconds: minutes * 60 } : {}),
+          ...(spec.metadata ? { metadata: spec.metadata } : {}),
           env: { ...spec.env },
           labels: { ...spec.labels, [KEY_LABEL]: spec.idempotencyKey, ...(minutes && !spec.ephemeral ? { [IDLE_LABEL]: String(minutes) } : {}) },
         },
-        timeoutMs: opts.timeoutMs,
+        timeoutMs: Math.max(1, Math.floor(opts.timeoutMs / 2)),
+      }
+      let replayed = false
+      const response = await call("POST", "/v1/sandboxes", request).catch(error => {
+        if (!(error instanceof SandboxError) || !["timeout", "transient"].includes(error.code) || now() >= deadline) throw error
+        replayed = true
+        return call("POST", "/v1/sandboxes", { ...request, timeoutMs: Math.max(1, deadline - now()) })
       })
-      if (response.status === 200) throw new SandboxError({ providerId: id, code: "conflict", message: `Idempotency key ${spec.idempotencyKey} already names a live sandbox` })
+      if (response.status === 200 && !replayed) throw new SandboxError({ providerId: id, code: "conflict", message: `Idempotency key ${spec.idempotencyKey} already names a live sandbox` })
       const created = await response.json() as Sandbox
       const box = handle(await running(created, Math.max(1, deadline - now())))
       await discovering
@@ -281,9 +329,19 @@ export function createDifferentlyProvider(options: DifferentlyProviderOptions, d
       const result = await run(h, { command: spec.command ?? spec.script ?? "", timeoutMs: spec.timeoutMs })
       return { id: `differently-exec-${now()}`, exitCode: async () => result.exitCode, logs: async () => ({ stdout: result.stdout, stderr: result.stderr }) }
     },
-    async endpoint(h, port) {
+    async endpoint(h, port, opts) {
       if (options.endpoints === false) unsupported("endpoints on these pools")
-      const out = await json<{ url: string }>("POST", path(identity(h.ref), "/ports"), { body: { port } })
+      const out = await json<{ url: string; expiresAt?: string }>("POST", path(identity(h.ref), "/ports"), {
+        body: { port, ...(options.portMode ? { mode: options.portMode, ttlSeconds: opts?.ttlSeconds } : {}) },
+        timeoutMs: LIFECYCLE_REQUEST_MS,
+      })
+      if (out.expiresAt) {
+        const expiresAt = new Date(out.expiresAt)
+        if (Number.isFinite(expiresAt.getTime()) && expiresAt.getTime() > now()) {
+          return { url: out.url, expiresAt, kind: "signed-expiring" }
+        }
+      }
+      if (options.portMode || out.expiresAt) unsupported("a valid gateway port expiration; upgrade Differently and configure its browser gateway")
       return { url: out.url, expiresAt: null, kind: "stable" }
     },
     storage: { ensureVolume: async () => unsupported("volumes"), eraseSubpaths: async () => unsupported("volumes") },
@@ -318,14 +376,18 @@ export function createDifferentlyProvider(options: DifferentlyProviderOptions, d
       ...(options.lifecycle?.pause === false ? {} : {
         pause: async (h: SandboxHandle, opts: { timeoutMs: number }) => {
           const sandboxId = identity(h.ref)
-          if (lifecycle && !lifecycle.pause) {
-            if (!lifecycle.stop) unsupported("pausing or stopping on these pools")
-            const deadline = now() + opts.timeoutMs
-            await ask(sandboxId, "stop", opts.timeoutMs)
-            await settle(sandboxId, ["stopped"], Math.max(1, deadline - now()))
-            return
+          const deadline = now() + opts.timeoutMs
+          if (lifecycle?.pause !== false) {
+            try {
+              await pause(sandboxId, opts.timeoutMs)
+              return
+            } catch (error) {
+              if (!(error instanceof DifferentlyRequestError) || !["unsupported_operation", "unsupported_capability"].includes(error.differentlyCode ?? "")) throw error
+            }
           }
-          await pause(sandboxId, opts.timeoutMs)
+          if (lifecycle?.stop === false) unsupported("stopping or pausing on these pools")
+          await ask(sandboxId, "stop", Math.max(1, deadline - now()))
+          await settle(sandboxId, ["stopped"], Math.max(1, deadline - now()))
         },
       }),
       snapshots: {

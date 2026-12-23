@@ -81,9 +81,9 @@ export const AutomationRevisionTable = mysqlTable(
     automation_id: denTypeIdColumn("automation", "automation_id").notNull(),
     version: int("version").notNull(),
     instructions: encryptedMediumTextColumn("instructions").notNull(),
-    schedule_kind: mysqlEnum("schedule_kind", ["once", "daily", "weekly", "interval", "calendar"]).notNull(),
+    schedule_kind: mysqlEnum("schedule_kind", ["once", "daily", "weekly", "interval", "calendar", "event"]).notNull(),
     schedule_config: compatJsonColumn<AutomationSchedule>("schedule_config").notNull(),
-    timezone: varchar("timezone", { length: 120 }).notNull(),
+    timezone: varchar("timezone", { length: 120 }),
     provider_id: varchar("provider_id", { length: 160 }).notNull(),
     model_id: varchar("model_id", { length: 240 }).notNull(),
     model_variant: varchar("model_variant", { length: 60 }),
@@ -211,6 +211,25 @@ export const AutomationRunEventTable = mysqlTable(
     uniqueIndex("automation_run_engine_event").on(table.run_id, table.engine_idempotency_key),
     index("automation_run_event_created").on(table.run_id, table.attempt, table.created_at),
   ],
+)
+
+/**
+ * The next day of one owner's meetings, read for their calendar-triggered
+ * Automations and shared by every Den replica: `checked_at` is the last read
+ * attempt and `reading_until` lets one replica read at a time. The row goes
+ * when the owner has no active calendar Automation.
+ */
+export const AutomationOwnerCalendarTable = mysqlTable(
+  "automation_owner_calendar",
+  {
+    owner_member_id: denTypeIdColumn("member", "owner_member_id").notNull().primaryKey(),
+    organization_id: denTypeIdColumn("organization", "organization_id").notNull(),
+    events: encryptedMediumTextColumn("events"),
+    checked_at: timestamp("checked_at", { fsp: 3 }),
+    read_failed: boolean("read_failed").notNull().default(false),
+    reading_until: timestamp("reading_until", { fsp: 3 }),
+  },
+  (table) => [index("automation_owner_calendar_org").on(table.organization_id)],
 )
 
 export const automationRelations = relations(AutomationTable, ({ one, many }) => ({

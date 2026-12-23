@@ -33,9 +33,33 @@ const graduated = [
   "sideChatPanel", "personalSkillPortability", "denGreySidebar",
   "litellmEntraMemberSignIn", "sandboxTools", "mcpThreadEvents",
   "nativeMcpEvents",
+  "workbotWorkspaceAssistant", "workbotDocuments", "remoteComputers",
+  "remoteTasksOptIn", "workbotCalmChat", "workbotAgentCheckGate",
+  "workbotAgentSendCheck", "workbotMobile", "browserSecretHandles",
+  "activationLocalSetup", "importOpencodeConnections", "questionMinimize",
+  "connectionSelectedScopesOnly", "lowStorageWarning", "automationFailureNotifications",
+  "mcpThreads", "gatewayOpenCodeSetup", "providerFilterSyncFix",
+  "managedDeploymentAssistants", "managedDeploymentConfigUpdates", "automationSharing",
+  "chatSkillCardShare", "managedDeploymentAwsSignIn", "desktopSystemProxy",
+  "officeOutlinePreview", "automationArchiveRestore",
+  "agentChatArtifacts", "agentChatDesktop", "agentConnectorChanges",
+  "agentSlackChannels", "agentCloudCoding", "eventOnlyAgentRoutines",
+  "cloudCodingSyncApprove", "managedOpencodeConfigLock",
+  "managedGoogleCloudDeployments", "computerSizes", "portableWorkbotWorkspaces",
+  "artifactFastOpen", "artifactShareLinks",
+  "microsoft365ReadResources", "microsoft365CollaborationTools", "teamsMeetingTranscripts",
+  "flatSessionPanes", "composerInlineSuggestions", "followUpDelivery",
+  "questionInThread", "sessionTree", "sideChatFromSelection",
+  "automationAtomicCancellation", "mcpDiscoveryCancelStream",
+  "providerOauthPollSingleFlight", "workspaceSyncRetiredErrorFence",
+  "artifactStorage", "landingAdConsent", "landingDownloadLinkEmail", "mcpLibrary",
+  "desktopEarlyComposer", "resumeDesktopSession", "smartRouterModelOrder",
+  "onboardingEmails", "poppyDiscovery", "toolPermissions", "usageAlertEmails",
+  "adminComputerSetup", "agentSlackDm", "browserToolApprovals", "clientAccessControls",
+  "computerGrants", "durableDesktopAnalytics", "toolActivityHistory",
 ]
 
-test("completed November rollouts are retired rather than permanently enabled flags", () => {
+test("completed rollouts are retired rather than permanently enabled flags", () => {
   const active = new Set<string>(FEATURE_KEYS)
   const retired = new Set<string>(RETIRED_FEATURE_KEYS)
   for (const key of graduated) {
@@ -67,7 +91,7 @@ test("old operator locks cannot turn graduated features off or enter the active 
 
 const removed = [
   "connectEngineTools", "connectStandardTools", "connectionMcpServers",
-  "sandboxGateway", "workbotDocumentEditing",
+  "sandboxGateway", "workbotDocumentEditing", "administratorRecovery",
 ]
 
 test("removed experiments cannot be enabled with old operator locks", () => {

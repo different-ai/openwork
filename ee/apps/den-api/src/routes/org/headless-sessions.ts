@@ -14,6 +14,7 @@ export function registerOrgHeadlessSessionRoutes<T extends { Variables: OrgRoute
   app.get(
     "/v1/headless/sessions",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "List the organization's Workbot, Slack and Automation conversations (content-free)",
       description: [

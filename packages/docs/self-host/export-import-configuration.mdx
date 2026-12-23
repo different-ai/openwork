@@ -6,7 +6,7 @@ description: "Download an organization's configuration as one JSON file, review 
 A **config blob** is one JSON file holding all or part of an organization's
 configuration: teams, roles and people, connectors, AI Gateway providers and
 limits, plugins and skills, desktop policies, Workbot, settings and the feature flags
-that are on (27 areas, listed
+that are on (29 areas, listed
 below). You can export it, keep it in version control, edit it, and
 import it again into the same organization or into another OpenWork (for example
 from OpenWork Cloud to a self-hosted Den).
@@ -21,6 +21,255 @@ This page complements [Provision organization configuration](/self-host/declarat
 The keyed `PUT …/by-key/{key}` routes stay supported and are the simplest choice when a
 script owns a handful of resources. Use config blobs to copy a whole organization, to
 review configuration changes as a diff, or to move between deployments.
+
+## Plan and apply a file
+
+For a single-organization, self-hosted Den, use the API image with the same database,
+encryption and deployment settings as your installation. Mount your JSON file and
+run `den-config plan --file /config/org.json` or `den-config apply --file /config/org.json`.
+Plan stores nothing. Apply uses a non-login deployment identity and a change request
+in merge mode. It cannot provide a second approval. Only allow trusted operators to edit the file or run the job.
+
+Keep your existing database access, runtime settings and GCS mount at `/config`.
+Here is the change inside the job’s `containers` block. Use `plan` or `apply` for
+`var.action`. Cloud Run treats nonzero exits as failures, so the shell accepts 2
+as success; use the JSON status to distinguish it from 0. Run the command directly
+when your CI understands exit 2.
+
+```hcl
+command = ["/bin/sh", "-c"]
+args    = ["den-config \"$1\" --file /config/org.json || test $? -eq 2", "den-config", var.action]
+env {
+  name  = "OPENWORK_IMPORT_PROVIDERS_COMPANY_OAUTH_CLIENT_ID"
+  value = var.client_id
+}
+env {
+  name = "OPENWORK_IMPORT_PROVIDERS_COMPANY_OAUTH_SECRET"
+  value_source {
+    secret_key_ref {
+      secret  = var.oauth_secret_id
+      version = var.oauth_secret_version
+    }
+  }
+}
+```
+
+Use the same file on each installation. The first `env` block is optional if the
+file already specifies the local client ID. The second references an existing
+Secret Manager version, not its value. For a Cloud SQL socket, keep your existing
+socket setup: the production URL must use a non-loopback hostname even when
+`socket` points at `/cloudsql/…`. Enable the gateway and company model sign-in.
+
+### A portable provider file
+
+This is the complete job input for a single member OIDC provider. Replace the
+example URLs, model and scope with your deployment's values. The job infers the
+format, version and scope from `areas`. No prior export is needed.
+
+```json
+{
+  "areas": { "ai-gateway": { "providers": { "specVersion": 1, "items": [{
+    "key": "company", "name": "Company LiteLLM",
+    "spec": {
+      "providerId": "litellm", "status": "active",
+      "settings": { "upstreamBaseUrl": "https://litellm.example.test/v1" },
+      "litellm": { "mode": "member", "keySource": "oidc", "issueStrategy": null,
+        "mirrorFallback": null, "oidcIssuer": "https://login.example.test/oauth2/default", "oidcScope": "litellm.access" },
+      "modelIds": [], "pinnedModelIds": [],
+      "models": [{ "id": "model-1", "modelId": "gpt-fixture", "name": "gpt-fixture" }],
+      "modelGroups": [{ "id": "group-1", "name": "All LiteLLM models", "description": "Every model on this provider's list.", "status": "active", "models": ["gpt-fixture"] }],
+      "credentialSets": [{ "id": "set-1", "name": "Company sign-in", "credentialMode": "member", "status": "active",
+        "credentialKind": null, "oauthClientId": "example-client", "oauthTenantId": null, "awsSso": null }],
+      "access": [{ "id": "grant-1", "modelGroup": "group-1", "credentialSet": "set-1", "audience": "organization" }]
+    }
+  }] } } }
+}
+```
+
+For dedicated Microsoft sign-in, use `keySource: "entra"`, `entraScope` instead of
+`oidcIssuer` and `oidcScope`, and a directory GUID in `oauthTenantId`. Name the set
+`Microsoft sign-in`. An OIDC issuer hosted by Microsoft can also be configured as
+generic OIDC; the secret's origin does not select the mode.
+
+Only `den-config` looks up these two fields automatically. It uses the provider's
+file `key`, uppercases it and replaces runs of dots, dashes and underscores with
+one underscore. Use a unique lowercase key; collisions fail. It is a binding name,
+not a stored provider ID. The existing engine still matches providers by their
+identity or provider and upstream address. Both modes require exactly one member
+credential set, so the environment names never depend on array positions.
+
+- An explicit secret `env`, `keep` or `unset` takes precedence. A missing explicit
+  binding is an error. A redacted export placeholder is not an explicit keep.
+- Next, the conventional environment value overrides the file. Without it, the
+  file's client ID applies. An omitted secret keeps the existing credential. A new
+  or changed client needs a matching secret. Plaintext secrets are rejected.
+- Only `OPENWORK_IMPORT_` names are eligible. If you set
+  `DEN_CONFIG_BLOB_SECRET_ENV_ALLOWLIST`, include both names in it. Other areas
+  and unkeyed exports still use explicit bindings such as `{ "env": "OPENWORK_IMPORT_MODEL_SECRET" }`.
+  Job imports need no import secrets or allowlist on the API service.
+- The job reports binding names in `warnings`. A requested skip blocks the job
+  before apply with exit 1; omit unmanaged areas from the file. Omitted resources
+  are untouched in merge mode.
+
+Both commands and `openwork config diff FILE` / `openwork config deploy FILE` emit one
+JSON line with `status`, `summary`, `blocked`, `skipped`, `errors`, `warnings` and
+`changeRequestId`. Check `why` on blocked and skipped items. Exit **0** means unchanged,
+**2** means planned or applied changes, and **1** means blocked or failed. The remote
+CLI uses the API service's credentials and secret policy, not the job's environment.
+
+### Organization sign-in on a new installation
+
+On a self-hosted, single-organization installation, the deployment job can enable organization SSO before anyone opens the dashboard. The job can do this only if nobody has signed in yet. This is separate from the model-provider sign-in above.
+
+If people have already signed in, the job still updates the credentials of a connection that is already enabled: see [Rotate credentials after people have signed in](#rotate-credentials-after-people-have-signed-in). It refuses to enable a connection, or to change its identity provider, protocol, or email domains, and reports why. Make those changes in Settings > Auth & Security, where a test sign-in is required. Once the connection matches the file, rerunning the job reports no changes.
+
+**Before you apply**
+
+Set `DEN_SINGLE_ORG_OWNER_EMAILS`. The job refuses to activate SSO if the list is empty.
+
+For `https://openwork.example.test` and organization slug `default`:
+
+- For OIDC, register `https://openwork.example.test/api/auth/sso/callback/openwork-sso-default` as the redirect URI at your identity provider (IdP).
+- For SAML, register `https://openwork.example.test/api/auth/sso/saml2/sp/acs/openwork-sso-default` as the ACS URL. Use `https://openwork.example.test` as the SP entity ID (audience), unless you set `saml.audience`.
+- Publish a DNS TXT record at `_openwork-sso-v1-5988f7d8954b66deaddd6481.example.test`. Its value is a token you choose: 32 to 255 characters from `A-Z`, `a-z`, `0-9`, `.`, `_`, `=`, and `-`. Use the same token in the job. The token is public in DNS; do not reuse a password.
+
+The label after `_openwork-sso-v1-` is the first 24 hex characters of `sha256("openwork:sso-domain-verification:v1:openwork-sso-<slug>")`. In HCL, use `substr(sha256("openwork:sso-domain-verification:v1:openwork-sso-${var.org_slug}"), 0, 24)`. OpenWork keeps the connection's callback on later updates, even if the slug changes.
+
+Keep the TXT record after activation. The job checks it again each time it enables the connection or updates its credentials.
+
+This example uses Google Cloud DNS, but any DNS provider works. Add the three `env` blocks to the same job `containers` block shown above. Declare the resources outside that block.
+
+```hcl
+resource "random_password" "sso_domain_token" {
+  length  = 32
+  special = false
+}
+
+resource "google_dns_record_set" "sso" {
+  managed_zone = var.dns_zone
+  name         = "_openwork-sso-v1-${substr(sha256("openwork:sso-domain-verification:v1:openwork-sso-${var.org_slug}"), 0, 24)}.example.test."
+  type         = "TXT"
+  ttl          = 300
+  rrdatas      = ["\"${random_password.sso_domain_token.result}\""]
+}
+
+# Inside the job's containers block:
+env {
+  name  = "OPENWORK_IMPORT_SSO_COMPANY_CLIENT_ID"
+  value = "example-client"
+}
+env {
+  name = "OPENWORK_IMPORT_SSO_COMPANY_CLIENT_SECRET"
+  value_source {
+    secret_key_ref {
+      secret  = var.sso_client_secret_id
+      version = var.sso_client_secret_version
+    }
+  }
+}
+env {
+  name  = "OPENWORK_IMPORT_SSO_COMPANY_DOMAIN_TOKEN"
+  value = random_password.sso_domain_token.result
+}
+```
+
+Use this file as `/config/org.json`. The job reads the client secret from its environment, not the file.
+
+```json
+{
+  "areas": {
+    "settings": {
+      "auth-security": {
+        "specVersion": 1,
+        "items": [{
+          "key": "company",
+          "name": "Company SSO",
+          "spec": {
+            "kind": "sso-connection",
+            "protocol": "oidc",
+            "issuer": "https://login.example.test",
+            "domains": ["example.test"],
+            "enabled": true,
+            "oidc": { "clientId": "example-client", "skipDiscovery": false }
+          }
+        }]
+      }
+    },
+    "members": {
+      "people": {
+        "specVersion": 1,
+        "items": [{
+          "name": "admin@example.test",
+          "spec": { "email": "admin@example.test", "role": "admin", "status": "invited" }
+        }]
+      }
+    }
+  }
+}
+```
+
+For SAML, set `protocol` to `"saml"` and use a `saml` object instead of `oidc`. Set `entryPoint` to the IdP sign-on URL and `cert` to its public signing certificate, or supply them with the `..._ENTRY_POINT` and `..._CERT` bindings. Set `audience` only to override the default SP entity ID. Set `issuer` to the IdP entity ID.
+
+The `company` key becomes `COMPANY` in the binding names. If the job uses `DEN_CONFIG_BLOB_SECRET_ENV_ALLOWLIST`, include the bindings you use.
+
+| Binding | Meaning |
+| --- | --- |
+| `OPENWORK_IMPORT_SSO_<K>_ISSUER` | Overrides the OIDC issuer (runs discovery again) or SAML IdP entity ID. |
+| `OPENWORK_IMPORT_SSO_<K>_CLIENT_ID` | OIDC client ID. |
+| `OPENWORK_IMPORT_SSO_<K>_CLIENT_SECRET` | OIDC client secret, supplied outside the file. |
+| `OPENWORK_IMPORT_SSO_<K>_ENTRY_POINT` | SAML IdP sign-on URL. |
+| `OPENWORK_IMPORT_SSO_<K>_CERT` | SAML IdP public signing certificate. |
+| `OPENWORK_IMPORT_SSO_<K>_DOMAIN_TOKEN` | Expected DNS TXT value; not a file field. |
+
+**What the job does**
+
+- Resolves the bindings and runs OIDC discovery when `skipDiscovery` is `false`, before planning. A discovery failure stops the job before any write.
+- Checks the activation prerequisites and the required TXT record before applying changes.
+- Creates the connection with the predictable callback and verifies its domain by DNS lookup.
+- Enables the connection without a dashboard test sign-in, only if nobody has signed in yet.
+- Reports no changes on a second run with the same file and unchanged bindings and settings.
+- Exits with code 1 if a check fails. A preflight failure creates no connection. If activation fails after creation, the new connection stays disabled.
+
+**Who gets which role**
+
+People invited through `members.people` join with their listed role at first SSO sign-in. The invitation wins even for an address in `DEN_SINGLE_ORG_OWNER_EMAILS`. A listed owner without an invitation becomes an owner at first sign-in if there is no human owner yet. Other people on a verified domain join as members. Sign-in with an email outside the connection's domains is refused.
+
+The deployment identity stays an owner. `members.people` cannot assign the owner role. To turn on "Require SSO", an admin must sign in through SSO and turn it on later.
+
+**Identity provider notes (prerequisites)**
+
+- **Okta, OIDC:** Register the redirect URI above and release an email claim.
+- **Okta, SAML:** Register the ACS URL above and release email as a SAML attribute.
+- **Microsoft Entra, OIDC:** Register the redirect URI above and release an email claim. Use `https://login.microsoftonline.com/<tenant-id>/v2.0` as the issuer, not `common` or `organizations`.
+- **Microsoft Entra, SAML:** Register the ACS URL above and release email as a SAML attribute.
+
+The job requires a TXT record for new or re-verified connections with every IdP, including Microsoft Entra.
+
+**Who can change sign-in:** Anyone who can change the job's environment or file controls who can sign in. The TXT record proves control of the email domain. It does not approve later IdP changes. Set `OPENWORK_IMPORT_SSO_*` on the job only, not on the API service.
+
+**Not carried between installations:** Sessions, domain verification state, and SCIM tokens.
+
+**Still manual:** Registering the callback at the IdP, publishing the DNS record, generating a SCIM token, and turning on "Require SSO".
+
+**If sign-in fails:** Once SSO is enabled and verified on a single-organization server, password and one-time-code sign-in are refused for everyone. A listed owner can still use the [setup-code path](/self-host/deploy-to-your-cloud/first-administrator) until any person has an account. While nobody has signed in, fix the binding or IdP registration and run the job again.
+
+### Rotate credentials after people have signed in
+
+Change the value at your identity provider, change the binding, and run the job. The job replaces the stored value in one step. Sign-in stays on, the domain stays verified, the callback address does not change, and people who are signed in stay signed in.
+
+The job updates these in place, for OIDC and SAML:
+
+- The client ID and client secret.
+- The endpoints and scopes.
+- The SAML entry point and signing certificate.
+
+Three things must be true:
+
+- The connection is already enabled.
+- The file keeps the same `protocol`, `issuer`, and `domains`.
+- The TXT record still carries the value of `OPENWORK_IMPORT_SSO_<KEY>_DOMAIN_TOKEN`. If the connection was created in the dashboard, publish a value of your own as a second TXT value at the record name the job reports, and bind it.
+
+The job cannot test a new value. A wrong secret or certificate is found at the next sign-in: new sign-ins fail, people who are already signed in keep working, and running the job with the correct value repairs it. Change the identity provider first, or accept both values there during the change, to avoid a gap.
 
 ## The file
 
@@ -58,7 +307,7 @@ review configuration changes as a diff, or to move between deployments.
   skills always carry a `key`: see [Keys of plugins and skills](#keys-of-plugins-and-skills).
 - **References** to other items are `{ "$ref": "members.teams/tem_…", "name": "Platform" }`.
   People are referenced by email: `{ "$ref": "people/ada@example.com" }`.
-- Files are limited to 5 MB.
+- Inline JSON files are limited to 5 MB. When exported skill supporting files exceed 5 MB (skills can carry up to 30 MB total and 10 MB per file), export automatically switches to a single `.zip` archive (`blob.json` + deduplicated `assets/<sha256>`). Settings › Config and `openwork config` both download and upload `.json` and `.zip` files as one step, verifying every supporting file by SHA-256 before review. If an archive upload is abandoned, cancelled, or fails before apply, any uploaded attachment bytes stay encrypted inside the destination organization's content-addressed `skill_file_blob` store, are reused on retry, are unreachable by members or agents until an applied change request references them, and are deleted if the organization is deleted.
 
 The JSON Schema for editors and CI is public, needs no authentication and is not
 behind the feature flag:
@@ -81,6 +330,7 @@ the file.
 | `members.agent-permissions` | Members › Teams › Agents | `agent_permissions.view` | `agent_permissions.manage` |
 | `members.default-models` | Members › Teams › Models | `inference.view` | `inference.manage` |
 | `members.prompts` | Members › Teams › Prompts | `prompts.view` | `prompts.manage` |
+| `members.automations` | Members › Automations | `sharing.manage_all` | `sharing.manage_all`; sharing with everyone also needs `sharing.share_org_wide` |
 | `connectors.oauth-clients` | Connectors › OAuth apps | `oauth_clients.view` | `oauth_clients.manage` |
 | `connectors.mcp` | Connectors (MCP connections, and built-in ones such as Google Workspace and Microsoft 365) | `connections.view` | `connections.manage`; changing a built-in connection's OAuth app also needs `oauth_clients.manage` |
 | `ai-gateway.providers` | AI Gateway › AI Providers | `gateway_providers.manage` | `gateway_providers.manage` |
@@ -96,6 +346,7 @@ the file.
 | `workbot.proactive` | Manage › Workbot › Members' agents | `inference.view` | `inference.manage` |
 | `workbot.team-settings` | Members › Teams › Workbot (when Workbot settings per team are on) | `inference.view` | `inference.manage` |
 | `settings.general` | Settings › General | `organization.update` | `organization.update` |
+| `settings.sandbox-link` | Settings › [Where sandboxes run](/self-host/sandbox-link) (when the `sandboxLink` feature is on) | `computers.view` | `organization.update` |
 | `settings.web-origins` | Settings › Web origins | `web_origins.view` | `web_origins.manage` |
 | `settings.auth-security` | Settings › Auth & Security | `sso.view` | `sso.manage` |
 | `settings.advanced.collections` | Settings › Advanced › Collections | `marketplaces.manage` | `marketplaces.manage` |
@@ -108,6 +359,14 @@ plan shows the area's current settings next to the file's, so someone who may
 change an area but not view it can't import it.
 
 Some areas carry only part of what their screen shows:
+
+- **Sandbox link** exports only the organization's own link, never the deployment
+  default. Creating a link or changing its address requires a project key from an
+  [environment variable or the write-only inputs step](#secrets). Use `"keep": true`
+  to retain the saved key when changing other settings. An unchanged export does
+  not take control away from admins. After a config write, the link is read-only
+  in Settings. To return control to admins, remove the item in mirror mode and
+  confirm the deletion.
 
 - **People** are invited, never added directly: someone who is a member on the
   source gets a pending invitation (silent unless you choose to send emails). An
@@ -134,8 +393,10 @@ Some areas carry only part of what their screen shows:
   a built-in connection into an MCP connection, or change its provider.
 - **Sources** need the GitHub App installed in the target organization first: an
   installation belongs to the server and organization that made it.
-- **Auth & Security**: a new SSO connection starts disabled and unverified (verify
-  the domain, test, then enable it); SCIM tokens are never carried.
+- **Auth & Security**: in dashboard and API imports, a new SSO connection starts
+  disabled and unverified. Verify the domain, test, then enable it. For the deployment job, see
+  [Organization sign-in on a new installation](#organization-sign-in-on-a-new-installation).
+  SCIM tokens are never carried.
 - **Skills** that a source syncs are not imported (the source brings them), and the
   Workbot "Your agent" template travels with `workbot.proactive`.
 - **Plugins and skills** include private server-stored items. Config exports, including
@@ -146,6 +407,7 @@ Some areas carry only part of what their screen shows:
   Exporting `plugins.skills` without `plugins.plugins` copies the skill records but
   not their plugin links, so agents cannot load the imported skills. Use **Whole
   organization** to carry People, Plugins, and Skills together.
+- **Automations** (`members.automations`) are included in **Whole organization** and can be unchecked. The file contains member prompts in plain text; keep it confidential. Standalone scheduled Desktop Automations arrive paused with no next run. Owners manage and turn on imported Automations in OpenWork Desktop. Inspect workspace pins and expired one-time dates first: saving edits can turn an Automation on, so edit only when it is safe to run at the destination. The owner must already have joined the target with the same email; import the same file again after later owners join. An existing imported copy will not change, even if its owner edited or enabled it. Review provider access and any unresolved shares; a missing audience is never converted to Everyone. An Automation shared with Everyone lets every member of the destination organization read its prompt. Cloud placement, personal-agent routines, pinned Workflows, calendar/event triggers, archived Automations, and definitions using Desktop-local providers or AI Gateway model aliases do not migrate. Runners and run history are not exported. Team shares are carried only if the destination roster has no additional people. If a share or provider is not ready, that Automation is skipped; retry the same file after provisioning it. Choosing **Drop** on a share also leaves out the whole Automation, not just that share. Verify the download actually contains `members.automations`: a restricted Config token, permissions, or the whole-file size limit can leave it out. Files containing this area require a destination running this release or newer.
 - **OAuth apps** (`connectors.oauth-clients`) are the organization's own apps for
   the built-in providers, such as Google Workspace or Microsoft 365. The client ID,
   the optional features chosen and the tenant ID are exported; the client secret
@@ -163,7 +425,8 @@ Some areas carry only part of what their screen shows:
   or a personal one: after an import, an admin signs in to each shared OAuth
   connection again, and every member connects their own accounts and enters their
   own keys again.
-- **Feature flags** list only the features that are on for the organization (one
+- **Feature flags** exclude features that are standard and no longer configurable on
+  the source deployment. The export lists enabled flags for the organization (one
   item per feature: its key as `id`, its name, and `"spec": { "enabled": true }`),
   whether they are on for everyone, locked on by the operator, or turned on for the
   organization in `/admin`. Features that are off, and features turned on for one
@@ -224,7 +487,7 @@ the value it has, or stays without one.
   cancelled, superseded or invalid, and when it is not applied within **7 days**
   (the request then asks for them again). Entering a value drops existing
   approvals.
-- **Environment variables are self-hosted only**, and only for names the operator
+- **For API imports**, environment variables are self-hosted only, and only for names the operator
   allows in `DEN_CONFIG_BLOB_SECRET_ENV_ALLOWLIST` on the den-api process
   (Helm: `denApi.env`). It is a comma-separated list of exact names, or prefixes
   ending in `*`. Only names starting with `OPENWORK_IMPORT_` can be read, so every
@@ -365,6 +628,7 @@ Every apply first saves a **before-snapshot** of the items it is about to write.
 **Restore previous config** (API: `POST …/revert`) creates a new change request
 from it, reviewed and applied like any other: items it created are deleted, items it
 changed are changed back, and changes made since show up as conflicts.
+Restoring does not remove imported Automations. **Restore previous config** is not offered for an Automations-only import.
 
 It restores **configuration only**. It can't undo what the apply set off:
 invitation emails sent, sign-ins revoked or ended, credentials replaced or deleted
@@ -416,7 +680,9 @@ All routes take the token in `x-api-key`; the organization comes from the token.
 | --- | --- | --- |
 | `GET /v1/config-blobs/schema/{formatVersion}` | public | JSON Schema |
 | `GET /v1/config-blobs/areas` | any | Areas on this server and what you may do |
-| `GET /v1/config-blobs/export?areas=a,b` | `config:export` | Download a file (all areas you can view by default) |
+| `GET /v1/config-blobs/export?areas=a,b` | `config:export` | Download a `.json` file, or a `.zip` archive (`blob.json` + `assets/<sha256>`) when skill supporting files exceed 5 MB or `format=zip` |
+| `POST /v1/config-blobs/skill-files/check` | `config:submit` | `{ files: [{ sha256, size }] }` → `{ present, missing }` in the target organization |
+| `PUT /v1/config-blobs/skill-files/{sha256}` | `config:submit` | Upload one raw skill supporting file (up to 10 MiB, `application/octet-stream`), verified against `{sha256}` |
 | `POST /v1/config-blobs/change-requests` | `config:submit` | `{ blob, mode?, title?, autoApply? }` → `202 { changeRequest }` |
 | `POST /v1/config-blobs/change-requests?dryRun=true` | `config:submit` | Same body → `200 { dryRun, plan, errors }`; stores nothing |
 | `GET /v1/config-blobs/change-requests?state=open\|closed` | `config:submit` | The queue |

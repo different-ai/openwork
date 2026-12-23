@@ -58,11 +58,11 @@ the Entra group object mapping disabled.
 For the OpenWork Labs test tenant, use:
 
 - **Tenant ID**: `2b853de0-b14b-4433-90be-cced1b963647`
-- **OpenWork SSO domain**: `omaropenworklabs.onmicrosoft.com`
-- **Test users**:
-  - `omar2@omaropenworklabs.onmicrosoft.com`
-  - `omar_openworklabs.com#EXT#@omaropenworklabs.onmicrosoft.com`
-- **OpenWork organization**: `Omar Azure Test`
+- **OpenWork SSO domain**: the tenant's `.onmicrosoft.com` domain, shown as
+  **Primary domain** on the Entra **Overview** page
+- **Test users**: the two users assigned to the **OpenWork Labs** enterprise
+  application
+- **OpenWork organization**: the Azure test organization in OpenWork Cloud
 
 As of July 7, 2026, both test users are assigned to the **OpenWork Labs**
 enterprise application in Entra, and the OpenWork Cloud org has the Enterprise
@@ -124,7 +124,7 @@ For the OpenWork Labs test tenant, the OpenWork SAML fields are:
 
 - **IdP Issuer URL**:
   `https://sts.windows.net/2b853de0-b14b-4433-90be-cced1b963647/`
-- **Domain**: `omaropenworklabs.onmicrosoft.com`
+- **Domain**: the tenant's `.onmicrosoft.com` primary domain
 - **SAML Entry Point**:
   `https://login.microsoftonline.com/2b853de0-b14b-4433-90be-cced1b963647/saml2`
 - **Audience URL**: leave blank unless you also set a custom Entra Identifier.

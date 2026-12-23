@@ -5,6 +5,7 @@ import {
   getApiKeysRoute,
   getBillingRoute,
   getCloudCodingRoute,
+  getCapabilitiesRoute,
   getConfigRoute,
   getComputersRoute,
   getCustomLlmProvidersRoute,
@@ -20,6 +21,7 @@ import {
   getOrgDashboardRoute,
   getPermissionsRoute,
   getPluginsRoute,
+  getSecretsRoute,
   getToolTesterRoute,
   getWorkbotSettingsRoute,
 } from "../../_lib/den-org";
@@ -82,12 +84,14 @@ const ADMIN_ROUTE_RULES: readonly AdminRouteRule[] = [
   { prefix: `${getPermissionsRoute()}/new`, allowed: (access) => access.canManagePermissions, needs: ["permissions.manage"] },
   { prefix: getMcpConnectionsRoute(), allowed: (access) => access.canViewAllConnections, needs: ["connections.view"] },
   { prefix: `${getMcpConnectionsRoute()}/new`, allowed: (access) => access.canManageConnections, needs: ["connections.manage"] },
+  { prefix: getSecretsRoute(), allowed: (access) => access.canViewAllConnections, needs: ["connections.view"] },
   {
     prefix: getPluginsRoute(),
     allowed: (access) => access.canManageAllShared || access.canManageSyncSources || access.canImportPlugins,
     needs: ["sharing.manage_all", "connectors.manage", "plugins.import"],
   },
   { prefix: getImportPluginRoute(), allowed: (access) => access.canImportPlugins, needs: ["plugins.import"] },
+  { prefix: getCapabilitiesRoute(), allowed: (access) => access.canManageSettings, needs: ["organization.update"] },
   { prefix: getConfigRoute(), allowed: (access) => access.canManageSettings, needs: ["organization.update"] },
   { prefix: getToolTesterRoute(), allowed: (access) => access.canManageConnections, needs: ["connections.manage"] },
 ];

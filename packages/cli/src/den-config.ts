@@ -3,7 +3,7 @@ import { count, field, isRecord, items, optionalText, requiredText, strings, tex
 export type PlanSummary = { create: number; update: number; rename: number; delete: number; unchanged: number; untouched: number; skip: number; blocking: number }
 export type FieldChange = { path: string; from: unknown; to: unknown; added: unknown[]; removed: unknown[] }
 export type PlanItem = { name: string; op: string; flags: string[]; reasons: string[]; fields: FieldChange[] }
-export type PlanArea = { area: string; label: string; items: PlanItem[] }
+export type PlanArea = { area: string; label: string; items: PlanItem[]; reviewNote?: string }
 export type Plan = { planHash: string; mode: string; summary: PlanSummary; areas: PlanArea[]; issues: { level: string; message: string }[] }
 export type ChangeRequest = {
   id: string
@@ -56,7 +56,10 @@ export function parsePlan(value: unknown): Plan | null {
     planHash: requiredText(value, "planHash"),
     mode: text(value, "mode"),
     summary,
-    areas: items(value, "areas").map((area) => ({ area: text(area, "area"), label: text(area, "label"), items: items(area, "items").map(parsePlanItem) })),
+    areas: items(value, "areas").map((area) => {
+      const reviewNote = optionalText(area, "reviewNote")
+      return { area: text(area, "area"), label: text(area, "label"), items: items(area, "items").map(parsePlanItem), ...(reviewNote ? { reviewNote } : {}) }
+    }),
     issues: items(value, "issues").map((issue) => ({ level: text(issue, "level"), message: text(issue, "message") })),
   }
 }

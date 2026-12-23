@@ -1,4 +1,4 @@
-import { context } from "@opentelemetry/api";
+import { context, metrics } from "@opentelemetry/api";
 import type { Attributes, AttributeValue, Link } from "@opentelemetry/api";
 import { logs, SeverityNumber } from "@opentelemetry/api-logs";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-proto";
@@ -221,8 +221,14 @@ export function startOtel(config: OTelBackendObservabilityConfig): void {
   }
 
   if (config.otel.signals.metrics.exporter === "otlp") {
+    const interval = Number(process.env.OTEL_METRIC_EXPORT_INTERVAL);
+    const maxTimerDelayMillis = 2_147_483_647;
+    const exportIntervalMillis = Number.isInteger(interval) && interval > 0 && interval <= maxTimerDelayMillis
+      ? interval
+      : undefined;
     sdkConfig.metricReaders = [
       new PeriodicExportingMetricReader({
+        exportIntervalMillis,
         exporter: new OTLPMetricExporter(exporterOptions(config.otel.signals.metrics)),
       }),
     ];
@@ -242,6 +248,22 @@ export function startOtel(config: OTelBackendObservabilityConfig): void {
 
   const sdk = new NodeSDK(sdkConfig);
   sdk.start();
+  if (config.otel.signals.metrics.exporter === "otlp") {
+    const meter = metrics.getMeter("openwork.den-web");
+    meter.createObservableGauge("openwork.den_web.process.memory", {
+      description: "Memory used by the den-web Node.js process",
+      unit: "By",
+    }).addCallback((result) => {
+      const memory = process.memoryUsage();
+      result.observe(memory.rss, { type: "rss" });
+      result.observe(memory.heapUsed, { type: "heap_used" });
+      result.observe(memory.heapTotal, { type: "heap_total" });
+    });
+    meter.createObservableGauge("openwork.den_web.process.uptime", {
+      description: "Time since the den-web Node.js process started",
+      unit: "s",
+    }).addCallback((result) => result.observe(process.uptime()));
+  }
   retainTelemetrySdk(sdk);
   registerRetainedTelemetryShutdownHandlers(nodeSignalTarget());
   configureOtelLogSink(config.serviceName);

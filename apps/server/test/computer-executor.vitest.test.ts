@@ -98,7 +98,7 @@ test.each(["lookup", "startup"])("reports a computer's error state during %s wit
   expect(onRun).not.toHaveBeenCalled();
 });
 
-test("missing or legacy consent, missing key, unsupported provider and background commands never acquire a provider", async () => {
+test("missing or legacy consent, missing key and unsupported provider never acquire a provider", async () => {
   const { providerFactory, options, call } = fixture();
   await expect(runOnComputer(call, { ...options, env: {} })).rejects.toThrow(/^Build box needs its Daytona key on this machine before OpenWork can reach it\. Nothing ran there\.$/);
   await expect(runOnComputer({ ...call, connection: { provider: "openwork_desktop", externalId: "other" } }, options)).rejects.toThrow("Build box can't take work from other computers yet.");
@@ -106,7 +106,7 @@ test("missing or legacy consent, missing key, unsupported provider and backgroun
   for (const scope of rejectedScopes) {
     await expect(runOnComputer({ ...call, scope }, options)).rejects.toThrow("owner's approval to access the entire computer");
   }
-  await expect(runOnComputer({ ...call, input: { command: "pwd", background: true } }, options)).rejects.toThrow("Run it in the foreground");
+  await expect(runOnComputer({ ...call, scope: null, input: { command: "pwd", background: true } }, options)).rejects.toThrow("owner's approval");
   expect(providerFactory).not.toHaveBeenCalled();
 });
 

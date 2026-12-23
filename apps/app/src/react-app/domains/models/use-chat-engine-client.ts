@@ -5,7 +5,7 @@ import { OpenworkServerError } from "@/app/lib/openwork-server";
 import type { ResolvedWorkspaceEndpoint } from "@/app/lib/workspace-endpoint";
 import type { Client } from "@/app/types";
 
-type RoutingStatusClient = Pick<ResolvedWorkspaceEndpoint["client"], "getEngineV2PreviewStatus">;
+type RoutingStatusClient = Pick<NonNullable<ResolvedWorkspaceEndpoint["client"]>, "getEngineV2PreviewStatus">;
 
 export async function readChatRoutesToV2(endpoint: { client: RoutingStatusClient }): Promise<boolean> {
   try {

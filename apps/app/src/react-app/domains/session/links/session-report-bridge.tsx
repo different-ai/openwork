@@ -1,7 +1,6 @@
 /** @jsxImportSource react */
 import { useEffect, useMemo, useRef } from "react";
 
-import { markFeatureUsed } from "@/app/lib/den";
 import { unwrap } from "@/app/lib/opencode";
 import { createClientV2 } from "@/app/lib/opencode-v2-adapter";
 import type { SessionListItem } from "../sidebar/utils";
@@ -64,7 +63,6 @@ export function SessionReportBridge({ sessions, statuses, engine }: {
         state.handled.set(candidate.childId, result.idleAt);
         state.sawRunning.delete(candidate.childId);
         if (result.woke) state.wakes.set(candidate.parentId, [...(state.wakes.get(candidate.parentId) ?? []).filter((at) => now - at < 60 * 60 * 1000), now]);
-        if (result.added) markFeatureUsed("sessionTree");
       }).catch(() => {
         state.seen.delete(candidate.key);
       });

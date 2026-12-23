@@ -86,6 +86,37 @@ test("an operator starts with core only and keeps manual companion configuration
   evidence.recordAssertionEvidence("core remains default-off", "No companion workloads, PVC or Den injection; existing manual env overrides still render", true);
 });
 
+test("an operator configures a Differently Workbot pilot with a referenced project key", ({ evidence }) => {
+  const before = render(runner);
+  assert.ok(!before.includes("HEADLESS_DIFFERENTLY_API_KEY"));
+  const after = render({
+    ...runner,
+    "config.features.workbotDifferently": true,
+    "headlessRunner.differently.url": "https://differently.example.test",
+    "headlessRunner.differently.organizationId": "org_01j00000000000000000000000",
+    "headlessRunner.differently.projectId": "prj_example",
+    "headlessRunner.differently.template": "workbot-desktop",
+    "headlessRunner.differently.portMode": "gateway",
+    "headlessRunner.differently.contractCommit": "1d0d2f373ebed23811501ed5f74f38bef04742cd",
+    "headlessRunner.differently.seedName": "starter",
+    "headlessRunner.differently.seedVersion": "v1",
+    "headlessRunner.differently.apiKeySecret": "differently-secrets",
+  });
+  const pod = document(after, "Deployment", "headless-runner");
+  value(pod, "HEADLESS_DIFFERENTLY_URL", "https://differently.example.test");
+  value(pod, "HEADLESS_DIFFERENTLY_ORGANIZATION_ID", "org_01j00000000000000000000000");
+  value(pod, "HEADLESS_DIFFERENTLY_PROJECT_ID", "prj_example");
+  value(pod, "HEADLESS_DIFFERENTLY_TEMPLATE", "workbot-desktop");
+  value(pod, "HEADLESS_DIFFERENTLY_PORT_MODE", "gateway");
+  value(pod, "HEADLESS_DIFFERENTLY_CONTRACT_COMMIT", "1d0d2f373ebed23811501ed5f74f38bef04742cd");
+  value(pod, "HEADLESS_DIFFERENTLY_SEED_NAME", "starter");
+  value(pod, "HEADLESS_DIFFERENTLY_SEED_VERSION", "v1");
+  secret(pod, "HEADLESS_DIFFERENTLY_API_KEY", "differently-secrets", "HEADLESS_DIFFERENTLY_API_KEY");
+  assert.match(document(after, "ConfigMap", "config"), /^  DEN_FEATURE_WORKBOT_DIFFERENTLY: "true"$/m);
+  assert.match(document(after, "Deployment", "den-api"), /configMapRef:\n\s+name: contract-openwork-ee-config/);
+  evidence.recordAssertionEvidence("Differently runner configuration", "A fresh chart omits the connection; configuring the pilot supplies a project secret reference, the approved template and the Den flag", true);
+});
+
 test("an operator connects Den to one private runner with targeted secrets and persistent SQLite", ({ evidence }) => {
   const output = render(runner);
   const pod = document(output, "Deployment", "headless-runner");

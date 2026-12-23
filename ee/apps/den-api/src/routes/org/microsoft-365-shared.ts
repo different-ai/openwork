@@ -86,7 +86,7 @@ export type Microsoft365Identity = {
   connectionId?: string | null
 }
 
-export type Microsoft365Access = (input: Microsoft365Identity & { features: readonly string[]; label: string }) => Promise<
+export type Microsoft365Access = (input: Microsoft365Identity & { features: readonly string[]; requiredFeatures?: readonly string[]; label: string }) => Promise<
   | { ok: true; graph: (options?: { signal?: AbortSignal; timeoutMs?: number }) => MicrosoftGraphClient; graphBaseUrl?: string }
   | { ok: false; status: 401 | 403 | 409 | 502; body: { error: string; message: string } }
 >

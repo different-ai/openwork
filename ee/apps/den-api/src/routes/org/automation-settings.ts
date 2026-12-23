@@ -50,6 +50,7 @@ export function registerOrgAutomationSettingsRoutes<T extends { Variables: OrgRo
   app.get(
     "/v1/org/automation-settings",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Get Automation settings",
       description: "Returns whether the organization allows Desktop Automations (run on a member's signed-in desktop) and Cloud Automations (run headlessly in OpenWork Cloud), and what members can run now. Cloud Automations also need the deployment's headless runner. Any member can read it.",
@@ -68,6 +69,7 @@ export function registerOrgAutomationSettingsRoutes<T extends { Variables: OrgRo
   app.put(
     "/v1/org/automation-settings",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Set Automation settings",
       description: "Turns Desktop Automations and Cloud Automations on or off for the organization. Turning a kind off stops new ones from being created and skips its scheduled runs; existing Automations and their history are kept and resume when it is turned back on. Cloud Automations cannot be turned on until the deployment has a headless runner. Requires Edit organization settings.",

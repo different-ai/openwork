@@ -4,7 +4,7 @@ import type { AutomationExecutionTarget } from "@openwork/types/automations"
 
 import { isDesktopRuntime } from "@/app/lib/runtime-env"
 import { useOrgMcpConnections } from "../connections/use-org-mcp-connections"
-import { buildConnectorToolIdentities } from "../connections/connector-tool-identity"
+import { buildConnectorToolIdentities } from "../../kernel/connector-tool-identity"
 import { isOrgMcpConnectionReady } from "../settings/extension-items"
 import type { AutomationConnectedAccount } from "./automation-editor"
 import type { AutomationProviderCatalog } from "./automation-model-options"

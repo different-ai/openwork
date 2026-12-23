@@ -25,7 +25,7 @@ When a tool needs a yes, the run doesn't use it. A card in the chat names the to
 - **Allow once** covers the tool for the whole of the requester's next run of this agent that calls it. The run that asked can't use it, even if it is still going. A run that doesn't call the tool leaves the approval for the next one. An unused approval expires after 7 days. A block still wins.
 - **Always allow** lets the agent use the tool on future runs. A lasting change to tool access needs the owner's approval. This option isn't offered when the organization requires approval for each run.
 
-Approval doesn't resume the run that asked. The app requests another run if you approve your own request. If someone else approves it, you can run the agent again yourself.
+Approval doesn't resume the run that asked. The app requests another run if you approve your own request. If the request came from your chat with the agent, the chat continues on its own once you answer. If someone else approves it, you can run the agent again yourself.
 
 ## Change a setting
 

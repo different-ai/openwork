@@ -10,6 +10,7 @@ import {
   WorkerTokenTable,
 } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
+import type { ComputerSize } from "@openwork/types/den/computer-sizes"
 import { z } from "zod"
 import { db } from "../../db.js"
 import { env } from "../../env.js"
@@ -19,7 +20,8 @@ import { denTypeIdSchema } from "../../openapi.js"
 import { appLogger } from "../../observability/logger.js"
 import type { AuthContextVariables } from "../../session.js"
 import { materializeCloudWorkerProviders } from "../../llm/cloud-provider-materialization.js"
-import { deprovisionWorker, provisionWorker } from "../../workers/provisioner.js"
+import { cloudComputerPlacement, logCloudComputerPlacement } from "../../sandbox-link/cloud-computers.js"
+import { deprovisionWorker, type provisionWorker } from "../../workers/provisioner.js"
 import { withProvisionDeadline } from "../../workers/provision-deadline.js"
 import { touchProvisioningWorker, withProvisioningHeartbeat } from "../../workers/provisioning-heartbeat.js"
 import {
@@ -27,7 +29,7 @@ import {
   createCloudStartupFailure,
   type CloudStartupFailure,
 } from "../../workers/cloud-failure.js"
-import { endpointKindForProvider, isCloudRuntimeProviderId } from "../../workers/cloud-runtime.js"
+import { cloudComputerSizeMachine, endpointKindForProvider, isCloudRuntimeProviderId } from "../../workers/cloud-runtime.js"
 import {
   getOpenWorkWebRuntimeAccess,
   requireOpenWorkWebRuntimeAccess,
@@ -223,8 +225,8 @@ async function runCloudProvisioning(input: {
   hostToken: string
   clientToken: string
   activityToken: string
+  size?: ComputerSize | null
 }, options: ContinueCloudProvisioningOptions) {
-  const provision = options.provisionWorker ?? provisionWorker
   const store = options.store ?? databaseCloudProvisioningStore
   const materializeProviders = options.materializeProviders ?? materializeCloudWorkerProviders
   const deadlineMs = options.deadlineMs ?? env.cloudProvisionDeadlineMs
@@ -235,6 +237,9 @@ async function runCloudProvisioning(input: {
       input.orgId,
       options.getOpenWorkWebAccess ?? getOpenWorkWebRuntimeAccess,
     )
+    const machine = cloudComputerSizeMachine(input.size)
+    const { provision, decision } = await cloudComputerPlacement(input.orgId, options.provisionWorker)
+    logCloudComputerPlacement(logger, input.workerId, decision)
     await withProvisioningHeartbeat({
       workerId: input.workerId,
       touch: store.touchProvisioningWorker,
@@ -247,6 +252,7 @@ async function runCloudProvisioning(input: {
             hostToken: input.hostToken,
             clientToken: input.clientToken,
             activityToken: input.activityToken,
+            ...(machine ? { machine } : {}),
           }),
           deadlineMs,
           label: `cloud provisioning for ${input.workerId}`,
@@ -307,6 +313,7 @@ export async function continueCloudProvisioning(input: {
   hostToken: string
   clientToken: string
   activityToken: string
+  size?: ComputerSize | null
 }, options: ContinueCloudProvisioningOptions = {}) {
   const existing = cloudProvisioningInFlight.get(input.workerId)
   if (existing) {

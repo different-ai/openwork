@@ -242,7 +242,7 @@ test("the live view choice is per chat and clears without touching other chats",
   store.setWorking("chat", false); store.setWatching("other", false)
 })
 
-test("the card lists the files its session saved, each once, with Open, Show in Finder and Attach to chat in one menu", async () => {
+test("the card lists the files its session saved, each once, with Open, Reveal in File Explorer and Attach to chat in one menu", async () => {
   const step = (id: string, output: unknown, toolName = "computer_act"): DynamicToolUIPart =>
     ({ type: "dynamic-tool", toolName, toolCallId: id, state: "output-available", input: { observation_id: id, action: { type: "save_as", path: "/x" } }, output })
   const saved = (path: string, bytes: number) => ({ ok: true, status: "dispatched", path: "file_saved", saved_file: { path, bytes } })
@@ -265,7 +265,7 @@ test("the card lists the files its session saved, each once, with Open, Show in 
   const calls: string[] = []
   const fileActions = { open: (path: string) => calls.push(`open ${path}`), reveal: (path: string) => calls.push(`reveal ${path}`), attach: (path: string) => calls.push(`attach ${path}`) }
   const render = async (next: typeof history, actions?: typeof fileActions) => {
-    await act(async () => root.render(createElement(TooltipProvider, { children: createElement(ComputerSessionHistory, { history: next, active: false, renderAction: part => createElement("p", {}, part.toolCallId), fileActions: actions }) })))
+    await act(async () => root.render(createElement(TooltipProvider, { children: createElement(ComputerSessionHistory, { history: next, active: false, renderAction: part => createElement("p", {}, part.toolCallId), fileActions: actions, os: "windows" }) })))
   }
   // Each file's actions sit in one menu, opened from its ⋯ button.
   const choose = async (name: string, item: string) => {
@@ -281,7 +281,7 @@ test("the card lists the files its session saved, each once, with Open, Show in 
   expect(rows.map(row => row.querySelector("[title]")?.getAttribute("title"))).toEqual(["/Users/me/Desktop/report.pdf", "/Users/me/Desktop/chart.png"])
   expect(rows[0]!.textContent).toContain("4 KB")
   expect(container.querySelector('[aria-label="Open report.pdf"]')).toBeNull()
-  await choose("report.pdf", "Open"); await choose("report.pdf", "Show in Finder"); await choose("chart.png", "Attach to chat")
+  await choose("report.pdf", "Open"); await choose("report.pdf", "Reveal in File Explorer"); await choose("chart.png", "Attach to chat")
   expect(calls).toEqual(["open /Users/me/Desktop/report.pdf", "reveal /Users/me/Desktop/report.pdf", "attach /Users/me/Desktop/chart.png"])
 
   // Off the desktop the files are still named, with nothing to press.
@@ -361,7 +361,7 @@ test("with subagents on the computer the card lists them as a crew, and a row op
   const history = collectComputerSessionHistory(computerHistoryMessages(images))!
   const members = [
     { sessionId: "maps-agent", name: "Maps", color: "#30a46c", app: "Maps", state: "working" as const, intent: "searching for the café",
-      frame: { mimeType: "image/png" as const, data: "iVBORw0KGgoAAAAA", width: 4, height: 3 } },
+      frame: { mimeType: "image/jpeg" as const, data: "/9j/4AAQSkZJRgAB", width: 4, height: 3 } },
     { sessionId: "slides-agent", name: "Slides", color: "#f76b15", app: "PowerPoint", state: "waiting" as const, intent: "typing the title" },
     { sessionId: "photo-agent", name: "Photoshop", color: "#8e4ec6", app: null, state: "paused" as const, intent: null },
     { sessionId: "done-agent", name: "Notes", color: "#d6409f", app: "Notes", state: "done" as const, intent: "saving" },
@@ -381,7 +381,7 @@ test("with subagents on the computer the card lists them as a crew, and a row op
   expect(rows[0]!.textContent).toContain("Maps · Maps")
   expect(rows[0]!.textContent).toContain("searching for the café")
   expect(rows[3]!.textContent).not.toContain("saving")
-  expect(rows[0]!.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgoAAAAA")
+  expect(rows[0]!.querySelector("img")?.getAttribute("src")).toBe("data:image/jpeg;base64,/9j/4AAQSkZJRgAB")
   expect(rows[1]!.querySelector("img")).toBeNull()
   await act(async () => (rows[1] as HTMLElement).click())
   expect(opened).toEqual(["slides-agent"])
@@ -397,4 +397,25 @@ test("opening an agent from the crew points the chat's live view at it until the
   expect(useComputerSessionHistoryStore.getState().agents).toEqual({ chat: "maps-agent" })
   store.setAgent("chat", null)
   expect(useComputerSessionHistoryStore.getState().agents).toEqual({})
+})
+
+test("active computer session shows loader and shimmer until work finishes", async () => {
+  const runningHistory = collectComputerSessionHistory([{
+    id: "a", role: "assistant",
+    parts: [{ type: "dynamic-tool", toolName: "computer_observe", toolCallId: "observe", state: "input-available", input: {} }],
+  }])!
+  const container = document.createElement("div")
+  document.body.append(container)
+  const root = createRoot(container)
+  try {
+    await act(async () => root.render(createElement(TooltipProvider, { children: createElement(ComputerSessionHistory, { history: runningHistory, active: true, renderAction: () => null }) })))
+    expect(container.querySelector("[data-computer-session-history] .ow-dot-matrix-dot")).not.toBeNull()
+    expect(container.querySelector("[data-computer-session-history] .ow-text-shimmer")?.textContent).toContain("Using computer")
+    await act(async () => root.render(createElement(TooltipProvider, { children: createElement(ComputerSessionHistory, { history: runningHistory, active: false, renderAction: () => null }) })))
+    expect(container.querySelector("[data-computer-session-history] .ow-dot-matrix-dot")).toBeNull()
+    expect(container.querySelector("[data-computer-session-history] .ow-text-shimmer")).toBeNull()
+  } finally {
+    await act(async () => root.unmount())
+    container.remove()
+  }
 })

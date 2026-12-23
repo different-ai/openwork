@@ -25,7 +25,7 @@ export type CloudWorkerActivity = {
   connectedClients: number
 }
 
-export type CloudWorkerInterruptTrigger = "update" | "idle_stop"
+export type CloudWorkerInterruptTrigger = "update" | "idle_stop" | "admin_stop"
 
 export type CloudWorkerInterruptibility = {
   verdict: "interruptible" | "busy" | "unknown"

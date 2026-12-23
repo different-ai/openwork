@@ -1,3 +1,4 @@
+import { DemoFrame } from "../../components/lp-demo-frame";
 import type { Metadata } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
@@ -10,7 +11,6 @@ import { LpCopyIcon } from "../../components/lp-copy";
 import { LpDemoDesktop } from "../../components/lp-demo-desktop";
 import {
   LpFact,
-  LpPreviewFrame,
   LpProductCta,
   LpProductHeading,
   LpProductHero,
@@ -19,7 +19,6 @@ import {
   LpStepCard,
   salesCallHref
 } from "../../components/lp-product-page";
-import { TerminalMark } from "../../components/lp-service-marks";
 import { OpenWorkMark } from "../../components/openwork-mark";
 import { StructuredData } from "../../components/structured-data";
 import { desktopFaq, faqSchema } from "../../lib/faq";
@@ -30,9 +29,9 @@ const GITHUB_URL = "https://github.com/different-ai/openwork";
 const BREW_COMMAND = "brew install --cask openwork";
 
 export const metadata: Metadata = withSocialMetadata({
-  title: "OpenWork Desktop — an AI agent for your files, on your computer",
+  title: "OpenWork Desktop — an AI agent for your files",
   description:
-    "The free, open-source OpenWork desktop app for macOS, Windows and Linux. Chat on your own files with any model. Your files stay on your computer. No account needed.",
+    "The free, open-source OpenWork desktop app for macOS, Windows and Linux. Chat on your own files with any model. No account needed.",
   alternates: { canonical: "/desktop" }
 });
 
@@ -41,7 +40,7 @@ const desktopSchema = {
   "@type": "SoftwareApplication",
   name: "OpenWork Desktop",
   description:
-    "Free, open-source desktop app for doing work with AI agents on your own files. Runs on macOS, Windows, and Linux with 50+ model providers, local models, and your own API keys.",
+    "Free, open-source desktop app for doing work with AI agents on your own files. Runs on macOS, Windows, and Linux with 50+ model providers and your own API keys.",
   url: "https://openworklabs.com/desktop",
   downloadUrl: "https://openworklabs.com/download",
   applicationCategory: "BusinessApplication",
@@ -90,7 +89,7 @@ const PLATFORMS: Platform[] = [
 
 const SIGNED_OUT = [
   "Chat on your files in the folders you allow",
-  "Your own models: API keys, a ChatGPT sign-in or a local model",
+  "Your own models: API keys or a ChatGPT sign-in",
   "Skills saved in your workspace",
   "Your own MCP servers"
 ];
@@ -113,37 +112,34 @@ export default async function DesktopPage() {
 
       <LpProductHero
         id="desktop-heading"
-        label="Desktop App"
+        label="OpenWork Desktop"
         badge="Free and open source"
-        lines={["An AI agent for your files.", "On your own computer."]}
-        sub="OpenWork runs on Mac, Windows and Linux with the model you choose. Your files stay on your computer. No account needed."
+        lines={["An AI agent that works on your computer."]}
+        sub="Open a folder and ask OpenWork to clean up a spreadsheet. Local file work needs no OpenWork account. Sign in to save and share dashboards."
         actions={
           <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
             <div className="flex flex-col gap-3 sm:flex-row">
               <DownloadLink className="lp-pill-primary">Download OpenWork</DownloadLink>
-              <a href={GITHUB_URL} target="_blank" rel="noreferrer" className="lp-pill-secondary">
-                View on GitHub
+              <a href="#first-task" className="lp-pill-secondary">
+                See how to run your first task
               </a>
             </div>
             <span className="text-[13px] text-[var(--lp-muted)]">macOS, Windows and Linux.</span>
           </div>
         }
       >
-        <LpPreviewFrame label="OpenWork desktop app preview" tall>
+        <DemoFrame label="OpenWork desktop app preview" hint="Open invoices.xlsx, sort the rows, then open the dashboard." tall>
           <LpDemoDesktop />
-        </LpPreviewFrame>
-        <p className="mt-3 text-[13px] text-[var(--lp-muted)]">
-          A working preview. Open a session, the Library or Automations.
-        </p>
+        </DemoFrame>
       </LpProductHero>
 
-      <section aria-label="How to run your first task" className="mt-16 grid gap-6 md:mt-[72px] md:grid-cols-3">
-        <LpStep number="01" title="Pick a folder">
+      <section id="first-task" aria-label="How to run your first task" className="mt-16 grid scroll-mt-28 gap-6 md:mt-[72px] md:grid-cols-3">
+        <LpStep number="01" title="Open a folder in OpenWork">
           <LpStepCard>
             <span className="flex items-center gap-2 text-sm font-medium text-[#111827]">
-              <Folder size={16} strokeWidth={1.5} aria-hidden="true" /> Q3 launch
+              <Folder size={16} strokeWidth={1.5} aria-hidden="true" /> April invoices
             </span>
-            <span className="mono text-xs text-[#6B7280]">~/Documents/Q3 launch</span>
+            <span className="mono text-xs text-[#6B7280]">~/Documents/April invoices</span>
             <span className="text-xs text-[#047857]">OpenWork only works in folders you allow</span>
           </LpStepCard>
         </LpStep>
@@ -151,16 +147,17 @@ export default async function DesktopPage() {
           <LpStepCard>
             <ModelRow mark={<BrandLogo name="openai" className="h-4 w-4 text-[#111]" />} label="Sign in with ChatGPT" />
             <ModelRow mark={<BrandLogo name="anthropic" className="h-4 w-4 text-[#191919]" />} label="Add an API key" />
-            <ModelRow mark={<TerminalMark className="h-4 w-4" />} label="Use a local model" />
           </LpStepCard>
         </LpStep>
-        <LpStep number="03" title="Run a task">
+        <LpStep number="03" title="Ask for a summary">
           <LpStepCard mono>
-            <span className="text-[var(--lp-ink)]">&gt; Summarize this folder</span>
-            <span className="text-[var(--lp-muted)]">Read 14 files in Q3 launch</span>
-            <span className="text-[#047857]">✓ Wrote summary.md</span>
+            <span className="text-[var(--lp-ink)]">&gt; Summarize this folder without changing any files.</span>
+            <span className="text-[var(--lp-muted)]">Review the summary in chat.</span>
           </LpStepCard>
         </LpStep>
+        <p className="text-sm md:col-span-3">
+          <FactLink href="/docs/desktop-app/first-task">Read the first-task guide</FactLink> · <FactLink href="/docs/dashboards/overview">Build an artifact</FactLink>
+        </p>
       </section>
 
       <section aria-labelledby="features-heading" className="mt-24 md:mt-32">
@@ -183,7 +180,7 @@ export default async function DesktopPage() {
             The agent opens pages, clicks, fills forms and reads what is there. Take over at any time to sign in yourself.
           </LpFact>
           <LpFact title="Any model">
-            Claude, GPT, Gemini, Mistral, or a local model through Ollama or LM Studio. 50+ providers.
+            Claude, GPT, Gemini, Mistral, and more. 50+ providers.
           </LpFact>
           <LpFact title="Your tools">
             Add MCP servers for the services you use, or connect your team&apos;s through the MCP Gateway.
@@ -191,12 +188,12 @@ export default async function DesktopPage() {
         </div>
       </section>
 
-      <section aria-labelledby="local-heading" className="mt-24 md:mt-28">
+      <section aria-labelledby="data-heading" className="mt-24 md:mt-28">
         <LpProductHeading
-          id="local-heading"
-          label="Local first"
+          id="data-heading"
+          label="Your data"
           lines={["Your files stay on your computer."]}
-          aside="Prompts go straight from the app to the model provider you choose. With a local model, they stay on your computer too."
+          aside="Prompts go straight from the app to the model provider you choose."
           size="small"
         />
         <div className="mt-8 flex flex-col items-stretch gap-6 rounded-[20px] bg-[var(--lp-tonal)] p-5 md:p-8 lg:flex-row lg:items-center lg:gap-0">
@@ -208,7 +205,7 @@ export default async function DesktopPage() {
               <span className="text-[11px] text-[#6B7280]">Your computer</span>
             </div>
             <ul className="flex flex-col px-4">
-              <LocalRow label="Files" value="~/Documents/Q3 launch" />
+              <LocalRow label="Files" value="~/Documents/April invoices" />
               <LocalRow label="Skills" value="Weekly update, Invoice cleanup" />
               <LocalRow label="Chats" value="Saved on this computer" last />
             </ul>
@@ -223,7 +220,6 @@ export default async function DesktopPage() {
           <ul className="flex flex-col gap-2.5 lg:w-[380px] lg:shrink-0" aria-label="Where prompts can go">
             <DestinationRow mark={<BrandLogo name="anthropic" className="h-4 w-4 text-[#191919]" />} name="Anthropic" detail="With your API key" />
             <DestinationRow mark={<BrandLogo name="openai" className="h-4 w-4 text-[#111]" />} name="ChatGPT" detail="With your sign-in" />
-            <DestinationRow mark={<TerminalMark className="h-4 w-4" />} name="Ollama" detail="On this computer. Nothing leaves it." local />
           </ul>
         </div>
         <div className="mt-8 grid gap-8 md:grid-cols-3">
@@ -247,7 +243,7 @@ export default async function DesktopPage() {
         <LpProductHeading
           id="account-heading"
           label="Signing in"
-          lines={["Everything local works signed out."]}
+          lines={["Your files, models and skills work signed out."]}
           aside="Signing in to a model provider is separate from signing in to OpenWork Cloud."
           size="small"
         />
@@ -316,6 +312,7 @@ export default async function DesktopPage() {
           <LpFact title="Roll it out with your MDM">
             Deploy the signed enterprise build with the tools you already use. It requires sign-in and has its own update channel.{" "}
             <FactLink href="/enterprise">Enterprise</FactLink>
+            <FactLink href="/alternatives/self-hosted-chatgpt">Self-hosted ChatGPT alternatives</FactLink>
           </LpFact>
         </div>
       </section>
@@ -354,14 +351,14 @@ function LocalRow({ label, value, last = false }: { label: string; value: string
   );
 }
 
-function DestinationRow({ mark, name, detail, local = false }: { mark: ReactNode; name: string; detail: string; local?: boolean }) {
+function DestinationRow({ mark, name, detail }: { mark: ReactNode; name: string; detail: string }) {
   return (
     <li className="flex flex-col gap-1.5 rounded-xl bg-white px-4 py-3.5 shadow-[0_0_0_1px_rgba(1,22,39,0.08)]">
       <span className="flex items-center gap-2">
         {mark}
         <span className="text-[13px] font-medium text-[#111827]">{name}</span>
       </span>
-      <span className={`text-xs ${local ? "text-[#047857]" : "text-[#6B7280]"}`}>{detail}</span>
+      <span className="text-xs text-[#6B7280]">{detail}</span>
     </li>
   );
 }

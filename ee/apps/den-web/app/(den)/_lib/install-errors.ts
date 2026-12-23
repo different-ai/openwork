@@ -1,10 +1,8 @@
 import { getErrorMessage } from "./den-flow";
 
-const EXPIRED_INSTALL_LINK_MESSAGE = "This install link has expired or was replaced. Ask your workspace admin for a fresh one from the Members page.";
-
 export function getInstallConfigErrorMessage(payload: unknown, status: number) {
   if (status === 404) {
-    return EXPIRED_INSTALL_LINK_MESSAGE;
+    return "Open your workspace and choose Download OpenWork. If you don't have access, ask your workspace admin.";
   }
 
   return getErrorMessage(payload, `Could not load this install link (${status}).`);
