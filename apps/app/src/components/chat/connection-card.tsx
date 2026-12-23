@@ -79,7 +79,7 @@ export function ConnectionCard({ part, callbacks, reconnectCallbacks, reconnectS
   const iconUrl = presentation?.iconUrl ?? identity?.iconUrl
   const readOnly = messageList?.readOnly ?? false
   const skipped = reconnectState === "skipped"
-  const connected = reconnectState === "connected" || (!decisionAvailable && (
+  const connected = reconnectState === "connected" || (reconnectState === "ready" && !decisionAvailable && (
     connection.state === "connected" || (connection.state !== "reauth_required" && identity?.connectedForMe === true)
   ))
   const settled = connected || skipped
