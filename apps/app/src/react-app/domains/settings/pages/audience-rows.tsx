@@ -71,11 +71,13 @@ export function AudienceRow({
 }
 
 export function PersonalProviders({
+  children,
   settings,
   local,
   rejected,
   onRemove,
 }: {
+  children?: ReactNode;
   onRemove: (provider: ConnectedProvider) => void;
   settings: AiSettingsViewProps;
   local: ConnectedProvider[];
@@ -136,12 +138,13 @@ export function PersonalProviders({
       </ProviderActions>
     );
   };
-  if (!claude && !local.length && !disabled.length)
+  if (!children && !claude && !local.length && !disabled.length)
     return ready ? <p className="text-sm text-muted-foreground">No personal providers yet.</p> : null;
   return (
     <>
       {managedProvider && <ProviderAccountsDialog provider={managedProvider} settings={settings} onClose={() => setManaging(null)} />}
       <ProviderList>
+        {children}
         {claude ? (
           <AudienceRow
             id="anthropic"

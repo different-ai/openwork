@@ -32,6 +32,7 @@ import {
   type OpenworkWorkspaceInfo,
   type DesktopFreePreferences,
 } from "@/app/lib/openwork-server";
+import { saveFreePreference } from "@/react-app/domains/settings/state/free-preference";
 import { buildOpenworkEnvRuntimeKey } from "@/app/lib/openwork-env-runtime";
 import {
   collectAgentContextDiagnosticObservations,
@@ -1120,9 +1121,11 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const visibleAutoPreferences = autoSwitchedOff ? null : autoPreferences;
   const [autoBusy, setAutoBusy] = useState(false);
   const [autoError, setAutoError] = useState<string | null>(null);
+  const [autoNotice, setAutoNotice] = useState<string | null>(null);
   const autoGeneration = useRef(0);
   useEffect(() => {
     const generation = ++autoGeneration.current;
+    setAutoNotice(null);
     setAutoPreferences(null);
     setAutoBusy(false);
     setAutoError(null);
@@ -1138,18 +1141,27 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     const generation = autoGeneration.current;
     setAutoBusy(true);
     setAutoError(null);
+    setAutoNotice(null);
     try {
-      const value = await autoClient.setDesktopFreeEnabled(enabled);
+      const value = await saveFreePreference(autoClient, enabled);
       if (generation !== autoGeneration.current) return;
       setAutoPreferences(value);
+      if (!value) {
+        setAutoError("Could not check OpenWork Free on this device. Reopen settings to check its status.");
+        return;
+      }
       setDisabledProviders((current) => [...current.filter((id) => id !== "openwork-free"), ...(value.enabled ? [] : ["openwork-free"])]);
-      await providerAuthStore.refreshProviders({ force: true });
-      if (generation === autoGeneration.current && value.refresh === "deferred") setAutoError("Preference saved. Models will refresh when the current work finishes.");
-    } catch {
-      if (generation !== autoGeneration.current) return;
-      setAutoPreferences(null);
-      setAutoError("Could not verify the change to OpenWork Free. Check its state before retrying.");
-      try { const value = await autoClient.desktopFreePreferences(); if (generation === autoGeneration.current) setAutoPreferences(value); } catch {}
+      if (value.enabled !== enabled) {
+        setAutoError(`OpenWork Free is still ${value.enabled ? "on" : "off"}. Try again.`);
+        return;
+      }
+      if (value.refresh === "deferred") setAutoNotice("Preference saved. The model list will update when the engine is ready.");
+      try {
+        await providerAuthStore.refreshProviders({ force: true });
+      } catch {
+        if (generation === autoGeneration.current) setAutoNotice("Preference saved. Reopen settings to refresh the model list.");
+      }
+      return true;
     } finally {
       if (generation === autoGeneration.current) setAutoBusy(false);
     }
@@ -1167,7 +1179,9 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     try {
       if (enabled) await providerAuthStore.enableProvider(ORG_OPENWORK_MODELS_PROVIDER_ID);
       else await providerAuthStore.disableProvider(ORG_OPENWORK_MODELS_PROVIDER_ID);
-      if (autoPreferences && autoPreferences.enabled !== enabled && (!enabled || autoPreferences.canEnable)) await setAutoEnabled(enabled);
+      if (autoPreferences && autoPreferences.enabled !== enabled && (!enabled || autoPreferences.canEnable)) {
+        if (!await setAutoEnabled(enabled)) return;
+      }
       setConfigActionStatus(enabled ? "OpenWork Models turned on" : "OpenWork Models turned off");
     } catch {
     } finally {
@@ -2493,7 +2507,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             autoSwitchedOff={autoSwitchedOff}
             autoBusy={autoBusy}
             autoError={autoError}
-            onSetAutoEnabled={autoClient ? setAutoEnabled : undefined}
+            autoNotice={autoNotice}
+            onSetAutoEnabled={autoClient ? (enabled) => void setAutoEnabled(enabled) : undefined}
             showOpenWorkModelsDeviceRow={openWorkModelsRow.showDeviceRow}
             organizationProviderIds={organizationProviderIds}
             onOpenDen={openProviderCloudPage}

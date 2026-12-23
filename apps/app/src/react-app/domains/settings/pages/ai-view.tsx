@@ -10,7 +10,7 @@ import { isKeylessZenProvider } from "../../connections/provider-auth/provider-p
 import type { ProviderLoadState } from "../../connections/provider-auth/store";
 import { credentialHealthKey, useProviderCredentialHealth, type ProviderCredentialHealth } from "../../connections/provider-auth/credential-health";
 import type { LocalProviderEngineState } from "../../connections/provider-auth/local-provider-engine-state";
-import { AUTO_PROVIDER_ID, autoProviderSubtitle } from "@/react-app/domains/models/model-catalog";
+import { AUTO_PROVIDER_ID } from "@/react-app/domains/models/model-catalog";
 import { SettingsNotice } from "../settings-section";
 import { LayoutStack } from "../settings-layout";
 import { SettingsPanel, SettingsPanelDescription, SettingsPanelHeading, SettingsPanelTitle } from "../shell/panel";
@@ -72,6 +72,7 @@ export type AiSettingsViewProps = {
   autoPreferences?: DesktopFreePreferences | null;
   autoBusy?: boolean;
   autoError?: string | null;
+  autoNotice?: string | null;
   onSetAutoEnabled?: (enabled: boolean) => void | Promise<void>;
   showOpenWorkModelsDeviceRow?: boolean;
   organizationProviderIds?: ReadonlySet<string>;
@@ -153,6 +154,24 @@ export function AiSettingsView(props: AiSettingsViewProps) {
   const showAuto = props.showOpenWorkModelsDeviceRow !== false && !props.autoSwitchedOff && Boolean(props.autoPreferences || props.connectedProviders.some((provider) => provider.id === AUTO_PROVIDER_ID));
   const autoOff = props.autoPreferences?.enabled === false;
   const autoAvailable = props.autoPreferences?.available ?? ready;
+  const autoRow = showAuto ? <ProviderRow
+    testId="settings-auto-provider"
+    scope="device"
+    tile={<ProviderTile providerId="openwork" />}
+    name="OpenWork Free"
+    status={props.autoBusy ? <ProviderStatus tone="neutral">Saving…</ProviderStatus>
+      : autoOff ? <ProviderStatus tone="neutral">Turned off</ProviderStatus>
+      : !props.autoPreferences && props.autoError ? <ProviderStatus tone="error">Could not verify</ProviderStatus>
+      : autoAvailable ? <ProviderStatus tone="ready">Ready to use</ProviderStatus>
+      : <ProviderStatus tone="neutral">Unavailable</ProviderStatus>}
+    meta={<span className="text-xs text-muted-foreground">On this device only</span>}
+    actions={props.onSetAutoEnabled ? <Button variant="outline" size="sm"
+      aria-label={autoOff ? "Turn on OpenWork Free" : "Turn off OpenWork Free"}
+      disabled={props.autoBusy || (autoOff && !props.autoPreferences?.canEnable)}
+      onClick={() => void props.onSetAutoEnabled?.(autoOff)}>
+      {autoOff ? "Turn on" : "Turn off"}
+    </Button> : null}
+  /> : null;
   const locked = !props.canAddProviders;
   const claudeConnected = claudeAgentConnected(props.claudeAgent);
   const claudeProblem = claudeAgentProblem(props.claudeAgent);
@@ -192,7 +211,7 @@ export function AiSettingsView(props: AiSettingsViewProps) {
 
       {loading && !props.connectedProviders.length ? <div role="status" aria-label={t("settings.loading_providers")} className="grid gap-2">{[0, 1].map((key) => <div key={key} className="h-16 animate-pulse rounded-2xl bg-muted" />)}</div> : null}
 
-      {props.audience ? <PersonalProviders onRemove={setRemoving} settings={props} local={local} rejected={needsCredentialRecovery} />
+      {props.audience ? <PersonalProviders onRemove={setRemoving} settings={props} local={local} rejected={needsCredentialRecovery}>{props.onSetAutoEnabled ? autoRow : null}</PersonalProviders>
         : claudeConnected || showAuto || local.length || disabled.length ? <ProviderList>
         {claudeConnected ? <ProviderRow
           testId="local-provider-claude-agent"
@@ -209,18 +228,7 @@ export function AiSettingsView(props: AiSettingsViewProps) {
             <Button variant="ghost" disabled={rowsBusy || props.claudeAgent?.busy} onClick={() => void Promise.resolve(props.onDisconnectProvider(CLAUDE_AGENT_PROVIDER_ID)).catch(() => undefined)}>{t("settings.disconnect")}</Button>
           </>}
         /> : null}
-        {showAuto ? <ProviderRow
-          testId="settings-auto-provider"
-          scope="device"
-          tile={<ProviderTile providerId="openwork" />}
-          name="OpenWork Models"
-          status={autoOff ? <ProviderStatus tone="neutral">Turned off</ProviderStatus>
-            : props.autoError ? <ProviderStatus tone="error">Could not verify</ProviderStatus>
-            : autoAvailable ? <ProviderStatus tone="ready">Ready to use</ProviderStatus>
-            : <ProviderStatus tone="neutral">Unavailable</ProviderStatus>}
-          meta={<ProviderMeta id="openwork" parts={[autoProviderSubtitle()]} />}
-          actions={props.onSetAutoEnabled ? <Button variant="ghost" disabled={props.autoBusy || (autoOff && !props.autoPreferences?.canEnable)} onClick={() => void props.onSetAutoEnabled?.(autoOff)}>{autoOff ? "Turn on" : "Turn off"}</Button> : null}
-        /> : null}
+        {autoRow}
         {local.map((provider) => <ProviderRow
           key={provider.id}
           testId={`local-provider-${provider.id}`}
@@ -255,6 +263,7 @@ export function AiSettingsView(props: AiSettingsViewProps) {
       </ProviderList> : ready ? <p className="text-sm text-muted-foreground">{t("settings.no_providers_connected")}</p> : null}
 
       {props.autoError ? <SettingsNotice tone="error">{props.autoError}</SettingsNotice> : null}
+      {props.autoNotice ? <SettingsNotice><span role="status">{props.autoNotice}</span></SettingsNotice> : null}
       {showAuto && props.autoPreferences && !props.autoPreferences.canEnable ? <p className="text-xs text-muted-foreground">OpenWork Free is unavailable on this device or blocked by your organization administrator.</p> : null}
       {props.providerConnectError ? <SettingsNotice tone="error">{props.providerConnectError}</SettingsNotice> : null}
       {props.providerDisconnectStatus ? <SettingsNotice>{props.providerDisconnectStatus}</SettingsNotice> : null}
@@ -273,7 +282,6 @@ export function AiSettingsView(props: AiSettingsViewProps) {
     </section> : null)}
     {props.audience ? <div className="flex flex-wrap items-center justify-between gap-2 border-t border-dls-border pt-3">
       <Button variant="ghost" size="sm" className="-ml-3 text-muted-foreground" onClick={props.onLocalModels}><ChevronRight />Local models</Button>
-      {showAuto && props.onSetAutoEnabled ? <Button variant="ghost" size="sm" disabled={props.autoBusy || (autoOff && !props.autoPreferences?.canEnable)} onClick={() => void props.onSetAutoEnabled?.(autoOff)}>{autoOff ? "Turn on OpenWork Free" : "Turn off OpenWork Free"}</Button> : null}
     </div> : null}
   </LayoutStack>;
 }
