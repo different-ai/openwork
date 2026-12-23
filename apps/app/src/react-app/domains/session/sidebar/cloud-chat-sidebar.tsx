@@ -1,4 +1,3 @@
-import { useState } from "react"
 import { Clock3, LayoutGrid } from "lucide-react"
 import { readDenSettings } from "@/app/lib/den"
 import { denDashboardUrl, type DenDashboardLink } from "@/app/lib/den-dashboard-links"
@@ -7,13 +6,11 @@ import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, use
 import { remoteSessionRouteId } from "@/lib/remote-session-route"
 import { t } from "@/i18n"
 import { usePlatform } from "@/react-app/kernel/platform"
-import { canNavigateConversationHistory, createConversationTabHistory, navigateConversationTabHistory, syncConversationTabHistory } from "../chat/conversation-tab-history"
 import { CloudChats } from "./cloud-chats"
 import { SidebarActions, SidebarBrand, SidebarNewSession, SidebarTitlebar } from "../../../shell/sidebar-chrome"
 import { SidebarDestination } from "./sidebar-destination"
 
 type Props = {
-  scope: string
   threadKey: string | null
   onOpen: (threadKey: string) => void
   onNew: () => void
@@ -23,27 +20,13 @@ type Props = {
   setSearchOpen: (open: boolean) => void
 }
 
-export function CloudChatSidebar({ scope, threadKey, onOpen, onNew, signOut, searchOpen, setSearchOpen, automations }: Props) {
+export function CloudChatSidebar({ threadKey, onOpen, onNew, signOut, searchOpen, setSearchOpen, automations }: Props) {
   const { open, isMobile } = useSidebar()
   const platform = usePlatform()
   const settings = readDenSettings()
   const destination = (link: DenDashboardLink) => platform.openLink(denDashboardUrl(settings.baseUrl, link))
-  const current = threadKey ?? "new"
-  const [visited, setVisited] = useState(() => ({ current, history: createConversationTabHistory(scope, current) }))
-  const history = visited.history
-  if (visited.current !== current) setVisited({ current, history: syncConversationTabHistory(history, scope, current) })
   return <Sidebar collapsible="offcanvas" className="h-dvh border-e-0 group-data-[side=left]:border-e-0">
-    <SidebarTitlebar history={{
-      canGoBack: canNavigateConversationHistory(history, "back"),
-      canGoForward: canNavigateConversationHistory(history, "forward"),
-      onNavigate: direction => {
-        const next = navigateConversationTabHistory(history, direction)
-        if (!next.entry) return
-        setVisited({ current, history: next.history })
-        if (next.entry.sessionId === "new") onNew()
-        else onOpen(next.entry.sessionId)
-      },
-    }} />
+    <SidebarTitlebar />
     <div className="flex shrink-0 items-center pr-2">
       <SidebarBrand name="OpenWork" />
       {open || isMobile ? <SidebarActions onOpenSessionSearch={() => setSearchOpen(true)} /> : null}

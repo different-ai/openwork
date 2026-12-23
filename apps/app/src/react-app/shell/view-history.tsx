@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
 import { useLocation, useNavigate, useNavigationType } from "react-router";
+import { useRemoteHelperScope } from "../domains/session/remote-threads/use-remote-helper-scope";
 
 type Visit = { key: string; pathname: string };
 type Trail = { visits: Visit[]; index: number };
@@ -9,11 +10,13 @@ export type HistoryControls = {
   onNavigate: (direction: "back" | "forward") => void;
 };
 
-export function recordView(trail: Trail, { key, pathname }: Visit, action: "PUSH" | "POP" | "REPLACE"): Trail {
+export function recordView(trail: Trail, { key, pathname, search }: Visit & { search?: string }, action: "PUSH" | "POP" | "REPLACE"): Trail {
   const { visits, index } = trail;
-  const visit = { key, pathname };
-  if (visits[index]?.key === key && visits[index].pathname === pathname) return trail;
-  if (!/^\/(?:workspace\/[^/]+\/)?(?:session|settings|extensions|activity|automations|apps|dashboard)(?:\/|$)/.test(pathname)) {
+  const cloud = /^\/cloud-chats\/?$/i.test(pathname);
+  const params = cloud ? new URLSearchParams(search) : null;
+  const visit = { key, pathname: params ? `/cloud-chats/${JSON.stringify([params.get("chat"), params.get("task")])}` : pathname };
+  if (visits[index]?.key === key && visits[index].pathname === visit.pathname) return trail;
+  if (!cloud && !/^\/(?:workspace\/[^/]+\/)?(?:session|settings|extensions|activity|automations|apps|dashboard)(?:\/|$)/.test(pathname)) {
     return visits.length ? { visits: [], index: -1 } : trail;
   }
   if (action === "POP") {
@@ -50,9 +53,10 @@ export function ViewHistoryProvider({ children }: { children: ReactNode }) {
   const location = useLocation();
   const action = useNavigationType();
   const navigate = useNavigate();
-  const [trail, setTrail] = useState<Trail>({ visits: [], index: -1 });
-  const current = recordView(trail, location, action);
-  if (current !== trail) setTrail(current);
+  const scope = useRemoteHelperScope();
+  const [state, setState] = useState<{ scope: string | null; trail: Trail }>({ scope, trail: { visits: [], index: -1 } });
+  const current = recordView(scope === state.scope ? state.trail : { visits: [], index: -1 }, location, action);
+  if (current !== state.trail) setState({ scope, trail: current });
   const controls = viewControls(current, delta => void navigate(delta));
   const parent = location.pathname.replace(/\/settings\/ollama\/?$/, "/settings/ai");
   const value = !controls.canGoBack && parent !== location.pathname ? {

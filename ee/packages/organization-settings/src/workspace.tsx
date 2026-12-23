@@ -3,7 +3,7 @@ import { restorePosition } from "./scroll"
 import { Component, lazy, Suspense, useCallback, useMemo, useRef, useState, type ReactNode } from "react"
 import { type QueryClient, QueryClientContext, useQuery, useQueryClient } from "@tanstack/react-query"
 import { createVisitClient, requireOnlineWrite } from "./visit-client"
-import { ArrowLeft, ChevronDown, Menu } from "lucide-react"
+import { MessagesSquare, ChevronDown, Menu } from "lucide-react"
 import { installDashboardHost, type DashboardHost } from "../../../apps/den-web/app/(den)/_lib/dashboard-host"
 import { parseOrgContextPayload, type DenOrgContext } from "../../../apps/den-web/app/(den)/_lib/den-org"
 import { DenToastProvider } from "../../../apps/den-web/app/(den)/dashboard/_components/den-toast"
@@ -39,6 +39,7 @@ type Props = {
   href: (path: string) => string
   navigate: (path: string, replace: boolean) => void
   traverse: (n: number) => void
+  historyControls?: (nav: Pick<Navigation, "back" | "forward">) => ReactNode
   external: (url: string) => void
   close: () => void
   refresh: () => Promise<void>
@@ -292,9 +293,10 @@ function Frame(props: Props & { preview: string | null; context: DenOrgContext; 
     return restorePosition(node, positions.current.get(props.entry) ?? 0, nav.url.hash.slice(1))
   }, [props.entry, nav.url.hash])
   const rail = <aside className="flex h-full min-h-0 flex-col bg-sidebar text-sidebar-foreground">
-    <div data-sidebar-titlebar="" className="flex h-[52px] shrink-0 items-center border-b border-border px-4">
-      <button className="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent" onClick={props.close}><ArrowLeft size={16} />Back to OpenWork</button>
+    <div data-sidebar-titlebar="" className="hidden h-[52px] shrink-0 items-center border-b border-border px-2 md:flex">
+      {props.historyControls?.(nav)}
     </div>
+    <button className="mx-3 mt-3 flex items-center gap-2 rounded-md px-3 py-1.5 text-sm hover:bg-accent" onClick={props.close}><MessagesSquare size={16} />Back to OpenWork</button>
     <nav aria-label={props.title} className="min-h-0 flex-1 overflow-y-auto px-3 py-4">
       {access.sections.map(section => <section key={section.label} className="mb-5">
         <h2 className="mb-1 px-3 text-xs font-medium text-muted-foreground">{section.label}</h2>
@@ -332,6 +334,7 @@ function Frame(props: Props & { preview: string | null; context: DenOrgContext; 
       <div className="flex min-w-0 flex-1 flex-col">
         <header data-settings-titlebar="" className="flex h-[52px] shrink-0 items-center gap-3 border-b border-border px-4">
           {props.drawer(rail, <Menu size={18} />)}
+          <div className="flex shrink-0 md:hidden">{props.historyControls?.(nav)}</div>
           <div className="min-w-0 flex-1">
             <h1 className="truncate text-sm font-semibold" aria-live="polite">{title}</h1>
             <div className="truncate text-xs text-muted-foreground md:hidden">{orgName}</div>

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { recordView, viewControls } from "../src/react-app/shell/view-history";
+import { remoteSessionRouteId } from "../src/lib/remote-session-route";
 
 const first = { key: "1", pathname: "/workspace/a/session/one" };
 const second = { key: "2", pathname: "/workspace/b/session/two" };
@@ -8,6 +9,32 @@ const ollama = { key: "4", pathname: "/workspace/b/settings/ollama" };
 const start = recordView({ visits: [], index: -1 }, first, "POP");
 const chats = recordView(start, second, "PUSH");
 const trail = recordView(recordView(chats, providers, "PUSH"), ollama, "PUSH");
+
+test("remote tasks are destinations between local chats and organization settings", () => {
+  const remote = { key: "remote", pathname: `/workspace/a/session/${remoteSessionRouteId("command:rsc_1")}` };
+  const org = { key: "org", pathname: "/settings/organization/members" };
+  const visited = recordView(recordView(start, remote, "PUSH"), org, "PUSH");
+  const returned = recordView(visited, remote, "POP");
+  const destinations: string[] = [];
+  const arrows = viewControls(returned, delta => destinations.push(returned.visits[returned.index + delta].pathname));
+  arrows.onNavigate("back");
+  arrows.onNavigate("forward");
+  expect(destinations).toEqual([first.pathname, org.pathname]);
+});
+
+test("web chat and task parameters identify separate views without storing other parameters", () => {
+  const cloud = { key: "cloud", pathname: "/cloud-chats", search: "?chat=one&unrelated=omit" };
+  const task = { ...cloud, key: "task", search: "?task=two" };
+  const org = { key: "general", pathname: "/settings/organization/org-settings" };
+  const history = recordView(recordView(recordView(start, cloud, "POP"), task, "PUSH"), org, "PUSH");
+  const back = recordView(history, task, "POP");
+  const moves: number[] = [];
+  const controls = viewControls(back, delta => moves.push(delta));
+  controls.onNavigate("back");
+  controls.onNavigate("forward");
+  expect(moves).toEqual([-1, 1]);
+  expect(JSON.stringify(history)).not.toContain("omit");
+});
 
 test("chats, workspaces and settings share one reversible trail", () => {
   const moves: number[] = [];
