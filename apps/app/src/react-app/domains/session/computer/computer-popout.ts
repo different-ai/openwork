@@ -1,3 +1,4 @@
+import { t } from "@/i18n";
 export const COMPUTER_POPOUT_PREFIX = "openwork-computer-view-"
 let opened = 0
 
@@ -23,7 +24,7 @@ export function openComputerPopout(bounds: { left: number; top: number; width: n
       target.head.append(copy)
     }
   }
-  target.title = "Computer"
+  target.title = t("composer.computer_type_desktop")
   mirrorRoot()
   mirrorStyles()
   target.body.className = "m-0 overflow-hidden bg-popover"

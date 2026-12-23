@@ -273,6 +273,7 @@ import {
   type DenLibraryOrgDirectory,
   type DenLibraryPluginFile,
 } from "./den-library";
+import { t } from "@/i18n";
 
 type DenBaseUrls = {
   baseUrl: string;
@@ -373,11 +374,11 @@ export function formatDenOrgRoleLabel(roleValue: string) {
     .map((role) => role.trim())
     .filter(Boolean)
     .map((role) => {
-      if (role.toLowerCase().replace(/[\s_]+/g, "-") === "super-admin") return "Super admin";
+      if (role.toLowerCase().replace(/[\s_]+/g, "-") === "super-admin") return t("app.super_admin");
       const canonicalRole = normalizeDenCanonicalOrgRole(role);
-      if (canonicalRole === "owner") return "Owner";
-      if (canonicalRole === "admin") return "Admin";
-      if (canonicalRole === "member") return "Member";
+      if (canonicalRole === "owner") return t("extensions.share_owner_role");
+      if (canonicalRole === "admin") return t("app.admin");
+      if (canonicalRole === "member") return t("connect.diagnostics_owner_member");
       return role
         .split(/[-_\s]+/)
         .filter(Boolean)
@@ -1085,12 +1086,12 @@ export async function resolveDenBaseUrlsForDestination(
       return { baseUrl: result.webOrigin, apiBaseUrl: result.apiBaseUrl ?? result.apiOrigin, approvalToken: result.approvalToken };
     }
     if (result.status === "declined") {
-      throw new DenActivationError("activation_declined", "Linking was cancelled.");
+      throw new DenActivationError("activation_declined", t("app.linking_was_cancelled"));
     }
     if (result.status === "invalid") {
-      throw new DenActivationError("activation_invalid", result.message ?? "Enter a valid OpenWork server address.");
+      throw new DenActivationError("activation_invalid", result.message ?? t("common.enter_a_valid_openwork_server_address"));
     }
-    throw new DenActivationError("activation_unavailable", result.message ?? "Open OpenWork and try again.");
+    throw new DenActivationError("activation_unavailable", result.message ?? t("app.open_openwork_and_try_again"));
   }
   const resolved = resolveDenBaseUrls(input);
   if (input.apiBaseUrl || !isDesktopRuntime()) {
@@ -1692,7 +1693,7 @@ export async function selectDenActiveOrganization(organization: DenOrgSummary, s
   const requireCurrentSession = () => {
     if (!settings.authToken?.trim() || !isDenSessionSnapshotCurrent(settings)
       || selectionWasPending !== readOrgSelectionPending().pending) {
-      throw new Error("Your sign-in or organization changed. Choose an organization again.");
+      throw new Error(t("app.your_sign_in_or_organization_changed_choose"));
     }
   };
   requireCurrentSession();
@@ -2956,7 +2957,7 @@ async function requestJson<T>(
   if (!raw.ok) {
     const payload = raw.json;
     const code = isRecord(payload) && typeof payload.error === "string" ? payload.error : "request_failed";
-    const message = getErrorMessage(payload, `Request failed with ${raw.status}.`);
+    const message = getErrorMessage(payload, t("app.request_failed_with", { status: raw.status }));
     const error = new DenApiError(raw.status, code, message, isRecord(payload) ? payload.details : undefined);
     if (raw.retryAfterSeconds !== undefined) error.retryAfterSeconds = raw.retryAfterSeconds;
     throw error;
@@ -3003,7 +3004,7 @@ async function requestBinary(
   if (!response.ok) {
     const payload: unknown = options.explainFailure ? await response.json().catch(() => null) : null;
     const code = isRecord(payload) && typeof payload.error === "string" ? payload.error : "request_failed";
-    throw new DenApiError(response.status, code, getErrorMessage(payload, `Request failed with ${response.status}.`));
+    throw new DenApiError(response.status, code, getErrorMessage(payload, t("app.request_failed_with", { status: response.status })));
   }
   return response;
 }
@@ -3124,7 +3125,7 @@ function organizationRequestTarget(baseUrls: DenBaseUrls, path: string, method: 
 function organizationHeaders(organizationId: string, token: string, pathname: string, init: RequestInit) {
   const requested = new Headers(init.headers);
   for (const name of [ORG_SCOPE_HEADER, ORG_PROXY_HEADER]) {
-    if (requested.has(name) && requested.get(name) !== organizationId) throw new Error("Organization changed.");
+    if (requested.has(name) && requested.get(name) !== organizationId) throw new Error(t("app.organization_changed"));
   }
   const headers = new Headers();
   for (const name of ["Accept", "Content-Type", "X-OpenWork-Audit-Correlation"]) {
@@ -3191,7 +3192,7 @@ export function createDenClient(options: {
     if (!Array.isArray(rows)
       || rows.filter(accept ?? (() => true)).length !== parsedCount
       || (isRecord(payload) && (payload.hasMore === true || payload.hasNextPage === true || Boolean(payload.nextCursor)))) {
-      throw new DenApiError(502, "incomplete_inventory", "The resource inventory could not be verified.");
+      throw new DenApiError(502, "incomplete_inventory", t("app.the_resource_inventory_could_not_be_verified"));
     }
   }
 
@@ -3220,11 +3221,11 @@ export function createDenClient(options: {
     if (isRecord(failure)) {
       const status = typeof failure.status === "number" ? failure.status : 500;
       const code = typeof failure.error === "string" ? failure.error : "request_failed";
-      throw new DenApiError(status, code, getErrorMessage(failure, `Request failed with ${status}.`));
+      throw new DenApiError(status, code, getErrorMessage(failure, t("app.request_failed_with", { status })));
     }
     const body = isRecord(payload) && isRecord(payload.plugins) ? payload.plugins[plugin.id] : null;
     if (!isRecord(body)) {
-      throw new DenApiError(502, "incomplete_inventory", "The resource inventory could not be verified.");
+      throw new DenApiError(502, "incomplete_inventory", t("app.the_resource_inventory_could_not_be_verified"));
     }
     return pluginResolvedFrom(plugin, body);
   }
@@ -3233,15 +3234,15 @@ export function createDenClient(options: {
     baseUrls,
 
     async readOrganization(input: OrganizationRead): Promise<DenOrganizationContext> {
-      if (!token || !organizationIdPattern.test(input.organizationId)) throw new Error("A verified organization is required.");
+      if (!token || !organizationIdPattern.test(input.organizationId)) throw new Error(t("app.a_verified_organization_is_required"));
       const payload = await readOrganizationPayload(baseUrls, token, input);
       const context = parseOrganizationContext(payload, input.organizationId, input.representation);
-      if (!context) throw new DenApiError(502, "invalid_organization", "The organization could not be verified.");
+      if (!context) throw new DenApiError(502, "invalid_organization", t("app.the_organization_could_not_be_verified"));
       return context;
     },
 
     async requestOrganization(organizationId: string, path: string, init: RequestInit = {}, timeoutMs?: number): Promise<Response> {
-      if (!token || !organizationIdPattern.test(organizationId)) throw new Error("A verified organization is required.");
+      if (!token || !organizationIdPattern.test(organizationId)) throw new Error(t("app.a_verified_organization_is_required"));
       const method = (init.method ?? "GET").toUpperCase();
       const { pathname, url } = organizationRequestTarget(baseUrls, path, method);
       const headers = organizationHeaders(organizationId, token, pathname, init);
@@ -3478,24 +3479,24 @@ export function createDenClient(options: {
     },
 
     async getGatewayUsageStatus(orgId: string) {
-      if (!token || !orgId.trim()) throw new Error("Sign in and select an organization to view usage limits.");
+      if (!token || !orgId.trim()) throw new Error(t("app.sign_in_and_select_an_organization_to"));
       const status = gatewayUsageStatusSchema.parse(await requestJson<unknown>(baseUrls, "/v1/gateway/usage-limits/me", {
         method: "GET", token, organizationId: orgId, cache: "no-store",
       }));
-      if (status.organizationId !== orgId) throw new Error("Usage response belongs to a different organization.");
+      if (status.organizationId !== orgId) throw new Error(t("app.usage_response_belongs_to_a_different"));
       return status;
     },
     async getGatewayMemberUsage(orgId: string) {
-      if (!token || !orgId.trim()) throw new Error("Sign in and select an organization to view your usage.");
+      if (!token || !orgId.trim()) throw new Error(t("common.sign_in_and_select_an_organization_to"));
       return gatewayMemberUsageResponseSchema.parse(await requestJson<unknown>(baseUrls, `/v1/gateway/usage/me?days=${GATEWAY_MEMBER_USAGE_DAYS}`, {
         method: "GET", token, organizationId: orgId, cache: "no-store",
       }));
     },
     async requestGatewayUsageReset(orgId: string, input: { bucketId: string; reason: string }) {
-      if (!token || !orgId.trim()) throw new Error("Sign in and select an organization to request an increase.");
+      if (!token || !orgId.trim()) throw new Error(t("app.sign_in_and_select_an_organization_to_2"));
       const reason = input.reason.trim();
       if (!reason || reason.length > 2000 || !input.bucketId || input.bucketId.length > 64) {
-        throw new Error("Choose a usage bucket and enter a reason (1–2000 characters).");
+        throw new Error(t("app.choose_a_usage_bucket_and_enter_a"));
       }
       return gatewayUsageResetRequestSchema.parse(await requestJson<unknown>(baseUrls, "/v1/gateway/usage-limit-reset-requests", {
         method: "POST", token, organizationId: orgId, body: { bucketId: input.bucketId, reason },
@@ -3525,7 +3526,7 @@ export function createDenClient(options: {
         method: "GET", token, organizationId: orgId,
       });
       if (!isRecord(payload) || !Array.isArray(payload.items) || typeof payload.enabled !== "boolean") {
-        throw new Error("Your artifacts could not be loaded.");
+        throw new Error(t("common.your_artifacts_could_not_be_loaded"));
       }
       return { enabled: payload.enabled, sharingEnabled: payload.sharingEnabled === true, items: payload.items.map((item) => savedAppSummarySchema.parse(item)) };
     },
@@ -3695,7 +3696,7 @@ export function createDenClient(options: {
       });
       const provider = isRecord(response) ? response.provider : null;
       if (!isRecord(provider) || provider.id !== providerId || !isRecord(provider.config) || !Array.isArray(provider.models)) {
-        throw new DenApiError(502, "invalid_catalog", "Could not load models.");
+        throw new DenApiError(502, "invalid_catalog", t("app.could_not_load_models"));
       }
       const config = provider.config;
       const models = provider.models.flatMap((model: unknown) => {
@@ -3713,7 +3714,7 @@ export function createDenClient(options: {
       });
       if (!isRecord(result) || result.model !== model || result.ok !== true || typeof result.status !== "number" || result.status < 200 || result.status >= 300) {
         const code = isRecord(result) && result.ok === false && typeof result.code === "string" ? result.code : "test_failed";
-        throw new DenApiError(502, code, "The provider test did not succeed.");
+        throw new DenApiError(502, code, t("app.the_provider_test_did_not_succeed"));
       }
     },
 
@@ -3721,7 +3722,7 @@ export function createDenClient(options: {
       allMembers: boolean; teamIds: string[]; memberIds: string[]; modelIds: string[] | "all";
     }) {
       if (access.modelIds.length === 0 || (!access.allMembers && !access.teamIds.length && !access.memberIds.length)) {
-        throw new DenApiError(400, "selection_required", "Choose who can use this provider and at least one model.");
+        throw new DenApiError(400, "selection_required", t("app.choose_who_can_use_this_provider_and"));
       }
       const response = await requestJson<unknown>(baseUrls, "/v1/inference-providers", {
         method: "POST", token, organizationId: orgId,
@@ -3734,7 +3735,7 @@ export function createDenClient(options: {
       });
       const created = isRecord(response) ? response.inferenceProvider : null;
       if (!isRecord(created) || typeof created.id !== "string" || !created.id) {
-        throw new DenApiError(502, "share_unconfirmed", "Could not confirm the new provider.");
+        throw new DenApiError(502, "share_unconfirmed", t("app.could_not_confirm_the_new_provider"));
       }
       return { inferenceProviderId: created.id, name: provider.name };
     },
@@ -3765,7 +3766,7 @@ export function createDenClient(options: {
       if (!url || url.origin !== new URL(baseUrls.baseUrl).origin || url.pathname !== "/gateway/connect"
         || (url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))
         || url.username || url.password || url.hash || !/^\?attempt=entry\.[A-Za-z0-9_-]{43}$/.test(url.search)) {
-        throw new Error("Sign-in did not start. Try again.");
+        throw new Error(t("app.sign_in_did_not_start_try_again"));
       }
       return { authorizationUrl: url.href };
     },
@@ -4015,7 +4016,7 @@ export function createDenClient(options: {
 
     async requestCloudCodingAdmin(orgId: string) {
       const payload = await requestJson<unknown>(baseUrls, "/v1/cloud-coding/admin-requests", { method: "POST", token, organizationId: orgId });
-      if (!isRecord(payload) || payload.sent !== true) throw new Error("The request was not confirmed.");
+      if (!isRecord(payload) || payload.sent !== true) throw new Error(t("app.the_request_was_not_confirmed"));
       return { sent: true } as const;
     },
 
@@ -4179,7 +4180,7 @@ export function createDenClient(options: {
         { method: "GET", token, organizationId: orgId, signal, cache: "no-store", timeoutMs: 60_000 },
       );
       if (raw.status === 404) return null;
-      if (!raw.ok) throw new DenApiError(raw.status, "preview_unavailable", "The preview couldn't load.");
+      if (!raw.ok) throw new DenApiError(raw.status, "preview_unavailable", t("app.the_preview_couldnt_load"));
       const parsed = personalAgentFilePreviewManifestSchema.safeParse(raw.json);
       return parsed.success ? parsed.data : null;
     },
@@ -4223,11 +4224,11 @@ export function createDenClient(options: {
       );
       if (!raw.ok) {
         const error = isRecord(raw.json) && typeof raw.json.error === "string" ? raw.json.error : undefined;
-        const message = getErrorMessage(raw.json, raw.status === 403 ? "Computer access is off for this agent." : "Your computer is unavailable. Try reconnecting.");
+        const message = getErrorMessage(raw.json, raw.status === 403 ? t("app.computer_access_is_off_for_this_agent") : t("app.your_computer_is_unavailable_try_reconnecting"));
         return { ok: false, status: raw.status, error, message };
       }
       const parsed = personalAgentDesktopViewerResponseSchema.safeParse(raw.json);
-      if (!parsed.success) return { ok: false, status: 502, message: "Your computer is unavailable. Try reconnecting." };
+      if (!parsed.success) return { ok: false, status: 502, message: t("app.your_computer_is_unavailable_try_reconnecting") };
       return { ok: true, data: parsed.data };
     },
 
@@ -4243,7 +4244,7 @@ export function createDenClient(options: {
       );
       if (!raw.ok) {
         const error = isRecord(raw.json) && typeof raw.json.error === "string" ? raw.json.error : undefined;
-        return { ok: false, error, message: getErrorMessage(raw.json, "Your computer didn't respond. Try again.") };
+        return { ok: false, error, message: getErrorMessage(raw.json, t("app.your_computer_didnt_respond_try_again")) };
       }
       return { ok: true };
     },
@@ -4319,7 +4320,7 @@ export function createDenClient(options: {
       if (!isRecord(receipt) || receipt.target !== "registered" || receipt.state !== "queued" || receipt.computerId !== computerId
         || typeof receipt.commandId !== "string" || !receipt.commandId || receipt.commandId !== receipt.commandId.trim()
         || (receipt.workspaceId !== null && (typeof receipt.workspaceId !== "string" || !receipt.workspaceId || receipt.workspaceId !== receipt.workspaceId.trim()))) {
-        throw new DenApiError(502, "unconfirmed_registered_session", "Couldn’t confirm the task on the selected computer. Try again.");
+        throw new DenApiError(502, "unconfirmed_registered_session", t("app.couldnt_confirm_the_task_on_the_selected"));
       }
       return { commandId: receipt.commandId, computerId, workspaceId: receipt.workspaceId, target: receipt.target, state: receipt.state };
     },
@@ -4352,7 +4353,7 @@ export function createDenClient(options: {
     async downloadCloudChatFile(orgId: string, sessionId: string, messageId: string, index: number, signal?: AbortSignal): Promise<Blob> {
       if (!sessionId || !messageId || sessionId === "." || sessionId === ".." || messageId === "." || messageId === ".."
         || !Number.isSafeInteger(index) || index < 0) {
-        throw new DenApiError(400, "invalid_cloud_chat_file", "This attachment couldn’t be found.");
+        throw new DenApiError(400, "invalid_cloud_chat_file", t("app.this_attachment_couldnt_be_found"));
       }
       signal?.throwIfAborted();
       const response = await requestBinary(
@@ -4875,7 +4876,7 @@ export function createDenClient(options: {
       const item = isRecord(payload) && isRecord(payload.item) ? payload.item : null;
       const pluginId = item && typeof item.id === "string" ? item.id : null;
       if (!pluginId) {
-        throw new DenApiError(500, "invalid_plugin_payload", "Plugin was created but no id was returned.");
+        throw new DenApiError(500, "invalid_plugin_payload", t("app.plugin_was_created_but_no_id_was"));
       }
       return pluginId;
     },

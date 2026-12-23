@@ -6,6 +6,7 @@ import { agentFaceColor, agentFaceLetter } from "@/react-app/design-system/agent
 import { composerConnectorLogoUrls } from "@/react-app/design-system/connector-logos";
 import { composerPillTitle, type ComposerPill } from "./composer-pills";
 import { resolveExtensionIconSrc } from "@/react-app/design-system/extension-icon-src";
+import { t } from "@/i18n";
 
 type IconElement = readonly [tag: "path" | "rect" | "circle" | "line", attrs: Readonly<Record<string, string>>];
 
@@ -89,11 +90,11 @@ export function composerPillBadge(pill: ComposerPill): ComposerBadge {
 }
 
 export function personalAgentBadge(name: string): ComposerBadge {
-  const label = name.trim() || "Agent";
+  const label = name.trim() || t("composer.agent_label");
   return {
     kind: "personal-agent",
     label,
-    title: `Agent: ${label}`,
+    title: t("session.agent", { label }),
     tone: "sky",
     slot: { initial: agentFaceLetter(label) || "@", faceClassName: agentFaceColor(label).className },
   };
@@ -104,10 +105,10 @@ function openworkMarkSlot(): ComposerBadge["slot"] {
 }
 
 export function sessionReferenceBadge(title: string, options?: { unavailable?: boolean }): ComposerBadge {
-  const label = title.trim() || "Untitled task";
+  const label = title.trim() || t("session.untitled_task");
   return options?.unavailable
-    ? { kind: "session", label, meta: "Unavailable", title: `Task unavailable: ${label}`, tone: "gray", slot: openworkMarkSlot() }
-    : { kind: "session", label, title: `Task: ${label}`, tone: "gray", slot: openworkMarkSlot() };
+    ? { kind: "session", label, meta: t("composer.computer_picker_status_unavailable"), title: t("session.task_unavailable", { label }), tone: "gray", slot: openworkMarkSlot() }
+    : { kind: "session", label, title: t("session.task", { label }), tone: "gray", slot: openworkMarkSlot() };
 }
 
 export function agentBadge(name: string): ComposerBadge {
@@ -125,8 +126,8 @@ export function lineCount(text: string): number {
 
 export function pastedTextBadge(lines: number, links = 0): ComposerBadge {
   return {
-    kind: "pasted", label: "Pasted text", meta: `${lines} line${lines === 1 ? "" : "s"}${links ? ` · ${links} link${links === 1 ? "" : "s"}` : ""}`,
-    title: "Pasted text", tone: "gray", slot: { icon: "lines" }, disclosure: true,
+    kind: "pasted", label: t("session.pasted_text"), meta: `${t("session.lines", { count: lines })}${links ? ` ${t("session.links", { count: links })}` : ""}`,
+    title: t("session.pasted_text"), tone: "gray", slot: { icon: "lines" }, disclosure: true,
   };
 }
 
@@ -150,7 +151,7 @@ export function attachmentChipIcon(filename: string, mime: string): ChipIcon {
 }
 
 export function attachmentChipMeta(input: { filename: string; mime: string; bytes?: number }): string {
-  const type = getMediaBadge({ filename: input.filename, mediaType: input.mime }) ?? "File";
+  const type = getMediaBadge({ filename: input.filename, mediaType: input.mime }) ?? t("composer.file_kind");
   return input.bytes === undefined ? type : `${type} · ${formatAttachmentBytes(input.bytes)}`;
 }
 

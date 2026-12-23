@@ -11,16 +11,16 @@ import { useCloudChatAccess } from "../status/use-desktop-feature"
 import { cloudRunsQuery } from "./cloud-runs-query"
 import { useRemoteHelperScope } from "./use-remote-helper-scope"
 import type { RemoteThreadEntry } from "./remote-thread-store"
-import { currentLocale } from "@/i18n"
+import { currentLocale, t } from "@/i18n"
 
 const runStatus: Record<CloudRun["status"], string> = {
-  queued: "Queued",
-  running: "Running",
-  waiting: "Waiting",
-  completed: "Completed",
-  failed: "Failed",
-  cancelled: "Stopped",
-  unknown: "Outcome unconfirmed",
+  get queued() { return t("session.queued"); },
+  get running() { return t("status.running"); },
+  get waiting() { return t("session.assistant_waiting"); },
+  get completed() { return t("session.remote_task_completed"); },
+  get failed() { return t("connect.diagnostics_status_failed"); },
+  get cancelled() { return t("session.remote_task_stopped"); },
+  get unknown() { return t("session.outcome_unconfirmed"); },
 }
 
 const emptyModels: readonly CloudChatModel[] = []
@@ -48,7 +48,7 @@ export function CloudRunHistory({ entry }: { entry: RemoteThreadEntry }) {
   const catalog = useQuery({
     queryKey: ["den", "cloud-chat-composer", settings.baseUrl, available ? org : null, scope],
     queryFn: ({ signal }) => {
-      if (!client) throw new Error("Cloud chat is not available.")
+      if (!client) throw new Error(t("session.cloud_chat_is_not_available"))
       return client.getCloudChatComposer(org, signal)
     },
     enabled: open && available && runs.some((run) => Boolean(run.modelId)),
@@ -60,25 +60,25 @@ export function CloudRunHistory({ entry }: { entry: RemoteThreadEntry }) {
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger render={<Button variant="ghost" size="xs" className="shrink-0 text-muted-foreground titlebar-no-drag pointer-coarse:h-9" />}>
-        Run history
+        {t("common.run_history")}
         <ChevronRight aria-hidden="true" className={open ? "rotate-90" : undefined} />
       </PopoverTrigger>
       <PopoverContent align="end" className="gap-2 rounded-xl" data-remote-run-history="">
-        <PopoverTitle className="text-sm">Run history</PopoverTitle>
+        <PopoverTitle className="text-sm">{t("common.run_history")}</PopoverTitle>
         {history.isError || history.data === null ? (
           <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-            <span role="status">{runs.length ? "Couldn’t refresh run history." : "Couldn’t load run history."}</span>
-            <Button variant="ghost" size="sm" className="pointer-coarse:h-11" onClick={() => void history.refetch({ cancelRefetch: false })}>Retry</Button>
+            <span role="status">{runs.length ? t("session.couldnt_refresh_run_history") : t("common.couldnt_load_run_history")}</span>
+            <Button variant="ghost" size="sm" className="pointer-coarse:h-11" onClick={() => void history.refetch({ cancelRefetch: false })}>{t("common.retry")}</Button>
           </div>
         ) : history.isPending ? (
-          <div className="flex min-h-11 items-center justify-between gap-2" role="status" aria-label="Loading run history">
+          <div className="flex min-h-11 items-center justify-between gap-2" role="status" aria-label={t("session.loading_run_history")}>
             <div className="grid w-2/3 gap-1.5">
               <Skeleton className="h-3 w-2/3" />
               <Skeleton className="h-3 w-full" />
             </div>
             <Skeleton className="h-3 w-12" />
           </div>
-        ) : runs.length === 0 ? <p className="text-xs text-muted-foreground">No runs recorded yet.</p> : null}
+        ) : runs.length === 0 ? <p className="text-xs text-muted-foreground">{t("session.no_runs_recorded_yet")}</p> : null}
         {runs.length > 0 ? <CloudRunHistoryList runs={runs} models={catalog.data?.models} /> : null}
       </PopoverContent>
     </Popover>
@@ -90,7 +90,7 @@ export function CloudRunHistoryList({ runs, models = emptyModels }: { runs: read
   return (
     <ol className="divide-y divide-border">
       {runs.map((run) => {
-        const computer = run.computerLabel || (run.computerId === null ? "No computer" : "Computer")
+        const computer = run.computerLabel || (run.computerId === null ? t("session.no_computer") : t("composer.computer_type_desktop"))
         const model = run.modelId ? names.get(run.modelId) : undefined
         return (
           <li key={run.id} className="flex min-h-11 items-start justify-between gap-3 py-2 text-xs">

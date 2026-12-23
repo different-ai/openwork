@@ -12,6 +12,7 @@ import { useFloatingWindow, useScreenFullscreen } from "./floating-window";
 import { BrowserPanelContent } from "./side-panel";
 import type { BrowserPresentationController } from "./use-browser-presentation";
 import { getElectronBrowser } from "./utils";
+import { t } from "@/i18n";
 
 type BrowserFullscreenDialogProps = {
   sessionId: string;
@@ -41,7 +42,7 @@ function BrowserFullscreenDialog({ sessionId, controller }: BrowserFullscreenDia
           <TooltipProvider delay={1000}>
             <header className="window-titlebar flex shrink-0 items-center gap-2 border-b border-border px-3 electron:titlebar-drag mac:mac-window-controls-inset windows:pr-[max(0.75rem,calc(100vw_-_env(titlebar-area-x,0px)_-_env(titlebar-area-width,100vw)))] linux:pr-[max(0.75rem,calc(100vw_-_env(titlebar-area-x,0px)_-_env(titlebar-area-width,100vw)))]">
               <Globe className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <DialogPrimitive.Title className="text-sm font-medium">Browser</DialogPrimitive.Title>
+              <DialogPrimitive.Title className="text-sm font-medium">{t("settings.browser_title")}</DialogPrimitive.Title>
               <span role="status" className={cn("min-w-0 flex-1 truncate text-xs", needsYou ? "text-amber-11" : "text-muted-foreground")}>
                 {status}
               </span>
@@ -49,29 +50,29 @@ function BrowserFullscreenDialog({ sessionId, controller }: BrowserFullscreenDia
                 <Tooltip>
                   <TooltipTrigger
                     render={(
-                      <Button variant="ghost" size="icon-sm" aria-label="Open beside chat" data-testid="browser-mode-side" onClick={() => present("side")}>
+                      <Button variant="ghost" size="icon-sm" aria-label={t("session.open_beside_chat")} data-testid="browser-mode-side" onClick={() => present("side")}>
                         <PanelRight />
                       </Button>
                     )}
                   />
-                  <TooltipContent>Open beside chat</TooltipContent>
+                  <TooltipContent>{t("session.open_beside_chat")}</TooltipContent>
                 </Tooltip>
                 <Tooltip>
                   <TooltipTrigger
                     render={(
-                      <Button variant="ghost" size="icon-sm" aria-label="Pop out browser" data-testid="browser-mode-float" onClick={() => present("floating")}>
+                      <Button variant="ghost" size="icon-sm" aria-label={t("session.pop_out_browser")} data-testid="browser-mode-float" onClick={() => present("floating")}>
                         <PictureInPicture2 />
                       </Button>
                     )}
                   />
-                  <TooltipContent>Pop out into its own window</TooltipContent>
+                  <TooltipContent>{t("session.pop_out_into_its_own_window")}</TooltipContent>
                 </Tooltip>
                 <DialogPrimitive.Close
                   ref={exitRef}
                   render={<Button variant="outline" size="sm" data-testid="browser-fullscreen-exit" />}
                 >
                   <Minimize2 />
-                  Exit full screen
+                  {t("session.exit_full_screen")}
                   <kbd className="ml-1 font-sans text-[11px] text-muted-foreground">esc</kbd>
                 </DialogPrimitive.Close>
               </div>
@@ -97,7 +98,7 @@ export function BrowserPresentationSurfaces({ sessionId, controller }: BrowserFu
   const { mode, tab, browserTabs, present, focusWindowOnOpen } = controller;
   const poppedOut = controller.enabled && mode === "floating" && tab !== null;
   const slot = useFloatingWindow("browser", poppedOut, {
-    title: `${tab?.label ?? "New tab"} · Browser`,
+    title: t("session.browser", { label: tab?.label ?? t("session.new_tab") }),
     width: 1280,
     height: 900,
     onClosed: () => present("side"),
@@ -128,7 +129,7 @@ export function BrowserPresentationSurfaces({ sessionId, controller }: BrowserFu
 
 export function BrowserRailButton({ controller }: { controller: BrowserPresentationController }) {
   const shown = controller.mode === "side";
-  const label = `Browser · ${controller.status}`;
+  const label = t("session.browser_2", { status: controller.status });
   return (
     <Tooltip>
       <TooltipTrigger

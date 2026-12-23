@@ -144,8 +144,8 @@ export function filePathForCopy(target: OpenTarget, context: { origin: FileOrigi
 
 export function unavailableFileMessage(origin: FileOrigin): string {
   return origin === "local"
-    ? "OpenWork couldn't find this file on this computer."
-    : "This file is on another machine or is no longer available.";
+    ? t("session.openwork_couldnt_find_this_file_on_this")
+    : t("session.this_file_is_on_another_machine_or");
 }
 
 export type FileOpenContext = {
@@ -166,7 +166,7 @@ function quoted(path: string) {
 }
 
 export async function planFileOpen(target: OpenTarget, context: FileOpenContext): Promise<FileOpenPlan> {
-  if (target.kind !== "file") return { kind: "unavailable", message: "This link is not a file." };
+  if (target.kind !== "file") return { kind: "unavailable", message: t("session.this_link_is_not_a_file") };
   const fallback: FileOpenPlan = { kind: "unavailable", message: unavailableFileMessage(context.origin) };
   const verificationError: FileOpenPlan = { kind: "unavailable", reason: "verification-error", message: t("file_actions.verify_failed") };
   const previewUnavailable: FileOpenPlan = { kind: "unavailable", reason: "preview-unavailable", message: t("file_actions.preview_unavailable") };
@@ -178,7 +178,7 @@ export async function planFileOpen(target: OpenTarget, context: FileOpenContext)
 
   const reference = parseLocalPathReference(target.value);
   if (!reference) {
-    return { kind: "unavailable", message: `${quoted(target.name || target.value)} is not a file OpenWork can open.` };
+    return { kind: "unavailable", message: t("session.is_not_a_file_openwork_can_open", { quoted: quoted(target.name || target.value) }) };
   }
 
   const homeDir = context.origin === "local" ? context.homeDir : null;

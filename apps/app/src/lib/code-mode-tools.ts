@@ -1,10 +1,10 @@
 import type { DynamicToolUIPart } from "ai";
+import { t } from "@/i18n";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-const NO_INDIVIDUAL_ERROR = "The tool call failed. The engine did not provide an individual error; see the execution details.";
 
 function outputText(value: unknown): string | null {
   if (typeof value === "string") return value;
@@ -101,7 +101,7 @@ export function codeModeToolCalls(part: DynamicToolUIPart): DynamicToolUIPart[] 
     if (call.status === "error") return [{
       ...base, type: "dynamic-tool", state: "output-error",
       errorText: typeof detail?.error === "string" && detail.error.trim() ? detail.error
-        : ordinal === lastFailed && scriptError ? scriptError : NO_INDIVIDUAL_ERROR,
+        : ordinal === lastFailed && scriptError ? scriptError : t("app.no_individual_tool_error"),
     }];
     return [];
   });

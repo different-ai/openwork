@@ -5,10 +5,11 @@ import type { CloudChatApproval } from "@openwork/types/den/remote-sessions"
 import { toast } from "@/components/ui/sonner"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { cloudChatBindingKey, type useCloudChatComputerSelection } from "./cloud-chat-computer-picker"
+import { t } from "@/i18n"
 
 const modes = [
-  { value: "auto", label: "Auto", description: "Work in the shared folder without asking. Pause for risky commands.", icon: ShieldCheck },
-  { value: "ask", label: "Ask before actions", description: "Pause before every read, edit and command.", icon: Hand },
+  { value: "auto", get label() { return t("session.auto"); }, get description() { return t("session.work_in_the_shared_folder_without_asking"); }, icon: ShieldCheck },
+  { value: "ask", get label() { return t("session.ask_before_actions"); }, get description() { return t("session.pause_before_every_read_edit_and_command"); }, icon: Hand },
 ] satisfies { value: CloudChatApproval; label: string; description: string; icon: typeof Hand }[]
 
 type Selection = ReturnType<typeof useCloudChatComputerSelection>
@@ -34,7 +35,7 @@ function ApprovalPicker({ target, binding }: { target: NonNullable<Selection["ta
       setOpen(false)
     },
     onError: () => {
-      toast.error("Couldn’t change how this chat asks for approval. Try again.")
+      toast.error(t("session.couldnt_change_how_this_chat_asks_for"))
       void cache.invalidateQueries({ queryKey: bindingKey, exact: true })
     },
   })
@@ -46,15 +47,15 @@ function ApprovalPicker({ target, binding }: { target: NonNullable<Selection["ta
       <DropdownMenuTrigger
         data-testid="cloud-approval-mode-trigger"
         data-cloud-approval-mode={current}
-        aria-label={`Approvals: ${selected.label}`}
-        title={`Approvals: ${selected.label}`}
+        aria-label={t("session.approvals", { label: selected.label })}
+        title={t("session.approvals", { label: selected.label })}
         className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-gray-3"
       >
         {change.isPending ? <LoaderCircle className="size-4 animate-spin" /> : <selected.icon className="size-4" />}
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" sideOffset={10} className="w-[min(390px,calc(100vw-32px))] p-2">
         <DropdownMenuGroup>
-          <DropdownMenuLabel className="px-3 text-sm">How should OpenWork handle approvals?</DropdownMenuLabel>
+          <DropdownMenuLabel className="px-3 text-sm">{t("session.how_should_openwork_handle_approvals")}</DropdownMenuLabel>
           <DropdownMenuRadioGroup value={current}>
             {modes.map((mode) => (
               <DropdownMenuRadioItem key={mode.value} value={mode.value} aria-label={mode.label} data-testid={`cloud-approval-${mode.value}`}
@@ -71,8 +72,8 @@ function ApprovalPicker({ target, binding }: { target: NonNullable<Selection["ta
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <p className="px-3 py-2 text-xs text-muted-foreground">
-          Applies to this chat on {binding.label ?? "the selected computer"}. {binding.computerId?.startsWith("sandbox_")
-            ? "Commands can access the whole sandbox." : "The agent only reaches the folder you shared."}
+          {t("session.applies_to_this_chat_on", { label: binding.label ?? t("session.the_selected_computer") })} {binding.computerId?.startsWith("sandbox_")
+            ? t("session.commands_can_access_the_whole_sandbox") : t("session.the_agent_only_reaches_the_folder_you")}
         </p>
       </DropdownMenuContent>
     </DropdownMenu>

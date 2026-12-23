@@ -54,7 +54,7 @@ const WorkspaceFileTree = lazy(() =>
 );
 
 const EMPTY_TRANSCRIPT_TARGETS: OpenTarget[] = [];
-const FILE_VIEWS = [{ value: "preview", label: "Preview" }, { value: "code", label: "Code" }] as const;
+const FILE_VIEWS = [{ value: "preview", get label() { return t("common.preview"); } }, { value: "code", get label() { return t("session.code"); } }] as const;
 type ArtifactPanelProps = OpenTargetFileActions & {
   sessionId: string;
   tab: ArtifactPanelTab;
@@ -169,7 +169,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
   const canListFiles = listsFiles(client);
   const canUseDesktopWorkspaceActions = Boolean(isLocalWorkspace && onOpenTarget && platform.capabilities.revealInFileManager);
   const canUseDesktopFileActions = target.kind === "file" && canUseDesktopWorkspaceActions;
-  const workspaceName = workspaceRoot.split(/[/\\]/).filter(Boolean).pop() ?? "Workspace";
+  const workspaceName = workspaceRoot.split(/[/\\]/).filter(Boolean).pop() ?? t("session.workspace_fallback");
 
   const openWorkspaceFile = (entry: { path: string; size: number; mtimeMs: number }) => {
     const nextTarget = openTargetFromWorkspaceFile(entry.path, { size: entry.size, updatedAt: entry.mtimeMs });
@@ -188,10 +188,10 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
     queryKey,
     queryFn: async () => {
       if (target.kind === "url") {
-        throw new Error("URLs open in browser tabs.");
+        throw new Error(t("session.urls_open_in_browser_tabs"));
       }
       else if (target.exists === false) {
-        throw new Error("File not found in this workspace.");
+        throw new Error(t("session.file_not_found_in_this_workspace"));
       }
 
       if (isTextContent(target)) {
@@ -288,7 +288,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
     onMutate: () => ({ owner, fileType: target.preview }),
     mutationFn: async (input: SaveArtifactInput) => {
       if (target.kind !== "file") {
-        throw new Error("Cannot save non-file artifact.");
+        throw new Error(t("session.cannot_save_non_file_artifact"));
       }
 
       if (input.kind === "text") {
@@ -319,7 +319,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
         failedDraftRef.current = input.data;
       }
 
-      reportFailure("Could not save changes. Check the file before saving again.", cause, Boolean(input.textEditor));
+      reportFailure(t("session.could_not_save_changes_check_the_file"), cause, Boolean(input.textEditor));
     },
   });
 
@@ -393,7 +393,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
       return;
     }
 
-    await downloadFile(target.value, target.name).catch((error: unknown) => reportFailure("Could not download this file. Try again.", error));
+    await downloadFile(target.value, target.name).catch((error: unknown) => reportFailure(t("session.could_not_download_this_file_try_again"), error));
   };
 
   const openExternal = async () => {
@@ -427,14 +427,14 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
     if (!body) return;
     const text = renderedMarkdownText(body);
     if (!text) {
-      toast.info("There is no text to copy.");
+      toast.info(t("session.there_is_no_text_to_copy"));
       return;
     }
     try {
       await navigator.clipboard.writeText(text);
-      toast.success("Copied document text");
+      toast.success(t("session.copied_document_text"));
     } catch {
-      toast.error("Could not copy document text. Select the text to copy it.");
+      toast.error(t("session.could_not_copy_document_text_select_the"));
     }
   };
   const printMarkdown = () => {
@@ -443,7 +443,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
     try {
       printMarkdownDocument(body, headerTitle);
     } catch {
-      toast.error("Could not print this document. Try opening it in a browser that supports printing.");
+      toast.error(t("session.could_not_print_this_document_try_opening"));
     }
   };
 
@@ -501,19 +501,19 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
   return (
     <div ref={recordPreview} className="flex h-full min-h-0 flex-col bg-background">
       {failure?.owner === owner ? <div className="shrink-0 px-3 py-2"><TaskRecovery compact title={failure.title} technicalDetails={failure.details}
-        actions={<>{retryTextSave}<Button variant="ghost" size="xs" onClick={() => setFailure(null)}>Dismiss</Button></>} /></div> : null}
+        actions={<>{retryTextSave}<Button variant="ghost" size="xs" onClick={() => setFailure(null)}>{t("question_modal.dismiss")}</Button></>} /></div> : null}
       <div className="shrink-0 border-b border-border bg-background mac:bg-background/80 mac:backdrop-blur-2xl mac:backdrop-saturate-150">
         <div className="flex h-10 items-center gap-2 pe-2 ps-2">
           {canListFiles ? (
             <Tooltip>
               <TooltipTrigger
                 render={(
-                  <Button variant="ghost" size="icon-sm" onClick={() => setTreeOpen((value) => !value)} aria-label={treeOpen ? "Hide workspace files" : "Show workspace files"}>
+                  <Button variant="ghost" size="icon-sm" onClick={() => setTreeOpen((value) => !value)} aria-label={treeOpen ? t("session.hide_workspace_files") : t("session.show_workspace_files")}>
                     {treeOpen ? <PanelLeftClose /> : <PanelLeftOpen />}
                   </Button>
                 )}
               />
-              <TooltipContent>{treeOpen ? "Hide workspace files" : "Show workspace files"}</TooltipContent>
+              <TooltipContent>{treeOpen ? t("session.hide_workspace_files") : t("session.show_workspace_files")}</TooltipContent>
             </Tooltip>
           ) : null}
           <div className="min-w-0 flex-1 flex items-center gap-1.5">
@@ -521,7 +521,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
               {headerTitle}
             </h3>
             <span className="shrink-0 text-xs text-muted-foreground">
-              {target.exists === false ? "missing" : retryTextSave ? t("file_actions.save_failed") : isEditingSurface ? (isSaving || isDirty ? "Saving\u2026" : "Saved") : ""}
+              {target.exists === false ? t("settings.runtime_config_missing") : retryTextSave ? t("file_actions.save_failed") : isEditingSurface ? (isSaving || isDirty ? t("settings.environment.saving") : t("session.saved")) : ""}
             </span>
             {failure?.owner !== owner ? retryTextSave : null}
           </div>
@@ -533,15 +533,15 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
                     <Button variant="ghost" size="sm" onClick={() => {
                       if (editing && editorState?.editor === "text" && editorState.status === "dirty") void flushTextSave();
                       setEditing((value) => !value);
-                    }}>{editing ? "Done" : "Edit"}</Button>
+                    }}>{editing ? t("mcp.auth.done") : t("common.edit")}</Button>
                   )}
                 />
-                <TooltipContent>{editing ? "Stop editing" : "Edit artifact"}</TooltipContent>
+                <TooltipContent>{editing ? t("session.stop_editing") : t("session.edit_artifact")}</TooltipContent>
               </Tooltip>
             ) : null}
             {hasSourceView ? (
               <ToggleGroup value={[showSource ? "code" : "preview"]} onValueChange={(values) => { if (values.length) setSourceOwner(values[0] === "code" ? owner : null); }}
-                variant="segmented" spacing={0.5} size="xs" aria-label="File view">
+                variant="segmented" spacing={0.5} size="xs" aria-label={t("session.file_view")}>
                 {FILE_VIEWS.map((option) => <ToggleGroupItem key={option.value} value={option.value} data-testid={`file-view-${option.value}`}>{option.label}</ToggleGroupItem>)}
               </ToggleGroup>
             ) : null}
@@ -549,24 +549,24 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
               <Tooltip>
                 <TooltipTrigger
                   render={(
-                    <Button variant="ghost" size="icon-sm" aria-label="Reload file" disabled={isFetching || page.isFetching} onClick={() => void refetch()}>
+                    <Button variant="ghost" size="icon-sm" aria-label={t("session.reload_file")} disabled={isFetching || page.isFetching} onClick={() => void refetch()}>
                       <RefreshCw className={isFetching || page.isFetching ? "animate-spin" : undefined} />
                     </Button>
                   )}
                 />
-                <TooltipContent>Reload file</TooltipContent>
+                <TooltipContent>{t("session.reload_file")}</TooltipContent>
               </Tooltip>
             ) : null}
             {showMarkdownActions && canCopyMarkdown ? (
               <Tooltip>
-                <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Copy document text" onClick={() => void copyMarkdown()}><Copy /></Button>} />
-                <TooltipContent>Copy document text</TooltipContent>
+                <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label={t("session.copy_document_text")} onClick={() => void copyMarkdown()}><Copy /></Button>} />
+                <TooltipContent>{t("session.copy_document_text")}</TooltipContent>
               </Tooltip>
             ) : null}
             {showMarkdownActions && canPrintMarkdownDocument(platform.platform) ? (
               <Tooltip>
-                <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Print or save as PDF" onClick={printMarkdown}><Printer /></Button>} />
-                <TooltipContent>Print or save as PDF</TooltipContent>
+                <TooltipTrigger render={<Button variant="ghost" size="icon-sm" aria-label={t("session.print_or_save_as_pdf")} onClick={printMarkdown}><Printer /></Button>} />
+                <TooltipContent>{t("session.print_or_save_as_pdf")}</TooltipContent>
               </Tooltip>
             ) : null}
             {headerController && actionTarget && actions.length > 0 ? (
@@ -594,7 +594,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
               <DropdownMenu>
                 <DropdownMenuTrigger
                   render={(
-                    <Button variant="ghost" size="icon-sm" aria-label="Artifact actions">
+                    <Button variant="ghost" size="icon-sm" aria-label={t("session.artifact_actions")}>
                       <Ellipsis />
                     </Button>
                   )}
@@ -602,17 +602,17 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
                 <DropdownMenuContent align="end">
                   {target.kind === "file" ? (
                     <DropdownMenuItem onClick={() => void download()}>
-                      <Download /> Download
+                      <Download /> {t("file_actions.download")}
                     </DropdownMenuItem>
                   ) : null}
                   {canUseDesktopFileActions ? (
                     <DropdownMenuItem onClick={() => void revealExternal()}>
-                      <FolderOpen /> Show in folder
+                      <FolderOpen /> {t("common.show_in_folder")}
                     </DropdownMenuItem>
                   ) : null}
                   {target.kind === "url" || canUseDesktopFileActions ? (
                     <DropdownMenuItem onClick={() => void openExternal()}>
-                      <ExternalLink /> Open externally
+                      <ExternalLink /> {t("session.open_externally")}
                     </DropdownMenuItem>
                   ) : null}
                 </DropdownMenuContent>
@@ -621,12 +621,12 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
             <Tooltip>
               <TooltipTrigger
                 render={(
-                  <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close artifact">
+                  <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label={t("common.close_artifact")}>
                     <X />
                   </Button>
                 )}
               />
-              <TooltipContent>Close artifact</TooltipContent>
+              <TooltipContent>{t("common.close_artifact")}</TooltipContent>
             </Tooltip>
           </div>
         </div>
@@ -642,11 +642,11 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
               onOpenFile={openWorkspaceFile}
               unifiedMenu={controller ? { controller, surface: "viewer-tree" } : undefined}
               fileActions={controller ? undefined : [
-                { id: "download", label: "Download", run: (entry) => void downloadFile(entry.path, entry.path.split(/[/\\]/).pop() ?? entry.path) },
+                { id: "download", label: t("file_actions.download"), run: (entry) => void downloadFile(entry.path, entry.path.split(/[/\\]/).pop() ?? entry.path) },
                 ...(canUseDesktopWorkspaceActions
                   ? [
-                    { id: "reveal", label: "Show in folder", run: (entry: OpenworkWorkspaceCatalogEntry) => void revealFile(entry.path) },
-                    { id: "open-external", label: "Open externally", run: (entry: OpenworkWorkspaceCatalogEntry) => void openFileExternally(entry.path) },
+                    { id: "reveal", label: t("common.show_in_folder"), run: (entry: OpenworkWorkspaceCatalogEntry) => void revealFile(entry.path) },
+                    { id: "open-external", label: t("session.open_externally"), run: (entry: OpenworkWorkspaceCatalogEntry) => void openFileExternally(entry.path) },
                   ]
                   : []),
               ]}
@@ -659,7 +659,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
         ) : isError ? (
           <PreviewError message={hasOfficePreview && !client.plainErrors
             ? t(error instanceof OpenworkServerError && error.status === 413 ? "artifact.office_too_large" : "artifact.office_unreadable")
-            : error instanceof Error ? error.message : "Failed to load artifact"} />
+            : error instanceof Error ? error.message : t("session.failed_to_load_artifact")} />
         ) : originalPreview ? (
           renderPreview ? renderPreview(originalPreview) : originalPreview
         ) : data?.kind === "text" && (editing || isDirectTextEdit) ? (

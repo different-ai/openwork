@@ -1,5 +1,6 @@
 import { isToolUIPart, type UIMessage } from "ai";
 import { isTaskToolPart, taskChildSessionId, type TaskToolPart } from "./build-in-tools";
+import { t } from "@/i18n";
 
 export function agentInventory(parent: string, messages: UIMessage[], records: Record<string, {
   childSessionIds: string[]; runStartedAt: number;
@@ -18,7 +19,7 @@ export function agentInventory(parent: string, messages: UIMessage[], records: R
     visited.add(child);
     if (!byChild.has(child)) byChild.set(child, {
       type: "dynamic-tool", toolName: "task", toolCallId: `inventory:${child}`, state: "input-available",
-      input: { description: "Agent", prompt: "", subagent_type: "" },
+      input: { description: t("composer.agent_label"), prompt: "", subagent_type: "" },
       callProviderMetadata: { openwork: { childSessionId: child, inventoryOnly: true } },
     });
     pending.push(...(records[child]?.childSessionIds ?? []));

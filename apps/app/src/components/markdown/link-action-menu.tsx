@@ -192,7 +192,7 @@ export function LinkActionMenu({ target, anchor, onOpenTarget, onClose }: LinkAc
       }));
       onClose();
     } catch {
-      toast.error("Could not copy the path. Try again.");
+      toast.error(t("chat.could_not_copy_the_path_try_again"));
     }
   };
 
@@ -217,7 +217,7 @@ export function LinkActionMenu({ target, anchor, onOpenTarget, onClose }: LinkAc
             className="w-full justify-start gap-2.5 px-3 py-2 text-sm"
           >
             <Copy className="size-4 shrink-0" />
-            Copy path
+            {t("file_actions.copy_path")}
           </Button>
         ) : null}
         {canLaunch ? (
@@ -227,7 +227,7 @@ export function LinkActionMenu({ target, anchor, onOpenTarget, onClose }: LinkAc
             className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium text-foreground transition-colors hover:bg-foreground/10"
           >
             <ExternalLink className="size-4 shrink-0" />
-            Open with default app
+            {t("chat.open_with_default_app")}
           </button>
         ) : null}
         {canOpenInPanel ? (
@@ -237,7 +237,7 @@ export function LinkActionMenu({ target, anchor, onOpenTarget, onClose }: LinkAc
             className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium text-foreground transition-colors hover:bg-foreground/10"
           >
             <Eye className="size-4 shrink-0" />
-            Open in panel
+            {t("file_actions.open_in_panel")}
           </button>
         ) : null}
         {canOpenExternally ? (
@@ -247,7 +247,7 @@ export function LinkActionMenu({ target, anchor, onOpenTarget, onClose }: LinkAc
             className="flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium text-foreground transition-colors hover:bg-foreground/10"
           >
             <FolderOpen className="size-4 shrink-0" />
-            {platform.os === "macos" ? "Reveal in Finder" : "Show in folder"}
+            {platform.os === "macos" ? t("file_actions.reveal_finder") : t("common.show_in_folder")}
           </button>
         ) : null}
         {canLaunch && apps && apps.length > 0 ? (
@@ -276,7 +276,7 @@ export function LinkActionMenu({ target, anchor, onOpenTarget, onClose }: LinkAc
             <div className="my-1 h-px bg-foreground/5" />
             <div className="flex items-center gap-2 px-3 py-1.5 text-sm text-muted-foreground">
               <Loader2 className="size-3.5 shrink-0 animate-spin" />
-              Loading apps…
+              {t("file_actions.loading_apps")}
             </div>
           </>
         ) : null}

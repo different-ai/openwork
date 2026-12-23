@@ -131,7 +131,7 @@ export function runnableShellCommand(text: string, lang: string | undefined): st
   return command || null;
 }
 
-export const CODE_RUN_BUTTON_HTML = `<button type="button" data-openwork-code-run-button="" class="select-none absolute right-20 top-2 z-10 inline-flex h-7 items-center justify-center gap-1 rounded-md border border-border/70 bg-background/95 px-2 text-xs font-medium text-muted-foreground shadow-sm transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60" aria-label="Run command and continue" title="Run command and continue"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-3.5 w-3.5" aria-hidden="true"><path d="M6 4v16l14-8z"/></svg><span data-openwork-code-run-label="">Run</span></button>`;
+export const codeRunButtonHtml = () => `<button type="button" data-openwork-code-run-button="" class="select-none absolute right-20 top-2 z-10 inline-flex h-7 items-center justify-center gap-1 rounded-md border border-border/70 bg-background/95 px-2 text-xs font-medium text-muted-foreground shadow-sm transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60" aria-label="${escapeAttribute(t("chat.run_command_and_continue"))}" title="${escapeAttribute(t("chat.run_command_and_continue"))}"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-3.5 w-3.5" aria-hidden="true"><path d="M6 4v16l14-8z"/></svg><span data-openwork-code-run-label="">${escapeHtml(t("common.run"))}</span></button>`;
 
 function codeLanguageClass(lang: string | undefined) {
   const normalized = lang?.trim().split(/\s+/)[0];
@@ -168,8 +168,8 @@ function emojiShortcodes(): MarkedExtension<string, string> {
 }
 
 const COPY_LABELS = {
-  code: { copy: "Copy code block", copied: "Code block copied" },
-  quote: { copy: "Copy quote", copied: "Quote copied" },
+  code: { get copy() { return t("chat.copy_code_block"); }, copied: "Code block copied" },
+  quote: { get copy() { return t("chat.copy_quote"); }, get copied() { return t("chat.quote_copied"); } },
 };
 
 function copyButton(attribute: string, label: string) {
@@ -181,11 +181,11 @@ function codeCopyButton() {
 }
 
 function codeWrapButton() {
-  return `<button type="button" data-openwork-code-wrap="" class="select-none absolute right-11 top-2 z-10 inline-flex h-7 w-7 items-center justify-center rounded-md border border-border/70 bg-background/95 text-muted-foreground shadow-sm transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label="Enable word wrap" aria-pressed="false" title="Enable word wrap">${CODE_WRAP_ICON}</button>`;
+  return `<button type="button" data-openwork-code-wrap="" class="select-none absolute right-11 top-2 z-10 inline-flex h-7 w-7 items-center justify-center rounded-md border border-border/70 bg-background/95 text-muted-foreground shadow-sm transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label="${escapeAttribute(t("chat.enable_word_wrap"))}" aria-pressed="false" title="${escapeAttribute(t("chat.enable_word_wrap"))}">${CODE_WRAP_ICON}</button>`;
 }
 
 function tableExpandButton(source: string) {
-  return `<button type="button" data-openwork-table-expand="${escapeAttribute(source)}" class="select-none absolute right-1.5 top-1.5 z-10 inline-flex h-7 w-7 items-center justify-center rounded-md border border-border/70 bg-background/95 text-muted-foreground opacity-0 shadow-sm transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/table:opacity-100 [@media(hover:none)]:opacity-100" aria-label="Expand table" title="Expand table">${TABLE_EXPAND_ICON}</button>`;
+  return `<button type="button" data-openwork-table-expand="${escapeAttribute(source)}" class="select-none absolute right-1.5 top-1.5 z-10 inline-flex h-7 w-7 items-center justify-center rounded-md border border-border/70 bg-background/95 text-muted-foreground opacity-0 shadow-sm transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/table:opacity-100 [@media(hover:none)]:opacity-100" aria-label="${escapeAttribute(t("chat.expand_table"))}" title="${escapeAttribute(t("chat.expand_table"))}">${TABLE_EXPAND_ICON}</button>`;
 }
 
 function chatCodeBlockContainer(html: string, shiki: boolean, command: string | null) {
@@ -226,7 +226,9 @@ function mermaidBlockHtml(text: string, presentation: MarkdownPresentation) {
   const backgroundClass = presentation === "surface" ? "bg-gray-1/80" : "bg-gray-2/60";
   const buttonClass = "rounded-md px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50";
 
-  return `<div data-openwork-mermaid="" data-openwork-mermaid-state="source" aria-busy="false" class="mt-4 mb-4 overflow-hidden rounded-[18px] border ${borderClass} ${backgroundClass}"><div class="select-none flex min-h-10 items-center gap-2 border-b ${borderClass} px-3 py-2"><span class="me-auto text-xs font-medium text-muted-foreground">Mermaid diagram</span><div role="group" aria-label="Diagram view" class="flex items-center gap-1"><button type="button" data-openwork-mermaid-view="rendered" class="${buttonClass}" aria-pressed="false" disabled>Rendered</button><button type="button" data-openwork-mermaid-view="source" class="${buttonClass}" aria-pressed="true">Source</button><button type="button" data-openwork-mermaid-download="" class="${buttonClass}" aria-label="Download diagram as SVG" hidden>Download SVG</button></div></div><div data-openwork-mermaid-rendered="" class="overflow-auto p-4 [&amp;&gt;svg]:mx-auto [&amp;&gt;svg]:h-auto [&amp;&gt;svg]:max-w-full" hidden></div><div data-openwork-mermaid-interactive="" hidden></div><pre data-openwork-mermaid-source="" class="overflow-x-auto p-4 text-xs leading-6 text-foreground"><code class="language-mermaid">${escapeHtml(text)}</code></pre><p data-openwork-mermaid-status="" class="select-none border-t ${borderClass} px-3 py-2 text-xs text-muted-foreground" aria-live="polite">Diagram source</p></div>`;
+  return `<div data-openwork-mermaid="" data-openwork-mermaid-state="source" aria-busy="false" class="mt-4 mb-4 overflow-hidden rounded-[18px] border ${borderClass} ${backgroundClass}"><div class="select-none flex min-h-10 items-center gap-2 border-b ${borderClass} px-3 py-2"><span class="me-auto text-xs font-medium text-muted-foreground">${escapeHtml(t("chat.mermaid_diagram"))}</span>`
+    + `<div role="group" aria-label="${escapeAttribute(t("chat.diagram_view"))}" class="flex items-center gap-1"><button type="button" data-openwork-mermaid-view="rendered" class="${buttonClass}" aria-pressed="false" disabled>${escapeHtml(t("chat.diagram_rendered"))}</button><button type="button" data-openwork-mermaid-view="source" class="${buttonClass}" aria-pressed="true">${escapeHtml(t("chat.diagram_source_tab"))}</button><button type="button" data-openwork-mermaid-download="" class="${buttonClass}" aria-label="${escapeAttribute(t("chat.download_diagram_as_svg"))}" hidden>${escapeHtml(t("chat.download_svg"))}</button></div></div>`
+    + `<div data-openwork-mermaid-rendered="" class="overflow-auto p-4 [&amp;&gt;svg]:mx-auto [&amp;&gt;svg]:h-auto [&amp;&gt;svg]:max-w-full" hidden></div><div data-openwork-mermaid-interactive="" hidden></div><pre data-openwork-mermaid-source="" class="overflow-x-auto p-4 text-xs leading-6 text-foreground"><code class="language-mermaid">${escapeHtml(text)}</code></pre><p data-openwork-mermaid-status="" class="select-none border-t ${borderClass} px-3 py-2 text-xs text-muted-foreground" aria-live="polite">${escapeHtml(t("chat.diagram_source"))}</p></div>`;
 }
 
 function parseShikiLanguage(lang: string) {
@@ -260,7 +262,7 @@ export function setCopyButtonState(button: HTMLButtonElement, copied: boolean) {
   button.querySelector("[data-openwork-code-copy-icon]")?.toggleAttribute("hidden", copied);
   button.querySelector("[data-openwork-code-copy-check-icon]")?.toggleAttribute("hidden", !copied);
 
-  button.title = copied ? "Copied" : labels.copy;
+  button.title = copied ? t("composer.computer_setup_copied") : labels.copy;
   button.setAttribute("aria-label", copied ? labels.copied : labels.copy);
 }
 
@@ -285,8 +287,9 @@ export function setCodeWrapButtonState(button: HTMLButtonElement, wrapped: boole
   pre?.classList.toggle("whitespace-pre-wrap", wrapped);
   pre?.classList.toggle("break-words", wrapped);
   button.setAttribute("aria-pressed", String(wrapped));
-  button.setAttribute("aria-label", wrapped ? "Disable word wrap" : "Enable word wrap");
-  button.title = wrapped ? "Disable word wrap" : "Enable word wrap";
+  const label = wrapped ? t("chat.disable_word_wrap") : t("chat.enable_word_wrap");
+  button.setAttribute("aria-label", label);
+  button.title = label;
 }
 
 function sanitizeMarkdownHtml(value: string) {
@@ -435,7 +438,7 @@ function renderLinkHtml(profile: MarkdownProfile, href: string, title: string | 
     }
 
     if (isFilePath && fileReference) {
-      const fileLabel = profile.fileChips === "legacy" ? "Open with" : fileActionsLabel(fileReference.path);
+      const fileLabel = profile.fileChips === "legacy" ? t("file_actions.open_with") : fileActionsLabel(fileReference.path);
       const fileHref = profile.imagePresentation === "link" ? "#" : safe;
       const fileIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="select-none shrink-0 text-muted-foreground"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v5h5"/></svg>`;
       const chevron = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 text-muted-foreground"><path d="m6 9 6 6 6-6"/></svg>`;
@@ -559,7 +562,7 @@ function createMarkedOptions(profile: MarkdownProfile, presentation: MarkdownPre
           const reference = !suppressReferences && !unsafeReferenceTokens.has(token) ? resolveReference(href) : undefined;
           if (reference) return sessionReferenceHtml(reference);
           const label = this.parser.parseInline(tokens, new TextRenderer());
-          return `<span title="Task reference unavailable">${new Renderer().text({ type: "text", raw: label, text: label })}</span>`;
+          return `<span title="${escapeAttribute(t("chat.task_reference_unavailable"))}">${new Renderer().text({ type: "text", raw: label, text: label })}</span>`;
         }
         return withoutReferences(() => renderLink(profile, href, title, this.parser.parseInline(tokens)));
       },

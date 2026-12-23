@@ -1,3 +1,4 @@
+import { t } from "@/i18n";
 export class FirstSendComputerError extends Error {}
 
 export async function publishDraftFirstSend(publish: () => void, applyComputer?: () => Promise<void>) {
@@ -18,7 +19,7 @@ export function createDraftFirstSend<T>() {
     move(source: string, destination: string) {
       const entry = entries.get(source);
       if (!entry) return;
-      if (entry.pending || entries.has(destination)) throw new Error("Session is being prepared. Try again.");
+      if (entry.pending || entries.has(destination)) throw new Error(t("session.session_is_being_prepared_try_again"));
       entries.set(destination, entry);
       entries.delete(source);
     },

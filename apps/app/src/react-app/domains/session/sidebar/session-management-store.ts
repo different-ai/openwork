@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { sessionManagementStorage } from "./session-management-storage";
+import { t } from "@/i18n";
 
 export type SessionGroupDefinition = {
   id: string;
@@ -202,7 +203,7 @@ export async function createChatProject(workspaceId: string, label: string): Pro
   const version = beginSessionGroupMutation(workspaceId);
   try {
     const state = await sessionGroupSyncHandler?.createGroup(workspaceId, group);
-    if (!state?.groups.some((item) => item.id === group.id)) throw new Error("Project unavailable. Reconnect and try again.");
+    if (!state?.groups.some((item) => item.id === group.id)) throw new Error(t("session.project_unavailable_reconnect_and_try_again"));
     completeSessionGroupMutation(workspaceId, version, state);
     return group.id;
   } catch (error) {
@@ -213,13 +214,13 @@ export async function createChatProject(workspaceId: string, label: string): Pro
 
 export async function assignNewSessionGroup(workspaceId: string, sessionId: string, groupId: string | null): Promise<void> {
   if (groupId && !useSessionManagementStore.getState().groupsByWorkspace[workspaceId]?.groups.some((group) => group.id === groupId)) {
-    throw new Error("Group is unavailable. Choose another destination.");
+    throw new Error(t("session.group_is_unavailable_choose_another"));
   }
   const version = beginSessionGroupMutation(workspaceId);
   try {
     const state = await sessionGroupSyncHandler?.assignGroup(workspaceId, sessionId, groupId);
-    if (!state) throw new Error("Workspace is disconnected. Reconnect and try again.");
-    if (groupId && state.assignments[sessionId] !== groupId) throw new Error("Group is unavailable. Choose another destination.");
+    if (!state) throw new Error(t("common.workspace_is_disconnected_reconnect_and_try"));
+    if (groupId && state.assignments[sessionId] !== groupId) throw new Error(t("session.group_is_unavailable_choose_another"));
     completeSessionGroupMutation(workspaceId, version, state);
   } catch (error) {
     completeSessionGroupMutation(workspaceId, version, null);

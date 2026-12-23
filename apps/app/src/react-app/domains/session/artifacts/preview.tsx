@@ -26,7 +26,7 @@ export function PreviewLoading({ className, ...props }: PreviewLoadingProps) {
 
 export function OfficePreviewLoading({ visual = false }: { visual?: boolean } = {}) {
   return (
-    <div role="status" aria-label={visual ? "Opening preview" : t("artifact.office_loading")} className="space-y-3 p-4">
+    <div role="status" aria-label={visual ? t("session.opening_preview") : t("artifact.office_loading")} className="space-y-3 p-4">
       <Skeleton className="h-4 w-1/2" />
       <Skeleton className="h-16 w-full" />
       <Skeleton className="h-16 w-full" />
@@ -173,5 +173,5 @@ export function ImagePreview({ src, alt, className, ...props }: ImagePreviewProp
 interface PreviewUnavailableProps extends React.ComponentProps<"div"> {}
 
 export function PreviewUnavailable({ className, ...props }: PreviewUnavailableProps) {
-  return <div className={cn("p-4 text-sm text-muted-foreground", className)} {...props}>Preview unavailable. Open externally to view this file.</div>;
+  return <div className={cn("p-4 text-sm text-muted-foreground", className)} {...props}>{t("session.preview_unavailable_open_externally_to_view")}</div>;
 }

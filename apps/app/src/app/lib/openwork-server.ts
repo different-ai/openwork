@@ -32,6 +32,7 @@ import type { CloudImportedMarketplace, CloudImportedPlugin, CloudImportedProvid
 import { desktopFreeAccessStatusSchema } from "./inference-access";
 import { claudeImportItemsSchema, claudeImportResultsSchema } from "./claude-import";
 import { opencodeConnectionImportResultsSchema, opencodeConnectionsPreviewSchema } from "./opencode-connections-import";
+import { t } from "@/i18n";
 
 const desktopFreePreferencesSchema = z.object({ enabled: z.boolean(), available: z.boolean(), canEnable: z.boolean(), refresh: z.enum(["reloaded", "deferred"]).optional() });
 export type DesktopFreePreferences = z.infer<typeof desktopFreePreferencesSchema>;
@@ -1740,7 +1741,7 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         hostToken, method: "POST", body: { orgId, ...(token ? { token } : {}) }, timeoutMs: timeouts.cloudMcpReconcile,
       });
       const shared = z.object({ inferenceProviderId: z.string().min(1), name: z.string() }).safeParse(payload);
-      if (!shared.success) throw new OpenworkServerError(502, "share_unconfirmed", "OpenWork did not confirm the share. Check AI Providers before trying again.");
+      if (!shared.success) throw new OpenworkServerError(502, "share_unconfirmed", t("app.openwork_did_not_confirm_the_share_check"));
       return shared.data;
     },
     refreshGatewayProviderCatalog: async (signal?: AbortSignal): Promise<void> => {
@@ -2421,7 +2422,7 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         throw new OpenworkServerError(
           result.status,
           error.success ? error.data.code ?? "request_failed" : "request_failed",
-          error.success && error.data.message ? error.data.message : "This file could not be read.",
+          error.success && error.data.message ? error.data.message : t("app.this_file_could_not_be_read"),
         );
       }
       return parsed;
@@ -2462,7 +2463,7 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         throw new OpenworkServerError(
           result.status,
           "request_failed",
-          message || "Shared folder upload failed",
+          message || t("app.shared_folder_upload_failed"),
         );
       }
 

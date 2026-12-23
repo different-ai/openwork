@@ -5,7 +5,7 @@ import { isAggregatableToolPart, type AggregateThought } from "../../lib/tool-ag
 import { reasoningDurationMs } from "../../lib/text-activity"
 import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX } from "../../app/types"
 import { parseLocalPathReference } from "../../react-app/domains/session/artifacts/local-path"
-import { currentLocale } from "@/i18n"
+import { currentLocale, t } from "@/i18n"
 
 const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 const PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
@@ -49,10 +49,10 @@ export function getFileTitle(part: Pick<FileUIPart, "filename" | "url">, actionT
   }
 
   if (part.url.startsWith("data:")) {
-    return "Attached file"
+    return t("common.attached_file")
   }
 
-  return part.url || "File"
+  return part.url || t("composer.file_kind")
 }
 
 function extensionBadge(filename: string | undefined) {

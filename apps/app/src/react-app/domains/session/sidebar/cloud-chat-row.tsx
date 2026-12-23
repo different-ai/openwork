@@ -13,6 +13,7 @@ import { SESSION_ROW_BUTTON_CLASS, SessionActionsDropdown, SessionStatusIndicato
 import { SessionTitle } from "./session-title"
 import { isKeyboardFocus, type SessionTitleIntent } from "./session-title-marquee"
 import { formatSessionRelativeTime } from "./utils"
+import { t } from "@/i18n"
 
 export function cloudRowKey(scope: string, sessionId: string) {
   return JSON.stringify(["cloud-chat", scope, sessionId])
@@ -35,7 +36,7 @@ export function CloudChatRow({ chat, org, scope, selected, pinned, standalone, a
   const relativeTime = formatSessionRelativeTime(updatedAt)
   const actions = buildSessionMenuActions({ groups: null, isPinned: pinned, isArchived: archived, onRename, onArchive,
     onTogglePin: () => useSessionManagementStore.getState().togglePin(key) })
-  actions.push({ type: "item", id: "read", label: unread ? "Mark as read" : "Mark as unread",
+  actions.push({ type: "item", id: "read", label: unread ? t("session.mark_as_read") : t("session.mark_as_unread"),
     icon: unread ? <MailOpen /> : <Mail />, onSelect: () => {
       const store = useSessionManagementStore.getState()
       if (unread) store.clearUnread(key)
@@ -43,11 +44,11 @@ export function CloudChatRow({ chat, org, scope, selected, pinned, standalone, a
     } })
   if (standalone) {
     const href = new URL(`/cloud-chats?chat=${encodeURIComponent(sessionId)}`, window.location.origin).href
-    actions.push({ type: "separator" }, { type: "item", id: "open", label: "Open in new tab", icon: <ExternalLink />,
+    actions.push({ type: "separator" }, { type: "item", id: "open", label: t("agents.artifact_open_tab"), icon: <ExternalLink />,
       onSelect: () => { window.open(href, "_blank", "noopener,noreferrer") } },
-    { type: "item", id: "copy", label: "Copy link", icon: <Copy />, onSelect: async () => {
-      try { await navigator.clipboard.writeText(href); toast.success("Link copied") }
-      catch { toast.error("Couldn’t copy the link.") }
+    { type: "item", id: "copy", label: t("file_actions.copy_link"), icon: <Copy />, onSelect: async () => {
+      try { await navigator.clipboard.writeText(href); toast.success(t("agents.artifact_link_copied")) }
+      catch { toast.error(t("session.couldnt_copy_the_link")) }
     } })
   }
   return <SidebarMenuSubItem>

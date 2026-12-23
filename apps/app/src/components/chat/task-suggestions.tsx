@@ -11,14 +11,13 @@ import { useMessageList } from "@/components/chat/message-list-provider"
 import { cn } from "@/lib/utils"
 import { useOrgRestrictions } from "@/react-app/domains/cloud/desktop-config-provider"
 import { BoltIcon, CubeIcon, DocumentChartBarIcon, GlobeAltIcon, SparklesIcon } from "@heroicons/react/24/solid"
+import { t } from "@/i18n"
 
 const CSV_PROMPT =
-  "Create a sample CSV file with 20 rows of fake customer data (name, email, company, revenue). Then show me a summary of the data."
+  () => t("chat.suggestion_csv_prompt")
 
 const BROWSER_PROMPT =
-  "Open craigslist.org in the browser and search for couches for sale. Show me the top 5 results with prices."
-
-const ORGANIZATION_PROMPT_TITLES = ["Organization prompt 1", "Organization prompt 2", "Organization prompt 3"]
+  () => t("chat.suggestion_browser_prompt")
 
 export function resolveOrganizationPromptCardContent(input: {
   prompt: string
@@ -27,7 +26,7 @@ export function resolveOrganizationPromptCardContent(input: {
 }) {
   const title = input.description?.trim()
   return {
-    title: title || ORGANIZATION_PROMPT_TITLES[input.index] || "Organization prompt",
+    title: title || (input.index < 3 ? t("chat.organization_prompt_number", { number: input.index + 1 }) : t("chat.organization_prompt")),
     description: input.prompt,
     selectionPrompt: input.prompt,
   }
@@ -54,10 +53,10 @@ export function TaskSuggestions({ className }: TaskSuggestionsProps) {
     <div className={cn("@container flex flex-col gap-4 pt-1", className)}>
       <p className="text-muted-foreground font-medium select-none">
         {noProviders
-          ? "Connect a model provider to get started:"
+          ? t("chat.connect_a_model_provider_to_get_started")
           : hasOrganizationPrompts
-            ? "Try one of your organization's prompts:"
-            : "Try one of these:"}
+            ? t("chat.try_one_of_your_organizations_prompts")
+            : t("chat.try_one_of_these")}
       </p>
       <div className="grid min-w-0 gap-2 @lg:grid-cols-2 @2xl:grid-cols-3">
         {noProviders ? (
@@ -76,9 +75,9 @@ export function TaskSuggestions({ className }: TaskSuggestionsProps) {
               <BoltIcon className="size-6 text-blue-10" aria-hidden />
             </DescriptiveButtonIcon>
             <DescriptiveButtonContent>
-              <DescriptiveButtonTitle>Connect a model provider</DescriptiveButtonTitle>
+              <DescriptiveButtonTitle>{t("common.connect_a_model_provider")}</DescriptiveButtonTitle>
               <DescriptiveButtonDescription>
-                Add an API key for Anthropic, OpenAI, Google, or others
+                {t("chat.add_an_api_key_for_anthropic_openai")}
               </DescriptiveButtonDescription>
             </DescriptiveButtonContent>
           </DescriptiveButton>
@@ -105,23 +104,23 @@ export function TaskSuggestions({ className }: TaskSuggestionsProps) {
           })
         ) : (
           <>
-            <DescriptiveButton orientation="vertical" onClick={() => setPrompt(CSV_PROMPT)}>
+            <DescriptiveButton orientation="vertical" onClick={() => setPrompt(CSV_PROMPT())}>
               <DescriptiveButtonIcon>
                 <DocumentChartBarIcon className="size-6 text-green-10" aria-hidden />
               </DescriptiveButtonIcon>
               <DescriptiveButtonContent>
-                <DescriptiveButtonTitle>Edit a CSV</DescriptiveButtonTitle>
-                <DescriptiveButtonDescription>Create a sample spreadsheet</DescriptiveButtonDescription>
+                <DescriptiveButtonTitle>{t("chat.edit_a_csv")}</DescriptiveButtonTitle>
+                <DescriptiveButtonDescription>{t("chat.create_a_sample_spreadsheet")}</DescriptiveButtonDescription>
               </DescriptiveButtonContent>
             </DescriptiveButton>
 
-            <DescriptiveButton orientation="vertical" onClick={() => setPrompt(BROWSER_PROMPT)}>
+            <DescriptiveButton orientation="vertical" onClick={() => setPrompt(BROWSER_PROMPT())}>
               <DescriptiveButtonIcon>
                 <GlobeAltIcon className="size-6 text-blue-10" aria-hidden />
               </DescriptiveButtonIcon>
               <DescriptiveButtonContent>
-                <DescriptiveButtonTitle>Browse the web</DescriptiveButtonTitle>
-                <DescriptiveButtonDescription>Search Craigslist for couches</DescriptiveButtonDescription>
+                <DescriptiveButtonTitle>{t("chat.browse_the_web")}</DescriptiveButtonTitle>
+                <DescriptiveButtonDescription>{t("chat.search_craigslist_for_couches")}</DescriptiveButtonDescription>
               </DescriptiveButtonContent>
             </DescriptiveButton>
 
@@ -139,8 +138,8 @@ export function TaskSuggestions({ className }: TaskSuggestionsProps) {
                 <CubeIcon className="size-6 text-amber-10" aria-hidden />
               </DescriptiveButtonIcon>
               <DescriptiveButtonContent>
-                <DescriptiveButtonTitle>Connect an extension</DescriptiveButtonTitle>
-                <DescriptiveButtonDescription>Add MCPs and integrations</DescriptiveButtonDescription>
+                <DescriptiveButtonTitle>{t("chat.connect_an_extension")}</DescriptiveButtonTitle>
+                <DescriptiveButtonDescription>{t("chat.add_mcps_and_integrations")}</DescriptiveButtonDescription>
               </DescriptiveButtonContent>
             </DescriptiveButton>
           </>

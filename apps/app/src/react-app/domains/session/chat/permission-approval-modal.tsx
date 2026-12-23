@@ -269,15 +269,15 @@ export function permissionCanRemember(permission: PendingPermission): boolean {
 
 function computerApprovalArguments(call: ComputerToolCall): PermissionDetail[] {
   const field = (label: string, value: number | string | boolean | undefined) =>
-    value === undefined ? [] : [{ label, value: typeof value === "boolean" ? value ? "Yes" : "No" : String(value) }];
+    value === undefined ? [] : [{ label, value: typeof value === "boolean" ? value ? t("connect.diagnostics_yes") : t("connect.diagnostics_no") : String(value) }];
   switch (call.tool) {
-    case "shell": return [{ label: t("session.permission_detail_command"), value: call.input.command }, ...field("Time limit (ms)", call.input.timeoutMs)];
-    case "read": return [...field("Start line", call.input.offset), ...field("Line limit", call.input.limit)];
-    case "write": return [{ label: "New file contents", value: call.input.content }];
-    case "edit": return [{ label: "Find text", value: call.input.oldString }, { label: "Replace with", value: call.input.newString }, ...field("Replace all matches", call.input.replaceAll)];
-    case "glob": return [{ label: "File name pattern", value: call.input.pattern }, ...field("Include hidden files", call.input.hidden), ...field("Result limit", call.input.limit)];
-    case "grep": return [{ label: "Search pattern", value: call.input.pattern }, ...field("Match literal text", call.input.literal),
-      ...field("Include files matching", call.input.include), ...field("Match case", call.input.caseSensitive), ...field("Result limit", call.input.limit)];
+    case "shell": return [{ label: t("session.permission_detail_command"), value: call.input.command }, ...field(t("session.time_limit_ms"), call.input.timeoutMs)];
+    case "read": return [...field(t("session.start_line"), call.input.offset), ...field(t("session.line_limit"), call.input.limit)];
+    case "write": return [{ label: t("session.new_file_contents"), value: call.input.content }];
+    case "edit": return [{ label: t("session.find_text"), value: call.input.oldString }, { label: t("session.replace_with"), value: call.input.newString }, ...field(t("session.replace_all_matches"), call.input.replaceAll)];
+    case "glob": return [{ label: t("session.file_name_pattern"), value: call.input.pattern }, ...field(t("session.include_hidden_files"), call.input.hidden), ...field(t("session.result_limit"), call.input.limit)];
+    case "grep": return [{ label: t("session.search_pattern"), value: call.input.pattern }, ...field(t("session.match_literal_text"), call.input.literal),
+      ...field(t("session.include_files_matching"), call.input.include), ...field(t("session.match_case"), call.input.caseSensitive), ...field(t("session.result_limit"), call.input.limit)];
   }
 }
 
@@ -286,7 +286,7 @@ function cloudComputerApproval(permission: PendingPermission) {
   const prefix = "Computer action: ";
   const description = typeof metadata.description === "string" ? metadata.description : "";
   if (metadata.openworkChatComputer !== true && !description.startsWith(prefix)) return null;
-  const invalid = { title: "Computer action could not be verified", message: "The full action isn’t available. Deny it and ask for a more specific request.", details: [], incomplete: true };
+  const invalid = { title: t("session.computer_action_could_not_be_verified"), message: t("session.the_full_action_isnt_available_deny_it"), details: [], incomplete: true };
   if (!description.startsWith(prefix) || description.length >= 2000) return invalid;
   let action: unknown;
   try {
@@ -311,16 +311,16 @@ function cloudComputerApproval(permission: PendingPermission) {
   const file = preview(parseFilename(path) || path);
   const target = preview(computer);
   const text = {
-    read: { title: `Let the agent read ${file} on ${target}?`, message: "The agent receives the file contents." },
-    write: { title: `Write ${file} on ${target}?`, message: "This can overwrite existing content." },
-    edit: { title: `Replace text in ${file} on ${target}?`, message: "This changes the file." },
-    shell: { title: `Run a shell command in ${file} on ${target}?`, message: "The command can change files." },
-    glob: { title: `Let the agent find matching file names in ${file} on ${target}?`, message: "The agent receives the matching paths." },
-    grep: { title: `Let the agent search file contents in ${file} on ${target}?`, message: "The agent receives the matches." },
+    read: { title: t("session.let_the_agent_read_on", { file, target }), message: t("session.the_agent_receives_the_file_contents") },
+    write: { title: t("session.write_on", { file, target }), message: t("session.this_can_overwrite_existing_content") },
+    edit: { title: t("session.replace_text_in_on", { file, target }), message: t("session.this_changes_the_file") },
+    shell: { title: t("session.run_a_shell_command_in_on", { file, target }), message: t("session.the_command_can_change_files") },
+    glob: { title: t("session.let_the_agent_find_matching_file_names", { file, target }), message: t("session.the_agent_receives_the_matching_paths") },
+    grep: { title: t("session.let_the_agent_search_file_contents_in", { file, target }), message: t("session.the_agent_receives_the_matches") },
   }[call.tool];
   return {
     ...text,
-    details: [{ label: "Computer", value: computer }, { label: t(isShell ? "session.permission_detail_cwd" : "session.permission_detail_path"), value: path }, ...computerApprovalArguments(call)],
+    details: [{ label: t("composer.computer_type_desktop"), value: computer }, { label: t(isShell ? "session.permission_detail_cwd" : "session.permission_detail_path"), value: path }, ...computerApprovalArguments(call)],
     incomplete: false,
   };
 }
@@ -328,11 +328,11 @@ function cloudComputerApproval(permission: PendingPermission) {
 function cloudAgentToolApproval(permission: PendingPermission) {
   if (permission.permission !== "openwork.cloud.agent_tool") return null;
   const name = permission.patterns.length === 1 ? permission.patterns[0] : null;
-  const action = name === "create_app" ? "Create an artifact" : name === "update_app" ? "Update an artifact" : null;
-  const title = action ? `${action}?` : "Allow this OpenWork request?";
+  const action = name === "create_app" ? t("common.create_an_artifact") : name === "update_app" ? t("session.update_an_artifact") : null;
+  const title = action ? `${action}?` : t("session.allow_this_openwork_request");
   const description = permission.metadata?.description;
   if (typeof description !== "string" || !description.trim() || description.length >= 2000) {
-    return { title, message: "The full action isn’t available. Deny it and ask for a more specific request.", incomplete: true };
+    return { title, message: t("session.the_full_action_isnt_available_deny_it"), incomplete: true };
   }
   return { title, message: description, incomplete: false };
 }
@@ -398,7 +398,7 @@ export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
             ) : null}
         </ComposerApprovalActions>}>
         {connector ? <>
-          {incomplete ? <p>The full action isn’t available. Ask for a shorter or more specific request.</p> : null}
+          {incomplete ? <p>{t("session.the_full_action_isnt_available_ask_for")}</p> : null}
           <ApprovalRequestDetails details={connector.details} />
         </> : agentTool ? <p className="whitespace-pre-wrap wrap-anywhere">{agentTool.message}</p>
           : <div>{computerApproval?.message ?? presentation?.message ?? remote?.remotePermission.detail}</div>}
@@ -421,8 +421,8 @@ export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
               {onceOnly && !connector ? (
                 <div className="mt-1 text-[12px] leading-5 text-dls-secondary">
                   {typeof metadata.caution === "string" && metadata.caution
-                    ? `OpenWork paused because this can ${metadata.caution}. Your answer applies only to this request.`
-                    : "Cloud approvals apply only to this request."}
+                    ? t("session.openwork_paused_because_this_can_your_answer", { caution: metadata.caution })
+                    : t("session.cloud_approvals_apply_only_to_this_request")}
                 </div>
               ) : null}
       </ComposerApprovalHeader>
@@ -436,7 +436,7 @@ export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
               <div key={label}>
                 <dt className="font-medium text-dls-text">{label}</dt>
                 <dd><code dir="ltr" className="block whitespace-pre-wrap wrap-anywhere">
-                  {value ? value.split("\n").map((line, index) => <Fragment key={index}>{index > 0 ? "\n" : null}{revealHidden(line).parts}</Fragment>) : "Empty text"}
+                  {value ? value.split("\n").map((line, index) => <Fragment key={index}>{index > 0 ? "\n" : null}{revealHidden(line).parts}</Fragment>) : t("session.empty_text")}
                 </code></dd>
               </div>
             ))}

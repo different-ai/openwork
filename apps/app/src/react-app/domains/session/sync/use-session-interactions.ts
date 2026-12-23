@@ -454,10 +454,10 @@ export function useSessionInteractions(input: UseSessionInteractionsInput) {
   const activeQuestion = pendingQuestions[0] ?? null;
   const respondQuestion = useCallback(
     async (requestID: string, answers: string[][] | null) => {
-      if (!client || !workspaceId || !sessionId) throw new Error("The conversation is no longer available.");
-      if (questionReplyBusyRef.current) throw new Error("A question reply is already in progress.");
+      if (!client || !workspaceId || !sessionId) throw new Error(t("session.the_conversation_is_no_longer_available"));
+      if (questionReplyBusyRef.current) throw new Error(t("session.a_question_reply_is_already_in_progress"));
       const pendingQuestion = pendingQuestions.find((question) => question.id === requestID);
-      if (!pendingQuestion) throw new Error("This question is no longer pending.");
+      if (!pendingQuestion) throw new Error(t("session.this_question_is_no_longer_pending"));
       questionReplyBusyRef.current = true;
       setQuestionReplyBusy(true);
       try {

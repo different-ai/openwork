@@ -69,9 +69,9 @@ export function textStepSentence(part: AnyToolPart, status: TextStepStatus): Tex
   if (isBashToolPart(part)) {
     const description = inputString(part, "description")
     const task = /^(pnpm|npm|yarn|bun)\s+(?:run\s+)?(test|check|build|lint|typecheck|dev)(?=\s|$)/.exec(inputString(part, "command")?.trim() ?? "")
-    const label = task?.[2] === "test" ? "tests" : task?.[2] === "typecheck" ? "a type check"
-      : task?.[2] === "build" ? "a build" : task?.[2] === "lint" ? "the linter"
-      : task?.[2] === "check" ? "project checks" : task?.[2] === "dev" ? "the development server" : t("text_activity.object_command")
+    const label = task?.[2] === "test" ? "tests" : task?.[2] === "typecheck" ? t("app.a_type_check")
+      : task?.[2] === "build" ? t("app.a_build") : task?.[2] === "lint" ? t("app.the_linter")
+      : task?.[2] === "check" ? t("app.project_checks") : task?.[2] === "dev" ? t("app.the_development_server") : t("text_activity.object_command")
     return { verb: t(COMMAND_VERBS[status]), object: description ? sentenceCase(description) : label }
   }
   if (isGrepToolPart(part) || isGlobToolPart(part)) {
@@ -209,7 +209,7 @@ export function reasoningDurationMs(providerMetadata: unknown): number | null {
 }
 
 export function splitSentence(sentence: string): TextSentence {
-  const match = /^(\s*(?:(?:Couldn't|Could not|Didn't|Can't)\s+)?\S+(?:\s+(?:up|out|in|on|off|over|back|through|down)(?=\s))?)(\s+[\s\S]*)?$/.exec(sentence)
+  const match = /^(\s*(?:(?:Couldn't|Could not|Didn't|Can't|No se pud(?:o|ieron))\s+)?\S+(?:\s+(?:up|out|in|on|off|over|back|through|down|de compartir)(?=\s))?)(\s+[\s\S]*)?$/.exec(sentence)
   if (!match) return { verb: sentence, object: "" }
   return { verb: (match[1] ?? "").trim(), object: (match[2] ?? "").trim() }
 }

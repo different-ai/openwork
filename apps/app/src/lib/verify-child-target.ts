@@ -1,6 +1,7 @@
 import type { UIMessage } from "ai";
 import { agentInventory } from "./agent-inventory";
 import { taskChildSessionId } from "./build-in-tools";
+import { t } from "@/i18n";
 
 export async function verifyChildTarget(
   parentId: string,
@@ -10,7 +11,7 @@ export async function verifyChildTarget(
   readSession: (id: string) => Promise<{ parentID?: string | null }>,
 ) {
   if (!agentInventory(parentId, messages, records).some(part => taskChildSessionId(part) === childId)) {
-    throw new Error("This agent is no longer associated with this conversation.");
+    throw new Error(t("app.this_agent_is_no_longer_associated_with"));
   }
   const visited = new Set<string>();
   let ancestor = (await readSession(childId)).parentID;
@@ -18,5 +19,5 @@ export async function verifyChildTarget(
     visited.add(ancestor);
     ancestor = (await readSession(ancestor)).parentID;
   }
-  if (ancestor !== parentId) throw new Error("The agent's parent could not be verified.");
+  if (ancestor !== parentId) throw new Error(t("app.the_agents_parent_could_not_be_verified"));
 }

@@ -158,7 +158,7 @@ export function RemoteThreadTranscriptBody({ entry, conversation, className }: {
       <div className="flex flex-col gap-3">
         {page?.hasEarlier && limit >= REMOTE_THREAD_PAGE_MAX ? (
           <p className="text-center text-xs text-muted-foreground">
-            {entry.start.cloudChat ? "Showing the latest messages." : "Earlier messages are available in OpenWork Web."}
+            {entry.start.cloudChat ? t("session.showing_the_latest_messages") : t("session.earlier_messages_are_available_in_openwork_web")}
           </p>
         ) : null}
         {page && (page.hasEarlier ?? (transcript.length >= limit)) && limit < REMOTE_THREAD_PAGE_MAX ? (

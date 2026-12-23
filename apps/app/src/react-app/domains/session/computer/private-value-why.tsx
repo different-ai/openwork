@@ -3,6 +3,7 @@ import { Lock } from "lucide-react"
 import type { PrivateValueDecision } from "@openwork/types/desktop-ipc"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { t } from "@/i18n"
 
 const HIDDEN_CHARACTERS = /[\u0000-\u0008\u000B-\u000C\u000E-\u001F\u007F-\u009F\u00AD\u061C\u115F-\u1160\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB\u{E0000}-\u{E007F}]/gu
 
@@ -25,11 +26,11 @@ export function revealHidden(text: string, showLineBreaks = true): { parts: Reac
 
 export function PrivateValueWhy({ trace, changedBy }: Pick<PrivateValueDecision, "trace" | "changedBy">) {
   return <Popover>
-    <PopoverTrigger render={<Button variant="ghost" size="xs" className="font-normal text-dls-secondary" />} data-testid="session-computer-credential-why">Why am I asked?</PopoverTrigger>
-    <PopoverContent align="end" aria-label="Why am I asked?" className="w-80 gap-2.5">
+    <PopoverTrigger render={<Button variant="ghost" size="xs" className="font-normal text-dls-secondary" />} data-testid="session-computer-credential-why">{t("session.why_am_i_asked")}</PopoverTrigger>
+    <PopoverContent align="end" aria-label={t("session.why_am_i_asked")} className="w-80 gap-2.5">
       <ol className="space-y-2.5">
         {trace.map((step, index) => <li key={`${step.layer}-${index}`} data-decisive={step.decisive} className="border-l-2 border-dls-border pl-2.5 text-xs leading-4.5 text-dls-secondary data-[decisive=true]:border-dls-text">
-          <div className="flex items-center gap-1.5 font-medium text-dls-text">{revealHidden(step.name).parts}{step.locked && <Lock className="size-3" aria-label="Locked" />}{step.decisive && <span className="ml-auto text-xs text-dls-secondary">Deciding rule</span>}</div>
+          <div className="flex items-center gap-1.5 font-medium text-dls-text">{revealHidden(step.name).parts}{step.locked && <Lock className="size-3" aria-label={t("common.locked")} />}{step.decisive && <span className="ml-auto text-xs text-dls-secondary">{t("session.deciding_rule")}</span>}</div>
           {revealHidden(step.text).parts}
         </li>)}
       </ol>

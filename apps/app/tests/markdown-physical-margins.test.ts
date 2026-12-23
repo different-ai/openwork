@@ -236,7 +236,7 @@ describe("markdown physical vertical margins", () => {
 
   test("expanded table dialog overrides physical margins instead of my-0", () => {
     const source = readFileSync(new URL("../src/components/markdown/markdown.tsx", import.meta.url), "utf8");
-    const dialog = source.match(/<DialogContent className="([^"]+)">\s*<DialogTitle className="sr-only">Table<\/DialogTitle>([\s\S]*?)<\/DialogContent>/);
+    const dialog = source.match(/<DialogContent className="([^"]+)">\s*<DialogTitle className="sr-only">\{t\("chat\.table"\)\}<\/DialogTitle>([\s\S]*?)<\/DialogContent>/);
     const markdownClasses = dialog?.[2].match(/className="([^"]+)"/)?.[1].split(/\s+/) ?? [];
 
     expect(markdownClasses).toContain("[&_[data-openwork-table]]:mt-0");

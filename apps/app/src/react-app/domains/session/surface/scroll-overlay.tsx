@@ -11,6 +11,7 @@ import {
   sessionScrollKey,
   useSessionScrollStore,
 } from "./scroll-store";
+import { t } from "@/i18n";
 
 function useSessionScrollOverlayState(sessionId: string) {
   const isAtBottom = useSessionScrollStore((state) => selectSessionIsStickyBottom(state.sessions, sessionId));
@@ -36,7 +37,7 @@ const JumpToStartButton = memo(function JumpToStartButton({
       className="rounded-full px-3 py-1.5 text-xs text-dls-text transition-colors hover:bg-dls-hover"
       onClick={handleClick}
     >
-      Jump to start
+      {t("session.jump_to_start")}
     </button>
   );
 });
@@ -60,8 +61,8 @@ const JumpToLatestButton = memo(function JumpToLatestButton({
       className="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs text-dls-text transition-colors hover:bg-dls-hover"
       onClick={handleClick}
     >
-      {isStreaming ? <DotMatrixLoader label="Working" aria-hidden="true" className="size-2.5 text-muted-foreground" /> : null}
-      <span>Jump to latest</span>
+      {isStreaming ? <DotMatrixLoader label={t("session.subagent_tracker_working_prefix")} aria-hidden="true" className="size-2.5 text-muted-foreground" /> : null}
+      <span>{t("common.jump_to_latest")}</span>
     </button>
   );
 });
@@ -96,7 +97,7 @@ export const SessionScrollOverlay = memo(function SessionScrollOverlay({
           onClick={() => onJumpToLatest(window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth")}
         >
           <ArrowDown aria-hidden strokeWidth={1.5} />
-          <span className="sr-only">Jump to latest</span>
+          <span className="sr-only">{t("common.jump_to_latest")}</span>
         </Button>
       </div>
     );

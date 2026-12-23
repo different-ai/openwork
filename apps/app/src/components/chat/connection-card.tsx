@@ -12,6 +12,7 @@ import { connectionFromChatToolPart } from "@/components/tools/error-attribution
 import { useChatToolReconnect, type ChatToolReconnectCallbacks } from "@/components/tools/use-chat-tool-reconnect"
 import type { ConnectorToolIdentity } from "@/react-app/kernel/connector-tool-identity"
 import { useOptionalMessageList } from "./message-list-provider"
+import { t } from "@/i18n"
 
 type ConnectionActionType = NonNullable<ConnectionActionPayload["action"]>["type"]
 
@@ -26,23 +27,24 @@ const ConnectionCardResolverContext = createContext<ResolveConnectionCard | unde
 export const ConnectionCardResolverProvider = ConnectionCardResolverContext.Provider
 
 const ACTION_OWNER = {
-  member: "You",
-  organization_admin: "Your organization admin",
-  provider_admin: "The provider admin",
-  network_admin: "Your network admin",
-  openwork: "OpenWork support",
+  get organization_admin() { return t("chat.your_organization_admin"); },
+  get provider_admin() { return t("chat.the_provider_admin"); },
+  get network_admin() { return t("chat.your_network_admin"); },
+  get openwork() { return t("chat.openwork_support"); },
 }
 
 const BLOCKED_VERB: Partial<Record<ConnectionActionType, string>> = {
-  update_credentials: "update credentials for",
-  fix_network: "restore network access for",
-  fix_provider: "restore provider access for",
+  get update_credentials() { return t("chat.update_credentials_for"); },
+  get fix_network() { return t("chat.restore_network_access_for"); },
+  get fix_provider() { return t("chat.restore_provider_access_for"); },
 }
 
 function blockedTitle(connection: ConnectionActionPayload): string {
-  const owner = connection.actor ? ACTION_OWNER[connection.actor] : "The connection owner"
-  const verb = (connection.action ? BLOCKED_VERB[connection.action.type] : undefined) ?? "configure"
-  return `${owner} must ${verb} ${connection.connectionName}`
+  const verb = (connection.action ? BLOCKED_VERB[connection.action.type] : undefined) ?? t("chat.blocked_verb_configure")
+  const name = connection.connectionName
+  if (connection.actor === "member") return t("chat.you_must_do", { verb, name })
+  const owner = connection.actor ? ACTION_OWNER[connection.actor] : t("chat.the_connection_owner")
+  return t("chat.owner_must_do", { owner, verb, name })
 }
 
 
@@ -85,26 +87,26 @@ export function ConnectionCard({ part, callbacks, reconnectCallbacks, reconnectS
   const waiting = !settled && reconnectState === "authorization_opened"
   const failed = !settled && reconnectState === "failed"
   const blocked = !settled && !action
-  const verb = action?.label ?? "Connect"
+  const verb = action?.label ?? t("composer.plus_connect")
   const again = connection.state === "reauth_required"
-  const idleTitle = subject && action ? `Sign in to ${name}${again ? " again" : ""} to use ${subject}`
-    : decisionAvailable ? `${verb} ${name} to continue` : `${verb} ${name}`
-  const title = skipped ? `Skipped ${name}`
-    : connected ? action?.credentialKind === "personal_key" ? `${name}: key saved` : `${name} connected`
+  const idleTitle = subject && action ? (again ? t("chat.sign_in_to_again_to_use", { name, subject }) : t("chat.sign_in_to_to_use", { name, subject }))
+    : decisionAvailable ? t("chat.to_continue", { verb, name }) : `${verb} ${name}`
+  const title = skipped ? t("chat.skipped", { name })
+    : connected ? action?.credentialKind === "personal_key" ? t("chat.key_saved", { name }) : t("common.connected", { name })
     : blocked ? blockedTitle(connection)
-    : opening ? action?.credentialKind === "personal_key" ? `${verb === "Replace key" ? "Replacing" : "Adding"} your key for ${name}…` : `Signing in to ${name}…`
-    : waiting ? `Finish signing in to ${name} in your browser`
-    : failed ? `${name} sign-in didn't finish`
-    : action?.credentialKind === "personal_key" ? `${verb} for ${name}${decisionAvailable ? " to continue" : ""}`
+    : opening ? action?.credentialKind === "personal_key" ? (again ? t("chat.replacing_your_key_for", { name }) : t("chat.adding_your_key_for", { name })) : t("chat.signing_in_to", { name })
+    : waiting ? t("chat.finish_signing_in_to_in_your_browser", { name })
+    : failed ? t("chat.sign_in_didnt_finish", { name })
+    : action?.credentialKind === "personal_key" ? (decisionAvailable ? t("chat.for_to_continue", { verb, name }) : t("chat.for", { verb, name }))
     : idleTitle
   const signIn = subject && action?.credentialKind !== "personal_key"
-  const primaryLabel = waiting ? "Open sign-in again" : failed ? "Try again" : decisionAvailable ? "Authenticate"
-    : signIn ? again ? "Sign in again" : "Sign in" : verb
+  const primaryLabel = waiting ? t("chat.open_sign_in_again") : failed ? t("common.try_again") : decisionAvailable ? t("common.authenticate")
+    : signIn ? again ? t("common.sign_in_again") : t("den.signin_button") : verb
   const actionable = !readOnly && (!settled || decisionAvailable)
   const showDetails = actionable && Boolean(reconnectError)
 
   const card = (
-    <section data-testid="desktop-connection-card" aria-label={`${name} connection`} aria-live="polite" className="w-full max-w-full self-start text-sm text-foreground">
+    <section data-testid="desktop-connection-card" aria-label={t("chat.connection", { name })} aria-live="polite" className="w-full max-w-full self-start text-sm text-foreground">
       <div className="flex min-h-10 min-w-0 flex-wrap items-center gap-3 px-3 py-1">
         <ServiceMark name={name} iconUrl={iconUrl} />
         <p role={failed ? "alert" : "status"} className="flex min-w-0 flex-1 items-center gap-2 font-medium">
@@ -122,28 +124,28 @@ export function ConnectionCard({ part, callbacks, reconnectCallbacks, reconnectS
                     variant="ghost"
                     size="icon-xs"
                     className="text-muted-foreground"
-                    aria-label={`Technical details for ${name}`}
+                    aria-label={t("chat.technical_details_for", { name })}
                     aria-expanded={detailsOpen}
                     onClick={() => setDetailsOpen(open => !open)}
                   >
                     <Braces aria-hidden="true" className="size-4" strokeWidth={1.5} />
                   </Button>
                 )} />
-                <TooltipContent>Technical details</TooltipContent>
+                <TooltipContent>{t("mcp.technical_details")}</TooltipContent>
               </Tooltip>
             ) : null}
             {settled ? (
-              <Button size="sm" disabled={responseSubmitted} onClick={() => void handleContinue()}>Continue</Button>
+              <Button size="sm" disabled={responseSubmitted} onClick={() => void handleContinue()}>{t("extensions.add_picker_continue")}</Button>
             ) : action ? (
               <>
-                {decisionAvailable ? <Button variant="ghost" size="sm" disabled={responseSubmitted} onClick={() => void handleSkip()}>Skip</Button> : null}
+                {decisionAvailable ? <Button variant="ghost" size="sm" disabled={responseSubmitted} onClick={() => void handleSkip()}>{t("question_modal.skip")}</Button> : null}
                 <Button variant={waiting ? "ghost" : "default"} size="sm" disabled={reconnectBlocked || opening} onClick={() => void handleReconnect()}>
                   {opening ? <Loader2 data-icon="inline-start" aria-hidden="true" className="animate-spin" strokeWidth={1.5} /> : null}
                   {primaryLabel}
                 </Button>
               </>
             ) : (
-              <Button variant="ghost" size="sm" disabled={reconnectBlocked} onClick={() => decisionAvailable ? void handleSkip() : handleDismiss()}>Dismiss</Button>
+              <Button variant="ghost" size="sm" disabled={reconnectBlocked} onClick={() => decisionAvailable ? void handleSkip() : handleDismiss()}>{t("question_modal.dismiss")}</Button>
             )}
           </div>
         ) : null}

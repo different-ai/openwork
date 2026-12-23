@@ -3,6 +3,7 @@ import type { Message, Part } from "@opencode-ai/sdk/v2/client";
 import { createClient, createPromptMessageID, isPromptAdmissionUnknown, PromptAdmissionUnknownError, unwrap } from "./opencode";
 import { isCloudEngineBaseUrl, isOpencodeV2BaseUrl, isOpencodeV2Client, type OpencodeV2Client, type UndeliveredInput } from "./opencode-v2-adapter";
 import { engineDirectory } from "./session-ownership";
+import { t } from "@/i18n";
 
 export function createSessionInterruptionClient(baseUrl: string, client: Client, directory?: string, token?: string): Client {
   return isOpencodeV2BaseUrl(baseUrl) ? client
@@ -39,7 +40,7 @@ function turnFor(baseUrl: string, sessionID: string) {
 
 export async function submitAfterInterruption<T>(baseUrl: string, sessionID: string, send: (afterStop: boolean) => Promise<T>, messageID?: string, waitForTerminal = false): Promise<T> {
   const turn = turnFor(baseUrl, sessionID);
-  if (turn.holds) throw new Error("This conversation is being archived.");
+  if (turn.holds) throw new Error(t("common.this_conversation_is_being_archived"));
   const generation = turn.generation;
   const interruption = turn.interruption;
   await interruption;
@@ -175,7 +176,7 @@ export function interruptSessionTurn(
   turn.needsStop = true;
   const pending = [...turn.submissions];
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error("Stopping the previous turn timed out. Retry Stop before sending.")), options.timeoutMs ?? 15_000);
+  const timer = setTimeout(() => controller.abort(new Error(t("app.stopping_the_previous_turn_timed_out_retry"))), options.timeoutMs ?? 15_000);
   const deadline = new Promise<never>((_, reject) => {
     controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
   });
@@ -315,13 +316,13 @@ async function stopForegroundTree(
   const root = rootResult.value;
   const before = childResult.value;
   if (root.id !== rootID || (ownerResult.value !== undefined && root.directory !== ownerResult.value)) {
-    throw new Error("Could not verify the conversation's workspace. Stop was not confirmed.");
+    throw new Error(t("app.could_not_verify_the_conversations_workspace"));
   }
   const targets = new Set<string>();
   const stop = async (sessionID: string, knownChildren: string[] = []) => {
     signal.throwIfAborted();
     if (targets.has(sessionID)) return;
-    if (targets.size >= 256) throw new Error("Too many delegated sessions to confirm Stop.");
+    if (targets.size >= 256) throw new Error(t("app.too_many_delegated_sessions_to_confirm_stop"));
     targets.add(sessionID);
     const before = await children(sessionID);
     if (!durableInbox || sessionID !== rootID) await abort(sessionID);
@@ -330,7 +331,7 @@ async function stopForegroundTree(
       signal.throwIfAborted();
       const child = unwrap(await client.session.get({ sessionID: id, directory }, options));
       if (child.parentID !== sessionID || child.directory !== root.directory) {
-        throw new Error("Could not verify the delegated session owner. Stop was not confirmed.");
+        throw new Error(t("app.could_not_verify_the_delegated_session_owner"));
       }
       await stop(id);
     }
@@ -382,7 +383,7 @@ async function stopForegroundTree(
     unwrap(await client.session.messages({ sessionID: rootID, directory }, options)), rootID, admissionMessageID,
   )));
   if (unknown || pending.some((submission) => !reconciled.has(submission) && isPromptAdmissionUnknown(submission.error))) {
-    throw new Error("The previous message's acceptance is still unknown. Check acceptance, then retry Stop.");
+    throw new Error(t("app.the_previous_messages_acceptance_is_still"));
   }
   while (true) {
     signal.throwIfAborted();

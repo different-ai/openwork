@@ -1,4 +1,5 @@
 import type { DynamicToolUIPart, FileUIPart, UIMessage } from "ai"
+import { t } from "@/i18n"
 
 export function isComputerToolName(name: string): boolean {
   return name === "computer" || /(?:^|_)computer_(?:apps|launch|app_script|discover|open(?:_session)?|observe|act|zoom|status|session_status|close(?:_session)?)$/.test(name)
@@ -31,14 +32,14 @@ export function computerActionLabel(part: DynamicToolUIPart): string {
     const intent = part.input.intent
     if (typeof intent === "string" && intent.trim()) return intent.trim().slice(0, 120)
   }
-  if (/(?:^|_)computer_open(?:_session)?$/.test(part.toolName)) return "Opened an app"
-  if (/(?:^|_)computer_close(?:_session)?$/.test(part.toolName)) return "Closed the computer session"
-  if (/(?:^|_)computer_observe$/.test(part.toolName)) return "Checked the screen"
-  if (/(?:^|_)computer_zoom$/.test(part.toolName)) return "Looked closer"
-  if (/(?:^|_)computer_(?:discover|apps)$/.test(part.toolName)) return "Found available apps"
-  if (/(?:^|_)computer_launch$/.test(part.toolName)) return "Opened an app"
-  if (/(?:^|_)computer_(?:status|session_status)$/.test(part.toolName)) return "Checked the computer"
-  return "Worked on the computer"
+  if (/(?:^|_)computer_open(?:_session)?$/.test(part.toolName)) return t("app.opened_an_app")
+  if (/(?:^|_)computer_close(?:_session)?$/.test(part.toolName)) return t("app.closed_the_computer_session")
+  if (/(?:^|_)computer_observe$/.test(part.toolName)) return t("app.checked_the_screen")
+  if (/(?:^|_)computer_zoom$/.test(part.toolName)) return t("app.looked_closer")
+  if (/(?:^|_)computer_(?:discover|apps)$/.test(part.toolName)) return t("app.found_available_apps")
+  if (/(?:^|_)computer_launch$/.test(part.toolName)) return t("app.opened_an_app")
+  if (/(?:^|_)computer_(?:status|session_status)$/.test(part.toolName)) return t("app.checked_the_computer")
+  return t("app.worked_on_the_computer")
 }
 
 export type ComputerHistoryFrame = {
@@ -146,7 +147,7 @@ export function collectComputerSessionHistory(messages: readonly UIMessage[], op
   if (!first) return null
   const apps = stepApps(parts)
   const label = (part: DynamicToolUIPart) => opensApp(part) && apps.has(part.toolCallId) && !(record(part.input) && typeof part.input.intent === "string" && part.input.intent.trim())
-    ? `Opened ${apps.get(part.toolCallId)}` : computerActionLabel(part)
+    ? t("app.opened", { get: String(apps.get(part.toolCallId)) }) : computerActionLabel(part)
   const files = new Set<FileUIPart>()
   const frames: ComputerHistoryFrame[] = []
   const marked = new Set<string>()

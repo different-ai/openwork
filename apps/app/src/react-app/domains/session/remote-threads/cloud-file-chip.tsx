@@ -9,6 +9,7 @@ import { toast } from "@/components/ui/sonner"
 import { DenAuthContext, getVerifiedDenIdentity, subscribeVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context"
 import { AttachmentFileChip } from "@/components/chat/composer-pill"
 import { ImageLightbox } from "@/components/chat/image-lightbox"
+import { t } from "@/i18n"
 
 export const CLOUD_FILE_PREFIX = "openwork-cloud-file:"
 
@@ -52,12 +53,12 @@ function ScopedCloudFileChip({ part, identity, settings }: {
   settings: ReturnType<typeof readDenSettings>
 }) {
   const reference = cloudFileReference(part.url)
-  const filename = part.filename || "Attached file"
+  const filename = part.filename || t("common.attached_file")
   const basename = filename.slice(filename.lastIndexOf("/") + 1)
   const token = settings.authToken?.trim()
-  const unavailable = !reference ? "Attachment unavailable"
-    : !identity || !token ? "Sign in to download"
-    : identity.organizationId !== settings.activeOrgId?.trim() ? "Switch to the original organization to download" : null
+  const unavailable = !reference ? t("session.attachment_unavailable")
+    : !identity || !token ? t("session.sign_in_to_download")
+    : identity.organizationId !== settings.activeOrgId?.trim() ? t("session.switch_to_the_original_organization_to") : null
   const request = useRef<AbortController | null>(null)
   const [pending, setPending] = useState<"download" | "preview" | null>(null)
 
@@ -103,7 +104,7 @@ function ScopedCloudFileChip({ part, identity, settings }: {
       })
       if (canUseBytes()) setPreview({ src, reference: part.url, isCurrent })
     } catch {
-      if (canUseBytes()) toast.error(action === "download" ? "Couldn’t download this file. Try again." : "Couldn’t preview this image. Try again.")
+      if (canUseBytes()) toast.error(action === "download" ? t("session.couldnt_download_this_file_try_again") : t("session.couldnt_preview_this_image_try_again"))
     } finally {
       unsubscribe()
       request.current = null
@@ -111,8 +112,8 @@ function ScopedCloudFileChip({ part, identity, settings }: {
     }
   }
 
-  const downloadLabel = pending === "download" ? `Downloading ${filename}` : `Download ${filename}`
-  const previewLabel = pending === "preview" ? `Loading preview of ${filename}` : `Preview ${filename}`
+  const downloadLabel = pending === "download" ? t("session.downloading", { filename }) : t("session.download", { filename })
+  const previewLabel = pending === "preview" ? t("session.loading_preview_of", { filename }) : t("session.preview", { filename })
   const DownloadIcon = unavailable ? Lock : pending === "download" ? LoaderCircle : Download
   const PreviewIcon = pending === "preview" ? LoaderCircle : Expand
   return (

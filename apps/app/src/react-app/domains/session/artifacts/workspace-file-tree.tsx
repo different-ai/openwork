@@ -16,6 +16,7 @@ import type { FileActionTarget } from "@/components/ui/file-actions/types";
 import { useFileActionEditorState } from "@/components/ui/file-actions/use-file-action-editor-state";
 import type { OpenTargetFileActionController } from "@/lib/target-provider";
 import type { ArtifactFileLister } from "./artifact-file-service";
+import { t } from "@/i18n";
 
 const TREE_CSS = `
   :host {
@@ -222,8 +223,8 @@ export function WorkspaceFileTree({ client, workspaceId, workspaceName, selected
         <InputGroup className="h-7 min-w-0 flex-1 bg-background">
           <InputGroupAddon align="inline-start"><Search /></InputGroupAddon>
           <InputGroupInput
-            aria-label={`Search ${workspaceName} files`}
-            placeholder="Search files"
+            aria-label={t("session.search_files", { workspace_name: workspaceName })}
+            placeholder={t("session.search_files_2")}
             value={search.value}
             onChange={(event) => {
               const value = event.target.value;
@@ -235,18 +236,18 @@ export function WorkspaceFileTree({ client, workspaceId, workspaceName, selected
         <Button
           variant="ghost"
           size="icon-xs"
-          aria-label="Refresh workspace files"
+          aria-label={t("session.refresh_workspace_files")}
           onClick={() => void query.refetch()}
         >
           <RefreshCw className={cn(query.isFetching && "animate-spin")} />
         </Button>
       </div>
       {query.isError ? (
-        <p role="alert" className="p-3 text-xs text-dls-secondary">Could not load workspace files. Use Refresh to try again.</p>
+        <p role="alert" className="p-3 text-xs text-dls-secondary">{t("session.could_not_load_workspace_files_use_refresh")}</p>
       ) : (
         <FileTree
           model={model}
-          aria-label={`${workspaceName} files`}
+          aria-label={t("session.files", { workspace_name: workspaceName })}
           className="min-h-0 flex-1 overflow-hidden"
           style={{ ["--trees-fg-override" as string]: "var(--foreground)" }}
         />
@@ -277,7 +278,7 @@ export function WorkspaceFileTree({ client, workspaceId, workspaceName, selected
         />
       ) : null}
       {query.data?.incomplete ? (
-        <p role="status" className="border-t border-border px-2 py-1 text-[10px] text-muted-foreground">Some folders could not be read. Check their permissions and refresh.</p>
+        <p role="status" className="border-t border-border px-2 py-1 text-[10px] text-muted-foreground">{t("session.some_folders_could_not_be_read_check")}</p>
       ) : null}
     </aside>
   );

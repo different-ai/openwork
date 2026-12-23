@@ -22,6 +22,7 @@ import {
 } from "./den-sign-in-intent";
 import { noteSignInReturnHandoff } from "./den-sign-in-return";
 import { readBootstrapActivationError, type DenActivationErrorCode } from "./enterprise-activation";
+import { t } from "@/i18n";
 
 export function isActivationDeclinedError(error: unknown): boolean {
   return readBootstrapActivationError(error)?.code === "activation_declined";
@@ -113,7 +114,7 @@ export async function exchangeHandoffAndSignIn(
   grant: string,
   options: ExchangeHandoffOptions,
 ): Promise<ExchangeHandoffResult> {
-  const fallback = options.fallbackErrorMessage ?? "Failed to sign in to OpenWork Cloud.";
+  const fallback = options.fallbackErrorMessage ?? t("app.failed_to_sign_in_to_openwork_cloud");
   const attempt = beginDenEnrollment();
 
   const fail = (
@@ -168,7 +169,7 @@ export async function commitDenEnrollment(input: {
   safeErrors?: boolean;
 }): Promise<ExchangeHandoffResult> {
   const { attempt, destination, storedSettings, exchange, options } = input;
-  const fallback = options.fallbackErrorMessage ?? "Failed to sign in to OpenWork Cloud.";
+  const fallback = options.fallbackErrorMessage ?? t("app.failed_to_sign_in_to_openwork_cloud");
   const destinationKey = denOriginComparisonKey(destination.baseUrl);
   const apiBaseUrl = destination.apiBaseUrl;
   const sameOrigin = denOriginComparisonKey(storedSettings.baseUrl) === destinationKey;
@@ -184,7 +185,7 @@ export async function commitDenEnrollment(input: {
 
   const commit = async (): Promise<ExchangeHandoffResult> => {
     if (!attempt.isCurrent()) {
-      return fail("This sign-in was superseded by a newer attempt.", {
+      return fail(t("app.this_sign_in_was_superseded_by_a"), {
         grantConsumed: true,
         stale: true,
         publishError: false,
@@ -205,7 +206,7 @@ export async function commitDenEnrollment(input: {
         })
       : null;
     if (!attempt.isCurrent()) {
-      return fail("This sign-in was superseded by a newer attempt.", {
+      return fail(t("app.this_sign_in_was_superseded_by_a"), {
         grantConsumed: true,
         stale: true,
         publishError: false,
@@ -274,7 +275,7 @@ export async function commitDenEnrollment(input: {
           || denOriginComparisonKey(persistedBootstrap.enterpriseActivation.denBaseUrl) !== destinationKey
           || (destination.approvalToken && persistedBootstrap.enterpriseActivation.denApiBaseUrl !== apiBaseUrl))) {
         await setDenBootstrapConfig(bootstrapRestorePayload(previousBootstrap)).catch(() => undefined);
-        return fail("Unable to activate OpenWork Enterprise for this organization.", { grantConsumed: true, safe: true });
+        return fail(t("common.unable_to_activate_openwork_enterprise_for"), { grantConsumed: true, safe: true });
       }
       if (denOriginComparisonKey(persistedBootstrap.baseUrl) !== destinationKey) {
         await setDenBootstrapConfig(bootstrapRestorePayload(previousBootstrap)).catch(() => undefined);
@@ -286,7 +287,7 @@ export async function commitDenEnrollment(input: {
       if (needsBootstrapCommit) {
         await setDenBootstrapConfig(bootstrapRestorePayload(previousBootstrap)).catch(() => undefined);
       }
-      return fail("This sign-in was superseded by a newer attempt.", {
+      return fail(t("app.this_sign_in_was_superseded_by_a"), {
         grantConsumed: true,
         stale: true,
         publishError: false,

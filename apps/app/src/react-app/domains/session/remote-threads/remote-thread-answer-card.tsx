@@ -34,7 +34,7 @@ function approvalDescription({ title, detail, command }: Permission): ApprovalDe
     const fields = approvalObject(payload)
     const parsed = computerToolCallSchema.safeParse(fields?.call)
     if (typeof fields?.computer !== "string" || !fields.computer.trim() || !parsed.success) {
-      return { title: "Computer action could not be verified", incomplete: true, details: [{ label: "Reported action", value: payload }] }
+      return { title: t("session.computer_action_could_not_be_verified"), incomplete: true, details: [{ label: t("session.reported_action"), value: payload }] }
     }
     const { computer } = fields
     const call = parsed.data
@@ -44,7 +44,7 @@ function approvalDescription({ title, detail, command }: Permission): ApprovalDe
     return {
       title: computerApprovalTitle(call.tool, computer, path),
       incomplete: clipped || !matched,
-      details: [{ label: "Computer", value: computer }, { label: call.tool === "shell" ? "Working folder" : "Path", value: path }, ...computerArguments(call)],
+      details: [{ label: t("composer.computer_type_desktop"), value: computer }, { label: call.tool === "shell" ? t("settings.devices.folder") : t("session.permission_detail_path"), value: path }, ...computerArguments(call)],
     }
   }
 
@@ -56,37 +56,37 @@ function approvalDescription({ title, detail, command }: Permission): ApprovalDe
     title: computerApprovalTitle(tool, computer, path),
     incomplete: clipped || !legacyScope || path.includes(": /shared") || Boolean(inputs) || !hasLegacyInputs,
     details: [
-      ...(legacyScope ? [{ label: "Computer", value: computer }, { label: tool === "shell" ? "Working folder" : "Path", value: path }]
-        : detail ? [{ label: "Reported scope", value: detail }] : []),
-      ...(command ? [{ label: "Command", value: command }] : []),
+      ...(legacyScope ? [{ label: t("composer.computer_type_desktop"), value: computer }, { label: tool === "shell" ? t("settings.devices.folder") : t("session.permission_detail_path"), value: path }]
+        : detail ? [{ label: t("session.reported_scope"), value: detail }] : []),
+      ...(command ? [{ label: t("extensions.badge_command"), value: command }] : []),
     ],
   }
 }
 
 function computerApprovalTitle(tool: ComputerToolCall["tool"], computer: string, path: string) {
   const file = approvalPreview(path.split("/").at(-1) || path)
-  const target = computer ? ` on ${approvalPreview(computer)}` : ""
+  const target = computer ? ` ${t("session.on_2", { approval_preview: approvalPreview(computer) })}` : ""
   switch (tool) {
-    case "shell": return `Run a shell command${path ? ` in ${file}` : ""}${target}? It can change files.`
-    case "read": return `Let the agent read ${file}${target}?`
-    case "write": return `Write ${file}${target}? This can overwrite existing content.`
-    case "edit": return `Replace text in ${file}${target}? This changes the file.`
-    case "glob": return `Let the agent find matching file names in ${file}${target}?`
-    case "grep": return `Let the agent search file contents in ${file}${target}?`
+    case "shell": return (path ? t("session.run_a_shell_command_in_it_can", { file, target }) : t("session.run_a_shell_command_it_can_change", { target }))
+    case "read": return t("session.let_the_agent_read", { file, target })
+    case "write": return t("session.write_this_can_overwrite_existing_content", { file, target })
+    case "edit": return t("session.replace_text_in_this_changes_the_file", { file, target })
+    case "glob": return t("session.let_the_agent_find_matching_file_names_2", { file, target })
+    case "grep": return t("session.let_the_agent_search_file_contents_in_2", { file, target })
   }
 }
 
 function computerArguments(call: ComputerToolCall): ApprovalDescription["details"] {
   const field = (label: string, value: string | number | boolean | undefined) =>
-    value === undefined ? [] : [{ label, value: typeof value === "boolean" ? value ? "Yes" : "No" : String(value) }]
+    value === undefined ? [] : [{ label, value: typeof value === "boolean" ? value ? t("connect.diagnostics_yes") : t("connect.diagnostics_no") : String(value) }]
   switch (call.tool) {
-    case "shell": return [{ label: "Command", value: call.input.command }, ...field("Time limit (ms)", call.input.timeoutMs)]
-    case "read": return [...field("Start line", call.input.offset), ...field("Line limit", call.input.limit)]
-    case "write": return [{ label: "New file contents", value: call.input.content }]
-    case "edit": return [{ label: "Find text", value: call.input.oldString }, { label: "Replace with", value: call.input.newString }, ...field("Replace all matches", call.input.replaceAll)]
-    case "glob": return [{ label: "File name pattern", value: call.input.pattern }, ...field("Include hidden files", call.input.hidden), ...field("Result limit", call.input.limit)]
-    case "grep": return [{ label: "Search pattern", value: call.input.pattern }, ...field("Match literal text", call.input.literal),
-      ...field("Include files matching", call.input.include), ...field("Match case", call.input.caseSensitive), ...field("Result limit", call.input.limit)]
+    case "shell": return [{ label: t("extensions.badge_command"), value: call.input.command }, ...field(t("session.time_limit_ms"), call.input.timeoutMs)]
+    case "read": return [...field(t("session.start_line"), call.input.offset), ...field(t("session.line_limit"), call.input.limit)]
+    case "write": return [{ label: t("session.new_file_contents"), value: call.input.content }]
+    case "edit": return [{ label: t("session.find_text"), value: call.input.oldString }, { label: t("session.replace_with"), value: call.input.newString }, ...field(t("session.replace_all_matches"), call.input.replaceAll)]
+    case "glob": return [{ label: t("session.file_name_pattern"), value: call.input.pattern }, ...field(t("session.include_hidden_files"), call.input.hidden), ...field(t("session.result_limit"), call.input.limit)]
+    case "grep": return [{ label: t("session.search_pattern"), value: call.input.pattern }, ...field(t("session.match_literal_text"), call.input.literal),
+      ...field(t("session.include_files_matching"), call.input.include), ...field(t("session.match_case"), call.input.caseSensitive), ...field(t("session.result_limit"), call.input.limit)]
   }
 }
 
@@ -120,7 +120,7 @@ function CloudRequestApproval({ pending, description, attempt, onAnswer }: {
         icon={incomplete ? <Lock strokeWidth={1.5} /> : external ? <ShieldAlert className="text-amber-11" strokeWidth={1.5} /> : <ShieldCheck strokeWidth={1.5} />}
         title={<span id={titleId} className="wrap-anywhere">{title}</span>}
         actions={phase === "sending" ? (
-          <span role="status" className="text-xs text-muted-foreground">Sending decision…</span>
+          <span role="status" className="text-xs text-muted-foreground">{t("session.sending_decision")}</span>
         ) : phase === "sent" && answer ? (
           <span role="status" className="text-xs text-muted-foreground" data-remote-answer-receipt={requestId}>
             {t(answer.decision === "once" ? "session.remote_answer_allowed" : "session.remote_answer_denied")}
@@ -134,10 +134,10 @@ function CloudRequestApproval({ pending, description, attempt, onAnswer }: {
           <ComposerApprovalActions disabled={blocked} onDeny={() => void decide("reject")} onAllowOnce={() => void decide("once")} />
         )}
       >
-        {incomplete ? <p>The full action isn’t available. Ask for a shorter or more specific request.</p> : null}
+        {incomplete ? <p>{t("session.the_full_action_isnt_available_ask_for")}</p> : null}
         <ApprovalRequestDetails details={details} />
         {failure ? <p role="alert" data-remote-answer-error="" className="wrap-anywhere text-destructive">{failure.message}</p> : null}
-        {phase === "sent" && attempt?.expired ? <p role="status">Still waiting for the chat to continue.</p> : null}
+        {phase === "sent" && attempt?.expired ? <p role="status">{t("session.still_waiting_for_the_chat_to_continue")}</p> : null}
       </ComposerApprovalHeader>
     </ComposerApprovalPanel>
   )

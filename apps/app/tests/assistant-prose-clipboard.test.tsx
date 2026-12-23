@@ -215,10 +215,10 @@ describe("real markdown renderer integration", () => {
   });
 
   test("real rendered runnable shell code block omits Run, Wrap and Copy buttons", async () => {
-    const { CODE_RUN_BUTTON_HTML, renderMarkdownHtml } = await import("../src/components/markdown/markdown-primitive");
+    const { codeRunButtonHtml, renderMarkdownHtml } = await import("../src/components/markdown/markdown-primitive");
     const root = prose(renderMarkdownHtml('Execute this:\n\n```bash\necho "hello world"\n```\n\nFinished.'));
     const codeBlock = root.querySelector("[data-openwork-code-run]")!;
-    codeBlock.insertAdjacentHTML("afterbegin", CODE_RUN_BUTTON_HTML);
+    codeBlock.insertAdjacentHTML("afterbegin", codeRunButtonHtml());
     expect(root.querySelector("button[data-openwork-code-run-button]")).not.toBeNull();
 
     const data = serializeAssistantProseRange(root, all(root));

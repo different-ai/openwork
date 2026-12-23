@@ -497,7 +497,7 @@ function DocxPageSheet({
   return (
     <div
       data-docx-page={page.index + 1}
-      aria-label={`Page ${page.index + 1}`}
+      aria-label={t("session.page", { index: page.index + 1 })}
       className="mx-auto overflow-hidden rounded-lg bg-white shadow-[0_1px_3px_rgba(0,0,0,0.08),0_1px_2px_rgba(0,0,0,0.04)] ring-1 ring-black/5"
       style={{
         width: scaledWidth !== undefined ? `${scaledWidth}px` : "100%",
@@ -570,7 +570,7 @@ function DocxPageSheet({
         {page.footnotes.length > 0 ? (
           <section
             data-docx-footnotes=""
-            aria-label="Footnotes"
+            aria-label={t("session.footnotes")}
             style={{
               paddingTop: "8px",
               paddingRight: `${page.marginRight.toFixed(1)}px`,
@@ -697,7 +697,7 @@ export function ArtifactDocxPreview({ bytes }: { bytes: ArrayBuffer }) {
           <li key={page.index} className="flex flex-col gap-1.5">
             {showPageLabels ? (
               <div className="flex items-center justify-between px-0.5 text-xs tabular-nums text-muted-foreground">
-                <span>Page {page.index + 1}</span>
+                <span>{t("session.page", { index: page.index + 1 })}</span>
               </div>
             ) : null}
             <DocxPageSheet

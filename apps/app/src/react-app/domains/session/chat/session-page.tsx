@@ -387,12 +387,12 @@ function UnavailableWorkbenchPane(props: {
     >
       <div className="flex max-w-sm flex-col gap-3 text-center">
         <div>
-          <h2 className="text-sm font-medium text-foreground">{props.workspaceTitle} is unavailable</h2>
+          <h2 className="text-sm font-medium text-foreground">{t("session.is_unavailable", { workspace_title: props.workspaceTitle })}</h2>
           <p className="mt-1 text-xs leading-5 text-muted-foreground">{props.message}</p>
         </div>
         <div className="flex justify-center gap-2">
-          <Button variant="outline" size="sm" onClick={props.onRetry}>Retry connection</Button>
-          <Button variant="ghost" size="sm" onClick={props.onClose}>Close pane</Button>
+          <Button variant="outline" size="sm" onClick={props.onRetry}>{t("session.retry_connection")}</Button>
+          <Button variant="ghost" size="sm" onClick={props.onClose}>{t("session_management.close_side_pane")}</Button>
         </div>
       </div>
     </div>
@@ -817,7 +817,7 @@ export function SessionPage(props: SessionPageProps) {
       if (isElectronRuntime()) {
         if (options?.external) {
           void openDesktopUrl(url).catch((error: unknown) => {
-            toast.error(error instanceof Error ? error.message : "Could not open this link.");
+            toast.error(error instanceof Error ? error.message : t("session.could_not_open_this_link"));
           });
           return;
         }
@@ -1095,7 +1095,7 @@ export function SessionPage(props: SessionPageProps) {
   const showSelectedWorkspaceError = Boolean(selectedWorkspaceErrorMessage);
   const selectedWorkspaceErrorTitle = isOpencodeConfigErrorMessage(selectedWorkspaceErrorMessage)
     ? selectedWorkspaceErrorMessage
-    : "OpenCode unavailable";
+    : t("session.opencode_unavailable");
 
   const reactSessionBaseUrl = props.opencodeBaseUrl?.trim() ?? "";
   const reactSessionToken =
@@ -1133,7 +1133,7 @@ export function SessionPage(props: SessionPageProps) {
         status: "unavailable",
         workspaceId: pane.workspaceId,
         workspaceTitle: paneWorkspaceTitle,
-        message: "This workspace does not have a connected runtime.",
+        message: t("session.this_workspace_does_not_have_a_connected"),
       };
     }
     if (
@@ -1162,7 +1162,7 @@ export function SessionPage(props: SessionPageProps) {
       status: "unavailable",
       workspaceId: pane.workspaceId,
       workspaceTitle: paneWorkspaceTitle,
-      message: selectedWorkspaceErrorMessage || "This workspace is disconnected.",
+      message: selectedWorkspaceErrorMessage || t("session.this_workspace_is_disconnected"),
     };
   };
   const splitPaneRuntime = splitSession ? paneRuntimeFor(splitSession) : null;
@@ -1170,12 +1170,12 @@ export function SessionPage(props: SessionPageProps) {
     ? narrowPane === "split" && splitSession ? [splitSession] : []
     : sidePanes;
   const narrowPaneOptions = useMemo<NarrowPaneOption[]>(() => {
-    const options: NarrowPaneOption[] = [{ id: "chat", label: "Chat" }];
+    const options: NarrowPaneOption[] = [{ id: "chat", label: t("extensions.detail_chat") }];
     if (splitSession) options.push({ id: "split", label: t("session_management.split_view") });
     if (sidePanelOpen) {
       options.push({
         id: "panel",
-        label: activeSidePanel === "extensions" ? "Extensions" : "Tools",
+        label: activeSidePanel === "extensions" ? t("session.extensions") : t("settings.tools_section_title"),
       });
     }
     return options;
@@ -1643,7 +1643,7 @@ export function SessionPage(props: SessionPageProps) {
     <div className={cn("flex h-full min-h-0 flex-col", !flatPanes && "bg-background")}>
       {flatPanes ? (
         <div data-panel-titlebar className="window-titlebar flex shrink-0 items-center justify-end px-2 electron:titlebar-drag">
-          <Button variant="ghost" size="icon-sm" className="rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground titlebar-no-drag" aria-label="Close side panel" title="Close side panel" onClick={closeRightPane}>
+          <Button variant="ghost" size="icon-sm" className="rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground titlebar-no-drag" aria-label={t("common.close_side_panel")} title={t("common.close_side_panel")} onClick={closeRightPane}>
             <PanelRight size={16} />
           </Button>
         </div>
@@ -1706,7 +1706,7 @@ export function SessionPage(props: SessionPageProps) {
                         size="sm"
                         className="h-6 shrink-0 cursor-pointer gap-1 rounded-lg px-1.5 text-[12px] text-gray-10 transition-colors hover:bg-muted hover:text-foreground titlebar-no-drag"
                         data-parent-session-back={parentSessionLink.sessionId}
-                        aria-label={`Back to ${parentSessionLink.title || "parent chat"}`}
+                        aria-label={t("session.remote_task_back_to", { title: parentSessionLink.title || t("session.parent_chat") })}
                         onClick={returnFromChild}
                       >
                         <ArrowLeft size={14} />
@@ -1716,7 +1716,7 @@ export function SessionPage(props: SessionPageProps) {
                       </Button>
                     }
                   />
-                  <TooltipContent>Back to parent chat</TooltipContent>
+                  <TooltipContent>{t("session.back_to_parent_chat")}</TooltipContent>
                 </Tooltip>
               ) : null}
               {props.primaryHeader && !hasMainContentTakeover ? null : <extensions.HeaderTitle
@@ -1726,7 +1726,7 @@ export function SessionPage(props: SessionPageProps) {
                 {projectPage && !props.primaryTitle && !props.mainContentTitle && !showWorkspaceSetupEmptyState ? (
                   <h1 data-session-header-title className="truncate text-[13px] font-medium text-dls-text">{projectPage.name}</h1>
                 ) : compactHeaderTitle ? (
-                  <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1 text-[13px] titlebar-no-drag" data-session-header-workspace={workspaceName}>
+                  <nav aria-label={t("common.breadcrumb")} className="flex min-w-0 items-center gap-1 text-[13px] titlebar-no-drag" data-session-header-workspace={workspaceName}>
                     <span className="max-w-40 shrink-0 truncate px-1 text-dls-secondary">{projectCrumb}</span>
                     <span aria-hidden="true" className="text-dls-secondary/50">/</span>
                     {!showSessionHeaderFind && !props.currentSessionMenuActions ? (
@@ -1860,7 +1860,7 @@ export function SessionPage(props: SessionPageProps) {
                       variant="ghost"
                       size="icon-sm"
                       className="rounded-xl text-gray-10 transition-colors hover:bg-muted hover:text-foreground lg:hidden"
-                      aria-label="More actions"
+                      aria-label={t("session.more_actions")}
                     >
                       <MoreHorizontal size={18} />
                     </Button>
@@ -1888,7 +1888,7 @@ export function SessionPage(props: SessionPageProps) {
                   ) : null}
                   <DropdownMenuItem onClick={openArtifactRailPane}>
                     <FileText className="size-4" />
-                    Files{artifactTargetCount > 0 ? ` (${artifactTargetCount})` : ""}
+                    {artifactTargetCount > 0 ? t("session.files_3", { artifact_target_count: artifactTargetCount }) : t("composer.plus_files")}
                   </DropdownMenuItem>
                   {showCloudSignIn ? (
                     <DropdownMenuItem onClick={openCloudSignIn}>
@@ -1912,7 +1912,7 @@ export function SessionPage(props: SessionPageProps) {
                         "hidden rounded-xl text-gray-10 transition-colors hover:bg-muted hover:text-foreground lg:inline-flex",
                         sidePanelOpen && "bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary",
                       )}
-                      aria-label={sidePanelOpen ? "Close side panel" : "Open side panel"}
+                      aria-label={sidePanelOpen ? t("common.close_side_panel") : t("session.open_side_panel")}
                       aria-pressed={sidePanelOpen}
                       onClick={() => {
                         if (sidePanelOpen) {
@@ -1926,7 +1926,7 @@ export function SessionPage(props: SessionPageProps) {
                     </Button>
                   }
                 />
-                <TooltipContent>{sidePanelOpen ? "Close side panel" : "Open side panel"}</TooltipContent>
+                <TooltipContent>{sidePanelOpen ? t("common.close_side_panel") : t("session.open_side_panel")}</TooltipContent>
               </Tooltip>
               )}
             </div>}
@@ -2240,7 +2240,7 @@ export function SessionPage(props: SessionPageProps) {
                   {props.notFoundMessage ? (
                     <div className="px-6 py-16 text-center">
                       <div className="mx-auto max-w-md rounded-2xl border border-dls-border bg-dls-card px-5 py-6 shadow-[var(--dls-card-shadow)]">
-                        <h3 className="text-base font-medium text-dls-text">Workspace or session not found</h3>
+                        <h3 className="text-base font-medium text-dls-text">{t("session.workspace_or_session_not_found")}</h3>
                         <p className="mt-2 text-sm leading-6 text-dls-secondary">{props.notFoundMessage}</p>
                       </div>
                     </div>
@@ -2309,7 +2309,7 @@ export function SessionPage(props: SessionPageProps) {
             </ResizablePanel>
               {sidePanelOpen && !isMobile ? (
               <>
-                <ResizableHandle withHandle aria-label="Resize side panel" className={cn("hidden bg-transparent transition-colors hover:bg-border focus-visible:bg-border lg:flex [&>div]:opacity-0 [&>div]:transition-opacity hover:[&>div]:opacity-100 focus-visible:[&>div]:opacity-100", flatPanes && "lg:w-0")} />
+                <ResizableHandle withHandle aria-label={t("session.resize_side_panel")} className={cn("hidden bg-transparent transition-colors hover:bg-border focus-visible:bg-border lg:flex [&>div]:opacity-0 [&>div]:transition-opacity hover:[&>div]:opacity-100 focus-visible:[&>div]:opacity-100", flatPanes && "lg:w-0")} />
                 <ResizablePanel
                   panelRef={browserPanelRef}
                   defaultSize={`${extensionSidePane
@@ -2343,8 +2343,8 @@ export function SessionPage(props: SessionPageProps) {
                   browserRailActive && "bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary",
                 )}
                 onClick={openBrowserRailPane}
-                title="Browser"
-                aria-label="Browser"
+                title={t("settings.browser_title")}
+                aria-label={t("settings.browser_title")}
                 aria-pressed={browserRailActive}
               >
                 <Globe size={15} />
@@ -2358,8 +2358,8 @@ export function SessionPage(props: SessionPageProps) {
                 filesRailActive && "bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary",
               )}
               onClick={filesRailActive ? closeRightPane : openArtifactRailPane}
-              title={`Files (${artifactTargetCount})`}
-              aria-label={`Files (${artifactTargetCount})`}
+              title={t("session.files_3", { artifact_target_count: artifactTargetCount })}
+              aria-label={t("session.files_3", { artifact_target_count: artifactTargetCount })}
               aria-pressed={filesRailActive}
             >
               <FileText size={15} />

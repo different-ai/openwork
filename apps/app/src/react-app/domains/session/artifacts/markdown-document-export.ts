@@ -1,3 +1,4 @@
+import { t } from "@/i18n";
 const passiveDocumentTags = new Set([
   "a", "article", "b", "blockquote", "br", "caption", "code", "dd", "del", "div", "dl", "dt", "em", "figcaption",
   "figure", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "i", "kbd", "li", "ol", "p", "pre", "s", "section",
@@ -104,7 +105,7 @@ export function printMarkdownDocument(preview: HTMLElement, title: string): void
     const printWindow = frame.contentWindow;
     const printDocument = frame.contentDocument;
     if (!printWindow || printWindow === doc.defaultView || !printDocument || typeof printWindow.print !== "function") {
-      throw new Error("Document printing is unavailable in this browser.");
+      throw new Error(t("session.document_printing_is_unavailable_in_this"));
     }
     const style = printDocument.createElement("style");
     style.textContent = printStyles;

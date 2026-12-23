@@ -117,7 +117,7 @@ export function useSessionArchive(input: {
     return () => {
       mounted.current = false;
       undoNavigation.current = null;
-      if (activeController.current) activeController.current.abort(new Error("Archive cancelled because the view closed."));
+      if (activeController.current) activeController.current.abort(new Error(t("session.archive_cancelled_because_the_view_closed")));
       else {
         pending.current?.(settle("cancelled"));
         pending.current = null;
@@ -134,7 +134,7 @@ export function useSessionArchive(input: {
   function refreshSessions(workspaceId: string) {
     if (!mounted.current) return;
     void current.current.input.reloadWorkspaceSessions(workspaceId).catch(error => {
-      if (mounted.current) toast.error("Could not refresh sessions", { description: String(error) });
+      if (mounted.current) toast.error(t("session.could_not_refresh_sessions"), { description: String(error) });
     });
   }
 
@@ -169,7 +169,7 @@ export function useSessionArchive(input: {
       busy.current = false;
     }
     void Promise.all([...new Set([workspace.id, endpoint.workspaceId])].map(id => applySessionArchived(id, sessionId, false))).catch(error => {
-      if (mounted.current) toast.error("Could not refresh sessions", { description: String(error) });
+      if (mounted.current) toast.error(t("session.could_not_refresh_sessions"), { description: String(error) });
     });
     refreshSessions(workspace.id);
     if (announce && mounted.current) showUndo(target, false);
@@ -226,7 +226,7 @@ export function useSessionArchive(input: {
     activeController.current = controller;
     const budgetMs = request?.refuseWorking ? 3_500 : 15_000;
     const deadline = Date.now() + budgetMs;
-    const timeout = () => controller.abort(new Error("Archive operation timed out before it could be confirmed."));
+    const timeout = () => controller.abort(new Error(t("session.archive_operation_timed_out_before_it_could")));
     const timer = setTimeout(timeout, budgetMs);
     const signal = request?.signal ? AbortSignal.any([controller.signal, request.signal]) : controller.signal;
     const options = { signal };
@@ -411,9 +411,9 @@ export function useSessionArchive(input: {
       const remaining = await bounded(readWorking());
       if (remaining.length) {
         if (!confirmed) { askUser(); return; }
-        throw new Error("A task, approval, or message acceptance is still unresolved. Retry Stop when it can be verified.");
+        throw new Error(t("session.a_task_approval_or_message_acceptance_is"));
       }
-      if ((await bounded(readTree())).some(id => !ids.includes(id))) throw new Error("A new subtask appeared. Try again to include it.");
+      if ((await bounded(readTree())).some(id => !ids.includes(id))) throw new Error(t("session.a_new_subtask_appeared_try_again_to"));
       checkDeadline();
       for (const id of ids) cancelLocal(id);
       checkDeadline();
@@ -459,7 +459,7 @@ export function useSessionArchive(input: {
       const cause = error instanceof Error ? error.message : String(error);
       const unresolvedPatch = !archived && (patch ?? childPatchInFlight);
       const message = unresolvedPatch
-        ? `Archive outcome is unknown. The request may have been applied; check the session before retrying. ${cause}`
+        ? t("session.archive_outcome_is_unknown_the_request_may", { cause })
         : cause;
       const outcome: ArchiveSessionOutcome = archived ? settle("done") : {
         kind: unresolvedPatch ? "archive_outcome_unknown" : "verification_failed", message,
@@ -469,11 +469,11 @@ export function useSessionArchive(input: {
         void unresolvedPatch.then(() => refreshSessions(workspace.id), () => {});
       }
       if (mounted.current && confirmed && !archived && !archivedSideChats.length) {
-        setError(unresolvedPatch ? message : `The session has not been archived. ${message}`);
+        setError(unresolvedPatch ? message : t("session.the_session_has_not_been_archived", { message }));
         pending.current?.(outcome);
         pending.current = null;
       } else {
-        if (mounted.current) toast.error(archived ? "Could not refresh sessions" : t("session_management.archive_failed"), { description: message });
+        if (mounted.current) toast.error(archived ? t("session.could_not_refresh_sessions") : t("session_management.archive_failed"), { description: message });
         closeDialog(outcome);
       }
     } finally {
@@ -515,9 +515,9 @@ export function useSessionArchive(input: {
     const input = current.current.input;
     const workspace = input.workspaces.find(workspace => (!workspaceId || workspace.id === workspaceId)
       && input.sessionsByWorkspaceId[workspace.id]?.some(session => session.id === sessionId));
-    if (!workspace) return { error: "Session was not found in the current session list" };
+    if (!workspace) return { error: t("session.session_was_not_found_in_the_current") };
     const endpoint = input.endpointForSessionWorkspace(workspace);
-    if (!endpoint) return { error: "The session's workspace is not connected." };
+    if (!endpoint) return { error: t("session.the_sessions_workspace_is_not_connected") };
     const title = input.sessionsByWorkspaceId[workspace.id]?.find(session => session.id === sessionId)?.title?.trim() || t("session.default_title");
     const requester = options?.requester?.sessionId.trim();
     const requestedBy = requester ? { sessionId: requester, title: sessionTitle(requester) } : null;
@@ -528,7 +528,7 @@ export function useSessionArchive(input: {
   }
 
   function archiveSessionInWorkspace(workspaceId: string, sessionId: string, archived: boolean): Promise<ArchiveSessionOutcome> {
-    if (!workspaceId) return Promise.resolve({ kind: "verification_failed", message: "The session's workspace is missing." });
+    if (!workspaceId) return Promise.resolve({ kind: "verification_failed", message: t("session.the_sessions_workspace_is_missing") });
     return archiveOwnedSession(sessionId, archived, undefined, workspaceId);
   }
 

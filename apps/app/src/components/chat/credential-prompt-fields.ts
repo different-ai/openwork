@@ -1,5 +1,6 @@
 import { isJsonSecret, isPlainSecret } from "@openwork/ui/secret-input"
 import type { CredentialPromptTarget } from "@openwork/types/den/credential-prompt"
+import { t } from "@/i18n"
 
 export type PromptField = {
   id: string
@@ -9,15 +10,15 @@ export type PromptField = {
 }
 
 export function promptFields(target: CredentialPromptTarget): PromptField[] {
-  if (target.type !== "gateway_provider_credential") return [{ id: "apiKey", label: "API key", kind: "secret" }]
+  if (target.type !== "gateway_provider_credential") return [{ id: "apiKey", label: t("extensions.add_mcp_api_key_label"), kind: "secret" }]
   if (target.credentialKind === "aws_keys") {
     return [
-      { id: "accessKeyId", label: "Access key ID", kind: "identifier" },
-      { id: "secretAccessKey", label: "Secret access key", kind: "secret" },
-      { id: "sessionToken", label: "Session token (optional)", kind: "secret", optional: true },
+      { id: "accessKeyId", label: t("chat.access_key_id"), kind: "identifier" },
+      { id: "secretAccessKey", label: t("chat.secret_access_key"), kind: "secret" },
+      { id: "sessionToken", label: t("chat.session_token_optional"), kind: "secret", optional: true },
     ]
   }
-  if (target.credentialKind === "gcp_service_account") return [{ id: "serviceAccount", label: "Service account key (JSON)", kind: "json" }]
+  if (target.credentialKind === "gcp_service_account") return [{ id: "serviceAccount", label: t("chat.service_account_key_json"), kind: "json" }]
   return (target.envNames ?? []).map((name) => ({ id: name, label: name, kind: "secret", optional: true }))
 }
 
@@ -25,17 +26,17 @@ export function promptFieldsProblem(target: CredentialPromptTarget, values: Reco
   const fields = promptFields(target)
   if (target.type === "gateway_provider_credential" && target.credentialKind === "api_key_map") {
     const entered = fields.filter((field) => values[field.id])
-    if (!entered.length) return "Enter at least one key."
-    return entered.every((field) => isPlainSecret(values[field.id] ?? "")) ? null : "Enter only the keys, without spaces or a prefix."
+    if (!entered.length) return t("chat.enter_at_least_one_key")
+    return entered.every((field) => isPlainSecret(values[field.id] ?? "")) ? null : t("chat.enter_only_the_keys_without_spaces_or")
   }
   for (const field of fields) {
     const value = values[field.id] ?? ""
     if (!value) {
       if (field.optional) continue
-      return `Enter the ${field.label.toLowerCase()}.`
+      return t("chat.enter_the", { label: field.label.toLowerCase() })
     }
-    if (field.kind === "json" && !isJsonSecret(value)) return "Paste the whole key file. It starts with { and ends with }."
-    if (field.kind !== "json" && !isPlainSecret(value)) return field.kind === "identifier" ? `Check the ${field.label.toLowerCase()}.` : "Enter only the key, without spaces or a prefix."
+    if (field.kind === "json" && !isJsonSecret(value)) return t("chat.paste_the_whole_key_file_it_starts")
+    if (field.kind !== "json" && !isPlainSecret(value)) return field.kind === "identifier" ? t("chat.check_the", { label: field.label.toLowerCase() }) : t("chat.enter_only_the_key_without_spaces_or")
   }
   return null
 }

@@ -244,7 +244,7 @@ class ToolMessage extends React.Component<ToolMessageProps, { failed: boolean }>
   render() {
     if (this.state.failed) {
       return (
-        <div className="text-xs text-muted-foreground">Tool step unavailable</div>
+        <div className="text-xs text-muted-foreground">{t("chat.tool_step_unavailable")}</div>
       )
     }
     return <ToolMessageInner part={this.props.part} repeat={this.props.repeat} />
@@ -344,7 +344,7 @@ const ToolMessageInner = ({ part, repeat }: ToolMessageProps) => {
       <div className="text-sm text-muted-foreground" data-tool-lifecycle="unknown">
         {part.type === "dynamic-tool" ? (
           <CapabilityCallLine part={part} connector={resolveConnectorToolIdentity(part, connectorIdentities)} statusUnknown />
-        ) : "Tool activity — status unavailable"}
+        ) : t("chat.tool_activity_status_unavailable")}
       </div>
     )
   }
@@ -556,7 +556,7 @@ export function FileMessage({ part, tone }: FileMessageProps) {
             type="button"
             variant="ghost"
             size="icon-xs"
-            aria-label={`More actions for ${title}`}
+            aria-label={t("chat.more_actions_for", { title })}
           >
             <MoreHorizontal />
           </Button>
@@ -566,13 +566,13 @@ export function FileMessage({ part, tone }: FileMessageProps) {
         {downloadUrl ? (
           <DropdownMenuItem onClick={handleDownload}>
             <Download />
-            Download
+            {t("file_actions.download")}
           </DropdownMenuItem>
         ) : null}
         {canReveal ? (
           <DropdownMenuItem onClick={handleReveal}>
             <FolderOpen />
-            Reveal in Finder
+            {t("file_actions.reveal_finder")}
           </DropdownMenuItem>
         ) : null}
       </DropdownMenuContent>
@@ -586,7 +586,7 @@ export function FileMessage({ part, tone }: FileMessageProps) {
   if (tone === "user" && revealPath && !isChatAttachmentUrl(part.url)) {
     return (
       <>
-        <button type="button" className="inline rounded-lg align-middle" onClick={() => openArtifactPath(revealPath)} title={`Open ${title} in Artifacts`} {...handlers}>
+        <button type="button" className="inline rounded-lg align-middle" onClick={() => openArtifactPath(revealPath)} title={t("chat.open_in_artifacts_2", { title })} {...handlers}>
           <ComposerBadgeChip badge={fileMentionBadge(revealPath)} className="mx-0" />
         </button>
         {renderActions(false)}
@@ -635,7 +635,7 @@ export function FileMessage({ part, tone }: FileMessageProps) {
           type="button"
           className="flex min-w-0 items-center gap-2 pe-2 text-left transition-opacity hover:opacity-80"
           onClick={() => openArtifactPath(revealPath)}
-          title={`Open ${title} in Artifacts`}
+          title={t("chat.open_in_artifacts_2", { title })}
         >
           {fileContent}
         </button>
@@ -673,11 +673,11 @@ function CopyMessageButton({ messages }: CopyMessageButtonProps) {
   }
 
   return (
-    <MessageAction tooltip={copied ? "Copied!" : "Copy"}>
+    <MessageAction tooltip={copied ? t("common.copied") : t("config.copy")}>
       <Button
         variant="ghost"
         size="icon"
-        aria-label="Copy message"
+        aria-label={t("common.copy_message")}
         onClick={() => void onCopy()}
       >
         {copied ? <Check /> : <Copy />}
@@ -1119,11 +1119,11 @@ const UserMessage = React.memo(
     const hasContent = inlineParts.length > 0
     const menuActions: MenuAction[] = []
     if (messageText) menuActions.push(
-      { type: "item", id: "copy", label: "Copy", icon: <Copy className="size-4" />, onSelect: () => navigator.clipboard.writeText(messageText) },
-      { type: "item", id: "edit", label: "Edit message", icon: <Pencil className="size-4" />, disabled: readOnly || Boolean(wall), onSelect: editMessage },
+      { type: "item", id: "copy", label: t("config.copy"), icon: <Copy className="size-4" />, onSelect: () => navigator.clipboard.writeText(messageText) },
+      { type: "item", id: "edit", label: t("chat.edit_message"), icon: <Pencil className="size-4" />, disabled: readOnly || Boolean(wall), onSelect: editMessage },
     )
     if (!wall) menuActions.push(
-      { type: "item", id: "revert", label: "Revert", icon: <Undo2 className="size-4" />, disabled: readOnly, onSelect: () => onRevertToUserMessage(message.id) },
+      { type: "item", id: "revert", label: t("session.revert_label"), icon: <Undo2 className="size-4" />, disabled: readOnly, onSelect: () => onRevertToUserMessage(message.id) },
     )
 
     return (
@@ -1186,11 +1186,11 @@ const UserMessage = React.memo(
                     <MessageTimestamp message={message} className="mr-1.5" />
                     <CopyMessageButton messages={[message]} />
                     {!readOnly && messageText ? (
-                      <MessageAction tooltip="Edit message">
+                      <MessageAction tooltip={t("chat.edit_message")}>
                         <Button
                           variant="ghost"
                           size="icon"
-                          aria-label="Edit message"
+                          aria-label={t("chat.edit_message")}
                           onClick={editMessage}
                         >
                           <Pencil />
@@ -1198,11 +1198,11 @@ const UserMessage = React.memo(
                       </MessageAction>
                     ) : null}
                     {!readOnly ? (
-                      <MessageAction tooltip="Revert">
+                      <MessageAction tooltip={t("session.revert_label")}>
                         <Button
                           variant="ghost"
                           size="icon"
-                          aria-label="Revert"
+                          aria-label={t("session.revert_label")}
                           onClick={() => onRevertToUserMessage(message.id)}
                         >
                           <Undo2 />
@@ -1236,7 +1236,7 @@ const MessageComponent = React.memo(
     const describeCommand = React.useContext(ActivityLayoutContext)?.describeCommand
     if (isSessionErrorMessage(message)) {
       return <ErrorMessage
-        error={getMessagesText([message]) || "Session failed"}
+        error={getMessagesText([message]) || t("common.session_failed")}
         presentation={sessionErrorPresentationFromUIMessage(message)}
         messageId={message.id}
       />
@@ -1286,7 +1286,7 @@ const LoadingMessage = React.memo(({ elapsedSeconds, starting, model = null }: {
     <Message className="mx-auto flex w-full max-w-3xl flex-col items-start gap-2 px-2 md:px-10">
       <div role={starting ? "status" : undefined} data-loading-message={starting ? "starting" : "working"} className="group/working py-1 text-sm text-muted-foreground">
         <span className="ow-text-shimmer tabular-nums">
-          {starting ? "Starting…" : `Working ${formatElapsedSeconds(elapsedSeconds)}`}
+          {starting ? t("chat.starting") : t("chat.working", { elapsed_seconds: formatElapsedSeconds(elapsedSeconds) })}
         </span>
         {model ? (
           <span
@@ -1332,8 +1332,7 @@ const ReconnectingMessage = React.memo(({ lastConfirmedAt }: { lastConfirmedAt: 
       >
         <WifiOff aria-hidden="true" className="size-4 shrink-0" />
         <span className="min-w-0 truncate">
-          Connection lost — reconnecting…
-          {lastConfirmedLabel ? ` · last update ${lastConfirmedLabel}` : ""}
+          {lastConfirmedLabel ? t("chat.connection_lost_reconnecting_last_update", { last_confirmed_label: lastConfirmedLabel }) : t("chat.connection_lost_reconnecting")}
         </span>
       </div>
     </Message>
@@ -1375,7 +1374,7 @@ function ErrorMessage({ error, presentation, messageId }: {
       onRetry={onRetry}
       retryTestId="session-error-resume"
       beforeRetry={remediationFirst ? <>
-        {!readOnly && display.kind === "provider-budget-exceeded" ? <Link to="/settings/usage" className={buttonVariants({ variant: "ghost", size: "xs" })}>See usage</Link> : null}
+        {!readOnly && display.kind === "provider-budget-exceeded" ? <Link to="/settings/usage" className={buttonVariants({ variant: "ghost", size: "xs" })}>{t("common.see_usage")}</Link> : null}
         {remedy}
       </> : null}
       actions={remediationFirst ? null : remedy} />
@@ -1404,23 +1403,23 @@ const RetryMessage = React.memo(({ status }: RetryMessageProps) => {
   }, [status])
 
   const info = seconds > 0
-    ? `Retrying in ${seconds}s · attempt ${status.attempt}`
-    : `Retrying · attempt ${status.attempt}`
+    ? t("chat.retrying_in_s_attempt", { seconds, attempt: status.attempt })
+    : t("chat.retrying_attempt", { attempt: status.attempt })
   const action = status.action
   const freeModelLimit = action?.reason === "free_tier_limit"
   const presentation = presentOpencodeSessionError({ name: "APIError", data: { message: status.message } })
   const reconnecting = !freeModelLimit && !action
     && ["network-unavailable", "provider-unreachable", "provider-connection-dropped"].includes(presentation.kind)
-  const progress = seconds > 0 ? `Attempt ${status.attempt}, next try in ${seconds}s` : `Attempt ${status.attempt}`
+  const progress = seconds > 0 ? t("chat.attempt_next_try_in_s", { attempt: status.attempt, seconds }) : t("chat.attempt", { attempt: status.attempt })
 
   return (
     <TaskRecovery state="retrying" testId="session-retrying"
-      title={reconnecting ? "Reconnecting to the model"
-        : `${(freeModelLimit ? "The free starter model is busy right now" : action?.title ?? presentation.title).replace(/[.!?…]+$/, "")}. Retrying…`}
-      description={freeModelLimit ? "To keep working now, connect your own model provider." : reconnecting ? progress : action?.message}
+      title={reconnecting ? t("chat.reconnecting_to_the_model")
+        : t("chat.retrying", { value: (freeModelLimit ? t("session.the_free_starter_model_is_busy_right") : action?.title ?? presentation.title).replace(/[.!?…]+$/, "") })}
+      description={freeModelLimit ? t("chat.to_keep_working_now_connect_your_own") : reconnecting ? progress : action?.message}
       technicalDetails={[info, presentation.technicalDetails].join("\n")}
       actions={freeModelLimit ? <Button variant="ghost" size="xs"
-        onClick={() => dispatchAction({ target: "settings", action: "open", section: "providers" })}>Connect a model provider</Button>
+        onClick={() => dispatchAction({ target: "settings", action: "open", section: "providers" })}>{t("common.connect_a_model_provider")}</Button>
         : action?.link ? <Button variant="ghost" size="xs" onClick={openDesktopUrl.bind(null, action.link)}>{action.label}</Button> : null} />
   )
 })
@@ -1496,6 +1495,17 @@ function needsLiveRow(part: DynamicToolUIPart, passed = false) {
     || Boolean(skillShareRequest(part) || remoteThreadFromToolPart(part) || credentialPromptCall(part))
 }
 
+function familyLabel(family: string, count: number) {
+  switch (family) {
+    case "file inspections": return t("chat.file_inspections", { count })
+    case "code searches": return t("chat.code_searches", { count })
+    case "agent calls": return t("chat.agent_call_count", { count })
+    case "skills": return t("chat.skill_count", { count })
+    case "browser actions": return t("chat.browser_action_count", { count })
+    default: return t("chat.other_action_count", { count })
+  }
+}
+
 function RoutineHistory({ steps, notices }: { steps: AnyToolPart[]; notices: UIMessageWithIndex[] }) {
   const layout = React.useContext(ActivityLayoutContext)
   const groups = new Map<string, AnyToolPart[]>()
@@ -1518,12 +1528,12 @@ function RoutineHistory({ steps, notices }: { steps: AnyToolPart[]; notices: UIM
   const rows = (entries: [string, AnyToolPart[]][]) => entries.map(([family, parts]) => {
       const key = parts[0]?.toolCallId ?? family
       if (family === "workspace" || family === "file inspections" || family === "code searches") {
-        const groupLabel = family === "workspace" ? undefined : `${parts.length} ${family}`
+        const groupLabel = family === "workspace" ? undefined : familyLabel(family, parts.length)
         return <ToolAggregateGroup key={key} messageId={key} parts={parts} groupLabel={groupLabel} className="w-full" />
       }
       const rows = parts.map(part => <ToolMessage key={part.toolCallId} part={part} />)
       if (parts.length < 3) return <React.Fragment key={key}>{rows}</React.Fragment>
-      return <HistoryFold key={family} family={family} label={`${parts.length} ${family}`}>{rows}</HistoryFold>
+      return <HistoryFold key={family} family={family} label={familyLabel(family, parts.length)}>{rows}</HistoryFold>
   })
   return <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-2 md:px-10">
     {[...rows([...groups]), notices.length > 0 && <ActivityNotices key="notices" notices={notices} />, ...rows(running)]}
@@ -1547,7 +1557,7 @@ function isActivityNotice(message: UIMessage) {
 }
 
 function noticeUpdates(count: number) {
-  return `${count} background ${count === 1 ? "update" : "updates"}`
+  return t("chat.background_updates", { count: count })
 }
 
 function ActivityNotices({ notices }: { notices: UIMessageWithIndex[] }) {
@@ -1561,8 +1571,8 @@ function ActivityNotices({ notices }: { notices: UIMessageWithIndex[] }) {
     if (agent) agents.push(<SubagentNoticeLine key={message.id} notice={agent} />)
   }
   const families: [string, string, React.ReactNode[]][] = [
-    ["background tasks", `${tasks.length} background ${tasks.length === 1 ? "task" : "tasks"} ended`, tasks],
-    ["agents", `${agents.length} ${agents.length === 1 ? "agent" : "agents"} reported back`, agents],
+    ["background tasks", t("chat.background_tasks_ended", { count: tasks.length }), tasks],
+    ["agents", t("chat.agents_reported_back", { count: agents.length }), agents],
   ]
   return <div data-activity-notices="" className="contents">
     {families.map(([family, label, rows]) => rows.length < 3
@@ -1573,10 +1583,10 @@ function ActivityNotices({ notices }: { notices: UIMessageWithIndex[] }) {
 
 function liveStepLabel(part: AnyToolPart, connectors: Parameters<typeof resolveConnectorToolIdentity>[1]): string {
   const running = isToolPartInFlight(part)
-  if (isSkillToolPart(part)) return running ? "Loading a skill" : "Used a skill"
-  if (isTodoWriteToolPart(part)) return running ? "Updating the plan" : "Updated the plan"
-  if (isLspToolPart(part)) return running ? "Checking code" : "Checked code"
-  if (part.type !== "dynamic-tool") return "Activity"
+  if (isSkillToolPart(part)) return running ? t("common.loading_a_skill") : t("chat.used_a_skill")
+  if (isTodoWriteToolPart(part)) return running ? t("common.updating_the_plan") : t("chat.updated_the_plan")
+  if (isLspToolPart(part)) return running ? t("chat.checking_code") : t("chat.checked_code")
+  if (part.type !== "dynamic-tool") return t("activity.title")
   const calls = codeModeToolCalls(part)
   if (calls) {
     const current = running && calls.findLast(isToolPartInFlight)
@@ -1588,13 +1598,26 @@ function liveStepLabel(part: AnyToolPart, connectors: Parameters<typeof resolveC
   return plainStepLabel(running ? sentence.present : sentence.past, running)
 }
 
+const GENERIC_LOOKUP_KEYS = [
+  "app.looking_up_information", "app.looked_up_information",
+  "app.looking_up_models", "app.looked_up_models",
+  "app.looking_up_available_models", "app.looked_up_available_models",
+  "app.looking_up_people_in_your_organization", "app.looked_up_people_in_your_organization",
+]
+
+function lookedUpSubject(label: string): string | null {
+  if (GENERIC_LOOKUP_KEYS.some((key) => label.startsWith(t(key)))) return null
+  const prefix = [t("app.looking_up", { names: "" }), t("app.looked_up", { names: "" })].find((text) => text && label.startsWith(text))
+  return prefix ? label.slice(prefix.length) : null
+}
+
 function plainStepLabel(label: string, running: boolean): string {
-  const artifact = /^(\w+)(?: write)? app(?: data)? · /.exec(label)?.[1]
-  if (artifact) return /^Read/.test(artifact) ? `${running ? "Reading" : "Read"} an artifact` : `${running ? "Updating" : "Updated"} an artifact`
+  const artifact = /^(\S+)(?: write)? app(?: data)? · /.exec(label)?.[1]
+  if (artifact) return [t("capability_verb.read_past"), t("capability_verb.read_present")].includes(artifact) ? (running ? t("chat.reading_an_artifact") : t("chat.read_an_artifact")) : (running ? t("chat.updating_an_artifact") : t("chat.updated_an_artifact"))
   const service = / · (.+)$/.exec(label)?.[1]
-  if (service) return `${running ? "Using" : "Used"} ${service}`
-  const looked = /^(?:Looking up|Looked up) (?!information|models|people|available)(.+)$/.exec(label)?.[1]
-  return looked ? `${running ? "Checking" : "Checked"} ${looked}` : label
+  if (service) return (running ? t("chat.using", { service }) : t("chat.used", { service }))
+  const looked = lookedUpSubject(label)
+  return looked ? (running ? t("chat.checking", { looked }) : t("chat.checked", { looked })) : label
 }
 
 function StepRun({ label: recap, current, thought, progress, count, duration, children, compact = false, live = false, standaloneTask, opened }: {
@@ -1609,8 +1632,8 @@ function StepRun({ label: recap, current, thought, progress, count, duration, ch
   }
   if (compact && live && !count) return null
   const clock = compact && live && !standaloneTask ? React.use(LiveClockContext) : null
-  const label = compact && live ? current ?? (clock ? thought ?? progress ?? "Working" : recap) : recap
-  const summary = clock ? `${label}, in progress` : compact ? [label, count, duration].filter(Boolean).join(" · ") : label
+  const label = compact && live ? current ?? (clock ? thought ?? progress ?? t("session.subagent_tracker_working_prefix") : recap) : recap
+  const summary = clock ? t("chat.in_progress", { label }) : compact ? [label, count, duration].filter(Boolean).join(" · ") : label
 
   return (
     <Collapsible open={open} onOpenChange={setOpen} className={cn("flex w-full flex-col gap-2", compact && live && "-mt-1")}>
@@ -1618,18 +1641,18 @@ function StepRun({ label: recap, current, thought, progress, count, duration, ch
         <CollapsibleTrigger
           className={cn("group flex min-h-6 min-w-0 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground transition-colors hover:text-foreground", compact && "w-fit max-w-full gap-1.5 text-sm focus-visible:outline-offset-2 motion-reduce:transition-none")}
           data-compact-live={clock ? "" : undefined}
-          aria-label={`${summary}${!compact && count ? `, ${count}` : ""}. ${open ? "Hide steps" : "Show steps"}`}
+          aria-label={(!compact && count ? (open ? t("chat.hide_steps_2", { summary, total: count }) : t("chat.show_steps_2", { summary, total: count })) : (open ? t("chat.hide_steps_3", { summary }) : t("chat.show_steps_3", { summary })))}
           data-testid={live ? "live-work-rail" : "completed-work-rail"}
           onClick={() => { if (compact && !open) markFeatureUsed("compactChatActivity") }}
         >
           {compact ? <>
-            {clock && <DotMatrixLoader label="Working" aria-hidden="true" className="size-3 text-muted-foreground" />}
+            {clock && <DotMatrixLoader label={t("session.subagent_tracker_working_prefix")} aria-hidden="true" className="size-3 text-muted-foreground" />}
             <span data-activity-label="" className={cn("min-w-0 text-start wrap-anywhere leading-5", clock && "truncate ow-text-shimmer")}>{label}</span>
             {clock && <span role="timer" aria-live="off" title={clock.model?.label} className="shrink-0 tabular-nums text-muted-foreground/80">{formatElapsedSeconds(clock.elapsed)}</span>}
           </> : <span className="text-start">{summary}</span>}
           <TrailingChevron open={open} />
         </CollapsibleTrigger>
-        {compact && <span role="status" className="sr-only">{clock ? "Working" : ""}</span>}
+        {compact && <span role="status" className="sr-only">{clock ? t("session.subagent_tracker_working_prefix") : ""}</span>}
       </div>
       <CollapsibleContent className="h-(--collapsible-panel-height) overflow-hidden transition-[height,opacity] duration-200 ease-out data-starting-style:h-0 data-ending-style:h-0 data-starting-style:opacity-0 data-ending-style:opacity-0 motion-reduce:transition-none [&[hidden]:not([hidden='until-found'])]:hidden">
         <div className={compact ? "relative mx-auto max-w-3xl space-y-2 ps-4 text-sm text-muted-foreground before:absolute before:inset-y-0 before:start-2 before:w-px before:bg-foreground/10 md:before:start-10 [&_[data-tool-icon]]:hidden [&_[data-text-rail-mark]]:hidden [&_[data-text-step]>span]:text-inherit [&_[data-text-group-summary]_span]:text-inherit" : "contents"}>
@@ -1776,10 +1799,10 @@ function MessageGroup({
     if (replyText) replyMenuActions.push(
       ...(portableReplyCopy
         ? portableReplyCopy.menuActions(copyRequest)
-        : [{ type: "item" as const, id: "copy", label: "Copy", icon: <Copy className="size-4" />, onSelect: () => navigator.clipboard.writeText(replyText) }]),
+        : [{ type: "item" as const, id: "copy", label: t("config.copy"), icon: <Copy className="size-4" />, onSelect: () => navigator.clipboard.writeText(replyText) }]),
     )
     if (lastRealItem && onForkAtMessage) replyMenuActions.push(
-      { type: "item", id: "branch", label: forkingMessageId === lastRealItem.message.id ? "Branching..." : "Branch in new chat", icon: <Split className="size-4 rotate-90" />, disabled: Boolean(forkingMessageId), onSelect: () => onForkAtMessage(lastRealItem.message.id) },
+      { type: "item", id: "branch", label: forkingMessageId === lastRealItem.message.id ? t("chat.branching") : t("chat.branch_in_new_chat"), icon: <Split className="size-4 rotate-90" />, disabled: Boolean(forkingMessageId), onSelect: () => onForkAtMessage(lastRealItem.message.id) },
     )
   }
   const replyModelMessage = items.findLast(item => item.message.role === "assistant" && replyModelLabel(item.message, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName))?.message
@@ -1838,7 +1861,7 @@ function MessageGroup({
       className="mx-auto flex w-full max-w-3xl flex-col px-2 empty:hidden md:px-10"
     >
       {builtMcpAppId(part) && !newestAppCalls.has(part.toolCallId)
-        ? <p className="mt-2 text-xs text-muted-foreground">This artifact has a newer version below.</p>
+        ? <p className="mt-2 text-xs text-muted-foreground">{t("chat.this_artifact_has_a_newer_version_below")}</p>
         : cloudArtifactReference(part) ? creationParts.has(part.toolCallId) ? null : <BuiltAppChatPreview part={part} />
         : builtAppSummary(part) ? null : <McpAppFrame part={part} />}
     </Message>
@@ -1869,10 +1892,10 @@ function MessageGroup({
     ) + proseReasoning.length + (isLiveGroup ? 0 : liveBundle?.count ?? 0)
   const stepRunLabel =
     stepsStartedAt !== null && stepsEndedAt !== null && stepsEndedAt > stepsStartedAt
-      ? `Worked for ${formatToolCallDuration(stepsEndedAt - stepsStartedAt)}`
+      ? t("chat.worked_for", { steps_ended_at: formatToolCallDuration(stepsEndedAt - stepsStartedAt) })
       : stepRowCount === 1
-        ? "1 step"
-        : `${stepRowCount} steps`
+        ? t("chat.1_step")
+        : t("chat.steps", { step_row_count: stepRowCount })
   const collapseSteps =
     !isLiveGroup && (stepItems.length > 0 || Boolean(liveBundle?.count)) && stepRowCount >= COLLAPSED_STEP_RUN_MIN_ROWS
     && !stepsNeedAttention(stepItems, connectionCardParts, turnAnswered(proseItems))
@@ -1883,9 +1906,9 @@ function MessageGroup({
   const pinnedProposals = collectAutomationProposals(items, Boolean(renderAgentProposal))
   const pinnedProposalIds = pinnedProposals.length > 0 ? new Set(pinnedProposals.map((part) => part.toolCallId)) : NO_PINNED_PROPOSALS
   const replyStartedAt = stepsStartedAt ?? (lastRealItem ? getMessageCreated(lastRealItem.message) : null)
-  const stepCountLabel = stepRowCount ? `${stepRowCount} ${stepRowCount === 1 ? "step" : "steps"}` : null
+  const stepCountLabel = stepRowCount ? t("chat.steps_2", { count: stepRowCount }) : null
   const replyWorkedLabel = replyStartedAt !== null && stepsEndedAt !== null && stepsEndedAt > replyStartedAt
-    ? `Worked for ${formatToolCallDuration(stepsEndedAt - replyStartedAt)}`
+    ? t("chat.worked_for", { steps_ended_at: formatToolCallDuration(stepsEndedAt - replyStartedAt) })
     : null
   const replySummaryLabel = replyWorkedLabel
     ? `${replyWorkedLabel}${stepCountLabel ? ` · ${stepCountLabel}` : ""}`
@@ -1967,7 +1990,7 @@ function MessageGroup({
       compact={Boolean(layout)} opened={rowOpened}
       label={liveBundle?.label ?? (resolvedReplyModel ? replyWorkedLabel : null) ?? stepRunLabel}
       duration={liveBundle?.label ? replyWorkedLabel : null}
-      count={liveBundle?.label || ((resolvedReplyModel ? replyWorkedLabel : null) ?? stepRunLabel).startsWith("Worked for") ? stepCountLabel : null}
+      count={liveBundle?.label || ((resolvedReplyModel ? replyWorkedLabel : null) ?? stepRunLabel).startsWith(t("chat.worked_for", { steps_ended_at: "" })) ? stepCountLabel : null}
     >
       <div className="flex flex-col gap-2">
         {liveBundle && (liveBundle.steps.length > 0 || currentNotices.length > 0) && <RoutineHistory steps={liveBundle.steps} notices={currentNotices} />}
@@ -2007,7 +2030,7 @@ function MessageGroup({
       >
       {mcpAppParts.filter(part => !inlineResults.has(part.toolCallId)).map(appFrame)}
       {earlier.map(({ key, bundle, notices: updates }) => {
-        const steps = bundle.count ? `${bundle.count} ${bundle.count === 1 ? "step" : "steps"}` : updates.length ? noticeUpdates(updates.length) : null
+        const steps = bundle.count ? t("chat.steps_2", { count: bundle.count }) : updates.length ? noticeUpdates(updates.length) : null
         return <React.Fragment key={key}>
           {renderItems(bundle.visible, 0, true)}
           {!bundle.count && updates.length > 0 && updates.length < 3
@@ -2041,7 +2064,7 @@ function MessageGroup({
           key="activity"
           compact live={isLiveGroup} standaloneTask={standaloneTask}
           opened={rowOpened}
-          label={liveBundle.label ?? (currentNotices.length ? noticeUpdates(currentNotices.length) : "Working")}
+          label={liveBundle.label ?? (currentNotices.length ? noticeUpdates(currentNotices.length) : t("session.subagent_tracker_working_prefix"))}
           current={liveBundle.current} thought={isLiveGroup ? layout?.latestThought(current) : undefined} progress={liveBundle.label}
           count={liveBundle.count ? `${liveBundle.count} ${liveBundle.count === 1 ? "step" : "steps"}` : currentNotices.length ? noticeUpdates(currentNotices.length) : null}
         >
@@ -2050,7 +2073,7 @@ function MessageGroup({
       ) : null}
       {layout && !isLiveGroup && getMessageStopped(lastItem.message) ? (
         <div data-turn-stopped="" className="mx-auto flex w-full max-w-3xl select-none px-2 md:px-10">
-          <div className="flex min-h-6 items-center text-xs text-muted-foreground">Stopped before it finished</div>
+          <div className="flex min-h-6 items-center text-xs text-muted-foreground">{t("chat.stopped_before_it_finished")}</div>
         </div>
       ) : null}
       {pinnedProposals.map((part) => (
@@ -2080,11 +2103,11 @@ function MessageGroup({
             {portableReplyCopy ? portableReplyCopy.renderCopyButton(copyRequest) : <CopyMessageButton messages={renderableItems.map((item) => item.message)} />}
             {lastRealItem && onForkAtMessage ? (
               <>
-                <MessageAction tooltip={forkingMessageId === lastRealItem.message.id ? "Branching..." : "Branch in new chat"}>
+                <MessageAction tooltip={forkingMessageId === lastRealItem.message.id ? t("chat.branching") : t("chat.branch_in_new_chat")}>
                   <Button
                     variant="ghost"
                     size="icon"
-                    aria-label={forkingMessageId === lastRealItem.message.id ? "Branching..." : "Branch in new chat"}
+                    aria-label={forkingMessageId === lastRealItem.message.id ? t("chat.branching") : t("chat.branch_in_new_chat")}
                     aria-busy={forkingMessageId === lastRealItem.message.id || undefined}
                     disabled={Boolean(forkingMessageId)}
                     onClick={() => onForkAtMessage(lastRealItem.message.id)}
@@ -2092,7 +2115,7 @@ function MessageGroup({
                     {forkingMessageId === lastRealItem.message.id ? <LoaderCircle className="motion-safe:animate-spin" /> : <Split className="rotate-90" />}
                   </Button>
                 </MessageAction>
-                {forkingMessageId === lastRealItem.message.id ? <span role="status" className="sr-only">Branching...</span> : null}
+                {forkingMessageId === lastRealItem.message.id ? <span role="status" className="sr-only">{t("chat.branching")}</span> : null}
               </>
             ) : null}
           </MessageActions>
@@ -2102,7 +2125,7 @@ function MessageGroup({
             data-testid="reply-model"
             className="inline-flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground dark:text-foreground/70 opacity-0 transition-opacity duration-150 ease-out motion-reduce:transition-none group-hover/message-group:opacity-100 group-focus-within/message-group:opacity-100 pointer-coarse:opacity-100"
           >
-            <span className="sr-only">Replied with </span>
+            <span className="sr-only">{t("chat.replied_with")} </span>
             {replyModelProviderId ? <span aria-hidden="true" className="flex size-3 shrink-0 items-center justify-center">
               <ProviderIcon providerId={replyModelProviderId} size={12} />
             </span> : null}
@@ -2332,7 +2355,7 @@ export function MessageList({ messages, messageIdReplacements, status, activityS
         }}
       >
         {!hideBackgroundAgentsBanner && !runActive && backgroundCount > 0 && <div data-background-agents className="mx-auto flex w-full max-w-3xl items-center gap-3 px-2 py-2 text-sm text-muted-foreground md:px-10">
-          <span>{syncDegraded ? "Background activity — reconnecting…" : `${backgroundCount} ${backgroundCount === 1 ? "agent" : "agents"} running`}</span>
+          <span>{syncDegraded ? t("chat.background_activity_reconnecting") : t("chat.agents_running", { count: backgroundCount })}</span>
           {onStopSubagentSession && !syncDegraded ? (
             <button
               type="button"
@@ -2344,7 +2367,7 @@ export function MessageList({ messages, messageIdReplacements, status, activityS
                   .finally(() => setStoppingBackground(false))
               }}
             >
-              {stoppingBackground ? "Stopping…" : backgroundCount === 1 ? "Stop" : "Stop all"}
+              {stoppingBackground ? t("composer.stopping") : backgroundCount === 1 ? t("composer.stop") : t("session.subagent_tracker_stop_all")}
             </button>
           ) : null}
         </div>}

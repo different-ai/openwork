@@ -1,6 +1,7 @@
 import type { DynamicToolUIPart } from "ai";
-import { getCapabilityCallSentence, type CapabilityCallSentence } from "./capability-call";
+import { getCapabilityCallSentence, isServiceSearch, type CapabilityCallSentence } from "./capability-call";
 import { codeModeScriptError } from "./code-mode-tools";
+import { t } from "@/i18n";
 
 export function codeModeSummary(
   calls: DynamicToolUIPart[],
@@ -16,16 +17,16 @@ export function codeModeSummary(
     options.sentence?.(call) ?? getCapabilityCallSentence(call, { connectionName: options.serviceName(call), includeQuery });
   const blocked = calls.filter((call) => call.state === "output-error" && options.isBlocked?.(call) === true);
   if (blocked.length > 0 && blocked.length === calls.filter((call) => call.state === "output-error").length) {
-    return blocked.length === 1 ? "Sharing is blocked by your organization" : `${blocked.length} actions are blocked by your organization`;
+    return blocked.length === 1 ? t("common.sharing_is_blocked_by_your_organization") : t("app.actions_are_blocked_by_your_organization", { total: blocked.length });
   }
   const failedCalls = calls.filter((call) => call.state === "output-error");
   const allFailed = !options.running && calls.length > 0 && failedCalls.length === calls.length;
   if (options.failed || allFailed) {
     const only = failedCalls.length === 1 ? failedCalls[0] : undefined;
     const failure = only ? sentenceOf(only).failure : undefined;
-    return failure ?? "Script failed";
+    return failure ?? t("app.script_failed");
   }
-  if (calls.length === 0) return options.running ? "Running a script" : "Ran a script";
+  if (calls.length === 0) return options.running ? t("app.running_a_script") : t("app.ran_a_script");
 
   const changes = calls.filter((call) => {
     const name = call.toolName.endsWith("_execute_capability") && typeof call.input === "object" && call.input !== null && "name" in call.input
@@ -49,29 +50,33 @@ export function codeModeSummary(
       const body = nested ?? args ?? (input && "body" in input && typeof input.body === "object" && input.body !== null ? input.body : null);
       if (/(?:^|_)save_issue$/.test(action)) {
         const updating = body && "id" in body && typeof body.id === "string" && body.id.length > 0;
-        const verb = updating ? (creating ? "Updating" : "Updated") : (creating ? "Creating" : "Created");
-        return `${verb} an issue${service ? ` in ${service}` : ""}`;
+        const verb = updating ? (creating ? t("common.updating") : t("app.updated")) : (creating ? t("app.creating") : t("app.created"));
+        return (service ? t("app.an_issue_in", { verb, service }) : t("app.an_issue", { verb }));
       }
       if (/(?:^|_)create_(issue|note|task|document)$/.test(action)) {
-        const subject = action.split("_").at(-1);
-        const article = subject === "issue" ? "an" : "a";
-        return `${creating ? "Creating" : "Created"} ${article} ${subject}${service ? ` in ${service}` : ""}`;
+        const kind = action.split("_").at(-1);
+        const subject = kind === "issue" ? t("app.an_issue_subject") : kind === "note" ? t("app.a_note_subject") : kind === "task" ? t("app.a_task_subject") : t("app.a_document_subject");
+        const created = `${creating ? t("app.creating") : t("app.created")} ${subject}`;
+        return service ? t("app.in", { label: created, service }) : created;
       }
-      return service && !label.includes(service) ? `${label} in ${service}` : label;
+      return service && !label.includes(service) ? t("app.in", { label, service }) : label;
     }
   }
 
   const services = [...new Set(calls.map(options.serviceName).filter((name): name is string => Boolean(name)))];
-  const names = services.length > 2 ? `${services.slice(0, 2).join(", ")} and others`
-    : services.join(" and ");
+  const names = services.length > 2 ? t("app.and_others", { services: services.slice(0, 2).join(", ") })
+    : services.length === 2 ? t("app.service_pair", { first: services[0] ?? "", second: services[1] ?? "" }) : services.join("");
   if (changes.length > 0) {
-    const verb = options.running ? "Changing" : changes.every(call => call.state === "output-error") ? "Tried to change" : "Changed";
-    return `${verb} ${names || "connected services"}`;
+    const verb = options.running ? t("app.changing") : changes.every(call => call.state === "output-error") ? t("app.tried_to_change") : t("app.changed");
+    return `${verb} ${names || t("app.connected_services")}`;
   }
-  const allSearches = calls.length > 0 && calls.every((call) =>
-    getCapabilityCallSentence(call, { includeQuery: false }).past.startsWith("Searched "));
-  if (allSearches && names) return `${options.running ? "Searching" : "Searched"} ${names}`;
-  return `${options.running ? "Looking up" : "Looked up"} ${names || "information"}`;
+  const allSearches = calls.length > 0 && calls.every((call) => {
+    const { past, service } = getCapabilityCallSentence(call, { includeQuery: false });
+    return past === t("app.searched_your_connections") || (service !== null && isServiceSearch(past, service));
+  });
+  if (allSearches && names) return (options.running ? t("app.searching", { names }) : t("app.searched", { names }));
+  if (!names) return options.running ? t("app.looking_up_information") : t("app.looked_up_information");
+  return options.running ? t("app.looking_up", { names }) : t("app.looked_up", { names });
 }
 
 export function shortFailureReason(part: DynamicToolUIPart): string | null {
@@ -80,7 +85,7 @@ export function shortFailureReason(part: DynamicToolUIPart): string | null {
 
 const DROPPED_CONNECTION = /\bECONNRESET\b|socket connection was closed unexpectedly|\bsocket hang up\b/i;
 
-export const DROPPED_CONNECTION_REASON = "The connection dropped. Trying again usually works.";
+export const DROPPED_CONNECTION_REASON = () => t("app.dropped_connection_reason");
 
 export function isDroppedConnection(errorText: string): boolean {
   return DROPPED_CONNECTION.test(errorText);
@@ -88,7 +93,7 @@ export function isDroppedConnection(errorText: string): boolean {
 
 export function shortFailureText(text: string | null | undefined): string | null {
   if (!text) return null;
-  if (isDroppedConnection(text)) return DROPPED_CONNECTION_REASON;
+  if (isDroppedConnection(text)) return DROPPED_CONNECTION_REASON();
   const first = text.replace(/\s+/g, " ").trim().split(/(?<=[.!?])\s/)[0] ?? "";
   return first.length > 90 ? `${first.slice(0, 89)}…` : first || null;
 }

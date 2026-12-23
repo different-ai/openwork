@@ -4,6 +4,7 @@ import { useCloudChatAccess, useDesktopFeature } from "../status/use-desktop-fea
 import { CloudComputerControl, type CloudDirectoryClient } from "../surface/composer/cloud-computer-control"
 import { useRemoteHelperScope } from "./use-remote-helper-scope"
 import { cloudComputerDirectory, rememberCloudComputer } from "../chat/cloud-computer-preference"
+import { t } from "@/i18n"
 
 type PickerProps = { sessionId: string; busy: boolean; unreachable: boolean }
 type PickerClient = CloudDirectoryClient & Pick<DenClient, "getCloudChatBinding" | "setCloudChatBinding">
@@ -18,7 +19,7 @@ export function useCloudChatBinding(target: BindingTarget | null) {
   return useQuery({
     queryKey: bindingKeyFor(target?.org ?? null, target?.scope ?? null, target?.sessionId ?? null),
     queryFn: ({ signal }) => {
-      if (!target) throw new Error("Cloud chat is not available.")
+      if (!target) throw new Error(t("session.cloud_chat_is_not_available"))
       return target.client.getCloudChatBinding(target.org, target.sessionId, signal)
     },
     enabled: target !== null,
@@ -58,12 +59,12 @@ export function CloudChatComputerPicker({ selection, busy, unreachable }: {
 
 function selectionError(error: unknown) {
   if (error instanceof DenApiError) {
-    if (error.code === "computer_busy") return "Wait for this turn to finish before changing computers."
-    if (error.code === "computer_offline") return "That computer is offline. Choose another computer."
-    if (error.status === 409) return "The computer selection changed or this chat is busy. Check the current selection before trying again."
-    if (error.status === 403) return "That computer is no longer available to this chat. Choose another computer."
+    if (error.code === "computer_busy") return t("session.wait_for_this_turn_to_finish_before_2")
+    if (error.code === "computer_offline") return t("session.that_computer_is_offline_choose_another")
+    if (error.status === 409) return t("session.the_computer_selection_changed_or_this_chat")
+    if (error.status === 403) return t("session.that_computer_is_no_longer_available_to")
   }
-  return "Couldn’t confirm the change. Check the current selection before trying again."
+  return t("session.couldnt_confirm_the_change_check_the_current")
 }
 
 export function CloudChatComputerMenu({ client, org, scope, sessionId, binding, busy, unreachable }: PickerProps & BindingTarget & {
@@ -100,20 +101,20 @@ export function CloudChatComputerMenu({ client, org, scope, sessionId, binding, 
   const fallback = selected?.revision === null ? computers.find(computer => computer.id === "managed" && computer.kind === "cloud_sandbox" && computer.online) : undefined
   const current = computers.find(computer => computer.id === (selected?.computerId ?? fallback?.id))
   const needsSelection = Boolean(selected?.computerId && current && current.folder !== selected.folder)
-  const blockedReason = locked ? "Computer access is restricted. Ask your admin."
-    : unreachable ? "Can’t reach this chat."
-    : busy ? "Wait for this turn to finish before changing computers."
+  const blockedReason = locked ? t("session.computer_access_is_restricted_ask_your_admin")
+    : unreachable ? t("session.cant_reach_this_chat")
+    : busy ? t("session.wait_for_this_turn_to_finish_before_2")
     : null
-  const label = locked ? "Computer access restricted"
-    : !selected ? "Computer unavailable"
-    : selected.computerId === null ? fallback?.label ?? "No computer"
-    : selected.label ?? current?.label ?? "Selected computer"
+  const label = locked ? t("session.computer_access_restricted")
+    : !selected ? t("session.computer_unavailable")
+    : selected.computerId === null ? fallback?.label ?? t("session.no_computer")
+    : selected.label ?? current?.label ?? t("session.selected_computer")
   const status = locked ? null
-    : unreachable ? "Chat unreachable"
-    : queryError && selected ? "Unavailable"
-    : current?.online === false ? "Offline"
-    : needsSelection ? "Shared folder changed"
-    : selected?.computerId && !current && !loading ? "Unavailable"
+    : unreachable ? t("session.chat_unreachable")
+    : queryError && selected ? t("composer.computer_picker_status_unavailable")
+    : current?.online === false ? t("composer.computer_picker_status_offline")
+    : needsSelection ? t("session.shared_folder_changed")
+    : selected?.computerId && !current && !loading ? t("composer.computer_picker_status_unavailable")
     : null
   const disabled = Boolean(blockedReason || queryError || loading || change.isPending)
 
@@ -130,7 +131,7 @@ export function CloudChatComputerMenu({ client, org, scope, sessionId, binding, 
       <CloudComputerControl client={client} org={org} scope={scope} computers={queryError ? [] : computers}
         label={label} status={status} selectedId={selected?.computerId ?? fallback?.id ?? null} reselect={needsSelection}
         pending={change.isPending || loading} loading={loading} lockedReason={blockedReason}
-        error={queryError ? "Couldn’t verify the available computers." : null}
+        error={queryError ? t("session.couldnt_verify_the_available_computers") : null}
         refresh={() => { if (!change.isPending && !refreshing) void refresh() }}
         onSelect={choose} clear={!queryError && selected ? () => choose("") : undefined} />
       {change.error ? <span role="alert" className="text-xs text-muted-foreground">{selectionError(change.error)}</span> : null}

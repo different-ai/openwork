@@ -5,6 +5,7 @@ import { localPathName, parseLocalPathReference, resolveLocalPath, type LocalPat
 import { classifyOpenTarget, openTargetFromUrl, openTargetVerification, type OpenTarget } from "../open-target";
 import { contextualizeFileTarget } from "../path-reference-context";
 import { nativeFileActionForAbsolutePath, openTargetFromLocalPath, type FileOrigin } from "../resolve-open-target";
+import { t } from "@/i18n";
 
 type NormalizeContext = LocalPathContext & { origin: FileOrigin; sourceSessionId?: string; literalReference?: string };
 
@@ -77,7 +78,7 @@ export function normalizeCompactFileActionTarget(row: OpenTarget, context: Norma
 export function normalizeAttachmentFileActionTarget(part: Pick<FileUIPart, "url" | "filename">, context: NormalizeContext): FileActionTarget {
   const { url } = part;
   const file = /^file:/i.test(url) ? openTargetFromLocalPath(url) : null;
-  const name = part.filename || file?.name || (url.startsWith("data:") ? "Attached file" : url || "File");
+  const name = part.filename || file?.name || (url.startsWith("data:") ? t("common.attached_file") : url || t("composer.file_kind"));
   if (/^(blob|data):/i.test(url)) return { kind: "inline-download", url, name };
   if (file && isChatAttachmentUrl(url)) {
     const marker = `/${workspaceInboxPath("chat-attachments")}/`;

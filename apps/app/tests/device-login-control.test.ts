@@ -52,7 +52,7 @@ describe("device control with live preparation", () => {
       h.off();
       const duringPreparation = h.control.status("preparing-off");
       h.resolvePreparation(null);
-      expect(await started).toEqual({ state: "unsupported", message: DEVICE_LOGIN_UNSUPPORTED });
+      expect(await started).toEqual({ state: "unsupported", message: DEVICE_LOGIN_UNSUPPORTED() });
       expect(duringPreparation.state).toBe("pending");
       // Finishing unsupported cancels the enrollment attempt exactly once;
       // the cached observation must not have cancelled it before live discovery.
@@ -86,7 +86,7 @@ describe("device control with live preparation", () => {
 describe("device control deployment observations", () => {
   test("explicit cached OFF reports unsupported at rest but never blocks live start", async () => {
     const h = harness();
-    expect(h.control.status()).toEqual({ state: "unsupported", message: DEVICE_LOGIN_UNSUPPORTED });
+    expect(h.control.status()).toEqual({ state: "unsupported", message: DEVICE_LOGIN_UNSUPPORTED() });
     expect(await h.control.start()).toHaveProperty("userCode");
     expect(await h.control.start({ baseUrl: "https://den.example.test", force: true })).toHaveProperty("userCode");
     expect(h.start).toHaveBeenCalledTimes(2);
@@ -106,7 +106,7 @@ describe("device control deployment observations", () => {
 
   test("turning the deployment on permits retry after historical unsupported", async () => {
     const h = harness();
-    h.state({ state: "unsupported", message: DEVICE_LOGIN_UNSUPPORTED });
+    h.state({ state: "unsupported", message: DEVICE_LOGIN_UNSUPPORTED() });
     h.enable(true);
     expect(await h.control.start({ force: true })).toHaveProperty("userCode", "ABCD-EFGH");
     expect(h.start).toHaveBeenCalledWith({ force: true });

@@ -19,6 +19,7 @@ import { cloudSessionDraftScope } from "../sync/draft-store"
 import { forgetCloudChat } from "./cloud-chat-snapshots"
 import { beginRemoteAnswer, refreshRemoteThreadStatus, settleRemoteAnswer, useRemoteThreadStore, type RemoteThreadEntry } from "./remote-thread-store"
 import { remoteThreadView } from "./remote-thread-view"
+import { t } from "@/i18n"
 
 const REQUEST_POLL_MS = 1_500
 const REQUEST_WAIT_MS = 40_000
@@ -51,7 +52,7 @@ export function remoteThreadLocation(entry: RemoteThreadEntry): { sessionId: str
 async function call(entry: RemoteThreadEntry, action: "read" | "send" | "stop" | "answer", input: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
   const den = context()
   if (!den || (entry.start.cloudChat && den.organizationId !== entry.organizationId)) {
-    throw new DenApiError(401, "unauthorized", "Sign in to OpenWork to follow this task.")
+    throw new DenApiError(401, "unauthorized", t("session.sign_in_to_openwork_to_follow_this"))
   }
   if (entry.start.cloudChat) {
     const identity = getVerifiedDenIdentity()
@@ -91,7 +92,7 @@ async function call(entry: RemoteThreadEntry, action: "read" | "send" | "stop" |
 
 export async function readRemoteThread(entry: RemoteThreadEntry, input: { limit: number; cursor?: string | null; signal?: AbortSignal }): Promise<RemoteReadOutcome> {
   const location = remoteThreadLocation(entry)
-  if (!location) return { kind: "error", code: "not_started", message: "The conversation appears once the computer starts the task.", retryable: true }
+  if (!location) return { kind: "error", code: "not_started", message: t("session.the_conversation_appears_once_the_computer"), retryable: true }
   try {
     return parseRemoteRead(await call(entry, "read", {
       ...location,
@@ -112,16 +113,16 @@ export async function sendRemoteFollowUp(
   delivery?: PromptDelivery,
 ): Promise<Failure | null> {
   const location = remoteThreadLocation(entry)
-  if (!location) return { code: "not_started", message: "Wait for the computer to start the task, then send your follow-up.", retryable: true }
+  if (!location) return { code: "not_started", message: t("session.wait_for_the_computer_to_start_the"), retryable: true }
   if (location.cloudChat && expectedBindingRevision === undefined) {
-    return { code: "binding_unverified", message: "Couldn’t verify the computer selection. Check it before sending again.", retryable: true }
+    return { code: "binding_unverified", message: t("common.couldnt_verify_the_computer_selection_check_it"), retryable: true }
   }
   try {
     const sentId = messageId || remoteFollowUpMessageId()
     const payload = await call(entry, "send", location.cloudChat
       ? cloudChatSendInput({ sessionId: location.sessionId, messageId: sentId, expectedBindingRevision, turn: { ...extra, prompt }, delivery })
       : { ...location, prompt, messageId: sentId })
-    if (remotePendingRequestId(payload)) return { code: "desktop_request_pending", message: "The computer hasn't confirmed your follow-up yet. Check the conversation before sending it again.", retryable: false }
+    if (remotePendingRequestId(payload)) return { code: "desktop_request_pending", message: t("session.the_computer_hasnt_confirmed_your_follow_up"), retryable: false }
     const error = remoteActionError(payload)
     if (error) return error
     const unconfirmed = location.cloudChat ? cloudChatReceiptFailure(payload, { sessionId: location.sessionId, messageId: sentId }) : null
@@ -135,10 +136,10 @@ export async function sendRemoteFollowUp(
 
 async function deliverAnswer(entry: RemoteThreadEntry, answer: RemoteSessionAnswerInput): Promise<Failure | null> {
   const location = remoteThreadLocation(entry)
-  if (!location) return { code: "not_started", message: "The task hasn't started yet.", retryable: true }
+  if (!location) return { code: "not_started", message: t("session.the_task_hasnt_started_yet"), retryable: true }
   try {
     const payload = await call(entry, "answer", { ...location, ...answer })
-    if (remotePendingRequestId(payload)) return { code: "desktop_request_pending", message: "The computer hasn't confirmed your answer yet. Check the task before answering again.", retryable: false }
+    if (remotePendingRequestId(payload)) return { code: "desktop_request_pending", message: t("session.the_computer_hasnt_confirmed_your_answer_yet"), retryable: false }
     return remoteActionError(payload)
   } catch (error) {
     return failure(error)
@@ -167,17 +168,17 @@ export async function answerRemoteThread(entry: RemoteThreadEntry, answer: Remot
 
 export async function stopRemoteThread(entry: RemoteThreadEntry, latestUserId?: string | null): Promise<Failure | null> {
   const location = remoteThreadLocation(entry)
-  if (!location) return { code: "not_started", message: "The task hasn't started yet.", retryable: true }
+  if (!location) return { code: "not_started", message: t("session.the_task_hasnt_started_yet"), retryable: true }
   try {
     let messageId = latestUserId ?? null
     if (!messageId) {
       const tail = await readRemoteThread(entry, { limit: 4 })
       messageId = tail.kind === "page" ? latestUserMessageId(tail.page.messages) : null
     }
-    if (entry.start.cloudChat && !messageId) return { code: "unknown_turn", message: "Refresh the chat before stopping the current turn.", retryable: true }
+    if (entry.start.cloudChat && !messageId) return { code: "unknown_turn", message: t("session.refresh_the_chat_before_stopping_the_current"), retryable: true }
     const result = await call(entry, "stop", { ...location, ...(messageId ? { messageId } : {}) })
     if (location.cloudChat && parseRecord(result)?.reason === "different_turn") {
-      return { code: "different_turn", message: "The current turn changed. Review the chat before stopping it.", retryable: true }
+      return { code: "different_turn", message: t("session.the_current_turn_changed_review_the_chat"), retryable: true }
     }
     return remoteActionError(result)
   } catch (error) {

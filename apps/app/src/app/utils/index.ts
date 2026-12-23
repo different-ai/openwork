@@ -292,7 +292,7 @@ export function addOpencodeCacheHint(message: string) {
   ];
 
   if (cacheSignals.some((signal) => lower.includes(signal)) && lower.includes("enoent")) {
-    return `${message}\n\nOpenCode cache looks corrupted. Use Repair cache in Settings to rebuild it.`;
+    return `${message}\n\n${t("app.opencode_cache_looks_corrupted")}`;
   }
 
   return message;
@@ -310,9 +310,9 @@ export function getWorkspaceTaskLoadErrorDisplay(error?: string | null) {
   const raw = redactTokenLikeText(error?.trim() ?? "");
   return {
     tone: "error" as const,
-    label: "Error",
-    message: "Failed to load tasks",
-    title: raw || "Failed to load tasks",
+    label: t("session.assistant_error"),
+    message: t("app.failed_to_load_tasks"),
+    title: raw || t("app.failed_to_load_tasks"),
   };
 }
 

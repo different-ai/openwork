@@ -378,14 +378,14 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
         void connectPromise.then((connect) => {
           if (mcpConnectPushRef.current !== pushId) return;
           const freshServers = [...localServers, ...connect.mcpServers];
-          const freshStatus = freshServers.length ? null : "No MCP servers loaded.";
+          const freshStatus = freshServers.length ? null : t("context_panel.no_mcp");
           setMcpServers(freshServers);
           setMcpStatuses(connect.mcpStatuses);
           setMcpStatus(freshStatus);
         });
         const servers = [...localServers, ...cachedConnect.mcpServers];
         const statuses = cachedConnect.mcpStatuses;
-        const status = servers.length ? null : "No MCP servers loaded.";
+        const status = servers.length ? null : t("context_panel.no_mcp");
         setMcpServers(servers);
         setMcpStatuses(statuses);
         setMcpStatus(status);
@@ -488,7 +488,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
         updateAttachments([...holder.state.attachments, ...next]);
         updateDraft(insertDraftToken(holder.state.draft, attachmentTokens(next)));
       },
-      unreadable: () => toast.error("Couldn’t read that folder. Try again, or attach the files instead."),
+      unreadable: () => toast.error(t("session.couldnt_read_that_folder_try_again_or")),
     });
   };
 
@@ -500,10 +500,10 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
   };
 
   const cloudBlock = cloudThread ? !threadScopeCurrent
-    ? "This chat belongs to another account. Switch back to send your message."
+    ? t("session.this_chat_belongs_to_another_account_switch")
     : cloudThread.sendBlockedReason ?? null
-    : cloudSelection && !cloudScopeCurrent ? "Cloud runs aren’t available for this draft. Choose where to run it again."
-    : cloudSelection?.computer && !cloudComputersEnabled ? "Computer access changed. Choose where to run this task again."
+    : cloudSelection && !cloudScopeCurrent ? t("session.cloud_runs_arent_available_for_this_draft")
+    : cloudSelection?.computer && !cloudComputersEnabled ? t("session.computer_access_changed_choose_where_to_run")
     : null;
   const needsCloudModel = !registeredSession && !cloudOptions.ready;
   const cloudSendPending = Boolean(inCloud && !cloudBlock && (cloudThread?.sendPending || (needsCloudModel && !cloudOptions.error)));
@@ -520,20 +520,20 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
     const paths = inCloud ? workspaceMentions(submitted, cloudThread?.recentFiles ?? []) : [];
     if (registeredSession && (paths.length || submitted.attachments.length || Object.keys(submitted.mentions).some(name => resolved.includes(name)))) {
       blockFirstSubmit("attachment");
-      setDestinationError("Remote sessions accept text only. Remove attachments and mentions or choose a Cloud chat.");
+      setDestinationError(t("session.remote_sessions_accept_text_only_remove"));
       return;
     }
     const reviewKey = JSON.stringify([draftOwnerKey, remoteHelperScope, workspaceFiles?.workspaceId, paths, revision]);
     if (confirmedKey && (!inCloud || confirmedKey !== reviewKey)) {
       blockFirstSubmit("attachment");
-      setDestinationError("The draft or workspace changed. Review your files before sending.");
+      setDestinationError(t("session.the_draft_or_workspace_changed_review_your"));
       return;
     }
     if (paths.length && !confirmedKey) {
       if (workspaceFiles?.client && workspaceFiles.workspaceId) setFileReview({ paths, key: reviewKey });
       else {
         blockFirstSubmit("attachment");
-        setDestinationError("Attach these files from your device before sending to Cloud.");
+        setDestinationError(t("common.attach_these_files_from_your_device_before"));
       }
       return;
     }
@@ -576,7 +576,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
       } catch (error) {
         blockFirstSubmit(firstSubmitErrorReason(error, sending ? "runtime" : "attachment"));
         if (continuationHolderRef.current === submissionHolder && !submissionHolder.frozen) {
-          const presentation = presentOpencodeSessionError(error, "Couldn’t send your message");
+          const presentation = presentOpencodeSessionError(error, t("session.couldnt_send_your_message"));
           if (sending) setSubmissionError(presentation);
           else setDestinationError(presentation.title);
         }
@@ -629,7 +629,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
       } else {
         setFailedSubmission(submitted);
       }
-      setSubmissionError(presentOpencodeSessionError(error, "Couldn’t send your message"));
+      setSubmissionError(presentOpencodeSessionError(error, t("session.couldnt_send_your_message")));
       setPendingSubmission(null);
       submittingRef.current = false;
     }
@@ -647,7 +647,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
     if (source.workspaceId === destination.workspaceId && newSessionDraftSlot(source) === newSessionDraftSlot(destination)) return;
     const holder = continuationHolderRef.current;
     if (draftWorkspaceChangeBlocked(source.workspaceId, destination.workspaceId, holder.state)) {
-      setDestinationError("Remove workspace files before changing workspace.");
+      setDestinationError(t("session.remove_workspace_files_before_changing"));
       return;
     }
     try {
@@ -655,7 +655,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
       holder.state = emptyNewTaskComposerState();
       props.onDraftChange("");
     } catch (error) {
-      setDestinationError(error instanceof Error ? error.message : "Could not change destination.");
+      setDestinationError(error instanceof Error ? error.message : t("session.could_not_change_destination"));
     }
   };
 
@@ -726,7 +726,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
     searchFiles: context?.searchFiles ?? emptyFiles,
   };
   const keepDraftUntilIdle = () => {
-    if (cloudRunning) toast.info("Wait for this turn to finish before sending. Your draft is still here.");
+    if (cloudRunning) toast.info(t("session.wait_for_this_turn_to_finish_before"));
   };
   const statusError = destinationError ?? cloudBlock;
   const threadComputerControl = !threadScopeCurrent ? null : typeof cloudThread?.computerControl === "function"
@@ -797,7 +797,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
       stopping={cloudThread?.stopping}
       steering={false}
       submissionPreparing={submissionPreparing}
-      submissionPreparingLabel={failedSubmission ? "Restore the unsent message before sending" : "Send"}
+      submissionPreparingLabel={failedSubmission ? t("session.restore_the_unsent_message_before_sending") : t("composer.steer")}
       queuedCount={0}
       disabled={cloudRunning ? submissionPreparing : inCloud ? cloudSendDisabled : Boolean(context?.modelUnavailable)}
       disabledReasons={cloudRunning ? ["send_submitting"] : cloudBlock || cloudThread?.sendPending ? ["send_admission_unknown"] : ["send_model_unavailable"]}
@@ -809,7 +809,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
       onRemoveAttachment={handleRemoveAttachment}
       registeredSession={registeredSession}
       attachmentsEnabled={!registeredSession}
-      attachmentsDisabledReason={registeredSession ? "Remote sessions accept text only." : null}
+      attachmentsDisabledReason={registeredSession ? t("session.remote_sessions_accept_text_only") : null}
       recentFiles={threadScopeCurrent ? cloudThread?.recentFiles ?? EMPTY_RECENT_FILES : EMPTY_RECENT_FILES}
       searchFiles={inCloud ? (cloudSettingsActive ? searchCloudFiles : emptyFiles) : localSettings.searchFiles}
       onInsertMention={handleInsertMention}
@@ -831,16 +831,16 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
         void handleRunTask(fileReview.key);
       }} /> : null}
       {foldersSupported ? folderReview.dialog : null}
-      {inCloud ? <span role="status" className="sr-only">{cloudSendPending && !cloudRunning ? "You can keep drafting while Cloud connects." : ""}</span> : null}
-      {cloudSelection?.computer?.registered && !cloudThread ? <p role="status" className="mb-2 text-sm text-muted-foreground">Start a session on {cloudSelection.computer.label} using its default model. Text only.</p> : null}
+      {inCloud ? <span role="status" className="sr-only">{cloudSendPending && !cloudRunning ? t("session.you_can_keep_drafting_while_cloud_connects") : ""}</span> : null}
+      {cloudSelection?.computer?.registered && !cloudThread ? <p role="status" className="mb-2 text-sm text-muted-foreground">{t("session.start_a_session_on_using_its_default", { label: cloudSelection.computer.label })}</p> : null}
       {statusError ? <div role={destinationError ? "alert" : "status"} className={destinationError ? "mb-2 text-sm text-destructive" : "mb-2 text-sm text-muted-foreground"}>{statusError}</div> : null}
-      {displayedSubmissionError ? <TaskRecovery title={isGatewayProviderAuthFailure ? displayedSubmissionError.title : displayedSubmissionError.kind === "generic" ? "Couldn’t send your message" : displayedSubmissionError.title}
-        description={isGatewayProviderAuthFailure ? displayedSubmissionError.description : failedSubmission ? "Your unsent message is saved below." : "Your draft is still here. Try sending it again."}
+      {displayedSubmissionError ? <TaskRecovery title={isGatewayProviderAuthFailure ? displayedSubmissionError.title : displayedSubmissionError.kind === "generic" ? t("session.couldnt_send_your_message") : displayedSubmissionError.title}
+        description={isGatewayProviderAuthFailure ? displayedSubmissionError.description : failedSubmission ? t("session.your_unsent_message_is_saved_below") : t("session.your_draft_is_still_here_try_sending")}
         technicalDetails={displayedSubmissionError.technicalDetails} /> : null}
       {failedSubmission ? <button type="button" disabled={Boolean(props.draft || attachments.length)} className="mb-2 text-sm disabled:opacity-50" onClick={() => {
         restoreComposer(failedSubmission);
         setFailedSubmission(null);
-      }}>Clear the current draft to restore the unsent message</button> : null}
+      }}>{t("session.clear_the_current_draft_to_restore_the")}</button> : null}
       {inCloud ? <SessionReferenceProvider inventories={EMPTY_SESSION_REFERENCES} onOpenReference={noop}>
         <SessionHeaderComputerContent>{cloudComputer}</SessionHeaderComputerContent>
         {composer}

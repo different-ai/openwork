@@ -2,6 +2,7 @@ import type { UIMessage } from "ai";
 
 import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX } from "../../../../app/types";
 import { mergeSnapshotIntoCachedMessages } from "./message-merge";
+import { t } from "@/i18n";
 
 export type TranscriptReconcileReason = "snapshot" | "revert";
 
@@ -69,7 +70,7 @@ export function resolveForkBoundaryId(messages: readonly Pick<UIMessage, "id">[]
     : messageId.endsWith(":steps") ? messageId.slice(0, -":steps".length) : messageId;
   const exact = messages.findIndex((message) => message.id === messageId);
   const idx = exact < 0 ? messages.findIndex((message) => message.id === nativeId) : exact;
-  if (idx < 0) throw new Error("The branch message is no longer in this conversation.");
+  if (idx < 0) throw new Error(t("session.the_branch_message_is_no_longer_in"));
   for (let index = idx + 1; index < messages.length; index += 1) {
     const candidate = messages[index];
     if (candidate && !isSyntheticMessageId(candidate.id)) return candidate.id;

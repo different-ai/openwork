@@ -6,6 +6,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { cn } from "@/lib/utils"
+import { t } from "@/i18n"
 
 export type GeneratedImageLike = {
   src?: string
@@ -119,7 +120,7 @@ export const Image = ({
         type="button"
         className="inline-block max-w-full cursor-zoom-in rounded-md text-left transition-opacity hover:opacity-90"
         onClick={() => setOpen(true)}
-        aria-label={`Expand ${alt}`}
+        aria-label={t("common.expand", { alt })}
         title={alt}
         {...previewActions}
       >

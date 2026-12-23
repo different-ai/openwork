@@ -7,10 +7,11 @@ import { isElectronRuntime } from "@/app/lib/runtime-env";
 import { settingsNavigationFromPathname } from "@/react-app/shell/workspace-routes";
 import { ComputerPicker } from "./computer-picker";
 import { ComputerSetupDialog } from "./computer-setup-dialog";
+import { t } from "@/i18n";
 
 export type CloudDirectoryClient = Pick<DenClient, "listCloudChatComputers"> & Partial<Pick<DenClient, "listRemoteDevices" | "listMemberSessions">>;
 
-const steps = "On the computer you want to use, open OpenWork → Settings → Devices. Turn on Computer sharing and allow Cloud chats. Sharing folders is optional.";
+const steps = () => t("session.computer_setup_steps");
 const CloudSandboxDialog = lazy(() => import("@/react-app/shell/cloud-sandbox-dialog"));
 
 function supportsRegistration(client: CloudDirectoryClient): client is DenClient {
@@ -77,9 +78,9 @@ export function CloudComputerControl(props: {
       provider: device.provider, platform: device.platform, host: null,
       lastActiveAt: device.lastSeenAt, lastInteractedAt: null, online: device.availability === "online", selectable: false,
       unavailableCode: ownDesktop && device.availability === "offline" ? "offline" : null,
-      unavailableReason: ownDesktop ? steps : desktop
-        ? "This computer is shared with you, but it isn’t available to Cloud chats."
-        : "This virtual computer isn’t available to Cloud chats.",
+      unavailableReason: ownDesktop ? steps() : desktop
+        ? t("session.this_computer_is_shared_with_you_but")
+        : t("session.this_virtual_computer_isnt_available_to_cloud"),
     }];
   });
   const rows = [...computers, ...inventoryRows];
@@ -104,10 +105,10 @@ export function CloudComputerControl(props: {
         if (computers.some(row => row.id === id && row.selectable)) props.onSelect(id);
       }}
       unbound={{ label: props.label, status: props.status, onClear: props.clear, reselect: props.reselect,
-        empty: "No computers shared with Cloud chats. Choose Add computer for setup." }}
+        empty: t("session.no_computers_shared_with_cloud_chats_choose") }}
       onAddComputer={() => setSetup(true)} pending={props.pending} loading={props.loading} error={props.error}
       lockedReason={props.lockedReason} onRetry={props.refresh} onOpenChange={open => { setMenuOpen(open); if (open) props.refresh(); }} />
-    <ComputerSetupDialog open={setup} onOpenChange={setSetup} setupInstructions={steps}
+    <ComputerSetupDialog open={setup} onOpenChange={setSetup} setupInstructions={steps()}
       onRegisterSandbox={supportsRegistration(props.client) ? () => { setSetup(false); setRegister(true); } : undefined}
       target={{ computers: rows, selectedId: props.selectedId, lockedReason: null, lockedCode: null, sandboxMode: null,
         refresh }}

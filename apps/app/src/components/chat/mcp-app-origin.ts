@@ -1,5 +1,6 @@
 import type { OpenworkMcpAppResource, OpenworkServerClient } from "@/app/lib/openwork-server";
 import { startMcpAppTiming } from "@openwork/types/mcp-app-timing";
+import { t } from "@/i18n";
 
 export type McpAppOrigin = {
   client: Pick<OpenworkServerClient, "baseUrl" | "resolveMcpApp" | "callMcpAppTool" | "releaseMcpApp" | "mcpAppSandbox">;
@@ -29,9 +30,9 @@ export function createMcpAppActions(
   let active = true;
   const background = new AbortController();
   const assertActive = () => {
-    if (!active) throw new Error("This view has closed or changed. Reopen it before using its actions.");
-    if (origin.readOnly) throw new Error("This view is read-only and cannot perform actions.");
-    if (!app.launchId) throw new Error("This view has no live launch context. Update OpenWork and reopen the view.");
+    if (!active) throw new Error(t("chat.this_view_has_closed_or_changed_reopen"));
+    if (origin.readOnly) throw new Error(t("chat.this_view_is_read_only_and_cannot"));
+    if (!app.launchId) throw new Error(t("chat.this_view_has_no_live_launch_context"));
   };
   return {
     dispose: () => {

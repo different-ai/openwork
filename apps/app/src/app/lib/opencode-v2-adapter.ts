@@ -65,6 +65,7 @@ import {
   type EngineShell,
 } from "./background-shell-tasks";
 import { SUBAGENT_NOTICE_KEY, readSubagentCompletion, subagentNoticeLabel, type SubagentNotice } from "./subagent-notices";
+import { t } from "@/i18n";
 
 export const FOLLOW_UP_WAITING_EVENT = "session.follow_up.waiting";
 export const FOLLOW_UP_SETTLED_EVENT = "session.follow_up.settled";
@@ -269,7 +270,7 @@ type SessionUpdateParameters = SessionParameters & {
 
 export const AUTO_ROUTES_EVENT = "openwork.auto-routes.updated";
 
-export const V2_SESSION_ARCHIVE_UNAVAILABLE = "Archiving needs a newer OpenWork on the computer that runs this workspace.";
+export const V2_SESSION_ARCHIVE_UNAVAILABLE = () => t("app.v2_session_archive_unavailable");
 
 type PermissionReply = "once" | "always" | "reject";
 
@@ -3383,8 +3384,8 @@ export function createClientV2(
       const mapped = mapV2Session(result.payload, directory, undefined, await archiveSupported(), cloudEngine);
       const updated = mapped ? successfulResult(result, mapped) : await getSession(parameters, options);
       if (archived !== undefined && updated.data && ((updated.data.time.archived ?? 0) > 0) !== (archived > 0)) {
-        if (options?.throwOnError) throw new Error(V2_SESSION_ARCHIVE_UNAVAILABLE);
-        return unsupportedResult(baseUrl, "session.archive", V2_SESSION_ARCHIVE_UNAVAILABLE);
+        if (options?.throwOnError) throw new Error(V2_SESSION_ARCHIVE_UNAVAILABLE());
+        return unsupportedResult(baseUrl, "session.archive", V2_SESSION_ARCHIVE_UNAVAILABLE());
       }
       return updated;
     },

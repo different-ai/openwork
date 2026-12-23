@@ -9,6 +9,7 @@ import { AttachmentUploadError } from "./attachment-upload-error";
 import { compressImageFile } from "./image-compression";
 import { joinWorkspaceRelativePath, toFileUrl } from "./prompt-file-parts";
 import { WORKSPACE_INBOX_ROOT } from "@/components/ui/file-actions/chat-attachment-url";
+import { t } from "@/i18n";
 
 export { isChatAttachmentUrl } from "@/components/ui/file-actions/chat-attachment-url";
 
@@ -287,8 +288,8 @@ export function workspaceInboxPath(inboxRelativePath: string) {
 }
 
 function uploadErrorMessage(filename: string, error: unknown) {
-  const detail = error instanceof Error ? error.message : String(error || "Unknown upload error");
-  return `Failed to copy attachment "${filename}" into this worker workspace: ${detail}`;
+  const detail = error instanceof Error ? error.message : String(error || t("session.unknown_upload_error"));
+  return t("session.failed_to_copy_attachment_into_this_worker", { filename, detail });
 }
 
 function attachmentPathNotePart(uploaded: UploadedChatAttachment[]): TextPartInput {
@@ -344,12 +345,12 @@ export async function composerAttachmentsToWorkspaceFileParts(input: {
 
   const workspaceRoot = input.workspaceRoot.trim();
   if (!workspaceRoot) {
-    throw new Error("Workspace path is unavailable; attachments could not be copied for tool access.");
+    throw new Error(t("session.workspace_path_is_unavailable_attachments"));
   }
 
   const workspaceId = input.endpoint.workspaceId.trim();
   if (!workspaceId) {
-    throw new Error("Workspace endpoint is unavailable; attachments could not be copied for tool access.");
+    throw new Error(t("session.workspace_endpoint_is_unavailable_attachments"));
   }
 
   const uploaded: UploadedChatAttachment[] = [];
@@ -373,13 +374,13 @@ export async function composerAttachmentsToWorkspaceFileParts(input: {
     }
 
     if (result.ok === false) {
-      throw new AttachmentUploadError(`Failed to copy attachment "${metadata.filename}" into this worker workspace: upload was rejected`);
+      throw new AttachmentUploadError(t("session.failed_to_copy_attachment_into_this_worker_2", { filename: metadata.filename }));
     }
     if (!result.path.trim()) {
-      throw new AttachmentUploadError(`Failed to copy attachment "${metadata.filename}" into this worker workspace: upload did not return a path`);
+      throw new AttachmentUploadError(t("session.failed_to_copy_attachment_into_this_worker_3", { filename: metadata.filename }));
     }
     if (result.bytes !== file.size) {
-      throw new AttachmentUploadError(`Failed to copy attachment "${metadata.filename}" into this worker workspace: expected ${file.size} bytes, wrote ${result.bytes}`);
+      throw new AttachmentUploadError(t("session.failed_to_copy_attachment_into_this_worker_4", { filename: metadata.filename, total: file.size, bytes: result.bytes }));
     }
 
     const workspacePath = workspaceInboxPath(result.path);
@@ -404,11 +405,11 @@ export async function composerAttachmentsToWorkspaceFileParts(input: {
           question: media.question,
         });
         if (typeof response?.analysis !== "string" || !response.analysis.trim()) {
-          throw new Error("The workspace did not return any recording findings.");
+          throw new Error(t("session.the_workspace_did_not_return_any_recording"));
         }
         findings.push({ filename: metadata.filename, analysis: response.analysis });
       } catch (cause) {
-        throw new Error(`Could not analyze the recording "${metadata.filename}". Your message was not sent.`, { cause });
+        throw new Error(t("session.could_not_analyze_the_recording_your_message", { filename: metadata.filename }), { cause });
       }
       media.assertCurrent?.();
       markFeatureUsed("mediaUnderstanding");

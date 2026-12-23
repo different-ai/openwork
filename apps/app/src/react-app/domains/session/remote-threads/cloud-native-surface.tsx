@@ -25,6 +25,7 @@ import { CloudFileChip } from "./cloud-file-chip"
 import { cloudFileService, type CloudFileSource } from "./cloud-file-service"
 import { useRemoteHelperScope } from "./use-remote-helper-scope"
 import { useCloudSurfaceProps } from "./use-cloud-surface-props"
+import { t } from "@/i18n"
 
 type CloudEngine = NonNullable<ReturnType<typeof useCloudEngine>>
 type CloudNativeSurfaceProps = Pick<Parameters<typeof useCloudSurfaceProps>[0], "entry" | "navigation" | "onOpenChat"> & {
@@ -105,7 +106,7 @@ function ConnectedCloudSurface({ engine, sessionId, ...props }: CloudNativeSurfa
       </CloudFileRenderer.Provider>
     </div>
     {artifactOpen ? (
-      <aside className="h-full min-h-0 w-full min-w-0 border-border md:w-1/2 md:max-w-[760px] md:border-s" aria-label="Artifact preview">
+      <aside className="h-full min-h-0 w-full min-w-0 border-border md:w-1/2 md:max-w-[760px] md:border-s" aria-label={t("common.artifact_preview")}>
         <SidePanel sessionId={panelSessionId} client={null} workspaceId={workspaceId} workspaceRoot=""
           onClose={closeArtifact} emptyView="chooser" onShowEmptyChooser={closeArtifact} onOpenFiles={closeArtifact} />
       </aside>
@@ -125,7 +126,7 @@ export function CloudFilePanel({ files, target, workspaceId, sessionId, onClose 
 }) {
   const preview = target.preview === "external" ? "code" : target.preview
   return (
-    <section aria-label={`Preview of ${target.name}`} data-cloud-file-pane={target.value} className="h-full min-h-0 w-full min-w-0 border-border md:w-1/2 md:max-w-[760px] md:border-s">
+    <section aria-label={t("session.preview_of", { name: target.name })} data-cloud-file-pane={target.value} className="h-full min-h-0 w-full min-w-0 border-border md:w-1/2 md:max-w-[760px] md:border-s">
       <TooltipProvider>
         <ArtifactPanel key={target.id} readOnly runPages client={cloudFileService(files)} workspaceId={workspaceId} workspaceRoot="" sessionId={sessionId}
           tab={{ id: target.id, type: "artifact", label: target.name, preview, target: { ...target, preview } }} onClose={onClose} />

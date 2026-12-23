@@ -10,6 +10,7 @@ import type { ResolvedWorkspaceEndpoint } from "@/app/lib/workspace-endpoint";
 import { composerAutoSendScopeKey, type ComposerAutoSendPayload } from "../surface/composer-auto-send";
 import { attemptFirstSubmit, blockFirstSubmit } from "@/app/lib/analytics";
 import { firstSubmitErrorReason } from "../sync/first-submit-error";
+import { t } from "@/i18n";
 
 export type PendingConversation = {
   id: string;
@@ -46,7 +47,7 @@ export function pendingConversationForRoute(conversations: Record<string, Pendin
 
 export function bindPendingConversationWorkspace(id: string, workspaceId: string) {
   const entry = usePendingConversationStore.getState().conversations[id];
-  if (!entry || entry.sessionId || (entry.destination.workspaceId && entry.destination.workspaceId !== workspaceId)) throw new Error("Pending conversation destination changed.");
+  if (!entry || entry.sessionId || (entry.destination.workspaceId && entry.destination.workspaceId !== workspaceId)) throw new Error(t("session.pending_conversation_destination_changed"));
   update(id, { destination: { ...entry.destination, workspaceId } });
 }
 
@@ -92,7 +93,7 @@ function update(id: string, patch: Partial<PendingConversation>) {
 }
 
 export function beginPendingConversation(input: Pick<PendingConversation, "scope" | "destination" | "submitted">, draftKey?: string | null) {
-  if (!input.scope) throw new Error("Wait for your account to finish loading before sending.");
+  if (!input.scope) throw new Error(t("session.wait_for_your_account_to_finish_loading"));
   const id = crypto.randomUUID();
   const computerDraftKey = `pending-conversation:${id}`;
   const conversation: PendingConversation = {
@@ -186,7 +187,7 @@ export async function ensurePendingConversationGroup(scope: string | null, works
     update(entry.id, { groupAssigned: true, error: null });
   }).catch((error: unknown) => {
     update(entry.id, { error });
-    const failure = new Error(error instanceof Error ? error.message : "Group assignment failed", { cause: error });
+    const failure = new Error(error instanceof Error ? error.message : t("session.group_assignment_failed"), { cause: error });
     failure.name = "SessionGroupAssignmentError";
     throw failure;
   }).finally(() => assignments.delete(entry.id));

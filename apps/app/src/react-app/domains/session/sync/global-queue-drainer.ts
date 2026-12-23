@@ -48,6 +48,7 @@ import {
 } from "./queued-send-context";
 import { submitAfterDismissingSessionQuestions } from "./session-question-dismissal";
 import { ensureWorkspaceSessionSync, trackWorkspaceSessionSync } from "./session-sync";
+import { t } from "@/i18n";
 
 type WatchedSession = {
   sessionId: string;
@@ -173,7 +174,7 @@ async function performQueuedDraftSend(
       if (!current || context.isCurrent?.() === false || current.isCurrent?.() === false
         || current.workspaceId !== context.workspaceId || current.client !== context.client
         || !current.mediaAnalysisModelFor?.(sendModel)) {
-        throw new Error("Send context changed.");
+        throw new Error(t("session.send_context_changed"));
       }
     } } : undefined);
     assertQueuedSendCurrent(sessionId, generation);
@@ -205,7 +206,7 @@ async function performQueuedDraftSend(
       assertCurrent: () => {
         assertQueuedSendCurrent(sessionId, generation);
         if (sessionWorkHeld(context.opencodeBaseUrl, sessionId) || context.isCurrent?.() === false) {
-          throw new Error("Send context changed.");
+          throw new Error(t("session.send_context_changed"));
         }
       },
     }));
@@ -445,7 +446,7 @@ async function attemptDrain(sessionId: string) {
       const directory = context.workspaceRoot || undefined;
       return submitAfterDismissingSessionQuestions({ client, workspaceId: context.workspaceId, sessionId, directory }, () => {
         assertQueuedSendCurrent(sessionId, generation);
-        if (sessionWorkHeld(context.opencodeBaseUrl, sessionId)) throw new Error("This conversation is being archived.");
+        if (sessionWorkHeld(context.opencodeBaseUrl, sessionId)) throw new Error(t("common.this_conversation_is_being_archived"));
       }, () => submitAfterInterruption(context.opencodeBaseUrl, sessionId, send, draft.messageId), async () => {
         const messages = await getNativeSessionMessages({ opencodeBaseUrl: context.opencodeBaseUrl, token: context.openworkToken, ...transport }, sessionId, { limit: 140 });
         assertQueuedSendCurrent(sessionId, generation);

@@ -75,6 +75,7 @@ import { isHtmlTextPaste, isOfficeTextPaste, isPasteInsideCode, restoreHtmlPaste
 import { lineBoundaryMoveForKey } from "./line-boundary-keys";
 import { inlineMentionAtCaret, isSingleWordMentionQuery, type MentionTrigger } from "./mention-suggestions";
 import { slashTriggerAtCaret, type SlashTrigger } from "./slash-command";
+import { t } from "@/i18n";
 
 type PastedTextToken = { label: string; lines: number; text: string };
 
@@ -476,9 +477,10 @@ type SerializedComposerSessionReferenceNode = Spread<
 function renderSessionReferenceDom(dom: HTMLElement, value: SessionReferenceTokenValue) {
   renderComposerBadgeDom(dom, sessionReferenceBadge(value.title));
   dom.classList.add("cursor-pointer", "hover:bg-accent");
-  dom.title = `Open task: ${value.title || value.sessionId}`;
+  const label = t("common.open_task", { title: value.title || value.sessionId });
+  dom.title = label;
   dom.setAttribute("role", "link");
-  dom.setAttribute("aria-label", `Open task: ${value.title || value.sessionId}`);
+  dom.setAttribute("aria-label", label);
   dom.dataset.sessionReferenceWorkspace = value.workspaceId;
   dom.dataset.sessionReferenceSession = value.sessionId;
 }
@@ -641,13 +643,13 @@ function renderPastedTextChipDom(dom: HTMLElement, label: string, lines: number)
   const expand = document.createElement("button");
   expand.type = "button";
   expand.className = "-mr-1 inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-gray-3 hover:text-foreground";
-  expand.title = "Expand";
-  expand.setAttribute("aria-label", "Expand pasted text in composer");
+  expand.title = t("sidebar.expand");
+  expand.setAttribute("aria-label", t("chat.expand_pasted_text"));
   expand.dataset.pastedExpandLabel = label;
   expand.append(createChipIconDom("chevron", "size-3"));
   const links = Number(/ · (\d+) links$/.exec(label)?.[1] ?? 0);
   renderComposerBadgeDom(dom, pastedTextBadge(lines, links), expand);
-  dom.title = `Pasted text · ${label}`;
+  dom.title = t("session.pasted_text_2", { label });
 }
 
 function createPastedTextChipDom(label: string, lines: number) {
@@ -749,7 +751,7 @@ function createAttachmentChipDom(attachment: ComposerAttachmentToken) {
     const expand = document.createElement("button");
     expand.type = "button";
     expand.className = "h-10 w-10 cursor-zoom-in overflow-hidden rounded-xl border border-border/70 transition-opacity hover:opacity-90";
-    expand.setAttribute("aria-label", `Expand ${attachment.name}`);
+    expand.setAttribute("aria-label", t("common.expand", { alt: attachment.name }));
     expand.dataset.attachmentExpandId = attachment.id;
     const img = document.createElement("img");
     img.src = attachment.previewUrl;
@@ -784,8 +786,8 @@ function createAttachmentChipDom(attachment: ComposerAttachmentToken) {
   const remove = document.createElement("button");
   remove.type = "button";
   remove.className = "absolute -right-1.5 -top-1.5 inline-flex h-5 w-5 items-center justify-center rounded-full border border-border bg-background text-xs leading-none text-muted-foreground shadow-sm transition-colors hover:bg-muted hover:text-foreground";
-  remove.title = "Remove";
-  remove.setAttribute("aria-label", `Remove ${attachment.name}`);
+  remove.title = t("action.remove");
+  remove.setAttribute("aria-label", t("chat.remove", { alt: attachment.name }));
   remove.dataset.attachmentRemoveId = attachment.id;
   remove.textContent = "×";
   dom.append(remove);
@@ -807,12 +809,12 @@ function updateAttachmentChipDom(dom: HTMLElement, attachment: ComposerAttachmen
   const remove = dom.querySelector("button[data-attachment-remove-id]");
   if (remove instanceof HTMLButtonElement) {
     remove.dataset.attachmentRemoveId = attachment.id;
-    remove.setAttribute("aria-label", `Remove ${attachment.name}`);
+    remove.setAttribute("aria-label", t("chat.remove", { alt: attachment.name }));
   }
   const expand = dom.querySelector("button[data-attachment-expand-id]");
   if (expand instanceof HTMLButtonElement) {
     expand.dataset.attachmentExpandId = attachment.id;
-    expand.setAttribute("aria-label", `Expand ${attachment.name}`);
+    expand.setAttribute("aria-label", t("common.expand", { alt: attachment.name }));
   }
   const img = dom.querySelector("img");
   if (img instanceof HTMLImageElement && attachment.previewUrl) {
