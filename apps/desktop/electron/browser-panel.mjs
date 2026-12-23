@@ -51,7 +51,7 @@ const BROWSER_SECURITY_PREFERENCES = Object.freeze({
 });
 
 export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, readWebsiteRules, websiteRulesWereInForce = false, onWebsiteRulesInForce, showNativeContextMenu, closeNativeContextMenu,
-  idleDelayMs = 15_000,
+  idleDelayMs = 15_000, memoryDelayMs = 10 * 60_000,
   approveFiles = async () => false, approveCredential = undefined,
   // Secret handles: the app's one store, whether the feature is on (read at each use), and the
   // in-chat question asked before a secret is entered. Without a store nothing here changes.
@@ -310,6 +310,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     browserSession.webRequest.onBeforeRequest({ urls: ["<all_urls>"] }, (details, callback) => {
       if (["about:", "data:", "blob:"].some((scheme) => details.url.startsWith(scheme))) { callback({ cancel: false }); return; }
       const tab = [...browserTabs.values()].find((item) => item.view.webContents.id === details.webContentsId);
+      if (tab?.lookupUrl && (details.resourceType === "webSocket" || !["GET", "HEAD"].includes(details.method))) tab.lookupUrl = null;
       const owner = registry.ownerOf(tab?.tabId);
       const documentGeneration = tab?.documentGeneration;
       const guard = details.resourceType === "mainFrame" ? taskHost.navigationGuard(tab?.tabId) : null;
@@ -385,6 +386,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
   }
   const browserTabs = new Map();
   const suspendedTabs = new Map();
+  const restoringLookups = new Map();
   const registry = createBrowserTabRegistry();
   // URL-only, memory-only history. Closed pages never retain task/approval/CDP
   // handles, and a conversation can only reopen its own most recent entry.
@@ -411,6 +413,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
   let browserProxy = null;
   let browserControlEnabled = true;
   let throttleIdle = false;
+  let saveMemory = false;
   let menuRequest = null;
   let menuShowSerial = 0;
   let linkChoiceRequest = null;
@@ -498,6 +501,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     // Electron supplies the exact target without a marker navigation or focus.
     const tab = getBrowserTab(result.tabId);
     const targetId = tab.view.webContents.getOrCreateDevToolsTargetId();
+    tab.lookupUrl = null;
     tab.externalCdpControl = true;
     wakeTab(tab);
     return {
@@ -527,6 +531,11 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     signal?.addEventListener("abort", stop, { once: true });
     try {
       await beforeLoad?.(tab);
+      if (tab.agentTab === "working") {
+        const target = new URL(url);
+        if (!target.search && !target.hash && !target.username && !target.password
+          && !/(?:auth|login|sign[-_]?in|checkout|payment|token|password|verify|reset)/i.test(target.pathname)) tab.lookupUrl = url;
+      }
       signal?.throwIfAborted();
       if (getBrowserTab(tab.tabId) !== tab || tab.view.webContents.isDestroyed() || registry.ownerOf(tab.tabId) !== ownerSessionId) throw new BrowserTaskError("tab_closed", "The browser tab closed or changed owner before navigation.");
       await tab.view.webContents.loadURL(url); signal?.throwIfAborted();
@@ -997,6 +1006,12 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     tabsFor: (sessionId) => registry.tabsFor(sessionId).map((item) => getBrowserTab(item.tabId)).filter(Boolean),
     ownerOf: (tabId) => registry.ownerOf(tabId),
     activeFor: (sessionId) => registry.activeTabIdFor(sessionId),
+    sleepingTabsFor: (sessionId) => registry.tabsFor(sessionId)
+      .map(({ tabId }) => suspendedTabs.get(tabId))
+      .filter((saved) => saved?.automatic && !browserTabs.has(saved.id)),
+    pendingLookup: (sessionId, url) => registry.tabsFor(sessionId)
+      .find(({ tabId }) => restoringLookups.has(tabId) && suspendedTabs.get(tabId)?.url === url)?.tabId,
+    resumeLookup,
     isVisible: browserTabVisible,
     enabled: () => browserControlEnabled,
     allowed: browserTaskAllowed,
@@ -1036,6 +1051,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       const tab = getBrowserTab(tabId);
       if (!tab) return;
       tab.browserTask = activity;
+      if (activity.status === "paused" || ["act", "site_tool"].includes(activity.operation)) tab.lookupUrl = null;
       if (activity.status === "running") wakeTab(tab);
       // A takeover hands the page back at the panel's own width.
       if (activity.status === "paused") {
@@ -1132,6 +1148,9 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       externalCdpControl: false,
       throttled: false,
       idleTimer: null,
+      memoryTimer: null,
+      lookupUrl: null,
+      restoringLookup: false,
       agentTab: null,
       releaseViewportWhenIdle: false,
       // AGENT_VIEWPORTS key while the agent controls the tab, the size it was
@@ -1191,6 +1210,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     view.webContents.on("render-process-gone", () => {
       tab.rendererGone = true;
       clearIdleTimer(tab);
+      cancelMemoryTimer(tab);
       if (!tab.domReady) return;
       tab.domReady = false;
       view.webContents.once("dom-ready", onDomReady);
@@ -1219,6 +1239,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       runDetachedTask("initialize browser tab", () => view.webContents.loadURL("about:blank"));
     }
     view.webContents.setWindowOpenHandler(({ url: targetUrl, disposition }) => {
+      tab.lookupUrl = null;
       if (!isHttpUrl(targetUrl)) {
         // A site may open a blank tab during a click, then navigate it after an async step.
         const openerOrigin = view.webContents.mainFrame.origin;
@@ -1245,7 +1266,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
         invalidateWebMcpTab(tab);
         sendBrowserState();
       }
-      if (!isMainFrame || isInPlace) return;
+      if (!isMainFrame || isInPlace || tab.restoringLookup) return;
       const target = String(targetUrl ?? "");
       // data: loads are internal plumbing (CDP target-marker pages), not
       // user-visible navigations — don't surface the panel for them.
@@ -1288,9 +1309,10 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       }
       sendToRenderer("openwork:browser:panel-opened", { ownerSessionId: registry.ownerOf(tabId) });
     });
-    view.webContents.on("did-navigate", (_event, url) => {
+    view.webContents.on("did-navigate", (_event, url, status) => {
       // Only a main-frame commit replaces the document. Aborts and downloads
       // retain its warning; old resource failures cannot affect the new document.
+      if (status !== 200 || tab.lookupUrl !== url || tab.documentGeneration > 0) tab.lookupUrl = null;
       tab.documentGeneration += 1;
       // The old document's placeholders cover the requests it left in flight, then expire.
       secrets?.documentChanged(tabId);
@@ -1359,7 +1381,11 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       if (isFocusedBrowserTab(tab)) setShortcutFocus(tabId);
       resetViewportEmulation(view);
     });
+    view.webContents.on("before-mouse-event", (_event, mouse) => {
+      if (mouse.type === "mouseDown") tab.lookupUrl = null;
+    });
     view.webContents.on("before-input-event", (event, input) => {
+      tab.lookupUrl = null;
       if (input.type === "keyDown" && input.key === "Escape" && !input.alt && !input.control && !input.meta && !input.shift
         && requestPresentationExit(tab)) {
         event.preventDefault();
@@ -1444,7 +1470,13 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     tab.idleTimer = null;
   }
 
+  function cancelMemoryTimer(tab) {
+    if (tab.memoryTimer) clearTimeout(tab.memoryTimer);
+    tab.memoryTimer = null;
+  }
+
   function wakeTab(tab, showing = false) {
+    cancelMemoryTimer(tab);
     clearIdleTimer(tab);
     if (!tab.throttled || tab.view.webContents.isDestroyed()) return;
     tab.throttled = false;
@@ -1454,21 +1486,61 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     }
   }
 
-  function mayThrottle(tab) {
+  function idleTab(tab) {
     const contents = tab.view.webContents;
-    return throttleIdle && !tab.externalCdpControl && !tab.operation && !tab.suspending
+    return !tab.externalCdpControl && !tab.operation && !tab.suspending
       && !browserTabVisible(tab.tabId) && !taskHost.stateFor(tab.tabId).controller
       && !contents.isLoading() && !tab.downloads.size && !tab.mediaPlaying && !contents.isCurrentlyAudible();
+  }
+
+  function canUnloadLookup(tab) {
+    const contents = tab.view.webContents;
+    return saveMemory && tab.lookupUrl && !tab.agentTurn && !tab.agentTab && !tab.pageSize
+      && !tab.loadError && tab.domReady && !tab.rendererGone && getBrowserTab(tab.tabId) === tab
+      && !contents.isDestroyed() && !contents.isDevToolsOpened()
+      && !contents.navigationHistory.canGoBack() && !contents.navigationHistory.canGoForward()
+      && contents.getURL() === tab.lookupUrl && pageText(tab.lookupUrl) === tab.lookupUrl
+      && taskHost.stateFor(tab.tabId).status === "idle" && idleTab(tab);
+  }
+
+  function scheduleMemorySaver(tab) {
+    if (!canUnloadLookup(tab)) return cancelMemoryTimer(tab);
+    if (tab.memoryTimer) return;
+    const timer = setTimeout(async () => {
+      try {
+        if (!canUnloadLookup(tab)) return;
+        if (tab.inFlight.size || tab.view.webContents.isBeingCaptured()) {
+          tab.memoryTimer = null;
+          scheduleMemorySaver(tab);
+          return;
+        }
+        const clean = await tab.view.webContents.executeJavaScriptInIsolatedWorld(1001, [{
+          code: `document.contentType === "text/html" && !document.querySelector('iframe, frame, object, embed, input, textarea, select, [contenteditable], [role="textbox"], [role="dialog"], video, audio') &&
+            !document.scrollingElement?.scrollTop && !document.scrollingElement?.scrollLeft &&
+            !window.opener && document.designMode === "off"`,
+        }]);
+        if (clean !== true || tab.memoryTimer !== timer || !canUnloadLookup(tab) || tab.inFlight.size || tab.view.webContents.isBeingCaptured()) return;
+        await suspendPage(tab, true);
+      } catch {
+        tab.lookupUrl = null;
+      } finally {
+        if (tab.memoryTimer === timer) tab.memoryTimer = null;
+      }
+    }, memoryDelayMs);
+    tab.memoryTimer = timer;
   }
 
   function updateTabActivity(tab) {
     const contents = tab.view.webContents;
     if (getBrowserTab(tab.tabId) !== tab || contents.isDestroyed() || tab.rendererGone) return;
-    if (!mayThrottle(tab)) return wakeTab(tab);
+    if ((!throttleIdle && !saveMemory) || !idleTab(tab)) return wakeTab(tab);
+    if (!throttleIdle && (tab.throttled || tab.idleTimer)) wakeTab(tab);
+    scheduleMemorySaver(tab);
+    if (!throttleIdle) return;
     if (tab.throttled || tab.idleTimer) return;
     tab.idleTimer = setTimeout(() => {
       tab.idleTimer = null;
-      if (getBrowserTab(tab.tabId) !== tab || contents.isDestroyed() || tab.rendererGone || !mayThrottle(tab)) return;
+      if (getBrowserTab(tab.tabId) !== tab || contents.isDestroyed() || tab.rendererGone || !throttleIdle || !idleTab(tab)) return;
       tab.throttled = true;
       contents.setBackgroundThrottling(true);
       exitBackgroundMode(tab);
@@ -1908,7 +1980,12 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       sendToRenderer("openwork:browser:bounds-invalidated");
     }
     const tab = getBrowserTab();
-    if (!tab) { placeOffscreenBrowserViews(); return; }
+    if (!tab) {
+      placeOffscreenBrowserViews();
+      const id = registry.onScreenTabId();
+      if (suspendedTabs.get(id)?.automatic) runDetachedTask("restore idle browser tab", () => resumeLookup(id));
+      return;
+    }
     wakeTab(tab, true);
     exitBackgroundMode(tab);
     tab.view.setVisible(!showsErrorPage(tab));
@@ -1945,7 +2022,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     const tab = getBrowserTab(tabId);
     if (!registry.has(tabId)) return null;
     taskHost.invalidate(tabId, { closed: true, reason });
-    if (tab) clearIdleTimer(tab);
+    if (tab) { clearIdleTimer(tab); cancelMemoryTimer(tab); }
     // A closed, destroyed or suspended tab sends nothing more for a secret.
     secrets?.tabClosed(tabId);
     if (tab && secretInterception) runDetachedTask("end secret interception for a closed tab", () => secretInterception.release(tab));
@@ -2128,7 +2205,12 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     });
     if (response !== 1) return null;
     check();
-    suspendedTabs.set(tabId, { ...browserTabToPanelTab(tabId, tab), status: "suspended", canGoBack: false, canGoForward: false });
+    return suspendPage(tab, false);
+  }
+
+  function suspendPage(tab, automatic) {
+    const { tabId } = tab;
+    suspendedTabs.set(tabId, { ...browserTabToPanelTab(tabId, tab), automatic, status: "suspended", canGoBack: false, canGoForward: false });
     tab.suspending = true;
     sendBrowserState();
     return new Promise((resolve, reject) => {
@@ -2148,6 +2230,16 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     });
   }
 
+  function resumeLookup(id) {
+    const pending = restoringLookups.get(id);
+    if (pending) return pending;
+    const live = browserTabs.get(id);
+    if (live) return Promise.resolve(live);
+    const restore = restoreBrowserTab(id).then(({ tab }) => tab).finally(() => restoringLookups.delete(id));
+    restoringLookups.set(id, restore);
+    return restore;
+  }
+
   // Known live contents can identify their target without replacing the document
   // with a marker. Task protection is held by the page until explicit release.
   async function restoreBrowserTab(tabId, protect = false) {
@@ -2156,8 +2248,13 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     if (live?.suspending || live?.operation) throw new Error("Browser tab is busy.");
     if (!live && !saved) throw new Error("Unknown browser tab.");
     const tab = live ?? createBrowserTab("about:blank", {
-      initializeBlank: false, ownerSessionId: registry.ownerOf(tabId), restoreTabId: tabId, automationProtected: protect,
+      initializeBlank: false, ownerSessionId: registry.ownerOf(tabId), restoreTabId: tabId, automationProtected: protect || saved.automationProtected,
+      select: !saved?.automatic,
     });
+    if (!live && saved.automatic) {
+      tab.lookupUrl = saved.url;
+      tab.restoringLookup = true;
+    }
     const wasProtected = tab.automationProtected;
     tab.operation = true;
     wakeTab(tab);
@@ -2198,16 +2295,20 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
         }
       }
       if (browserTabs.get(tabId) !== tab) throw new Error("Browser tab was closed.");
-      if (protect) tab.externalCdpControl = true;
+      if (protect) { tab.lookupUrl = null; tab.externalCdpControl = true; }
       suspendedTabs.delete(tabId);
       return { tab, handle };
     } catch (error) {
       if (browserTabs.get(tabId) === tab) {
-        if (!live) closeBrowserTab(tabId, true);
+        if (!live) {
+          saved.automatic = false;
+          closeBrowserTab(tabId, true);
+        }
         else tab.automationProtected = wasProtected;
       }
       throw error;
     } finally {
+      tab.restoringLookup = false;
       tab.operation = false;
       updateTabActivity(tab);
       sendBrowserState();
@@ -2355,7 +2456,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       const tabId = registry.onScreenTabId();
       if (tabId && registry.ownerOf(tabId) !== registry.visibleSessionId()) throw new Error("Select this conversation first.");
       const tab = getBrowserTab(tabId);
-      if (tab) tab.agentTab = null;
+      if (tab) { tab.agentTab = null; tab.lookupUrl = null; }
       taskHost.manualNavigation(tabId);
     }
     function isMainRenderer(event) {
@@ -2461,7 +2562,8 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     ipcMain.handle("openwork:browser:closeSessionTabs", (_event, sessionId) => closeSessionBrowserTabs(sessionId));
     ipcMain.handle("openwork:browser:selectTab", async (_event, tabId) => {
       const id = String(tabId ?? "");
-      if (!browserTabs.has(id) && suspendedTabs.has(id)) await restoreBrowserTab(id);
+      if (suspendedTabs.get(id)?.automatic) await resumeLookup(id);
+      else if (!browserTabs.has(id) && suspendedTabs.has(id)) await restoreBrowserTab(id);
       const tab = selectBrowserTab(id);
       resetViewportEmulation(tab.view);
       return tab.tabId;
@@ -2500,9 +2602,10 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       }
       return false;
     });
-    ipcMain.handle("openwork:browser:throttleIdle", (event, enabled) => {
+    ipcMain.handle("openwork:browser:throttleIdle", (event, enabled, memorySaver) => {
       if (!isMainRenderer(event)) return false;
       throttleIdle = enabled === true;
+      saveMemory = memorySaver === true;
       for (const tab of browserTabs.values()) updateTabActivity(tab);
       return throttleIdle;
     });

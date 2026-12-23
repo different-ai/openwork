@@ -13,12 +13,18 @@ async function run() {
   if (process.platform === "darwin") app.dock.hide();
   const loading = Promise.withResolvers();
   const finish = Promise.withResolvers();
+  let referenceLoads = 0;
   const server = createServer(async (request, response) => {
     if (request.url === "/slow") {
       loading.resolve();
       await finish.promise;
     }
     response.setHeader("Content-Type", "text/html");
+    if (request.url.startsWith("/read/")) {
+      referenceLoads++;
+      response.end('<!doctype html><title>Reference</title><p>Reference page</p>');
+      return;
+    }
     response.end('<!doctype html><label>Name<input></label><button onclick="this.textContent=document.querySelector(\'input\').value">Submit</button>');
   });
   server.listen(0, "127.0.0.1");
@@ -26,7 +32,7 @@ async function run() {
   const url = `http://127.0.0.1:${server.address().port}/`;
   const host = new BrowserWindow({ show: false, webPreferences: { preload: path.join(import.meta.dirname, "browser-concurrency-host.cjs") } });
   let websiteRules = [{ action: "webfetch", resource: "*", effect: "deny", source: "Everyone" }];
-  const panel = createBrowserPanel({ getWindow: () => host, idleDelayMs: 150, readWebsiteRules: async () => websiteRules });
+  const panel = createBrowserPanel({ getWindow: () => host, idleDelayMs: 150, memoryDelayMs: 250, readWebsiteRules: async () => websiteRules });
   panel.registerIpc(ipcMain);
   await host.loadURL("about:blank");
   const ui = (expression) => host.webContents.executeJavaScript(`window.browser.${expression}`);
@@ -61,6 +67,88 @@ async function run() {
       { type: "click", ref: page.elements.find(item => item.role === "button").ref },
     ],
   });
+
+  if (process.env.OPENWORK_BROWSER_SCENARIO === "memory") {
+    const denyRules = websiteRules;
+    websiteRules = [];
+    assert.equal(await ui("refreshWebsiteRules()"), true);
+    const waitForLiveCount = async (expected) => {
+      const deadline = performance.now() + 3000;
+      while (panel.liveTabCount() !== expected && performance.now() < deadline) await delay(50);
+      assert.equal(panel.liveTabCount(), expected);
+    };
+    await ui('selectSession("lookup")');
+    await ui('show("lookup")');
+    const reference = await task("lookup", "open", { url: url + "read/one" });
+    const original = host.contentView.children[0].webContents;
+    await ui('endTurn("lookup")');
+    await ui("hide()");
+    await delay(450);
+    assert.equal(original.isDestroyed(), false);
+    await ui("throttleIdle(false, true)");
+    await waitForLiveCount(0);
+    assert.equal(original.isDestroyed(), true, "completed idle lookup must release its native page");
+    assert.equal(panel.liveTabCount(), 0);
+    const sleeping = (await task("lookup", "tabs")).tabs;
+    assert.equal(sleeping.length, 1);
+    assert.equal(sleeping[0].tabId, reference.tabId);
+    assert.equal(sleeping[0].status, "suspended");
+    const foreign = await panel.browserTask({ sessionId: "other", operation: "observe", args: { tabId: reference.tabId } });
+    assert.equal(foreign.ok, false);
+    websiteRules = denyRules;
+    assert.equal(await ui("refreshWebsiteRules()"), true);
+    const denied = await panel.browserTask({ sessionId: "lookup", operation: "observe", args: { tabId: reference.tabId } });
+    assert.equal(denied.code, "website_blocked");
+    websiteRules = [];
+    assert.equal(await ui("refreshWebsiteRules()"), true);
+    assert.equal(referenceLoads, 1);
+    assert.equal(panel.liveTabCount(), 0);
+    await ui('show("lookup")');
+    await capture("lookup", reference.tabId, "return to sleeping page");
+    assert.equal(referenceLoads, 2);
+    const restored = host.contentView.children[0].webContents;
+    assert.equal(restored.getURL(), url + "read/one");
+    assert.equal((await ui("state()")).activeTabId, reference.tabId);
+
+    await ui('endTurn("lookup")');
+    await ui("hide()");
+    await waitForLiveCount(0);
+    assert.equal(restored.isDestroyed(), true);
+    await capture("lookup", reference.tabId, "agent resumes a sleeping page", { width: 1280, height: 800 });
+    assert.equal(panel.liveTabCount(), 1);
+    assert.equal(referenceLoads, 3);
+    await ui('endTurn("lookup")');
+    await waitForLiveCount(0);
+    const again = await task("lookup", "open", { url: url + "read/one" });
+    assert.equal(again.tabId, reference.tabId);
+    assert.equal(referenceLoads, 4);
+    await ui('closeSession("lookup")');
+
+    await ui('selectSession("guarded")');
+    await ui('show("guarded")');
+    const form = await task("guarded", "open", { url: url + "form" });
+    await ui('endTurn("guarded")');
+    await ui(`createTab("${url}read/manual", "guarded")`);
+    await task("guarded", "open", { url: url + "read/task" });
+    await ui("hide()");
+    await delay(650);
+    assert.equal(panel.liveTabCount(), 3, "forms, personal tabs and unfinished tasks stay live");
+    await ui('endTurn("guarded")');
+    await ui("throttleIdle(false, false)");
+    await delay(450);
+    assert.equal(panel.liveTabCount(), 3, "turning off the flag cancels pending timers");
+    await ui("throttleIdle(true, true)");
+    await waitForLiveCount(2);
+    await ui(`selectTab("${form.tabId}")`);
+    await ui('show("guarded")');
+    assert.equal(host.contentView.children[0].webContents.getURL(), url + "form");
+    await ui('closeSession("guarded")');
+    await ui("throttleIdle(false, false)");
+    panel.destroy();
+    server.close();
+    process.stdout.write("Browser memory saver released and restored idle tabs\n");
+    return;
+  }
 
   await ui('selectSession("alpha")');
   await ui('show("alpha")');

@@ -9,6 +9,7 @@ export { default as automationSimpleReview } from "@openwork/features/flags/auto
 export { default as bedrockGuardrails } from "@openwork/features/flags/bedrock-guardrails"
 export { default as browserAddressSearch } from "@openwork/features/flags/browser-address-search"
 export { default as browserDemonstrations } from "@openwork/features/flags/browser-demonstrations"
+export { default as browserMemorySaver } from "@openwork/features/flags/browser-memory-saver"
 export { default as calendarTriggerSmartChecks } from "@openwork/features/flags/calendar-trigger-smart-checks"
 export { default as chatAndProjects } from "@openwork/features/flags/chat-and-projects"
 export { default as cloudChats } from "@openwork/features/flags/cloud-chats"
