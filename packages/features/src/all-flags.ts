@@ -5,7 +5,6 @@ export { default as artifactWindows } from "@openwork/features/flags/artifact-wi
 export { default as artifactsCli } from "@openwork/features/flags/artifacts-cli"
 export { default as assistantProseClipboard } from "@openwork/features/flags/assistant-prose-clipboard"
 export { default as automationHourRuntime } from "@openwork/features/flags/automation-hour-runtime"
-export { default as automationSimpleReview } from "@openwork/features/flags/automation-simple-review"
 export { default as bedrockGuardrails } from "@openwork/features/flags/bedrock-guardrails"
 export { default as browserAddressSearch } from "@openwork/features/flags/browser-address-search"
 export { default as browserDemonstrations } from "@openwork/features/flags/browser-demonstrations"

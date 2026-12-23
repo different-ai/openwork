@@ -1695,6 +1695,22 @@ function collectAutomationProposals(items: UIMessageWithIndex[], withAgentPropos
   return [...proposals.values()]
 }
 
+function collectCreatedAutomations(items: UIMessageWithIndex[], createdId: ((part: DynamicToolUIPart) => string | null) | null): DynamicToolUIPart[] {
+  const created = new Map<string, DynamicToolUIPart>()
+  if (!createdId) return []
+  for (const { message } of items) {
+    if (message.role !== "assistant" || isSessionErrorMessage(message)) continue
+    for (const part of message.parts) {
+      if (part.type !== "dynamic-tool") continue
+      for (const call of codeModeCallsWithResults(part) ?? [part]) {
+        const id = createdId(call)
+        if (id && !created.has(id)) created.set(id, call)
+      }
+    }
+  }
+  return [...created.values()]
+}
+
 function collectMcpAppParts(items: UIMessageWithIndex[]): DynamicToolUIPart[] {
   const parts = new Map<string, DynamicToolUIPart>()
   for (const item of items) {
@@ -1726,7 +1742,7 @@ function MessageGroup({
   isStreaming,
   newestAppCallIds,
 }: AssistantMessageGroupProps) {
-  const { onForkAtMessage, forkingMessageId, showThinking, readOnly, getConnectionDecision, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName, sessionId, renderAgentProposal, portableReplyCopy, inlineQuestionFlow } = useMessageList()
+  const { onForkAtMessage, forkingMessageId, showThinking, readOnly, getConnectionDecision, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName, sessionId, renderAgentProposal, portableReplyCopy, inlineQuestionFlow, automationCards } = useMessageList()
   const [renderedProse] = React.useState(() => new Map<HTMLElement, string>())
   const [openedRows] = React.useState(() => new Set<string>())
   const connectionCardParts = React.useMemo(() => connectionCardPartIds(items, getConnectionDecision), [items, getConnectionDecision])
@@ -1744,6 +1760,8 @@ function MessageGroup({
     [panelLive, items, creationParts, showThinking],
   )
   const remoteThreadStarts = React.useMemo(() => collectRemoteThreadStarts(items), [items])
+  const createdId = automationCards?.createdId ?? null
+  const createdAutomations = React.useMemo(() => collectCreatedAutomations(items, createdId), [items, createdId])
   const computerHistory = React.useMemo(() => collectComputerSessionHistory(items.map(item => item.message), { thinking: showThinking }), [items, showThinking])
   const computerWorking = useComputerSessionHistoryStore(state => Boolean(state.working[sessionId]))
   const crewMembers = useComputerCrew(sessionId, isLastGroup && isElectronRuntime() && !readOnly)
@@ -2071,6 +2089,11 @@ function MessageGroup({
           <ProposalCard part={part} />
         </Message>
       ))}
+      {automationCards ? createdAutomations.map((part) => (
+        <Message key={`created-automation-${part.toolCallId}`} className="mx-auto flex w-full max-w-3xl flex-col px-2 md:px-10">
+          <automationCards.CreatedCard part={part} />
+        </Message>
+      )) : null}
       {computerHistory ? <Message className="mx-auto flex w-full max-w-3xl flex-col px-2 md:px-10">
         <ComputerSessionHistory key={computerHistory.id} history={computerHistory} active={isLiveGroup && parentActive} renderAction={part => <ToolMessage part={part} />}
           live={computerWorking && isLastGroup ? { watching: watchingComputer, onWatch: watching => useComputerSessionHistoryStore.getState().setWatching(sessionId, watching) } : undefined}
@@ -2194,7 +2217,7 @@ export function shouldShowRunReconnecting(status: ThreadStatus, syncDegraded: bo
 }
 
 export function MessageList({ messages: transcript, messageIdReplacements, status, activityStatus, retryStatus, syncHealth, viewport, sessionErrorHandled = false, trailing, trailingWaitsForPerson = false, fallbackRunStartedAt = null, runningJobs, hideBackgroundAgentsBanner = false }: MessageListProps) {
-  const { workspaceId, sessionId, onStopSubagentSession, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName } = useMessageList()
+  const { workspaceId, sessionId, onStopSubagentSession, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName, automationCards, automationPrompt } = useMessageList()
   const messages = React.useMemo(() => transcript.map(foldReadImages), [transcript])
   const workingModel = React.useMemo<WorkingModel | null>(() => {
     const lastUser = messages.findLastIndex((message) => message.role === "user")
@@ -2334,7 +2357,7 @@ export function MessageList({ messages: transcript, messageIdReplacements, statu
         const isLastStep =
           !visibleMessages[item.index + 1] || visibleMessages[item.index + 1].role !== item.message.role
 
-        return (
+        const standalone = (
           <StandaloneMessage
             key={item.message.id}
             message={item.message}
@@ -2343,6 +2366,11 @@ export function MessageList({ messages: transcript, messageIdReplacements, statu
             isLastStep={isLastStep}
           />
         )
+        return automationCards && automationPrompt?.messageId === item.message.id ? (
+          <automationCards.RunPrompt key={item.message.id} workspaceId={workspaceId} sessionId={sessionId} sessionTitle={automationPrompt.sessionTitle} message={item.message}>
+            {standalone}
+          </automationCards.RunPrompt>
+        ) : standalone
         }}
       >
         {!hideBackgroundAgentsBanner && !runActive && backgroundCount > 0 && <div data-background-agents className="mx-auto flex w-full max-w-3xl items-center gap-3 px-2 py-2 text-sm text-muted-foreground md:px-10">

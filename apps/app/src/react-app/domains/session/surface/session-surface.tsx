@@ -199,7 +199,7 @@ import { ActivityLayoutContext, MessageList } from "@/components/chat/message-li
 import { MessageListProvider, type DispatchAction } from "@/components/chat/message-list-provider";
 import { createPortableReplyCopyAdapter } from "./message-copy-actions";
 import { NoCreatedSkillSharing, type CreatedSkillSharingProviderProps } from "@/react-app/kernel/created-skill-sharing";
-import { useSessionExtensions } from "@/react-app/kernel/session-extensions";
+import { AUTOMATION_SESSION_TITLE_PREFIX, useSessionExtensions } from "@/react-app/kernel/session-extensions";
 import { personalAgentProposalsInParts } from "@/components/tools/openwork-automation-proposal";
 import type { ComponentType, ReactNode } from "react";
 import type {
@@ -1177,6 +1177,12 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       ?? deriveRenderedSessionMessages({ transcriptState, snapshot, historyComplete: hasFullHistory, latestHistory: openingHistory.latestHistory }),
     [snapshot, snapshotOwnerMatches, transcriptState, hasFullHistory, openingHistory.latestHistory, openingHistory.pageMessages],
   );
+  const automationTitle = snapshot?.session.title ?? props.sessionTitle ?? "";
+  const includesHistoryStart = !openingHistory.previewing && (hasFullHistory || (openingHistory.pages.ready && !openingHistory.pages.hasOlder));
+  const automationPromptId = includesHistoryStart && automationTitle.startsWith(AUTOMATION_SESSION_TITLE_PREFIX)
+    ? baseRenderedMessages.find((message) => message.role === "user")?.id : undefined;
+  const automationPrompt = useMemo(() => automationPromptId
+    ? { messageId: automationPromptId, sessionTitle: automationTitle } : undefined, [automationPromptId, automationTitle]);
   const pendingMessages = useComposerStateStore((state) => state.pendingMessages[sessionOwner]);
   const queuedItems = useMemo(() => {
     if (!inboxClient) return localQueuedItems;
@@ -3367,6 +3373,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                       developerMode={props.developerMode}
                       displaySuggestions={!childReadOnly && !archived && !extensionOwnsSession && shellConfig.starterCards && snapshot !== null && snapshot.messages.length === 0}
                       renderAgentProposal={extensions.proposalCards ? renderAgentProposal : undefined}
+                      automationCards={extensions.automationCards}
+                      automationPrompt={automationPrompt}
                       providerConnectedCount={props.providerConnectedCount ?? 0}
                       connectorIdentities={connectorIdentities}
                       syncDegraded={runSyncHealth.degraded}

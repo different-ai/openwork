@@ -41,7 +41,7 @@ test("without stored state, every feature follows its deployment availability an
 
 test("Cloud graduation ignores stale controls while self-hosted keeps its rollout", () => {
   const graduated = [
-    "artifactWindows", "artifactsCli", "automationHourRuntime", "automationSimpleReview",
+    "artifactWindows", "artifactsCli", "automationHourRuntime",
     "bedrockGuardrails", "computers", "conversationMentions", "dictationPushToTalk",
     "endedSandboxNotice", "eventListeners", "gmailThreadRead", "mediaUnderstanding",
     "notify", "officeVisualReview", "onboardingImprovement", "orgSettingsNavigation",
@@ -52,7 +52,7 @@ test("Cloud graduation ignores stale controls while self-hosted keeps its rollou
   ] as const
   assert.deepEqual(FEATURE_KEYS.filter((key) => featureGraduatedOn(key, "cloud")), graduated)
   const optIn = new Set<string>([
-    "artifactWindows", "artifactsCli", "automationSimpleReview", "conversationMentions",
+    "artifactWindows", "artifactsCli", "conversationMentions",
     "dictationPushToTalk", "eventListeners", "mediaUnderstanding", "notify",
     "officeVisualReview", "onboardingImprovement", "orgSettingsNavigation", "pluginAgents",
     "privateValues", "providerAudience", "runnerDurableEngine", "toolInputSearch",
