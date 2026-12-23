@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { Hono } from "hono"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { MEMBER_FREE_CHAT_PATH, WORKBOT_FREE_GRANT_HEADER, WORKBOT_FREE_GRANT_TTL_MS } from "@openwork/free-auto"
-import { signWorkbotFreeGrant, verifyWorkbotFreeGrant } from "@openwork/free-auto/node"
+import { signCloudChatFreeGrant, verifyCloudChatFreeGrant, signWorkbotFreeGrant, verifyWorkbotFreeGrant } from "@openwork/free-auto/node"
 import { INFERENCE_FREE_MODEL_ID } from "@openwork/types/den/inference"
 import type { FreeAllowanceStore } from "../src/free/shared/allowance.js"
 
@@ -27,6 +27,18 @@ test("a grant verifies only for its own key, organization and member, and only u
   const tooLong = signWorkbotFreeGrant(secret, { ...claims, expiresAt: now + WORKBOT_FREE_GRANT_TTL_MS + 1 })
   assert.equal(verifyWorkbotFreeGrant(secret, tooLong, claims, now), false)
   assert.equal(verifyWorkbotFreeGrant(secret, null, claims, now), false)
+})
+
+test("Cloud chat and Workbot grants have separate audiences and Cloud grants expire in one minute", () => {
+  const now = 1_800_000_000_000
+  const claims = { keyId: "ink_a", organizationId: "org_a", memberId: "om_a", expiresAt: now + 60_000 }
+  const grant = signCloudChatFreeGrant(secret, claims)
+  assert.equal(verifyCloudChatFreeGrant(secret, grant, claims, now), true)
+  assert.equal(verifyWorkbotFreeGrant(secret, grant, claims, now), false)
+  assert.equal(verifyCloudChatFreeGrant(secret, signWorkbotFreeGrant(secret, claims), claims, now), false)
+  assert.equal(verifyCloudChatFreeGrant(secret, grant, { ...claims, memberId: "om_b" }, now), false)
+  assert.equal(verifyCloudChatFreeGrant(secret, grant, claims, now + 60_000), false)
+  assert.equal(verifyCloudChatFreeGrant(secret, grant, claims, now - 1), false)
 })
 
 test("with desktop proof required, a Den-signed Workbot grant replaces desktop proof for that member's key only", async () => {

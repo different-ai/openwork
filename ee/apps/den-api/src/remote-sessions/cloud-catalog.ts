@@ -1,6 +1,7 @@
 import { parseGatewayModelAlias, type GatewayModelSelection } from "@openwork-ee/gateway-catalog"
 import { catalogThinkingBlockBinding } from "@openwork/agent-rules/models/compatibility"
 import { cloudChatModelIdSchema, cloudChatModelSchema, cloudChatVariantIdSchema, type CloudChatModel } from "@openwork/types/den/remote-sessions"
+import { CLOUD_FREE_MODEL_ID } from "./cloud-free-id.js"
 import { cloudAgentGatewayCatalogModels, type CloudAgentGatewayActor } from "../workbot/gateway-model.js"
 
 const modalities = new Set(["text", "image", "audio", "video", "pdf"])
@@ -117,7 +118,8 @@ function projectCatalogModel(row: GatewayModel, config?: ModelConfig): CatalogMo
   }
 }
 
-export function createCloudChatCatalog({ configuredModelId, gatewayModels, gatewayModelConfigs }: {
+export function createCloudChatCatalog({ configuredModelId, gatewayModels, gatewayModelConfigs, freeAvailable }: {
+  freeAvailable?: (scope: CloudAgentGatewayActor) => Promise<boolean>
   configuredModelId: () => string | undefined
   gatewayModels: typeof cloudAgentGatewayCatalogModels
   gatewayModelConfigs: LoadModelConfigs
@@ -138,10 +140,12 @@ export function createCloudChatCatalog({ configuredModelId, gatewayModels, gatew
         const alias = parseGatewayModelAlias(model?.id)
         return alias ? [{ model, alias }] : []
       })
-      if (!rows.length) throw new CloudChatCatalogError("no_models_available")
-      const configs = await gatewayModelConfigs(scope, [...new Set(rows.map(({ alias }) => alias.gatewayProviderModelId))])
+      const [free, configs] = await Promise.all([
+        freeAvailable?.(scope).catch(() => false),
+        rows.length ? gatewayModelConfigs(scope, [...new Set(rows.map(({ alias }) => alias.gatewayProviderModelId))]) : undefined,
+      ])
       const available = rows.flatMap(({ model, alias }) => {
-        const projected = projectCatalogModel(model, model.profileConfig ?? configs.get(alias.gatewayProviderModelId))
+        const projected = projectCatalogModel(model, model.profileConfig ?? configs?.get(alias.gatewayProviderModelId))
         return projected ? [{ model: projected, alias, profile: model.modelProfile }] : []
       })
       const exact = available.find(({ model }) => model.id === configured)
@@ -149,8 +153,13 @@ export function createCloudChatCatalog({ configuredModelId, gatewayModels, gatew
       const sameGroup = ordinary.filter(({ alias }) => alias.modelGroupId === target.modelGroupId)
       const matches = sameGroup.filter(({ alias }) => alias.gatewayProviderModelId === target.gatewayProviderModelId)
       const selected = exact ?? (matches.length === 1 ? matches[0] : undefined) ?? sameGroup[0] ?? ordinary[0]
-      if (!selected) throw new CloudChatCatalogError("no_models_available")
-      return { modelId: selected.model.id, models: available.map(({ model }) => model) }
+      const models = available.map(({ model }) => model)
+      if (free) models.push({
+        id: CLOUD_FREE_MODEL_ID, name: "Free Auto", provider: "OpenWork", protocol: "openai-responses",
+        ...modelMetadata("openai-responses", { tool_call: true }),
+      })
+      if (!selected && !free) throw new CloudChatCatalogError("no_models_available")
+      return { modelId: selected?.model.id ?? CLOUD_FREE_MODEL_ID, models }
     } catch (cause) {
       if (cause instanceof CloudChatCatalogError) throw cause
       throw new CloudChatCatalogError("cloud_catalog_unavailable", { cause })
@@ -161,5 +170,6 @@ export function createCloudChatCatalog({ configuredModelId, gatewayModels, gatew
 export const cloudChatCatalog = createCloudChatCatalog({
   configuredModelId: () => process.env.OPENWORK_CHAT_MODEL_ID,
   gatewayModels: cloudAgentGatewayCatalogModels,
+  freeAvailable: async scope => (await import("./cloud-free.js")).cloudFreeAvailable(scope),
   gatewayModelConfigs: loadGatewayModelConfigs,
 })

@@ -1,4 +1,7 @@
 import { parseGatewayModelAlias } from "@openwork-ee/gateway-catalog"
+import { CLOUD_CHAT_FREE_GRANT_HEADER } from "@openwork/free-auto"
+import { CLOUD_FREE_MODEL_ID } from "./cloud-free-id.js"
+import type { cloudFreeAccess } from "./cloud-free.js"
 import { appLogger } from "../observability/logger.js"
 import { cloudChatGatewayAccess, type CloudChatGatewayProtocol } from "../workbot/gateway-model.js"
 import type { CloudActor } from "./cloud-actor.js"
@@ -132,7 +135,8 @@ function isModelRoute(path: string): path is keyof typeof routes {
   return Object.hasOwn(routes, path)
 }
 
-export function createCloudChatModelProxy({ modelId, access, fetchGateway }: {
+export function createCloudChatModelProxy({ modelId, access, fetchGateway, freeAccess }: {
+  freeAccess?: typeof cloudFreeAccess
   modelId: () => string | undefined
   access: typeof cloudChatGatewayAccess
   fetchGateway: typeof fetch
@@ -154,12 +158,18 @@ export function createCloudChatModelProxy({ modelId, access, fetchGateway }: {
       ? typeof body.input !== "string" && !Array.isArray(body.input)
       : !Array.isArray(body.messages)) return invalid()
     const requested = body.model
-    if (typeof requested !== "string" || (requested !== configured &&
-        !(configured.startsWith("gwm_") && parseGatewayModelAlias(requested)))) {
+    const free = requested === CLOUD_FREE_MODEL_ID
+    const managed = configured.startsWith("gwm_")
+    if (typeof requested !== "string" || (free
+      ? !managed || !freeAccess || route.protocol !== "openai-responses"
+      : requested !== configured && !(managed && parseGatewayModelAlias(requested)))) {
       return modelError(403, "cloud_model_not_selected", "The requested model is not configured for Cloud chats.")
     }
 
-    const granted = await access({ organizationId: actor.organizationId, userId: actor.userId }, requested).catch(() => null)
+    const granted = free
+      ? await freeAccess?.(actor).catch(() => null)
+      : await access({ organizationId: actor.organizationId, userId: actor.userId }, requested).catch(() => null)
+    if (free && !granted) return modelError(403, "free_model_unavailable", "OpenWork Free is unavailable. Check your allowance or choose another model.")
     if (!granted) return modelError(503, "cloud_model_unavailable", "The Cloud chat model is unavailable for this member.")
     if (granted.protocol !== route.protocol) {
       return modelError(501, "cloud_model_protocol_unsupported", "The requested model does not support this inference route.")
@@ -184,6 +194,7 @@ export function createCloudChatModelProxy({ modelId, access, fetchGateway }: {
         method: "POST",
         headers: {
           ...credentialHeaders,
+          ...(free && "grant" in granted ? { [CLOUD_CHAT_FREE_GRANT_HEADER]: granted.grant } : {}),
           ...(anthropicBeta !== null ? { "anthropic-beta": anthropicBeta } : {}),
           "content-type": "application/json",
           accept: "text/event-stream, application/json",
@@ -223,5 +234,6 @@ export function createCloudChatModelProxy({ modelId, access, fetchGateway }: {
 export const proxyChatModel = createCloudChatModelProxy({
   modelId: () => process.env.OPENWORK_CHAT_MODEL_ID,
   access: cloudChatGatewayAccess,
+  freeAccess: async actor => (await import("./cloud-free.js")).cloudFreeAccess(actor),
   fetchGateway: (...args) => fetch(...args),
 })

@@ -64,7 +64,9 @@ Chat history and Computers still load. The model control says models are unavail
 | `cloud_runtime_unreachable` | 503 | Yes | Den could not reach the chat cell. |
 | `cloud_runtime_failed` | 503 | Yes | The chat cell answered with a server error. |
 
-If the member doesn't have access to the deployment's default model, their chats use another model they have access to, preferring one in the same model group.
+If the member doesn't have access to the deployment's default model, their chats use another model they have access to, preferring one in the same model group. For managed catalogs, eligible Web members also see Free Auto. It becomes the default only if no ordinary gateway default is available. A failed gateway lookup is not an empty catalog and never redirects a request to Free Auto.
+
+Deploy the gateway before Den. Both use the existing hosted grant secret, with a separate signature context and a one-minute grant restricted to the member Responses route. No credentials are issued on catalog reads. Den rechecks eligibility on inference and the gateway still enforces member and organization allowances. Turning off Cloud chats, withdrawing Web access or disabling free inference removes this path. Local model fixtures and the Workbot protocol are unchanged.
 
 Den logs the route, error code and organization ID, but no chat content. The cell retries loading the model list no more than once every 15 seconds and recovers without losing chats.
 
