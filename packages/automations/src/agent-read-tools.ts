@@ -1,4 +1,4 @@
-import type { AgentToolDecisionReason, AgentToolOverride } from "@openwork/types/den/workbot-proactive"
+import { reviewedReadHosts, type AgentToolDecisionReason, type AgentToolOverride } from "@openwork/types/den/workbot-proactive"
 
 /**
  * Which of a connection's tools a member's background agent ("Your agent") may call. It only ever reads.
@@ -31,23 +31,23 @@ export type AgentReadToolInput = {
 export type AgentToolDecision = { allowed: boolean; reason: AgentToolDecisionReason; locked: boolean }
 
 const REVIEWED_READ_TOOLS: Record<string, ReadonlySet<string>> = {
-  "mcp.slack.com": new Set([
+  [reviewedReadHosts.slack]: new Set([
     "slack_search_public", "slack_search_public_and_private", "slack_read_channel", "slack_read_thread", "slack_read_canvas",
     "slack_read_file", "slack_read_user_profile", "slack_search_users", "slack_search_channels", "slack_get_reactions",
     "slack_list_channel_members",
   ]),
-  "mcp.linear.app": new Set([
+  [reviewedReadHosts.linear]: new Set([
     "list_issues", "get_issue", "list_my_issues", "list_comments", "list_projects", "get_project", "list_teams", "get_team",
     "list_users", "get_user", "list_cycles", "list_documents", "get_document", "list_issue_statuses", "list_issue_labels",
     "search_documentation",
   ]),
-  "mcp.notion.com": new Set(["notion-search", "notion-fetch", "notion-get-comments", "notion-get-users", "notion-get-user", "notion-get-self", "notion-get-teams"]),
-  "api.githubcopilot.com": new Set([
+  [reviewedReadHosts.notion]: new Set(["notion-search", "notion-fetch", "notion-get-comments", "notion-get-users", "notion-get-user", "notion-get-self", "notion-get-teams"]),
+  [reviewedReadHosts.github]: new Set([
     "get_me", "get_issue", "list_issues", "search_issues", "issue_read", "get_issue_comments", "get_pull_request", "list_pull_requests",
     "search_pull_requests", "pull_request_read", "get_pull_request_comments", "list_notifications", "get_notification_details",
     "get_file_contents", "search_code", "list_commits", "get_commit",
   ]),
-  "mcp.granola.ai": new Set(["list_meetings", "get_meetings", "get_meeting", "get_meeting_transcript", "query_granola_meetings", "search_meetings"]),
+  [reviewedReadHosts.granola]: new Set(["list_meetings", "get_meetings", "get_meeting", "get_meeting_transcript", "query_granola_meetings", "search_meetings"]),
 }
 
 const REVIEWED_WRITE_WORDS = /(?:^|[_\-.\s]|[a-z](?=[A-Z]))(send|post|create|update|upsert|delete|remove|write|edit|modify|move|archive|add|set|schedule|reply|draft|upload|invite|share|assign|close|merge|comment|react|publish|trash|cancel|accept|decline|approve|mark|submit|execute|run|trigger)(?=$|[_\-.\s]|[A-Z])/i

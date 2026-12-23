@@ -167,7 +167,7 @@ test("an unbound resume grant does not acquire subscription tools from a matchin
   const { mintHeadlessResumeGrant } = await import("../../src/headless-runner/resume-grants.js")
   const sessionId = workbotSessionId(org.orgId, org.owner.memberId)
   const messageId = "fixture-unbound-turn"
-  const { grant } = await mintHeadlessResumeGrant({ organizationId: org.orgId, userId: org.owner.userId, sessionId, messageId })
+  const { grant } = await mintHeadlessResumeGrant({ organizationId: org.orgId, userId: org.owner.userId, sessionId, messageId, model })
   const resumed = await den.request(null, "POST", "/v1/headless/resume-token", {
     headers: { authorization: "Bearer fixture-callback-token-at-least-thirty-two-characters" }, body: { grant, sessionId, messageId, model, modelAccessRequired: true },
   })
@@ -316,6 +316,29 @@ test("namespaced discovery can subscribe; unsubscribe refuses callbacks and stop
   assert.equal(turns.size, before)
 })
 
+
+test("the connections a member can take events from do not depend on Workbot being on; chat watches do", async () => {
+  const { memberEventConnections } = await import("../../src/mcp-events/connections.js")
+  const { eventAccess, EventAccessError } = await import("../../src/mcp-events/context.js")
+  const { findSubscription } = await import("../../src/mcp-events/repository.js")
+  const { workbotTurnLimitScopes } = await import("../../src/mcp/workbot-turn-limits.js")
+  const actor = await findSubscription(subscriptionId)
+  assert.ok(actor)
+  const connectionIds = async (scopes: string[] = []) => (await memberEventConnections(actor, scopes))?.connections.map(({ id }) => id)
+  const setWorkbot = async (enabled: boolean) => {
+    const saved = await den.as(org.owner, org.orgId)("PUT", "/v1/org/workbot-settings/everyone", { enabled })
+    assert.equal(saved.status, 200, summary(saved))
+  }
+  await setWorkbot(false)
+  try {
+    await assert.rejects(eventAccess(actor, []), EventAccessError)
+    assert.deepEqual(await connectionIds(), [connectionId])
+    assert.deepEqual(await connectionIds(workbotTurnLimitScopes({ connections: { [connectionId]: "off" } })), [])
+  } finally {
+    await setWorkbot(true)
+  }
+  assert.deepEqual((await eventAccess(actor, [])).connections.map(({ id }) => id), [connectionId])
+})
 
 test("revoked connection access stops accepted events before a new turn", async () => {
   const next = await den.callMcpTool(token, "subscribe_mcp_event", { ...input, arguments: { folder: "revocation" } })

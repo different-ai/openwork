@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
+import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { automationRunReceiptSchema } from "@openwork/types/automations"
 import { personalAgentRunResponseSchema } from "@openwork/types/den/personal-agents"
 import { bootDen, field, startFakeHttpServer, summary, text } from "./harness.js"
@@ -45,7 +46,7 @@ after(async () => {
   restoreCatalog()
 })
 
-const { setSecretHttpFetchForTest } = await import("../../src/secrets/service.js")
+const { evaluateOrgSecretAccess, resolveActiveAgentMemberId, setSecretHttpFetchForTest } = await import("../../src/secrets/service.js")
 const { orgId, owner: dana } = await den.createOrg(await den.signUp("Dana Reyes", "dana@acme.test"), "Acme Corp")
 const sam = await den.newMember(dana, orgId, "Sam Okafor")
 await grantGatewayModels(den, dana, orgId, [dana, sam])
@@ -123,8 +124,9 @@ test("an agent's own run uses a secret only once an admin gave it to the agent, 
     assert.equal((await asDana("POST", `${base}/deploy-api/blind-use`, { everyone: true })).status, 200)
     const onlyForPeople = await send(run.token, { approval: "always" })
     assert.equal(onlyForPeople.isError, true, onlyForPeople.raw)
-    assert.match(onlyForPeople.raw, /approval_required/)
-    assert.match(onlyForPeople.raw, /was not given to this agent to use on its own/)
+    assert.match(onlyForPeople.raw, /was not given to this agent/)
+    assert.doesNotMatch(onlyForPeople.raw, /approval_required/)
+    assert.equal((await listed(run.token)).raw.includes("deploy-api"), false)
     assert.equal((await asDana("POST", `${base}/deploy-api/blind-use/revoke`, { everyone: true })).status, 200)
     assert.deepEqual(seen, [], "sharing a secret with everyone does not let agents use it on their own")
 
@@ -198,13 +200,26 @@ test("the agent works for a person who does not have the secret, and a person ca
 })
 
 test("taking the secret away stops the next request, and the activity names the agent and holds no value", async () => {
-  assert.equal((await asDana("POST", `${base}/deploy-api/blind-use/revoke`, { agentIds: [agentId] })).status, 200)
+  assert.equal((await asDana("POST", `${base}/deploy-api/blind-use`, { everyone: true })).status, 200)
+  assert.equal((await asDana("PUT", `${base}/deploy-api/rules`, { subjectKind: "organization", subjectId: "everyone", rule: "allow" })).status, 200)
   const before = seen.length
   const run = await heldRun(asDana)
   try {
+    assert.match((await listed(run.token)).raw, /deploy-api/)
+    assert.equal((await asDana("POST", `${base}/deploy-api/blind-use/revoke`, { agentIds: [agentId] })).status, 200)
     const refused = await send(run.token)
-    assert.equal(refused.isError, true, refused.raw)
     assert.equal(seen.length, before)
+    assert.equal(refused.isError, true, refused.raw)
+    assert.match(refused.raw, /was not given to this agent/)
+    assert.equal((await listed(run.token)).raw.includes("deploy-api"), false)
+    const personToken = await den.mintMcpToken(dana, orgId)
+    const namedAgent = await send(personToken, { agentId })
+    assert.equal(namedAgent.isError, true, namedAgent.raw)
+    assert.match(namedAgent.raw, /not shared with that agent/)
+    assert.equal(seen.length, before)
+    const person = await send(personToken)
+    assert.equal(person.isError, false, person.raw)
+    assert.equal(seen.length, before + 1)
   } finally {
     await run.finish()
   }
@@ -218,4 +233,20 @@ test("taking the secret away stops the next request, and the activity names the 
   assert.ok(byDeployBot.includes("approval_required"))
   assert.equal(entries.some((entry) => field(entry, "agent", "name") === "Accounting Bot"), false)
   assert.equal(JSON.stringify(log.body).includes(KEY_VALUE), false)
+})
+
+test("an agent member needs its own grant even when another agent has access", async () => {
+  const organizationId = normalizeDenTypeId("organization", orgId)
+  const secret = normalizeDenTypeId("orgSecret", secretId)
+  const deploy = normalizeDenTypeId("personalAgent", agentId)
+  const accounting = normalizeDenTypeId("personalAgent", otherAgentId)
+  assert.ok(organizationId && secret && deploy && accounting)
+  const actingMemberId = await resolveActiveAgentMemberId(organizationId, deploy)
+  assert.ok(actingMemberId)
+  const caller = { organizationId, secretId: secret, actingMemberId }
+  assert.equal((await asDana("POST", `${base}/deploy-api/blind-use`, { everyone: true, agentIds: [accounting] })).status, 200)
+  assert.equal((await evaluateOrgSecretAccess(caller)).ok, false)
+  assert.equal((await evaluateOrgSecretAccess({ ...caller, agentId: accounting })).ok, false)
+  assert.equal((await asDana("POST", `${base}/deploy-api/blind-use`, { agentIds: [deploy] })).status, 200)
+  assert.equal((await evaluateOrgSecretAccess(caller)).ok, true)
 })

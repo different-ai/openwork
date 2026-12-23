@@ -4,10 +4,8 @@ import { lstat, mkdir, open, rename, rm } from "node:fs/promises";
 import path from "node:path";
 
 /**
- * What a signed-in member chose to keep across chats for private values, on this computer only: the commands they
- * asked OpenWork to remember as sources, and each "Always" they gave to one exact source for one exact use.
- * Neither holds a value. A remembered command grants nothing: it is a name for a source, and its card is still
- * shown. An "Always" covers the exact key it was given for and nothing near it.
+ * A member's standing approvals, exceptions and remembered sources, kept on this computer without a value.
+ * Earlier exact approvals keep their original meaning; only a new approval covers a kind of place.
  *
  * One private file per verified account, so another member signing in on this computer inherits nothing. A file
  * that cannot be read as written is an error, never a grant.
@@ -17,6 +15,8 @@ import path from "node:path";
 /** @typedef {{ id: string, command: string[], label: string, at: number }} RememberedCommand */
 /** @typedef {{ id: string, key: string, site: string, field: string, command: string[], at: number }} StandingGrant */
 
+/** @typedef {{ id: string, secret: string, name: string, command: string[], place: string, workspace?: string, at: number }} PlaceGrant */
+/** @typedef {{ commands: RememberedCommand[], grants: StandingGrant[], places: PlaceGrant[], askAnyway: string[] }} StandingChoices */
 const MAX_ROWS = 100;
 const MAX_BYTES = 512_000;
 const ID = /^[a-f0-9-]{36}$/;
@@ -26,6 +26,22 @@ const validCommand = (command) => Array.isArray(command) && command.length >= 1 
   && command.every((part) => typeof part === "string" && part.length <= 512) && command[0].length > 0 && command.join(" ").length <= 1000;
 const validText = (text, max) => typeof text === "string" && text.length >= 1 && text.length <= max;
 const validAt = (at) => typeof at === "number" && Number.isFinite(at) && at >= 0;
+
+const commandKey = (command) => `command:${JSON.stringify(command)}`;
+const validSecret = (key) => {
+  if (!validText(key, 8000)) return false;
+  if (key.startsWith("pasted:")) return validText(key.slice(7), 200);
+  try {
+    const argv = JSON.parse(key.slice(8));
+    return validCommand(argv) && key === commandKey(argv);
+  } catch { return false; }
+};
+const validPlace = (row) => {
+  if (!row || !validCommand(row.command) || row.secret !== commandKey(row.command) || !validText(row.name, 600)) return false;
+  if (row.place === "programs") return validText(row.workspace, 4096);
+  if (!validText(row.place, 300) || !row.place.startsWith("site:") || row.place.includes("*") || row.workspace !== undefined) return false;
+  try { return `site:${new URL(`https://${row.place.slice(5)}`).hostname}` === row.place; } catch { return false; }
+};
 
 /** @param {unknown} scope @returns {string | null} */
 export function privateValueAccountKey(scope) {
@@ -46,7 +62,7 @@ export function createPrivateValueStandingStore({ directory, now = Date.now }) {
     if (!key) throw new Error("Sign in before keeping a private-value choice.");
     return path.join(directory, `${key}.json`);
   };
-  /** @returns {Promise<{ commands: RememberedCommand[], grants: StandingGrant[] }>} */
+  /** @returns {Promise<StandingChoices>} */
   async function read(scope) {
     const file = fileFor(scope);
     let handle;
@@ -56,22 +72,27 @@ export function createPrivateValueStandingStore({ directory, now = Date.now }) {
       handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
       if ((await handle.stat()).size > MAX_BYTES) throw new Error("Kept private-value choices are too large.");
       const data = JSON.parse(await handle.readFile("utf8"));
-      const commands = data?.commands, grants = data?.grants;
-      if (data?.version !== 1 || !Array.isArray(commands) || !Array.isArray(grants) || commands.length > MAX_ROWS || grants.length > MAX_ROWS
+      const { commands, grants, places = [], askAnyway = [] } = data ?? {};
+      if (data?.version !== 1 || ![commands, grants, places, askAnyway].every((rows) => Array.isArray(rows) && rows.length <= MAX_ROWS)
+        || !places.every((row) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(row?.id) && validPlace(row) && validAt(row.at)
+          && Object.keys(row).every((key) => ["id", "secret", "name", "command", "place", "workspace", "at"].includes(key)))
+        || new Set(places.map((row) => row.id)).size !== places.length || !askAnyway.every(validSecret)
         || !commands.every((entry) => ID.test(entry?.id) && validCommand(entry.command) && validText(entry.label, 200) && validAt(entry.at))
         || !grants.every((entry) => ID.test(entry?.id) && validText(entry.key, 8000) && validText(entry.site, 400) && validText(entry.field, 80) && validCommand(entry.command) && validAt(entry.at))) {
         throw new Error("Kept private-value choices are invalid. None was used.");
       }
       return {
+        places: places.map(({ id, secret, name, command, place, workspace, at }) => ({ id, secret, name, command, place, ...(workspace ? { workspace } : {}), at })),
+        askAnyway,
         commands: commands.map(({ id, command, label, at }) => ({ id, command: [...command], label, at })),
         grants: grants.map(({ id, key, site, field, command, at }) => ({ id, key, site, field, command: [...command], at })),
       };
     } catch (error) {
-      if (error?.code === "ENOENT") return { commands: [], grants: [] };
+      if (error?.code === "ENOENT") return { commands: [], grants: [], places: [], askAnyway: [] };
       throw error;
     } finally { await handle?.close(); }
   }
-  /** @template T @param {(state: { commands: RememberedCommand[], grants: StandingGrant[] }) => T} mutate @returns {Promise<T>} */
+  /** @template T @param {(state: StandingChoices) => T} mutate @returns {Promise<T>} */
   function write(scope, mutate) {
     const operation = writes.then(async () => {
       await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -79,13 +100,14 @@ export function createPrivateValueStandingStore({ directory, now = Date.now }) {
       if (!parent.isDirectory() || parent.isSymbolicLink()) throw new Error("The private-value store is not a private directory.");
       const state = await read(scope);
       const result = mutate(state);
-      if (state.commands.length > MAX_ROWS || state.grants.length > MAX_ROWS) throw new Error("Remove an old private-value choice first.");
+      const contents = JSON.stringify({ version: 1, ...state });
+      if (Object.values(state).some((rows) => rows.length > MAX_ROWS) || Buffer.byteLength(contents) > MAX_BYTES) throw new Error("Remove an old private-value choice first.");
       const file = fileFor(scope);
       const temporary = `${file}.${randomUUID()}.tmp`;
       let handle;
       try {
         handle = await open(temporary, "wx", 0o600);
-        await handle.writeFile(JSON.stringify({ version: 1, commands: state.commands, grants: state.grants }), "utf8");
+        await handle.writeFile(contents, "utf8");
         await handle.sync();
         await handle.close(); handle = null;
         await rename(temporary, file);
@@ -133,6 +155,40 @@ export function createPrivateValueStandingStore({ directory, now = Date.now }) {
         const removed = state.grants.filter((grant) => id === undefined || grant.id === id);
         state.grants = state.grants.filter((grant) => !removed.includes(grant));
         return removed;
+      });
+    },
+    /** @param {PrivateValueAccount} scope @param {Omit<PlaceGrant, 'id' | 'at'>[]} rows */
+    async grantPlaces(scope, rows) {
+      if (!rows.length || !rows.every(validPlace)) throw new Error("This choice cannot be kept.");
+      return write(scope, (state) => {
+        const added = [], grants = [];
+        for (const { secret, name, command, place, workspace } of rows) {
+          let row = state.places.find((row) => row.secret === secret && row.place === place && row.workspace === workspace);
+          if (!row) {
+            row = { id: randomUUID(), secret, name, command: [...command], place, ...(workspace ? { workspace } : {}), at: now() };
+            state.places.push(row);
+            added.push(row);
+          }
+          grants.push(row);
+        }
+        return { added, grants };
+      });
+    },
+    /** @param {PrivateValueAccount} scope @param {string} [id] */
+    async revokePlace(scope, id) {
+      return write(scope, (state) => {
+        const removed = state.places.filter((row) => id === undefined || row.id === id);
+        state.places = state.places.filter((row) => !removed.includes(row));
+        return removed;
+      });
+    },
+    /** @param {PrivateValueAccount} scope @param {string[]} keys @param {boolean} on */
+    async setAskAnyway(scope, keys, on) {
+      if (!keys.length || !keys.every(validSecret)) throw new Error("This choice cannot be kept.");
+      return write(scope, (state) => {
+        const changed = [...new Set(keys)].filter((key) => state.askAnyway.includes(key) !== on);
+        state.askAnyway = on ? [...state.askAnyway, ...changed] : state.askAnyway.filter((key) => !changed.includes(key));
+        return changed;
       });
     },
     /** @param {PrivateValueAccount} scope @param {{ command: string[], label: string }} entry @returns {Promise<RememberedCommand | null>} */

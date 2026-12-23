@@ -5,12 +5,13 @@ import { localSandboxRuntime, type createLocalSandboxRuntime } from "./local-san
 import type { ServerConfig } from "./types.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
 
+import { computerInteractions } from "./computers/interactions.js";
 import { createComputerService } from "./computers/service.js";
 import { computersSandboxConflict } from "./computers/tool-names.js";
 import { computerApprovalUnavailable } from "./computers/messages.js";
 
 const requestSchema = z.object({
-  operation: z.enum(["status", "prompt", "execute", "host", "computers-status", "computer-binding", "computer-select", "computer-permissions", "computer-execute"]), directory: z.string().min(1).max(4096),
+  operation: z.enum(["status", "prompt", "execute", "host", "office-review-enabled", "computers-status", "computer-binding", "computer-select", "computer-permissions", "computer-execute"]), directory: z.string().min(1).max(4096),
   name: z.string().min(1).max(80).optional(), input: z.unknown().optional(), bindingId: z.string().min(1).max(256).optional(),
   sessionId: z.string().min(1).max(256).optional(), callId: z.string().min(1).max(256).optional(),
 }).strict();
@@ -18,7 +19,10 @@ const requestSchema = z.object({
 export async function createSandboxToolsBridge(
   config: ServerConfig,
   runtime: ReturnType<typeof createLocalSandboxRuntime> = localSandboxRuntime(config),
-  computers = createComputerService(config, managedDesktopPolicy(config).computersDen),
+  computers = createComputerService(config, managedDesktopPolicy(config).computersDen, undefined, {
+    sandbox: { execute: runtime.executeComputerCall },
+    interactions: computerInteractions(config),
+  }),
 ) {
   const token = randomBytes(32).toString("base64url");
   const server = await serve({ hostname: "127.0.0.1", port: 0, fetch: async request => {
@@ -35,6 +39,12 @@ export async function createSandboxToolsBridge(
       if (call.operation === "prompt") {
         void runtime.prepare(call.directory, "prompt");
         return Response.json({ accepted: true });
+      }
+      if (call.operation === "office-review-enabled") {
+        const policy = managedDesktopPolicy(config);
+        const enabled = await policy.officeVisualReviewEnabled();
+        if (enabled) await policy.assertHostExecution();
+        return Response.json({ enabled });
       }
       if (call.operation === "host") {
         await managedDesktopPolicy(config).assertHostExecution();

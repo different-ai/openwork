@@ -10,6 +10,8 @@ import { listOrganizationsWithTeamAgents, resolveMemberWorkbotSettings } from ".
 
 export async function proactiveAllowed(organizationId: string, userId?: string) {
   if (workbotOrigin() === null) return false
+  const { standardProcessingAllowed } = await import("../restricted-processing.js")
+  if (!await standardProcessingAllowed(organizationId)) return false
   if (!userId) return true
   return (await resolveMemberWorkbotSettings({ organizationId, userId })).enabled
 }

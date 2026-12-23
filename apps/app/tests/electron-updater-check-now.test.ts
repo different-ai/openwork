@@ -654,11 +654,19 @@ describe("Settings staged-update discovery", () => {
 
   test("install fetches a release that shipped after the staged download and restarts once onto it", async () => {
     await stage();
+    const transfer = Promise.withResolvers<{ ok: boolean }>();
+    downloadResult = () => transfer.promise;
     await click("Install & restart");
+    expect(updater.restartPending).toBe(true);
+    expect(updater.updateStatus?.state).toBe("downloading");
+    await act(async () => { await updater.installUpdateAndRestart(); });
+    expect(installs).toBe(0);
+    await act(async () => { transfer.resolve({ ok: true }); });
     expect(checks).toEqual([{ channel: "stable", targetVersion: newerVersion, options: { preserveStaged: true } }]);
     expect(downloads).toEqual([newerVersion]);
     expect(installs).toBe(1);
     expect(installedStages).toEqual([newerVersion]);
+    expect(updater.restartPending).toBe(true);
   });
 
   test("install keeps the staged build when the newest-release lookup fails", async () => {
@@ -676,6 +684,7 @@ describe("Settings staged-update discovery", () => {
     expect(downloads).toEqual([newerVersion]);
     expect(installs).toBe(0);
     expect(updater.updateStatus).toMatchObject({ state: "error", failedAction: "download" });
+    expect(updater.restartPending).toBe(false);
   });
 
   test("late metadata cannot restore ready A after an install failure", async () => {

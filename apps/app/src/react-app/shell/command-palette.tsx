@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { agentDisplayName } from "../kernel/capability-draft";
 import {
   useEffect,
   useMemo,
@@ -51,8 +52,9 @@ import {
   type PaletteItem,
   type PaletteResultGroup,
 } from "./command-palette-search";
+import { useOrganizationNavigation } from "@/react-app/infra/organization-navigation";
 import { buildCommandPaletteSettingsItems } from "./command-palette-settings";
-import { buildSessionGroupActions } from "@/react-app/domains/session/sidebar/session-menu-actions";
+import { assignmentLabel, buildSessionGroupActions, type AssignmentKind } from "@/react-app/domains/session/sidebar/session-menu-actions";
 import { sessionGroupActionsToPalette } from "./command-palette-session-actions";
 
 export type { PaletteItem } from "./command-palette-search";
@@ -103,7 +105,9 @@ export type CommandPaletteProps = {
   secondarySession?: CommandPaletteSessionRef | null;
   onCloseSplitSession?: () => void;
   onCreateNewSession: () => void;
+  projects?: boolean;
   onCreateNewSplitSession?: () => void;
+  newSplitDisabledReason?: string;
   onOpenSettings: (route?: string) => void;
   onOpenExtensions: (section?: string) => void;
   onToggleSidebar?: () => void;
@@ -124,6 +128,7 @@ export type CommandPaletteProps = {
   onHideAccessibleTarget?: (target: AccessibleTargetOption) => void;
   sessions: SessionOption[];
   sessionGroups?: SessionGroupOption[];
+  assignmentKind?: AssignmentKind;
   currentSessionForGroupMove?: { title: string } | null;
   currentSessionGroupId?: string | null;
   onMoveCurrentSessionToGroup?: (groupId: string | null) => void;
@@ -204,8 +209,8 @@ export function CommandPalette(props: CommandPaletteProps) {
   const rootItems = useMemo<PaletteItem[]>(() => [
     {
       id: "new-session",
-      title: t("session.cmd_new_session_title"),
-      detail: t("session.cmd_new_session_detail"),
+      title: props.projects ? t("projects.new_chat") : t("session.cmd_new_session_title"),
+      detail: props.projects ? t("projects.none") : t("session.cmd_new_session_detail"),
       meta: t("session.cmd_new_session_meta"),
       keywords: ["new task", "new chat", "conversation", "start"],
       group: ACTIONS_GROUP,
@@ -231,10 +236,12 @@ export function CommandPalette(props: CommandPaletteProps) {
       ? [{
           id: "new-split",
           title: t("session_management.new_split"),
-          detail: "Start an empty session beside this one",
+          detail: props.newSplitDisabledReason ?? "Start an empty session beside this one",
+          disabled: Boolean(props.newSplitDisabledReason),
           meta: "Workbench",
           searchText: "new side chat new split empty session side by side pane",
           action: () => {
+            if (props.newSplitDisabledReason) return;
             props.onClose();
             props.onCreateNewSplitSession?.();
           },
@@ -288,9 +295,9 @@ export function CommandPalette(props: CommandPaletteProps) {
     ...(canMoveCurrentSessionToGroup
       ? [{
           id: "move-to-group",
-          title: t("session_management.move_to_group"),
+          title: assignmentLabel(props.assignmentKind),
           detail: props.currentSessionForGroupMove?.title,
-          meta: sessionGroupCount > 0 ? `${sessionGroupCount.toLocaleString()} groups` : "No groups",
+          meta: props.assignmentKind ? undefined : sessionGroupCount > 0 ? `${sessionGroupCount.toLocaleString()} groups` : "No groups",
           searchText: "move to group add task session folder organize",
           group: ACTIONS_GROUP,
           action: () => {
@@ -335,8 +342,13 @@ export function CommandPalette(props: CommandPaletteProps) {
     },
   ], [accessibleTargetCount, canMoveCurrentSessionToGroup, hasNestedModelPicker, props, sessionGroupCount, currentModelTitle, modelControls, shortcutOs]);
 
+  const organization = useOrganizationNavigation();
   const settingsItems = useMemo(
     () => buildCommandPaletteSettingsItems({
+      onOpenOrganization: organization ? () => {
+        props.onClose();
+        organization.open();
+      } : undefined,
       developerMode: props.developerMode,
       capabilities: platform.capabilities,
       checkRestriction: checkDesktopRestriction,
@@ -350,6 +362,7 @@ export function CommandPalette(props: CommandPaletteProps) {
       },
     }),
     [
+      organization,
       checkDesktopRestriction,
       platform.capabilities,
       props.developerMode,
@@ -399,7 +412,7 @@ export function CommandPalette(props: CommandPaletteProps) {
     ...(props.onCreateWorkspace
       ? [{
           id: "workspace.create",
-          title: "New workspace…",
+          title: props.projects ? t("projects.new_project") : "New workspace…",
           keywords: ["open folder", "add project", "directory"],
           group: ACTIONS_GROUP,
           action: () => {
@@ -494,7 +507,7 @@ export function CommandPalette(props: CommandPaletteProps) {
       },
       ...agents.map((agent) => ({
         id: `agent:${agent.name}`,
-        title: agent.name.charAt(0).toUpperCase() + agent.name.slice(1),
+        title: agentDisplayName(agent),
         detail: agent.description,
         meta: props.selectedAgent === agent.name ? t("session.cmd_agent_active") : undefined,
         searchText: `agent ${agent.name} ${agent.description ?? ""}`.toLowerCase(),
@@ -504,6 +517,7 @@ export function CommandPalette(props: CommandPaletteProps) {
   }, [agents, props]);
 
   const groupItems = useMemo<PaletteItem[]>(() => sessionGroupActionsToPalette(buildSessionGroupActions({
+    assignmentKind: props.assignmentKind,
     groups: props.sessionGroups ?? [],
     assignedGroupId: props.currentSessionGroupId ?? null,
     onAssignGroup: (groupId) => props.onMoveCurrentSessionToGroup?.(groupId),
@@ -604,7 +618,7 @@ export function CommandPalette(props: CommandPaletteProps) {
               : mode === "agents"
                 ? t("session.cmd_agents_title")
                 : mode === "groups"
-                  ? "Move to Group"
+                  ? assignmentLabel(props.assignmentKind)
                   : mode === "models"
                     ? "Models"
                   : t("session.palette_title_actions")
@@ -659,7 +673,7 @@ export function CommandPalette(props: CommandPaletteProps) {
                       : mode === "agents"
                         ? t("session.palette_placeholder_agents")
                         : mode === "groups"
-                          ? "Search groups..."
+                          ? props.assignmentKind === "project" ? t("projects.find") : "Search groups..."
                           : t("session.palette_placeholder_actions")
                 }
                 onKeyDown={handleBackspace}

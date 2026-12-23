@@ -29,7 +29,7 @@ export function DenBrandMark({
   const monogram = name.trim().charAt(0).toUpperCase();
 
   return (
-    <span className={`flex shrink-0 items-center justify-center border border-gray-100 bg-white ${className}`}>
+    <span className={`flex shrink-0 items-center justify-center border border-gray-100 ${src ? "bg-[#ffffff]" : "bg-white"} ${className}`}>
       {src ? (
         <img
           key={src}

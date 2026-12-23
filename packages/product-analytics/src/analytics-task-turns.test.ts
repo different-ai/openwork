@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createRunQualityTracker } from "./analytics-run-quality.js";
+import { toolCallOutcomes } from "./analytics-feature-tools.js";
 import { createTaskTurnTracker, type TaskTurnProperties } from "./analytics-task-turns.js";
 
 function fixture() {
@@ -74,7 +75,7 @@ test("a bare failure racing admission is emitted only if the request was accepte
   const { tracker, events } = fixture();
   const first = tracker.start("session", "first", "composer", model, {});
   tracker.fail("session", () => ({ reason: "rate_limited" }), { aborted: false });
-  tracker.reject(first, { reason: "rate_limited" });
+  tracker.reject(first, "explicit_rejection", { reason: "rate_limited", reason_source: "http_status" });
   assert.equal(events.length, 2);
   const second = tracker.start("session", "second", "composer", model, {});
   tracker.fail("session", () => ({ reason: "rate_limited" }), { aborted: false });
@@ -99,6 +100,25 @@ test("a confirmed admission rejection and a late stream event cannot emit two te
   assert.deepEqual(events.map(({ event }) => event), ["task_message_sent", "task_send_failed"]);
   assert.equal(events[1]?.properties.turn_id, turn);
   assert.equal(events[1]?.properties.reason, "rate_limited");
+  assert.equal(events[1]?.properties.failure_stage, "confirmed_non_admission");
+  assert.equal(events[1]?.properties.admission_verified_absent, true);
+});
+
+test("an admission deadline is a failure only after absence is verified", () => {
+  const { tracker, events } = fixture();
+  const accepted = tracker.start("session", "accepted", "composer", model, {});
+  tracker.admissionUnknown(accepted, true);
+  tracker.user("session", "accepted");
+  tracker.notAdmitted("session", "accepted");
+  const absent = tracker.start("session", "absent", "composer", model, {});
+  tracker.admissionUnknown(absent, true);
+  assert.equal(events.filter(({ event }) => event === "task_send_failed").length, 0);
+  tracker.notAdmitted("session", "absent");
+  assert.deepEqual(events.filter(({ event }) => event === "task_send_failed")
+    .map(({ properties: { reason, reason_source, failure_stage, admission_verified_absent } }) =>
+      ({ reason, reason_source, failure_stage, admission_verified_absent })), [
+    { reason: "send_timeout", reason_source: "deadline", failure_stage: "timeout", admission_verified_absent: true },
+  ]);
 });
 
 test("an abort arriving before Stop confirmation terminates only once and is not an error", () => {
@@ -138,7 +158,7 @@ test("recovery emits each open submission once, even without acceptance, and sto
   const f = fixture();
   const open = f.tracker.start("private-session", "private-engine-message", "queue", model, { text_length: 80 });
   const rejected = f.tracker.start("private-session", "not admitted", "queue", model, {});
-  f.tracker.reject(rejected, { reason: "unknown" });
+  f.tracker.reject(rejected, "unknown", { reason: "unknown" });
   f.tracker.accept(open);
   const pending = f.tracker.start("private-session", "waiting for acceptance", "queue", model, {});
   const completed = f.tracker.start("private-session", "completed message", "queue", model, {});
@@ -165,4 +185,37 @@ test("opted-out or excluded installs do not persist or later recover open turns"
   f.enabled = true;
   f.newTracker().recover();
   assert.equal(f.events.filter(({ event }) => event === "task_run_abandoned").length, 0);
+});
+
+test("tool results report per-tool counts and one failure event per failed call, with private tool names bucketed", () => {
+  const { tracker, events } = fixture();
+  const turn = tracker.start("session", "root", "composer", model, {});
+  tracker.accept(turn);
+  tracker.assistant("session", "reply", "root");
+  const part = (id: string, tool: string, state: { status: string; input?: unknown; output?: unknown; metadata?: unknown }) =>
+    ({ id, sessionID: "session", messageID: "reply", tool, state: { input: {}, ...state } });
+  const calls = [
+    part("1", "bash", { status: "error" }),
+    part("2", "bash", { status: "completed", output: "ok" }),
+    part("3", "browser_act", { status: "completed", output: JSON.stringify({ ok: false, code: "element_obscured", message: "Hidden /Users/someone/file" }) }),
+    part("4", "openwork-cloud_execute_capability", { status: "completed", input: { name: "remote-session:create" }, output: { isError: true, content: [{ type: "text", text: JSON.stringify({ error: "expired" }) }] } }),
+    part("5", "openwork-cloud_execute_capability", { status: "completed", input: { name: "mcp:emc_private:acme_lookup" }, output: "{}" }),
+    part("6", "acme_internal_crm_lookup", { status: "error" }),
+  ];
+  assert.deepEqual(calls.flatMap(toolCallOutcomes).map(({ tool, failed, errorCode }) => [tool, failed, errorCode]), [
+    ["bash", true, null], ["bash", false, null], ["browser_act", true, "element_obscured"],
+    ["remote-session:create", true, "expired"], ["execute_capability:connector", false, null], ["mcp", true, null],
+  ]);
+  for (const call of calls) for (const outcome of toolCallOutcomes(call)) tracker.toolResult("session", "reply", outcome);
+  tracker.complete("session", "reply");
+  const failures = events.filter(({ event }) => event === "tool_call_failed").map(({ properties }) => properties)
+  assert.deepEqual(failures.map(({ tool, error_code, recovered, turn_id, turn_outcome }) => [tool, error_code, recovered, turn_id, turn_outcome]), [
+    ["bash", null, true, turn, "completed"], ["browser_act", "element_obscured", false, turn, "completed"],
+    ["remote-session:create", "expired", false, turn, "completed"], ["mcp", null, false, turn, "completed"],
+  ]);
+  const completed = events.find(({ event }) => event === "task_run_completed")?.properties;
+  assert.equal(completed?.tool_calls, "bash=2;browser_act=1;remote-session:create=1;execute_capability:connector=1;mcp=1");
+  assert.equal(completed?.tool_error_count, 4);
+  assert.equal(completed?.tool_recovered_count, 1);
+  assert.doesNotMatch(JSON.stringify(events), /acme|someone|Hidden/);
 });

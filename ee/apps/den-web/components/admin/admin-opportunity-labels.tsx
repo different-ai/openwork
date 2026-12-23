@@ -1,5 +1,6 @@
 import { Armchair, Building2, CalendarClock, CircleAlert, CreditCard, DoorOpen, Gauge, History, MoonStar, TrendingDown, UsersRound, type LucideIcon } from "lucide-react";
 import type { OutreachPlay } from "@openwork/types/den/admin-organization";
+import type { BillingPlanTier } from "@openwork/types/den/billing-plans";
 import { DenBadge } from "../../app/(den)/_components/ui/badge";
 
 export const shortDate = (value: string) => new Date(value).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
@@ -19,7 +20,7 @@ export const PLAY: Record<OutreachPlay, { label: string; ask: string; icon: Luci
   lapsed: { label: "Went quiet", ask: "Regular use, then nothing. Ask what got in the way and offer a short session.", icon: History, tone: "text-[var(--dls-text-secondary)]" },
 };
 
-type Billing = { plan: "free" | "team" | "enterprise"; paying: boolean; modelsAddOn: boolean };
+type Billing = { plan: BillingPlanTier; paying: boolean; modelsAddOn: boolean };
 type Outreach = { status: "not_contacted" | "contacted"; lastContactedAt: string | null };
 const PLAN_LABEL: Record<Billing["plan"], string> = { free: "Free", team: "Team", enterprise: "Enterprise" };
 

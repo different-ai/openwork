@@ -2,12 +2,23 @@ import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { insideSharedFolder } from "@openwork/computers";
 import { computerSharingSettingsSchema, DEFAULT_COMPUTER_SHARING_SETTINGS, type ComputerSharingSettings } from "@openwork/types/computer-sharing";
-import { computerFolderSchema } from "@openwork/types/den/computers";
+import { CLOUD_CHAT_SOURCE_ID, computerFolderSchema } from "@openwork/types/den/computers";
 import { protectedMountPaths, resolveSandboxMounts, SandboxFolderError, SandboxProtectedMountError } from "../sandbox-mounts.js";
 import type { ServerConfig } from "../types.js";
 import { createWorkspaceKvStore } from "../workspace-kv-store.js";
 
 const install = "__install__";
+export const cloudWorkspace = "/shared";
+export const conflictsWithCloudWorkspace = (path: string) => insideSharedFolder(path, [cloudWorkspace]);
+
+export function incomingFolderGrant(folders: ComputerSharingSettings["folders"], cloudChat: boolean) {
+  if (cloudChat && folders.some(({ path }) => conflictsWithCloudWorkspace(path))) return null;
+  const shared = folders.map(({ path }) => path);
+  const writable = folders.filter(({ access }) => access === "edit").map(({ path }) => path);
+  return cloudChat
+    ? { folders: [cloudWorkspace, ...shared], writableFolders: [cloudWorkspace, ...writable] }
+    : { folders: shared, writableFolders: writable };
+}
 const store = createWorkspaceKvStore({
   tableName: "runtime_computer_sharing", valueColumn: "settings_json",
   parse: (json): ComputerSharingSettings => computerSharingSettingsSchema.parse(JSON.parse(json)), serialize: (value) => JSON.stringify(value),
@@ -38,7 +49,21 @@ export async function validateComputerSharingSettings(config: ServerConfig, inpu
   return { ...parsed.data, folders };
 }
 
-export async function readComputerSharingSettings(config: ServerConfig) {
-  return await store.get(config, install) ?? structuredClone(DEFAULT_COMPUTER_SHARING_SETTINGS);
+export const isCloudChatSource = (source: { kind: string; id?: string }) => source.kind === "computer" && source.id === CLOUD_CHAT_SOURCE_ID;
+const withoutCloudChats = (settings: ComputerSharingSettings) => ({ ...settings, sources: settings.sources.filter(source => !isCloudChatSource(source)) });
+const cloudChatOptInKey = (scope: string) => `cloud-chats:${scope}`;
+
+export async function readComputerSharingSettings(config: ServerConfig, cloudChatScope?: string) {
+  const settings = withoutCloudChats(await store.get(config, install) ?? DEFAULT_COMPUTER_SHARING_SETTINGS);
+  const consent = cloudChatScope && settings.sources.length < 16 ? await store.get(config, cloudChatOptInKey(cloudChatScope)) : null;
+  if (consent?.enabled && consent.folders.length === settings.folders.length &&
+    consent.folders.every(({ path, access }, i) => path === settings.folders[i].path && access === settings.folders[i].access)) {
+    settings.sources.push({ kind: "computer", id: CLOUD_CHAT_SOURCE_ID });
+  }
+  return settings;
 }
-export const saveComputerSharingSettings = (config: ServerConfig, settings: ComputerSharingSettings) => store.set(config, install, settings);
+export const saveComputerSharingSettings = (config: ServerConfig, settings: ComputerSharingSettings) => store.set(config, install, withoutCloudChats(settings));
+export const saveCloudChatOptIn = (config: ServerConfig, scope: string, settings: ComputerSharingSettings) => {
+  const enabled = settings.sources.some(isCloudChatSource);
+  return store.set(config, cloudChatOptInKey(scope), { ...DEFAULT_COMPUTER_SHARING_SETTINGS, enabled, folders: enabled ? settings.folders : [] });
+};

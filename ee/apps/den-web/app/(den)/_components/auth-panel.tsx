@@ -1,8 +1,8 @@
 "use client";
 
-import { ArrowRight, CheckCircle2 } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { emailFirstStepWhenSignUpClosed, isSingleOrgSignupDisabled, resolveVisibleAuthMode } from "../_lib/auth-ui-policy";
 import { isSamePathname } from "../_lib/client-route";
 import { getDesktopGrant } from "../_lib/desktop-handoff";
@@ -12,6 +12,7 @@ import { signsInInPlace } from "../_lib/auth-resume";
 import { getMcpOAuthSelectOrganizationRoute } from "../_lib/mcp-oauth-route";
 import { useDesktopHandoffStatus } from "../_lib/use-desktop-handoff-status";
 import { useDenFlow } from "../_providers/den-flow-provider";
+import { PasswordRules } from "./password-rules";
 
 type PanelContent = {
   title: string;
@@ -145,17 +146,47 @@ function HiddenUsernameField({ email }: { email: string }) {
   );
 }
 
-function PasswordFeedbackList({ messages }: { messages: string[] }) {
+function PasswordFeedbackList({ id, messages }: { id: string; messages: string[] }) {
   if (messages.length === 0) {
     return null;
   }
 
   return (
-    <ul className="m-0 grid list-disc gap-1 pl-5 text-sm font-medium text-rose-600" aria-live="polite">
+    <ul id={id} className="ow-error-text m-0 grid list-disc gap-1 pl-5 text-sm" aria-live="polite">
       {messages.map((message, index) => (
         <li key={`${index}:${message}`}>{message}</li>
       ))}
     </ul>
+  );
+}
+
+export function SignupPasswordField({ password, onChange, feedback }: {
+  password: string;
+  onChange: (value: string) => void;
+  feedback: string[];
+}) {
+  const id = useId();
+  const rulesId = `${id}-rules`;
+  const feedbackId = `${id}-feedback`;
+
+  return (
+    <div className="grid gap-2">
+      <label htmlFor={id} className="den-label">Password</label>
+      <input
+        id={id}
+        className="den-input"
+        type="password"
+        value={password}
+        onChange={(event) => onChange(event.target.value)}
+        name="password"
+        autoComplete="new-password"
+        aria-describedby={feedback.length ? `${rulesId} ${feedbackId}` : rulesId}
+        aria-invalid={feedback.length > 0}
+        required
+      />
+      <PasswordRules id={rulesId} password={password} />
+      <PasswordFeedbackList id={feedbackId} messages={feedback} />
+    </div>
   );
 }
 
@@ -503,7 +534,7 @@ export function AuthPanel({
         }
       : {
           title: "Create your account.",
-          copy: "Set up your OpenWork Cloud account.",
+          copy: "",
           submitLabel: "Sign up",
           ...signUpContent,
         };
@@ -1155,20 +1186,7 @@ export function AuthPanel({
                 />
               </label>
             ) : null}
-            <label className="grid gap-2">
-              <span className="den-label">Password</span>
-              <input
-                className="den-input"
-                type="password"
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                name="password"
-                autoComplete="new-password"
-                aria-invalid={signupPasswordFeedback.length > 0}
-                required
-              />
-              <PasswordFeedbackList messages={signupPasswordFeedback} />
-            </label>
+            <SignupPasswordField password={password} onChange={setPassword} feedback={signupPasswordFeedback} />
             <button type="submit" className="den-button-primary w-full" disabled={formBusy}>
               {formBusy ? "Working..." : activeContent.submitLabel}
               {!formBusy ? <ArrowRight className="h-4 w-4" /> : null}
@@ -1204,6 +1222,17 @@ export function AuthPanel({
             )}
           </div>
         ) : null}
+      </div>
+    );
+  }
+
+  if (isPasswordResetRequest && isSingleOrgMode && runtimeConfig.contactAdminForPasswordReset) {
+    return (
+      <div className={shellClass("gap-4 sm:gap-5", "p-5 sm:p-6 md:p-7")}>
+        <p className="den-copy" role="status">This workspace doesn't send email. Contact your workspace administrator to reset your password.</p>
+        <button type="button" className="den-button-secondary w-full" onClick={() => switchMode("sign-in")}>
+          Back to sign in
+        </button>
       </div>
     );
   }
@@ -1345,20 +1374,22 @@ export function AuthPanel({
         ) : null}
 
         {showEmailPasswordAuth && !verificationRequired && !isPasswordResetRequest ? (
-          <label className="grid gap-2">
-            <span className="den-label">Password</span>
-            <input
-              className="den-input"
-              type="password"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              name="password"
-              autoComplete={visibleAuthMode === "sign-up" ? "new-password" : "current-password"}
-              aria-invalid={visibleAuthMode === "sign-up" && signupPasswordFeedback.length > 0}
-              required
-            />
-            {visibleAuthMode === "sign-up" ? <PasswordFeedbackList messages={signupPasswordFeedback} /> : null}
-          </label>
+          visibleAuthMode === "sign-up" ? (
+            <SignupPasswordField password={password} onChange={setPassword} feedback={signupPasswordFeedback} />
+          ) : (
+            <label className="grid gap-2">
+              <span className="den-label">Password</span>
+              <input
+                className="den-input"
+                type="password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                name="password"
+                autoComplete="current-password"
+                required
+              />
+            </label>
+          )
         ) : verificationRequired ? (
           <label className="grid gap-2">
             <span className="den-label">Verification code</span>
@@ -1465,14 +1496,7 @@ export function AuthPanel({
           className="den-frame-inset grid gap-1 rounded-[1.5rem] px-4 py-3 text-center text-[13px] text-[var(--dls-text-secondary)]"
           aria-live="polite"
         >
-          <p>{authInfo}</p>
-          {authError ? <p className="font-medium text-rose-600">{authError}</p> : null}
-          {!authError && verificationRequired && !isSingleOrgMode ? (
-            <div className="mt-1 inline-flex items-center justify-center gap-1 text-emerald-600">
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              <span>Waiting for your verification code</span>
-            </div>
-          ) : null}
+          {authError ? <p className="ow-error-text">{authError}</p> : <p>{authInfo}</p>}
           {authError && visibleAuthMode === "sign-in" && !signUpClosed && !verificationRequired && showEmailPasswordAuth ? (
             <button
               type="button"

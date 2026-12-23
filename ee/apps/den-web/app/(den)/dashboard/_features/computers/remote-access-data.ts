@@ -6,6 +6,7 @@ import { organizationRemoteSessionSettingsResponseSchema, type OrganizationRemot
 import { getErrorMessage, requestJson } from "../../../_lib/den-flow";
 import { orgFeatureEnabled } from "../../../_lib/den-org";
 import { markFeatureUsed } from "../../../_lib/feature-usage";
+import { loadComputerSettings } from "./computer-settings-request";
 import { ORG_SCOPE_HEADER } from "../../../_lib/org-scope";
 import { useOrgDashboard } from "../../_providers/org-dashboard-provider";
 import { computerRulesQueryKey } from "./computer-rules-data";
@@ -71,7 +72,8 @@ export async function saveRemoteAccessSettings(orgId: string, access: RemoteSess
 export function useRemoteAccessSettings(orgId: string, enabled: boolean) {
   return useQuery({
     queryKey: remoteAccessSettingsQueryKey(orgId), enabled, retry: false,
-    queryFn: ({ signal }) => fetchRemoteAccessSettings(orgId, signal),
+    networkMode: "always",
+    queryFn: ({ signal }) => loadComputerSettings(signal, (request) => fetchRemoteAccessSettings(orgId, request)),
   });
 }
 

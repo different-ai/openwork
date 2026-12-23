@@ -52,21 +52,28 @@ const google = await startFakeHttpServer((request, _body, response) => {
   }
 })
 after(() => google.close())
-const den = await bootDen({ env: { DEN_GOOGLE_API_BASE_URL: google.url } })
+const den = await bootDen({ env: { DEN_DEPLOYMENT: "cloud", DEN_GOOGLE_API_BASE_URL: google.url } })
 after(() => den.close())
+const { env } = await import("../../src/env.js")
 const { upsertConnectedAccount, upsertOrgOAuthClient } = await import("../../src/capability-sources/oauth-credentials.js")
-const { orgId, owner } = await den.createOrg(await den.signUp("Gmail Reader"), "Gmail read test")
-const api = den.as(owner, orgId)
-const key = {
-  organizationId: normalizeDenTypeId("organization", orgId),
-  orgMembershipId: normalizeDenTypeId("member", owner.memberId),
-  providerId: "google-workspace",
-}
-await upsertOrgOAuthClient({ ...key, clientId: "fixture-client", createdByOrgMembershipId: key.orgMembershipId })
 
-function connect(scopes: string[]) {
-  return upsertConnectedAccount({ ...key, accessToken: "fixture-access", tokenType: "Bearer", scopes, expiresAt: new Date(Date.now() + 3_600_000) })
+async function createReader(name: string) {
+  const { orgId, owner } = await den.createOrg(await den.signUp(name), name)
+  const key = {
+    organizationId: normalizeDenTypeId("organization", orgId),
+    orgMembershipId: normalizeDenTypeId("member", owner.memberId),
+    providerId: "google-workspace",
+  }
+  await upsertOrgOAuthClient({ ...key, clientId: "fixture-client", createdByOrgMembershipId: key.orgMembershipId })
+  return {
+    orgId, owner, api: den.as(owner, orgId),
+    connect: (scopes: string[]) => upsertConnectedAccount({
+      ...key, accessToken: "fixture-access", tokenType: "Bearer", scopes, expiresAt: new Date(Date.now() + 3_600_000),
+    }),
+  }
 }
+
+const { orgId, owner, api, connect } = await createReader("Cloud Gmail Reader")
 
 const capability = "native:google-workspace:getCapabilitiesGoogleWorkspaceGmailThread"
 const { gmailReadTokenError } = await import("../../src/routes/org/google-workspace.js")
@@ -78,11 +85,25 @@ test("a blocked Google Workspace policy maps to 403 and policy_blocked", () => {
   })
 })
 
-test("the default-off flag blocks direct reads and hides the native thread tool", async () => {
+test("self-hosted enables thread reads by default and respects an explicit opt-out", async (t) => {
+  const { deployment } = env.features
+  t.after(() => {
+    env.features.deployment = deployment
+    calls.length = 0
+  })
+  env.features.deployment = "self_hosted"
+  const { orgId, owner, api, connect } = await createReader("Self-hosted Gmail Reader")
   await connect([gmailRead])
+  const read = await api("GET", `${base}/gmail-thread/empty`)
+  assert.equal(read.status, 200, summary(read))
+  assert.deepEqual(read.body, { ok: true, threadId: "empty", messages: [] })
+  calls.length = 0
+
+  const disabled = await den.setFeature(orgId, "gmailThreadRead", false)
+  assert.equal(disabled.status, 200, summary(disabled))
   const denied = await api("GET", `${base}/gmail-thread/thread`)
   assert.equal(denied.status, 404, summary(denied))
-  assert.equal(field(denied.body, "error"), "feature_disabled")
+  assert.deepEqual(denied.body, { error: "feature_disabled", feature: "gmailThreadRead" })
   assert.equal(calls.length, 0)
   const token = await den.mintMcpToken(owner, orgId)
   const found = await den.callMcpTool(token, "search_capabilities", { query: "Gmail thread", type: "api", limit: 20 })
@@ -95,11 +116,6 @@ test("the default-off flag blocks direct reads and hides the native thread tool"
   const message = await api("GET", `${base}/gmail-message/short`)
   assert.equal(message.status, 200, summary(message))
   assert.equal(field(message.body, "message", "body"), "Plain body")
-  calls.length = 0
-  const { disconnectAccount } = await import("../../src/capability-sources/oauth-credentials.js")
-  await disconnectAccount(key)
-  const enabled = await den.setFeature(orgId, "gmailThreadRead", true)
-  assert.equal(enabled.status, 200, summary(enabled))
 })
 
 test("Gmail thread read refuses unauthenticated, unconnected and under-scoped requests without calling Google", async () => {
@@ -154,7 +170,7 @@ test("Gmail message read preserves its response and indicates whether the body w
   }
 })
 
-test("search_capabilities finds separate thread, message and message-list operations", async () => {
+test("Cloud discovers and executes Gmail thread read without a rollout override", async () => {
   await connect([gmailRead])
   const token = await den.mintMcpToken(owner, orgId)
   for (const [path, name, pathParams, query] of [

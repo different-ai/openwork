@@ -1,6 +1,8 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { createClientV2, createV2EventTranslationState, translateV2Event } from "../src/app/lib/opencode-v2-adapter";
+import { getCapabilityCallSentence } from "../src/lib/capability-call";
+import { parseDynamicToolUIPart } from "../src/react-app/domains/session/sync/parse-tool-parts";
 
 const ownsDom = typeof window === "undefined";
 if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" });
@@ -43,5 +45,35 @@ test("a fresh client restores observed steps only for its own running invocation
     expect(await read(workspace)).not.toMatchObject({ metadata: { toolCalls: calls } });
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test("a reopened native transcript keeps Cloud connector outcomes readable in normal tool rows", async () => {
+  const sessionID = "ses_connector";
+  const messageID = "msg_connector";
+  const input = { name: "mcp:emc_fixture:create_issue", arguments: { title: "Local fixture" } };
+  const states = [
+    { status: "completed", input, content: [{ type: "text", text: "Local issue created once" }] },
+    { status: "error", input, error: { message: "The user rejected this tool call. Do not retry it or use another computer." } },
+    { status: "error", input, error: { message: "Your organization blocked this connector action. The action was not run. Do not retry." } },
+    { status: "error", input, error: { message: "Could not confirm whether the connected account changed. Check the account before doing anything else. Do not retry this action." } },
+  ];
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ data: { id: messageID, sessionID,
+    role: "assistant", content: states.map((state, index) => ({ type: "tool", tool: "cloud_connector_act", callID: `call_${index}`, state })),
+  } }));
+  try {
+    const result = await createClientV2("http://localhost/cloud/opencode2", undefined, {}).session.message({ sessionID, messageID });
+    const rows = result.data?.parts.flatMap(part => {
+      if (part.type !== "tool") return [];
+      const row = parseDynamicToolUIPart(part);
+      if (!row) return [];
+      const sentence = getCapabilityCallSentence(row);
+      if (row.state === "output-available") expect(row.output).toBe("Local issue created once");
+      return [row.state === "output-error" ? sentence.failure : sentence.past];
+    });
+    expect(rows).toEqual(["Created issue", "Connector action denied — no changes made", "Connector action blocked by your organization",
+      "Connector outcome unknown — check the account before trying again"]);
+  } finally {
+    fetch.mockRestore();
   }
 });

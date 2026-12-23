@@ -37,6 +37,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { ArtifactIcon } from "../artifacts/artifact-icon";
 import { AppArtifact } from "../../apps/app-artifact";
 import { ArtifactPanel } from "../artifacts/artifact-panel";
+import type { ArtifactFileService } from "../artifacts/artifact-file-service";
 import { RemoteThreadPanel } from "../remote-threads/remote-thread-panel";
 import {
   type BrowserPanelTab,
@@ -47,7 +48,7 @@ import {
 } from "./panel-tab-store";
 import { useControlAction, type OpenworkControlAction } from "../../../shell/control/control-provider";
 import { openTargetFromWorkspaceFile, type OpenTarget } from "../artifacts/open-target";
-import type { OpenTargetOptions } from "@/lib/target-provider";
+import type { OpenTargetFileActions, OpenTargetOptions } from "@/lib/target-provider";
 
 const WorkspaceFileTree = React.lazy(() =>
   import("../artifacts/workspace-file-tree").then((module) => ({ default: module.WorkspaceFileTree })),
@@ -63,22 +64,20 @@ import {
 import { computeBrowserBounds, createBrowserBoundsSync, observeBrowserBounds } from "./browser-bounds-sync";
 import type { BrowserPresentationMode } from "./browser-presentation-store";
 import { chooseTabPageSize } from "./agent-viewport";
-import { isBrowserSecretsDialogTarget } from "./browser-secrets";
-import { BrowserSecretsButton } from "./browser-secrets-dialog";
-import { NO_SESSION_SIDE_PANEL_KEY } from "./side-panel-session";
-import { useBrowserSecretsEnabled } from "./use-browser-secrets";
 
 export type BrowserPresentationControls = {
   onPresent: (mode: BrowserPresentationMode) => void;
 };
 
-type SidePanelProps = {
+type SidePanelProps = OpenTargetFileActions & {
   sessionId: string;
   client: OpenworkServerClient | null;
   workspaceId: string | null;
   workspaceRoot: string;
   onOpenTarget?: (target: OpenTarget, options?: OpenTargetOptions) => void;
   isLocalWorkspace?: boolean;
+  runPages?: boolean;
+  fileService?: ArtifactFileService | null;
   onClose: () => void;
   onOpenExtensions?: () => void;
   emptyView: EmptyPanelView;
@@ -91,7 +90,6 @@ type SidePanelProps = {
   onOpenBrowser?: () => void;
   browserPresentation?: BrowserPresentationControls;
   browserShownElsewhere?: boolean;
-  sideChat?: { content: React.ReactNode; onOpen: () => void };
   onOpenRemoteTask?: (threadKey: string) => void;
 };
 
@@ -131,11 +129,6 @@ function PageSizeMenu({ tabId, viewport }: { tabId: string; viewport: { key: Age
       </PopoverContent>
     </Popover>
   );
-}
-
-function BrowserSecretsControl({ sessionId, pageUrl }: { sessionId: string; pageUrl: string }) {
-  const enabled = useBrowserSecretsEnabled();
-  return enabled && sessionId !== NO_SESSION_SIDE_PANEL_KEY ? <BrowserSecretsButton key={sessionId} sessionId={sessionId} pageUrl={pageUrl} /> : null;
 }
 
 const MARKDOWN_PRIMITIVE_ARTIFACT_CONTENT = `# Artifact Markdown Proof
@@ -225,7 +218,7 @@ function SidePanelTab({ tab, active, onSelect, onClose }: SidePanelTabProps) {
           title={tab.label}
           aria-label={`Select tab: ${tab.label}`}
         >
-          {tab.type === "browser" ? <BrowserTabIcon tab={tab} /> : (tab.type === "app" || tab.type === "mcp-app") ? <Blocks /> : (tab.type === "remote-thread" || tab.type === "side-chat") ? <MessagesSquare /> : (
+          {tab.type === "browser" ? <BrowserTabIcon tab={tab} /> : (tab.type === "app" || tab.type === "mcp-app") ? <Blocks /> : tab.type === "remote-thread" ? <MessagesSquare /> : (
             <ArtifactIcon type={tab.preview} />
           )}
           <span className="min-w-0 flex-1 truncate text-left">{tab.label}</span>
@@ -336,9 +329,12 @@ export function BrowserPanelContent({
     const syncBounds = () => {
       if (!ready || disposed) return;
       const bounds = computeBrowserBounds(content);
-      const occluded = extendedOccluders
-        ? hasNativeBrowserOccluder({ bounds, exclude: content.closest("[data-browser-fullscreen-dialog]"), doc: content.ownerDocument })
-        : hasNativeBrowserOccluder();
+      const occluded = hasNativeBrowserOccluder({
+        bounds,
+        exclude: extendedOccluders ? content.closest("[data-browser-fullscreen-dialog]") : null,
+        doc: content.ownerDocument,
+        extendedOccluders,
+      });
       boundsSync.sync(bounds, view.devicePixelRatio, occluded);
     };
 
@@ -503,7 +499,6 @@ export function BrowserPanelContent({
                 </PopoverContent>
               </Popover>
             ) : null}
-            <BrowserSecretsControl sessionId={sessionId} pageUrl={tab.url} />
           </div>
         ) : (
           <p className="px-2 text-sm text-muted-foreground">
@@ -599,6 +594,10 @@ export function SidePanel({
   workspaceRoot,
   onOpenTarget,
   isLocalWorkspace,
+  runPages,
+  fileService,
+  unifiedFileActionsEnabled,
+  fileActionController,
   onClose,
   onOpenExtensions,
   emptyView,
@@ -606,7 +605,6 @@ export function SidePanel({
   onOpenFiles,
   browserPresentation,
   browserShownElsewhere = false,
-  sideChat,
   onOpenRemoteTask,
   compactChrome = false,
   titlebar = false,
@@ -801,7 +799,6 @@ export function SidePanel({
       <div
         className="flex h-full flex-col"
         onKeyDownCapture={(event) => {
-          if (isBrowserSecretsDialogTarget(event.target)) return;
           if (!handlePanelEscape(event.key, onClose)) return;
           event.preventDefault();
           event.stopPropagation();
@@ -864,6 +861,7 @@ export function SidePanel({
             compact={compactChrome}
             files={files}
             onOpenFile={onOpenFile}
+            fileActionController={unifiedFileActionsEnabled ? fileActionController : undefined}
             workspaceTree={compactChrome && client && workspaceId && onOpenFile ? (
               <React.Suspense fallback={<div className="h-80 rounded-xl border border-border bg-background" />}>
                 <WorkspaceFileTree
@@ -871,17 +869,17 @@ export function SidePanel({
                   workspaceId={workspaceId}
                   workspaceName={workspaceRoot.split(/[/\\]/).filter(Boolean).pop() ?? "Workspace"}
                   selectedPath=""
+                  unifiedMenu={unifiedFileActionsEnabled && fileActionController ? { controller: fileActionController, surface: "working-folder-tree" } : undefined}
                   className="h-80 w-full overflow-hidden rounded-xl border border-border bg-background"
                   onOpenFile={(entry) => {
                     const target = openTargetFromWorkspaceFile(entry.path, { size: entry.size, updatedAt: entry.mtimeMs });
-                    if (target) onOpenFile(target);
+                    if (target) onOpenFile(unifiedFileActionsEnabled ? { ...target, fileScope: "workspace" } : target);
                   }}
                 />
               </React.Suspense>
             ) : undefined}
             onOpenBrowser={isBrowserAvailable ? onOpenBrowser ?? createTab : undefined}
             onOpenExtensions={onOpenExtensions}
-            onOpenSideChat={sideChat?.onOpen}
           />
         ) : null}
         {activeTab?.type === "browser" ? (
@@ -895,8 +893,6 @@ export function SidePanel({
           )
         ) : activeTab?.type === "mcp-app" ? (
           <BuiltMcpAppPanel key={activeTab.id} tab={activeTab} onClose={onClose} />
-        ) : activeTab?.type === "side-chat" ? (
-          <div className="min-h-0 flex-1 overflow-hidden">{sideChat?.content}</div>
         ) : activeTab?.type === "remote-thread" ? (
           <div className="min-h-0 flex-1 overflow-hidden">
             <RemoteThreadPanel
@@ -916,11 +912,16 @@ export function SidePanel({
             <ArtifactPanel
               sessionId={sessionId}
               tab={activeTab}
-              client={client}
+              client={fileService ?? client}
+              readOnly={Boolean(fileService)}
               workspaceId={workspaceId}
               workspaceRoot={workspaceRoot}
               onOpenTarget={onOpenTarget}
               isLocalWorkspace={isLocalWorkspace}
+              runPages={runPages}
+              tabNamesFile={Boolean(titlebar && fileService)}
+              unifiedFileActionsEnabled={unifiedFileActionsEnabled}
+              fileActionController={fileActionController}
               onClose={onClose}
             />
           </div>

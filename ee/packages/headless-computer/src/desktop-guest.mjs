@@ -23,6 +23,7 @@ process.umask(0o077);
 // Set only by root's start command for operator diagnostics; never by the agent or a conversation.
 const computer = await createCloudComputer({ directory, display: ":99", enabled: async () => Date.now() < until,
   privateBrowsing: process.env.WORKBOT_DESKTOP_PRIVATE_BROWSING === "1",
+  siteLogins: true,
   applications: createDesktopApplications({ directory: `${directory}/apps`, display: ":99" }),
 });
 const teaching = createBrowserDemonstration({ path: `${directory}/browser-demonstration.json` });
@@ -94,6 +95,14 @@ const server = createServer(async (request, response) => {
       // Only the person's existing Continue action can release input again.
       await tickets.run(tickets.generation, () => computer.interact({ action: "stop" }));
       return json(response, 200, { ok: true, paused: true });
+    }
+    if (request.url === "/browser/task" && body?.siteLogins && Object.getPrototypeOf(body.siteLogins) === Object.prototype) {
+      const { sessionId, siteLogins } = body;
+      if (typeof sessionId !== "string" || !sessionId || sessionId.length > 256) return json(response, 200, { ok: false, code: "invalid_login", error: "A conversation is required." });
+      if (siteLogins.action === "key") return json(response, 200, await computer.siteLogins.key());
+      if (siteLogins.action === "enroll") return json(response, 200, await computer.siteLogins.enroll({ sessionId, sealed: siteLogins.sealed }));
+      if (siteLogins.action === "forget") return json(response, 200, await computer.siteLogins.forget({ sessionId, origin: siteLogins.origin }));
+      return json(response, 200, { ok: false, code: "unavailable", error: "That website login action is not available." });
     }
     if (["/browser/task", "/computer/task", "/computer/program"].includes(request.url)) {
       return json(response, 200, await computer.task(request.url, body));

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import { isDeepStrictEqual } from "node:util"
 import {
   AUTOMATION_DEFAULT_MAXIMUM_RUNTIME_MS,
   AUTOMATION_FREE_MODEL,
@@ -362,6 +363,7 @@ export class DenAutomationRepository implements AutomationRepository {
   async create(input: Parameters<AutomationRepository["create"]>[0] & {
     agent?: { agentId: string }
     tx?: AutomationTransaction
+    pausedConfigImport?: true
   }): Promise<AutomationListItem> {
     const definition = normalizedDefinition(input.definition)
     const now = new Date(input.now)
@@ -370,7 +372,7 @@ export class DenAutomationRepository implements AutomationRepository {
     const maximumRuntimeMs = AUTOMATION_DEFAULT_MAXIMUM_RUNTIME_MS
     const organizationId = normalizeOrganizationId(input.organizationId)
     const ownerMemberId = normalizeMemberId(input.ownerMemberId)
-    const nextDueAt = nextDueForSubmittedSchedule(definition.schedule, input.now)
+    const nextDueAt = input.pausedConfigImport ? null : nextDueForSubmittedSchedule(definition.schedule, input.now)
     const write = async (tx: AutomationTransaction) => {
       let agent: { id: AgentRow["id"]; revisionId: AgentRow["current_revision_id"] } | null = null
       if (input.agent) {
@@ -466,9 +468,10 @@ export class DenAutomationRepository implements AutomationRepository {
       if (executionTarget === "desktop" && action.kind === "saved_script") throw new Error("automation_action_target_mismatch")
       const instructions = action.kind === "agent" ? action.instructions : "Execute the pinned Workflow."
       const schedule = input.changes.schedule ?? current.schedule_config
-      const nextDueAt = input.changes.schedule
-        ? nextDueForSubmittedSchedule(schedule, input.now)
-        : nextAutomationOccurrence(schedule, input.now)
+      const scheduleUnchanged = input.changes.schedule === undefined || isDeepStrictEqual(schedule, current.schedule_config)
+      const nextDueAt = scheduleUnchanged
+        ? nextAutomationOccurrence(schedule, input.now)
+        : nextDueForSubmittedSchedule(schedule, input.now)
       const model = action.kind === "agent"
         ? action.model
         : { providerId: AUTOMATION_FREE_MODEL.providerId, modelId: AUTOMATION_FREE_MODEL.modelId, variant: null }
@@ -497,6 +500,11 @@ export class DenAutomationRepository implements AutomationRepository {
         }).where(eq(AutomationTable.id, automation.id))
         return
       }
+      const suspendedForOwner = automation.agent_id !== null && automation.needs_attention_reason?.code === "owner_membership_lost"
+      if (!suspendedForOwner && automation.state !== "inactive" && schedule.kind === "once"
+        && (nextDueAt === null || (automation.state === "needs_attention" && schedule.at <= input.now))) {
+        throw new Error("automation_once_time_in_past")
+      }
       await tx.insert(AutomationRevisionTable).values({
         id: newRevisionId,
         automation_id: automation.id,
@@ -516,11 +524,14 @@ export class DenAutomationRepository implements AutomationRepository {
         digest,
         created_at: new Date(input.now),
       })
-      const suspendedForOwner = automation.agent_id !== null && automation.needs_attention_reason?.code === "owner_membership_lost"
       await tx.update(AutomationTable).set({
         name: input.changes.name ?? automation.name,
         current_revision_id: newRevisionId,
-        ...(suspendedForOwner ? {} : { next_due_at: date(nextDueAt), state: "active", needs_attention_reason: null }),
+        ...(suspendedForOwner ? {} : {
+          next_due_at: automation.state === "inactive" ? null : date(nextDueAt),
+          state: automation.state === "inactive" ? "inactive" : "active",
+          needs_attention_reason: null,
+        }),
         updated_at: new Date(input.now),
       }).where(eq(AutomationTable.id, automation.id))
     }
@@ -559,28 +570,41 @@ export class DenAutomationRepository implements AutomationRepository {
   }
 
   async setState(input: Parameters<AutomationRepository["setState"]>[0] & { tx?: AutomationTransaction; beforeAgentStateChange?: (automation: Automation) => Promise<void> }): Promise<AutomationListItem | null> {
-    const current = await this.get(input)
-    if (!current) return null
-    if (current.automation.agentId) await input.beforeAgentStateChange?.(current.automation)
-    const alreadySuspended = current.automation.agentId && current.automation.state === "needs_attention"
-      && current.automation.needsAttentionReason?.code === "owner_membership_lost" && input.state === "inactive"
-    if (current.automation.state !== input.state && !alreadySuspended) {
-      await (input.tx ?? db).update(AutomationTable).set({
-        state: input.state,
-        next_due_at: input.state === "active"
-          ? date(nextAutomationOccurrence(current.revision.schedule, input.now))
-          : null,
-        archived_at: input.state === "archived" ? new Date(input.now) : null,
-        needs_attention_reason: null,
-        updated_at: new Date(input.now),
-      }).where(and(
-        eq(AutomationTable.id, normalizeAutomationId(current.automation.id)),
-        current.automation.agentId && input.state !== "archived" ? and(
-          ne(AutomationTable.state, "archived"),
-          eq(AutomationTable.owner_member_id, normalizeMemberId(input.ownerMemberId)),
-        ) : undefined,
-      ))
+    const write = async (tx: AutomationTransaction) => {
+      const [row] = await tx.select({ id: AutomationTable.id }).from(AutomationTable).where(and(
+        eq(AutomationTable.id, normalizeAutomationId(input.automationId)),
+        eq(AutomationTable.organization_id, normalizeOrganizationId(input.organizationId)),
+        eq(AutomationTable.owner_member_id, normalizeMemberId(input.ownerMemberId)),
+      )).limit(1).for("update")
+      if (!row) return null
+      const current = await this.get({ ...input, tx })
+      if (!current) return null
+      if (current.automation.agentId) await input.beforeAgentStateChange?.(current.automation)
+      const nextDueAt = input.state === "active" ? nextAutomationOccurrence(current.revision.schedule, input.now) : null
+      if (input.state === "active" && current.revision.schedule.kind === "once" && nextDueAt === null) {
+        throw new Error("automation_once_time_in_past")
+      }
+      const alreadySuspended = current.automation.agentId && current.automation.state === "needs_attention"
+        && current.automation.needsAttentionReason?.code === "owner_membership_lost" && input.state === "inactive"
+      if (current.automation.state !== input.state && !alreadySuspended) {
+        await tx.update(AutomationTable).set({
+          state: input.state,
+          next_due_at: date(nextDueAt),
+          archived_at: input.state === "archived" ? new Date(input.now) : null,
+          needs_attention_reason: null,
+          updated_at: new Date(input.now),
+        }).where(and(
+          eq(AutomationTable.id, normalizeAutomationId(current.automation.id)),
+          current.automation.agentId && input.state !== "archived" ? and(
+            ne(AutomationTable.state, "archived"),
+            eq(AutomationTable.owner_member_id, normalizeMemberId(input.ownerMemberId)),
+          ) : undefined,
+        ))
+      }
+      return current
     }
+    const current = await (input.tx ? write(input.tx) : db.transaction(write))
+    if (!current) return null
     const updated = await this.get(input)
     if (current.automation.agentId && input.state !== "archived" && updated?.automation.state === "archived") return null
     return updated
@@ -611,9 +635,10 @@ export class DenAutomationRepository implements AutomationRepository {
     actingMemberId?: string
     listenerDelivery?: boolean
   }): Promise<AutomationClaimResult> {
+    const ownerMemberId = normalizeMemberId(input.automation.ownerMemberId)
+    const organizationId = normalizeOrganizationId(input.automation.organizationId)
+    let notificationInserted = false
     const result = await db.transaction<AutomationClaimResult | "automation_owner_inactive">(async (tx) => {
-      const ownerMemberId = normalizeMemberId(input.automation.ownerMemberId)
-      const organizationId = normalizeOrganizationId(input.automation.organizationId)
       const actingMemberId = input.actingMemberId ? normalizeMemberId(input.actingMemberId) : ownerMemberId
       const background = input.trigger !== "manual" || input.listenerDelivery === true
       const ownerBound = input.automation.agentId && (background || actingMemberId === ownerMemberId)
@@ -707,16 +732,14 @@ export class DenAutomationRepository implements AutomationRepository {
         updated_at: createdAt,
       })
       if (!overlap && (revision.executionTarget ?? "desktop") === "desktop") {
-        const orgId = normalizeOrganizationId(input.automation.organizationId)
-        const ownerId = normalizeMemberId(input.automation.ownerMemberId)
         await tx.insert(AutomationRunnerNotificationTable).values({
-          organization_id: orgId,
-          owner_member_id: ownerId,
+          organization_id: organizationId,
+          owner_member_id: ownerMemberId,
           event_type: "work_available",
           run_id: newRunId,
           created_at: new Date(input.now),
         })
-        signalAutomationRunnerNotification(orgId, ownerId)
+        notificationInserted = true
       }
       await tx.update(AutomationTable).set({
         ...(input.trigger === "manual" ? {} : { next_due_at: date(nextDueAt) }),
@@ -730,6 +753,7 @@ export class DenAutomationRepository implements AutomationRepository {
         : { kind: "claimed", run: mapRun(runRows[0]), revision }
     })
     if (typeof result === "string") throw new Error(result)
+    if (notificationInserted) signalAutomationRunnerNotification(organizationId, ownerMemberId)
     if (result.kind === "overlap") emitScheduledOutcome({ trigger: result.run.trigger, executionTarget: result.run.executionTarget, result: "skipped", reason: "overlap" })
     return result
   }

@@ -1,12 +1,12 @@
 # Node runtime security baseline
 
-Standalone OpenWork Node runtimes use **Node 24.22.1** as the October 21, 2026 security baseline. Package engines accept stable patched Node 24 releases (`>=24.22.1 <25`); another major requires explicit compatibility and security review.
+Standalone OpenWork Node runtimes use **Node 24.24.0** as the December 9, 2026 security baseline. Package engines accept stable patched Node 24 releases (`>=24.24.0 <25`); another major requires explicit compatibility and security review.
 
-Sources: [Node security announcement](https://nodejs.org/en/blog/vulnerability/october-2026-security-releases), [Node 24.22.1 release](https://nodejs.org/en/blog/release/v24.22.1/).
+Sources: [Node security announcement](https://nodejs.org/en/blog/vulnerability/december-2026-security-releases), [Node 24.24.0 release](https://nodejs.org/en/blog/release/v24.24.0/).
 
 ## What is pinned
 
-- `.nvmrc`, CI standalone Node jobs, official Docker Node bases, sandbox defaults, and downloaded private runtimes use 24.22.1.
+- `.nvmrc`, CI standalone Node jobs, official Docker Node bases, sandbox defaults, and downloaded private runtimes use 24.24.0.
 - Official tarball downloads retain SHA-256 verification. Immutable Docker image references retain verified digests.
 - Native Render and Vercel application package manifests declare the bounded Node 24 engine range.
 - Bootstrap and standalone npm server launchers reject unsupported runtimes. The installer can install a private supported Node without replacing system Node.
@@ -31,7 +31,7 @@ A source change alone does not patch an existing process, image, or VM snapshot.
 
 ### Render
 
-For native Node services, merge `NODE_VERSION=24.22.1` into existing environment variables. Never replace the entire environment just to set the runtime. Check environment-group overrides, service settings, build logs, and the deployed process version. Include maintenance cron jobs and explicitly review suspended services before reactivating them.
+For native Node services, merge `NODE_VERSION=24.24.0` into existing environment variables. Never replace the entire environment just to set the runtime. Check environment-group overrides, service settings, build logs, and the deployed process version. Include maintenance cron jobs and explicitly review suspended services before reactivating them.
 
 For Docker services, the Dockerfile/application image selects Node; `NODE_VERSION` in the service environment does not replace the image's executable. Rebuild and redeploy the application image.
 
@@ -39,11 +39,11 @@ Environment updates and repository changes must not be reported as a verified ro
 
 ### Vercel
 
-Use project Node.js setting **24.x** and the app-root package engine range `>=24.22.1 <25`. Vercel manages the patch version; these settings do not by themselves prove a particular deployed patch. Check the new deployment's build logs/runtime and the provider's security rollout before declaring it remediated. Existing deployments still require verification.
+Use project Node.js setting **24.x** and the app-root package engine range `>=24.24.0 <25`. Vercel manages the patch version; these settings do not by themselves prove a particular deployed patch. Check the new deployment's build logs/runtime and the provider's security rollout before declaring it remediated. Existing deployments still require verification.
 
 ### Helm
 
-The chart selects **OpenWork application release images**, not standalone Node images. Keep `Chart.appVersion` and component/global image tags as OpenWork versions; never replace them with `24.22.1`.
+The chart selects **OpenWork application release images**, not standalone Node images. Keep `Chart.appVersion` and component/global image tags as OpenWork versions; never replace them with `24.24.0`.
 
 Deploy a newly built patched application release and run `helm test <release> --logs`. The existing env-probe hook reports the actual Den API image's Node runtime and rejects versions outside the patched Node 24 baseline. This hook does not independently verify Den Web, Gateway, existing replicas, or snapshots; check those images/processes separately. See `packaging/helm/openwork-ee/README.md`.
 
@@ -53,7 +53,7 @@ Electron embeds its own Node runtime. Updating standalone Node, `.nvmrc`, or CI 
 
 ## Regression checks
 
-Run under Node 24.22.1; Helm must be installed for chart rendering:
+Run under Node 24.24.0; Helm must be installed for chart rendering:
 
 ```sh
 pnpm test:node-runtime

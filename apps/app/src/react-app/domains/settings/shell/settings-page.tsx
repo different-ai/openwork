@@ -1,7 +1,7 @@
 /** @jsxImportSource react */
 import type * as React from "react";
 import {
-  ArrowLeft,
+  MessagesSquare,
   Bug,
   Cable,
   ChevronDown,
@@ -36,7 +36,10 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarRail,
+  useSidebar,
 } from "@/components/ui/sidebar";
+import { SidebarTitlebar } from "../../../shell/sidebar-chrome";
+import type { HistoryControls } from "../../../shell/view-history";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -309,6 +312,7 @@ type SettingsPageProps = {
 };
 
 type SettingsSidebarProps = Pick<SettingsPageProps, "activeTab" | "onSelectTab" | "developerMode"> & {
+  history?: HistoryControls;
   onClose: () => void;
   selectedWorkspaceId: string;
   selectedWorkspaceName: string;
@@ -350,15 +354,16 @@ function SettingsSidebarGroup(props: {
 
 export function SettingsSidebar(props: SettingsSidebarProps) {
   const groups = useSettingsNavGroups(props.developerMode);
+  const { open, isMobile } = useSidebar();
 
   return (
     <Sidebar collapsible="icon" className="mac:**:data-[sidebar=sidebar]:bg-transparent">
-      <div className="hidden h-10 mac:block mac:titlebar-drag" />
+      {open && !isMobile ? <SidebarTitlebar history={props.history} /> : <div className="hidden h-10 mac:block mac:titlebar-drag" />}
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton type="button" onClick={props.onClose}>
-              <ArrowLeft size={14} />
+              <MessagesSquare size={14} />
               <span>{t("dashboard.back_to_app")}</span>
             </SidebarMenuButton>
           </SidebarMenuItem>

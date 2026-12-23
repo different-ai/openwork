@@ -14,6 +14,7 @@ import {
 import { bundledLanguages, codeToHtml } from "shiki";
 
 import { faviconUrlForHref } from "@/lib/favicon";
+import { t } from "@/i18n";
 import { localPathName, parseLocalPathReference } from "@/react-app/domains/session/artifacts/local-path";
 import { directoryReference } from "@/react-app/domains/session/artifacts/path-reference-context";
 
@@ -21,7 +22,7 @@ import { markdownMath } from "./markdown-math";
 import { parseSessionReference } from "@/components/chat/session-reference";
 import { containsInlineHtml, markUnsafeReferenceTokens, stripSessionReferenceAttributes, renderSessionReferenceText, sessionReferenceHtml, type ResolveSessionReference } from "./session-reference-html";
 
-export type MarkdownPresentation = "chat" | "surface" | "remote";
+export type MarkdownPresentation = "chat" | "chat-file-actions" | "chat-clientless-file-actions" | "surface" | "remote" | "remote-file-actions";
 type RawHtmlMode = "passthrough" | "shiki-only";
 type ShikiThemeConfig =
   | { kind: "single"; theme: string }
@@ -35,6 +36,8 @@ type MarkdownProfile = {
   codeBlockHtml: (text: string, lang: string | undefined) => string;
   codeSpanClassName: string;
   linkPresentation: "chat" | "simple";
+  fileChips: "none" | "legacy" | "unified";
+  inlineCodeMenu?: boolean;
   imagePresentation: "chat" | "simple" | "link";
   tableHeaderClassName: string;
   tableCellClassName: string;
@@ -128,7 +131,7 @@ export function runnableShellCommand(text: string, lang: string | undefined): st
   return command || null;
 }
 
-export const CODE_RUN_BUTTON_HTML = `<button type="button" data-openwork-code-run-button="" class="absolute right-20 top-2 z-10 inline-flex h-7 items-center justify-center gap-1 rounded-md border border-border/70 bg-background/95 px-2 text-xs font-medium text-muted-foreground shadow-sm transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60" aria-label="Run command and continue" title="Run command and continue"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-3.5 w-3.5" aria-hidden="true"><path d="M6 4v16l14-8z"/></svg><span data-openwork-code-run-label="">Run</span></button>`;
+export const CODE_RUN_BUTTON_HTML = `<button type="button" data-openwork-code-run-button="" class="select-none absolute right-20 top-2 z-10 inline-flex h-7 items-center justify-center gap-1 rounded-md border border-border/70 bg-background/95 px-2 text-xs font-medium text-muted-foreground shadow-sm transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60" aria-label="Run command and continue" title="Run command and continue"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-3.5 w-3.5" aria-hidden="true"><path d="M6 4v16l14-8z"/></svg><span data-openwork-code-run-label="">Run</span></button>`;
 
 function codeLanguageClass(lang: string | undefined) {
   const normalized = lang?.trim().split(/\s+/)[0];
@@ -170,7 +173,7 @@ const COPY_LABELS = {
 };
 
 function copyButton(attribute: string, label: string) {
-  return `<button type="button" ${attribute} class="absolute right-2 top-2 z-10 inline-flex h-7 w-7 items-center justify-center rounded-md border border-border/70 bg-background/95 text-muted-foreground shadow-sm transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label="${label}" title="${label}">${CODE_COPY_ICON}${CODE_COPIED_ICON}<span data-openwork-code-copy-label="" class="sr-only" aria-live="polite">${label}</span></button>`;
+  return `<button type="button" ${attribute} class="select-none absolute right-2 top-2 z-10 inline-flex h-7 w-7 items-center justify-center rounded-md border border-border/70 bg-background/95 text-muted-foreground shadow-sm transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label="${label}" title="${label}">${CODE_COPY_ICON}${CODE_COPIED_ICON}<span data-openwork-code-copy-label="" class="sr-only" aria-live="polite">${label}</span></button>`;
 }
 
 function codeCopyButton() {
@@ -178,11 +181,11 @@ function codeCopyButton() {
 }
 
 function codeWrapButton() {
-  return `<button type="button" data-openwork-code-wrap="" class="absolute right-11 top-2 z-10 inline-flex h-7 w-7 items-center justify-center rounded-md border border-border/70 bg-background/95 text-muted-foreground shadow-sm transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label="Enable word wrap" aria-pressed="false" title="Enable word wrap">${CODE_WRAP_ICON}</button>`;
+  return `<button type="button" data-openwork-code-wrap="" class="select-none absolute right-11 top-2 z-10 inline-flex h-7 w-7 items-center justify-center rounded-md border border-border/70 bg-background/95 text-muted-foreground shadow-sm transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" aria-label="Enable word wrap" aria-pressed="false" title="Enable word wrap">${CODE_WRAP_ICON}</button>`;
 }
 
 function tableExpandButton(source: string) {
-  return `<button type="button" data-openwork-table-expand="${escapeAttribute(source)}" class="absolute right-1.5 top-1.5 z-10 inline-flex h-7 w-7 items-center justify-center rounded-md border border-border/70 bg-background/95 text-muted-foreground opacity-0 shadow-sm transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/table:opacity-100 [@media(hover:none)]:opacity-100" aria-label="Expand table" title="Expand table">${TABLE_EXPAND_ICON}</button>`;
+  return `<button type="button" data-openwork-table-expand="${escapeAttribute(source)}" class="select-none absolute right-1.5 top-1.5 z-10 inline-flex h-7 w-7 items-center justify-center rounded-md border border-border/70 bg-background/95 text-muted-foreground opacity-0 shadow-sm transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/table:opacity-100 [@media(hover:none)]:opacity-100" aria-label="Expand table" title="Expand table">${TABLE_EXPAND_ICON}</button>`;
 }
 
 function chatCodeBlockContainer(html: string, shiki: boolean, command: string | null) {
@@ -223,7 +226,7 @@ function mermaidBlockHtml(text: string, presentation: MarkdownPresentation) {
   const backgroundClass = presentation === "surface" ? "bg-gray-1/80" : "bg-gray-2/60";
   const buttonClass = "rounded-md px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50";
 
-  return `<div data-openwork-mermaid="" data-openwork-mermaid-state="source" aria-busy="false" class="mt-4 mb-4 overflow-hidden rounded-[18px] border ${borderClass} ${backgroundClass}"><div class="flex min-h-10 items-center gap-2 border-b ${borderClass} px-3 py-2"><span class="me-auto text-xs font-medium text-muted-foreground">Mermaid diagram</span><div role="group" aria-label="Diagram view" class="flex items-center gap-1"><button type="button" data-openwork-mermaid-view="rendered" class="${buttonClass}" aria-pressed="false" disabled>Rendered</button><button type="button" data-openwork-mermaid-view="source" class="${buttonClass}" aria-pressed="true">Source</button><button type="button" data-openwork-mermaid-download="" class="${buttonClass}" aria-label="Download diagram as SVG" hidden>Download SVG</button></div></div><div data-openwork-mermaid-rendered="" class="overflow-auto p-4 [&amp;&gt;svg]:mx-auto [&amp;&gt;svg]:h-auto [&amp;&gt;svg]:max-w-full" hidden></div><div data-openwork-mermaid-interactive="" hidden></div><pre data-openwork-mermaid-source="" class="overflow-x-auto p-4 text-xs leading-6 text-foreground"><code class="language-mermaid">${escapeHtml(text)}</code></pre><p data-openwork-mermaid-status="" class="border-t ${borderClass} px-3 py-2 text-xs text-muted-foreground" aria-live="polite">Diagram source</p></div>`;
+  return `<div data-openwork-mermaid="" data-openwork-mermaid-state="source" aria-busy="false" class="mt-4 mb-4 overflow-hidden rounded-[18px] border ${borderClass} ${backgroundClass}"><div class="select-none flex min-h-10 items-center gap-2 border-b ${borderClass} px-3 py-2"><span class="me-auto text-xs font-medium text-muted-foreground">Mermaid diagram</span><div role="group" aria-label="Diagram view" class="flex items-center gap-1"><button type="button" data-openwork-mermaid-view="rendered" class="${buttonClass}" aria-pressed="false" disabled>Rendered</button><button type="button" data-openwork-mermaid-view="source" class="${buttonClass}" aria-pressed="true">Source</button><button type="button" data-openwork-mermaid-download="" class="${buttonClass}" aria-label="Download diagram as SVG" hidden>Download SVG</button></div></div><div data-openwork-mermaid-rendered="" class="overflow-auto p-4 [&amp;&gt;svg]:mx-auto [&amp;&gt;svg]:h-auto [&amp;&gt;svg]:max-w-full" hidden></div><div data-openwork-mermaid-interactive="" hidden></div><pre data-openwork-mermaid-source="" class="overflow-x-auto p-4 text-xs leading-6 text-foreground"><code class="language-mermaid">${escapeHtml(text)}</code></pre><p data-openwork-mermaid-status="" class="select-none border-t ${borderClass} px-3 py-2 text-xs text-muted-foreground" aria-live="polite">Diagram source</p></div>`;
 }
 
 function parseShikiLanguage(lang: string) {
@@ -292,6 +295,7 @@ function sanitizeMarkdownHtml(value: string) {
   }
 
   return DOMPurify.sanitize(value, {
+    FORBID_ATTR: ["data-openwork-document-path"],
     ADD_TAGS: ["annotation", "semantics"],
     ADD_ATTR: [
       "controls",
@@ -337,8 +341,12 @@ function sanitizeMarkdownHtml(value: string) {
 }
 
 function markdownProfileForPresentation(presentation: MarkdownPresentation): MarkdownProfile {
-  if (presentation === "remote") {
-    return { ...markdownProfileForPresentation("chat"), rawHtmlMode: "shiki-only", linkPresentation: "simple", imagePresentation: "link" };
+  if (presentation === "remote" || presentation === "remote-file-actions") {
+    const fileActions = presentation === "remote-file-actions";
+    return {
+      ...markdownProfileForPresentation("chat"), rawHtmlMode: "shiki-only", linkPresentation: "simple", imagePresentation: "link",
+      fileChips: fileActions ? "unified" : "none", inlineCodeMenu: fileActions,
+    };
   }
   if (presentation === "surface") {
     return {
@@ -353,6 +361,7 @@ function markdownProfileForPresentation(presentation: MarkdownPresentation): Mar
       codeBlockHtml: surfaceCodeBlockHtml,
       codeSpanClassName: "rounded-md bg-gray-2/70 px-1.5 py-0.5 font-mono text-sm text-foreground",
       linkPresentation: "simple",
+      fileChips: "none",
       imagePresentation: "simple",
       tableHeaderClassName: "border border-dls-border bg-dls-hover p-2 text-left",
       tableCellClassName: "border border-dls-border p-2 align-top",
@@ -374,6 +383,8 @@ function markdownProfileForPresentation(presentation: MarkdownPresentation): Mar
     codeBlockHtml: chatCodeBlockHtml,
     codeSpanClassName: "rounded-md bg-gray-2/70 px-1.5 py-0.5 font-mono text-sm text-foreground",
     linkPresentation: "chat",
+    fileChips: presentation === "chat" ? "legacy" : "unified",
+    inlineCodeMenu: presentation === "chat-clientless-file-actions",
     imagePresentation: "chat",
     tableHeaderClassName: "border border-border p-2 bg-muted text-left",
     tableCellClassName: "border border-border p-2 align-top",
@@ -392,38 +403,51 @@ function renderVideo(href: string, label: string, fallbackHtml: string, decode =
   const fileLink = remote
     ? `href="${escapeAttribute(safeHref(href))}" target="_blank" rel="noopener noreferrer"`
     : `href="#" data-openwork-inline-code-path="${escapeAttribute(href)}" data-openwork-path-decode="${decode}"`;
-  return `<span data-openwork-video="" class="mt-3 mb-3 flex w-full max-w-lg flex-col items-start gap-1.5"><video data-openwork-video-path="${escapeAttribute(href)}" data-openwork-path-decode="${decode}"${source} controls playsinline preload="metadata" aria-label="${escapeAttribute(label)}" class="block max-h-80 w-full rounded-lg border border-border/70 bg-black"></video><a ${fileLink} class="text-sm text-indigo-10">${escapeHtml(label)}</a><span data-openwork-video-fallback="" hidden>${fallbackHtml}</span></span>`;
+  return `<span data-openwork-video-container=""><span data-openwork-video-loaded="" hidden><span data-openwork-video="" class="mt-3 mb-3 flex w-full max-w-lg flex-col items-start gap-1.5"><video data-openwork-video-path="${escapeAttribute(href)}" data-openwork-path-decode="${decode}"${source} controls playsinline preload="metadata" aria-label="${escapeAttribute(label)}" class="block max-h-80 w-full rounded-lg border border-border/70 bg-black"></video><a ${fileLink} class="text-sm text-indigo-10">${escapeHtml(label)}</a></span></span><span data-openwork-video-fallback="">${fallbackHtml}</span></span>`;
+}
+
+function fileActionsLabel(path: string) {
+  return escapeAttribute(t("file_actions.actions_for_file", { name: localPathName(path) }));
+}
+
+function rendersChatMedia(profile: MarkdownProfile) {
+  return profile.linkPresentation === "chat" && profile.imagePresentation === "chat";
 }
 
 function renderLink(profile: MarkdownProfile, href: string, title: string | null | undefined, text: string) {
   const html = renderLinkHtml(profile, href, title, text);
-  return (profile.linkPresentation === "chat" ? renderVideo(href, href, html) : null) ?? html;
+  return (rendersChatMedia(profile) ? renderVideo(href, href, html) : null) ?? html;
 }
 
 function renderLinkHtml(profile: MarkdownProfile, href: string, title: string | null | undefined, text: string) {
   const safe = escapeAttribute(safeHref(href));
   const titleAttr = title ? ` title="${escapeAttribute(title)}"` : "";
 
-  if (profile.linkPresentation === "chat") {
-    const originalHref = escapeAttribute(href);
+  const originalHref = escapeAttribute(href);
+  if (profile.fileChips !== "none") {
     const isFilePath = !/^(https?|wss?|ftp|mailto|tel):/i.test(href);
 
-    if (isFilePath && (href.trim().startsWith("#") || !parseLocalPathReference(href, { decode: true }))) {
+    const fileReference = isFilePath && !href.trim().startsWith("#") ? parseLocalPathReference(href, { decode: true }) : null;
+    if (isFilePath && !fileReference) {
       const directory = directoryReference(href, true);
       const context = directory ? ` data-openwork-directory-path="${escapeAttribute(directory)}"` : "";
       return `<span${titleAttr}${context}>${text}</span>`;
     }
 
-    if (isFilePath) {
-      const fileIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 text-muted-foreground"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v5h5"/></svg>`;
+    if (isFilePath && fileReference) {
+      const fileLabel = profile.fileChips === "legacy" ? "Open with" : fileActionsLabel(fileReference.path);
+      const fileHref = profile.imagePresentation === "link" ? "#" : safe;
+      const fileIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="select-none shrink-0 text-muted-foreground"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v5h5"/></svg>`;
       const chevron = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0 text-muted-foreground"><path d="m6 9 6 6 6-6"/></svg>`;
 
-      return `<span class="inline-flex items-stretch overflow-hidden rounded-md border border-border/60 bg-muted/40 text-xs font-medium text-foreground align-middle"><a href="${safe}" data-openwork-link-href="${originalHref}"${titleAttr} target="_blank" rel="noreferrer noopener" class="inline-flex items-center gap-1 px-1.5 py-0.5 no-underline transition-colors hover:bg-muted">${fileIcon}${text}</a><button type="button" data-openwork-link-chevron="${originalHref}" class="inline-flex items-center border-l border-border/60 px-1 transition-colors hover:bg-muted" aria-label="Open with">${chevron}</button></span>`;
+      return `<span class="inline-flex items-stretch overflow-hidden rounded-md border border-border/60 bg-muted/40 text-xs font-medium text-foreground align-middle"><a href="${fileHref}" data-openwork-link-href="${originalHref}"${titleAttr} target="_blank" rel="noreferrer noopener" class="inline-flex items-center gap-1 px-1.5 py-0.5 no-underline transition-colors hover:bg-muted">${fileIcon}${text}</a><button type="button" data-openwork-link-chevron="${originalHref}" class="select-none inline-flex items-center border-l border-border/60 px-1 transition-colors hover:bg-muted" aria-label="${fileLabel}">${chevron}</button></span>`;
     }
+  }
 
+  if (rendersChatMedia(profile)) {
     const favicon = faviconUrlForHref(href);
     const faviconHtml = favicon
-      ? `<img src="${escapeAttribute(favicon)}" alt="" aria-hidden="true" loading="lazy" decoding="async" class="me-1 inline-block size-3.5 rounded-[3px] align-[-2px]" />`
+      ? `<img src="${escapeAttribute(favicon)}" alt="" aria-hidden="true" loading="lazy" decoding="async" class="select-none me-1 inline-block size-3.5 rounded-[3px] align-[-2px]" />`
       : "";
 
     return `<a href="${safe}" data-openwork-link-href="${originalHref}"${titleAttr} target="_blank" rel="noreferrer noopener" class="text-indigo-10 no-underline transition-colors hover:text-indigo-8">${faviconHtml}${text}</a>`;
@@ -434,7 +458,7 @@ function renderLinkHtml(profile: MarkdownProfile, href: string, title: string | 
 
 function renderImage(profile: MarkdownProfile, href: string, title: string | null | undefined, text: string) {
   if (profile.imagePresentation === "link") return renderLinkHtml(profile, href, title, escapeHtml(text || href));
-  const video = profile.linkPresentation === "chat" ? renderVideo(href, href, renderLinkHtml(profile, href, title, escapeHtml(text || href))) : null;
+  const video = rendersChatMedia(profile) ? renderVideo(href, href, renderLinkHtml(profile, href, title, escapeHtml(text || href))) : null;
   if (video) return video;
   const safe = escapeAttribute(safeHref(href));
   const titleAttr = title ? ` title="${escapeAttribute(title)}"` : "";
@@ -512,13 +536,15 @@ function createMarkedOptions(profile: MarkdownProfile, presentation: MarkdownPre
         const { text } = token;
         const reference = !suppressReferences && !unsafeReferenceTokens.has(token) ? resolveReference?.(text) : undefined;
         if (reference) return sessionReferenceHtml(reference);
-        const path = profile.linkPresentation === "chat" && !suppressReferences ? inlineCodeArtifactPath(text) : null;
+        const path = profile.fileChips !== "none" && !suppressReferences ? inlineCodeArtifactPath(text) : null;
         const pathAttributes = path
-          ? ` data-openwork-inline-code-path="${escapeAttribute(path)}" role="button" tabindex="0" aria-label="Open ${escapeAttribute(path)}"`
+          ? ` data-openwork-inline-code-path="${escapeAttribute(path)}" role="button" tabindex="0"${profile.inlineCodeMenu
+            ? ` aria-haspopup="menu" aria-label="${fileActionsLabel(path)}"`
+            : ` aria-label="Open ${escapeAttribute(path)}"`}`
           : "";
         const pathClassName = path ? " cursor-pointer transition-colors hover:bg-gray-3/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" : "";
         const html = `<code${pathAttributes} class="${profile.codeSpanClassName}${pathClassName}">${escapeHtml(text)}</code>`;
-        return (path ? renderVideo(path, path, html, false) : null) ?? html;
+        return (path && !profile.inlineCodeMenu && rendersChatMedia(profile) ? renderVideo(path, path, html, false) : null) ?? html;
       },
       del({ raw, tokens }) {
         if (!raw.startsWith("~~")) {
@@ -635,19 +661,30 @@ function createMarkdownParsers(presentation: MarkdownPresentation, resolveRefere
   return { markdownParser, highlightedMarkdownParser, unsafeReferenceTokens };
 }
 
-const chatParsers = createMarkdownParsers("chat");
+const chatParsers = {
+  chat: createMarkdownParsers("chat"),
+  "chat-file-actions": createMarkdownParsers("chat-file-actions"),
+  "chat-clientless-file-actions": createMarkdownParsers("chat-clientless-file-actions"),
+};
 const surfaceParsers = createMarkdownParsers("surface");
 const remoteParsers = createMarkdownParsers("remote");
+const remoteFileActionParsers = createMarkdownParsers("remote-file-actions");
 
-const referenceParsers = new WeakMap<ResolveSessionReference, ReturnType<typeof createMarkdownParsers>>();
+const referenceParsers = new WeakMap<ResolveSessionReference, Map<MarkdownPresentation, ReturnType<typeof createMarkdownParsers>>>();
 function parsersForPresentation(presentation: MarkdownPresentation, resolveReference?: ResolveSessionReference) {
   if (presentation === "surface") return surfaceParsers;
   if (presentation === "remote") return remoteParsers;
-  if (!resolveReference) return chatParsers;
-  let parsers = referenceParsers.get(resolveReference);
+  if (presentation === "remote-file-actions") return remoteFileActionParsers;
+  if (!resolveReference) return chatParsers[presentation];
+  let variants = referenceParsers.get(resolveReference);
+  if (!variants) {
+    variants = new Map();
+    referenceParsers.set(resolveReference, variants);
+  }
+  let parsers = variants.get(presentation);
   if (!parsers) {
-    parsers = createMarkdownParsers("chat", resolveReference);
-    referenceParsers.set(resolveReference, parsers);
+    parsers = createMarkdownParsers(presentation, resolveReference);
+    variants.set(presentation, parsers);
   }
   return parsers;
 }
@@ -659,6 +696,50 @@ export function renderMarkdownHtml(text: string, presentation: MarkdownPresentat
 
   const { markdownParser } = parsersForPresentation(presentation, resolveReference);
   return sanitizeMarkdownHtml(markdownParser.parse(text, { async: false }));
+}
+
+const SOURCE_DOCUMENT_DIR = /^(?:docs?|documentation|src|tests?|__tests__|packages|node_modules|scripts|vendor)$/i;
+const SOURCE_DOCUMENT_NAME = /^(?:readme|agents|claude|gemini|changelog|changes|contributing|code[-_]of[-_]conduct|security|license|design|architecture)(?:[._-]|$)/i;
+const DOCUMENT_OUTPUT_DIR = /^(?:reports?|deliverables?|outputs?|artifacts?|exports?)\//i;
+
+export function isDocumentOutputPath(path: string): boolean {
+  return DOCUMENT_OUTPUT_DIR.test(path);
+}
+
+function workspaceLinkPath(href: string, extension: RegExp): string[] | null {
+  let path: string;
+  try {
+    path = decodeURIComponent(href).replace(/^\.\//, "");
+  } catch {
+    return null;
+  }
+  if (path.length > 512 || !extension.test(path) || /[%\\:?#<>|"*\u0000-\u001f\u007f]/.test(path)) return null;
+  const segments = path.split("/");
+  if (segments.some((part) => !part || part !== part.trim() || /^[.~]/.test(part) || part.endsWith("."))) return null;
+  return segments;
+}
+
+export function workspaceDocumentLinkPath(href: string): string | null {
+  const segments = workspaceLinkPath(href, /\.(?:md|markdown)$/i);
+  const name = segments?.at(-1);
+  if (!segments || !name) return null;
+  if (segments.slice(0, -1).some((part) => SOURCE_DOCUMENT_DIR.test(part)) || SOURCE_DOCUMENT_NAME.test(name)) return null;
+  return segments.join("/");
+}
+
+export function workspaceImageLinkPath(href: string): string | null {
+  return workspaceLinkPath(href, /\.(?:png|jpe?g|gif|webp|avif)$/i)?.join("/") ?? null;
+}
+
+export function workspaceDocumentLinks(source: string): ReadonlyMap<string, string> {
+  const { markdownParser } = chatParsers.chat;
+  const links = new Map<string, string>();
+  markdownParser.walkTokens(markdownParser.lexer(source), (token) => {
+    if (token.type !== "link" || !token.raw.startsWith("[")) return;
+    const path = workspaceDocumentLinkPath(token.href);
+    if (path) links.set(token.href, path);
+  });
+  return links;
 }
 
 export type MarkdownBlockHtml = { readonly __html: string };

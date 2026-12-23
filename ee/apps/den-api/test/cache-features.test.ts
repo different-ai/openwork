@@ -37,7 +37,7 @@ test("cache.features serves short-TTL in-process hits when Redis is unset, expir
   let memberListLoads = 0
   let memberOverrideLoads = 0
   let currentRollouts: FeatureRollouts = { personalAgents: { enabled: true, killed: false } }
-  let currentOverrides: FeatureOverrides = { toolPermissions: true }
+  let currentOverrides: FeatureOverrides = { bedrockGuardrails: true }
   let currentMembersWithOverrides: string[] = []
   let currentMemberOverrides: FeatureOverrides = { personalAgents: true }
 
@@ -94,7 +94,7 @@ test("cache.features serves short-TTL in-process hits when Redis is unset, expir
     assert.equal(memberOverrideLoads, 1)
 
     currentRollouts = { personalAgents: { enabled: false, killed: false } }
-    currentOverrides = { toolPermissions: false }
+    currentOverrides = { bedrockGuardrails: false }
     currentMemberOverrides = { personalAgents: false }
     await cache.features.invalidate()
 

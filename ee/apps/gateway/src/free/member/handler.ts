@@ -1,6 +1,6 @@
 import { desktopChallenge, desktopProofRequired } from "../desktop-access.js"
-import { DESKTOP_FREE_SESSION_HEADER, WORKBOT_FREE_GRANT_HEADER } from "@openwork/free-auto"
-import { sha256Hex, verifyWorkbotFreeGrant } from "@openwork/free-auto/node"
+import { CLOUD_CHAT_FREE_GRANT_HEADER, DESKTOP_FREE_SESSION_HEADER, WORKBOT_FREE_GRANT_HEADER } from "@openwork/free-auto"
+import { sha256Hex, verifyCloudChatFreeGrant, verifyWorkbotFreeGrant } from "@openwork/free-auto/node"
 import { checkDesktopFreeRequest } from "../guest/gate.js"
 import { resolveAnonymousClientAddress, verifyAnonymousToken } from "../guest/identity.js"
 import type { Context } from "hono"
@@ -57,10 +57,14 @@ export function createFreeMemberHandler(dependencies: FreeMemberDependencies = d
       if (new URL(c.req.url).search) return freeError(400, "invalid_request")
       const strict = (dependencies.requireDesktop ?? desktopProofRequired)(config)
       let desktopHash: string | undefined
-      const workbot = Boolean(config.workbotGrantSecret && verifyWorkbotFreeGrant(config.workbotGrantSecret, c.req.header(WORKBOT_FREE_GRANT_HEADER),
-        { keyId: key.id, organizationId: key.organization_id, memberId: key.org_membership_id }))
+      const claims = { keyId: key.id, organizationId: key.organization_id, memberId: key.org_membership_id }
+      const hosted = Boolean(config.workbotGrantSecret && (
+        verifyWorkbotFreeGrant(config.workbotGrantSecret, c.req.header(WORKBOT_FREE_GRANT_HEADER), claims)
+        || (method === "POST" && path === MEMBER_FREE_RESPONSES_PATH
+          && verifyCloudChatFreeGrant(config.workbotGrantSecret, c.req.header(CLOUD_CHAT_FREE_GRANT_HEADER), claims))
+      ))
       const verifyDesktop = async (bodyHash: string) => {
-        if (!strict || workbot) return null
+        if (!strict || hosted) return null
         const address = dependencies.clientAddress?.(c)
         const token = c.req.header(DESKTOP_FREE_SESSION_HEADER)
         const auth = c.req.header("authorization")

@@ -112,7 +112,7 @@ test("admins-only sharing preserves existing shares and lets direct recipients r
 })
 
 
-test("removing a member or team cleans shares, audiences and tool rules even when both flags are off", async () => {
+test("removing a member or team cleans shares, audiences and tool rules even when personal agents are off", async () => {
   async function create(name: string) {
     const response = await asDana("POST", agents, { name, brief: "Summarize reports." })
     assert.equal(response.status, 201, summary(response))
@@ -131,8 +131,6 @@ test("removing a member or team cleans shares, audiences and tool rules even whe
   const rule = { connectionId: createDenTypeId("externalMcpConnection"), toolName: "read_reports", rule: "ask" } as const
   await setSubjectToolRule({ organizationId: orgId, id: priya.memberId, kind: "member" }, rule, dana.memberId)
   await setSubjectToolRule({ organizationId: orgId, id: teamId, kind: "team" }, rule, dana.memberId)
-  assert.equal((await den.setFeature(orgId, "toolPermissions", true)).status, 200)
-  assert.equal((await den.setFeature(orgId, "toolPermissions", false)).status, 200)
   assert.equal((await den.setFeature(orgId, "personalAgents", false)).status, 200)
   assert.equal((await asDana("DELETE", `/v1/members/${priya.memberId}`)).status, 204)
   assert.equal((await asDana("DELETE", `/v1/teams/${teamId}`)).status, 204)

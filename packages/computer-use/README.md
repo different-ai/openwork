@@ -254,8 +254,11 @@ own, so it never activates an app or covers the person's work.
 The Mac is shared with the person. A control session takes the front only for
 the moment it acts and waits for a gap in their typing first: 0.2 s without a
 key, for at most 0.5 s. When they are writing in a text field (or OpenWork's
-chat composer), it waits for a real pause of 1 s instead, for up to 8 s, and the
-receipt reports the wait as `waited_for_person_ms`. Background steps never wait:
+chat composer), it waits for a real pause of 3 s instead, for up to 8 s, and the
+receipt reports the wait as `waited_for_person_ms`; if they are still writing
+then, nothing is sent (`person_busy`) and the keyboard stays with them. A Command
+shortcut the app's menus list runs as that menu command in the background; the
+session reads the menus once and keeps them for 30 s. Background steps never wait:
 they leave the front alone. Before taking the front it notes their window,
 focused field and caret (the selection range, never the text), and gives all
 three back as soon as the step ends, falling back to activating the app when
@@ -469,7 +472,7 @@ Electron. They live in this package; the desktop imports its explicit exports.
 [Managed Daytona computer](../../docs/computer-use/managed-daytona.md) for its
 image, flags, lifecycle and current viewer limits.
 
-In a dedicated VM with the desktop running, stable Node.js 24.x (24.22.1 or newer within that major) can run
+In a dedicated VM with the desktop running, stable Node.js 24.x (24.24.0 or newer within that major) can run
 `scripts/prove-cloud-desktop.mjs`. Request its loopback `/run` endpoint, pause
 and resume the VM through the provider, then request `/after`. This checks a
 browser fill followed by a desktop keyboard save, shared takeover, screenshot

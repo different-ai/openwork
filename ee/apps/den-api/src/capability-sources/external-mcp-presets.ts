@@ -174,6 +174,13 @@ export const EXTERNAL_MCP_PRESETS_EXPANDED: readonly ExternalMcpPreset[] = [
     authType: "oauth",
   },
   {
+    presetId: "ashby",
+    displayName: "Ashby",
+    description: "Find jobs and candidates with your Ashby account. An Ashby admin must enable MCP Server first.",
+    url: "https://mcp.ashbyhq.com/mcp/v1",
+    authType: "oauth",
+  },
+  {
     presetId: "cal",
     displayName: "Cal.com",
     description: "Manage Cal.com scheduling, event types, and bookings. Sign in with your Cal.com account.",

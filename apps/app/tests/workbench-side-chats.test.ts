@@ -4,6 +4,7 @@ import {
   closeWorkbenchTab,
   focusWorkbenchSideChat,
   navigateWorkbenchSideChat,
+  openWorkbenchSideChatForOwner,
   removeWorkbenchSideChat,
   replaceWorkbenchSideChat,
   setWorkbenchSideChat,
@@ -55,5 +56,25 @@ describe("several side chats open next to a chat", () => {
     const back = syncWorkbenchSnapshot(elsewhere, { workspaceId: "ws", primarySessionId: "main", sessions: [], sessionsKnown: true });
     expect(ids(back)).toEqual(["a", "b"]);
     expect(ids(closeWorkbenchTab(back, tab("a")))).toEqual(["b"]);
+  });
+});
+
+
+describe("opening saved side chats", () => {
+  test("appends beside the focused pane and refocuses without duplicating or reordering", () => {
+    const before = focusWorkbenchSideChat(open("a", "b"), tab("a"));
+    const appended = openWorkbenchSideChatForOwner(before, main, tab("c"));
+    expect(ids(appended)).toEqual(["a", "b", "c"]);
+    expect(appended.secondary?.sessionId).toBe("c");
+    const refocused = openWorkbenchSideChatForOwner(appended, main, tab("b"));
+    expect(ids(refocused)).toEqual(["a", "b", "c"]);
+    expect(refocused.secondary?.sessionId).toBe("b");
+  });
+
+  test("opening for a different parent does not hijack the current route", () => {
+    const state = openWorkbenchSideChatForOwner(open("a"), tab("child"), tab("b"));
+    expect(state.primary).toEqual(main);
+    expect(state.secondary).toEqual(tab("a"));
+    expect(workbenchSideChatsOf(state, tab("child"))).toEqual([tab("b")]);
   });
 });

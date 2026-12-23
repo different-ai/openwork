@@ -31,6 +31,15 @@ export const sendNotificationSchema = z.strictObject({
 }).meta({ ref: "SendNotificationRequest" })
 export type SendNotificationInput = z.input<typeof sendNotificationSchema>
 
+export const NOTIFY_MEMBERS_MAX_NAMED = 100
+export const NOTIFY_MEMBERS_MAX_RECIPIENTS = 500
+export const notifyMembersSchema = z.strictObject({
+  ...sendNotificationSchema.shape,
+  to: z.union([z.literal("everyone"), z.array(z.string().trim().min(1).max(320)).min(1).max(NOTIFY_MEMBERS_MAX_NAMED)])
+    .describe("everyone: every member of the organization, the sender included. Or a list of member ids or email addresses."),
+}).meta({ ref: "NotifyMembersRequest" })
+export type NotifyMembersInput = z.input<typeof notifyMembersSchema>
+
 export const notificationDeliveryStatusSchema = z.enum(["sent", "queued", "skipped"])
 export const notificationDeliverySchema = z.object({
   destination: notificationDestinationSchema,
@@ -59,6 +68,25 @@ export const sendNotificationResponseSchema = z.object({
   notification: notificationSchema,
 }).meta({ ref: "SendNotificationResponse" })
 export type SendNotificationResponse = z.infer<typeof sendNotificationResponseSchema>
+
+export const notifyMemberResultSchema = z.object({
+  memberId: z.string(),
+  email: z.string().nullable(),
+  name: z.string().nullable(),
+  result: z.enum(["delivered", "duplicate", "rate_limited", "failed"])
+    .describe("failed: this person's notification could not be stored or sent; the others were not affected."),
+  deliveries: z.array(notificationDeliverySchema),
+}).meta({ ref: "NotifyMemberResult" })
+
+export const notifyMembersResponseSchema = z.object({
+  recipients: z.number().int(),
+  delivered: z.number().int(),
+  duplicate: z.number().int(),
+  rateLimited: z.number().int(),
+  failed: z.number().int(),
+  results: z.array(notifyMemberResultSchema),
+}).meta({ ref: "NotifyMembersResponse" })
+export type NotifyMembersResponse = z.infer<typeof notifyMembersResponseSchema>
 
 export const notificationListSchema = z.object({
   notifications: z.array(notificationSchema),

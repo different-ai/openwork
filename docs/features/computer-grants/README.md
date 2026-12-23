@@ -1,6 +1,6 @@
 # Shared computer grants
 
-`computerGrants` is off by default and exists on cloud deployments only. Owner: `benjaminshafii`.
+Available on OpenWork Cloud. Owner: `benjaminshafii`.
 
 Without it, every cloud computer belongs to one member and only that member can use it. With it, an admin can record a named computer that belongs to the organization, and grant it to members and agents one by one.
 
@@ -19,7 +19,7 @@ A shared computer is a cloud computer with a name and no owner. The name is lowe
 | `POST /v1/org/computers/shared/:computerId/grants` | Grants the computer to one member (`memberId`) or one agent (`agentId`). | `computers.create`, recent sign-in |
 | `DELETE /v1/org/computers/shared/:computerId/grants/:memberId` | Ends one grant. | `computers.create`, recent sign-in |
 
-Every route answers 404 `feature_disabled` while the feature is off.
+Every route answers 404 `feature_disabled` on self-hosted deployments.
 
 Creating a shared computer stores it with the status `stopped`. No machine is started and no access token is made. Asking for a name that exists answers `exists` and changes nothing, including the size.
 
@@ -48,7 +48,7 @@ The check that decides who may use a cloud computer now has a second form: this 
 
 A member the check lets in gets exactly what an owner gets on their own computer, and nothing more. Everyone else, including the organization's owner and the admin who made the grant, gets the same answer as for a computer that does not exist.
 
-The check reads the grant each time, so a revoke takes effect on the next check. Removing a member from the organization, archiving an agent and deleting the organization delete the grants involved. Coming back does not bring a grant back. Turning the feature off ends access at once and keeps the grants, so access returns if it is turned on again.
+The check reads the grant each time, so a revoke takes effect on the next check. Removing a member from the organization, archiving an agent and deleting the organization delete the grants involved. Coming back does not bring a grant back.
 
 A member's own computer is never treated as shared: a computer without a shared name is refused by the routes and by the check, even when a grant row for it exists and even when its owner's account is gone.
 
@@ -81,12 +81,6 @@ A team grant covers whoever is in the team at the time of the access check. Some
 - Grants are made to one member, one agent or one team at a time. An agent is granted through its own membership, so it is checked the same way a person is.
 - Agents are not offered these actions.
 
-## Turn it on
-
-Turn on `computerGrants` for the organization in the feature settings. A `size` on a shared computer also needs `computerSizes`.
-
-While the feature is off, the eight routes answer 404 `feature_disabled`, the access check lets nobody in through a grant, and every other answer is what it was before.
-
 ## Not built
 
 - **Reaching a shared computer.** No route starts one, makes its access tokens or opens a session on it. The places a member reaches a cloud computer today (opening it, remote sessions, routines, cloud coding) all look up the caller's own computer and cannot name another one. The new form of the access check has no caller in the product.
@@ -100,7 +94,7 @@ While the feature is off, the eight routes answer 404 `feature_disabled`, the ac
 
 ## How it was verified
 
-- `ee/apps/den-api/test/api/computer-grants.api.test.ts` covers the flag being off (every route answers 404 and nothing is stored), creating a shared computer and that no machine is started and no token is made, refused names, the size rules, an organization without OpenWork Web and a deployment without cloud computers, the wrong role, granting to a member and to an agent, a person who has not joined, another organization's computer, member and agent, a member's own computer refused by the routes and by the check even with a grant row written straight into the database, the access check letting in the granted member and agent and nobody else, a revoke taking effect on the next check, the flag being turned off, a removed member and an archived agent losing access and their grants, a deleted organization's shared computers and grants being removed, the audit records, and that agents are not offered the actions.
+- `ee/apps/den-api/test/api/computer-grants.api.test.ts` covers creating a shared computer and that no machine is started and no token is made, refused names, the size rules, an organization without OpenWork Web and a deployment without cloud computers, the wrong role, granting to a member and to an agent, a person who has not joined, another organization's computer, member and agent, a member's own computer refused by the routes and by the check even with a grant row written straight into the database, the access check letting in the granted member and agent and nobody else, a revoke taking effect on the next check, a removed member and an archived agent losing access and their grants, a deleted organization's shared computers and grants being removed, the audit records, and that agents are not offered the actions.
 - `packages/cli/test/agents.test.ts` covers `computers create --name`, `computers grant`, `computers revoke` and `computers grants`.
 - The access check ran only in tests, with the cloud runtime replaced by stand-ins. No shared computer has been started, on a real provider or a fake one, and no member has been connected to one.
 - A request with a sign-in that is not recent was not tested for these routes; they use the same permission check as Admin computer setup.

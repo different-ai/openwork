@@ -24,9 +24,10 @@ export const AdminAllowlistTable = mysqlTable(
 )
 
 /**
- * This Den installation's stable identity (one row, `singleton = "den"`),
- * created on first use. Config blob exports carry it as `source.instanceId`
- * so imports can tell "same instance" from "another instance".
+ * This Den installation's stable identity (`singleton = "den"`), created on
+ * first use. Config blob exports carry it as `source.instanceId` so imports can
+ * tell "same instance" from "another instance". The bootstrap separately reserves
+ * `singleton = "text-repair"` for the TCP repair fence; it is not an instance ID.
  */
 export const DenInstanceTable = mysqlTable("den_instance", {
   singleton: varchar("singleton", { length: 16 }).notNull().primaryKey(),

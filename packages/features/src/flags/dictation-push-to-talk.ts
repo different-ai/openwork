@@ -9,5 +9,6 @@ export default defineFeature({
   author: "yomgui",
   docs: "docs/features/dictation-push-to-talk/README.md",
   deployments: everywhere,
+  graduatedOn: ["cloud"],
   default: false,
 })

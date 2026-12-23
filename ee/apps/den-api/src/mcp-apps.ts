@@ -32,6 +32,7 @@ import {
 } from "@openwork/types/mcp-app"
 import { db } from "./db.js"
 import { env } from "./env.js"
+import { artifactStorageSupported } from "./mcp-app-storage/index.js"
 import { withPrimaryReads } from "./read-routing.js"
 import { buildGeneratedMcpApp, type GeneratedArtifactViewBuildResult } from "./generated-artifact-view-builder.js"
 import type { McpMemberIdentity } from "./mcp/external-capabilities.js"
@@ -231,10 +232,10 @@ async function requirePublishable(tools: McpAppToolBinding[], storage: McpAppSto
   }
 }
 
-function requireStorage(input: { declared: McpAppStorage | null | undefined; current: McpAppStorage | undefined; enabled: boolean; tools: McpAppToolDeclaration[] | McpAppToolBinding[] }): McpAppStorage | undefined {
+function requireStorage(input: { declared: McpAppStorage | null | undefined; current: McpAppStorage | undefined; tools: McpAppToolDeclaration[] | McpAppToolBinding[] }): McpAppStorage | undefined {
   const storage = input.declared === undefined ? input.current : input.declared ?? undefined
-  if (input.declared && !input.enabled) {
-    throw new McpAppError(409, "artifact_storage_off", "Artifacts that save data are not turned on for this organization. Leave storage out, or ask an OpenWork admin to turn it on. No revision was published.")
+  if (input.declared && !artifactStorageSupported) {
+    throw new McpAppError(409, "artifact_storage_off", "Artifacts can save data only in OpenWork Cloud. Leave storage out. No revision was published.")
   }
   if (storage) {
     const reserved = input.tools.find((tool) => tool.name === MCP_APP_STORAGE_READ_TOOL_NAME || tool.name === MCP_APP_STORAGE_WRITE_TOOL_NAME)
@@ -331,7 +332,6 @@ async function compile(input: CreateMcpAppInput, pluginId: string, tools: McpApp
 type McpAppWriteInput<TInput> = TInput & {
   context: PluginArchActorContext
   resolveTools: ResolveMcpAppTools
-  storageEnabled?: boolean
 }
 
 export function createMcpApp(input: McpAppWriteInput<CreateMcpAppInput>): Promise<McpAppSummary> {
@@ -342,12 +342,12 @@ export function updateMcpApp(input: McpAppWriteInput<UpdateMcpAppInput>): Promis
   return withPrimaryReads(() => updateMcpAppOnPrimary(input))
 }
 
-async function createMcpAppOnPrimary({ context, resolveTools, storageEnabled, ...source }: McpAppWriteInput<CreateMcpAppInput>): Promise<McpAppSummary> {
+async function createMcpAppOnPrimary({ context, resolveTools, ...source }: McpAppWriteInput<CreateMcpAppInput>): Promise<McpAppSummary> {
   const parsed = createMcpAppInputSchema.safeParse(source)
   if (!parsed.success) throw new McpAppError(400, "invalid_mcp_app_input", "Provide a title, complete React/CSS source, a non-empty text fallback, and uniquely named tools within the artifact limits.")
   const input = parsed.data
   let pluginId = input.pluginId ? await editablePlugin(context, input.pluginId) : null
-  const storage = requireStorage({ declared: input.storage, current: undefined, enabled: storageEnabled === true, tools: input.tools ?? [] })
+  const storage = requireStorage({ declared: input.storage, current: undefined, tools: input.tools ?? [] })
   const resolved = await resolveTools(input.tools ?? [])
   if (input.public) await requirePublishable(resolved, storage)
   if (input.publicName) await requirePublicNameFree({ name: input.publicName, isPublic: input.public === true, appId: null })
@@ -398,7 +398,7 @@ async function createMcpAppOnPrimary({ context, resolveTools, storageEnabled, ..
   return summarizeMcpAppRevision({ appId: saved.id, revisionId: saved.latestVersion.id, payload })
 }
 
-async function updateMcpAppOnPrimary({ context, resolveTools, storageEnabled, ...source }: McpAppWriteInput<UpdateMcpAppInput>): Promise<McpAppSummary> {
+async function updateMcpAppOnPrimary({ context, resolveTools, ...source }: McpAppWriteInput<UpdateMcpAppInput>): Promise<McpAppSummary> {
   const parsed = updateMcpAppInputSchema.safeParse(source)
   if (!parsed.success) throw new McpAppError(400, "invalid_mcp_app_input", "Provide appId, expectedRevisionId, and complete replacement artifact source, title, text fallback, and uniquely named tools.")
   const input = parsed.data
@@ -409,7 +409,7 @@ async function updateMcpAppOnPrimary({ context, resolveTools, storageEnabled, ..
   const pluginId = normalizeDenTypeId("plugin", current.payload.pluginId)
   const resolved = input.tools ? await resolveTools(input.tools) : current.payload.tools
   const isPublic = input.public ?? current.payload.public === true
-  const storage = requireStorage({ declared: input.storage, current: current.payload.storage, enabled: storageEnabled === true, tools: resolved })
+  const storage = requireStorage({ declared: input.storage, current: current.payload.storage, tools: resolved })
   if (isPublic) await requirePublishable(resolved, storage)
   const isSite = input.site ?? current.payload.site === true
   if (input.publicName) await requirePublicNameFree({ name: input.publicName, isPublic, appId: id })
@@ -545,13 +545,13 @@ export function changeMcpAppPublicSharing(input: {
   })
 }
 
-export async function readMcpApp(input: { context: PluginArchActorContext; appId: string; storageEnabled?: boolean }): Promise<ReadMcpAppOutput> {
+export async function readMcpApp(input: { context: PluginArchActorContext; appId: string }): Promise<ReadMcpAppOutput> {
   const { version, payload } = await editableApp(input.context, appId(input.appId))
   const source = storedSource(version, payload)
   return {
     app: summarizeMcpAppRevision({ appId: version.configObjectId, revisionId: version.id, payload }),
     ...source,
-    ...(input.storageEnabled && payload.storage ? { storage: payload.storage } : {}),
+    ...(artifactStorageSupported && payload.storage ? { storage: payload.storage } : {}),
   }
 }
 

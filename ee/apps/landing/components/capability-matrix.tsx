@@ -21,7 +21,8 @@ import { OpenWorkMark } from "./openwork-mark";
 const valueClass: Record<CapabilityCell["value"], string> = {
   yes: "font-semibold text-[var(--lp-ink)]",
   partial: "text-[var(--lp-body)]",
-  no: "text-[var(--lp-muted)]"
+  no: "text-[var(--lp-muted)]",
+  unknown: "text-[var(--lp-muted)]"
 };
 
 function MatrixCell({ cell, number }: { cell: CapabilityCell; number?: number }) {

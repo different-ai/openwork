@@ -27,7 +27,7 @@
     "@openwork/world-freestyle": "link:../../../packages/world-freestyle",
     "@openwork/labs": "workspace:*",
     "@openwork/world": "link:../../../packages/world",
-    "mysql2": "^3.11.3",
+    "mysql2": "~3.25.0",
     "@openwork/evidence-provider": "link:../../../packages/evidence-provider",
     "@openwork/evidence-daytona": "link:../../../packages/evidence-daytona"
   }

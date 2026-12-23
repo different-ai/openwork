@@ -290,7 +290,7 @@ export function ProviderAccessPicker({
                                         disabled={locked}
                                         selected={memberIds.includes(member.id)}
                                         leading={
-                                            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#0f172a] text-[11px] font-semibold uppercase text-white">
+                                            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--den-ink)] text-[11px] font-semibold uppercase text-white">
                                                 {member.user.name
                                                     .split(" ")
                                                     .map((part) => part[0])

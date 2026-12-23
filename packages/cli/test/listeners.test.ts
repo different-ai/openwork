@@ -65,8 +65,6 @@ test("listeners create sends the filter and shows a generated secret once", asyn
 
 test("listeners create refuses what it cannot do before sending anything", async () => {
   const cli = setUp()
-  assert.equal(await cli.run("listeners", "create", "pr-clip", "--on", "mcp:github/pull_request.labeled", "--run", "agent:Dispute Desk", "--json"), 1)
-  assert.equal(cli.lastError().error, "not_supported")
   assert.equal(await cli.run("listeners", "create", "pr-clip", "--on", "webhook:github/pull_request.labeled", "--run", "computer:data-box", "--json"), 1)
   assert.equal(cli.lastError().error, "not_supported")
   assert.equal(await cli.run("listeners", "create", "Bad Name", "--on", "webhook:github/push", "--run", "agent:Dispute Desk", "--json"), 1)
@@ -172,4 +170,59 @@ test("listeners remove asks first", async () => {
   assert.equal(await forced.run("listeners", "remove", "pr-clip", "--force"), 0)
   assert.equal(forced.sent("DELETE", "/v1/listeners/lsn_2").length, 1)
   assert.equal(forced.out.at(-1), "Removed pr-clip. Its address no longer accepts events.")
+})
+
+const APPS = [{ id: "emc_1", name: "Linear" }, { id: "emc_2", name: "Docs/Team" }]
+const WATCHED = {
+  ...STRIPE, id: "lsn_3", name: "new-bug", provider: "mcp", event: "issue.created", url: null,
+  source: { connectionId: "emc_1", connectionName: "Linear", arguments: { team: "WEB" }, status: "watching", attention: null, missedEvents: false },
+}
+const appRoutes: Route = (call) => call.path === "/v1/listeners/sources" ? { body: { connections: APPS } }
+  : call.path === "/v1/listeners/sources/emc_1/events" ? { body: { events: [{ name: "issue.created", description: "A new issue.", inputSchema: { properties: { team: {}, label: {} }, required: ["team"] } }] } }
+    : call.path === "/v1/listeners" && call.method === "POST" ? { status: 201, body: { listener: WATCHED, secret: null } }
+      : undefined
+
+test("listeners sources lists connected apps and the events one offers", async () => {
+  const cli = setUp(appRoutes, { interactive: true })
+  assert.equal(await cli.run("listeners", "sources"), 0)
+  assert.match(cli.out.at(-1) ?? "", /Linear\s+emc_1/)
+  assert.equal(await cli.run("listeners", "sources", "linear"), 0)
+  assert.match(cli.out.at(-1) ?? "", /issue\.created\s+team \(required\), label\s+A new issue\./)
+  assert.equal(await cli.run("listeners", "sources", "Notion", "--json"), 1)
+  assert.equal(JSON.parse(cli.err.at(-1) ?? "null").error, "unknown_connection")
+})
+
+test("listeners create waits for a connected app's event, by the app's name or id", async () => {
+  const cli = setUp(appRoutes, { interactive: true })
+  assert.equal(await cli.run("listeners", "create", "new-bug", "--on", "mcp:linear/issue.created", "--args", '{"team":"WEB"}', "--run", "agent:Dispute Desk"), 0)
+  assert.deepEqual(cli.sent("POST", "/v1/listeners")[0]?.body, { name: "new-bug", provider: "mcp", connectionId: "emc_1", event: "issue.created", arguments: { team: "WEB" }, target: { agentId: "agent_1" } })
+  assert.equal(cli.out.at(-1), [
+    "Created new-bug. Each Linear event issue.created runs Handle a dispute once, as you.",
+    "OpenWork watches Linear for you. There is no address or secret to set up.",
+    "Try it now with `openwork listeners test new-bug`.",
+  ].join("\n"))
+  assert.equal(await cli.run("listeners", "create", "doc", "--on", "mcp:Docs/Team/page/edited", "--run", "agent:agent_1"), 0)
+  assert.deepEqual(cli.sent("POST", "/v1/listeners")[1]?.body, { name: "doc", provider: "mcp", connectionId: "emc_2", event: "page/edited", target: { agentId: "agent_1" } })
+
+  const sent = cli.sent("POST", "/v1/listeners").length
+  for (const [on, args, error] of [["mcp:Notion/page", "{}", "unknown_connection"], ["mcp:Linear", "{}", "usage"], ["mcp:Linear/issue.created", "team=WEB", "usage"], ["webhook:github/push", "{}", "usage"]]) {
+    assert.equal(await cli.run("listeners", "create", "refused", "--on", String(on), "--args", String(args), "--run", "agent:agent_1", "--json"), 1)
+    assert.equal(JSON.parse(cli.err.at(-1) ?? "null").error, error, on)
+  }
+  assert.equal(cli.sent("POST", "/v1/listeners").length, sent)
+})
+
+test("a listener on a connected app says when it needs attention, and has no secret or address", async () => {
+  let source: { attention: string | null; missedEvents: boolean } = { ...WATCHED.source, attention: "connection_unavailable" }
+  const cli = setUp((call) => call.path === "/v1/listeners" && call.method === "GET" ? { body: { listeners: [{ ...WATCHED, source }] } }
+    : call.method === "DELETE" ? { body: { result: "removed" } } : undefined, { interactive: true })
+  assert.equal(await cli.run("listeners", "list"), 0)
+  assert.match(cli.out.at(-1) ?? "", /mcp:Linear\/issue\.created\s+.*needs attention: reconnect the app/)
+  source = { ...WATCHED.source, missedEvents: true }
+  assert.equal(await cli.run("listeners", "list"), 0)
+  assert.match(cli.out.at(-1) ?? "", /yes, but may have missed events/)
+  assert.equal(await cli.run("listeners", "secret", "new-bug", "--json"), 1)
+  assert.equal(JSON.parse(cli.err.at(-1) ?? "null").error, "usage")
+  assert.equal(await cli.run("listeners", "remove", "new-bug", "--force"), 0)
+  assert.equal(cli.out.at(-1), "Removed new-bug. It no longer watches Linear.")
 })

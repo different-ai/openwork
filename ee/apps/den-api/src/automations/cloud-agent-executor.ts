@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import {
   connectionBlockerFromToolCalls,
   connectionBlockerMessage,
@@ -25,8 +25,11 @@ import { cloudHostingAvailable } from "../capability-sources/cloud-hosting.js"
 import { CLOUD_INSTANCE_BACKEND } from "../workers/cloud-constants.js"
 import { cloudRuntimeAvailable } from "../workers/cloud-runtime.js"
 import { wakeCloudWorker } from "../workers/cloud-lifecycle.js"
-import { fetchPreviewNoRedirect, previewFetch, type FetchLike } from "../workers/preview-fetch.js"
+import { createPreviewFetch, fetchPreviewNoRedirect, previewFetch, type FetchLike } from "../workers/preview-fetch.js"
 import { resolveAutomationModelAccess } from "./authority.js"
+import { automationRunScope } from "../mcp/workbot-turn-limits.js"
+import { DEN_MCP_HEADLESS_RUN_TOKEN_MAX_TTL_MS } from "../mcp/headless-run-token.js"
+import type { mintHeadlessRunMcpToken, revokeHeadlessRunMcpToken } from "../mcp/headless-run-token-mint.js"
 
 const WORKER_READY_TIMEOUT_MS = 120_000
 const WORKER_READY_POLL_MS = 1_000
@@ -43,9 +46,10 @@ type OwnerScope = { organizationId: string; ownerMemberId: string }
 type AgentAction = Extract<AutomationAction, { kind: "agent" }>
 type CloudAgentRuntimeUnavailableReason = "missing" | "failed" | "waking" | "unreachable"
 type CloudAgentRuntimeResult =
-  | { ok: true; workerId: string; access: CloudWorkerAccess; baseUrl: string; workspaceId: string }
+  | { ok: true; workerId: string; userId: string; access: CloudWorkerAccess; baseUrl: string; workspaceId: string }
   | { ok: false; reason: CloudAgentRuntimeUnavailableReason; message: string }
 type CloudAgentReceipt = {
+  engineLease?: string
   workerId: string
   workspaceId: string
   nativeThreadId: string
@@ -87,6 +91,7 @@ export type CloudAgentExecutorInput = OwnerScope & {
   signal: AbortSignal
   onAdmitted: (receipt: Record<string, unknown>) => Promise<void>
   workspaceId?: string | null
+  timeZone?: string
   mcpScopes?: readonly string[]
   forAgent?: boolean
   onModelResolved?: (model: AgentAction["model"]) => Promise<void>
@@ -100,7 +105,9 @@ function parseReceipt(value: unknown): CloudAgentReceipt | null {
   if (!isRecord(value)) return null
   if (typeof value.workerId !== "string" || typeof value.workspaceId !== "string"
     || typeof value.nativeThreadId !== "string" || typeof value.messageId !== "string") return null
+  if (value.engineLease !== undefined && (typeof value.engineLease !== "string" || !value.engineLease)) return null
   return {
+    ...(value.engineLease ? { engineLease: value.engineLease } : {}),
     workerId: value.workerId,
     workspaceId: value.workspaceId,
     nativeThreadId: value.nativeThreadId,
@@ -148,7 +155,7 @@ function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
 async function ownerCloudUserId(scope: OwnerScope) {
   const organizationId = normalizeDenTypeId("organization", scope.organizationId)
   const ownerMemberId = normalizeDenTypeId("member", scope.ownerMemberId)
-  const members = await db.select({ userId: MemberTable.userId }).from(MemberTable).where(and(
+  const members = await db.$primary.select({ userId: MemberTable.userId }).from(MemberTable).where(and(
     eq(MemberTable.id, ownerMemberId),
     eq(MemberTable.organizationId, organizationId),
     isNull(MemberTable.removedAt),
@@ -275,7 +282,7 @@ export async function resolveCloudAgentReadyWorker(
     }
     if (access.status === "ready") {
       const workspace = await deps.resolveWorkspace(access, signal)
-      if (workspace) return { ok: true, workerId: access.workerId, access, ...workspace }
+      if (workspace) return { ok: true, userId, workerId: access.workerId, access, ...workspace }
       pending = { ok: false, reason: "unreachable", message: "The OpenWork Cloud runtime session API is unreachable for this Automation run." }
     } else {
       pending = { ok: false, reason: "waking", message: "OpenWork Cloud is still starting for this Automation run." }
@@ -321,8 +328,78 @@ export type CloudConnectDeps = {
 }
 
 type CloudConnectResult =
-  | { ok: true }
-  | { ok: false; code: "connect_access_unavailable" | "model_access_lost" | "provider_unavailable" | "execution_failed"; message: string }
+  | { ok: true; engine?: { lease: string; release: () => Promise<void> } }
+  | { ok: false; code: "connect_access_unavailable" | "model_access_lost" | "provider_unavailable" | "execution_failed"; message: string; retryable?: boolean }
+
+const ENGINE_HEADER = "x-openwork-automation-engine"
+const engineFetch = createPreviewFetch({ connectTimeoutMs: 3_000, headersTimeoutMs: 60_000 })
+type RunAccess = Pick<CloudAgentExecutorInput, "automationRunId" | "maximumRuntimeMs" | "mcpScopes"> & {
+  userId: string
+  previous?: string
+}
+type CredentialSource = {
+  mint: typeof mintHeadlessRunMcpToken
+  revoke: typeof revokeHeadlessRunMcpToken
+  url: string
+}
+
+async function runCredentials(): Promise<CredentialSource> {
+  const { mintHeadlessRunMcpToken, revokeHeadlessRunMcpToken } = await import("../mcp/headless-run-token-mint.js")
+  const { DEN_MCP_OAUTH_RESOURCE } = await import("../auth.js")
+  return { mint: mintHeadlessRunMcpToken, revoke: revokeHeadlessRunMcpToken, url: DEN_MCP_OAUTH_RESOURCE }
+}
+
+async function prepareRunEngine(input: {
+  run: RunAccess; organizationId: string; access: CloudWorkerAccess; action: AgentAction; signal: AbortSignal
+}, endpoint: string, fetchImpl: FetchLike, credentials: CredentialSource): Promise<CloudConnectResult> {
+  const { run, signal } = input
+  signal.throwIfAborted()
+  const lease = randomUUID()
+  const headers = workerHeaders(input.access)
+  const issued = await credentials.mint({
+    organizationId: input.organizationId,
+    userId: run.userId,
+    ttlMs: Math.min(run.maximumRuntimeMs + ABORT_SETTLE_TIMEOUT_MS, DEN_MCP_HEADLESS_RUN_TOKEN_MAX_TTL_MS),
+    scopes: [...new Set([automationRunScope(run.automationRunId), ...(run.mcpScopes ?? [])])],
+  })
+  const release = async () => {
+    const results = await Promise.allSettled([
+      credentials.revoke(issued.tokenId),
+      fetchPreviewNoRedirect(fetchImpl, endpoint, {
+        method: "DELETE", headers: { ...headers, [ENGINE_HEADER]: lease }, signal: AbortSignal.timeout(5_000),
+      }).then(response => response.ok),
+    ])
+    if (results.some(result => result.status === "rejected" || result.value === false)) {
+      logger.warn("Automation engine cleanup incomplete", { run_id: run.automationRunId })
+    }
+  }
+  let ready = false
+  try {
+    signal.throwIfAborted()
+    const response = await fetchPreviewNoRedirect(fetchImpl, endpoint, {
+      method: "POST", headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        lease, previous: run.previous, expiresAt: issued.expiresAt.getTime(), url: credentials.url, token: issued.token,
+        provider: input.action.model.providerId, model: input.action.model.modelId,
+      }),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
+    })
+    const result: unknown = await response.json().catch(() => null)
+    signal.throwIfAborted()
+    if (response.ok && isRecord(result) && result.ready === true) {
+      ready = true
+      return { ok: true, engine: { lease, release } }
+    }
+    if (response.status === 409 && isRecord(result) && result.code === "model_access_lost") {
+      return { ok: false, code: "model_access_lost", message: "The selected model cannot use OpenWork Connect. Choose a supported model to resume this Automation." }
+    }
+  } catch {
+    signal.throwIfAborted()
+  } finally {
+    if (!ready) await release()
+  }
+  return { ok: false, code: "connect_access_unavailable", retryable: !run.previous, message: "OpenWork could not prepare this run's connections on the Cloud computer." }
+}
 
 function missingMemberCredentialMessage(providerName: string): string {
   return `${providerName} uses a separate key for each member, and the Automation owner has no active key for it. `
@@ -335,6 +412,7 @@ function engineWarmingUp(health: Record<string, unknown> | null): boolean {
 }
 
 export async function connectHealth(input: {
+  run?: RunAccess
   organizationId: string
   workerId: string
   baseUrl: string
@@ -342,7 +420,7 @@ export async function connectHealth(input: {
   access: CloudWorkerAccess
   action: AgentAction
   signal: AbortSignal
-}, options: Partial<CloudConnectDeps> = {}): Promise<CloudConnectResult> {
+}, options: Partial<CloudConnectDeps> & { credentials?: CredentialSource } = {}): Promise<CloudConnectResult> {
   const deps: CloudConnectDeps = {
     fetchImpl: options.fetchImpl ?? previewFetch(),
     materializeProviders: options.materializeProviders ?? materializeCloudWorkerProviders,
@@ -371,7 +449,12 @@ export async function connectHealth(input: {
   }
   const healthPath = `/workspace/${encodedWorkspace}/mcp/openwork-cloud/health?${query}`
 
-  let health = await request("GET", healthPath)
+  const status = input.run ? await request("GET", "/experimental/engine-v2-preview/status") : null
+  const isolated = status?.automationEngine === true && status.chatRouting === true
+  if (input.run && (!status || (input.run.previous && !isolated))) {
+    return { ok: false, code: "execution_failed", retryable: !input.run.previous, message: "The Cloud computer could not confirm the Automation engine." }
+  }
+  let health = isolated ? null : await request("GET", healthPath)
   const warmupDeadline = deps.now() + ENGINE_WARMUP_TIMEOUT_MS
   while (engineWarmingUp(health) && deps.now() < warmupDeadline) {
     await deps.sleep(ENGINE_WARMUP_POLL_MS, input.signal)
@@ -401,6 +484,10 @@ export async function connectHealth(input: {
     }
   }
 
+  if (isolated && input.run) {
+    return prepareRunEngine({ ...input, run: input.run }, `${input.baseUrl}/workspace/${encodedWorkspace}/automation-engine`,
+      options.fetchImpl ?? engineFetch, options.credentials ?? await runCredentials())
+  }
   if (health?.usable !== true || health.usableByCurrentModel !== true) {
     const refreshed = await request("POST", `/workspace/${encodedWorkspace}/mcp/openwork-cloud/engine-refresh`, {
       provider: input.action.model.providerId,
@@ -411,6 +498,9 @@ export async function connectHealth(input: {
   }
   if (health?.usable === true && health.usableByCurrentModel === true) return { ok: true }
   const failure = isRecord(health?.firstFailure) ? health.firstFailure : null
+  if (failure?.stage === "transport_auth" || failure?.code === "cloud_mcp_needs_auth") {
+    return { ok: false, code: "connect_access_unavailable", retryable: true, message: "The Cloud computer could not authenticate with OpenWork Connect for this run." }
+  }
   if (failure?.code === "provider_tool_projection_missing") {
     return { ok: false, code: "model_access_lost", message: "The selected model cannot use the current OpenWork Connect capabilities. Choose a supported model to resume this Automation." }
   }
@@ -571,6 +661,7 @@ export async function executeCloudAgent(input: CloudAgentExecutorInput): Promise
   const signal = AbortSignal.any([input.signal, deadlineController.signal])
   let client: ReturnType<typeof createHeadlessThreadClient> | null = null
   let nativeThreadId: string | null = null
+  let engine: { lease: string; release: () => Promise<void> } | undefined
   try {
     const initialAuthorityFailure = await currentAgentAuthority(input)
     if (initialAuthorityFailure) return initialAuthorityFailure
@@ -594,6 +685,10 @@ export async function executeCloudAgent(input: CloudAgentExecutorInput): Promise
 
     const workspaceId = previousReceipt?.workspaceId ?? input.workspaceId ?? runtime.workspaceId
     const connect = await connectHealth({
+      ...(!previousReceipt || previousReceipt.engineLease ? { run: {
+        userId: runtime.userId, automationRunId: input.automationRunId, maximumRuntimeMs: input.maximumRuntimeMs,
+        mcpScopes: input.mcpScopes, previous: previousReceipt?.engineLease,
+      } } : {}),
       organizationId: input.organizationId,
       workerId: runtime.workerId,
       baseUrl: runtime.baseUrl,
@@ -603,17 +698,25 @@ export async function executeCloudAgent(input: CloudAgentExecutorInput): Promise
       signal,
     })
     if (!connect.ok) {
-      return { ok: false, status: "failed", code: connect.code, message: connect.message, retryable: false, needsAttention: connect.code !== "execution_failed" }
+      return { ok: false, status: "failed", code: connect.code, message: connect.message,
+        retryable: !previousReceipt && connect.retryable === true, needsAttention: connect.retryable === undefined && connect.code !== "execution_failed" }
     }
 
+    engine = connect.engine
+    const lease = engine?.lease
     client = createHeadlessThreadClient({
+      ...(lease ? { engine: "v2" } : {}),
       baseUrl: runtime.baseUrl,
       workspaceId,
       token: runtime.access.clientToken,
       hostToken: runtime.access.hostToken,
       requestTimeoutMs: WORKER_REQUEST_TIMEOUT_MS,
       requireModelAvailability: true,
-      fetch: (url, init = {}) => fetchPreviewNoRedirect(previewFetch(), url, init),
+      fetch: (url, init = {}) => {
+        const headers = new Headers(init.headers)
+        if (lease) headers.set(ENGINE_HEADER, lease)
+        return fetchPreviewNoRedirect(previewFetch(), url, { ...init, headers })
+      },
       defaultModel: {
         providerId: input.action.model.providerId,
         modelId: input.action.model.modelId,
@@ -629,7 +732,9 @@ export async function executeCloudAgent(input: CloudAgentExecutorInput): Promise
       if (authorityFailure) return authorityFailure
       const thread = await client.createThread({ title: `Automation: ${input.automationName}`, signal })
       nativeThreadId = thread.id
-      await input.onAdmitted({ workerId: runtime.workerId, workspaceId, nativeThreadId, messageId })
+    }
+    if (!recoveringNativeThread || lease) {
+      await input.onAdmitted({ workerId: runtime.workerId, workspaceId, nativeThreadId, messageId, ...(lease ? { engineLease: lease } : {}) })
     }
 
     const authorityFailure = await currentAgentAuthority(input)
@@ -734,5 +839,6 @@ export async function executeCloudAgent(input: CloudAgentExecutorInput): Promise
     }
   } finally {
     clearTimeout(deadlineTimer)
+    await engine?.release()
   }
 }

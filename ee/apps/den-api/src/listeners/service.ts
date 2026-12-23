@@ -2,10 +2,12 @@ import { randomUUID } from "node:crypto"
 import { and, eq, inArray, ne } from "@openwork-ee/den-db/drizzle"
 import { AutomationTable } from "@openwork-ee/den-db/schema"
 import { isDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
+import { z } from "zod"
 import { automationService } from "../automations/service.js"
 import { db } from "../db.js"
 import { organizationFeatureEnabled } from "../features.js"
 import { env } from "../env.js"
+import { checkRateLimit } from "../utils/rate-limit.js"
 import {
   formatListenerFilter,
   generateListenerSecret,
@@ -16,11 +18,12 @@ import {
   LISTENER_MAX_EVENT_CHARS,
   LISTENER_MAX_PER_MEMBER,
   LISTENER_ANY_EVENT,
-  type ListenerProvider,
+  type WebhookProvider,
 } from "./protocol.js"
 import {
   acceptDelivery,
   deleteListener,
+  findListener,
   findOwnedListener,
   insertListener,
   listDeliveries,
@@ -28,6 +31,8 @@ import {
   setListenerSecret,
   type ListenerRow,
 } from "./repository.js"
+import { findWatch, listWatches, type ListenerWatch } from "./watch-repository.js"
+import { listSourceConnections, listSourceEvents, ListenerSourceError, prepareWatch, startWatch, stopWatch, type NewListenerWatch } from "./watches.js"
 
 export type ListenerScope = { organizationId: string; ownerMemberId: string; userId?: string }
 export type ListenerTargetInput = { automationId: string } | { agentId: string }
@@ -73,6 +78,10 @@ async function resolveTarget(scope: ListenerScope, target: ListenerTargetInput) 
   return { ok: true as const, automationId: normalizeDenTypeId("automation", current.automation.id) }
 }
 
+function argumentsOf(watch: ListenerWatch): Record<string, unknown> {
+  return z.record(z.string(), z.unknown()).catch({}).parse(JSON.parse(watch.arguments))
+}
+
 async function targetNames(rows: readonly ListenerRow[]) {
   const wanted = [...new Set(rows.map((row) => row.automation_id))]
   if (wanted.length === 0) return new Map<string, { name: string; agentId: string | null; state: string }>()
@@ -81,7 +90,7 @@ async function targetNames(rows: readonly ListenerRow[]) {
   return new Map(found.map((row) => [row.id, { name: row.name, agentId: row.agentId, state: row.state }]))
 }
 
-function view(row: ListenerRow, targets: Awaited<ReturnType<typeof targetNames>>) {
+function view(row: ListenerRow, targets: Awaited<ReturnType<typeof targetNames>>, watch: ListenerWatch | null = null) {
   const target = targets.get(row.automation_id)
   return {
     id: row.id,
@@ -95,7 +104,11 @@ function view(row: ListenerRow, targets: Awaited<ReturnType<typeof targetNames>>
       agentId: target?.agentId ?? null,
       available: Boolean(target) && target?.state !== "archived",
     },
-    url: listenerWebhookUrl(row.id),
+    url: row.provider === "mcp" ? null : listenerWebhookUrl(row.id),
+    source: watch ? {
+      connectionId: watch.connection_id, connectionName: watch.connection_name, arguments: argumentsOf(watch),
+      status: watch.attention ? "attention" as const : "watching" as const, attention: watch.attention, missedEvents: watch.missed_events,
+    } : null,
     hasSecret: Boolean(row.secret),
     lastEventAt: row.last_event_at?.toISOString() ?? null,
     createdAt: row.created_at.toISOString(),
@@ -107,31 +120,67 @@ export type ListenerView = ReturnType<typeof view>
 export async function listListenerViews(scope: ListenerScope): Promise<ListenerView[]> {
   const owner = ids(scope)
   const rows = await listListeners(owner.organizationId, owner.ownerMemberId)
-  const targets = await targetNames(rows)
-  return rows.map((row) => view(row, targets))
+  const [targets, watches] = await Promise.all([targetNames(rows), listWatches(rows.filter((row) => row.provider === "mcp").map((row) => row.id))])
+  return rows.map((row) => view(row, targets, watches.get(row.id) ?? null))
 }
 
-export async function createListener(scope: ListenerScope, input: {
-  name: string
-  provider: ListenerProvider
-  event: string
-  filter?: string
-  target: ListenerTargetInput
-}): Promise<{ ok: true; listener: ListenerView; secret: string | null } | ListenerRefusal> {
+type NewListener = { name: string; event: string; filter?: string; target: ListenerTargetInput }
+export type ListenerCreateInput = NewListener & ({ provider: WebhookProvider } | { provider: "mcp"; connectionId: string; arguments?: Record<string, unknown> })
+
+function sourceRefusal(error: unknown): ListenerRefusal {
+  if (!(error instanceof ListenerSourceError)) throw error
+  return refuse(409, error.attention === "connection_unavailable" ? "connection_unavailable" : "event_source_failed", error.message)
+}
+
+function sourceOwner(scope: ListenerScope) {
+  if (!scope.userId) throw new Error("listener_owner_missing")
+  return { organizationId: scope.organizationId, memberId: scope.ownerMemberId, userId: scope.userId }
+}
+
+export async function listenerSources(scope: ListenerScope) {
+  try { return { ok: true as const, connections: await listSourceConnections(sourceOwner(scope)) } } catch (error) { return sourceRefusal(error) }
+}
+
+export async function listenerSourceEvents(scope: ListenerScope, connectionId: string) {
+  try { return { ok: true as const, events: await listSourceEvents(sourceOwner(scope), connectionId) } } catch (error) { return sourceRefusal(error) }
+}
+
+export async function createListener(scope: ListenerScope, input: ListenerCreateInput): Promise<{ ok: true; listener: ListenerView; secret: string | null } | ListenerRefusal> {
   if (!listenerWebhookUrl("lsn")) return refuse(503, "listener_address_unavailable", "This OpenWork server has no public HTTPS address, so services cannot send it events.")
   const filter = input.filter === undefined ? null : parseListenerFilter(input.filter)
   if (filter && !filter.ok) return refuse(400, "invalid_filter", filter.message)
   const target = await resolveTarget(scope, input.target)
   if (!target.ok) return target
-  const secret = generateListenerSecret(input.provider)
+  let watch: NewListenerWatch | undefined
+  if (input.provider === "mcp") {
+    if (await checkRateLimit(`listener-source:${scope.organizationId}:${scope.ownerMemberId}`, 10, 60_000, Date.now()) !== null) {
+      return refuse(429, "too_many_listeners", "Too many new listeners at once. Try again in a minute.")
+    }
+    try {
+      const prepared = await prepareWatch(sourceOwner(scope), { connectionId: input.connectionId, event: input.event, arguments: input.arguments ?? {} })
+      if (!prepared.ok) return refuse(400, prepared.error, prepared.message)
+      watch = prepared.watch
+    } catch (error) { return sourceRefusal(error) }
+  }
+  const secret = input.provider === "mcp" ? null : generateListenerSecret(input.provider)
   const owner = ids(scope)
   const created = await insertListener({
     ...owner, name: input.name, provider: input.provider, eventName: input.event,
-    filter: filter?.clauses ?? null, automationId: target.automationId, secret,
+    filter: filter?.clauses ?? null, automationId: target.automationId, secret, watch,
   })
   if (created.kind === "name_taken") return refuse(409, "listener_name_taken", `You already have a listener named ${input.name}. Remove it first or pick another name.`)
   if (created.kind === "limit") return refuse(409, "listener_limit", `You can have at most ${LISTENER_MAX_PER_MEMBER} listeners. Remove one first.`)
-  return { ok: true, listener: view(created.listener, await targetNames([created.listener])), secret }
+  if (watch) {
+    try {
+      const [listener, saved] = await Promise.all([findListener(created.listener.id), findWatch(created.listener.id)])
+      if (!listener || !saved) return notFound()
+      await startWatch(listener, saved, watch.deliveries)
+    } catch (error) {
+      await deleteListener(owner.organizationId, owner.ownerMemberId, created.listener.id)
+      return sourceRefusal(error)
+    }
+  }
+  return { ok: true, listener: view(created.listener, await targetNames([created.listener]), await findWatch(created.listener.id)), secret }
 }
 
 async function owned(scope: ListenerScope, listenerId: string) {
@@ -143,13 +192,18 @@ async function owned(scope: ListenerScope, listenerId: string) {
 export async function removeListener(scope: ListenerScope, listenerId: string): Promise<{ ok: true } | ListenerRefusal> {
   if (!isDenTypeId("listener", listenerId)) return notFound()
   const owner = ids(scope)
-  return await deleteListener(owner.organizationId, owner.ownerMemberId, normalizeDenTypeId("listener", listenerId)) ? { ok: true } : notFound()
+  const id = normalizeDenTypeId("listener", listenerId)
+  const [listener, watch] = await Promise.all([findListener(id), findWatch(id)])
+  if (!await deleteListener(owner.organizationId, owner.ownerMemberId, id)) return notFound()
+  if (listener && watch) await stopWatch(listener, watch)
+  return { ok: true }
 }
 
 export async function setSecret(scope: ListenerScope, listenerId: string, supplied: string | undefined): Promise<{ ok: true; secret: string | null } | ListenerRefusal> {
   const listener = await owned(scope, listenerId)
   if (!listener) return notFound()
   const provider = listenerProviderSchema.catch("custom").parse(listener.provider)
+  if (provider === "mcp") return refuse(400, "no_signing_secret", "A listener on a connected app has no signing secret to set. OpenWork manages it.")
   if (provider === "stripe") {
     const parsed = suppliedListenerSecretSchema.safeParse(supplied)
     if (!parsed.success) return refuse(400, "invalid_secret", "Paste the signing secret Stripe shows for this endpoint. It starts with whsec_.")

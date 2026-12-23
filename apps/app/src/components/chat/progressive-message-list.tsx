@@ -127,11 +127,16 @@ function VirtualGroups<T>(props: ProgressiveMessageListProps<T>) {
       ? previous : { keys: currentKeys, estimates, size })
   }, [currentKeys, estimates, viewport?.historyComplete, viewport?.leadingHeight, Boolean(viewport)])
   const contentExtent = measuredExtent?.keys === currentKeys && measuredExtent.estimates === estimates ? measuredExtent.size : estimatedTotal
-  const initialOffset = () => viewport?.scrollTop ?? (leading + currentKeys.slice(0, Math.max(0, anchorIndex >= 0 ? anchorIndex : currentKeys.length - 4))
-    .reduce((sum, _, index) => sum + estimateSize(index) + GROUP_GAP, 0))
   const leading = viewport && !viewport.historyComplete
     ? viewport.leadingHeight ?? Math.max(0, (viewport.scrollHeight ?? 0) - contentExtent) : 0
   const trailing = viewport && !viewport.historyComplete ? viewport.trailingHeight ?? 0 : 0
+  const initialHeight = viewport?.scrollRef.current?.clientHeight || 600
+  const initialOffset = () => {
+    if (viewport?.scrollTop !== undefined) return viewport.scrollTop
+    if (anchorIndex >= 0) return leading + currentKeys.slice(0, anchorIndex)
+      .reduce((sum, _, index) => sum + estimateSize(index) + GROUP_GAP, 0)
+    return leading + Math.max(0, estimatedTotal - GROUP_GAP - initialHeight)
+  }
   const getScrollElement = React.useCallback(() => viewport?.scrollRef.current ?? null, [viewport?.scrollRef])
   const rangeExtractor = React.useCallback((range: Range) => {
     if (!viewport || viewport.revealAll) return Array.from({ length: range.count }, (_, index) => index)
@@ -178,12 +183,12 @@ function VirtualGroups<T>(props: ProgressiveMessageListProps<T>) {
     measureElement,
     rangeExtractor,
     onChange,
-    overscan: 2,
+    overscan: 1,
     gap: GROUP_GAP,
     scrollMargin,
     paddingStart: leading > 0 ? leading + GROUP_GAP : 0,
     paddingEnd: trailing > 0 ? trailing + GROUP_GAP : 0,
-    initialRect: { width, height: viewport?.scrollRef.current?.clientHeight || 600 },
+    initialRect: { width, height: initialHeight },
     initialOffset,
     useFlushSync: false,
   })
@@ -403,6 +408,10 @@ class MeasuredGroups<T> extends React.Component<MeasuredGroupsProps<T>> {
     const container = this.container
     if (!container || !this.isMeasurable() || sameStructure(this.committed, this.props.segments)) return null
     const bounds = container.getBoundingClientRect()
+    const focusedApp = container.ownerDocument.activeElement?.closest<HTMLElement>("[data-mcp-app-resource]")
+    if (focusedApp && container.contains(focusedApp)) {
+      return { element: focusedApp, top: container.scrollTop, offset: focusedApp.getBoundingClientRect().top - bounds.top, sticky: false }
+    }
     const sticky = Boolean(this.props.viewport?.stickyBottom()) && container.scrollHeight - container.scrollTop - container.clientHeight <= 1
     const reserved = [...this.nodes.values()].some((node) => {
       if (!['history-prefix', 'history-suffix'].includes(node.dataset.threadPlaceholder ?? "")) return false

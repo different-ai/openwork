@@ -502,7 +502,7 @@ export function LlmProviderDetailScreen({
                     <p className="mt-2 text-[15px] text-gray-500">
                         The raw provider config saved for this custom source.
                     </p>
-                    <pre className="mt-6 overflow-x-auto rounded-[24px] bg-[#0f172a] p-5 text-[13px] leading-6 text-slate-100">
+                    <pre className="mt-6 overflow-x-auto rounded-[24px] bg-[#0f172a] p-5 text-[13px] leading-6 text-[#f1f5f9]">
                         {JSON.stringify(provider.providerConfig, null, 2)}
                     </pre>
                 </section>

@@ -1,0 +1,65 @@
+---
+title: "Notifications"
+sidebarTitle: "Notifications"
+description: "Send a notification to yourself, selected members, or everyone in your organization."
+keywords: ["CLI", "openwork notify", "notify me", "notify member", "notify everyone"]
+---
+
+The `openwork notify` commands send short messages to the OpenWork notification list. You can also send a desktop banner, a Slack direct message, or an email. Run the CLI and sign in as described in the [CLI overview](/cloud/cli). These commands are available only when notifications are turned on for your organization.
+
+---
+
+## me
+
+Send a notification to yourself.
+
+```sh
+openwork notify me "The export is ready" --urgent
+```
+
+---
+
+## member
+
+Send the same message to up to 100 current members of your organization. Use email addresses or member IDs, separated by commas. If any entry doesn't match a current member, the command tells you which ones it couldn't find and sends nothing.
+
+```sh
+openwork notify member sam@example.com,kim@example.com "The report is ready"
+```
+
+---
+
+## everyone
+
+Send a message to every current member of your organization, including you. At a terminal, the command asks you to confirm before sending. In a script it stops unless you pass `--force`. To preview the request without sending it, use `--dry-run`.
+
+```sh
+openwork notify everyone "Scheduled maintenance starts at 6 pm" --dry-run
+```
+
+Both `member` and `everyone` require the **Notify members** permission. Owners and super admins have it by default, and it can be given to a role in permission settings. Other people see a `From <sender name>` line at the end of the message.
+
+The command shows how many people got the message in their OpenWork notification list, how many already had it, and how many were over their limit. Each sender can make 5 sends to members or everyone per minute and 50 per day. Each recipient can get 10 notifications per minute and 200 per day. Up to 30 per day can go beyond their notification list to desktop, Slack, or email. The same message or `--key` is sent to each person only once per day. If one person is over their limit or already got the message, it can still go to the others. One send reaches at most 500 people; in a larger organization, `everyone` is refused and you name the people instead. If one person's notification fails, the others still go out and that person is reported as failed. With a session sign-in (not an API key), sending to other people asks for a recent sign-in.
+
+---
+
+## Sending options
+
+| Flag | Description |
+| --- | --- |
+| `--title <text>` | A short headline. By default, OpenWork uses the first line of the message. |
+| `--link <url>` | An HTTPS link the recipient can open from the notification. |
+| `--urgent` | Ask OpenWork to get the recipient's attention now rather than just leaving the message in their notification list. |
+| `--via <destinations>` | Ask for `desktop`, `slack`, or `email`, separated by commas. With `auto` (the default), only urgent messages go outside the notification list: OpenWork tries an online desktop, then Slack, then email. |
+| `--key <text>` | A name you reuse to avoid sending the same kind of update to the same person twice in one day. |
+| `--dry-run` | Print the request without sending it. |
+
+---
+
+## list
+
+See your own notifications and where they were sent.
+
+```sh
+openwork notify list
+```

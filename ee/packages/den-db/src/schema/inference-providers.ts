@@ -16,6 +16,7 @@ import {
   GATEWAY_PROVIDER_CREDENTIAL_MODES,
   GATEWAY_PROVIDER_CREDENTIAL_STATUSES,
   GATEWAY_PROVIDER_STATUSES,
+  type GatewayModelProfile,
 } from "@openwork/types/den/gateway"
 import type { GatewayAwsSsoSettings } from "@openwork/types/den/inference"
 import {
@@ -136,6 +137,7 @@ export const GatewayModelGroupTable = mysqlTable(
     gateway_provider_id: denTypeIdColumn("inferenceProvider", "gateway_provider_id").notNull(),
     name: varchar("name", { length: 255 }).notNull(),
     description: text("description"),
+    profile: compatJsonColumn<GatewayModelProfile>("profile"),
     status: mysqlEnum("status", GATEWAY_PROVIDER_STATUSES).notNull().default("active"),
     ...timestamps,
   },

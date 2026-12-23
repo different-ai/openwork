@@ -4,7 +4,7 @@ import { getCapabilityCallSentence } from "@/lib/capability-call";
 import { isToolPartInFlight } from "@/lib/tool-activity";
 import {
   appBuilderResultFailed,
-  builtAppSummary,
+  builtAppPreview,
   isAppBuilderPart,
 } from "./built-mcp-app-model";
 
@@ -160,7 +160,7 @@ export function appCreationRuns(messages: UIMessage[], live = false): AppCreatio
     leadIn = [];
   };
   const unfinished = (run: AppCreationRun | undefined) => run
-    && !run.builds.some(build => builtAppSummary(build) || appStepUnrecorded(build));
+    && !run.builds.some(build => builtAppPreview(build) || appStepUnrecorded(build));
   const continuing = (part: DynamicToolUIPart) => {
     const latest = runs.at(-1);
     if (!unfinished(latest) || !latest) return undefined;
@@ -169,13 +169,14 @@ export function appCreationRuns(messages: UIMessage[], live = false): AppCreatio
     return title && previousTitle && title !== previousTitle ? undefined : latest;
   };
   const start = (part: DynamicToolUIPart) => {
-    const id = leadIn[0]?.toolCallId ?? stepId(part);
+    const id = stepId(leadIn[0] ?? part);
     const run: AppCreationRun = { id, startedAt: starts.get(id) ?? starts.get(part.toolCallId), builds: [] };
     join(run);
     runs.push(run);
     return run;
   };
-  const runsInner = (part: DynamicToolUIPart) => [...parts.keys()].some(id => id.startsWith(`${part.toolCallId}:app:`));
+  const runsInner = (part: DynamicToolUIPart) => [...parts.values()].some(inner => inner.toolCallId.startsWith(`${part.toolCallId}:app:`)
+    && !(isToolPartInFlight(part) && isAppLeadInPart(inner)));
   for (const part of parts.values()) {
     const scriptKind = appScriptKind(part);
     if (scriptKind && !runsInner(part)) {
@@ -223,7 +224,7 @@ export function appCreationRuns(messages: UIMessage[], live = false): AppCreatio
   for (const run of runs) {
     const calls = [...(run.discoveries ?? []), ...(run.preparation ? [run.preparation] : []), ...(run.attempts ?? []), ...run.builds];
     run.executions = [...parts.values()].filter(part => part.callProviderMetadata?.openwork?.codeMode && calls.some(call => call.toolCallId.startsWith(`${part.toolCallId}:app:`)));
-    if (run.script) run.executions.push(run.script.part);
+    if (run.script && !run.executions.includes(run.script.part)) run.executions.push(run.script.part);
   }
   return runs;
 }
@@ -231,7 +232,7 @@ export function appCreationRuns(messages: UIMessage[], live = false): AppCreatio
 export function appCreationProgress(run: AppCreationRun, active: boolean) {
   const preparation = appPreparation(run.preparation);
   const build = run.builds.at(-1);
-  const app = build ? builtAppSummary(build) : null;
+  const app = build ? builtAppPreview(build) : null;
   const failed = Boolean(
     (build && appBuilderResultFailed(build)) ||
       (!build && run.preparation && appBuilderResultFailed(run.preparation)) ||
@@ -277,11 +278,11 @@ export function appCreationProgress(run: AppCreationRun, active: boolean) {
   };
 }
 
-export function appBuildInProgress(messages: UIMessage[]): boolean {
+export function appBuildInProgress(messages: UIMessage[], options?: { runningOnly?: boolean }): boolean {
   const turn = messages.slice(Math.max(0, messages.findLastIndex((message) => message.role === "user")));
   return appCreationRuns(turn, true).some(run => {
     const progress = appCreationProgress(run, true);
-    return !progress.app && !progress.builtUnrecorded;
+    return options?.runningOnly ? progress.running : !progress.app && !progress.builtUnrecorded;
   });
 }
 

@@ -229,6 +229,13 @@ final class SharedDesktopTests: XCTestCase {
         XCTAssertGreaterThan(SharedDesktop.typingPause, SharedDesktop.typingGap)
     }
 
+    func testAPauseToThinkMidMessageIsStillWriting() {
+        // Two seconds to reread a sentence in the composer: the agent must not take the keyboard.
+        XCTAssertTrue(SharedDesktop.personBusy(keyAt: 98, buttonDown: false, now: 100, inField: true))
+        XCTAssertTrue(SharedDesktop.personTyping(keyAt: 98, now: 100, frontIsHost: true, focusEditsText: { false }))
+        XCTAssertFalse(SharedDesktop.personTyping(keyAt: 96.9, now: 100, frontIsHost: true, focusEditsText: { false }))
+    }
+
     func testOnlyAFocusedTextFieldCountsAsWriting() {
         for role in ["AXTextField", "AXTextArea", "AXComboBox"] {
             XCTAssertTrue(SharedDesktop.editsText(role: role, editableAncestor: false), role)
@@ -466,6 +473,9 @@ final class SharedDesktopTests: XCTestCase {
         XCTAssertFalse(idle)
         XCTAssertGreaterThanOrEqual(clock, SharedDesktop.busyLimit)
         XCTAssertLessThan(clock, SharedDesktop.busyLimit + SharedDesktop.poll * 2)
+        XCTAssertEqual(SharedDesktop.writing.code, "person_busy", "the host and model already treat it as wait, then carry on")
+        XCTAssertEqual(SharedDesktop.writing.next, "wait")
+        XCTAssertTrue(SharedDesktop.writing.message.contains("nothing was sent"))
         XCTAssertEqual(SharedDesktop.busy.code, "person_busy")
         XCTAssertEqual(SharedDesktop.busy.next, "wait")
         for message in [SharedDesktop.busy.message, SharedDesktop.interrupted.message, SharedDesktop.pausedStep("x").message] {

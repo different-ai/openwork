@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { renameWithRetry } from "../rename-with-retry.js";
 import { recordAudit } from "../audit.js";
 import { ApiError } from "../errors.js";
 import { FileSessionStore } from "../file-sessions.js";
@@ -851,7 +852,7 @@ export function registerFileRoutes(options: RegisterFileRoutesOptions): void {
     let bytes: number;
     try {
       bytes = await writeUploadToFile(body, tmp, maxBytes, ctx.request.signal);
-      await rename(tmp, dest);
+      await renameWithRetry(tmp, dest, { signal: ctx.request.signal, delaysMs: [50, 100, 250, 500] });
     } catch (error) {
       await rm(tmp, { force: true }).catch(() => undefined);
       throw error;

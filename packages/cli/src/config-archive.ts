@@ -188,6 +188,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
+function configFile(blob: unknown): unknown {
+  if (!isRecord(blob) || !isRecord(blob.areas)) return blob
+  const scope: string[] = []
+  function visit(node: unknown, path: string) {
+    if (!isRecord(node)) return
+    if (Array.isArray(node.items)) scope.push(path)
+    else for (const [key, child] of Object.entries(node)) visit(child, path ? `${path}.${key}` : key)
+  }
+  if (blob.scope === undefined) visit(blob.areas, "")
+  return { format: "openwork.config-blob", formatVersion: 1, scope, ...blob }
+}
+
 function collectSkillFileRefs(blob: unknown): ConfigSkillFileRef[] {
   if (!isRecord(blob) || !isRecord(blob.areas)) return []
   const plugins = blob.areas.plugins
@@ -260,7 +272,7 @@ export function readConfigInput(path: string): ConfigInput {
         throw new CliError("file_not_found", `Could not read ${path}.`)
       }
       try {
-        return { kind: "json", blob: JSON.parse(contents) }
+        return { kind: "json", blob: configFile(JSON.parse(contents)) }
       } catch {
         throw new CliError("invalid_config_file", `${path} is not valid JSON.`)
       }

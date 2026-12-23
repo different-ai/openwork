@@ -148,7 +148,7 @@ export async function observeRendererExceptions(debuggerUrl: string | null | und
   };
 }
 
-async function packagedLaunchWorld(name: string, bootstrap: ElectronSurfaceOptions["bootstrap"]) {
+export async function packagedLaunchWorld(name: string, bootstrap: ElectronSurfaceOptions["bootstrap"], env: Record<string, string> = {}) {
   if (!process.env.OPENWORK_EVAL_ELECTRON_BINARY?.trim()) {
     throw new Error("OPENWORK_EVAL_ELECTRON_BINARY must point at a packaged desktop binary");
   }
@@ -157,7 +157,7 @@ async function packagedLaunchWorld(name: string, bootstrap: ElectronSurfaceOptio
     profile: "fresh",
     bootstrap,
     prepareSharedResources: false,
-    env: { OPENWORK_DEV_MODE: "0", OPENWORK_ELECTRON_START_URL: "", ELECTRON_START_URL: "" },
+    env: { OPENWORK_DEV_MODE: "0", OPENWORK_ELECTRON_START_URL: "", ELECTRON_START_URL: "", ...env },
   });
   let app: AttachedSurface | null = null;
   let witness: Awaited<ReturnType<typeof observeRendererExceptions>> | null = null;

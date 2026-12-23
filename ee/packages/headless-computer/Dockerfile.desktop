@@ -1,6 +1,6 @@
 # Build and push this image first; create a linux-vm Daytona snapshot from its registry digest.
-# Default to the verified official Node 24.22.1 multi-platform image; operators may override with a pinned digest.
-ARG OPENWORK_COMPUTER_BASE_IMAGE=node:24.22.1-bookworm-slim@sha256:1681862882da07ee5476fee047bcf34138833f1df42633bb25bcb0f438d5bf3d
+# Default to the verified official Node 24.24.0 multi-platform image; operators may override with a pinned digest.
+ARG OPENWORK_COMPUTER_BASE_IMAGE=node:24.24.0-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
 FROM python:3.11.18-slim-bookworm@sha256:a83ba18aef0f865b1a4a611c2cf460fe446f2795673bbb9fe43be570439e3b39 AS document-python
 
 FROM ${OPENWORK_COMPUTER_BASE_IMAGE} AS desktop-vnc-builder

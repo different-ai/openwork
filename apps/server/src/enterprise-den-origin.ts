@@ -22,6 +22,18 @@ export function exactEnterpriseOrigin(rawValue: unknown): string | null {
   }
 }
 
+function configuredBaseOrigin(rawValue: unknown): string | null {
+  if (typeof rawValue !== "string") return null;
+  const url = URL.parse(rawValue.trim());
+  return url?.protocol === "https:" && !url.username && !url.password ? url.origin : null;
+}
+
+function isDeterministicApiOrigin(candidate: string, webOrigin: string): boolean {
+  const api = new URL(candidate);
+  const web = new URL(webOrigin);
+  return api.hostname === `api.${web.hostname}` && api.protocol === web.protocol && api.port === web.port;
+}
+
 export type ActivatedEnterpriseDenOrigins = {
   webOrigin: string;
   apiOrigin: string | null;
@@ -51,6 +63,10 @@ export async function readActivatedEnterpriseDenOrigins(options?: {
     const webOrigin = exactEnterpriseOrigin(activation.denBaseUrl);
     if (!webOrigin) return null;
     const apiOrigin = exactEnterpriseOrigin(activation.denApiBaseUrl);
+    const baseOrigin = configuredBaseOrigin(data.baseUrl);
+    const boundToActivation = baseOrigin !== null
+      && (baseOrigin === webOrigin || baseOrigin === apiOrigin || isDeterministicApiOrigin(baseOrigin, webOrigin));
+    if (!boundToActivation) return null;
     return { webOrigin, apiOrigin: apiOrigin && apiOrigin !== webOrigin ? apiOrigin : null };
   } catch {
     options?.signal?.throwIfAborted();

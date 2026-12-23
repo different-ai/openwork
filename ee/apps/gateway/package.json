@@ -2,7 +2,7 @@
   "name": "@openwork-ee/gateway",
   "private": true,
   "engines": {
-    "node": ">=24.22.1 <25"
+    "node": ">=24.24.0 <25"
   },
   "type": "module",
   "scripts": {
@@ -16,6 +16,7 @@
     "build:workspace-dependencies": "node ../../../scripts/build-workspace-dependencies.mjs @openwork-ee/gateway"
   },
   "dependencies": {
+    "@aws-sdk/client-sts": "3.1168.0",
     "@hono/node-server": "2.1.6",
     "@openwork-ee/den-db": "workspace:*",
     "@openwork-ee/gateway-catalog": "workspace:*",
@@ -26,8 +27,8 @@
     "@openwork/features": "workspace:*",
     "@openwork/free-auto": "workspace:*",
     "@openwork/types": "workspace:*",
-    "@sentry/hono": "^10.65.0",
-    "@sentry/node": "^10.65.0",
+    "@sentry/hono": "10.78.0",
+    "@sentry/node": "10.78.0",
     "dotenv": "^16.4.5",
     "hono": "4.13.16",
     "zod": "^4.6.6"

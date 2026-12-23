@@ -8,6 +8,7 @@ import { DenSkeleton } from "../../../_components/ui/skeleton";
 import { getMcpConnectionsRoute, getOrgAccessFlags, orgFeatureEnabled, type DenOrgContext } from "../../../_lib/den-org";
 import { useOrgDashboard } from "../../_providers/org-dashboard-provider";
 import { formatRelativeTime } from "../config-blobs/config-blobs-model";
+import { useToolPermissions } from "../tool-permissions/data";
 import { useAdminAgentEvents, useAdminAgents } from "./data";
 import { OrgAgentPolicy } from "./policy";
 import { AgentTable } from "./rows";
@@ -49,6 +50,8 @@ function AgentEvents({ orgId }: { orgId: string }) {
 function AgentsAdmin({ org }: { org: DenOrgContext }) {
   const orgId = org.organization.id;
   const agents = useAdminAgents(orgId);
+  const canUseSharedRules = org.deploymentCapabilities.deployment === "cloud";
+  const permissions = useToolPermissions(orgId, undefined, canUseSharedRules);
   const list = agents.data;
   return <div data-agents-admin="">
     <DashboardPageTemplate title="Agents" description={`Every personal agent in ${org.organization.name}. Members set them up in the OpenWork app.`}
@@ -58,8 +61,10 @@ function AgentsAdmin({ org }: { org: DenOrgContext }) {
         {agents.isPending ? <div aria-busy="true"><DenSkeleton className="h-32 w-full" /></div> : null}
         {list ? <>
           <AgentTable org={org} items={list.items} />
-          <OrgAgentPolicy orgId={orgId} policy={list.policy}
-            connectorsHref={orgFeatureEnabled(org, "toolPermissions") ? getMcpConnectionsRoute(org.organization.slug) : undefined} />
+          {!canUseSharedRules || permissions.data !== undefined ? <OrgAgentPolicy orgId={orgId} policy={list.policy}
+            connectorsHref={canUseSharedRules && permissions.data ? getMcpConnectionsRoute(org.organization.slug) : undefined} />
+            : permissions.isError ? <LoadError message="Could not check where tool rules are managed." retry={() => void permissions.refetch()} />
+              : <div aria-busy="true"><DenSkeleton className="h-32 w-full" /></div>}
         </> : null}
         <AgentEvents orgId={orgId} />
       </div>

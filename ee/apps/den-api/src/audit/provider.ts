@@ -20,6 +20,7 @@ export const providerAuditRegistry = {
   steps: {
     "POST /v1/inference-providers": "create",
     "PATCH /v1/inference-providers/:inferenceProviderId": "update",
+    "PATCH /v1/inference-providers/:inferenceProviderId/truefoundry/budget-authority": "update",
     "DELETE /v1/inference-providers/:inferenceProviderId": "delete",
     "POST /v1/inference-providers/:inferenceProviderId/enable-models": "models.enable",
     "POST /v1/inference-providers/:inferenceProviderId/model-groups": "group.create",

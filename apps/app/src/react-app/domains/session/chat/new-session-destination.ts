@@ -1,6 +1,6 @@
 import { workspaceSessionRoute } from "@/react-app/shell/workspace-routes";
 import { NEW_TASK_DRAFT_SESSION_ID, sessionDraftScopeKey } from "../sync/draft-store";
-import { useWorkbenchStore, workbenchSideChatsOf, type WorkbenchSessionTab } from "./workbench-store";
+import { useWorkbenchStore, workbenchSideChatsOf, type OpenSideChatOptions, type WorkbenchSessionTab } from "./workbench-store";
 import type { ComposerSessionState } from "../surface/composer-state-store";
 import { encodeComposerMentionValue } from "../surface/composer/mention-encoding";
 
@@ -8,14 +8,20 @@ export type NewSessionDestination = {
   workspaceId: string;
   groupId?: string;
   parent?: WorkbenchSessionTab;
+  sideDraftId?: string;
 };
 
 export function newSessionDraftSlot(destination: NewSessionDestination): string {
   if (!destination.groupId && !destination.parent) return NEW_TASK_DRAFT_SESSION_ID;
-  return `${NEW_TASK_DRAFT_SESSION_ID}${JSON.stringify([destination.groupId ?? null, destination.parent?.sessionId ?? null])}`;
+  const slot = [destination.groupId ?? null, destination.parent?.sessionId ?? null];
+  if (destination.parent && destination.sideDraftId) slot.push(destination.sideDraftId);
+  return `${NEW_TASK_DRAFT_SESSION_ID}${JSON.stringify(slot)}`;
 }
 
 export function newSessionDraftOwnerKey(scope: string | null | undefined, destination: NewSessionDestination) {
+  if (!destination.workspaceId && scope?.trim()) {
+    return JSON.stringify(["unassigned", scope, newSessionDraftSlot(destination)]);
+  }
   return sessionDraftScopeKey(scope, destination.workspaceId, newSessionDraftSlot(destination));
 }
 
@@ -29,21 +35,33 @@ export function draftWorkspaceChangeBlocked(source: string, destination: string,
   return draftHasWorkspaceFiles(state);
 }
 
-export function openNewSessionDraft(destination: NewSessionDestination, navigate: (path: string) => void) {
+export function openSideChatDraft(destination: NewSessionDestination & { parent: WorkbenchSessionTab }, options?: OpenSideChatOptions & {
+  reuseDraft?: (pane: WorkbenchSessionTab) => boolean;
+}) {
   const workbench = useWorkbenchStore.getState();
+  const drafts = workbenchSideChatsOf(workbench, destination.parent).filter(chat => chat.draftDestination);
+  const slot = newSessionDraftSlot(destination);
+  const reusable = drafts.find(chat => !chat.pendingConversationId && chat.draftDestination?.groupId === destination.groupId
+    && (options?.reuseDraft?.(chat) ?? chat.sessionId === slot));
+  const next = !reusable && drafts.some(chat => chat.sessionId === slot)
+    ? { ...destination, sideDraftId: crypto.randomUUID() } : destination;
+  const tab = reusable ?? {
+    workspaceId: destination.parent.workspaceId,
+    workspaceTitle: destination.parent.workspaceTitle,
+    sessionId: newSessionDraftSlot(next),
+    title: "Draft",
+    draftDestination: next,
+  };
+  workbench.openSideChatForOwner(destination.parent, tab, { activateOwner: options?.activateOwner });
+  return tab;
+}
+
+export function openNewSessionDraft(destination: NewSessionDestination, navigate: (path: string) => void) {
   if (destination.parent) {
-    const unsentDraft = workbenchSideChatsOf(workbench, destination.parent).find((chat) => chat.draftDestination);
-    const tab = unsentDraft ?? {
-      workspaceId: destination.parent.workspaceId,
-      workspaceTitle: destination.parent.workspaceTitle,
-      sessionId: newSessionDraftSlot(destination),
-      title: "Draft",
-      draftDestination: destination,
-    };
-    workbench.openTab(tab);
-    workbench.setSideChat(destination.parent, tab);
+    openSideChatDraft({ ...destination, parent: destination.parent });
     return;
   }
+  const workbench = useWorkbenchStore.getState();
   workbench.focusPane("primary");
   const query = destination.groupId ? `?draftGroup=${encodeURIComponent(destination.groupId)}` : "";
   navigate(`${workspaceSessionRoute(destination.workspaceId)}${query}`);

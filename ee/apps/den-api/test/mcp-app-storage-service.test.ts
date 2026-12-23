@@ -173,10 +173,11 @@ test("an artifact stops accepting rows at its row cap, and accepts again after o
 })
 
 test("a write that would pass the size cap never commits, a shrinking change and a removal still work", async () => {
-  const { as } = world({ limits: { maxRows: 100, maxBytes: 60 } })
+  const { as, records, ref } = world({ limits: { maxRows: 100, maxBytes: 60 } })
   assert.equal((await refusal(writeMcpAppStorage(as(ANA), { collection: "requests", action: "insert", values: { title: "x".repeat(80) } }))).code, "storage_full")
   assert.equal((await readMcpAppStorage(as(ANA), { collection: "requests" })).total, 0)
   const first = await writeMcpAppStorage(as(ANA), { collection: "requests", action: "insert", values: { title: "x".repeat(30) } })
+  assert.ok((records.get(ref.appId)?.sizeBytes ?? 0) > 60, "The quota counts saved values, not the database file's page and index overhead")
   assert.equal((await refusal(writeMcpAppStorage(as(BEN), { collection: "requests", action: "insert", values: { title: "y".repeat(30) } }))).code, "storage_full")
   assert.equal((await refusal(writeMcpAppStorage(as(ANA), { collection: "requests", action: "update", id: first.id, values: { title: "z".repeat(70) } }))).code, "storage_full")
   assert.equal((await readMcpAppStorage(as(ANA), { collection: "requests" })).rows[0]?.values.title, "x".repeat(30))

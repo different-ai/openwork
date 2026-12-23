@@ -1,5 +1,47 @@
 import { z } from "zod";
 
+export const BUDGET_AUTHORITIES = ["openwork", "provider"] as const;
+export type BudgetAuthority = (typeof BUDGET_AUTHORITIES)[number];
+
+export const GATEWAY_QUOTA_ADAPTER = "openwork_gateway_quota";
+export const PROVIDER_BUDGET_ERROR_CODE = "provider_budget_exceeded";
+export const PROVIDER_BUDGET_ERROR_MESSAGE = "Your organization's model provider spending budget has been reached. Check your usage or switch to another model.";
+export const GATEWAY_EARLY_BUDGET_HEADER = "x-openwork-early-budget";
+export const GATEWAY_EARLY_UPSTREAM_READY = ": openwork upstream ready";
+
+function transportField(value: unknown, key: string): unknown {
+  return value && typeof value === "object" ? Reflect.get(value, key) : undefined;
+}
+
+const URL_FIELDS = ["url", "requestUrl", "responseUrl"];
+const ORIGIN_FIELDS = ["origin", "requestOrigin", "responseOrigin"];
+
+function collectFields(records: readonly unknown[], keys: readonly string[], mappedPrefix: string): string[] {
+  return [...new Set(records.flatMap((record) => {
+    if (!record || typeof record !== "object") return [];
+    const mappedKeys = Object.keys(record).filter((key) => key.startsWith(mappedPrefix));
+    return [...keys, ...mappedKeys].map((key) => transportField(record, key)).filter((value): value is string => typeof value === "string");
+  }))];
+}
+
+export function inferenceErrorTransport(error: unknown) {
+  const cause = transportField(error, "cause");
+  const records = [error, transportField(error, "data"), cause, transportField(cause, "data")].flatMap((record) =>
+    [record, transportField(record, "metadata"), transportField(record, "request"), transportField(record, "response")]);
+  return {
+    urls: collectFields(records, URL_FIELDS, "openworkTransportUrl"),
+    origins: collectFields(records, ORIGIN_FIELDS, "openworkTransportOrigin"),
+  };
+}
+
+export function inferenceErrorTransportMetadata(error: unknown): Record<string, string> {
+  const { urls, origins } = inferenceErrorTransport(error);
+  return {
+    ...Object.fromEntries(urls.map((url, index) => [`openworkTransportUrl${index}`, url])),
+    ...Object.fromEntries(origins.map((origin, index) => [`openworkTransportOrigin${index}`, origin])),
+  };
+}
+
 export const INFERENCE_USAGE_CONVERSION_FACTOR = 100_000_000;
 
 function readOrganizationMetadata(input: unknown): Record<string, unknown> {
@@ -348,6 +390,8 @@ export const INFERENCE_PROVIDER_CREDENTIAL_KINDS = [
   "oauth_azure",
   "aws_sso",
   "oauth_oidc",
+  "aws_assume_role",
+  "gcp_workload_identity",
 ] as const;
 export type InferenceProviderCredentialKind =
   (typeof INFERENCE_PROVIDER_CREDENTIAL_KINDS)[number];
@@ -413,6 +457,30 @@ export const bedrockGuardrailSettingsSchema = z.object({
 });
 export type BedrockGuardrailSettings = z.infer<typeof bedrockGuardrailSettingsSchema>;
 
+export const VERTEX_OAUTH_SCOPE = "https://www.googleapis.com/auth/aiplatform";
+export const GOOGLE_CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
+
+/** The Google scope Gateway requests for Vertex: the Vertex AI scope once the organization is limited to it, otherwise Google Cloud. */
+export function vertexOAuthScope(limited: boolean): string {
+  return limited ? VERTEX_OAUTH_SCOPE : GOOGLE_CLOUD_PLATFORM_SCOPE;
+}
+
+/** Whether a stored Google grant fits the scope its organization requests. Only a grant recorded with the Vertex AI scope alone counts as limited. */
+export function vertexGrantMatches(limited: boolean, scopes: string | null | undefined): boolean {
+  const granted = scopes ? scopes.split(/\s+/) : [];
+  return limited === (granted.includes(VERTEX_OAUTH_SCOPE) && !granted.includes(GOOGLE_CLOUD_PLATFORM_SCOPE));
+}
+
+export const vertexScopeSettingSchema = z.enum(["vertex-ai", "cloud-platform"]);
+export type VertexScopeSetting = z.infer<typeof vertexScopeSettingSchema>;
+
+/** A Vertex provider's own scope choice: true for the Vertex AI scope, false for Google Cloud (legacy), undefined when the provider has none and follows its organization. */
+export function vertexScopeSetting(settings: Record<string, unknown>): boolean | undefined {
+  if (settings.googleScope === "vertex-ai") return true;
+  if (settings.googleScope === "cloud-platform") return false;
+  return undefined;
+}
+
 export const gatewayProviderSettingsSchema = z.object({
   project: z.string().trim().max(255).optional(),
   location: z.string().trim().max(63).optional(),
@@ -420,6 +488,7 @@ export const gatewayProviderSettingsSchema = z.object({
   apiVersion: z.string().trim().max(64).optional(),
   region: z.string().trim().max(63).optional(),
   upstreamBaseUrl: z.string().trim().max(2048).optional(),
+  googleScope: vertexScopeSettingSchema.optional(),
   ...bedrockGuardrailSettingsSchema.shape,
 }).strict().refine(bedrockGuardrailSettingsPaired, {
   message: "Enter both the guardrail ID or ARN and its version, or leave both empty.",
@@ -581,6 +650,18 @@ export const gatewayAwsSsoSettingsSchema = z.object({
 export type GatewayAwsSsoSettings = z.infer<typeof gatewayAwsSsoSettingsSchema>;
 
 /**
+ * Only HTTPS links on AWS-owned hosts may be shown as the place to approve an
+ * IAM Identity Center device sign-in. Den API checks AWS's answer with this and
+ * the browser connect page checks Den's answer with the same rule.
+ */
+export function isAwsSsoVerificationUrl(value: string): boolean {
+  let url: URL;
+  try { url = new URL(value); } catch { return false; }
+  return url.protocol === "https:" && !url.username && !url.password && !url.port
+    && /(?:^|\.)(?:amazonaws\.com|amazonaws\.com\.cn|awsapps\.com|awsapps\.cn|app\.aws|api\.aws|signin\.aws|aws\.amazon\.com)$/i.test(url.hostname);
+}
+
+/**
  * Member IAM Identity Center sign-in (Amazon Bedrock). The token, the OIDC client
  * it was issued to, and the account and permission set it was approved for.
  */
@@ -648,7 +729,31 @@ export const gatewayMemberConnectionsResponseSchema = z.object({
 });
 export type GatewayMemberConnectionsResponse = z.infer<typeof gatewayMemberConnectionsResponseSchema>;
 
+export const AWS_EXTERNAL_ID_PATTERN = /^owx_[a-z0-9]{32}$/;
+const AWS_EXTERNAL_ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
+
+/** A new unguessable external ID for one provider's cross-account role. */
+export function generateAwsExternalId(): string {
+  const bytes = new Uint8Array(32);
+  let id = "";
+  while (id.length < 32) {
+    globalThis.crypto.getRandomValues(bytes);
+    for (const byte of bytes) if (byte < 252 && id.length < 32) id += AWS_EXTERNAL_ID_ALPHABET[byte % 36];
+  }
+  return `owx_${id}`;
+}
+
+export const awsAssumeRoleSchema = z.object({
+  roleArn: z.string().max(2048).regex(/^arn:aws:iam::\d{12}:role\/(?:[\w+=,.@-]+\/)*[\w+=,.@-]+$/),
+  externalId: z.string().regex(AWS_EXTERNAL_ID_PATTERN),
+}).strict();
+export const gcpWorkloadIdentitySchema = z.object({
+  serviceAccountEmail: z.string().max(254).regex(/^[a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com$/),
+}).strict();
+
 export type InferenceProviderSecret =
+  | { kind: "aws_assume_role"; roleArn: string; externalId: string }
+  | { kind: "gcp_workload_identity"; serviceAccountEmail: string }
   | { kind: "api_key"; apiKey: string }
   | { kind: "api_key_map"; apiKeys: InferenceApiKeyMapSecret }
   | { kind: "aws_keys"; awsKeys: InferenceAwsKeysSecret }
@@ -675,6 +780,10 @@ export function parseInferenceProviderSecret(
   raw: string,
 ): InferenceProviderSecret {
   switch (kind) {
+    case "aws_assume_role":
+      return { kind, ...awsAssumeRoleSchema.parse(parseJsonSecret(raw)) };
+    case "gcp_workload_identity":
+      return { kind, ...gcpWorkloadIdentitySchema.parse(parseJsonSecret(raw)) };
     case "api_key":
       return { kind, apiKey: raw.trim() };
     case "api_key_map":
@@ -733,4 +842,25 @@ export function gatewayModelConfigurationError(config: Record<string, unknown>, 
     }
   }
   return null;
+}
+
+export type GatewayCatalogModel = { id: string; name: string; config: Record<string, unknown> };
+
+function releaseDate(model: GatewayCatalogModel): string {
+  const value = model.config.release_date;
+  return typeof value === "string" && /^\d{4}-\d{2}(-\d{2})?$/.test(value) ? value : "";
+}
+
+export function sortModelsNewestFirst<T extends GatewayCatalogModel>(models: readonly T[]): T[] {
+  return [...models].sort((left, right) => releaseDate(right).localeCompare(releaseDate(left)) || left.name.localeCompare(right.name));
+}
+
+export function canAnswerTestPrompt(model: GatewayCatalogModel): boolean {
+  const type = model.config.type;
+  return model.config.status !== "deprecated" && (type === undefined || type === "chat" || type === "text");
+}
+
+export function pickTestModel(models: readonly GatewayCatalogModel[], picked: readonly string[] | null): string | null {
+  const candidates = picked === null ? models : models.filter((model) => picked.includes(model.id));
+  return (candidates.find(canAnswerTestPrompt) ?? candidates[0])?.id ?? null;
 }

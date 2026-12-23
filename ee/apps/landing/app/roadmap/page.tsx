@@ -5,7 +5,7 @@ import { baseOpenGraph, withSocialMetadata } from "../../lib/seo";
 export const metadata = withSocialMetadata({
   title: "OpenWork Roadmap | A workspace for everyone, on any platform",
   description:
-    "What is ready, being built, and coming soon for the OpenWork desktop app, Admin, MCP Gateway, Web, Automations, Workflows, Dashboards, and new apps.",
+    "Track OpenWork for iPhone, Workbot, live artifacts, desktop agents, gateways and automations. See what you can use now and what’s in development.",
   alternates: {
     canonical: "/roadmap"
   },

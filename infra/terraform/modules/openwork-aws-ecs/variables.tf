@@ -463,12 +463,22 @@ variable "extra_environment" {
   description = "Additional plain env vars for both den-api and den-web, for example DAYTONA_API_URL or DEN_TRUSTED_PROXIES. See ee/apps/den-api/.env.example."
   type        = map(string)
   default     = {}
+
+  validation {
+    condition     = !contains(keys(var.extra_environment), "DEN_SHUTDOWN_DRAIN_MS")
+    error_message = "DEN_SHUTDOWN_DRAIN_MS is reserved for den-api; remove it from extra_environment."
+  }
 }
 
 variable "extra_secrets" {
   description = "Additional secret env vars for both services: env var name => Secrets Manager or SSM parameter ARN (append :json-key:: for a JSON key). The execution role is granted read access."
   type        = map(string)
   default     = {}
+
+  validation {
+    condition     = !contains(keys(var.extra_secrets), "DEN_SHUTDOWN_DRAIN_MS")
+    error_message = "DEN_SHUTDOWN_DRAIN_MS is reserved for den-api; remove it from extra_secrets."
+  }
 }
 
 # ---------------------------------------------------------------------------

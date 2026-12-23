@@ -103,6 +103,10 @@ test("password managers stay out of the agent's terminal by default, and an admi
 
   const fresh = await org.memberCall("GET", "/v1/me/desktop-config", undefined, supported)
   assert.deepEqual(terminal(fresh.body), [["deny", "Everyone"]])
+  const current = await org.memberCall("GET", "/v1/me/desktop-config", undefined, { ...supported, "X-OpenWork-Private-Input-Only": "1" })
+  assert.equal(current.status, 200)
+  assert.deepEqual(terminal(current.body), [])
+  assert.equal(list(field(current.body, "agentPermissions", "rules")).some(rule => rule.action === "shell"), false)
   const old = await org.memberCall("GET", "/v1/me/desktop-config")
   assert.deepEqual(valueRules(old.body), [])
 

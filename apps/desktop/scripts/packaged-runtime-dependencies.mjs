@@ -1,5 +1,5 @@
 import { builtinModules, createRequire } from "node:module";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -86,6 +86,30 @@ export function verifyPackagedImportGraph(root, entry = "server/dist/local-sandb
   return [...seen].map(shown).sort();
 }
 
+export function verifyPackagedServerImports(root) {
+  const packageRoot = realpathSync(root);
+  const seen = new Set();
+  const plugins = `server${sep}dist${sep}opencode-plugins${sep}`;
+  function visit(file) {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const tree = parse(readFileSync(file, "utf8"), { ecmaVersion: "latest", sourceType: "module" });
+    for (const edge of tree.body) {
+      const specifier = edge.source?.value;
+      if (typeof specifier !== "string" || !/^\.\.?\//.test(specifier)) continue;
+      const target = fileURLToPath(new URL(specifier, pathToFileURL(file)));
+      const local = relative(packageRoot, target);
+      const inside = (path) => !isAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`) && !path.startsWith(plugins);
+      if (!inside(local) || !statSync(target, { throwIfNoEntry: false })?.isFile() || !inside(relative(packageRoot, realpathSync(target)))) {
+        throw new Error(`Packaged server import escapes, targets standalone plugins, or is missing: ${specifier} from ${relative(packageRoot, file).split(sep).join("/")}`);
+      }
+      if (/\.[cm]?js$/.test(target)) visit(realpathSync(target));
+    }
+  }
+  visit(resolve(packageRoot, "server/dist/embedded.js"));
+  return seen.size;
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const root = process.argv[2];
   if (!root) throw new Error("Expected extracted packaged app directory.");
@@ -93,5 +117,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     ...verifyPackagedImportGraph(root),
     ...verifyPackagedImportGraph(root, "server/dist/computers/incoming-runner.js"),
   ]);
-  process.stdout.write(`${JSON.stringify({ verifiedRuntimeModules: files.size })}\n`);
+  const verifiedServerModules = verifyPackagedServerImports(root);
+  process.stdout.write(`${JSON.stringify({ verifiedRuntimeModules: files.size, verifiedServerModules })}\n`);
 }

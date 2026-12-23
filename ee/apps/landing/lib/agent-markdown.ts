@@ -5,28 +5,39 @@ import { claudeCoworkAlternativeMarkdown } from "./claude-cowork-alternative"
 import { claudeDesktopAlternativeMarkdown } from "./claude-desktop-alternative"
 import { openSourceClaudeMarkdown } from "./open-source-claude-alternatives"
 import { GUIDES_PATH, guideMarkdown, guidePath, guides, guidesIndexMarkdown } from "./guides"
+import { enterpriseFaq } from "./enterprise"
+import { faqMarkdown, homeFaq } from "./faq"
 
 const home = `# OpenWork
 
-> The open-source Claude Cowork alternative. Chat on files, use skills, schedule tasks, automate a browser, and run on any model — plus an MCP gateway for your whole team.
+> Frontier Lab UX. Without the lock-in. OpenWork is the open-source alternative to Claude Cowork and Anthropic’s wider work suite. Give every employee an AI agent that works with your models, your tools and your infrastructure. Free for teams of up to 5.
+
+[Book a demo](https://openworklabs.com/enterprise) · [Download OpenWork](https://openworklabs.com/download)
 
 ## What it is
 
+[Coming from Claude? Find your workflow](https://openworklabs.com/alternatives/claude-cowork#workflows)
+
 - Free, open-source desktop app for macOS, Windows, and Linux
-- Any model or provider: Claude, GPT, Gemini, Mistral, and 50+ providers
+- Pick your inference. [OpenWork AI Gateway](https://openworklabs.com/ai-gateway) supports providers and gateways including Concentrate AI, OpenRouter, Amazon Bedrock and LiteLLM. [Check compatibility by model and runtime](https://openworklabs.com/docs/ai-gateway/provider-support).
+- With Slack connected, ask [Workbot in the browser](https://openworklabs.com/workbot) which invoices need review.
 - Chat on files, browser automation, scheduled tasks, skills, and Anthropic-compatible plugins
-- OpenWork Connect: one MCP gateway URL for org-wide skills, servers, roles, and policies
-- OpenWork Web in alpha; central management and private deployment options for teams
-- Coming soon: Dispatch (assign tasks from your phone) and live artifacts (auto-refreshing dashboards)
+- Work with your tools. [OpenWork Connect](https://openworklabs.com/connect) connects Microsoft 365, Slack, Google Workspace, Linear and internal tools through compatible MCP servers. [Check MCP compatibility](https://openworklabs.com/docs/cloud/share-with-your-team/mcp-server-compatibility).
+- OpenWork Web is a cloud workspace. For self-hosted browser chat, deploy [Workbot](https://openworklabs.com/docs/self-host/workbot-kubernetes).
+- [Artifacts and live dashboards](https://openworklabs.com/guides/claude-artifacts-alternative) are available. Connected views can refresh using each viewer's permissions.
+- For proactive assistance like Claude Duet, [My bot](https://openworklabs.com/docs/workbot/my-bot) can send meeting prep and reminders in Slack where enabled. Custom agents are in private alpha.
+- [Remote sessions](https://openworklabs.com/workbot): ask Workbot in a browser to start work on a connected computer. The native iPhone chat app is in development. For the task previously handled by Dispatch, Claude Mobile now offers [computer access through Devices](https://support.claude.com/en/articles/13947068-what-happened-to-dispatch-in-claude-cowork).
+- [OpenWork in Slack](https://openworklabs.com/docs/slack/overview): mention @openwork in a channel or send a direct message where enabled. [Claude Tag](https://support.claude.com/en/articles/15594475-what-is-claude-tag) is Anthropic’s Slack integration for Team and Enterprise.
 
 ## Primary calls-to-action
 
+- **Book a demo** — [Enterprise walkthrough](https://openworklabs.com/enterprise)
 - **Download for free** — [Desktop](https://openworklabs.com/download)
-- **Products** — [Desktop App](https://openworklabs.com/desktop), [MCP Gateway](https://openworklabs.com/connect), [AI Gateway](https://openworklabs.com/ai-gateway), [Cloud App](https://openworklabs.com/cloud)
+- **Products** — [Desktop App](https://openworklabs.com/desktop), [Workbot](https://openworklabs.com/workbot), [MCP Gateway](https://openworklabs.com/connect), [AI Gateway](https://openworklabs.com/ai-gateway), [Cloud App](https://openworklabs.com/cloud)
 - **Open in your browser** — [OpenWork Web](https://app.openworklabs.com)
 - **Team plans** — [Pricing](https://openworklabs.com/pricing) (Free plan up to 5 users; Team \\$10 per user/mo; self-hosting free up to 5 users)
 - **Sign in to the hosted workspace** — [Cloud](https://app.openworklabs.com)
-- **SCIM / audit / procurement** — [Enterprise](https://openworklabs.com/enterprise)
+- [Compare enterprise controls](https://openworklabs.com/enterprise#comparison) — SSO starts on Team. SCIM, role-based access, desktop policies and audit logging require Enterprise.
 - **Docs** — [openworklabs.com/docs](https://openworklabs.com/docs)
 - **Compare Claude Cowork alternatives** — [Best Claude Cowork alternatives, free and open source](https://openworklabs.com/alternatives/claude-cowork)
 - **Compare with Claude Desktop** — [Claude Desktop alternative](https://openworklabs.com/alternatives/claude-desktop)
@@ -35,23 +46,13 @@ const home = `# OpenWork
 
 ## How it compares
 
-- **vs Claude Cowork** — feature parity without model or vendor lock-in, plus an MCP gateway usable from any compatible client
+- **vs Claude Cowork** — compare supported workflows, model choice and deployment options in the [comparison table](https://openworklabs.com/alternatives/claude-cowork)
 - **vs Codex** — general knowledge work on files (not only coding), model and provider agnostic
 - **vs ChatGPT Desktop** — agents act on your files and tools (MCP, plugins, skills) with guardrails; the setup is shareable and self-hostable
 
 ## FAQ
 
-### What is OpenWork?
-A free, open-source desktop app (macOS, Windows, Linux) for doing work with AI agents on your own files. Built on OpenCode; an open-source alternative to Claude Cowork and Codex.
-
-### Is OpenWork free?
-Yes — the desktop app is free and open source with bring-your-own keys. On OpenWork Cloud, the Free plan covers up to 5 users and Team is \\$10 per user/mo; self-hosting is free for organizations up to 5 users; Enterprise is custom.
-
-### Which models does it support?
-Any model OpenCode supports: OpenAI, Anthropic, Google, and more, across 50+ providers.
-
-### Does it send files to the cloud?
-No. Desktop mode keeps files on your computer; prompts go directly to your chosen LLM provider. Cloud workers are optional.
+${faqMarkdown(homeFaq)}
 
 ## For agents
 
@@ -86,7 +87,7 @@ const pricing = `# OpenWork pricing — free, team, and enterprise
 - Bring your own LLM keys, distributed to your team
 - CTA: [Start team plan](https://app.openworklabs.com/dashboard/billing)
 
-## Enterprise — Custom pricing
+## Enterprise — \\$25 / user / month
 
 - Everything in Team, including SSO
 - SCIM provisioning
@@ -96,7 +97,8 @@ const pricing = `# OpenWork pricing — free, team, and enterprise
 - Custom skill development and MCP consulting
 - Enterprise rollout support and custom commercial terms
 - Existing organizations already using SCIM or desktop policies keep full access (grandfathered)
-- CTA: [Talk to us](https://openworklabs.com/enterprise#book)
+- CTA: [Start Enterprise plan](https://app.openworklabs.com/dashboard/billing?plan=enterprise)
+- Annual contract or invoicing: [Talk to us](https://openworklabs.com/enterprise#book)
 
 Prices exclude taxes.
 `
@@ -118,9 +120,15 @@ A proposed 30-day evaluation starts with per-user installation and a small pilot
 - [Manage shadow AI](https://openworklabs.com/shadow-ai)
 - [AI governance and policy guide](https://openworklabs.com/ai-governance)
 
+## Enterprise questions
+
+${enterpriseFaq.map(({ question, answer }) => `### ${question}\n\n${answer}`).join("\n\n")}
+
 ## What Enterprise includes
 
-- SSO / SAML integration and SCIM provisioning
+- SSO starts on Team. Enterprise adds SCIM provisioning, role-based access and audit exports in CSV or NDJSON.
+- Grant models and connectors to teams or individuals. Gateway budgets warn or pause routed usage.
+- [Agent permissions](https://openworklabs.com/docs/cloud/share-with-your-team/agent-permissions) are rolling out on Enterprise with OpenCode v2. Set separate approval rules for commands and file edits.
 - Desktop policies and version controls — guardrails for providers, models, extensions, and app versions, enforced by the desktop app
 - Managed deployment — self-hosted in your environment or hosted by OpenWork
 - Custom skill development for your team's workflows
@@ -209,15 +217,14 @@ Each \`/download/<platform>\` URL redirects to the installer in the latest stabl
 
 const connect = `# OpenWork Connect
 
-> The MCP gateway for your whole org. Add a server or skill once, then share it with every teammate and agent through one URL.
+> Connectors give OpenWork access to authorized apps. Skills describe repeatable tasks. For example, a weekly update skill can read closed issues in Linear, add figures from Google Drive and ask before posting to Slack.
 
 - Org-level authentication, roles, allowlists, and audit apply to every call
 - Works in OpenWork and any MCP-compatible client
 - Free plan for up to 5 users
-- [Get started free](https://app.openworklabs.com?mode=sign-up)
-- [Read the docs](https://openworklabs.com/docs)
+- [Get the MCP link](https://openworklabs.com/connect#setup) · [Share with your team](https://openworklabs.com/connect#sharing)
 
-## Connect your agent
+## Optional: use OpenWork Connect in another AI assistant
 
 MCP server URL: \`https://api.openworklabs.com/mcp/agent\` (Streamable HTTP, OAuth sign-in).
 
@@ -231,7 +238,7 @@ MCP server URL: \`https://api.openworklabs.com/mcp/agent\` (Streamable HTTP, OAu
 
 const aiGateway = `# OpenWork AI Gateway
 
-> Add a model provider once, and everyone gets the right models. Admins connect providers in OpenWork Cloud, choose who can use each model, and set spend limits. Members pick a model and never handle a key.
+> Admins choose which models each team can use and set spend limits. Connect a provider directly or keep a compatible gateway such as LiteLLM. Members can switch models without reconnecting their apps.
 
 ## What it does
 
@@ -247,7 +254,7 @@ OpenAI, Anthropic, Google Gemini, Google Vertex AI (including Claude on Vertex),
 
 ## Set it up
 
-1. In the OpenWork Cloud dashboard, open \`AI Gateway\` > \`AI Providers\` > \`Add provider\`.
+1. [Add a provider](https://app.openworklabs.com/dashboard/ai-gateway/providers/new). In the OpenWork Cloud dashboard, open \`AI Gateway\` > \`AI Providers\` > \`Add provider\`.
 2. Choose who can use it: everyone, teams, or people, and all models or only some.
 3. Optional: under \`Who can use models\`, choose \`Only models you provide\`.
 4. On \`Limits\`, give a team or person a daily, weekly, or monthly amount.
@@ -276,7 +283,7 @@ OpenAI, Anthropic, Google Gemini, Google Vertex AI (including Claude on Vertex),
 
 const desktop = `# OpenWork Desktop
 
-> A free, open-source AI agent app for your own files, on macOS, Windows, and Linux. Any model. No account needed.
+> A free, open-source AI agent app for your own files, on macOS, Windows, and Linux. Choose a supported model. No OpenWork account needed.
 
 Do not run \`npx openwork\` or \`npm install openwork\`: the npm package named \`openwork\` is a different project.
 
@@ -326,9 +333,21 @@ Do not run \`npx openwork\` or \`npm install openwork\`: the npm package named \
 - [llms.txt](https://openworklabs.com/llms.txt)
 `
 
+const workbot = `# Workbot — Personal and proactive agents
+
+[Open Workbot](https://chat.openworklabs.com/) and sign in. Paste your notes and ask for next steps. No connected apps are needed for this first chat. Workbot has its own conversation and does not require the separate OpenWork Web add-on.
+
+- [Browser setup](https://openworklabs.com/docs/workbot/overview). Remote tasks on a linked computer require it to be online and the folder to be accessible.
+- [Ask in Slack](https://openworklabs.com/docs/slack/overview) where enabled.
+- [My bot](https://openworklabs.com/docs/workbot/my-bot) is rolling out. It can send meeting prep and reminders to a linked Slack account.
+- [Custom personal agents](https://openworklabs.com/docs/agents/overview) are in private alpha.
+`
+
 const cloud = `# OpenWork Cloud
 
-> Run OpenWork for your whole team from one dashboard. Share skills, connections, and models, manage members, and set policies. OpenWork Web opens the full app in a browser tab.
+> Manage the models, tools and skills people see in Desktop. Workbot is a browser assistant where enabled. OpenWork Web is a paid add-on for a hosted workspace.
+
+[Manage members](https://app.openworklabs.com/dashboard/members) → Add member. [Create a workspace](https://app.openworklabs.com/organization).
 
 ## What admins manage
 
@@ -377,6 +396,7 @@ export const agentMarkdown: Record<string, string> = {
   "/connect": connect,
   "/ai-gateway": aiGateway,
   "/desktop": desktop,
+  "/workbot": workbot,
   "/cloud": cloud,
   "/pricing": pricing,
   "/enterprise": enterprise,

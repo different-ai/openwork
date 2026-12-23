@@ -41,6 +41,8 @@ export const CapabilityUsageEventTable = mysqlTable("capability_usage_event", {
   connection_id: varchar("connection_id", { length: 64 }),
   source: varchar("source", { length: 32 }).$type<CapabilityUsageSource>().notNull().default("agent"),
   outcome: varchar("outcome", { length: 32 }).$type<CapabilityUsageOutcome>(),
+  tool_name: varchar("tool_name", { length: 128 }),
+  failure_reason: varchar("failure_reason", { length: 32 }),
   created_at: timestamp("created_at", { fsp: 3 }).notNull().defaultNow(),
 }, (table) => [
   index("capability_usage_created").on(table.created_at),
@@ -49,6 +51,27 @@ export const CapabilityUsageEventTable = mysqlTable("capability_usage_event", {
   index("capability_usage_member").on(table.organization_id, table.org_membership_id, table.created_at),
   index("capability_usage_connection").on(table.organization_id, table.kind, table.connection_id, table.created_at),
   index("capability_usage_plugin").on(table.organization_id, table.plugin_id, table.created_at),
+])
+
+/**
+ * Daily (UTC) connector call and error counts per tool and failure reason,
+ * across all organizations, kept after raw rows are rolled up. No
+ * organization or member: it measures tools, not people.
+ */
+export const CapabilityToolOutcomeDailyTable = mysqlTable("capability_tool_outcome_daily", {
+  id: denTypeIdColumn("capabilityUsageRollup", "id").notNull().primaryKey(),
+  bucket_start: timestamp("bucket_start", { fsp: 3 }).notNull(),
+  dimension_key: varchar("dimension_key", { length: 64 }).notNull(),
+  kind: varchar("kind", { length: 32 }).$type<CapabilityUsageKind>().notNull(),
+  tool_name: varchar("tool_name", { length: 128 }).notNull(),
+  failure_reason: varchar("failure_reason", { length: 32 }),
+  call_count: int("call_count").notNull().default(0),
+  error_count: int("error_count").notNull().default(0),
+  ...timestamps,
+}, (table) => [
+  uniqueIndex("capability_tool_outcome_daily_bucket_dimension").on(table.bucket_start, table.dimension_key),
+  index("capability_tool_outcome_daily_tool").on(table.tool_name, table.bucket_start),
+  index("capability_tool_outcome_daily_bucket").on(table.bucket_start),
 ])
 
 export const CapabilityUsageRollupLockTable = mysqlTable("capability_usage_rollup_lock", {

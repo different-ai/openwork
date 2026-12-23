@@ -54,25 +54,20 @@ function asStringList(value: unknown): string[] {
     : []
 }
 
-async function fetchModelsDevCatalog() {
-  const response = await fetch(MODELS_DEV_API_URL, {
-    signal: AbortSignal.timeout(10_000),
-    headers: {
-      Accept: "application/json",
-      "User-Agent": "OpenWork Den API",
-    },
-  })
+export function hasModelsDevPrice(cost: unknown): boolean {
+  return isRecord(cost) && [cost.input, cost.output].every((rate) => typeof rate === "number" && Number.isFinite(rate) && rate >= 0)
+}
 
-  if (!response.ok) {
-    throw new Error(`models.dev returned ${response.status}`)
-  }
+export function hasModelsDevPricing(providers: readonly ModelsDevProvider[]): boolean {
+  return providers.some(({ models }) => models.some(({ config }) => hasModelsDevPrice(config.cost)))
+}
 
-  const payload = await response.json()
+export function parseModelsDevCatalogProviders(payload: unknown): ModelsDevProvider[] {
   if (!isRecord(payload)) {
     throw new Error("models.dev returned an invalid payload")
   }
 
-  const providers = Object.entries(withMicrosoftFoundryProvider(withBedrockMantleProvider(payload)))
+  return Object.entries(withMicrosoftFoundryProvider(withBedrockMantleProvider(payload)))
     .map(([providerKey, rawProvider]) => {
       if (!isRecord(rawProvider)) {
         throw new Error("models.dev returned an invalid provider")
@@ -111,14 +106,22 @@ async function fetchModelsDevCatalog() {
       } satisfies ModelsDevProvider
     })
     .sort((left, right) => left.name.localeCompare(right.name))
+}
 
+async function fetchModelsDevCatalog() {
+  const response = await fetch(MODELS_DEV_API_URL, {
+    signal: AbortSignal.timeout(10_000),
+    headers: { Accept: "application/json", "User-Agent": "OpenWork Den API" },
+  })
+  if (!response.ok) throw new Error(`models.dev returned ${response.status}`)
+  const providers = parseModelsDevCatalogProviders(await response.json())
   const nextCache = {
     expiresAt: Date.now() + MODELS_DEV_CACHE_TTL_MS,
     providers,
     providersById: new Map(providers.map((provider) => [provider.id, provider])),
   }
 
-  modelsDevCache = nextCache
+  if (hasModelsDevPricing(providers)) modelsDevCache = nextCache
   return nextCache
 }
 

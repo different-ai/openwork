@@ -8,6 +8,17 @@ import { createRemoteComputerAdapter } from "./computer-remote.mjs";
 import { createX11Driver } from "./computer-x11-driver.mjs";
 import { browserEgressStatus, createCloudBrowser } from "./chromium.mjs";
 import { BrowserSecretError, createBrowserSecrets } from "./browser-secrets.mjs";
+import { createSiteLoginKey } from "./site-login-seal.mjs";
+
+const unavailableSiteLogins = () => ({ ok: false, code: "unavailable", error: "Website logins are not available on this computer." });
+const invalidSiteLogin = () => ({ ok: false, code: "invalid_login", error: "The website logins could not be saved for this conversation and site." });
+function siteLoginOrigin(origin) {
+  if (typeof origin !== "string") return false;
+  try {
+    const url = new URL(origin);
+    return url.protocol === "https:" && !url.port && url.origin === origin && !url.hostname.includes("*");
+  } catch { return false; }
+}
 
 const execute = promisify(execFile);
 const failure = (code, error) => Object.assign(new Error(error), { code });
@@ -39,7 +50,7 @@ function operationLimit(ms) {
  * Programs always run standard JavaScript under the same VM authority checks.
  */
 export async function createCloudComputer({ directory, display = ":99", enabled, machine, browserEndpoint, applications, onActivity = () => {}, privateBrowsing = false,
-  secretsEnabled = async () => false,
+  secretsEnabled = async () => false, siteLogins = false,
   // How long one operation may run, not counting the time it waits for the person's answer; and how long an approval
   // to enter a secret waits for that answer before it counts as declined.
   operationMs = 120_000, requestMs = 300_000 }) {
@@ -53,6 +64,10 @@ export async function createCloudComputer({ directory, display = ":99", enabled,
   // A secret names https websites only; loopback http is accepted where the operator's diagnostic browser may open
   // loopback pages at all.
   const secrets = createBrowserSecrets({ allowLoopbackHttp: privateBrowsing === true });
+  const enrolled = new Map();
+  const personSessions = new Set();
+  let siteLoginKey;
+  let siteLoginsOn = false;
   let secretsOn = false;
   let verifications = 0;
   let applied = 0;
@@ -101,7 +116,9 @@ export async function createCloudComputer({ directory, display = ":99", enabled,
   function approveSecret(sessionId, asked, signal) {
     return new Promise((resolve) => {
       const operation = current;
-      if (!secretsOn || closed || paused || !operation || operation.generation !== generation || owner !== sessionId || signal?.aborted || operation.signal.aborted) { resolve(false); return; }
+      if (closed || paused || !operation || operation.generation !== generation || owner !== sessionId || signal?.aborted || operation.signal.aborted) { resolve(false); return; }
+      if (siteLoginsOn && enrolled.get(sessionId)?.get(asked.secretRef) === asked.site) { resolve(true); return; }
+      if (!secretsOn) { resolve(false); return; }
       approvals.get(sessionId)?.settle(false);
       const resume = operation.limit.wait();
       const decline = () => pending.settle(false);
@@ -126,7 +143,7 @@ export async function createCloudComputer({ directory, display = ":99", enabled,
   }
   const browser = createCloudBrowser({ statePath: join(directory, "browser-tabs.json"), endpoint: browserEndpoint, privateBrowsing,
     enabled: () => !closed && !paused, assertActive,
-    secrets, secretsEnabled: () => secretsOn && !closed, approveSecret,
+    secrets, secretsEnabled: () => (secretsOn || enrolled.size > 0) && !closed, approveSecret,
     verifyEgress: async () => {
       const result = await browserEgressStatus(async (command, args) => {
         const result = await localMachine.run([command, ...args].map(quote).join(" "), 5000);
@@ -147,8 +164,16 @@ export async function createCloudComputer({ directory, display = ":99", enabled,
     if (turn > applied) {
       applied = turn;
       const on = allowed === true && handles && !closed;
-      // Turning off forgets every secret and placeholder; a verification that finds it still on changes nothing.
-      if (secretsOn && !on) { secrets.clear(); dismissApprovals(); }
+      siteLoginsOn = siteLogins === true && allowed === true && !closed;
+      if (!siteLoginsOn && enrolled.size > 0) { enrolled.clear(); if (!secretsOn) secrets.clear(); }
+      if (secretsOn && !on) {
+        if (enrolled.size === 0) secrets.clear();
+        else for (const sessionId of personSessions) {
+          for (const { secretRef } of secrets.list(sessionId)) if (!enrolled.get(sessionId)?.has(secretRef)) secrets.remove(sessionId, secretRef);
+        }
+        personSessions.clear();
+        dismissApprovals();
+      }
       secretsOn = on;
     }
     verified = allowed;
@@ -169,6 +194,22 @@ export async function createCloudComputer({ directory, display = ":99", enabled,
     if (!secretsOn) throw failure("feature_disabled", SECRETS_OFF);
   }
   const conversation = (sessionId) => typeof sessionId === "string" && sessionId.length > 0 && sessionId.length <= 256;
+  async function siteLoginsAvailable() {
+    if (siteLogins !== true || closed) return false;
+    try { await authorize(); return siteLoginsOn && !closed; } catch { return false; }
+  }
+  function forgetSiteLogins(sessionId, origin) {
+    const owned = enrolled.get(sessionId);
+    if (!owned) return [];
+    const removed = [];
+    for (const [secretRef, site] of owned) {
+      if (origin !== undefined && site !== origin) continue;
+      if (secrets.remove(sessionId, secretRef)) removed.push(secretRef);
+      owned.delete(secretRef);
+    }
+    if (owned.size === 0) enrolled.delete(sessionId);
+    return removed;
+  }
   async function halt() {
     generation++; current?.controller.abort(); dismissApprovals(); browser.pause(); browser.invalidate();
     if (owner) await control.halt({ sessionId: owner });
@@ -240,6 +281,47 @@ export async function createCloudComputer({ directory, display = ":99", enabled,
         return result;
       } finally { limit?.end(); busy = false; current = null; onActivity(); }
     },
+    siteLogins: {
+      async key() {
+        if (!await siteLoginsAvailable()) return unavailableSiteLogins();
+        try { return { ok: true, publicKey: (siteLoginKey ??= createSiteLoginKey()).publicKey }; }
+        catch { return unavailableSiteLogins(); }
+      },
+      async enroll(input) {
+        if (!await siteLoginsAvailable()) return unavailableSiteLogins();
+        const added = [];
+        let sessionId;
+        try {
+          sessionId = input?.sessionId;
+          if (!conversation(sessionId) || !siteLoginKey) return invalidSiteLogin();
+          const { sessionId: recipient, origin, expiresAt, logins } = siteLoginKey.open(input.sealed);
+          if (recipient !== sessionId || expiresAt <= Date.now() || !siteLoginOrigin(origin)) return invalidSiteLogin();
+          forgetSiteLogins(sessionId, origin);
+          const metadata = [origin, ...logins.flatMap(({ name, username, label }) => [name, username, label])];
+          if (logins.some(({ value }) => metadata.some((field) => field.includes(value)))) return invalidSiteLogin();
+          for (const { value, name, username, label, version } of logins) {
+            const secret = secrets.add({ sessionId, label, kind: "password", origins: [origin], value });
+            added.push({ secretRef: secret.secretRef, label: secret.label, kind: "password", name, username, version });
+          }
+          const owned = enrolled.get(sessionId) ?? new Map();
+          for (const { secretRef } of added) owned.set(secretRef, origin);
+          enrolled.set(sessionId, owned);
+          return { ok: true, origin, secrets: added };
+        } catch {
+          for (const { secretRef } of added) secrets.remove(sessionId, secretRef);
+          return invalidSiteLogin();
+        }
+      },
+      async forget(input) {
+        if (!await siteLoginsAvailable()) return unavailableSiteLogins();
+        try {
+          const { sessionId, origin } = input;
+          if (!conversation(sessionId) || origin !== undefined && !siteLoginOrigin(origin)) return invalidSiteLogin();
+          const secretRefs = forgetSiteLogins(sessionId, origin);
+          return { ok: true, removed: secretRefs.length, secretRefs };
+        } catch { return invalidSiteLogin(); }
+      },
+    },
     // The person's side of secret handles. None of these waits for `busy`: a secret is added and an approval is
     // answered while the operation that asked is still running.
     secrets: {
@@ -249,10 +331,18 @@ export async function createCloudComputer({ directory, display = ":99", enabled,
         try { await assertSecrets(); } catch { return { ok: false, code: "feature_disabled", error: SECRETS_OFF }; }
         try {
           if (!conversation(input?.sessionId)) throw new BrowserSecretError("invalid_secret", "A secret belongs to one conversation. Open a conversation first.");
-          return { ok: true, secret: secrets.add({ sessionId: input.sessionId, label: input.label, kind: input.kind, origins: input.origins, value: input.value }) };
+          const secret = secrets.add({ sessionId: input.sessionId, label: input.label, kind: input.kind, origins: input.origins, value: input.value });
+          if (siteLogins === true) personSessions.add(input.sessionId);
+          return { ok: true, secret };
         } catch (error) { return { ok: false, code: "invalid_secret", error: error instanceof BrowserSecretError ? error.message : "The secret could not be saved." }; }
       },
-      async remove(sessionId, secretRef) { await assertSecrets(); return conversation(sessionId) && typeof secretRef === "string" && secrets.remove(sessionId, secretRef); },
+      async remove(sessionId, secretRef) {
+        await assertSecrets();
+        if (!conversation(sessionId) || typeof secretRef !== "string" || !secrets.remove(sessionId, secretRef)) return false;
+        const owned = enrolled.get(sessionId);
+        if (owned?.delete(secretRef) && owned.size === 0) enrolled.delete(sessionId);
+        return true;
+      },
     },
     /** The open approval to enter a secret in this conversation, as the chat shows it; null when there is none. */
     async request(sessionId) {
@@ -324,6 +414,7 @@ export async function createCloudComputer({ directory, display = ":99", enabled,
     },
     async close() {
       closed = true; clearInterval(authorityTimer);
+      siteLoginKey = undefined; siteLoginsOn = false; enrolled.clear(); personSessions.clear();
       secretsOn = false; dismissApprovals(); secrets.clear();
       await halt(); browser.close(); await control.reset(true);
     },

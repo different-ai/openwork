@@ -71,6 +71,7 @@ function parseQuery<T>(schema: z.ZodType<T>, c: AuditRouteContext): T {
 const AUDIT_ENTERPRISE_REQUIRED_BODY = {
   error: "enterprise_plan_required",
   feature: "auditLogs",
+  plan: "enterprise",
   message: "Audit logs requires an Enterprise plan or explicit self-hosted installation entitlement.",
 } as const
 
