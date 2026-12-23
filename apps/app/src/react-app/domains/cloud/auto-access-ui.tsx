@@ -20,6 +20,7 @@ import { beginRejectedTurnRecovery, claimRejectedTurnRecovery, type RejectedTurn
 import { suspendRejectedQueueForSignIn } from "../session/sync/rejected-turn";
 import { useUpdateCheckRequestStore } from "../settings/state/update-check-request";
 import { useCloudSignIn, type CloudSignInRequest } from "./sign-in-return";
+import { currentLocale } from "@/i18n";
 
 export function AutoRejectedTurnRecoveryBridge() {
   const auth = useDenAuth();
@@ -168,7 +169,7 @@ function FreeAutoLimitCard({ wall, sessionId, workspaceId, recovery, onRetry }: 
   const back = autoResetPhrase(wall.resetsAt);
   return <div data-testid="auto-access-wall" data-state={wall.state}>
     <UsageLimitCard testId="usage-limit-card" kind="free_auto" title="You’ve used OpenWork Free for now" onRetry={onRetry}
-      reset={back && wall.resetsAt ? <time dateTime={wall.resetsAt} title={new Date(wall.resetsAt).toLocaleString()}>Back {back}</time> : null}
+      reset={back && wall.resetsAt ? <time dateTime={wall.resetsAt} title={new Date(wall.resetsAt).toLocaleString(currentLocale())}>Back {back}</time> : null}
       actions={<UsageLimitActions actions={usageLimitActions("free_auto", viewer)} onAction={(id) => navigate(id, () => openAutoSignIn(recovery, signIn, { workspaceId, sessionId }))} />} />
   </div>;
 }
