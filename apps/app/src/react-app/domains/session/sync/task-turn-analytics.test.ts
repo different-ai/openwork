@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
+import type { ComposerDraft } from "@/app/types";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 
 const ownedDom = typeof window === "undefined";
@@ -25,7 +26,7 @@ test("a bodyless rejection remains a rejection and captures only the HTTP status
   };
   try {
     const turn = trackTaskTurn({ baseUrl, sessionId, origin: "composer", textLength: 14, model,
-      draft: { messageId, text: "private prompt", parts: [], attachments: [] } });
+      draft: { mode: "prompt", messageId, text: "private prompt", parts: [], attachments: [] } });
     const result = await turn.send(() => client.session.promptAsync({ sessionID: sessionId, messageID: messageId, parts: [] }));
     assert.ok(result.error);
     turn.reject(new Error("private error"));
@@ -43,7 +44,7 @@ test("uncertain acceptance is observed without reissuing the prompt", async () =
   const sessionId = "uncertain-acceptance";
   const messageId = "uncertain-message";
   const turn = trackTaskTurn({ baseUrl, sessionId, origin: "composer", textLength: 0,
-    draft: { messageId, text: "", parts: [], attachments: [] } });
+    draft: { mode: "prompt", messageId, text: "", parts: [], attachments: [] } });
   const originalFetch = globalThis.fetch;
   let posts = 0;
   globalThis.fetch = async (input) => {
@@ -138,4 +139,23 @@ test("a real session.error during desktop Stop yields stopped rather than errore
     dispose();
     globalThis.fetch = fetch;
   }
+});
+
+test("inbox upload failures retain only the attachment stage and safe status", async () => {
+  const { draftToParts } = await import("./draft-parts");
+  const { OpenworkServerError } = await import("@/app/lib/openwork-server");
+  const file = new File(["private bytes"], "private.txt", { type: "text/plain" });
+  const draft: ComposerDraft = { mode: "prompt", messageId: "upload-message", text: "private question", parts: [], attachments: [
+    { id: "file", file, name: file.name, size: file.size, kind: "file", mimeType: file.type },
+  ] };
+  const sessionId = "inbox-upload";
+  const turn = trackTaskTurn({ baseUrl: "http://127.0.0.1:9", sessionId, origin: "composer", draft, textLength: draft.text.length });
+  const client = { uploadInbox: async () => { throw new OpenworkServerError(507, "insufficient_storage", "private path"); } };
+  await assert.rejects(draftToParts(draft, "C:/workspace", sessionId, { workspaceId: "ws", client }), (error) => {
+    turn.reject(error);
+    return true;
+  });
+  const failure = globalThis.__openwork?.events(200).findLast(({ name }) => name === "analytics.task_send_failed");
+  assert.partialDeepStrictEqual(failure?.data, { failure_stage: "preparation", reason: "attachment_upload_failed", http_status: 507 });
+  assert.doesNotMatch(JSON.stringify(failure?.data), /private/);
 });

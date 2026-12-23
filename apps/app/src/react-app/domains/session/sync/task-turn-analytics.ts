@@ -1,3 +1,4 @@
+import { AttachmentUploadError } from "./attachment-upload-error";
 import { captureTaskTurnEvent, captureOnboardingEvent, isAnalyticsEnabled, taskRunQuality } from "@/app/lib/analytics";
 import { createPromptMessageID, isPromptAdmissionUnknown } from "@/app/lib/opencode";
 import type { ComposerDraft, ModelRef } from "@/app/types";
@@ -99,6 +100,14 @@ export function trackTaskTurn(input: {
     reject(error: unknown, kind?: OpencodeSessionErrorKind, selected?: ModelRef) {
       if (isPromptAdmissionUnknown(error)) {
         taskTurns.admissionUnknown(turnId, error.timedOut);
+        return;
+      }
+      if (!requested && error instanceof AttachmentUploadError) {
+        const status = error.status;
+        taskTurns.reject(turnId, "preparation", {
+          reason: "attachment_upload_failed",
+          http_status: status && Number.isInteger(status) && status >= 400 && status <= 599 ? status : null,
+        });
         return;
       }
       let structured = rejection?.error ?? error;

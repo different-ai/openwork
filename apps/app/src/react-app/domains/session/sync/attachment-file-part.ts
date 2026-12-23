@@ -5,6 +5,7 @@ import { markFeatureUsed } from "@/app/lib/den";
 import type { OpenworkServerClient } from "@/app/lib/openwork-server";
 import { canAnalyzeRecording, recordingFindings, type MediaAnalysisModel } from "./media-understanding";
 import { attachmentNoteText } from "../../../../app/lib/v2-prompt-context";
+import { AttachmentUploadError } from "./attachment-upload-error";
 import { compressImageFile } from "./image-compression";
 import { joinWorkspaceRelativePath, toFileUrl } from "./prompt-file-parts";
 import { WORKSPACE_INBOX_ROOT } from "@/components/ui/file-actions/chat-attachment-url";
@@ -367,17 +368,18 @@ export async function composerAttachmentsToWorkspaceFileParts(input: {
     try {
       result = await input.endpoint.client.uploadInbox(workspaceId, file, { path: inboxPath });
     } catch (error) {
-      throw new Error(uploadErrorMessage(metadata.filename, error));
+      const status = error instanceof Error && "status" in error && typeof error.status === "number" ? error.status : undefined;
+      throw new AttachmentUploadError(uploadErrorMessage(metadata.filename, error), status);
     }
 
     if (result.ok === false) {
-      throw new Error(`Failed to copy attachment "${metadata.filename}" into this worker workspace: upload was rejected`);
+      throw new AttachmentUploadError(`Failed to copy attachment "${metadata.filename}" into this worker workspace: upload was rejected`);
     }
     if (!result.path.trim()) {
-      throw new Error(`Failed to copy attachment "${metadata.filename}" into this worker workspace: upload did not return a path`);
+      throw new AttachmentUploadError(`Failed to copy attachment "${metadata.filename}" into this worker workspace: upload did not return a path`);
     }
     if (result.bytes !== file.size) {
-      throw new Error(`Failed to copy attachment "${metadata.filename}" into this worker workspace: expected ${file.size} bytes, wrote ${result.bytes}`);
+      throw new AttachmentUploadError(`Failed to copy attachment "${metadata.filename}" into this worker workspace: expected ${file.size} bytes, wrote ${result.bytes}`);
     }
 
     const workspacePath = workspaceInboxPath(result.path);

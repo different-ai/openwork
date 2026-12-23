@@ -66,3 +66,11 @@ test("a workspace with neither a server client nor inline delivery still refuses
     .rejects.toThrow("Workspace endpoint is unavailable; attachments could not be copied for tool access.");
   expect(fetched).not.toHaveBeenCalled();
 });
+
+test("an inbox failure is identified as attachment preparation without exposing the filename", async () => {
+  const { firstSubmitErrorReason } = await import("../src/react-app/domains/session/sync/first-submit-error");
+  const client = { uploadInbox: async () => { throw new Error("workspace rejected the file"); } };
+  const error = await draftToParts(draft(), "C:\\work", sessionID, { client, workspaceId: "ws" }).catch((cause: unknown) => cause);
+  expect(error).toBeInstanceOf(Error);
+  expect(firstSubmitErrorReason(error)).toBe("attachment");
+});
