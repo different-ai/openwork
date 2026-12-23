@@ -608,7 +608,6 @@ export async function repairExternalMcpIssuerConfiguration(input: {
   expectedIdentityBinding: string
   expectedIssuer: string
   replacementIssuer: string
-  allowCredentialInvalidation: boolean
 }): Promise<RepairExternalMcpOAuthIssuerResult> {
   return db.transaction(async (tx) => {
     const rows = await tx
@@ -649,7 +648,7 @@ export async function repairExternalMcpIssuerConfiguration(input: {
       || connection.pendingCodeVerifier
       || connection.connectedAt,
     )
-    if (!input.allowCredentialInvalidation && (sharedCredentialPresent || accounts.length > 0)) {
+    if (sharedCredentialPresent || accounts.length > 0) {
       if (!connection.oauthIssuerReviewRequiredAt) {
         const updatedAt = new Date(Math.max(Date.now(), connection.updatedAt.getTime() + 1))
         await tx

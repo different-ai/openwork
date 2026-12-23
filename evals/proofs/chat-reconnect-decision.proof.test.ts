@@ -47,6 +47,51 @@ test("a sign-in that stopped working can be fixed or skipped from the chat", asy
     await signIn("Reconnect Notion", world.turns.reconnect.reply);
   });
 
+  let previousSignIn: string | null;
+  let signInsBefore: number;
+  let reconnectClickedAt: string;
+  await step("before: a saved sign-in is rejected and the chat offers Reconnect", async () => {
+    previousSignIn = await world.connectedAt();
+    const rejectedBefore = world.staleTokenRejections();
+    await world.rejectSavedToken();
+    const offered = await ask(world.turns.staleToken);
+    const rejections = world.staleTokenRejections() - rejectedBefore;
+    const kept = previousSignIn !== null && await world.connectedAt() === previousSignIn;
+    evidence.recordAssertionEvidence("The provider rejects the saved token but it is still in Den", `Plain HTTP 403 responses with no challenge: ${rejections}; original sign-in still saved: ${kept}; card: ${offered.join(", ")}.`, rejections > 0 && kept && offered.join() === "Skip,Reconnect Notion");
+    await user.screenshot();
+    expect(rejections).toBeGreaterThan(0);
+    expect(kept).toBe(true);
+    expect(offered).toEqual(["Skip", "Reconnect Notion"]);
+  });
+
+  await step("when: Reconnect opens a fresh browser sign-in", async () => {
+    signInsBefore = await world.signIns();
+    reconnectClickedAt = new Date().toISOString();
+    await user.click({ role: "button", text: "Reconnect Notion" });
+    const waiting = "Finish signing in to Notion in your browser";
+    const failed = "Notion sign-in didn't finish";
+    const status = await probe.eventually(async () => (await probe.dom(`${CARD} p`)).elements[0]?.text, {
+      within: WAIT_MS, label: "the card finishes opening the browser sign-in", until: text => text === waiting || text === failed,
+    });
+    const kept = await world.connectedAt() === previousSignIn;
+    evidence.recordAssertionEvidence("The previous account stays saved while the new sign-in is open", `Card: ${status}; original sign-in still saved: ${kept}.`, status === waiting && kept);
+    await user.screenshot();
+    expect(status).toBe(waiting);
+    expect(kept).toBe(true);
+  });
+
+  await step("after: the new sign-in is saved and the task continues", async () => {
+    await world.signedInSince(reconnectClickedAt);
+    await world.returnToOpenWork();
+    await user.see({ text: world.turns.staleToken.reply }, { timeoutMs: WAIT_MS });
+    const signInsAfter = await world.signIns();
+    const connected = await world.notionSignedIn();
+    evidence.recordAssertionEvidence("Exactly one new provider sign-in completed", `Provider sign-in pages opened: ${signInsBefore} → ${signInsAfter}; account connected: ${connected}.`, signInsAfter === signInsBefore + 1 && connected);
+    await user.screenshot();
+    expect(signInsAfter).toBe(signInsBefore + 1);
+    expect(connected).toBe(true);
+  });
+
   await step("when: it stops working again, Skip continues without another sign-in", async () => {
     await world.expireSignIn();
     expect(await ask(world.turns.skip)).toEqual(["Skip", "Reconnect Notion"]);

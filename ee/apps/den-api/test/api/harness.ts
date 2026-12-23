@@ -333,7 +333,9 @@ export async function startFakeOAuthMcpServer(options: { responseIssuer?: boolea
   const scopesSupported = options.challengeScopes ?? ["mcp:read"]
   const requests: { method: string; path: string }[] = []
   let refusal: { status: number; body: Json } | null = null
+  let includeRefreshToken = true
   const issued = new Set<string>()
+  const expired = new Set<string>()
   const codes = new Set<string>()
   let counter = 0
   let issuer = ""
@@ -389,11 +391,12 @@ export async function startFakeOAuthMcpServer(options: { responseIssuer?: boolea
       counter += 1
       const token = `fake-access-${counter}`
       issued.add(token)
-      json(response, 200, { access_token: token, token_type: "Bearer", expires_in: 3600, refresh_token: `fake-refresh-${counter}`, scope: "mcp:read" })
+      json(response, 200, { access_token: token, token_type: "Bearer", expires_in: 3600, ...(includeRefreshToken ? { refresh_token: `fake-refresh-${counter}` } : {}), scope: "mcp:read" })
       return
     }
     if (url.pathname === "/mcp") {
       const bearer = (request.headers.authorization ?? "").replace(/^Bearer /, "")
+      if (expired.has(bearer)) return json(response, 403, { error: "API token has expired or the request contains an invalid API token" })
       if (!issued.has(bearer)) {
         const scope = options.challengeScopes ? `, scope="${options.challengeScopes.join(" ")}"` : ""
         response.writeHead(401, { "www-authenticate": `Bearer resource_metadata="${issuer}/.well-known/oauth-protected-resource"${scope}` }).end()
@@ -422,6 +425,13 @@ export async function startFakeOAuthMcpServer(options: { responseIssuer?: boolea
     requests,
     refuseMcp(answer: { status: number; body: Json } | null) {
       refusal = answer
+    },
+    expireAccessToken(token: string) {
+      if (!issued.has(token)) throw new Error("fake server did not issue this token")
+      expired.add(token)
+    },
+    omitRefreshToken() {
+      includeRefreshToken = false
     },
   }
 }

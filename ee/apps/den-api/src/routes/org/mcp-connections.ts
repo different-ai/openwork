@@ -34,6 +34,8 @@ import { attributeOAuthCallbackMember } from "../../audit/request-capture.js"
 import { cache, type CachedOrgMember } from "../../cache.js"
 import { latestConfigObjectVersions } from "../../config-object-versions.js"
 import { db } from "../../db.js"
+import { loadPermissionSubject, resolveMemberPermissions } from "../../permissions/resolve.js"
+import { withPrimaryReads } from "../../read-routing.js"
 import { requestReadFor } from "../../request-reads.js"
 import { env } from "../../env.js"
 import { recordWorkbotConnection } from "../../workbot/telemetry.js"
@@ -540,6 +542,7 @@ const connectionResponseSchema = z.object({
   createdAt: z.string().datetime().optional(),
   updatedAt: z.string().datetime().optional(),
   connectedForMe: z.boolean(),
+  reauthorizeSupported: z.boolean().describe("Starting a sign-in never clears or reuses the saved one."),
   needsReconnect: z.boolean().optional(),
   credentialHealth: z.enum(["unknown", "ready", "reconnect_required"]).optional(),
   credentialHealthReason: z.enum([
@@ -1348,6 +1351,7 @@ async function toConnectionResponse(
   options: {
     callerOrgMembershipId: DenTypeId<"member">
     callerCanRemoveAnyConnection?: boolean
+    connectedAtForCaller?: boolean
     createdByName?: string | null
     includeAccess: boolean
     includeManualOAuthEndpoints?: boolean
@@ -1382,14 +1386,15 @@ async function toConnectionResponse(
     readinessCheck = account?.readinessCheck ?? null
     fingerprint = readinessFingerprint(row, account)
     grantedScopes = account?.scopes ?? []
+    const callerConnectedAt = account?.accessToken ? account.connectedAt : null
     if (options.includeAccess) {
       const accountState = reads.accountStates.get(row.id) ?? { connected: false, connectedAt: null, connectedMemberIds: [] }
       connected = accountState.connected
-      connectedAt = accountState.connectedAt
+      connectedAt = options.connectedAtForCaller ? callerConnectedAt : accountState.connectedAt
       connectedMemberIds = accountState.connectedMemberIds
     } else {
       connected = connectedForMe
-      connectedAt = account?.accessToken ? account.connectedAt : null
+      connectedAt = callerConnectedAt
     }
   }
 
@@ -1460,6 +1465,7 @@ async function toConnectionResponse(
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     connectedForMe,
+    reauthorizeSupported: true,
     needsReconnect,
     credentialHealth: callerCredentialHealth?.status ?? "unknown",
     credentialHealthReason: callerCredentialHealth?.reason ?? null,
@@ -1510,6 +1516,7 @@ export type MemberUsableConnectionFacts = {
   connected: boolean
   connectedAt: string | null
   connectedForMe: boolean
+  reauthorizeSupported: boolean
   needsReconnect: boolean
   authPolicyConfirmed?: boolean
   authTypeMismatch?: boolean
@@ -1552,6 +1559,7 @@ async function loadMemberUsableConnectionFacts(input: {
   const connections = await Promise.all(rows.map((row) =>
     toConnectionResponse(row, {
       callerOrgMembershipId: member.id,
+      connectedAtForCaller: true,
       createdByName: resolveCreatorName(members, row.createdByOrgMembershipId),
       includeAccess: includeAccess(row),
       requiredBy: provenance.requiredBy.get(row.id) ?? [],
@@ -1559,7 +1567,7 @@ async function loadMemberUsableConnectionFacts(input: {
       requiredAuthTypes: provenance.requiredAuthTypes.get(row.id) ?? new Set(),
       reads,
     })))
-  return [...nativeEntries, ...connections]
+  return [...nativeEntries.map((entry) => ({ ...entry, reauthorizeSupported: true })), ...connections]
 }
 
 function invalidMcpOAuthCallback(message: string): Response {
@@ -1658,7 +1666,7 @@ async function completeExternalMcpOAuthCallback(
       organizationId: statePayload.organizationId,
       connectionId,
     }, db.$primary),
-    loadOAuthCallbackStarter({ organizationId: statePayload.organizationId, orgMembershipId: statePayload.orgMembershipId }),
+    withPrimaryReads(() => loadOAuthCallbackStarter({ organizationId: statePayload.organizationId, orgMembershipId: statePayload.orgMembershipId })),
   ])
   if (!connection || !starter) {
     return invalidMcpOAuthCallback("Unknown authorization transaction.")
@@ -1667,6 +1675,34 @@ async function completeExternalMcpOAuthCallback(
     return invalidMcpOAuthCallback("Native provider connectors do not use the external MCP OAuth callback.")
   }
   const completionPage = (result: Parameters<typeof connectCallbackPage>[0]) => connectCallbackPage({ ...result, serviceUrl: connection.url }, workbotCallbackReturn(statePayload.workbotReturn, statePayload.providerId))
+  const member = connection.credentialMode === "per_member"
+    ? { orgMembershipId: statePayload.orgMembershipId }
+    : undefined
+  const abandonAuthorization = statePayload.version === 2
+    ? abandonExternalMcpAuth
+    : abandonLegacyExternalMcpAuth
+  const accessDenied = async () => {
+    try {
+      if (statePayload.version === 2) await abandonAuthorization(connection, state, member, input.requestId)
+    } catch (error) {
+      logger.error("external_mcp_connect_callback_access_cleanup_failed", {
+        connection_id: connection.id,
+        organization_id: statePayload.organizationId,
+        ...externalMcpDiagnosticForLog(error, input.requestId, "AUTH_USER_OR_WORKLOAD"),
+      })
+    }
+    return mcpOAuthCallbackHtml(completionPage({
+      ok: false,
+      name: connection.name,
+      message: "You no longer have permission to connect this account. Ask your workspace admin for access, then start the sign-in again.",
+    }), 403)
+  }
+  if (statePayload.binding === undefined
+    || (statePayload.binding !== externalMcpIdentityBinding(connection)
+      && !matchesLegacyExternalMcpOAuthStateIdentityBinding(connection, statePayload.binding))
+    || callbackMode !== (connection.oauthConfiguration?.callbackMode ?? "legacy-v1")) {
+    return invalidMcpOAuthCallback("This connection changed after authorization started. Start the connection flow again.")
+  }
   const code = url.searchParams.get("code")
   const starterCheck = checkOAuthCallbackStarter({
     starterUserId: starter.userId,
@@ -1730,11 +1766,7 @@ async function completeExternalMcpOAuthCallback(
       || !Array.isArray(discovery.resourceMetadata.authorization_servers)
       || discovery.resourceMetadata.authorization_servers.length <= 1)
   if (
-    (statePayload.binding === undefined
-      || (statePayload.binding !== externalMcpIdentityBinding(connection)
-        && !matchesLegacyExternalMcpOAuthStateIdentityBinding(connection, statePayload.binding)))
-    || callbackMode !== (connection.oauthConfiguration?.callbackMode ?? "legacy-v1")
-    || (statePayload.version === 2
+    (statePayload.version === 2
       && (statePayload.authorizationServerIssuer ?? null)
         !== configuredIssuer
       && !autoSelectedIssuer)
@@ -1745,12 +1777,6 @@ async function completeExternalMcpOAuthCallback(
     return invalidMcpOAuthCallback("This connection changed after authorization started. Start the connection flow again.")
   }
 
-  const member = connection.credentialMode === "per_member"
-    ? { orgMembershipId: statePayload.orgMembershipId }
-    : undefined
-  const abandonAuthorization = statePayload.version === 2
-    ? abandonExternalMcpAuth
-    : abandonLegacyExternalMcpAuth
   const completeAuthorization = statePayload.version === 2
     ? completeExternalMcpAuth
     : completeLegacyExternalMcpAuth
@@ -1849,6 +1875,20 @@ async function completeExternalMcpOAuthCallback(
     }
     return invalidMcpOAuthCallback("Missing authorization code.")
   }
+  const canComplete = await withPrimaryReads(async () => {
+    const subject = await loadPermissionSubject({ organizationId: connection.organizationId, memberId: starter.memberId })
+    if (!subject) return false
+    const teamIds = subject.teams.map((team) => normalizeDenTypeId("team", team.id))
+    const permissions = await resolveMemberPermissions({
+      ...subject,
+      adminTeamIds: subject.adminTeams.map((team) => team.id),
+      teamIds,
+    })
+    if (permissions.has("connections.manage")) return true
+    if (connection.credentialMode === "shared") return false
+    return memberCanUseExternalMcpConnection({ connectionId: connection.id, orgMembershipId: subject.memberId, teamIds })
+  })
+  if (!canComplete) return accessDenied()
   try {
     await completeAuthorization(
       connection,
@@ -4160,7 +4200,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
         return c.json({ status: "needs_auth", authorizeUrl: started.authorizeUrl })
       }
 
-      let issuerRepairRequiresAdmin = false
+      let issuerRepairHasCredentials = false
       try {
         const member = connection.credentialMode === "per_member"
           ? { orgMembershipId: payload.currentMember.id }
@@ -4199,6 +4239,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
             signedState,
             member,
             c.get("requestId"),
+            { reauthorize: true },
           )
           return {
             result,
@@ -4274,10 +4315,9 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
             expectedIdentityBinding: externalMcpIdentityBinding(connection),
             expectedIssuer: configuredIssuer,
             replacementIssuer,
-            allowCredentialInvalidation: callerIsAdmin,
           })
           if (repair.status === "credentials_present") {
-            issuerRepairRequiresAdmin = true
+            issuerRepairHasCredentials = true
             throw error
           }
           if (repair.status === "repaired" || repair.status === "unchanged") {
@@ -4360,8 +4400,8 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
         if (diagnostic.code === "MCP_OAUTH_ISSUER_MISMATCH") {
           return c.json({
             error: "mcp_oauth_issuer_mismatch",
-            message: issuerRepairRequiresAdmin
-              ? "This connection's OAuth issuer changed and existing credentials must be cleared. Ask a workspace admin to reconnect it."
+            message: issuerRepairHasCredentials
+              ? "This connection's OAuth issuer changed. A workspace admin can review it under Settings → Authorization server selection."
               : diagnostic.message,
             diagnostic,
           }, 409)
@@ -4389,7 +4429,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
       responses: {
         200: htmlResponse("Connected, or a confirmation page naming the account before anything is exchanged."),
         400: jsonResponse("Missing or invalid code/state.", invalidRequestSchema),
-        403: htmlResponse("The browser is signed in to OpenWork as a different account than the one that started the connection."),
+        403: htmlResponse("The browser is signed in to a different OpenWork account, or the person who started sign-in no longer has permission to connect."),
       },
     }),
     publicRoute,
@@ -4459,7 +4499,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
       responses: {
         200: htmlResponse("Connected, or a confirmation page naming the account before anything is exchanged."),
         400: jsonResponse("Missing or invalid code/state.", invalidRequestSchema),
-        403: htmlResponse("The browser is signed in to OpenWork as a different account than the one that started the connection."),
+        403: htmlResponse("The browser is signed in to a different OpenWork account, or the person who started sign-in no longer has permission to connect."),
       },
     }),
     publicRoute,

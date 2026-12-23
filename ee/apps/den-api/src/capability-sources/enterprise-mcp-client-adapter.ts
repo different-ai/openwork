@@ -122,6 +122,10 @@ function diagnosticSink(tracker: ExternalMcpDiagnosticTracker) {
       return
     }
     if (event.outcome === "failed") {
+      if (event.httpStatus !== undefined) {
+        if (tracker.activePhase !== phase) tracker.begin(phase)
+        tracker.recordHttpStatus(event.httpStatus)
+      }
       return
     }
     if (event.kind === "operation" && (
@@ -301,6 +305,7 @@ export async function connectExternalMcp(
   signedState?: string,
   member?: ExternalMcpMemberContext,
   diagnosticReferenceId?: string,
+  options?: { reauthorize?: boolean },
 ): Promise<ExternalMcpConnectResult> {
   return runEnterpriseMcpOperation({
     connection,
@@ -310,6 +315,7 @@ export async function connectExternalMcp(
       connection,
       redirectUri,
       authorizationId: signedState,
+      reauthorize: options?.reauthorize,
     }),
   })
 }
