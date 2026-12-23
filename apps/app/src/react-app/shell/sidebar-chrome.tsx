@@ -1,20 +1,15 @@
 /** @jsxImportSource react */
 import { ArrowLeft, ArrowRight, Search, SquarePen } from "lucide-react";
-import { resolveExtensionIconSrc } from "../../../design-system/extension-icon-src";
+import { resolveExtensionIconSrc } from "../design-system/extension-icon-src";
 import { SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { Button } from "@/components/ui/button";
 import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { isMacPlatform } from "@/app/utils";
 import { t } from "@/i18n";
-import { NotificationBell } from "../../../shell/notification-center";
-import { useShellConfig } from "../../../shell/shell-config";
-
-export type ConversationHistoryControls = {
-  canGoBack: boolean;
-  canGoForward: boolean;
-  onNavigate: (direction: "back" | "forward") => void;
-};
+import { NotificationBell } from "./notification-center";
+import { useShellConfig } from "./shell-config";
+import { useViewHistory, type HistoryControls } from "./view-history";
 
 export function SidebarBrand({ name }: { name: string }) {
   return <div data-sidebar-brand className="flex h-11 min-w-0 flex-1 items-center gap-1.5 pl-4 pr-1">
@@ -58,25 +53,31 @@ export function SidebarToggle({ surface }: { surface: "sidebar" | "main" }) {
   );
 }
 
-export function SidebarTitlebar({ history }: { history?: ConversationHistoryControls }) {
+export function SidebarTitlebar({ history }: { history?: HistoryControls }) {
+  const views = useViewHistory();
   return (
     <div data-sidebar-titlebar className="window-titlebar mac-window-controls-inset flex shrink-0 items-center gap-1 px-2 titlebar-drag">
       <SidebarToggle surface="sidebar" />
-      {history ? (
-        <div className="ml-auto flex gap-0.5 titlebar-no-drag" role="group" aria-label="Conversation history controls">
+      <HistoryArrows history={history ?? views} />
+    </div>
+  );
+}
+
+export function HistoryArrows({ history }: { history?: HistoryControls }) {
+  if (!history) return null;
+  return (
+        <div className="ml-auto flex shrink-0 gap-0.5 titlebar-no-drag" role="group" aria-label="Navigation history">
           <Button variant="ghost" size="icon-sm" className="rounded-lg text-muted-foreground transition-colors hover:bg-muted"
-            aria-label="Back in conversation history" title="Back in conversation history"
+            aria-label={t("common.back")} title={t("common.back")}
             data-conversation-history-control="back" disabled={!history.canGoBack} onClick={() => history.onNavigate("back")}>
             <ArrowLeft strokeWidth={1.5} />
           </Button>
           <Button variant="ghost" size="icon-sm" className="rounded-lg text-muted-foreground transition-colors hover:bg-muted"
-            aria-label="Forward in conversation history" title="Forward in conversation history"
+            aria-label={t("agents.desktop_forward")} title={t("agents.desktop_forward")}
             data-conversation-history-control="forward" disabled={!history.canGoForward} onClick={() => history.onNavigate("forward")}>
             <ArrowRight strokeWidth={1.5} />
           </Button>
         </div>
-      ) : null}
-    </div>
   );
 }
 
@@ -102,12 +103,14 @@ export function SidebarActions({ onOpenSessionSearch }: { onOpenSessionSearch?: 
 }
 
 export function MainSidebarControls({ onOpenSessionSearch }: { onOpenSessionSearch?: () => void }) {
+  const history = useViewHistory();
   const { open, isMobile, openMobile } = useSidebar();
   const { config } = useShellConfig();
   if (open && !isMobile) return null;
   return (
     <div className="flex shrink-0 items-center gap-1 titlebar-no-drag">
       <SidebarToggle surface="main" />
+      {!openMobile && <HistoryArrows history={history} />}
       {isMobile && openMobile ? (
         <div aria-hidden="true" className="flex gap-0.5">
           {onOpenSessionSearch ? <span className="size-8" /> : null}

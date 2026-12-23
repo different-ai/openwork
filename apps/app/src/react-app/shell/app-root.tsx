@@ -60,6 +60,7 @@ import { DesktopUpdaterProvider, useDesktopUpdater } from "../domains/settings/s
 import { OrganizationSurface, organizationRuntime } from "./organization-settings-route";
 import { organizationPath } from "../infra/organization-navigation";
 import { SettingsRoute } from "./settings-route";
+import { ViewHistoryProvider } from "./view-history";
 import { AppProviders, type AppRuntime } from "./providers";
 import { WelcomeRoute } from "./welcome-route";
 import { readOrgSelectionPending } from "../../app/lib/den-sign-in-intent";
@@ -480,7 +481,7 @@ function AppViewport({ runtime }: { runtime: AppRuntime }) {
       ? <DenSigninGate><OpenWorkWebAccessGate><OrganizationSurface durable /></OpenWorkWebAccessGate></DenSigninGate>
       : <OrganizationSurface durable><CloudChatWeb /></OrganizationSurface>}
   </AppControls>;
-  return <WorkspaceAppRoot />;
+  return <ViewHistoryProvider><WorkspaceAppRoot /></ViewHistoryProvider>;
 }
 
 function AppControls({ children, workspace = false }: { children: ReactNode; workspace?: boolean }) {

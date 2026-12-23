@@ -511,7 +511,14 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const restrictionNotice = useRestrictionNotice();
   const desktopConfig = useDesktopConfig();
   const reloadCoordinator = useReloadCoordinator();
-  const [embeddedPath, setEmbeddedPath] = useState(props.initialPath ?? "general");
+  const [pane, setPane] = useState(() => ({ paths: [props.initialPath ?? "general"], index: 0 }));
+  const embeddedPath = pane.paths[pane.index];
+  const setEmbeddedPath = useCallback((path: string) => {
+    setPane(current => current.paths[current.index] === path ? current : {
+      paths: [...current.paths.slice(0, current.index + 1), path],
+      index: current.index + 1,
+    });
+  }, []);
   const route = props.embedded
     ? parseSettingsPath(`/settings/${embeddedPath}`)
     : props.standaloneExtensions
@@ -2928,6 +2935,14 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             navigationSessionId,
           )))}
           compact={props.embedded}
+          paneHistory={props.embedded ? {
+            canGoBack: pane.index > 0,
+            canGoForward: pane.index < pane.paths.length - 1,
+            onNavigate: direction => setPane(current => ({
+              ...current,
+              index: Math.max(0, Math.min(current.paths.length - 1, current.index + (direction === "back" ? -1 : 1))),
+            })),
+          } : undefined}
         >
           {settingsView}
         </SettingsShell>

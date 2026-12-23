@@ -724,12 +724,14 @@ export function useControlActions(actions: readonly OpenworkControlAction[]) {
 
 import { SETTINGS_TAB_VALUES } from "../../../app/types";
 import { settingsNavigationFromPathname } from "../workspace-routes";
+import { useViewHistory } from "../view-history";
 
 const SETTINGS_TABS: ReadonlySet<string> = new Set<string>(
   SETTINGS_TAB_VALUES.filter((tab) => tab !== "extensions"),
 );
 
 export function OpenworkRouteControlActions() {
+  const history = useViewHistory();
   const navigate = useNavigate();
   const location = useLocation();
   const pathnameRef = useRef(location.pathname);
@@ -816,14 +818,14 @@ export function OpenworkRouteControlActions() {
       label: "Go back",
       description: "Navigate back one entry in history.",
       sideEffect: "navigation",
-      execute: () => navigate(-1),
+      execute: () => history ? history.onNavigate("back") : navigate(-1),
     },
     {
       id: "route.forward",
       label: "Go forward",
       description: "Navigate forward one entry in history.",
       sideEffect: "navigation",
-      execute: () => navigate(1),
+      execute: () => history ? history.onNavigate("forward") : navigate(1),
     },
     {
       id: "help.capabilities",
@@ -846,7 +848,7 @@ export function OpenworkRouteControlActions() {
         hint: "Use settings.panel.open for settings such as AI providers, and route.extensions.skills to browse Library.",
       }),
     },
-  ], [navigate, openSettingsTab]);
+  ], [history, navigate, openSettingsTab]);
 
   useControlActions(actions);
   return null;

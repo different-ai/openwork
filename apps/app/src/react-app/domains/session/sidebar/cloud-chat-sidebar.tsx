@@ -9,7 +9,7 @@ import { t } from "@/i18n"
 import { usePlatform } from "@/react-app/kernel/platform"
 import { canNavigateConversationHistory, createConversationTabHistory, navigateConversationTabHistory, syncConversationTabHistory } from "../chat/conversation-tab-history"
 import { CloudChats } from "./cloud-chats"
-import { SidebarActions, SidebarBrand, SidebarNewSession, SidebarTitlebar } from "./sidebar-chrome"
+import { SidebarActions, SidebarBrand, SidebarNewSession, SidebarTitlebar } from "../../../shell/sidebar-chrome"
 import { SidebarDestination } from "./sidebar-destination"
 
 type Props = {
