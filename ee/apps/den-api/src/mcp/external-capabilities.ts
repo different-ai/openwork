@@ -18,12 +18,12 @@ import {
   memberCanUseExternalMcpConnection,
   type ExternalMcpConnectionRow,
 } from "../capability-sources/external-mcp-connections.js"
-import { callExternalMcpTool, callListedExternalMcpTool, listExternalMcpTools } from "../capability-sources/external-mcp-client-runtime.js"
+import { callExternalMcpTool, callListedExternalMcpTool, listExternalMcpTools } from "../capability-sources/enterprise-mcp-client-adapter.js"
 import {
   EXTERNAL_MCP_TOOL_LIFECYCLE_TIMEOUT_MS,
   createExternalMcpLifecycleDeadline,
   type ExternalMcpLifecycleDeadline,
-} from "../capability-sources/external-mcp-client.js"
+} from "../capability-sources/external-mcp-lifecycle.js"
 import {
   ExternalMcpDiagnosticError,
   externalMcpDiagnosticForLog,
