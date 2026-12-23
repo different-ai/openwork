@@ -96,10 +96,11 @@ function MemberAppProviders({ children }: AppProvidersProps) {
 }
 
 function WorkspaceBridges({ children }: AppProvidersProps) {
+  const saveMemory = useDesktopFeature("browserMemorySaver");
   const throttleIdle = useDesktopFeature("idleBrowserThrottling");
   useQuery({
-    queryKey: ["desktop", "browser", "throttle-idle", throttleIdle],
-    queryFn: () => window.__OPENWORK_ELECTRON__?.browser?.throttleIdle?.(throttleIdle) ?? false,
+    queryKey: ["desktop", "browser", "throttle-idle", throttleIdle, saveMemory],
+    queryFn: () => window.__OPENWORK_ELECTRON__?.browser?.throttleIdle?.(throttleIdle, saveMemory) ?? false,
     enabled: isDesktopRuntime(),
     gcTime: 0,
     refetchOnWindowFocus: false,

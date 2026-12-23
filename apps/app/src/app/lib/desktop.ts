@@ -285,7 +285,7 @@ declare global {
         listTabs?: () => Promise<BrowserPanelTab[]>;
         setProxy?: (proxy?: string | null) => Promise<BrowserProxyState>;
         getProxy?: () => Promise<BrowserProxyState>;
-        throttleIdle?: (enabled: boolean) => Promise<boolean>;
+        throttleIdle?: (enabled: boolean, saveMemory?: boolean) => Promise<boolean>;
         setControlEnabled?: (enabled: boolean) => Promise<boolean>;
         setTabPageSize?: (tabId: string, key: AgentViewportKey) => Promise<boolean>;
         startAgentTurn?: (sessionId: string) => Promise<boolean>;
