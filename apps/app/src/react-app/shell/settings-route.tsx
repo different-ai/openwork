@@ -511,6 +511,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const desktopConfig = useDesktopConfig();
   const reloadCoordinator = useReloadCoordinator();
   const [embeddedPath, setEmbeddedPath] = useState(props.initialPath ?? "general");
+  const [parents, setParents] = useState<Array<{ workspace: string; child: SettingsTab; tab: SettingsTab; path: string }>>([]);
   const route = props.embedded
     ? parseSettingsPath(`/settings/${embeddedPath}`)
     : props.standaloneExtensions
@@ -2362,16 +2363,32 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     return <Navigate to={target} replace state={location.state} />;
   }
 
-  const openCloudAccountSettings = () => {
-    navigateSettingsPath("cloud-account");
+  const lastParent = parents.at(-1);
+  const parent = lastParent?.workspace === selectedWorkspaceId && lastParent.child === route.tab ? lastParent : undefined;
+  const openChild = (child: SettingsTab) => {
+    if (child === route.tab) return;
+    const trail = parent ? parents : [];
+    const existing = trail.findIndex((entry) => entry.tab === child);
+    setParents(existing < 0
+      ? [...trail, { workspace: selectedWorkspaceId, child, tab: route.tab, path: settingsPathForRoute(route) }]
+      : trail.slice(0, existing));
+    navigateSettingsPath(child);
   };
+  const openCloudAccountSettings = () => openChild("cloud-account");
+  const backTo = parent ? {
+    tab: parent.tab,
+    onBack: () => {
+      setParents(parents.slice(0, -1));
+      navigateSettingsPath(parent.path);
+    },
+  } : route.tab === "ollama" ? { tab: "ai" as const, onBack: () => navigateSettingsPath("ai") } : undefined;
 
   const settingsView = (() => {
     switch (route.tab) {
       case "general":
         return (
           <GeneralSettingsView
-            onNavigateTab={(tab) => navigateSettingsPath(tab)}
+            onNavigateTab={openChild}
             developerMode={developerMode}
             onSendFeedback={() => platform.openLink(buildFeedbackUrl({ entrypoint: "settings" }))}
             onReportIssue={() => platform.openLink("https://github.com/different-ai/openwork/issues/new?template=bug.yml")}
@@ -2416,7 +2433,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
           <AiSettingsView
             key={JSON.stringify([chatEngine.baseUrl, runtimeWorkspaceId])}
             audience={providerAudience}
-            onLocalModels={() => navigateSettingsPath("ollama")}
+            onLocalModels={() => openChild("ollama")}
             shareRows={deviceShare.rows}
             onShareProvider={deviceShare.open}
             claudeAgent={providerAuthSnapshot.claudeAgent}
@@ -2692,7 +2709,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
                     gatewayConnectAbort.current?.abort();
                     setConnectingGatewayProviderId(null);
                   },
-                  onOpenAiProviders: () => navigateSettingsPath("ai"),
+                  onOpenAiProviders: () => openChild("ai"),
                 } : undefined}
               />
             )}
@@ -2814,7 +2831,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             pickerOptions={modelPicker.options}
             directory={selectedWorkspaceRoot}
             pushToTalkEnabled={pushToTalkEnabled}
-            onOpenProviders={() => navigateSettingsPath("ai")}
+            onOpenProviders={() => openChild("ai")}
           />
         );
       case "computer":
@@ -2898,7 +2915,11 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       ) : (
         <SettingsShell
           activeTab={route.tab}
-          onSelectTab={(tab) => navigateSettingsPath(tab)}
+          backTo={backTo}
+          onSelectTab={(tab) => {
+            setParents([]);
+            navigateSettingsPath(tab);
+          }}
           developerMode={developerMode}
           selectedWorkspaceId={selectedWorkspaceId}
           selectedWorkspaceName={selectedWorkspaceName}

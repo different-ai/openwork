@@ -2,7 +2,7 @@
 import type * as React from "react";
 import { useRef } from "react";
 import { DesktopUpdateButton } from "../state/desktop-updater-provider";
-import { ChevronDown, X } from "lucide-react";
+import { ChevronDown, ChevronLeft, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -44,6 +44,7 @@ export type SettingsShellProps = SettingsPageFrameProps & {
   busyHint?: string | null;
   onSelectWorkspace: (workspaceId: string) => void;
   onClose: () => void;
+  backTo?: { tab: SettingsTab; onBack: () => void };
   headerLeadingSlot?: React.ReactNode;
   children: React.ReactNode;
   modalSlot?: React.ReactNode;
@@ -53,6 +54,14 @@ export type SettingsShellProps = SettingsPageFrameProps & {
 
 export function SettingsShell(props: SettingsShellProps) {
   const title = getSettingsTabLabel(props.activeTab);
+  const parent = props.backTo;
+  const backLabel = parent ? `${t("common.back")}: ${getSettingsTabLabel(parent.tab)}` : "";
+  const back = parent ? (
+    <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0"
+      title={backLabel} aria-label={backLabel} onClick={parent.onBack}>
+      <ChevronLeft size={18} />
+    </Button>
+  ) : null;
   const shellRef = useRef<HTMLDivElement>(null);
   const pageRef = useRef<HTMLDivElement>(null);
   const find = useSettingsFind({
@@ -73,6 +82,7 @@ export function SettingsShell(props: SettingsShellProps) {
       <div ref={shellRef} className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background">
         <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-dls-border px-3 mac:titlebar-drag">
           <div className="flex min-w-0 items-center gap-2 mac:titlebar-no-drag">
+            {back}
             <SettingsSectionMenu
               activeTab={props.activeTab}
               developerMode={props.developerMode}
@@ -132,6 +142,7 @@ export function SettingsShell(props: SettingsShellProps) {
             <header data-settings-titlebar className="window-titlebar shrink-0 flex items-center justify-between border-b border-dls-border px-4 md:px-6 electron:titlebar-drag">
               <div className="flex min-w-0 items-center gap-3 titlebar-no-drag">
                 <SidebarTrigger className="lg:hidden" />
+                {back}
                 {props.headerLeadingSlot}
                 <div className="truncate text-[15px] font-semibold text-dls-text">{title}</div>
                 <span className="hidden truncate text-[13px] text-dls-secondary lg:inline">
