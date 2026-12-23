@@ -1,5 +1,6 @@
 import { AlertDialog, AlertDialogAction, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { useCloudRuntimeEnded } from "@/react-app/kernel/hosted-web-runtime";
+import { t } from "@/i18n";
 
 export function CloudRuntimeEndedNotice() {
   const ended = useCloudRuntimeEnded();
@@ -8,13 +9,13 @@ export function CloudRuntimeEndedNotice() {
     <AlertDialog open>
       <AlertDialogContent data-testid="cloud-runtime-ended">
         <AlertDialogHeader>
-          <AlertDialogTitle>Cloud sessions were turned off</AlertDialogTitle>
+          <AlertDialogTitle>{t("shell.cloud_sessions_were_turned_off")}</AlertDialogTitle>
           <AlertDialogDescription>
-            Your organization turned off Cloud sessions. Your chats are kept, but nothing new can be sent from this page. Reload to continue in your workspace.
+            {t("shell.your_organization_turned_off_cloud_sessions")}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogAction onClick={() => window.location.assign("/")}>Reload</AlertDialogAction>
+          <AlertDialogAction onClick={() => window.location.assign("/")}>{t("agents.desktop_reload")}</AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

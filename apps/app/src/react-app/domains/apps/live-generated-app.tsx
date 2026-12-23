@@ -8,6 +8,7 @@ import { liveGeneratedAppEntry, liveGeneratedAppCacheScope, nextViewerDayBoundar
 export { isLiveGeneratedApp } from "./live-generated-app-model";
 import { useAppsClient } from "./use-apps";
 import { DashboardTileShell, type DashboardTileActions } from "../dashboard/dashboard-tile-shell";
+import { t } from "@/i18n";
 
 export function LiveGeneratedApp({ view, revision, fallbackEndpoints, renderActions }: {
   renderActions?: DashboardTileActions;
@@ -25,7 +26,7 @@ export function LiveGeneratedApp({ view, revision, fallbackEndpoints, renderActi
     enabled: cloud && identityVerified && Boolean(client && orgId),
     retry: false,
     queryFn: () => {
-      if (!client || !orgId) throw new Error("Sign in to open this artifact.");
+      if (!client || !orgId) throw new Error(t("common.sign_in_to_open_this_artifact"));
       return client.getSavedApp(orgId, view.id, { revisionId: revision.id, timeZone });
     },
   });
@@ -36,7 +37,7 @@ export function LiveGeneratedApp({ view, revision, fallbackEndpoints, renderActi
     return <DashboardTileShell title={view.title} renderActions={renderActions} onRefresh={() => void detail.refetch()} refreshing={detail.isFetching}>
       {data?.html && data.payload && data.revision
         ? <GeneratedAppPreview html={data.html} payload={data.payload} title={view.title} revision={data.revision} presentation="dashboard" />
-        : <p role="status" className="text-sm text-muted-foreground">{detail.isPending ? "Loading artifact…" : data?.previewNotice ?? "This artifact could not be loaded. Try again."}</p>}
+        : <p role="status" className="text-sm text-muted-foreground">{detail.isPending ? t("common.loading_artifact") : data?.previewNotice ?? t("apps.this_artifact_could_not_be_loaded_try")}</p>}
     </DashboardTileShell>;
   }
   return <McpAppTile key={JSON.stringify([cacheScopeKey, entry.id])} entry={entry} cacheScopeKey={cacheScopeKey} fallbackEndpoints={fallbackEndpoints} renderActions={renderActions} />;

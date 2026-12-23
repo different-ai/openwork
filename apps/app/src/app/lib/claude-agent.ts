@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { t } from "@/i18n";
 
 export const claudeAgentIntegrationSchema = z.object({
   data: z.object({
@@ -20,7 +21,7 @@ export function parseClaudeAgentIntegrationList(value: unknown) {
   const list = claudeAgentIntegrationListSchema.safeParse(value);
   const item = list.success ? list.data.data.find((entry) => typeof entry === "object" && entry !== null && "id" in entry && entry.id === "claude-agent") : undefined;
   const parsed = claudeAgentIntegrationSchema.safeParse({ data: item });
-  if (!parsed.success) throw new Error("This server did not return supported Claude Code setup. Update OpenWork and check again.");
+  if (!parsed.success) throw new Error(t("app.this_server_did_not_return_supported_claude"));
   return parsed.data.data;
 }
 
@@ -54,7 +55,7 @@ export const CLAUDE_CODE_SIGN_IN_COMMAND = "claude auth login";
 export const CLAUDE_CODE_CHECK_TIMEOUT_MS = 65_000;
 export const CLAUDE_CODE_SIGN_IN_POLL_MS = 1_000;
 export const CLAUDE_CODE_INSTALL_POLL_MS = 3_000;
-export const CLAUDE_CODE_CHECK_TIMEOUT_MESSAGE = "Couldn't confirm that Claude Code is ready. Make sure it's installed and signed in, then check again.";
+export const CLAUDE_CODE_CHECK_TIMEOUT_MESSAGE = () => t("app.claude_code_check_timeout");
 
 export function plainClaudeMessage(message: string) {
   return message.replaceAll("`", "");

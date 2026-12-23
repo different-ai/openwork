@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ProviderAuthMethod } from "./store";
+import { t } from "@/i18n";
 
 const scalar = z.union([z.string(), z.number(), z.boolean()]);
 const value = z.union([scalar, z.array(z.string())]);
@@ -33,7 +34,7 @@ export function integrationMethods(items: unknown[], apiKeyLabel: string): Recor
       const { type, id, label, form } = parsedMethod.data;
       if (type === "oauth" && !id) continue;
       available.push({
-        type: type === "key" ? "api" : "oauth", label: label || (type === "key" ? apiKeyLabel : "Sign in"),
+        type: type === "key" ? "api" : "oauth", label: label || (type === "key" ? apiKeyLabel : t("den.signin_button")),
         ...(type === "oauth" ? { methodID: id } : {}), ...(form ? { form } : {}),
       });
     }

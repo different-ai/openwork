@@ -13,6 +13,7 @@ import {
 import { connectPollOutcome, type ConnectionSignInProblem } from "./connection-sign-in-problem";
 import { connectionNeedsReconnect, isNativeProviderConnectionId } from "./native-provider-connections";
 import { openMemberApiKeyDialog } from "./member-api-key-dialog";
+import { t } from "@/i18n";
 
 const CONNECT_POLL_INTERVAL_MS = 2_000;
 const CONNECT_TIMEOUT_MS = 90_000;
@@ -25,11 +26,11 @@ export type OrgMcpConnectFailure =
 export function orgMcpConnectFailureMessage(failure: OrgMcpConnectFailure): string {
   switch (failure) {
     case "missing_context":
-      return "Sign in to OpenWork Cloud and select an organization before connecting.";
+      return t("connections.sign_in_to_openwork_cloud_and_select_2");
     case "missing_authorization_url":
-      return "The connection did not return a sign-in URL. Check its OAuth configuration and try again.";
+      return t("connections.the_connection_did_not_return_a_sign");
     case "timeout":
-      return "Sign-in did not complete. Check the provider window for an OAuth error, then verify the provider redirect URI and try again.";
+      return t("connections.sign_in_did_not_complete_check_the");
   }
 }
 
@@ -201,7 +202,7 @@ export function useOrgMcpConnections() {
         refreshRunRef.current !== run
         || (expectedScope && !isActionScopeCurrent(expectedScope))
       ) return;
-      setError(fetchError instanceof Error ? fetchError.message : "Failed to load organization MCP connections.");
+      setError(fetchError instanceof Error ? fetchError.message : t("connections.failed_to_load_organization_mcp_connections"));
     } finally {
       if (
         refreshRunRef.current === run
@@ -353,7 +354,7 @@ export function useOrgMcpConnections() {
     } catch (connectError) {
       if (!isActionScopeCurrent(pollScope)) return;
       featureAnalytics.connectionSignInFailed({ connector_kind: "custom" });
-      setError(connectError instanceof Error ? connectError.message : "Failed to start the connection.");
+      setError(connectError instanceof Error ? connectError.message : t("connections.failed_to_start_the_connection"));
       setConnectingId(null);
     }
   }, [isActionScopeCurrent, refresh, setConnections, stopPolling]);
@@ -382,7 +383,7 @@ export function useOrgMcpConnections() {
       if (!isActionScopeCurrent(actionScope)) return;
     } catch (disconnectError) {
       if (!isActionScopeCurrent(actionScope)) return;
-      setError(disconnectError instanceof Error ? disconnectError.message : "Failed to disconnect the account.");
+      setError(disconnectError instanceof Error ? disconnectError.message : t("connections.failed_to_disconnect_the_account"));
     } finally {
       if (isActionScopeCurrent(actionScope)) setDisconnectingId(null);
     }

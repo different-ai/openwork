@@ -5,6 +5,7 @@ import { DenApiError, type DenBuiltMcpAppPublicSharing, type DenClient } from "@
 import { openDesktopUrl } from "@/app/lib/desktop";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { t } from "@/i18n";
 
 export function BuiltAppPublicSharing({ client, orgId, appId }: {
   client: DenClient;
@@ -45,7 +46,7 @@ export function BuiltAppPublicSharing({ client, orgId, appId }: {
   }
 
   if (query.isPending || query.isFetching) return (
-    <div className="space-y-3" role="status" aria-label="Checking the public link">
+    <div className="space-y-3" role="status" aria-label={t("apps.checking_the_public_link")}>
       <Skeleton className="h-6 w-32" />
       <Skeleton className="h-4 w-3/4" />
       <Skeleton className="h-8 w-36" />
@@ -56,20 +57,20 @@ export function BuiltAppPublicSharing({ client, orgId, appId }: {
   if (status === 403 || status === 404) return (
     <div className="flex items-center gap-2 text-muted-foreground" role="status">
       <Lock className="size-4 shrink-0" />
-      <p>Public sharing is unavailable. If you need a link, ask someone who manages this artifact.</p>
+      <p>{t("apps.public_sharing_is_unavailable_if_you_need")}</p>
     </div>
   );
   if (error || !query.data) return (
     <div className="space-y-3">
       <p role="alert" className="text-destructive">{status === 409
-        ? "This artifact changed. Check the public link before trying again."
+        ? t("apps.this_artifact_changed_check_the_public_link")
         : mutation.isError
-          ? "Could not confirm the change. Check the public link before trying again."
-          : "Could not check the public link. Try again."}</p>
+          ? t("apps.could_not_confirm_the_change_check_the")
+          : t("apps.could_not_check_the_public_link_try")}</p>
       <Button variant="outline" size="sm" onClick={() => {
         mutation.reset();
         void query.refetch();
-      }}>Check public link</Button>
+      }}>{t("apps.check_public_link")}</Button>
     </div>
   );
 
@@ -78,34 +79,34 @@ export function BuiltAppPublicSharing({ client, orgId, appId }: {
   return (
     <div className="space-y-4">
       <div className="space-y-1">
-        <p className="font-medium" role="status">{publicUrl ? "Public link is on" : "Public link is off"}</p>
-        <p className="text-muted-foreground">Anyone with the link can see the published version’s content. It won’t use connected tools or fetch live data.</p>
+        <p className="font-medium" role="status">{publicUrl ? t("apps.public_link_is_on") : t("apps.public_link_is_off")}</p>
+        <p className="text-muted-foreground">{t("apps.anyone_with_the_link_can_see_the")}</p>
       </div>
       {publicUrl ? (
         <>
           <p className="select-all break-all rounded-md border px-3 py-2 text-xs text-muted-foreground">{publicUrl}</p>
-          <p className="text-xs text-muted-foreground">The same link opens in a browser and works as an MCP endpoint.</p>
+          <p className="text-xs text-muted-foreground">{t("apps.the_same_link_opens_in_a_browser")}</p>
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" disabled={saving} onClick={() => void copyLink(publicUrl)}>
-              <Copy className="size-4" />Copy link
+              <Copy className="size-4" />{t("file_actions.copy_link")}
             </Button>
             <Button variant="outline" size="sm" disabled={saving} onClick={() => {
               setLinkStatus(null);
               void openDesktopUrl(publicUrl).catch(() => setLinkStatus("open-failed"));
-            }}><ExternalLink className="size-4" />Open in browser</Button>
+            }}><ExternalLink className="size-4" />{t("file_actions.open_in_browser")}</Button>
             <Button variant="ghost" size="sm" disabled={saving} onClick={() => void changeSharing(false, revisionId)}>
-              {saving ? "Turning off…" : "Turn off public link"}
+              {saving ? t("apps.turning_off") : t("apps.turn_off_public_link")}
             </Button>
           </div>
-          {linkStatus === "copied" ? <p role="status" className="text-muted-foreground">Link copied.</p> : null}
-          {linkStatus === "copy-failed" ? <p role="alert" className="text-destructive">Could not copy the link. Select and copy the URL above.</p> : null}
-          {linkStatus === "open-failed" ? <p role="alert" className="text-destructive">Could not open your browser. Copy the link and open it there.</p> : null}
+          {linkStatus === "copied" ? <p role="status" className="text-muted-foreground">{t("apps.link_copied")}</p> : null}
+          {linkStatus === "copy-failed" ? <p role="alert" className="text-destructive">{t("apps.could_not_copy_the_link_select_and")}</p> : null}
+          {linkStatus === "open-failed" ? <p role="alert" className="text-destructive">{t("apps.could_not_open_your_browser_copy_the")}</p> : null}
         </>
       ) : (
         <>
-          {!canPublish ? <p className="flex items-center gap-2 text-muted-foreground"><Lock className="size-4 shrink-0" />{blockedBy === "storage" ? "This artifact saves data, so it can't have a public link." : "This artifact uses connected tools. Ask its editor to remove them before publishing."}</p> : null}
+          {!canPublish ? <p className="flex items-center gap-2 text-muted-foreground"><Lock className="size-4 shrink-0" />{blockedBy === "storage" ? t("apps.this_artifact_saves_data_so_it_cant") : t("apps.this_artifact_uses_connected_tools_ask_its")}</p> : null}
           <Button size="sm" disabled={saving || !canPublish} onClick={() => void changeSharing(true, revisionId)}>
-            {saving ? "Publishing…" : "Publish public link"}
+            {saving ? t("apps.publishing") : t("apps.publish_public_link")}
           </Button>
         </>
       )}

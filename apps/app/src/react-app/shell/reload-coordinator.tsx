@@ -35,68 +35,68 @@ function describeTrigger(
 
   const verb =
     trigger.action === "removed"
-      ? "was removed"
+      ? t("shell.was_removed")
       : trigger.action === "added"
-        ? "was added"
+        ? t("shell.was_added")
         : trigger. action === "updated"
-          ? "was updated"
-          : "changed";
+          ? t("shell.was_updated")
+          : t("shell.has_changed");
 
   if (trigger.type === "skill") {
     return trigger.name
-      ? `Skill '${trigger.name}' ${verb}. Reload to use it.`
-      : "Skills changed. Reload to apply.";
+      ? t("shell.skill_reload_to_use_it", { name: trigger.name, verb })
+      : t("shell.skills_changed_reload_to_apply");
   }
   if (trigger.type === "plugin") {
     return trigger.name
-      ? `Plugin '${trigger.name}' ${verb}. Reload to activate.`
-      : "Plugins changed. Reload to apply.";
+      ? t("shell.plugin_reload_to_activate", { name: trigger.name, verb })
+      : t("shell.plugins_changed_reload_to_apply");
   }
   if (trigger.type === "mcp") {
     return trigger.name
-      ? `MCP '${trigger.name}' ${verb}. Reload to connect.`
-      : "MCP config changed. Reload to apply.";
+      ? t("shell.mcp_reload_to_connect", { name: trigger.name, verb })
+      : t("shell.mcp_config_changed_reload_to_apply");
   }
   if (trigger.type === "config") {
     return trigger.name
-      ? `Config '${trigger.name}' ${verb}. Reload to apply.`
-      : "Config changed. Reload to apply.";
+      ? t("shell.config_reload_to_apply", { name: trigger.name, verb })
+      : t("shell.config_changed_reload_to_apply");
   }
   if (trigger.type === "agent") {
     return trigger.name
-      ? `Agent '${trigger.name}' ${verb}. Reload to use it.`
-      : "Agents changed. Reload to apply.";
+      ? t("shell.agent_reload_to_use_it", { name: trigger.name, verb })
+      : t("shell.agents_changed_reload_to_apply");
   }
   if (trigger.type === "command") {
     return trigger.name
-      ? `Command '${trigger.name}' ${verb}. Reload to use it.`
-      : "Commands changed. Reload to apply.";
+      ? t("shell.command_reload_to_use_it", { name: trigger.name, verb })
+      : t("shell.commands_changed_reload_to_apply");
   }
-  return "Config changed. Reload to apply.";
+  return t("shell.config_changed_reload_to_apply");
 }
 
 function describeApplied(trigger: ReloadTrigger | null): string {
-  if (!trigger) return "Latest configuration changes are now active.";
+  if (!trigger) return t("shell.latest_configuration_changes_are_now_active");
 
   const label =
     trigger.type === "skill"
-      ? "Skill"
+      ? t("composer.skill_source")
       : trigger.type === "plugin"
-        ? "Plugin"
+        ? t("extensions.badge_plugin")
         : trigger.type === "mcp"
           ? "MCP"
           : trigger.type === "agent"
-            ? "Agent"
+            ? t("composer.agent_label")
             : trigger.type === "command"
-              ? "Command"
-              : "Config";
+              ? t("extensions.badge_command")
+              : t("plugins.config");
 
   if (trigger.name) {
     return trigger.action === "removed"
-      ? `${label} '${trigger.name}' was removed.`
-      : `${label} '${trigger.name}' is now active.`;
+      ? t("shell.was_removed_2", { label, name: trigger.name })
+      : t("shell.is_now_active", { label, name: trigger.name });
   }
-  return `${label} changes are now active.`;
+  return t("shell.changes_are_now_active", { label });
 }
 
 const LIVE_ACTIVITY_STATUSES: SessionActivityStatus[] = [

@@ -6,6 +6,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { formatAutomationSchedule, formatAutomationTime } from "./automation-format"
 import { compareNextRun, nextRunLabel, runTitle, shortSchedule } from "./automation-display"
 import { groupByComputer } from "./automation-groups"
+import { t } from "@/i18n"
 
 const columns = "grid grid-cols-[minmax(0,1fr)_auto_1rem] items-center gap-x-3 @2xl:grid-cols-[minmax(0,1fr)_11rem_9rem_1rem]"
 
@@ -16,7 +17,7 @@ export function AutomationMark({ item }: { item: AutomationDetail }) {
   const logo = onboardingConnectorLogo(name)
   const Icon = device === "desktop" ? Monitor : revision.schedule.kind === "event" ? Zap
     : revision.schedule.kind === "calendar" || revision.schedule.kind === "weekly" ? CalendarClock : Repeat2
-  const label = device === "cloud" ? "Cloud computer" : "Desktop computer"
+  const label = device === "cloud" ? t("composer.computer_type_cloud") : t("automations.desktop_computer")
   return <span data-automation-computer={device} title={label} className="grid size-8 shrink-0 place-items-center rounded-lg border border-border/70 bg-background text-muted-foreground">
     {logo ? <img src={logo} alt="" className="size-4 object-contain" /> : <Icon strokeWidth={1.5} className="size-4" aria-hidden="true" />}
     <span className="sr-only">{label}</span>
@@ -57,7 +58,7 @@ type Props = {
 function AutomationRows({ items, pending, agentNames, onOpen }: Props) {
   return <div data-automation-list>
     <div aria-hidden="true" className={`${columns} hidden border-b border-border px-2 pb-2 text-xs font-medium text-muted-foreground @2xl:grid`}>
-      <span className="pl-11">Automation</span><span>Next run</span><span>Last run</span>
+      <span className="pl-11">{t("automations.automation")}</span><span>{t("automations.next_run")}</span><span>{t("automations.last_run")}</span>
     </div>
     <ul className="divide-y divide-border">
       {items.map((item) => {
@@ -82,10 +83,10 @@ function AutomationRows({ items, pending, agentNames, onOpen }: Props) {
               </span>
             </span>
             <span className="min-w-0 text-right text-foreground @2xl:text-left">
-              {approval ? <span data-run-needs-yes className="text-xs font-medium text-warning">Needs your yes</span> : <NextRun item={item} />}
+              {approval ? <span data-run-needs-yes className="text-xs font-medium text-warning">{t("automations.needs_your_yes")}</span> : <NextRun item={item} />}
             </span>
             <span className="hidden min-w-0 items-center text-muted-foreground @2xl:flex">
-              {latestRun ? <RunOutcome run={latestRun} /> : <span className="text-xs">Not run yet</span>}
+              {latestRun ? <RunOutcome run={latestRun} /> : <span className="text-xs">{t("automations.not_run_yet")}</span>}
             </span>
             <ChevronRight className="size-4 text-muted-foreground/60 transition-[color,transform] duration-150 ease-out group-hover:text-foreground motion-safe:group-hover:translate-x-0.5 motion-reduce:transition-none" strokeWidth={1.5} aria-hidden="true" />
           </button>
@@ -111,8 +112,8 @@ export function AutomationListView({ items, grouped, expanded, onExpandedChange:
     {desktop.length ? <Collapsible data-desktop-automations open={expanded} onOpenChange={setExpanded} className="border-t border-border pt-2">
       <CollapsibleTrigger className="group flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2 text-left text-sm font-medium hover:bg-muted/60">
         <ChevronRight className="size-4 text-muted-foreground transition-transform group-aria-expanded:rotate-90 motion-reduce:transition-none" aria-hidden="true" />
-        Desktop automations <span className="text-xs font-normal tabular-nums text-muted-foreground">{desktop.length}</span>
-        {approval || attention ? <span className="ml-auto text-xs text-muted-foreground">{approval ? "Needs your yes" : "Needs attention"}</span> : null}
+        {t("automations.desktop_automations")} <span className="text-xs font-normal tabular-nums text-muted-foreground">{desktop.length}</span>
+        {approval || attention ? <span className="ml-auto text-xs text-muted-foreground">{approval ? t("automations.needs_your_yes") : t("connect.state_unavailable_label")}</span> : null}
       </CollapsibleTrigger>
       <CollapsibleContent className="h-(--collapsible-panel-height) overflow-hidden transition-[height] duration-150 ease-out data-starting-style:h-0 data-ending-style:h-0 data-ending-style:duration-120 motion-reduce:transition-none">
         <div className="pt-2"><AutomationRows items={desktop} {...props} /></div>

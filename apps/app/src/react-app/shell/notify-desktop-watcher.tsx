@@ -10,6 +10,7 @@ import { useOrgFeature } from "@/react-app/domains/cloud/use-org-feature";
 import { notifyDesktopEvent } from "./desktop-notifications";
 import { notifyEvent } from "./notifications";
 import { NOTIFY_POLL_MS, nextWatermark, notificationsToShow } from "./notify-watch";
+import { t } from "@/i18n";
 
 const WATERMARK_KEY_PREFIX = "openwork.notifyWatermark.v1:";
 const claimedHere = new Set<string>();
@@ -39,7 +40,7 @@ function show(notification: Notification) {
     id: `notify:${notification.id}`,
     description: body || undefined,
     duration: 15_000,
-    action: link ? { label: "Open", onClick: () => void openDesktopUrl(link) } : undefined,
+    action: link ? { label: t("den.open"), onClick: () => void openDesktopUrl(link) } : undefined,
   });
 }
 

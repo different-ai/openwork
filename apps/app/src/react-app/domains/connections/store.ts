@@ -364,7 +364,7 @@ export function createConnectionsStore(options: {
     });
 
     if (hasOpenworkTarget && !canTryOpenworkServer) {
-      throw new Error("OpenWork server cannot read MCP config for this workspace.");
+      throw new Error(t("connections.openwork_server_cannot_read_mcp_config_for"));
     }
 
     if (!canTryOpenworkServer || !openworkClient || !openworkWorkspaceId) return null;
@@ -495,7 +495,7 @@ export function createConnectionsStore(options: {
           mcpStatuses: projectedStatuses,
           managedOAuthAvailable: serverResult.managedOAuthAvailable,
           mcpStatus: failedNames
-            ? `Some MCPs could not be registered with the engine: ${failedNames}. They may appear disconnected — try reloading the engine.`
+            ? t("connections.some_mcps_could_not_be_registered_with", { failed_names: failedNames })
             : null,
         }));
         void healUnhealthyMcpEntries(serverResult.next, projectedStatuses, refreshToken);
@@ -512,7 +512,7 @@ export function createConnectionsStore(options: {
           ...current,
           mcpServers: [],
           mcpStatuses: {},
-          mcpStatus: error instanceof Error ? error.message : "Failed to load MCP servers",
+          mcpStatus: error instanceof Error ? error.message : t("connections.failed_to_load_mcp_servers"),
         }));
         return;
       }
@@ -522,7 +522,7 @@ export function createConnectionsStore(options: {
       if (!isCurrentRefresh()) return;
       mutateState((current) => ({
         ...current,
-        mcpStatus: "MCP configuration is only available for local workspaces.",
+        mcpStatus: t("connections.mcp_configuration_is_only_available_for_local"),
         mcpServers: [],
         mcpStatuses: {},
       }));
@@ -533,7 +533,7 @@ export function createConnectionsStore(options: {
       if (!isCurrentRefresh()) return;
       mutateState((current) => ({
         ...current,
-        mcpStatus: "Pick a workspace folder to load MCP servers.",
+        mcpStatus: t("connections.pick_a_workspace_folder_to_load_mcp"),
         mcpServers: [],
         mcpStatuses: {},
       }));
@@ -583,7 +583,7 @@ export function createConnectionsStore(options: {
           ...current,
           mcpServers: [],
           mcpStatuses: {},
-          mcpStatus: "No opencode.json found yet. Create one by connecting an MCP.",
+          mcpStatus: t("connections.no_opencode_json_found_yet_create_one_text"),
         }));
         return;
       }
@@ -615,7 +615,7 @@ export function createConnectionsStore(options: {
         ...current,
         mcpServers: [],
         mcpStatuses: {},
-        mcpStatus: error instanceof Error ? error.message : "Failed to load MCP servers",
+        mcpStatus: error instanceof Error ? error.message : t("connections.failed_to_load_mcp_servers"),
       }));
     }
   }
@@ -658,7 +658,7 @@ export function createConnectionsStore(options: {
       await resolveWritableOpenworkTarget();
 
     if (serverOnly && !canUseOpenworkServer) {
-      const error = "OpenWork server unavailable. MCP config is read-only.";
+      const error = t("connections.openwork_server_unavailable_mcp_config_is_read");
       setStateField("mcpStatus", error);
       finishPerf(options.developerMode(), "mcp.connect", "blocked", startedAt, {
         reason: "openwork-server-unavailable",
@@ -667,7 +667,7 @@ export function createConnectionsStore(options: {
     }
 
     if (hasOpenworkTarget && !canUseOpenworkServer) {
-      const error = "OpenWork server MCP config is read-only.";
+      const error = t("connections.openwork_server_mcp_config_is_read_only");
       setStateField("mcpStatus", error);
       finishPerf(options.developerMode(), "mcp.connect", "blocked", startedAt, {
         reason: "openwork-server-read-only",
@@ -733,11 +733,11 @@ export function createConnectionsStore(options: {
           throw new Error("OpenWork Connect MCP metadata is invalid.");
         }
         if (!canUseOpenworkServer || !openworkClient || !openworkWorkspaceId) {
-          throw new Error("OpenWork server is required to repair agent access to connected services.");
+          throw new Error(t("connections.openwork_server_is_required_to_repair_agent"));
         }
         const context = await resolveCloudMcpOperationContext(null);
         if (!context) {
-          throw new Error("Sign in to OpenWork Cloud and choose an organization first.");
+          throw new Error(t("connections.sign_in_to_openwork_cloud_and_choose"));
         }
         clearCloudMcpDisabledIntent(context);
         const result = await runOpenworkCloudMcpReconciler({
@@ -775,13 +775,13 @@ export function createConnectionsStore(options: {
 
       if (entry.managedOAuth) {
         if (!isDesktopRuntime()) {
-          throw new Error("OpenWork-managed MCP OAuth is currently available for local desktop workspaces only.");
+          throw new Error(t("connections.openwork_managed_mcp_oauth_is_currently"));
         }
         if (entryType !== "remote" || !entry.url) {
-          throw new Error("OpenWork-managed OAuth requires a remote MCP URL.");
+          throw new Error(t("connections.openwork_managed_oauth_requires_a_remote_mcp"));
         }
         if (!canUseOpenworkServer || !openworkClient || !openworkWorkspaceId) {
-          throw new Error("The local OpenWork server is required for managed MCP sign-in.");
+          throw new Error(t("connections.the_local_openwork_server_is_required_for"));
         }
         const result = await openworkClient.addManagedMcp(openworkWorkspaceId, {
           name: slug,
@@ -815,7 +815,7 @@ export function createConnectionsStore(options: {
           ? { ok: true }
           : {
               ok: false,
-              error: state.mcpStatus ?? "MCP sign-in is still pending. Finish it in your browser, then refresh connections.",
+              error: state.mcpStatus ?? t("connections.mcp_sign_in_is_still_pending_finish"),
             };
       }
 
@@ -841,7 +841,7 @@ export function createConnectionsStore(options: {
 
       if (entryType === "remote") {
         if (!resolvedUrl) {
-          throw new Error("Missing MCP URL. Is the OpenWork desktop app running?");
+          throw new Error(t("connections.missing_mcp_url_is_the_openwork_desktop"));
         }
         mcpEntryConfig["url"] = resolvedUrl;
         if (resolvedHeaders) {
@@ -860,7 +860,7 @@ export function createConnectionsStore(options: {
       if (entryType === "local") {
         const command = await resolveLocalMcpCommand(entry);
         if (!command?.length) {
-          throw new Error("Missing MCP command.");
+          throw new Error(t("connections.missing_mcp_command"));
         }
         mcpEntryConfig["command"] = command;
         const environment = await resolveLocalMcpEnvironment(entry);
@@ -1051,10 +1051,10 @@ export function createConnectionsStore(options: {
       const connection = await openworkClient.getManagedMcp(workspaceId, name);
       if (connection.status === "connected") return true;
       if (connection.status === "reconnect_required") {
-        throw new Error(connection.lastError || "MCP sign-in needs to be restarted.");
+        throw new Error(connection.lastError || t("connections.mcp_sign_in_needs_to_be_restarted"));
       }
     }
-    setStateField("mcpStatus", "MCP sign-in is still pending. Finish it in your browser, then refresh connections.");
+    setStateField("mcpStatus", t("connections.mcp_sign_in_is_still_pending_finish"));
     return false;
   }
 
@@ -1063,7 +1063,7 @@ export function createConnectionsStore(options: {
       try {
         const { openworkClient, openworkWorkspaceId, canUseOpenworkServer } = await resolveWritableOpenworkTarget();
         if (!canUseOpenworkServer || !openworkClient || !openworkWorkspaceId) {
-          throw new Error("The local OpenWork server is required for managed MCP sign-in.");
+          throw new Error(t("connections.the_local_openwork_server_is_required_for"));
         }
         mutateState((current) => ({ ...current, mcpStatus: null, mcpConnectingName: entry.name }));
         const result = await openworkClient.connectManagedMcp(openworkWorkspaceId, entry.name);
@@ -1112,12 +1112,12 @@ export function createConnectionsStore(options: {
       await resolveWritableOpenworkTarget();
 
     if (serverOnly && !canUseOpenworkServer) {
-      setStateField("mcpStatus", "OpenWork server unavailable. MCP auth is read-only.");
+      setStateField("mcpStatus", t("connections.openwork_server_unavailable_mcp_auth_is_read"));
       return;
     }
 
     if (hasOpenworkTarget && !canUseOpenworkServer) {
-      setStateField("mcpStatus", "OpenWork server MCP auth is read-only.");
+      setStateField("mcpStatus", t("connections.openwork_server_mcp_auth_is_read_only"));
       return;
     }
 
@@ -1181,7 +1181,7 @@ export function createConnectionsStore(options: {
         await openworkClient.removeMcp(openworkWorkspaceId, name);
       } else {
         if (hasOpenworkTarget) {
-          setStateField("mcpStatus", "OpenWork server MCP config is read-only.");
+          setStateField("mcpStatus", t("connections.openwork_server_mcp_config_is_read_only"));
           return;
         }
         const projectDir = options.projectDir().trim();

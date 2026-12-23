@@ -56,7 +56,7 @@ export function AgentHeaderTitle({ sessionId, layout, children }: SessionHeaderT
       className={cn("flex min-w-0 items-center gap-1 text-[13px] font-medium text-dls-text", !compact && "max-lg:min-h-11")}
     >
       {compact ? (
-        <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1 titlebar-no-drag">
+        <nav aria-label={t("common.breadcrumb")} className="flex min-w-0 items-center gap-1 titlebar-no-drag">
           <span className="shrink-0 px-1 font-normal text-dls-secondary">{t("agents.section")}</span>
           <span aria-hidden="true" className="text-dls-secondary/50">/</span>
           {title}

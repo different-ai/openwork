@@ -16,21 +16,21 @@ export function summarizeDiagnostics(input: {
   health: OpenworkCloudMcpHealth | null;
 }): DiagnosticsSummary {
   if (input.checking && !input.health) {
-    return { tone: "neutral", label: "Checking", detail: "Checking your connected tools." };
+    return { tone: "neutral", label: t("settings.checking"), detail: t("settings.checking_your_connected_tools") };
   }
   if (!input.signedIn) {
-    return { tone: "neutral", label: "Signed out", detail: t("den.organization_tools_signin") };
+    return { tone: "neutral", label: t("connect.diagnostics_probe_code_signed_out"), detail: t("den.organization_tools_signin") };
   }
   if (!input.orgSelected) {
-    return { tone: "neutral", label: "No organization", detail: "Choose an organization to use connected tools." };
+    return { tone: "neutral", label: t("den.no_organization"), detail: t("settings.choose_an_organization_to_use_connected_tools") };
   }
   if (!input.health) {
     return {
       tone: "neutral",
-      label: "Not checked",
+      label: t("updates.not_checked"),
       detail: input.canCheck
-        ? "Check whether your connected tools are working."
-        : "The check runs once this workspace is connected.",
+        ? t("settings.check_whether_your_connected_tools_are_working")
+        : t("settings.the_check_runs_once_this_workspace_is"),
     };
   }
   const summary = cloudMcpDisplaySummary({
@@ -40,15 +40,15 @@ export function summarizeDiagnostics(input: {
     health: input.health,
   });
   if (summary.status === "ready") {
-    return { tone: "ready", label: "Working", detail: "Your connected tools are ready to use." };
+    return { tone: "ready", label: t("session.subagent_tracker_working_prefix"), detail: t("settings.your_connected_tools_are_ready_to_use") };
   }
   if (summary.status === "disabled") {
-    return { tone: "neutral", label: "Turned off", detail: "Connected tools are turned off for this workspace." };
+    return { tone: "neutral", label: t("common.turned_off"), detail: t("settings.connected_tools_are_turned_off_for_this") };
   }
   return {
     tone: "error",
-    label: "Needs attention",
-    detail: `${summary.stageLabel}. Copy the report and send it to OpenWork support.`,
+    label: t("connect.state_unavailable_label"),
+    detail: t("settings.copy_the_report_and_send_it_to", { stage_label: summary.stageLabel }),
   };
 }
 

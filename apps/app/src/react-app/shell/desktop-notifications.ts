@@ -6,6 +6,7 @@ import {
   type DesktopNotificationPreference,
 } from "@/react-app/kernel/desktop-notification-preferences";
 import { LOCAL_PREFERENCES_KEY } from "@/react-app/kernel/local-preferences-storage";
+import { t } from "@/i18n";
 
 type DesktopNotificationImportance = "important" | "routine";
 type WebNotificationHandler = (title: string, description?: string, href?: string) => Promise<void>;
@@ -65,26 +66,26 @@ function copyForEvent(event: DesktopNotificationEvent): NotificationCopy {
   switch (event.type) {
     case "task.completed":
       return {
-        title: "Task completed",
-        body: "The session finished running.",
+        title: t("shell.task_completed"),
+        body: t("shell.the_session_finished_running"),
         importance: "routine",
       };
     case "task.failed":
       return {
-        title: "Task failed",
-        body: event.errorText?.trim() || "The session stopped with an error.",
+        title: t("common.task_failed"),
+        body: event.errorText?.trim() || t("shell.the_session_stopped_with_an_error"),
         importance: "important",
       };
     case "permission.asked":
       return {
-        title: "Permission needed",
-        body: event.detail?.trim() || "A session is waiting for permission before it can continue.",
+        title: t("shell.permission_needed"),
+        body: event.detail?.trim() || t("shell.a_session_is_waiting_for_permission_before"),
         importance: "important",
       };
     case "question.asked":
       return {
-        title: "Question needs your answer",
-        body: event.question?.trim() || "A session is waiting for your answer.",
+        title: t("shell.question_needs_your_answer"),
+        body: event.question?.trim() || t("shell.a_session_is_waiting_for_your_answer"),
         importance: "important",
       };
     case "automation.failed":

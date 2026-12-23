@@ -30,7 +30,7 @@ export const normalizeModelBehaviorValue = (value: string | null) => {
 const getVariantKeys = (model: ProviderModel | undefined) => Object.entries(model?.variants ?? {})
   .filter(([, value]) => value.disabled !== true).map(([key]) => key);
 
-export const FAST_PRICING_WARNING = "Fast uses priority processing at higher pricing. Effort is unchanged.";
+export const FAST_PRICING_WARNING = () => t("app.fast_pricing_warning");
 
 export function getModelBehaviorControls<T extends Pick<ModelBehaviorOption, "value">>(options: readonly T[], value: string | null) {
   const hasFast = options.some((option) => option.value === FAST_DEFAULT_VARIANT);
@@ -155,7 +155,7 @@ export const getModelBehaviorOptions = (
       .find((entry) => fastVariantId(entry) === key) : undefined;
     if (baseKey !== undefined) {
       const label = baseKey === null ? defaultBehaviorOption().label : getVariantLabel(baseKey);
-      return { value: key, label: `${label} + Fast`, description: FAST_PRICING_WARNING };
+      return { value: key, label: t("app.fast", { label }), description: FAST_PRICING_WARNING() };
     }
     const label = getVariantLabel(key);
     return {
@@ -186,8 +186,8 @@ export const getModelBehaviorSelection = (
   const selected = options.find((option) => option.value === value);
   return {
     value,
-    label: selected?.label ?? `${JSON.stringify(value)} (not in current catalog)`,
-    description: selected?.description ?? "This saved setting is not listed in the current model configuration. It is kept unchanged; choose Default or a listed setting to replace it.",
+    label: selected?.label ?? t("app.not_in_current_catalog", { stringify: JSON.stringify(value) }),
+    description: selected?.description ?? t("app.this_saved_setting_is_not_listed_in"),
     options,
   };
 };

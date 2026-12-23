@@ -2,6 +2,7 @@ import type { DeviceShareOptions } from "@openwork/types/den/device-provider-sha
 import { isCloudManagedProviderKey } from "../../connections/provider-auth/cloud-provider-config";
 import type { ProviderCredentialHealth } from "../../connections/provider-auth/credential-health";
 import type { SharedDeviceProviderArrival } from "../../connections/provider-auth/shared-provider-sync";
+import { t } from "@/i18n";
 
 export type ShareableDeviceProvider = { id: string; name: string; source?: "env" | "api" | "config" | "custom" };
 
@@ -48,36 +49,36 @@ export function organizationShareEmptyState(
 }
 
 export function shareLockedLine(managerName: string | null, organizationName: string): string {
-  return `${managerName || "Your workspace owner"} manages AI providers for ${organizationName}.`;
+  return t("settings.manages_ai_providers_for", { manager_name: managerName || t("settings.your_workspace_owner"), organization_name: organizationName });
 }
 
 export function shareConsentFacts(input: { providerName: string; organizationName: string; guided?: boolean }): Array<{ label: string; value: string }> {
   return [
-    { label: "Who can use it", value: `Everyone in ${input.organizationName}, including people you invite later` },
-    { label: "Your key", value: input.guided
-      ? "A copy is stored encrypted in AI Gateway. Members never see it. Afterwards you choose whether it also stays on this device"
-      : "Leaves this device and is stored encrypted in AI Gateway. Members never see it" },
-    { label: "Cost", value: `Their usage is billed to your ${input.providerName} account` },
-    { label: "Changing it", value: "Limit who uses it, or remove it, in AI Gateway" },
+    { label: t("extensions.add_access_label"), value: t("settings.everyone_in_including_people_you_invite_later", { organization_name: input.organizationName }) },
+    { label: t("settings.provider_source_api"), value: input.guided
+      ? t("settings.a_copy_is_stored_encrypted_in_ai")
+      : t("settings.leaves_this_device_and_is_stored_encrypted") },
+    { label: t("settings.cost"), value: t("settings.their_usage_is_billed_to_your_account", { provider_name: input.providerName }) },
+    { label: t("settings.changing_it"), value: t("settings.limit_who_uses_it_or_remove_it") },
   ];
 }
 
 export function shareFailureMessage(error: unknown): string {
   const code = typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : "";
   switch (code) {
-    case "already_shared": return "Your organization already has this provider.";
-    case "not_shareable": return "This provider can't be shared from this device. Add it in AI Gateway instead.";
-    case "no_device_key": return "No API key for this provider is saved on this device.";
-    case "forbidden": return "Only people who manage AI Gateway can share a provider.";
-    case "gateway_unavailable": return "AI Gateway is not set up for this OpenWork yet.";
-    case "feature_disabled": return "Sharing from this device is not available for your organization.";
-    case "share_unconfirmed": return "OpenWork Cloud did not confirm the share. Check AI Providers before trying again.";
-    case "account_mismatch": return "Verify with the account already signed in on this device.";
+    case "already_shared": return t("settings.your_organization_already_has_this_provider");
+    case "not_shareable": return t("settings.this_provider_cant_be_shared_from_this");
+    case "no_device_key": return t("settings.no_api_key_for_this_provider_is");
+    case "forbidden": return t("settings.only_people_who_manage_ai_gateway_can");
+    case "gateway_unavailable": return t("settings.ai_gateway_is_not_set_up_for");
+    case "feature_disabled": return t("settings.sharing_from_this_device_is_not_available");
+    case "share_unconfirmed": return t("settings.openwork_cloud_did_not_confirm_the_share");
+    case "account_mismatch": return t("settings.verify_with_the_account_already_signed_in");
     case "no_session":
-    case "organization_mismatch": return "Your account or organization changed. Close this and try again.";
+    case "organization_mismatch": return t("settings.your_account_or_organization_changed_close");
     case "share_failed":
-    case "den_unreachable": return "Could not share this provider. Nothing was shared.";
-    default: return "Could not confirm this share. Check AI Providers before trying again.";
+    case "den_unreachable": return t("settings.could_not_share_this_provider_nothing_was");
+    default: return t("settings.could_not_confirm_this_share_check_ai");
   }
 }
 
@@ -98,18 +99,18 @@ export type SharedProviderArrival = SharedDeviceProviderArrival;
 
 export function shareOutcomeFacts(input: { providerName: string; organizationName: string; arrival: SharedProviderArrival }): Array<{ label: string; value: string }> {
   if (input.arrival.status === "pending") return [
-    { label: "Shared", value: `${input.organizationName} has ${input.providerName} in AI Gateway` },
-    { label: "This device", value: `Not listed under ${input.organizationName} here yet. Your key on this device still works` },
+    { label: t("common.shared"), value: t("settings.has_in_ai_gateway", { organization_name: input.organizationName, provider_name: input.providerName }) },
+    { label: t("extensions.surface_this_device"), value: t("settings.not_listed_under_here_yet_your_key", { organization_name: input.organizationName }) },
   ];
   return [
-    { label: "Shared as", value: `${input.arrival.name}, listed under From ${input.organizationName}` },
-    { label: "Use their copy", value: `Removes your key from this device. ${input.providerName} models run through ${input.organizationName}` },
-    { label: "Keep both", value: `Your key stays on this device, and ${input.providerName} models are listed twice` },
+    { label: t("settings.shared_as"), value: t("settings.listed_under_from", { name: input.arrival.name, organization_name: input.organizationName }) },
+    { label: t("settings.use_their_copy"), value: t("settings.removes_your_key_from_this_device_models", { provider_name: input.providerName, organization_name: input.organizationName }) },
+    { label: t("settings.keep_both"), value: t("settings.your_key_stays_on_this_device_and", { provider_name: input.providerName }) },
   ];
 }
 
 export function shareOutcomeTitle(input: { providerName: string; organizationName: string; arrival: SharedProviderArrival }): string {
   return input.arrival.status === "arrived"
-    ? `${input.providerName} is shared with ${input.organizationName}`
-    : `${input.providerName} is shared, but not on this device yet`;
+    ? t("settings.is_shared_with", { provider_name: input.providerName, organization_name: input.organizationName })
+    : t("settings.is_shared_but_not_on_this_device", { provider_name: input.providerName });
 }

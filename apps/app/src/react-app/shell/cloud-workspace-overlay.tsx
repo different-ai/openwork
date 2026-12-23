@@ -30,6 +30,7 @@ import {
 import type { DenCloudInstance } from "@/app/lib/den";
 import { OwDotTicker } from "./dot-ticker";
 import { useBootOverlayVisible } from "./boot-state";
+import { t } from "@/i18n";
 
 type CloudWorkspaceStatusContextValue = {
   gatewayMode: boolean;
@@ -50,8 +51,6 @@ type CloudWorkspaceStatusContextValue = {
   startupStartedAt?: number;
 };
 
-const fallbackViewModel = mapCloudWorkspaceState({ instance: null, updating: false, accessRequired: false });
-
 async function noopRefresh() {}
 
 function noopAction() {}
@@ -65,7 +64,7 @@ const fallbackCloudWorkspaceStatus: CloudWorkspaceStatusContextValue = {
   updating: false,
   updateDeferred: null,
   retrying: false,
-  viewModel: fallbackViewModel,
+  get viewModel() { return mapCloudWorkspaceState({ instance: null, updating: false, accessRequired: false }); },
   refresh: noopRefresh,
   retry: noopRefresh,
   signOut: noopAction,
@@ -422,11 +421,11 @@ export function CloudWorkspaceBootTakeover(props: { decision: CloudWorkspaceMain
                     size="sm"
                     onClick={() => platform.openLink(denWebBillingUrl(readDenSettings().baseUrl))}
                   >
-                    Get OpenWork Web
+                    {t("shell.get_openwork_web")}
                     <ArrowUpRight className="size-4" aria-hidden="true" />
                   </Button>
                   <Button type="button" size="sm" variant="outline" onClick={() => void cloudWorkspace.refresh()}>
-                    Check again
+                    {t("composer.computer_setup_check_again")}
                   </Button>
                 </>
               ) : (
@@ -440,11 +439,11 @@ export function CloudWorkspaceBootTakeover(props: { decision: CloudWorkspaceMain
                   }}
                   disabled={failed && cloudWorkspace.retrying}
                 >
-                  {failed ? cloudWorkspace.retrying ? "Retrying…" : "Retry" : slow ? "Check again" : "Try again"}
+                  {failed ? cloudWorkspace.retrying ? t("shell.retrying") : t("common.retry") : slow ? t("composer.computer_setup_check_again") : t("common.try_again")}
                 </Button>
               )}
               {attention ? <Button type="button" size="sm" variant="ghost" onClick={cloudWorkspace.signOut}>
-                Sign out
+                {t("den.sign_out")}
               </Button> : null}
             </div>
           ) : null}
@@ -473,7 +472,7 @@ export function CloudWorkspaceStatusPanel(props: {
           <p
             className="select-all break-all text-xs text-muted-foreground"
             data-testid="cloud-workspace-computer-line"
-            title="Select and copy for support"
+            title={t("shell.select_and_copy_for_support")}
           >
             {viewModel.computerLine}
           </p>
@@ -485,10 +484,10 @@ export function CloudWorkspaceStatusPanel(props: {
       {viewModel.showUpdate ? (
         <div className="rounded-2xl border border-border bg-muted/30 p-3">
           <Button type="button" size="sm" className="w-full" onClick={props.onUpdateNow} disabled={props.updating}>
-            Update now
+            {t("shell.update_now")}
           </Button>
           <p className="mt-2 text-xs text-muted-foreground">
-            Takes about 30 seconds. Your files and sessions come along.
+            {t("shell.takes_about_30_seconds_your_files_and")}
           </p>
         </div>
       ) : null}
@@ -501,11 +500,11 @@ export function CloudWorkspaceStatusPanel(props: {
             onClick={viewModel.variant === "failed" ? props.onRetry : props.onRefresh}
             disabled={viewModel.variant === "failed" && props.retrying}
           >
-            {viewModel.variant === "failed" && props.retrying ? "Retrying…" : "Retry"}
+            {viewModel.variant === "failed" && props.retrying ? t("shell.retrying") : t("common.retry")}
           </Button>
         ) : null}
         <Button type="button" size="sm" variant="ghost" onClick={props.onSignOut}>
-          Sign out
+          {t("den.sign_out")}
         </Button>
       </div>
     </>
@@ -548,7 +547,7 @@ function CloudWorkspaceOverlayInner() {
                     ? "border-dls-border bg-dls-hover text-dls-text hover:bg-dls-active"
                     : "border-border/80 text-muted-foreground hover:text-foreground",
                 )}
-                aria-label={`Open cloud workspace status: ${viewModel.label}`}
+                aria-label={t("shell.open_cloud_workspace_status", { label: viewModel.label })}
               >
                 {cloudWorkspace.takeoverActive ? null : (
                   <m.span

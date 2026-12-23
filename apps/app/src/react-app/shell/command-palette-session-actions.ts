@@ -1,5 +1,6 @@
 import { dispatchMenuAction, type MenuAction } from "@/components/ui/action-menu-model";
 import type { PaletteItem } from "./command-palette-search";
+import { t } from "@/i18n";
 
 const SESSION_ACTION_IDS: Record<string, string> = {
   "add-to-group": "session.group.add",
@@ -20,7 +21,7 @@ export function sessionMenuActionsToPalette(actions: readonly MenuAction[], titl
     return [{
       id: SESSION_ACTION_IDS[action.id], title: action.label,
       detail: [title, action.disabledReason].filter(Boolean).join(" — "),
-      meta: "Session", group: "actions", disabled: action.disabled,
+      meta: t("common.session"), group: "actions", disabled: action.disabled,
       keywords: SESSION_ACTION_KEYWORDS[action.id],
       action: () => {
         if (action.disabled) return;
@@ -35,8 +36,8 @@ export function sessionGroupActionsToPalette(actions: readonly MenuAction[], onC
   return actions.flatMap((action): PaletteItem[] => action.type !== "item" ? [] : [{
     id: action.id === "ungroup" ? "group:none" : action.id === "new-group" ? "group:new" : action.id,
     title: action.label, disabled: action.disabled,
-    meta: action.disabled ? "Current" : undefined,
-    searchText: `group ${action.label}`,
+    meta: action.disabled ? t("share_skill_destination.current_badge") : undefined,
+    searchText: `${t("shell.group_search_prefix")} ${action.label}`,
     action: () => {
       if (action.disabled) return;
       onClose();

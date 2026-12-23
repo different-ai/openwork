@@ -17,6 +17,7 @@ import {
   resolveConnectionRowGroup,
   type ConnectOrgRole,
 } from "./connect-cloud-readiness";
+import { t } from "@/i18n";
 
 export type ExtensionItemSource = "builtin" | "marketplace" | "org-connection" | "mcp-directory" | "skill";
 export type ExtensionInstallState = "available" | "installed" | "update_available";
@@ -134,35 +135,35 @@ export function nativeProviderDisplayName(nativeProviderKey: string | null | und
 export function orgMcpConnectionDescription(connection: Pick<DenExternalMcpConnection, "credentialMode" | "connectedForMe" | "needsReconnect" | "missingFeatures" | "nativeProviderKey" | "externalAccountId"> & PersonalKeyReadiness) {
   const provider = nativeProviderDisplayName(connection.nativeProviderKey);
   const prefix = provider ? `${provider} — ` : "";
-  if (connection.credentialMode === "shared") return `${prefix}One org account managed by your organization — the AI acts as it.`;
+  if (connection.credentialMode === "shared") return t("settings.one_org_account_managed_by_your_organization", { prefix });
   if (connection.authType === "apikey") {
-    if (connection.needsReconnect === true || connection.credentialHealth === "reconnect_required") return "Your key was rejected.";
+    if (connection.needsReconnect === true || connection.credentialHealth === "reconnect_required") return t("settings.your_key_was_rejected");
     return connection.connectedForMe && !connectionNeedsReconnect(connection)
-      ? "Uses your own key."
-      : connection.connectedForMe ? "Your key was rejected."
-      : "Available from your organization. Add your own key to use it.";
+      ? t("settings.uses_your_own_key")
+      : connection.connectedForMe ? t("settings.your_key_was_rejected")
+      : t("settings.available_from_your_organization_add_your_own");
   }
-  if (connection.connectedForMe && connectionNeedsReconnect(connection)) return `${prefix}Reconnect your account to grant newly requested permissions.`;
+  if (connection.connectedForMe && connectionNeedsReconnect(connection)) return t("settings.reconnect_your_account_to_grant_newly", { prefix });
   if (connection.connectedForMe) {
     const account = connection.externalAccountId;
     return account
-      ? `${prefix}Connected with your own account. Signed in as ${account}.`
-      : `${prefix}Connected with your own account.`;
+      ? t("settings.connected_with_your_own_account_signed_in", { prefix, account })
+      : t("settings.connected_with_your_own_account", { prefix });
   }
-  return `${prefix}Available from your organization. Connect your own account to use it.`;
+  return t("settings.available_from_your_organization_connect_your", { prefix });
 }
 
 export function orgMcpConnectionActionLabel(connection: Pick<DenExternalMcpConnection, "credentialMode" | "connected" | "connectedForMe" | "needsReconnect" | "missingFeatures" | "externalAccountId"> & PersonalKeyReadiness) {
-  if (connection.credentialMode === "shared") return "Managed by your organization";
+  if (connection.credentialMode === "shared") return t("settings.managed_by_your_organization");
   if (connection.authType === "apikey") {
-    if (connection.needsReconnect === true || connection.credentialHealth === "reconnect_required") return "Replace key";
-    return isOrgMcpConnectionReady(connection) ? "Key saved" : connection.connectedForMe ? "Replace key" : "Add key";
+    if (connection.needsReconnect === true || connection.credentialHealth === "reconnect_required") return t("common.replace_key");
+    return isOrgMcpConnectionReady(connection) ? t("extensions.detail_key_saved") : connection.connectedForMe ? t("common.replace_key") : t("common.add_key");
   }
-  if (connection.connectedForMe && connectionNeedsReconnect(connection)) return "Reconnect";
+  if (connection.connectedForMe && connectionNeedsReconnect(connection)) return t("common.reconnect");
   if (connection.connectedForMe) {
-    return connection.externalAccountId ? `Connected — ${connection.externalAccountId}` : "Connected";
+    return connection.externalAccountId ? t("settings.connected_2", { external_account_id: connection.externalAccountId }) : t("composer.computer_picker_tooltip_connected");
   }
-  return "Connect your account";
+  return t("settings.connect_your_account");
 }
 
 export function isOrgMcpConnectionItem(item: ExtensionItem): item is ExtensionItem & { orgMcpConnection: DenExternalMcpConnection } {

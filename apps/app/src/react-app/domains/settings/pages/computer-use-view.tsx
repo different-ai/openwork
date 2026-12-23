@@ -24,26 +24,27 @@ import {
 } from "../settings-layout";
 import { SettingsInset } from "../settings-section";
 import { PrivateValueActivityRow, PrivateValueAsk, PrivateValueSecretRow } from "./private-values-settings";
+import { t } from "@/i18n";
 
 type Busy = "choose" | "reset" | ComputerPermission | null;
 type SummaryState = ComputerStatus["readiness"] | "checking" | "off";
 
 const PERMISSIONS: Array<{ id: ComputerPermission; title: string; purpose: string }> = [
-  { id: "accessibility", title: "Accessibility", purpose: "Use app controls, the mouse and the keyboard in Mac apps." },
-  { id: "screenRecording", title: "Screen Recording", purpose: "See app windows. macOS may call it Screen & System Audio Recording." },
+  { id: "accessibility", get title() { return t("settings.accessibility"); }, get purpose() { return t("settings.use_app_controls_the_mouse_and_the"); } },
+  { id: "screenRecording", get title() { return t("settings.screen_recording"); }, get purpose() { return t("settings.see_app_windows_macos_may_call_it"); } },
 ];
 const STUCK_AFTER_MS = 15_000;
 
 const SUMMARY: Record<SummaryState, { icon: LucideIcon; label: string; tile: string }> = {
-  ready: { icon: MonitorCheck, label: "Ready", tile: "bg-green-3 text-green-11" },
-  "setup-required": { icon: MonitorCog, label: "Setup needed", tile: "bg-amber-3 text-amber-11" },
-  unsupported: { icon: MonitorOff, label: "Not supported", tile: "bg-muted text-muted-foreground" },
-  unavailable: { icon: MonitorX, label: "Unavailable", tile: "bg-muted text-muted-foreground" },
-  checking: { icon: Monitor, label: "Checking", tile: "bg-muted text-muted-foreground" },
-  off: { icon: Lock, label: "Not turned on", tile: "bg-muted text-muted-foreground" },
+  ready: { icon: MonitorCheck, get label() { return t("connect.row_chip_ready"); }, tile: "bg-green-3 text-green-11" },
+  "setup-required": { icon: MonitorCog, get label() { return t("common.setup_needed"); }, tile: "bg-amber-3 text-amber-11" },
+  unsupported: { icon: MonitorOff, get label() { return t("composer.computer_picker_status_unsupported"); }, tile: "bg-muted text-muted-foreground" },
+  unavailable: { icon: MonitorX, get label() { return t("composer.computer_picker_status_unavailable"); }, tile: "bg-muted text-muted-foreground" },
+  checking: { icon: Monitor, get label() { return t("settings.checking"); }, tile: "bg-muted text-muted-foreground" },
+  off: { icon: Lock, get label() { return t("settings.not_turned_on"); }, tile: "bg-muted text-muted-foreground" },
 };
 
-const SEEN = "The agent sees the app window it is using, and its content goes to your AI model provider.";
+const SEEN = () => t("settings.computer_use_seen");
 
 const message = (cause: unknown) => cause instanceof Error ? cause.message : String(cause);
 
@@ -130,13 +131,13 @@ export function ComputerUseSettings({ enabled }: { enabled: boolean }) {
   if (!enabled) {
     return (
       <LayoutStack>
-        <Summary state="off" detail="Computer use isn't turned on in this app." />
+        <Summary state="off" detail={t("settings.computer_use_isnt_turned_on_in_this")} />
       </LayoutStack>
     );
   }
 
   const targets = status?.targets ?? [];
-  const computer = targets.find((target) => target.id === status?.targetId)?.label ?? "This computer";
+  const computer = targets.find((target) => target.id === status?.targetId)?.label ?? t("composer.computer_type_this_computer");
   const entry = status?.entry.name ?? "OpenWork";
   const verified = readError ? undefined : status?.permissions;
   const missing = PERMISSIONS.filter((permission) => verified?.[permission.id] !== true);
@@ -144,10 +145,10 @@ export function ComputerUseSettings({ enabled }: { enabled: boolean }) {
   const showPermissions = status?.placement === "local" && isMacPlatform() && !["unsupported", "unavailable"].includes(status.readiness);
   const helper = <span className="font-medium text-foreground" data-testid="settings-computer-entry">{entry}</span>;
   const state: SummaryState = readError ? "unavailable" : status?.readiness ?? "checking";
-  const detail = readError ? `Couldn't check this computer. ${readError}`
+  const detail = readError ? t("settings.couldnt_check_this_computer", { read_error: readError })
     : !status ? undefined
-      : status.readiness === "ready" ? `Every chat can use apps on ${status.placement === "local" ? "this computer" : computer}. While the agent works, the chat shows a live view with Take over and Stop.`
-        : showPermissions && status.readiness === "setup-required" ? (missing.length === 1 ? `Turn on ${missing[0].title} below.` : "Turn on both macOS permissions below.")
+      : status.readiness === "ready" ? t("settings.every_chat_can_use_apps_on_while", { value: status.placement === "local" ? t("settings.this_computer") : computer })
+        : showPermissions && status.readiness === "setup-required" ? (missing.length === 1 ? t("settings.turn_on_below", { title: missing[0].title }) : t("settings.turn_on_both_macos_permissions_below"))
           : status.detail;
 
   return (
@@ -162,7 +163,7 @@ export function ComputerUseSettings({ enabled }: { enabled: boolean }) {
               if (value && value !== status?.targetId) void act("choose", () => desktopBridge.computerChoose(value));
             }}
           >
-            <SelectTrigger className="w-44" aria-label="Computer" data-testid="settings-computer-target">
+            <SelectTrigger className="w-44" aria-label={t("composer.computer_type_desktop")} data-testid="settings-computer-target">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -177,11 +178,11 @@ export function ComputerUseSettings({ enabled }: { enabled: boolean }) {
       {showPermissions ? (
         <LayoutSection>
           <Group
-            title="macOS permissions"
+            title={t("settings.macos_permissions")}
             count={verified ? `${PERMISSIONS.length - missing.length} of ${PERMISSIONS.length} on` : undefined}
             footnote={missing.length
-              ? <>In System Settings, turn on {helper}, the helper OpenWork uses for computer use. If macOS offers Quit &amp; Reopen, either choice is fine: OpenWork stays open. {SEEN}</>
-              : <>macOS lists both under {helper}, the helper OpenWork uses for computer use. {SEEN}</>}
+              ? <>{t("settings.in_system_settings_turn_on")} {helper}{t("settings.the_helper_openwork_uses_for_computer_use", { seen: SEEN() })}</>
+              : <>{t("settings.macos_lists_both_under")} {helper}{t("settings.the_helper_openwork_uses_for_computer_use_2", { seen: SEEN() })}</>}
           >
             {PERMISSIONS.map((permission) => {
               const on = verified?.[permission.id] === true;
@@ -199,16 +200,16 @@ export function ComputerUseSettings({ enabled }: { enabled: boolean }) {
                     <LayoutSectionItemTitle>{permission.title}</LayoutSectionItemTitle>
                     <LayoutSectionItemDescription>{permission.purpose}</LayoutSectionItemDescription>
                     {stuck ? (status?.entry.ours
-                      ? <div className="-ml-3 pt-1"><Button size="sm" variant="ghost" disabled={busy !== null} aria-busy={busy === "reset"} data-testid={`settings-computer-reset-${permission.id}`} onClick={() => void act("reset", () => desktopBridge.computerResetPermission(permission.id))}>Already on? Reset and ask again</Button></div>
-                      : <LayoutSectionItemFootnote className="pt-1">Already on? Remove {entry} from the list with the minus button, then add it again.</LayoutSectionItemFootnote>) : null}
+                      ? <div className="-ml-3 pt-1"><Button size="sm" variant="ghost" disabled={busy !== null} aria-busy={busy === "reset"} data-testid={`settings-computer-reset-${permission.id}`} onClick={() => void act("reset", () => desktopBridge.computerResetPermission(permission.id))}>{t("settings.already_on_reset_and_ask_again")}</Button></div>
+                      : <LayoutSectionItemFootnote className="pt-1">{t("settings.already_on_remove_from_the_list_with", { entry })}</LayoutSectionItemFootnote>) : null}
                   </RowText>
                   <div className="ml-auto flex shrink-0 items-center gap-3 self-center">
                     <span className={cn("text-sm", on ? "text-muted-foreground" : waiting ? "text-amber-11" : "sr-only")}>
-                      {on ? "On" : waiting ? "Waiting for macOS" : "Off"}
+                      {on ? t("common.on_3") : waiting ? t("settings.waiting_for_macos") : t("common.off")}
                     </span>
                     {!on ? (
                       <Button size="sm" variant={nextPermission === permission.id ? "default" : "outline"} disabled={busy !== null || !verified} aria-busy={busy === permission.id} onClick={() => openPermission(permission.id)}>
-                        Open {permission.title}
+                        {t("common.open", { title: permission.title })}
                       </Button>
                     ) : null}
                   </div>
@@ -271,10 +272,10 @@ function RowText({ children }: { children: ReactNode }) {
 export type FileSendGrantsClient = Pick<OpenworkServerClient, "listFileSendGrants" | "removeFileSendGrant">;
 
 const FILE_SEND_KINDS: Record<string, string> = {
-  drive_upload_file: "Upload to Google Drive",
-  drive_push_file: "Save files back to their drive",
-  gmail_create_draft_with_attachments: "Attach files to Gmail drafts",
-  outlook_create_draft_with_attachments: "Attach files to Outlook drafts",
+  get drive_upload_file() { return t("session.file_send_title_drive_upload"); },
+  get drive_push_file() { return t("settings.save_files_back_to_their_drive"); },
+  get gmail_create_draft_with_attachments() { return t("settings.attach_files_to_gmail_drafts"); },
+  get outlook_create_draft_with_attachments() { return t("settings.attach_files_to_outlook_drafts"); },
 };
 
 export function RememberedFileSends({ client }: { client?: FileSendGrantsClient | null }) {
@@ -291,7 +292,7 @@ export function RememberedFileSends({ client }: { client?: FileSendGrantsClient 
       const next = await client.listFileSendGrants();
       if (current === generation.current) setState(next);
     } catch (cause) {
-      if (current === generation.current) { setState(null); setError(`Couldn't check always-allowed file sends. Try again. ${message(cause)}`); }
+      if (current === generation.current) { setState(null); setError(t("settings.couldnt_check_always_allowed_file_sends_try", { message: message(cause) })); }
     }
   }
   const readLatest = useEffectEvent(refresh);
@@ -320,7 +321,7 @@ export function RememberedFileSends({ client }: { client?: FileSendGrantsClient 
       const next = await client.removeFileSendGrant(id);
       if (current === generation.current) setState(next);
     } catch (cause) {
-      if (current === generation.current) setError(`Couldn't remove permission. Try again. ${message(cause)}`);
+      if (current === generation.current) setError(t("settings.couldnt_remove_permission_try_again", { message: message(cause) }));
     } finally {
       setRemoving(null);
     }
@@ -330,7 +331,7 @@ export function RememberedFileSends({ client }: { client?: FileSendGrantsClient 
   if (!grants.length && !error) return null;
   return (
     <LayoutSection id="always-allowed-file-sends">
-      <Group title="Always-allowed file sends" count={grants.length ? `${grants.length}` : undefined}>
+      <Group title={t("settings.always_allowed_file_sends")} count={grants.length ? `${grants.length}` : undefined}>
         {grants.map((grant) => {
           const kind = FILE_SEND_KINDS[grant.kind] ?? grant.kind;
           return (
@@ -338,17 +339,17 @@ export function RememberedFileSends({ client }: { client?: FileSendGrantsClient 
               <RowText>
                 <LayoutSectionItemTitle className="flex-wrap gap-x-3">{kind}</LayoutSectionItemTitle>
                 <LayoutSectionItemDescription className="break-all text-xs">
-                  Files in <span dir="ltr" className="font-mono">{grant.directory}</span>, with {grant.account === "source" ? "the account each file came from" : <span dir="ltr" className="font-mono">{grant.account}</span>}
+                  {t("settings.files_in")} <span dir="ltr" className="font-mono">{grant.directory}</span>{t("common.with")} {grant.account === "source" ? t("settings.the_account_each_file_came_from") : <span dir="ltr" className="font-mono">{grant.account}</span>}
                 </LayoutSectionItemDescription>
               </RowText>
-              <Button size="sm" variant="outline" className="ml-auto shrink-0" disabled={removing !== null} aria-busy={removing === grant.id} aria-label={`Remove: ${kind} from ${grant.directory}`} onClick={() => void remove(grant.id)}>Remove</Button>
+              <Button size="sm" variant="outline" className="ml-auto shrink-0" disabled={removing !== null} aria-busy={removing === grant.id} aria-label={t("settings.remove_from", { kind, directory: grant.directory })} onClick={() => void remove(grant.id)}>{t("action.remove")}</Button>
             </Row>
           );
         })}
         {error ? (
           <Row className="items-center">
             <div role="alert" className="min-w-0 flex-1 basis-64 text-sm text-red-11">{error}</div>
-            <Button size="sm" variant="outline" className="ml-auto shrink-0" onClick={() => void refresh()}>Try again</Button>
+            <Button size="sm" variant="outline" className="ml-auto shrink-0" onClick={() => void refresh()}>{t("common.try_again")}</Button>
           </Row>
         ) : null}
       </Group>
@@ -372,7 +373,7 @@ export function RememberedFileSharing() {
       const next = await desktopBridge.computerListFileGrants();
       if (current === generation.current) setState(next);
     } catch (cause) {
-      if (current === generation.current) setError(`Couldn't check remembered file sharing. Try again. ${message(cause)}`);
+      if (current === generation.current) setError(t("settings.couldnt_check_remembered_file_sharing_try", { message: message(cause) }));
     } finally {
       if (current === generation.current) setLoading(false);
     }
@@ -403,10 +404,10 @@ export function RememberedFileSharing() {
     setError("");
     try {
       const result = await desktopBridge.computerRemoveFileGrant(id);
-      if (!result.ok) throw new Error("Permission wasn't removed.");
+      if (!result.ok) throw new Error(t("settings.permission_wasnt_removed"));
       if (current === generation.current) await refresh();
     } catch (cause) {
-      if (current === generation.current) setError(`Couldn't remove permission. Try again. ${message(cause)}`);
+      if (current === generation.current) setError(t("settings.couldnt_remove_permission_try_again", { message: message(cause) }));
     } finally {
       setRemoving(null);
     }
@@ -417,11 +418,11 @@ export function RememberedFileSharing() {
   return (
     <LayoutSection id="remembered-file-sharing">
       <Group
-        title="Remembered file sharing"
+        title={t("settings.remembered_file_sharing")}
         count={!loading && grants.length ? `${grants.length} ${grants.length === 1 ? "folder" : "folders"}` : undefined}
       >
         {loading ? (
-          <Row aria-label="Checking remembered file sharing" className="items-center">
+          <Row aria-label={t("settings.checking_remembered_file_sharing")} className="items-center">
             <RowText>
               <Skeleton className="my-1 h-3 w-48 rounded-sm motion-reduce:animate-none" />
               <Skeleton className="my-1 h-3 w-72 max-w-full rounded-sm motion-reduce:animate-none" />
@@ -433,22 +434,22 @@ export function RememberedFileSharing() {
             <RowText>
               <LayoutSectionItemTitle className="flex-wrap gap-x-3 break-all">
                 <span dir="ltr" className="font-mono">{grant.origin}</span>
-                {grant.blocked ? <span role="status" className="inline-flex items-center gap-1 text-xs font-normal text-muted-foreground"><Lock aria-hidden className="size-3" />Blocked by your organization</span> : null}
+                {grant.blocked ? <span role="status" className="inline-flex items-center gap-1 text-xs font-normal text-muted-foreground"><Lock aria-hidden className="size-3" />{t("common.blocked_by_your_organization")}</span> : null}
               </LayoutSectionItemTitle>
               <LayoutSectionItemDescription className="break-all font-mono text-xs"><span dir="ltr">{grant.folder}</span></LayoutSectionItemDescription>
             </RowText>
-            <Button size="sm" variant="outline" className="ml-auto shrink-0" disabled={removing !== null} aria-busy={removing === grant.id} aria-label={`Remove file sharing with ${grant.origin} from ${grant.folder}`} onClick={() => void remove(grant.id)}>Remove</Button>
+            <Button size="sm" variant="outline" className="ml-auto shrink-0" disabled={removing !== null} aria-busy={removing === grant.id} aria-label={t("settings.remove_file_sharing_with_from", { origin: grant.origin, folder: grant.folder })} onClick={() => void remove(grant.id)}>{t("action.remove")}</Button>
           </Row>
         ))}
         {!loading && !error && state?.enabled && !grants.length ? (
           <Row className="items-center">
-            <LayoutSectionItemDescription>No folders shared automatically. Choose a folder when approving a browser upload to remember it.</LayoutSectionItemDescription>
+            <LayoutSectionItemDescription>{t("settings.no_folders_shared_automatically_choose_a")}</LayoutSectionItemDescription>
           </Row>
         ) : null}
         {error ? (
           <Row className="items-center">
             <div role="alert" className="min-w-0 flex-1 basis-64 text-sm text-red-11">{error}</div>
-            <Button size="sm" variant="outline" className="ml-auto shrink-0" onClick={() => void refresh()}>Try again</Button>
+            <Button size="sm" variant="outline" className="ml-auto shrink-0" onClick={() => void refresh()}>{t("common.try_again")}</Button>
           </Row>
         ) : null}
       </Group>
@@ -459,12 +460,12 @@ export function RememberedFileSharing() {
 const PRIVATE_VALUES_REFRESH_MS = 15_000;
 
 const PRIVATE_VALUE_SWITCHES: Array<{ name: PrivateValueSwitch; title: string; description: string }> = [
-  { name: "commands", title: "Get values from commands", description: "OpenWork runs a command you approve, such as your password manager's, and puts what it prints where it is needed: a website field, a program or a request." },
-  { name: "paste", title: "Paste values into the card", description: "The agent asks, you paste the value into OpenWork's own card, and it goes straight to where it is needed." },
-  { name: "keep", title: "Keep a pasted value for the chat", description: "Offers to keep a value you paste until the chat ends or OpenWork quits, so you paste it once." },
+  { name: "commands", get title() { return t("settings.get_values_from_commands"); }, get description() { return t("settings.openwork_runs_a_command_you_approve_such"); } },
+  { name: "paste", get title() { return t("settings.paste_values_into_the_card"); }, get description() { return t("settings.the_agent_asks_you_paste_the_value"); } },
+  { name: "keep", get title() { return t("settings.keep_a_pasted_value_for_the_chat"); }, get description() { return t("settings.offers_to_keep_a_value_you_paste"); } },
 ];
 
-function OrganizationSet({ children = "Set by your organization" }: { children?: ReactNode }) {
+function OrganizationSet({ children = t("common.set_by_your_organization") }: { children?: ReactNode }) {
   return <span role="status" className="inline-flex items-center gap-1 text-xs font-normal text-muted-foreground"><Lock aria-hidden className="size-3" />{children}</span>;
 }
 
@@ -489,7 +490,7 @@ export function PrivateValues() {
   const [failed, setFailed] = useState("");
   const [changing, setChanging] = useState<string | null>(null);
   const state = listed.data;
-  const error = failed || (listed.error ? `Couldn't check private values. Try again. ${message(listed.error)}` : "");
+  const error = failed || (listed.error ? t("settings.couldnt_check_private_values_try_again", { message: message(listed.error) }) : "");
 
   async function refresh() {
     setFailed("");
@@ -501,10 +502,10 @@ export function PrivateValues() {
     setChanging(id);
     setFailed("");
     try {
-      if (!(await action()).ok) throw new Error("Nothing changed.");
+      if (!(await action()).ok) throw new Error(t("settings.nothing_changed"));
       await listed.refetch();
     } catch (cause) {
-      setFailed(`${problem} Try again. ${message(cause)}`);
+      setFailed(t("settings.problem_try_again", { problem, message: message(cause) }));
     } finally {
       setChanging(null);
     }
@@ -523,27 +524,27 @@ export function PrivateValues() {
     keep: switches.keep && switches.paste && !locked.keep,
   };
   const notes = [
-    organization.fills === "blocked" ? "Your organization blocks filling private values on websites."
-      : organization.fills === "limited" ? "Your organization limits the websites private values can be filled on."
-      : organization.fills === "ask" ? "Your organization asks you before every fill, so Always isn't offered." : null,
-    organization.runs === "blocked" ? "Your organization blocks giving private values to programs."
-      : organization.runs === "limited" ? "Your organization limits the programs private values can be given to." : null,
+    organization.fills === "blocked" ? t("settings.your_organization_blocks_filling_private")
+      : organization.fills === "limited" ? t("settings.your_organization_limits_the_websites_private")
+      : organization.fills === "ask" ? t("settings.your_organization_asks_you_before_every_fill") : null,
+    organization.runs === "blocked" ? t("settings.your_organization_blocks_giving_private_values")
+      : organization.runs === "limited" ? t("settings.your_organization_limits_the_programs_private") : null,
   ].filter((note): note is string => note !== null);
   return (
     <LayoutSection id="private-values">
-      <Group title="Private values">
+      <Group title={t("settings.private_values")}>
         <Row>
-          <PrivateValueAsk ask={ask} busy={changing !== null} onChoose={(dial) => void change("ask", "Couldn't change the setting.", () => desktopBridge.computerSetPrivateValueAsk(dial))} />
+          <PrivateValueAsk ask={ask} busy={changing !== null} onChoose={(dial) => void change("ask", t("settings.couldnt_change_the_setting"), () => desktopBridge.computerSetPrivateValueAsk(dial))} />
         </Row>
       </Group>
-      <Group title="Where values come from" footnote={notes.length ? <span data-testid="settings-private-values-organization">{notes.join(" ")}</span> : null}>
+      <Group title={t("settings.where_values_come_from")} footnote={notes.length ? <span data-testid="settings-private-values-organization">{notes.join(" ")}</span> : null}>
         {PRIVATE_VALUE_SWITCHES.map(({ name, title, description }) => (
           <Row key={name} className="items-center" data-testid={`settings-private-values-${name}`}>
             <RowText>
               <LayoutSectionItemTitle className="flex-wrap gap-x-3">
                 {title}
                 {locked[name] ? <OrganizationSet />
-                  : name === "commands" && organization.commands === "limited" ? <OrganizationSet>Some commands are set by your organization</OrganizationSet> : null}
+                  : name === "commands" && organization.commands === "limited" ? <OrganizationSet>{t("settings.some_commands_are_set_by_your_organization")}</OrganizationSet> : null}
               </LayoutSectionItemTitle>
               <LayoutSectionItemDescription>{description}</LayoutSectionItemDescription>
             </RowText>
@@ -552,29 +553,29 @@ export function PrivateValues() {
               aria-label={title}
               checked={on[name]}
               disabled={locked[name] || changing !== null || (name === "keep" && !on.paste)}
-              onCheckedChange={(checked) => void change(name, "Couldn't change the setting.", () => desktopBridge.computerSetPrivateValueSwitch(name, checked))}
+              onCheckedChange={(checked) => void change(name, t("settings.couldnt_change_the_setting"), () => desktopBridge.computerSetPrivateValueSwitch(name, checked))}
             />
           </Row>
         ))}
         {error ? (
           <Row className="items-center">
             <div role="alert" className="min-w-0 flex-1 basis-64 text-sm text-red-11">{error}</div>
-            <Button size="sm" variant="outline" className="ml-auto shrink-0" onClick={() => void refresh()}>Try again</Button>
+            <Button size="sm" variant="outline" className="ml-auto shrink-0" onClick={() => void refresh()}>{t("common.try_again")}</Button>
           </Row>
         ) : null}
       </Group>
       <div data-testid="settings-private-values-secrets">
-        <Group title="Secrets the agent can use" count={secrets.length ? `${secrets.length} ${secrets.length === 1 ? "secret" : "secrets"}` : undefined}>
+        <Group title={t("settings.secrets_the_agent_can_use")} count={secrets.length ? `${secrets.length} ${secrets.length === 1 ? "secret" : "secrets"}` : undefined}>
           {secrets.length ? secrets.map((secret) => (
             <PrivateValueSecretRow key={secret.id} secret={secret} changing={changing} remove={(kind, id) => void change(id,
-              kind === "kept" || kind === "remembered" ? "Couldn't forget it." : "Couldn't remove it.", () => desktopBridge.computerRemovePrivateValue(kind, id))} />
-          )) : <Row className="items-center"><LayoutSectionItemDescription>Nothing yet. A secret appears here after you allow it for a chat or always.</LayoutSectionItemDescription></Row>}
+              kind === "kept" || kind === "remembered" ? t("settings.couldnt_forget_it") : t("settings.couldnt_remove_it"), () => desktopBridge.computerRemovePrivateValue(kind, id))} />
+          )) : <Row className="items-center"><LayoutSectionItemDescription>{t("settings.nothing_yet_a_secret_appears_here_after")}</LayoutSectionItemDescription></Row>}
         </Group>
       </div>
       <div data-testid="settings-private-values-activity">
-        <Group title="Activity">
+        <Group title={t("activity.title")}>
           {activity.length ? [...activity].sort((a, b) => b.at - a.at).map((entry) => <PrivateValueActivityRow key={entry.id} entry={entry} />)
-            : <Row className="items-center"><LayoutSectionItemDescription>No uses since OpenWork started.</LayoutSectionItemDescription></Row>}
+            : <Row className="items-center"><LayoutSectionItemDescription>{t("settings.no_uses_since_openwork_started")}</LayoutSectionItemDescription></Row>}
         </Group>
       </div>
     </LayoutSection>

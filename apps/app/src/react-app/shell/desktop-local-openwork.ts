@@ -14,6 +14,7 @@ import { safeStringify } from "../../app/utils";
 import { recordInspectorEvent } from "../../app/lib/app-inspector";
 import type { BootPhaseId } from "./boot-state";
 import { captureOnboardingEvent } from "../../app/lib/analytics";
+import { t } from "@/i18n";
 
 type LocalWorkspaceLike = {
   id: string;
@@ -105,7 +106,7 @@ export function shouldAttemptDesktopLocalReconnect(input: DesktopLocalReconnectI
 function describeError(error: unknown) {
   if (error instanceof Error) return error.message;
   const serialized = safeStringify(error);
-  return serialized && serialized !== "{}" ? serialized : "Unknown error";
+  return serialized && serialized !== "{}" ? serialized : t("app.unknown_error");
 }
 
 export async function ensureDesktopLocalOpenworkConnection(
@@ -155,7 +156,7 @@ export async function ensureDesktopLocalOpenworkConnection(
     const info = await waitForReadyLocalOpenworkServerInfo();
     if (!isReadyLocalOpenworkServerInfo(info) || !info.baseUrl) {
       captureOnboardingEvent("onboarding_engine_failed", { reason: "readiness_timeout" });
-      throw new Error("OpenWork server did not become ready after activation.");
+      throw new Error(t("shell.openwork_server_did_not_become_ready_after"));
     }
 
     const previousSettings = readOpenworkServerSettings();

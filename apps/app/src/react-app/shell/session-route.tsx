@@ -400,7 +400,7 @@ function describeTaskCreateError(error: unknown) {
   const message = describeRouteError(error);
   const { code } = proxyFailure(error);
   if (code === "opencode_unconfigured") {
-    return "Choose a model for this workspace, then try again.";
+    return t("shell.choose_a_model_for_this_workspace_then");
   }
   const lower = message.toLowerCase();
   if (
@@ -412,7 +412,7 @@ function describeTaskCreateError(error: unknown) {
     lower.includes("internal_error") ||
     lower.includes("unexpected server error")
   ) {
-    return "OpenCode is unavailable for this workspace. Retry once it restarts, or restart OpenWork if the problem continues.";
+    return t("shell.opencode_is_unavailable_for_this_workspace");
   }
   return message;
 }
@@ -497,7 +497,7 @@ export function SessionRoute() {
   const platform = usePlatform();
   const toggleSidebar = useUiStateStore((state) => state.toggleSidebar);
   const denAuth = useDenAuth();
-  const artifactsLabel = "Artifacts";
+  const artifactsLabel = t("extensions.filter_apps");
   const denAuthChecking = denAuth.status === "checking";
   const dashboardSurfaceAvailable = cloudSurfaceAvailable({
     deploymentEnabled: mcpAppsDashboardEnabled,
@@ -729,7 +729,7 @@ export function SessionRoute() {
     const scope = workspaceModelScope({ profileId: modelProfileId,
       workspaceId: selectedWorkspaceEndpoint?.workspaceId ?? selectedWorkspaceId, opencodeBaseUrl, localRuntime: isDesktopRuntime() });
     if (scope) {
-      if (!setWorkspaceDefaultModel(scope, model, variant)) toast.error("Workspace default could not be saved.");
+      if (!setWorkspaceDefaultModel(scope, model, variant)) toast.error(t("shell.workspace_default_could_not_be_saved"));
     } else if (!selectedWorkspaceId) {
       local.setPrefs((previous) => ({ ...previous, defaultModel: model, modelVariant: variant }));
     }
@@ -1101,7 +1101,7 @@ export function SessionRoute() {
     return enqueueSideChatOwnershipWrite(sideChatOwnershipQueue.current, key, async () => {
       const workspace = workspacesRef.current.find(item => item.id === workspaceId);
       const endpoint = endpointForSessionWorkspace(workspace);
-      if (!endpoint || !isOpencodeV2BaseUrl(endpoint.opencodeBaseUrl)) throw new Error("Side chat workspace is unavailable.");
+      if (!endpoint || !isOpencodeV2BaseUrl(endpoint.opencodeBaseUrl)) throw new Error(t("shell.side_chat_workspace_is_unavailable"));
       const engine = createClientV2(endpoint.opencodeBaseUrl, workspace?.path, { token: endpoint.token });
       if (owned) await engine.restoreSessionSideChatOwnership(sessionId, parentId);
       else await engine.clearSessionSideChatOwnership(sessionId, parentId);
@@ -1482,7 +1482,7 @@ export function SessionRoute() {
         settle: () => sessionProviderAuthStore.refreshProviders({ force: true }),
       });
       if (!connected && !signal.aborted && !request) {
-        toast.error(GATEWAY_CONNECT_TIMEOUT_MESSAGE, { action: { label: "Retry sign-in", onClick: () => {
+        toast.error(GATEWAY_CONNECT_TIMEOUT_MESSAGE(), { action: { label: t("shell.retry_sign_in"), onClick: () => {
           if (!signal.aborted) void connect(provider);
         } } });
       }
@@ -1580,7 +1580,7 @@ export function SessionRoute() {
     queryKey: ["den", "usable-gateway-providers", readDenSettings().baseUrl,
       agentsDen.organizationId, denAuth.verifiedIdentity?.principalId, denSessionVersion],
     queryFn: () => {
-      if (!agentsDen.client || !agentsDen.organizationId) throw new Error("Organization is not ready");
+      if (!agentsDen.client || !agentsDen.organizationId) throw new Error(t("common.organization_is_not_ready"));
       return agentsDen.client.listOrgUsableGatewayProviders(agentsDen.organizationId);
     },
     enabled: mediaUnderstandingEnabled && agentsDen.ready,
@@ -2094,7 +2094,7 @@ export function SessionRoute() {
       readPromptBindingRevision: cloudEngine ? () => cloudBindingRevision : undefined,
       onSendDraft: async (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null, origin: TaskTurnOrigin = "composer", onTurnStarted?: (turn: TrackedTaskTurn) => void, delivery?: DurablePrompt): Promise<CloudMcpSubmissionResult> => {
         if (cloudEngine && delivery && delivery.expectedBindingRevision === undefined) {
-          throw new Error("Couldn’t verify the computer selection. Check it before sending again.");
+          throw new Error(t("common.couldnt_verify_the_computer_selection_check_it"));
         }
         const targetSessionId = sessionId.trim() || selectedSessionId;
         if (!targetSessionId) return { outcome: "cancelled", reason: "context_changed" };
@@ -2102,7 +2102,7 @@ export function SessionRoute() {
         const assertCurrent = () => {
           assertWorkspaceChat(targetSessionId);
           assertQueuedSendCurrent(targetSessionId, generation);
-          if (sessionWorkHeld(opencodeBaseUrl, targetSessionId)) throw new Error("This conversation is being archived.");
+          if (sessionWorkHeld(opencodeBaseUrl, targetSessionId)) throw new Error(t("common.this_conversation_is_being_archived"));
         };
         const text = (draft.resolvedText ?? draft.text).trim();
         if (!text && draft.attachments.length === 0) {
@@ -2118,7 +2118,7 @@ export function SessionRoute() {
           const sendVariant = sessionModelSelection ? sessionModelSelection.variant : modelVariantValue;
           const sendAgent = agent === undefined ? getSessionAgentSelection(targetSessionId, newTaskAgent) : agent;
           if (resolveModelAvailability(sendModel ?? null).status === "unavailable") {
-            throw new Error("Selected model is unavailable. Choose another model before sending.");
+            throw new Error(t("shell.selected_model_is_unavailable_choose_another"));
           }
 
           return submitWithCloudMcpReadiness({
@@ -2130,7 +2130,7 @@ export function SessionRoute() {
                 : createClient(opencodeBaseUrl, selectedWorkspaceRoot || undefined,
                   { token: selectedWorkspaceServerToken, mode: "openwork" }, { desktopTransport: "main" });
               if (unwrap(await promptClient.session.get({ sessionID: targetSessionId })).time.archived) {
-                throw new Error("This session is archived. Restore it before sending.");
+                throw new Error(t("common.this_session_is_archived_restore_it_before"));
               }
               assertCurrent();
               await sendWithRevertRollback({
@@ -2459,7 +2459,7 @@ export function SessionRoute() {
         status: "unavailable",
         workspaceId: paneEndpoint.workspaceId,
         workspaceTitle: paneEndpoint.workspaceTitle,
-        message: "The session runtime is still preparing.",
+        message: t("shell.the_session_runtime_is_still_preparing"),
       };
     }
 
@@ -2513,7 +2513,7 @@ export function SessionRoute() {
         const assertCurrent = () => {
           assertWorkspaceChat(targetSessionId);
           assertQueuedSendCurrent(targetSessionId, generation);
-          if (sessionWorkHeld(endpoint.opencodeBaseUrl, targetSessionId)) throw new Error("This conversation is being archived.");
+          if (sessionWorkHeld(endpoint.opencodeBaseUrl, targetSessionId)) throw new Error(t("common.this_conversation_is_being_archived"));
         };
         const text = (draft.resolvedText ?? draft.text).trim();
         if (!targetSessionId || (!text && draft.attachments.length === 0)) {
@@ -2537,7 +2537,7 @@ export function SessionRoute() {
                 : createClient(endpoint.opencodeBaseUrl, workspaceRoot || undefined,
                   { token: endpoint.token, mode: "openwork" }, { desktopTransport: "main" });
               if (unwrap(await promptClient.session.get({ sessionID: targetSessionId })).time.archived) {
-                throw new Error("This session is archived. Restore it before sending.");
+                throw new Error(t("common.this_session_is_archived_restore_it_before"));
               }
               assertCurrent();
               await sendWithRevertRollback({
@@ -2808,7 +2808,7 @@ export function SessionRoute() {
         moveNewSessionDraft(sessionDraftScope, source, destination, state);
         if (destination.parent) {
           const workbench = useWorkbenchStore.getState();
-          const tab = { workspaceId: destination.workspaceId, sessionId: newSessionDraftSlot(destination), title: "Draft", draftDestination: destination };
+          const tab = { workspaceId: destination.workspaceId, sessionId: newSessionDraftSlot(destination), title: t("workspace_list.new_task_draft"), draftDestination: destination };
           const sourceTab = { workspaceId: source.workspaceId, sessionId: newSessionDraftSlot(source) };
           workbench.openTab(tab);
           const sourceIsSideChat = Object.values(workbench.sideChats).flat().some((chat) => isSameWorkbenchSession(chat, sourceTab));
@@ -2924,7 +2924,7 @@ export function SessionRoute() {
     if (!canCreateWorkspaces()) return;
     if (projects.active) {
       if (projects.homeId) setProjectDialogOpen(true);
-      else toast.error("Reconnect chat storage before creating a project.");
+      else toast.error(t("shell.reconnect_chat_storage_before_creating_a"));
       return;
     }
     if (
@@ -2932,9 +2932,9 @@ export function SessionRoute() {
       checkDesktopRestriction({ restriction: "allowMultipleWorkspaces" })
     ) {
       restrictionNotice.show({
-        title: "Additional workspaces are restricted",
+        title: t("shell.additional_workspaces_are_restricted"),
         message:
-          "Your organization administrator has restricted access to adding additional workspaces.",
+          t("shell.your_organization_administrator_has_restricted"),
       });
       return;
     }
@@ -2960,7 +2960,7 @@ export function SessionRoute() {
     setRenameWorkspaceBusy(true);
     try {
       if (!client) {
-        toast.error("OpenWork server is unavailable. Reconnect the server before renaming workspaces.");
+        toast.error(t("shell.openwork_server_is_unavailable_reconnect_the"));
         return;
       }
       await client.updateWorkspaceDisplayName(renameWorkspaceId, trimmed);
@@ -2968,7 +2968,7 @@ export function SessionRoute() {
       setRenameWorkspaceTitle("");
       await refreshRouteState();
     } catch (error) {
-      toast.error("Workspace rename failed", {
+      toast.error(t("shell.workspace_rename_failed"), {
         description: describeRouteError(error),
       });
     } finally {
@@ -2991,7 +2991,7 @@ export function SessionRoute() {
       if (typeof window !== "undefined") {
         const message =
           t("workspace_list.remove_confirm") ||
-          "Remove this workspace from the sidebar?";
+          t("shell.remove_this_workspace_from_the_sidebar");
         if (!window.confirm(message)) return;
       }
       if (client) {
@@ -3129,7 +3129,7 @@ export function SessionRoute() {
         id: toastId,
         description: failure.description,
         action: {
-          label: "Retry",
+          label: t("common.retry"),
           onClick: () => void handleCreateTaskInWorkspaceWithOpenMode(workspaceId, openAs, source),
         },
         ...(failure.kind === "not_responding" && hasServerClient(endpoint)
@@ -3170,7 +3170,7 @@ export function SessionRoute() {
     const owner = workspaces.find((workspace) => workspace.id === workspaceId
       && sessionsByWorkspaceIdRef.current[workspace.id]?.some((session) => session.id === sessionId));
     const endpoint = owner ? endpointForSessionWorkspace(owner) : null;
-    if (!owner || !endpoint) throw new Error("The session's workspace is no longer connected.");
+    if (!owner || !endpoint) throw new Error(t("shell.the_sessions_workspace_is_no_longer_connected"));
     const createEngineClient = isOpencodeV2BaseUrl(endpoint.opencodeBaseUrl) ? createClientV2 : createClient;
     const ownerClient = createEngineClient(endpoint.opencodeBaseUrl, owner.path, { token: endpoint.token, mode: "openwork" });
     unwrap(await ownerClient.session.update({ sessionID: sessionId, title: trimmed, directory: owner.path }));
@@ -3226,7 +3226,7 @@ export function SessionRoute() {
   const createNewChat = useCallback(() => {
     const target = newChatWorkspace({ active: projects.active, homeId: projects.homeId }, selectedWorkspaceId);
     if (!target) {
-      if (projects.active) toast.error("Chat storage is unavailable. Reconnect and try again.");
+      if (projects.active) toast.error(t("shell.chat_storage_is_unavailable_reconnect_and_try"));
       return;
     }
     if (projects.active) markFeatureUsed("chatAndProjects");
@@ -3984,10 +3984,10 @@ export function SessionRoute() {
 
   const sessionSearchPaletteItem = useMemo<PaletteItem>(() => ({
     id: "session-search.open",
-    title: "Search sessions",
-    detail: "Find a session by title in any workspace",
+    title: t("session.cmd_sessions_title"),
+    detail: t("shell.find_a_session_by_title_in_any"),
     meta: "Cmd/Ctrl+Shift+F",
-    searchText: "search find sessions titles history",
+    searchText: t("shell.search_find_sessions_titles_history"),
     action: () => {
       setCommandPaletteOpen(false);
       setSessionSearchOpen(true);
@@ -4000,9 +4000,9 @@ export function SessionRoute() {
     return {
       id: "session-find.open",
       title: t("session_management.find_in_conversation"),
-      detail: "Search within the current conversation",
+      detail: t("shell.search_within_the_current_conversation"),
       meta: "Cmd/Ctrl+F",
-      searchText: "find search current conversation session messages transcript",
+      searchText: t("shell.find_search_current_conversation_session"),
       action: () => {
         setCommandPaletteOpen(false);
         useSessionFindStore.getState().openFind({ sessionId: paletteFindId });
@@ -4013,10 +4013,10 @@ export function SessionRoute() {
   const terminalPaletteItems = useMemo<PaletteItem[]>(() => platform.capabilities.terminal ? [
     {
       id: "terminal.toggle",
-      title: terminalOpen ? "Hide terminal" : "Show terminal",
-      detail: "Toggle the integrated terminal panel for this workspace",
+      title: terminalOpen ? t("common.hide_terminal") : t("shell.show_terminal"),
+      detail: t("shell.toggle_the_integrated_terminal_panel_for_this"),
       meta: "Cmd/Ctrl+J",
-      searchText: "terminal shell command line console show hide toggle",
+      searchText: t("shell.terminal_shell_command_line_console_show_hide"),
       action: () => {
         setCommandPaletteOpen(false);
         setTerminalOpen((value) => !value);
@@ -4028,8 +4028,8 @@ export function SessionRoute() {
     id: "developer-mode.toggle",
     title: developerMode ? t("settings.disable_developer_mode") : t("settings.enable_developer_mode"),
     detail: t("settings.developer_mode_desc"),
-    meta: developerMode ? "On" : "Off",
-    searchText: "developer dev mode debug diagnostics toggle enable disable",
+    meta: developerMode ? t("common.on_3") : t("common.off"),
+    searchText: t("shell.developer_dev_mode_debug_diagnostics_toggle"),
     action: () => {
       setCommandPaletteOpen(false);
       setDeveloperMode((current) => {
@@ -4064,7 +4064,7 @@ export function SessionRoute() {
     id: "diagnostics.copy",
     title: t("session.cmd_diagnostics_copy_title"),
     detail: t("session.cmd_diagnostics_copy_detail"),
-    searchText: "logs share diagnostics debug support bundle troubleshoot copy report issue",
+    searchText: t("shell.logs_share_diagnostics_debug_support_bundle"),
     action: async () => {
       setCommandPaletteOpen(false);
       try {
@@ -4081,7 +4081,7 @@ export function SessionRoute() {
     id: "diagnostics.export",
     title: t("session.cmd_diagnostics_export_title"),
     detail: t("session.cmd_diagnostics_export_detail"),
-    searchText: "logs export diagnostics debug support bundle save file json download",
+    searchText: t("shell.logs_export_diagnostics_debug_support_bundle"),
     action: async () => {
       setCommandPaletteOpen(false);
       try {
@@ -4097,10 +4097,10 @@ export function SessionRoute() {
 
   const nextSessionTabPaletteItem = useMemo<PaletteItem>(() => ({
     id: "session-tab.next",
-    title: "Next session tab",
-    detail: "Switch to the next session in this workspace",
+    title: t("shell.next_session_tab"),
+    detail: t("shell.switch_to_the_next_session_in_this"),
     meta: "Cmd/Ctrl+T",
-    searchText: "next session tab switch forward",
+    searchText: t("shell.next_session_tab_switch_forward"),
     action: () => {
       setCommandPaletteOpen(false);
       goToNextSessionTab();
@@ -4109,10 +4109,10 @@ export function SessionRoute() {
 
   const prevSessionTabPaletteItem = useMemo<PaletteItem>(() => ({
     id: "session-tab.previous",
-    title: "Previous session tab",
-    detail: "Switch to the previous session in this workspace",
+    title: t("shell.previous_session_tab"),
+    detail: t("shell.switch_to_the_previous_session_in_this"),
     meta: "Cmd/Ctrl+Shift+T",
-    searchText: "previous session tab switch back",
+    searchText: t("shell.previous_session_tab_switch_back"),
     action: () => {
       setCommandPaletteOpen(false);
       goToPrevSessionTab();
@@ -4126,7 +4126,7 @@ export function SessionRoute() {
     meta: reloadCoordinator.canReloadWorkspaceEngine
       ? t("config.reload_engine")
       : t("system.reload_unavailable"),
-    searchText: "reload opencode config providers models mcp jsonc refresh re-read engine restart",
+    searchText: t("shell.reload_opencode_config_providers_models"),
     action: () => {
       setCommandPaletteOpen(false);
       if (!reloadCoordinator.canReloadWorkspaceEngine) return;
@@ -4205,7 +4205,7 @@ export function SessionRoute() {
           .catch(() => null);
       }
       if (!list) {
-        throw new Error("OpenWork server is unavailable. Start or reconnect the server before creating a workspace.");
+        throw new Error(t("shell.openwork_server_is_unavailable_start_or"));
       }
       const createdId = resolveWorkspaceListSelectedId(list) || list.workspaces[list.workspaces.length - 1]?.id || "";
       let targetWorkspaceId = createdId;
@@ -4233,7 +4233,7 @@ export function SessionRoute() {
       await refreshRouteState();
       if (onPrepared) {
         const endpoint = targetWorkspace ? resolveWorkspaceEndpoint(targetWorkspace, { baseUrl: sessionBaseUrl, token: sessionToken }) : null;
-        if (!targetWorkspaceId || !endpoint) throw new Error("Created workspace is unavailable. Reconnect and retry.");
+        if (!targetWorkspaceId || !endpoint) throw new Error(t("shell.created_workspace_is_unavailable_reconnect_and"));
         captureAnalyticsEvent("workspace_created", { workspace_type: "local" });
         onPrepared({ workspaceId: targetWorkspaceId, title: workspaceName, path: targetWorkspace?.path?.trim() || folder, endpoint });
         return;
@@ -4309,13 +4309,13 @@ export function SessionRoute() {
           ? workspacesRef.current.find((workspace) => workspace.id === projects.homeId && workspace.chatHome)
           : workspacesRef.current.find((workspace) => workspace.id === selectedConversationRef.current.workspaceId) ?? workspacesRef.current[0];
         const endpoint = available ? endpointForWorkspace(available) : null;
-        if (projects.active && (!available || !endpoint)) throw new Error("Chat storage is unavailable. Reconnect and retry.");
+        if (projects.active && (!available || !endpoint)) throw new Error(t("shell.chat_storage_is_unavailable_reconnect_and"));
         if (available && endpoint) prepared = { workspaceId: available.id, title: available.displayNameResolved, path: available.path?.trim() || "", endpoint };
       }
       if (!prepared) {
         if (!isDesktopRuntime()) {
           if (canCreateWorkspaces()) handleOpenCreateWorkspace();
-          throw new Error("Choose a workspace before retrying this message.");
+          throw new Error(t("shell.choose_a_workspace_before_retrying_this"));
         }
         if (newTaskModel && isCloudManagedProviderKey(newTaskModel.providerID)) {
           await new Promise<void>((resolve) => {
@@ -4328,10 +4328,10 @@ export function SessionRoute() {
         }
         const home = await getDesktopHomeDir().catch(() => "");
         const folder = home ? await joinDesktopPath(home, "OpenWork Chat").catch(() => "") : "";
-        if (!folder) throw new Error("Choose a workspace before retrying this message.");
+        if (!folder) throw new Error(t("shell.choose_a_workspace_before_retrying_this"));
         await handleCreateWorkspace("starter", folder, undefined, (workspace) => { prepared = workspace; });
       }
-      if (!prepared) throw new Error("Workspace is unavailable. Reconnect and retry.");
+      if (!prepared) throw new Error(t("shell.workspace_is_unavailable_reconnect_and_retry"));
       bindPendingConversationWorkspace(pending.id, prepared.workspaceId);
       const refreshed = workspacesRef.current.find((workspace) => workspace.id === prepared?.workspaceId);
       return createRouteSessionOnEngine((refreshed && endpointForWorkspace(refreshed)) || prepared.endpoint, prepared.path || undefined);
@@ -4387,7 +4387,7 @@ export function SessionRoute() {
 
   const startAppConversation = async (prompt: string) => {
     const sessionId = await handleCreateTaskInWorkspaceWithOpenMode(selectedWorkspaceId, "primary");
-    if (!sessionId) throw new Error("Could not start a conversation. Check that your workspace is connected.");
+    if (!sessionId) throw new Error(t("shell.could_not_start_a_conversation_check_that"));
     saveSessionDraft(sessionDraftScope, selectedWorkspaceId, sessionId, { text: prompt, mode: "prompt" });
     focusPromptSoon();
   };
@@ -4567,7 +4567,7 @@ export function SessionRoute() {
           }}
         />
       }
-      primaryTitle={activityRouteActive ? t("activity.title") : appsRouteActive ? artifactsLabel : automationsRouteActive ? "Automations" : dashboardRouteActive ? artifactsLabel : undefined}
+      primaryTitle={activityRouteActive ? t("activity.title") : appsRouteActive ? artifactsLabel : automationsRouteActive ? t("common.automations") : dashboardRouteActive ? artifactsLabel : undefined}
       primarySurface={activityRouteActive || dashboardRouteActive || automationsRouteActive || extensionsMainOpen ? "flat" : undefined}
       primarySlotIsConversation={!activityRouteActive && Boolean(standingChatSlot || pendingConversation || remoteTaskRouteActive)}
       primaryHeader={remoteTaskRouteActive && remoteThreadKey ? <RemoteSessionHeader key={remoteThreadKey} threadKey={remoteThreadKey} navigation={remoteHelperNavigation} /> : undefined}
@@ -4738,7 +4738,7 @@ export function SessionRoute() {
           workspaceId = destination.workspaceId;
           const requiresHome = projects.active && workspaceId === projects.homeId;
           if (projects.active && !workspacesRef.current.some(item => item.id === workspaceId && (!requiresHome || item.chatHome))) {
-            throw new Error("This chat location is no longer available. Choose a destination and try again.");
+            throw new Error(t("shell.this_chat_location_is_no_longer_available"));
           }
           const agent = newTaskAgent;
           const pending = beginPendingConversation({
@@ -4748,7 +4748,7 @@ export function SessionRoute() {
           handoff?.consume?.();
           if (destination.parent) {
             const workbench = useWorkbenchStore.getState();
-            const tab = { workspaceId, sessionId: newSessionDraftSlot(destination), title: prompt.trim() || "New session", draftDestination: destination, pendingConversationId: pending.id };
+            const tab = { workspaceId, sessionId: newSessionDraftSlot(destination), title: prompt.trim() || t("session.cmd_new_session_title"), draftDestination: destination, pendingConversationId: pending.id };
             workbench.openSideChatForOwner(destination.parent, tab);
           } else {
             const query = new URLSearchParams({ pendingConversation: pending.id });
@@ -4758,12 +4758,12 @@ export function SessionRoute() {
           const workspace = workspaces.find((item) => item.id === workspaceId);
           void createPendingConversation(pending.id, async () => {
             const currentWorkspace = workspacesRef.current.find((item) => item.id === workspaceId) ?? (projects.active ? undefined : workspace);
-            if (!currentWorkspace) throw new Error("Workspace is unavailable. Try again.");
+            if (!currentWorkspace) throw new Error(t("common.workspace_is_unavailable_try_again"));
             if (projects.active && (workspace?.path !== currentWorkspace.path || (requiresHome && !currentWorkspace.chatHome))) {
-              throw new Error("The chat location has changed. Reconnect and try again.");
+              throw new Error(t("shell.the_chat_location_has_changed_reconnect_and"));
             }
             const workspaceEndpoint = endpointForWorkspace(currentWorkspace);
-            if (!workspaceEndpoint?.token) throw new Error("Workspace is disconnected. Reconnect and try again.");
+            if (!workspaceEndpoint?.token) throw new Error(t("common.workspace_is_disconnected_reconnect_and_try"));
             if (destination.parent && isOwnedSideChat(destination.parent)) throw new Error(t("session_management.side_chat_needs_top_level_parent"));
             const link = sideChatLinkFor(destination.parent, workspaceId, parentSideChatsEnabled && !destination.groupId);
             if (parentSideChatsEnabled && destination.parent && !link) throw new Error(t("session_management.side_chat_parent_unavailable"));
@@ -4809,7 +4809,7 @@ export function SessionRoute() {
               const owner = workspaces.find((workspace) => workspace.id === workspaceId
                 && sessionsByWorkspaceId[workspace.id]?.some((session) => session.id === sessionId));
               const endpoint = owner ? endpointForWorkspace(owner) : null;
-              if (!owner || !endpoint) throw new Error("The session's workspace is no longer connected.");
+              if (!owner || !endpoint) throw new Error(t("shell.the_sessions_workspace_is_no_longer_connected"));
               if (parentSideChatsEnabled && (hasPendingSideChatCreation(workspaceId, [sessionId])
                 || ownedSideChatsFor(workspaceId).childrenOf(sessionId).length)) {
                 throw new Error(t("session_management.delete_parent_with_side_chats"));
@@ -4842,7 +4842,7 @@ export function SessionRoute() {
           />
         ) : standingChatSlot ? null : workspaceTakeover
       }
-      mainContentTitle={extensionsMainOpen ? t("settings.tab_extensions") : workspaceTakeover && !standingChatSlot ? "Cloud workspace" : undefined}
+      mainContentTitle={extensionsMainOpen ? t("settings.tab_extensions") : workspaceTakeover && !standingChatSlot ? t("shell.cloud_workspace") : undefined}
       mainContentHeaderActionsRef={extensionsMainOpen ? setLibraryHeaderActionsTarget
         : workspaceTakeover ? undefined
         : dashboardRouteActive ? setDashboardHeaderActionsTarget
@@ -4958,7 +4958,7 @@ export function SessionRoute() {
       sessions={paletteSessionOptions}
       sessionGroups={paletteActionGroups?.groups ?? []}
       assignmentKind={projects.active ? paletteActionWorkspaceId === projects.homeId ? "project" : "folder" : undefined}
-      currentSessionForGroupMove={paletteDraftGroupMove ? { title: "this new task" } : paletteSessionTarget}
+      currentSessionForGroupMove={paletteDraftGroupMove ? { title: t("shell.this_new_task") } : paletteSessionTarget}
       currentSessionGroupId={currentSessionGroupId}
       onMoveCurrentSessionToGroup={handleMoveCurrentSessionToGroup}
       onCreateGroup={paletteActionWorkspaceId ? () => requestSessionDialog({ action: "create-group", workspaceId: paletteActionWorkspaceId }) : undefined}
@@ -4989,7 +4989,7 @@ export function SessionRoute() {
             ?? (modelPickerSessionId ? local.prefs.defaultModel : newTaskModel)
             ?? null,
         ).status === "unavailable"
-          ? MODEL_PICKER_UNAVAILABLE_SUBTITLE
+          ? MODEL_PICKER_UNAVAILABLE_SUBTITLE()
           : undefined
       }
       target={modelPickerSessionId ? "session" : "default"}

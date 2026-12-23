@@ -305,7 +305,7 @@ export function AuthorizedFoldersPanel(props: AuthorizedFoldersPanelProps) {
               disabled={loading || loadFailed || authorizedFoldersSaving || !canPickAuthorizedFolder}
             >
               <Plus className="size-4" />
-              Add folder
+              {t("common.add_folder")}
             </Button>
           </LayoutSectionItemHeaderActions>
         ) : null}
@@ -361,7 +361,7 @@ export function AuthorizedFoldersPanel(props: AuthorizedFoldersPanelProps) {
                   disabled={loading || loadFailed || authorizedFoldersSaving || !canPickAuthorizedFolder}
                 >
                   <Plus className="size-4" />
-                  Add folder
+                  {t("common.add_folder")}
                 </Button>
               </EmptyContent>
             ) : null}

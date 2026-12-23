@@ -9,6 +9,7 @@ import {
 } from "react";
 
 import { RestrictionNoticeModal } from "../../design-system/restriction-notice-modal";
+import { t } from "@/i18n";
 
 export type RestrictionNoticePayload = {
   title: string;
@@ -49,7 +50,7 @@ export function RestrictionNoticeProvider({ children }: RestrictionNoticeProvide
       {children}
       <RestrictionNoticeModal
         open={notice !== null}
-        title={notice?.title ?? "Restriction"}
+        title={notice?.title ?? t("cloud.restriction")}
         message={notice?.message ?? ""}
         onClose={dismiss}
       />

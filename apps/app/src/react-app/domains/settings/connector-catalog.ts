@@ -1,5 +1,6 @@
 import { mcpRegistrationBlocked } from "@openwork/types/den/mcp-registration";
 import type { DenExternalMcpPreset } from "../../../app/lib/den";
+import { t } from "@/i18n";
 
 type Preset = Pick<DenExternalMcpPreset, "authType" | "requiresOAuthClient" | "defaultOAuthClientId" | "registrationStatus">;
 
@@ -10,8 +11,8 @@ export function connectorNeedsOrganizationApp(preset: Preset, guided = false) {
 }
 
 export const suitePresets = [
-  { presetId: "google-workspace", displayName: "Google Workspace", description: "Gmail, Drive, Calendar, Sheets and Chat" },
-  { presetId: "microsoft-365", displayName: "Microsoft 365", description: "Outlook, Calendar, OneDrive and Teams" },
+  { presetId: "google-workspace", displayName: "Google Workspace", get description() { return t("settings.gmail_drive_calendar_sheets_and_chat"); } },
+  { presetId: "microsoft-365", displayName: "Microsoft 365", get description() { return t("settings.outlook_calendar_onedrive_and_teams"); } },
 ];
 
 export function discoveryPresets(presets: readonly DenExternalMcpPreset[], nativeUrls: ReadonlyMap<string, string>) {

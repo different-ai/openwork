@@ -20,7 +20,7 @@ import { beginRejectedTurnRecovery, claimRejectedTurnRecovery, type RejectedTurn
 import { suspendRejectedQueueForSignIn } from "../session/sync/rejected-turn";
 import { useUpdateCheckRequestStore } from "../settings/state/update-check-request";
 import { useCloudSignIn, type CloudSignInRequest } from "./sign-in-return";
-import { currentLocale } from "@/i18n";
+import { currentLocale, t } from "@/i18n";
 
 export function AutoRejectedTurnRecoveryBridge() {
   const auth = useDenAuth();
@@ -50,7 +50,7 @@ export function openAutoSignIn(
   conversation?: { workspaceId?: string | null; sessionId?: string | null },
 ) {
   if (recovery && !beginRejectedTurnRecovery(recovery.owner, recovery.id)) {
-    toast.error("Your unsent message could not be prepared for sign-in. Copy it before continuing.");
+    toast.error(t("cloud.your_unsent_message_could_not_be_prepared"));
     return;
   }
   if (recovery) suspendRejectedQueueForSignIn(recovery.owner);
@@ -110,11 +110,11 @@ export function AutoPickerRecovery({ state, code, resetsAt, onRetry, onReload, h
     return <PickerNotice action={<FreeEmailVerification key={auth.user.id} email={auth.user.email} />}>{copy.detail}</PickerNotice>;
   }
   return <PickerNotice testId="auto-picker-recovery" action={<>
-    {copy.action === "Sign in" ? <Button size="sm" onClick={() => openAutoSignIn(undefined, signIn)}>Sign in</Button> : null}
-    {copy.action === "Update" ? <Button size="sm" onClick={openAutoUpdate}>Update</Button> : null}
-    {copy.action === "Retry" ? <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(retry)}>Retry</Button> : null}
-    {copy.action === "Reload" ? <Button size="sm" variant="outline" disabled={!reload || busy || activeWork || checkRestriction({ restriction: "allowControlSettings" })} title={activeWork ? "Wait for this workspace’s active tasks to finish" : undefined} onClick={() => { if (reload) void run(reload); }}>Reload</Button> : null}
-  </>}>{failed ? "Couldn’t refresh OpenWork Free. Try again, or choose another model." : state === "unavailable" && !hasAlternatives ? "OpenWork Free is having trouble right now. Connect another provider to continue." : copy.detail}</PickerNotice>;
+    {copy.action === "Sign in" ? <Button size="sm" onClick={() => openAutoSignIn(undefined, signIn)}>{t("den.signin_button")}</Button> : null}
+    {copy.action === "Update" ? <Button size="sm" onClick={openAutoUpdate}>{t("extensions.update_button")}</Button> : null}
+    {copy.action === "Retry" ? <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(retry)}>{t("common.retry")}</Button> : null}
+    {copy.action === "Reload" ? <Button size="sm" variant="outline" disabled={!reload || busy || activeWork || checkRestriction({ restriction: "allowControlSettings" })} title={activeWork ? t("cloud.wait_for_this_workspaces_active_tasks_to") : undefined} onClick={() => { if (reload) void run(reload); }}>{t("agents.desktop_reload")}</Button> : null}
+  </>}>{failed ? t("cloud.couldnt_refresh_openwork_free_try_again_or") : state === "unavailable" && !hasAlternatives ? t("cloud.openwork_free_is_having_trouble_right_now") : copy.detail}</PickerNotice>;
 }
 
 export function AutoAccessFooter(props: { available: boolean; syncing?: boolean }) {
@@ -146,11 +146,11 @@ function AutoAccessFooterContent({ available, syncing = false }: { available: bo
   const { query, auth } = useAutoAccess(available);
   const signIn = useCloudSignIn();
   if ((!available && !syncing) || freeAutoSwitchedOff(query.data) || autoQuietlyUnavailable(query.data)) return null;
-  const status = !syncing && query.data?.state === "ready" && auth.status === "signed_out" ? "OpenWork Free works on this device" : null;
+  const status = !syncing && query.data?.state === "ready" && auth.status === "signed_out" ? t("cloud.openwork_free_works_on_this_device") : null;
   if (!status) return null;
   return <div className="flex items-center justify-between gap-2 border-t border-border px-3 py-2 text-xs text-muted-foreground">
     <span role="status">{status}</span>
-    {auth.status === "signed_out" ? <Button size="sm" variant="ghost" onClick={() => openAutoSignIn(undefined, signIn)}>Sign in to sync</Button> : null}
+    {auth.status === "signed_out" ? <Button size="sm" variant="ghost" onClick={() => openAutoSignIn(undefined, signIn)}>{t("cloud.sign_in_to_sync")}</Button> : null}
   </div>;
 }
 
@@ -168,8 +168,8 @@ function FreeAutoLimitCard({ wall, sessionId, workspaceId, recovery, onRetry }: 
   const navigate = useUsageLimitNavigation(sessionId, viewer);
   const back = autoResetPhrase(wall.resetsAt);
   return <div data-testid="auto-access-wall" data-state={wall.state}>
-    <UsageLimitCard testId="usage-limit-card" kind="free_auto" title="You’ve used OpenWork Free for now" onRetry={onRetry}
-      reset={back && wall.resetsAt ? <time dateTime={wall.resetsAt} title={new Date(wall.resetsAt).toLocaleString(currentLocale())}>Back {back}</time> : null}
+    <UsageLimitCard testId="usage-limit-card" kind="free_auto" title={t("common.youve_used_openwork_free_for_now")} onRetry={onRetry}
+      reset={back && wall.resetsAt ? <time dateTime={wall.resetsAt} title={new Date(wall.resetsAt).toLocaleString(currentLocale())}>{t("cloud.back", { back })}</time> : null}
       actions={<UsageLimitActions actions={usageLimitActions("free_auto", viewer)} onAction={(id) => navigate(id, () => openAutoSignIn(recovery, signIn, { workspaceId, sessionId }))} />} />
   </div>;
 }
@@ -191,8 +191,8 @@ function AutoAccessWallNotice({ wall, sessionId, workspaceId, recovery, onRetry 
       onRetry={onRetry} retryTestId="session-error-resume"
       beforeRetry={<>
         {wall.code === "email_verification_required" && auth.user?.email && <FreeEmailVerification key={auth.user.id} email={auth.user.email} />}
-        {offerSignIn ? <Button size="xs" variant="outline" onClick={() => openAutoSignIn(recovery, signIn, { workspaceId, sessionId })}>Sign in</Button> : null}
-        <Button size="xs" variant="ghost" onClick={() => openAlternativeModelPicker(sessionId)}>Choose a model</Button>
+        {offerSignIn ? <Button size="xs" variant="outline" onClick={() => openAutoSignIn(recovery, signIn, { workspaceId, sessionId })}>{t("den.signin_button")}</Button> : null}
+        <Button size="xs" variant="ghost" onClick={() => openAlternativeModelPicker(sessionId)}>{t("common.choose_a_model")}</Button>
       </>} />
   </div>;
 }

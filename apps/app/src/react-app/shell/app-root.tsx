@@ -197,8 +197,8 @@ function DenSigninGate({ children }: DenSigninGateProps) {
   }, [navigate]);
 
   if (requireSignin && denAuth.status === "checking") {
-    if (isOpenworkGatewayRuntime()) return <WebStartupScreen message="Checking sign-in…" />;
-    return <StartupScreen message="Checking your sign-in" />;
+    if (isOpenworkGatewayRuntime()) return <WebStartupScreen message={t("shell.checking_sign_in")} />;
+    return <StartupScreen message={t("shell.checking_your_sign_in")} />;
   }
 
   if (redirectingPreparedWorkspace) return <Navigate to="/onboarding" replace />;

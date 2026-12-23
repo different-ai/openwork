@@ -185,7 +185,7 @@ export function WelcomeRoute() {
           list = null;
         }
         if (!list) {
-          throw new Error("OpenWork server is unavailable. Start or reconnect the server before creating a workspace.");
+          throw new Error(t("shell.openwork_server_is_unavailable_start_or"));
         }
         captureAnalyticsEvent("workspace_created", { workspace_type: "local" });
         const createdId =
@@ -241,7 +241,7 @@ export function WelcomeRoute() {
         captureOnboardingEvent("onboarding_workspace_failed", { reason: "workspace_setup_failed" });
         dispatch({
           type: "create:error",
-          error: error instanceof Error ? error.message : "Failed to create workspace.",
+          error: error instanceof Error ? error.message : t("shell.failed_to_create_workspace"),
         });
       } finally {
         dispatch({ type: "create:finish" });

@@ -1,3 +1,4 @@
+import { t } from "@/i18n";
 export const SESSION_NUMBER_SHORTCUT_LIMIT = 9;
 
 export type SessionNumberShortcutOs = "macos" | "windows" | "linux";
@@ -97,16 +98,16 @@ export function sessionNumberShortcutLabel(os: SessionNumberShortcutOs, digit: n
 }
 
 export function sessionNumberShortcutDescription(os: SessionNumberShortcutOs, digit: number) {
-  return `Open this session with ${sessionNumberShortcutLabel(os, digit)}`;
+  return t("shell.open_this_session_with", { session_number_shortcut_label: sessionNumberShortcutLabel(os, digit) });
 }
 
 export function sessionNumberShortcutHelp(os: SessionNumberShortcutOs) {
-  const modifier = os === "macos" ? "Command" : "Ctrl";
+  const modifier = os === "macos" ? t("extensions.badge_command") : "Ctrl";
   return {
-    title: "Open a visible session by number",
-    detail: `Hold ${modifier} to reveal shortcuts beside the first nine visible sessions, then press 1–9.`,
+    title: t("shell.open_a_visible_session_by_number"),
+    detail: t("shell.hold_to_reveal_shortcuts_beside_the_first", { modifier }),
     meta: os === "macos" ? "⌘1–⌘9" : "Ctrl+1–9",
-    searchText: "keyboard shortcut visible session number jump open command control 1 2 3 4 5 6 7 8 9",
+    searchText: t("shell.keyboard_shortcut_visible_session_number_jump"),
   };
 }
 

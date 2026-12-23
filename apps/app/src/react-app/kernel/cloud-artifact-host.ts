@@ -4,6 +4,7 @@ import { DenApiError, type DenClient } from "@/app/lib/den";
 import { mcpAppSandbox, OpenworkServerError } from "@/app/lib/openwork-server";
 import { useHostedWebRuntime } from "@/react-app/kernel/hosted-web-runtime";
 import type { McpAppOrigin } from "@/components/chat/mcp-app-origin";
+import { t } from "@/i18n";
 
 async function request<T>(work: Promise<T>) {
   try {
@@ -38,7 +39,7 @@ export function cloudArtifactHost(den: Pick<DenClient, "resolveCloudArtifact" | 
         const launch = payload.launchId && launches.get(payload.launchId);
         if (scope !== workspaceId || !launch || payload.sessionId !== null || launch.serverName !== payload.serverName
           || launch.resourceUri !== payload.resourceUri || payload.expectedResourceDigest !== undefined) {
-          throw new OpenworkServerError(422, "stale_launch_context", "Reopen this artifact to use its actions.");
+          throw new OpenworkServerError(422, "stale_launch_context", t("app.reopen_this_artifact_to_use_its_actions"));
         }
         const { name, arguments: args, approved, checkOnly } = payload;
         return request(den.callCloudArtifact(orgId, launch.appId, launch.revisionId, { name, arguments: args, approved, checkOnly }, options?.signal));

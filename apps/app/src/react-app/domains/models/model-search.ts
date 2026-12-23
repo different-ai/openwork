@@ -2,6 +2,7 @@ import { FAST_DEFAULT_VARIANT, fastVariantId } from "@openwork/types/cloud-model
 import type { ModelOption } from "@/app/types";
 import { nameWords, normalizeSearchText as normalize, wordScore } from "@/react-app/kernel/fuzzy-words";
 import { isAutoModel, modelTitle } from "./model-catalog";
+import { currentLocale, t } from "@/i18n";
 
 export { nameWords, wordScore };
 
@@ -151,15 +152,15 @@ export function resolveSearchIntent(option: Pick<ModelOption, "behaviorOptions">
   const missing: string[] = [];
   let effort: string | null = null;
   if (intent.effort) {
-    if (values.has(intent.effort)) { effort = intent.effort; applied.push(`${capitalize(intent.effort)} effort`); }
-    else missing.push(`${capitalize(intent.effort)} effort`);
+    if (values.has(intent.effort)) { effort = intent.effort; applied.push(t("models.effort_2", { capitalize: capitalize(intent.effort) })); }
+    else missing.push(t("models.effort_2", { capitalize: capitalize(intent.effort) }));
   }
   if (intent.fast) {
     if (values.has(FAST_DEFAULT_VARIANT) && values.has(fastVariantId(effort))) {
-      applied.unshift("Fast mode");
+      applied.unshift(t("models.fast_mode"));
       return { variant: fastVariantId(effort), applied, missing };
     }
-    missing.push("Fast mode");
+    missing.push(t("models.fast_mode"));
   }
   return { ...(effort ? { variant: effort } : {}), applied, missing };
 }
@@ -167,11 +168,13 @@ export function resolveSearchIntent(option: Pick<ModelOption, "behaviorOptions">
 export function searchIntentTag(option: Pick<ModelOption, "behaviorOptions">, intent: ModelSearchIntent): string | null {
   if (!intent.fast && !intent.effort) return null;
   const { applied } = resolveSearchIntent(option, intent);
-  const tags = applied.map((label) => label === "Fast mode" ? "Fast" : label.replace(/ effort$/, ""));
+  const effort = intent.effort ? capitalize(intent.effort) : null;
+  const effortLabel = effort ? t("models.effort_2", { capitalize: effort }) : null;
+  const tags = applied.map((label) => label === t("models.fast_mode") ? t("model_behavior.label_fast") : effort && label === effortLabel ? effort : label);
   return tags.length ? tags.join(" · ") : null;
 }
 
 export function searchIntentSummary(intent: ModelSearchIntent): string | null {
-  const parts = [intent.fast ? "Fast mode" : null, intent.effort ? `${capitalize(intent.effort)} effort` : null].filter(Boolean);
-  return parts.length ? `${parts.join(" and ")} where the model offers it.` : null;
+  const parts = [...(intent.fast ? [t("models.fast_mode")] : []), ...(intent.effort ? [t("models.effort_2", { capitalize: capitalize(intent.effort) })] : [])];
+  return parts.length ? t("models.where_the_model_offers_it", { parts: new Intl.ListFormat(currentLocale()).format(parts) }) : null;
 }

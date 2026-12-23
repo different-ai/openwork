@@ -13,6 +13,7 @@ import {
   type OrganizationShareEmptyState,
   type ShareableDeviceProvider,
 } from "./device-provider-share";
+import { t } from "@/i18n";
 
 export type DeviceProviderShare = {
   enabled: boolean;
@@ -35,7 +36,7 @@ export function useDeviceProviderShare(input: {
   const query = useQuery({
     queryKey: ["den", "device-share-options", settings.baseUrl, settings.apiBaseUrl, auth.user?.id, context.organizationId, ids.join(",")],
     queryFn: () => {
-      if (!context.client || !context.organizationId) throw new Error("Organization is not ready");
+      if (!context.client || !context.organizationId) throw new Error(t("common.organization_is_not_ready"));
       return context.client.getDeviceShareOptions(context.organizationId, ids);
     },
     enabled,

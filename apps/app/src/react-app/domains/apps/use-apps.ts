@@ -3,8 +3,9 @@ import { useQuery } from "@tanstack/react-query";
 import { createDenClient, DenApiError, isDenOrgAdminRole, readDenSettings } from "@/app/lib/den";
 import { denSettingsChangedEvent } from "@/app/lib/den-session-events";
 import { useDenAuth } from "../cloud/den-auth-provider";
+import { t } from "@/i18n";
 
-export const dashboardManagementReason = "Only organization owners and admins can manage dashboards and artifacts.";
+export const dashboardManagementReason = () => t("apps.dashboard_management_reason");
 
 export function useAppsIdentity() {
   const auth = useDenAuth();
@@ -51,7 +52,7 @@ export function useSavedApps() {
     queryKey: ["saved-apps", ...scope],
     enabled: Boolean(client && orgId),
     queryFn: async () => {
-      if (!client || !orgId) throw new Error("Sign in to open your artifacts.");
+      if (!client || !orgId) throw new Error(t("apps.sign_in_to_open_your_artifacts"));
       try { return await client.listSavedApps(orgId); }
       catch (error) {
         if (error instanceof DenApiError && error.status === 404) return { enabled: false, sharingEnabled: false, items: [] };
