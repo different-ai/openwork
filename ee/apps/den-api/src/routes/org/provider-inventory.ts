@@ -4,8 +4,10 @@ import { describeRoute } from "hono-openapi"
 import { z } from "zod"
 import { cache } from "../../cache.js"
 import { readProviderInventoryMarker, readProviderInventoryRevision } from "../../llm/provider-inventory.js"
+import { ProviderInventoryError } from "../../llm/provider-inventory-error.js"
 import { providerInventoryEvents } from "../../llm/provider-inventory-watch.js"
 import { orgMemberRoute, userSessionRoute } from "../../middleware/index.js"
+import { appLogger } from "../../observability/logger.js"
 import { jsonResponse, notFoundSchema, unauthorizedSchema } from "../../openapi.js"
 import type { OrgRouteVariables } from "./shared.js"
 
@@ -63,6 +65,16 @@ export function registerOrgProviderInventoryRoutes<T extends { Variables: OrgRou
         marker: () => readProviderInventoryMarker(principal),
         subscribe: (notify) => cache.inventory.subscribeProvider(principal.organizationId, notify),
         onClose: release })
-    } catch { return c.json({ error: "inventory_unavailable" }, 503) }
+    } catch (error) {
+      const reason = error instanceof ProviderInventoryError ? error.reason : "stream"
+      if (reason === "cancelled") {
+        return new Response(null, { status: 499, statusText: "Client Closed Request", headers: { "Cache-Control": "no-store" } })
+      }
+      c.header("Cache-Control", "no-store")
+      if (reason === "session_expired" || reason === "session_revoked") return c.json({ error: "unauthorized" }, 401)
+      if (reason === "membership_removed") return c.json({ error: "organization_not_found" }, 404)
+      appLogger.warn("provider_inventory_stream_open_failed", { reason })
+      return c.json({ error: "inventory_unavailable" }, 503)
+    }
   })
 }
