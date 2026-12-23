@@ -1,9 +1,8 @@
 import { SendEmailCommand } from "@aws-sdk/client-sesv2"
-import { render } from "@react-email/render"
 import nodemailer from "nodemailer"
 import { Resend } from "resend"
 import { sesClientFor, type SesClient } from "./ses-client.js"
-import { emailReplyTo, emailSubjects, type EmailTemplate, type EmailTemplateProps, renderEmailTemplate } from "./templates/index.js"
+import type { EmailTemplate, EmailTemplateProps } from "./templates/index.js"
 import { describeEmailUrlProblem, resolveEmailTransport, type SesTransport, type SmtpTransport } from "./transport.js"
 
 export type EmailProvider = "dev" | "resend" | "nodemailer" | "ses"
@@ -109,6 +108,7 @@ export async function sendEmail<Template extends EmailTemplate>(input: SendEmail
     return
   }
 
+  const { emailReplyTo, emailSubjects, renderEmailTemplate } = await import("./templates/index.js")
   const subject = input.subject ?? emailSubjects[input.template](input.props)
   const replyTo = emailReplyTo[input.template](input.props)?.trim() || undefined
   const resolved = resolveEmailTransport(input.config)
@@ -124,6 +124,7 @@ export async function sendEmail<Template extends EmailTemplate>(input: SendEmail
     throw emailNotConfigured({ template: input.template, recipient: to, detail: SMTP_NOT_CONFIGURED })
   }
 
+  const { render } = await import("@react-email/render")
   const component = renderEmailTemplate(input.template, input.props)
   const [html, text] = await Promise.all([
     render(component),
