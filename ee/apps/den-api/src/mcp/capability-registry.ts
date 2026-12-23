@@ -711,6 +711,7 @@ const externalMcpSource: CapabilitySource = {
         organizationId: ctx.organizationId,
         member: ctx.member,
         connectionId: parsed.connectionId,
+        live: { redirectUriBase: ctx.redirectUriBase },
       })
       if (!probe.ok) {
         return capabilityErrorResult({ error: probe.error, message: probe.message })
