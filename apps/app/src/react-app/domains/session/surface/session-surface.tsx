@@ -2525,7 +2525,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   }), [composerBusy, handleAbort, queuedDrainState.phase.kind, stopping]);
   useControlAction(props.isControlTarget ? composerStopControlAction : null);
 
-  const listSkills = useCallback(async (): Promise<SkillCard[]> => {
+  const listSkills = useCallback(async (options?: { waitForConnect?: boolean }): Promise<SkillCard[]> => {
     const pushId = ++skillsConnectPushRef.current;
     const scope = readCloudInventoryScope();
     const cachedConnect = (scope ? readCachedConnectCapabilities(scope) : null) ?? EMPTY_CONNECT_CAPABILITY_INVENTORY;
@@ -2539,6 +2539,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       scope: skill.scope,
       origin: "local",
     } satisfies SkillCard));
+    if (options?.waitForConnect) return [...localSkills, ...(await connectPromise).skills];
     void connectPromise.then((connect) => {
       if (skillsConnectPushRef.current !== pushId) return;
       setToolSkills([...localSkills, ...connect.skills]);
