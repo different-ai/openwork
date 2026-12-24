@@ -1,3 +1,4 @@
+import { removeArtifact } from "../drives/artifacts.js"
 import type { StorageDatabaseRef } from "./backend.js"
 import { getMcpAppStorageHosts } from "./index.js"
 import { resolveStorageBackend } from "./placement.js"
@@ -44,6 +45,7 @@ export async function retryMcpAppStorageDeletes(limit = RETRY_BATCH): Promise<{ 
 export async function deleteMcpAppStorage(ref: StorageDatabaseRef): Promise<void> {
   try {
     await markMcpAppStorageDeleted(ref)
+    await removeArtifact(ref)
     await retryMcpAppStorageDeletes()
   } catch {
     console.error("mcp_app_storage_delete_failed", { organizationId: ref.organizationId, appId: ref.appId })

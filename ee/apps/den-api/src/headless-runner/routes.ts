@@ -6,6 +6,8 @@ import { headlessModelAccessSchema } from "@openwork-ee/headless-protocol"
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
 import { sandboxRunnerDecisionSchema, sandboxRunnerUseSchema, type SandboxRunnerDecision } from "@openwork/types/den/sandbox-link"
 import { attributeAuditRequest, auditServiceAttribution } from "../audit/request-capture.js"
+import { runnerFile, runnerFolder } from "../drives/runner.js"
+import { serveDrive } from "../routes/org/drive.js"
 import { db } from "../db.js"
 import { env } from "../env.js"
 import { getOrganizationFeatures } from "../features.js"
@@ -113,6 +115,37 @@ function callbackRefusal(header: string | undefined): { error: "not_found"; stat
 }
 
 export function registerHeadlessRunnerRoutes<T extends Env>(app: Hono<T>) {
+  app.post("/v1/headless/drive/:id", describeHeadlessRoute({
+    tags: ["Internal"], "x-mcp": false, operationId: "transferHeadlessDriveFile",
+    security: [{ headlessRunnerCallbackToken: [] }],
+    summary: "Transfer a saved file in a runner's managed folder",
+    description: "Trusted runner only. Reads, saves or removes a session file under the assigned Workbot or agent package. Credentials never leave Den.",
+    parameters: [
+      { in: "path", name: "id", required: true, schema: { type: "string", format: "uuid" } },
+      { in: "query", name: "operation", required: true, schema: { type: "string", enum: ["read", "write", "delete"] } },
+      { in: "query", name: "key", required: true, schema: { type: "string" } },
+    ],
+    requestBody: { content: { "application/octet-stream": { schema: { type: "string", format: "binary" } } } },
+    responses: {
+      200: { description: "File contents.", content: { "application/octet-stream": { schema: { type: "string", format: "binary" } } } },
+      204: { description: "Saved, removed or absent." },
+      401: jsonResponse("Missing or wrong callback token.", indexErrorSchema),
+      404: jsonResponse("Drive unavailable.", indexErrorSchema),
+    },
+  }), tokenRoute, async c => {
+    const refused = callbackRefusal(c.req.header("authorization"))
+    if (refused) return c.json({ error: refused.error }, refused.status)
+    const id = z.uuid().safeParse(c.req.param("id"))
+    const folder = id.success && await runnerFolder(id.data)
+    if (!folder) return c.json({ error: "not_found" }, 404)
+    const audited = await attributeAuditRequest(c, {
+      organizationId: folder.organizationId,
+      ...auditServiceAttribution("headless-runner", null, { memberId: folder.memberId }),
+    })
+    if (!audited.ok) return audited.response
+    return serveDrive(c, () => runnerFile(folder, c.req.query("key") ?? "", c.req.query("operation") ?? "", c.req.raw.body, c.req.header("x-drive-name")))
+  })
+
   app.get(
     "/v1/headless/workbot-differently/:organizationId",
     describeHeadlessRoute({

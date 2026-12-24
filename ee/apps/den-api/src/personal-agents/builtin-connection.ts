@@ -44,7 +44,7 @@ type PersonalAgentOperationInput = {
   connection?: { id: string; name: string }
 }
 
-export async function personalAgentOperationGate(input: PersonalAgentOperationInput): Promise<{ refusal: ToolPermissionRefusal | null; agentId: string | null }> {
+export async function personalAgentOperationGate(input: PersonalAgentOperationInput): Promise<{ refusal: ToolPermissionRefusal | null; agentId: string | null; conversationId?: string }> {
   const execution = personalAgentExecution(input.scopes)
   if (!execution) return { refusal: null, agentId: null }
   const context = await personalAgentExecutionContext(execution, input.organizationId, undefined, execution.kind === "chat" ? input.userId : undefined)
@@ -71,7 +71,10 @@ export async function personalAgentOperationGate(input: PersonalAgentOperationIn
       })
       : undefined,
   })
-  return { refusal, agentId: refusal ? null : context.agentId }
+  return {
+    refusal, agentId: refusal ? null : context.agentId,
+    ...(!refusal && "conversationId" in context && typeof context.conversationId === "string" ? { conversationId: context.conversationId } : {}),
+  }
 }
 
 export async function personalAgentOperationRefusal(input: PersonalAgentOperationInput): Promise<ToolPermissionRefusal | null> {

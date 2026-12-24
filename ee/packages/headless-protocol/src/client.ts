@@ -322,6 +322,7 @@ export type RunnerCapabilities = {
   tasks?: boolean
   documentNavigation?: boolean
   teachingNavigation?: boolean
+  driveFolder?: string
   officeVisualReview?: boolean
   browserRecovery?: boolean
 }
@@ -345,6 +346,7 @@ const capabilityFields = (input: RunnerCapabilities & RunnerSessionSettings) => 
   ...(input.tasks !== undefined ? { tasks: input.tasks } : {}),
   ...(input.documentNavigation !== undefined ? { documentNavigation: input.documentNavigation } : {}),
   ...(input.teachingNavigation !== undefined ? { teachingNavigation: input.teachingNavigation } : {}),
+  ...(input.driveFolder ? { driveFolder: input.driveFolder } : {}),
   ...(input.officeVisualReview !== undefined ? { officeVisualReview: input.officeVisualReview } : {}),
   ...(input.browserRecovery !== undefined ? { browserRecovery: input.browserRecovery } : {}),
   ...(input.owner ? { owner: input.owner } : {}),

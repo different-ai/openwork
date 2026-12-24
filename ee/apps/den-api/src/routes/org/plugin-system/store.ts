@@ -131,6 +131,8 @@ import {
   upsertPluginMcpRequirementBinding,
   type PluginMcpRequirementBindingRow,
 } from "../../../mcp/plugin-mcp-requirement-bindings.js"
+import { commitArtifactRevision } from "../../../drives/artifact-package.js"
+import { callerOf, enabledConnection } from "../../../drives/connection.js"
 import { deleteMcpAppStorage } from "../../../mcp-app-storage/lifecycle.js"
 import { openworkYourConnectionsUrl } from "../../../mcp/connection-navigation.js"
 import {
@@ -1715,7 +1717,13 @@ export async function createConfigObject(input: {
     ? await skillVersionPayload({ organizationId, value: input.value, allowStoredFileRefs: input.allowStoredFileRefs })
     : input.value.normalizedPayloadJson ?? null
 
-  await db.transaction(async (tx) => {
+  const driveOwner = input.objectType === "app" && internal === INTERNAL_MCP_APP_WRITE
+    ? callerOf(input.context.organizationContext) : null
+  const target = driveOwner && await enabledConnection(driveOwner) ? driveOwner : null
+  const rawSourceText = normalizeOptionalString(input.value.rawSourceText)
+  await commitArtifactRevision(target, {
+    configObjectId, id: versionId, organizationId, createdAt: now, createdByOrgMembershipId, normalizedPayloadJson, rawSourceText,
+  }, async tx => {
     await tx.insert(ConfigObjectTable).values({
       createdAt: now,
       createdByOrgMembershipId,
@@ -1745,7 +1753,7 @@ export async function createConfigObject(input: {
         isDeletedVersion: false,
         normalizedPayloadJson,
         organizationId,
-        rawSourceText: normalizeOptionalString(input.value.rawSourceText),
+        rawSourceText,
       schemaVersion: normalizeOptionalString(input.value.schemaVersion),
       sourceRevisionRef: null,
     })

@@ -17,6 +17,8 @@ import {
   type McpAppStorageStatus,
 } from "@openwork/types/mcp-app"
 import { db } from "../db.js"
+import { driveStorage } from "../drives/artifact-storage.js"
+import { DriveError } from "../drives/model.js"
 import { env } from "../env.js"
 import { artifactStorageSupported, getMcpAppStorageHosts } from "../mcp-app-storage/index.js"
 import { claimMcpAppStorage, readMcpAppStorageRecord, recordMcpAppStorageUsage } from "../mcp-app-storage/registry.js"
@@ -116,6 +118,7 @@ export async function callMcpAppStorageTool(input: {
     return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result }
   } catch (error) {
     if (error instanceof McpAppStorageError) return failure(error.code, error.message)
+    if (error instanceof DriveError) return failure("storage_failed", error.message)
     console.error("mcp_app_storage_failed", { error: error instanceof Error ? error.message : String(error) })
     return failure("storage_failed", "Saved data could not be reached. Try again in a moment.")
   }
@@ -133,6 +136,7 @@ async function memberName(memberId: string): Promise<string> {
 export function bindMcpAppStorage(input: {
   organizationId: string
   appId: string
+  revisionId: string
   storage: McpAppStorage
   memberId: string
 }): McpAppStorageBinding {
@@ -143,15 +147,19 @@ export function bindMcpAppStorage(input: {
   return {
     status: { available: true, collections },
     storage: input.storage,
-    access: async () => ({
-      ref: { organizationId: input.organizationId, appId: input.appId },
-      storage: input.storage,
-      actor: await (actor ??= memberName(input.memberId).then((name) => ({ memberId: input.memberId, name }))),
-      backend: hosts.primary,
-      legacyCelld: hosts.legacyCelld,
-      limits: { maxRows: env.artifactStorage.maxRows, maxBytes: env.artifactStorage.maxBytes },
-      registry: { read: readMcpAppStorageRecord, claim: claimMcpAppStorage, record: recordMcpAppStorageUsage },
-    }),
+    access: async () => {
+      const ref = { organizationId: input.organizationId, appId: input.appId }
+      const drive = await driveStorage(ref, hosts, input.revisionId)
+      return {
+        ref,
+        storage: input.storage,
+        actor: await (actor ??= memberName(input.memberId).then((name) => ({ memberId: input.memberId, name }))),
+        backend: drive?.backend ?? hosts.primary,
+        legacyCelld: drive ? undefined : hosts.legacyCelld,
+        limits: { maxRows: env.artifactStorage.maxRows, maxBytes: env.artifactStorage.maxBytes },
+        registry: { read: readMcpAppStorageRecord, claim: claimMcpAppStorage, record: recordMcpAppStorageUsage },
+      }
+    },
   }
 }
 

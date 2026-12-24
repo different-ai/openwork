@@ -1,3 +1,16 @@
+import { isDenTypeId } from "@openwork-ee/utils/typeid";
+import { z } from "zod";
+
+function driveLinkOrganization(url: URL) {
+  const org = url.searchParams.get("org");
+  const requests = url.searchParams.getAll("request");
+  if (url.pathname !== "/dashboard/drive" || url.hash || !isDenTypeId("organization", org)
+    || url.searchParams.getAll("org").length !== 1 || requests.length > 1
+    || (requests.length === 1 && !z.uuid().safeParse(requests[0]).success)
+    || [...url.searchParams.keys()].some(key => key !== "org" && key !== "request")) return null;
+  return org;
+}
+
 export function workbotLinkPurpose(href: string): "setup" | "recovery" | null {
   const url = new URL(href);
   if (url.pathname === "/dashboard/members") return "setup";
@@ -17,7 +30,9 @@ export function workbotLinkPurpose(href: string): "setup" | "recovery" | null {
 export function workbotAuthReturnTo(value: string | null | undefined): string | null {
   if (!value || value.length > 2048 || !value.startsWith("/") || value.startsWith("//") || /[\\\s\u0000-\u001f\u007f]/.test(value)) return null;
   const url = new URL(value, "https://workbot-return.invalid");
-  if (url.origin !== "https://workbot-return.invalid" || url.hash || !workbotLinkPurpose(url.href)
+  if (url.origin !== "https://workbot-return.invalid" || url.hash) return null;
+  if (driveLinkOrganization(url)) return `${url.pathname}${url.search}`;
+  if (!workbotLinkPurpose(url.href)
     || url.searchParams.getAll("workbotOrganizationId").length !== 1 || !url.searchParams.get("workbotOrganizationId")) return null;
   const allowed = new Set(["workbotOrganizationId", "show", "tab", "connectionId"]);
   if ([...url.searchParams.keys()].some(key => !allowed.has(key))) return null;
@@ -32,6 +47,13 @@ export function workbotSignInRoute(href: string): string {
 
 export function linkedWorkbotOrganization(href: string, organizations: readonly { id: string }[]): string | null {
   const url = new URL(href);
+  if (url.pathname === "/dashboard/drive" && url.searchParams.has("org")) {
+    const org = driveLinkOrganization(url);
+    if (!org || !organizations.some(entry => entry.id === org)) {
+      throw new Error("This drive is unavailable. Check your organization access.");
+    }
+    return org;
+  }
   if (!url.searchParams.has("workbotOrganizationId")) return null;
   const id = url.searchParams.get("workbotOrganizationId");
   if (!id || url.searchParams.getAll("workbotOrganizationId").length !== 1

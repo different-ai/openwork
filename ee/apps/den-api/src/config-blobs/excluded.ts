@@ -10,6 +10,9 @@ export type ConfigExclusionReason =
 export type ConfigExclusion = { reason: ConfigExclusionReason; note?: string }
 
 export const CONFIG_BLOB_EXCLUDED_TABLES: Record<string, ConfigExclusion> = {
+  drive_connection: { reason: "secret", note: "organization-specific S3 credentials and bucket" },
+  drive_entry: { reason: "personal", note: "private file versions and storage reservations" },
+  drive_approval: { reason: "personal", note: "single-use file requests" },
   config_change_request: { reason: "config_blobs_internal" },
   config_apply_run: { reason: "config_blobs_internal" },
   config_blob_alias: { reason: "config_blobs_internal" },

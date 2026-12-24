@@ -6,6 +6,7 @@ import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
 import { bodyLimit } from "hono/body-limit"
 import { DEN_MCP_OAUTH_RESOURCE } from "../auth.js"
+import { runnerDrive } from "../drives/runner.js"
 import { cloudAutomationRuntime } from "../automations/headless-runtime.js"
 import { db } from "../db.js"
 import { attributeAuditRequest, auditChangeCapture, auditUserPrincipalKey } from "../audit/request-capture.js"
@@ -73,6 +74,7 @@ const sessionSchema = z.object({
   nativeDictation: z.boolean().optional(),
   workspaceAssistant: z.boolean().optional(),
   guidedNavigation: z.boolean().optional(),
+  driveFolder: z.uuid().optional(),
   driveFiles: z.boolean().optional(),
   usageRecovery: z.boolean().optional(),
   activationChecklist: z.boolean().optional(),
@@ -497,6 +499,7 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
         nativeDictation: true,
         workspaceAssistant: on,
         guidedNavigation: on,
+        driveFolder: on && features.personalDrives ? await runnerDrive({ organizationId: organization.id, userId: user.id, memberId }) : undefined,
         driveFiles: true,
         accountMenu: true,
         workingStatus: true,

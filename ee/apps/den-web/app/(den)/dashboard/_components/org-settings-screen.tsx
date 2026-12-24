@@ -31,6 +31,7 @@ import { OrgWebOriginsSection } from "./org-web-origins-section";
 import { OrgDefaultModelSection } from "./default-model-section";
 import { GatewayIpNotifications } from "./gateway-ip-notifications";
 import { OrgModelSettings } from "./org-model-settings";
+import { DriveSettings } from "./drive-settings";
 import { OrgAutomationSettingsSection } from "./org-automation-settings-section";
 import { DenSwitch } from "../../_components/ui/switch";
 import { ItemSection } from "./item-list";
@@ -257,6 +258,7 @@ export function OrgSettingsScreen() {
     { id: "automations", label: "Automations" },
     { id: "desktop", label: "Desktop app" },
     ...(showModelOptions ? [{ id: "models", label: "Models" }] : []),
+    { id: "personal-drives", label: "Personal drives", visible: orgFeatureEnabled(orgContext, "personalDrives") },
     { id: "computers", label: "Computers", visible: showComputers },
     { id: "sandboxes", label: "Sandboxes", visible: showSandboxes },
     { id: "models", label: "Models", visible: !showModelOptions && access.canViewModelsSettings },
@@ -790,6 +792,10 @@ export function OrgSettingsScreen() {
 
         {!canManageSettings && organizationVisible ? <p className="text-[12px] text-[var(--dls-text-secondary)]">{`Read only. ${permissionLockReason("organization.update")}`}</p> : null}
       </form>
+
+      {organizationVisible && orgFeatureEnabled(orgContext, "personalDrives") ? (
+        <DriveSettings key={organizationId} orgId={organizationId} canEdit={canManageSettings} />
+      ) : null}
 
       {organizationVisible && canManageSettings && orgFeatureEnabled(orgContext, "gatewayIpNotifications") ? (
         <div className="mt-6"><GatewayIpNotifications key={`ip-notices:${organizationId}`} orgId={organizationId} /></div>

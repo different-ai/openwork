@@ -6,10 +6,13 @@ Den stores each artifact's saved data in a SQLite Durable Object named `<organiz
 
 All `/v1/databases` routes require `Authorization: Bearer <token>` matching `ARTIFACT_STORAGE_TOKEN`. Storage routes return 503 if the binding is missing or shorter than 24 characters. `/health` is liveness only and responds `200 { "ok": true }` even if storage is not configured.
 
-| Method and path | JSON request | Success |
+| Method and path | Request | Success |
 | --- | --- | --- |
 | `POST /v1/databases/:organizationId/:appId/query` | `{ schema, statement }` | `200 { rows }` |
 | `POST /v1/databases/:organizationId/:appId/write` | `{ schema, statements }` | `200 { changes, sizeBytes }` |
+| `GET /v1/databases/:organizationId/:appId/drive-app/:sha256` | None | Exact cached app bytes or `412` on a miss |
+| `PUT /v1/databases/:organizationId/:appId/drive-app/:sha256` | Verified app manifest bytes | `204` |
+| `POST /v1/databases/:organizationId/:appId/drive` | `{ action, schema, head, ... }` | `200 { rows }` or `412` when the database needs restoring |
 | `DELETE /v1/databases/:organizationId/:appId` | None | `204` (also when already absent) |
 
 IDs must match `^[a-z]{2,12}_[0-9a-z]{26}$`. A statement is `{ sql: string, params?: (string \| number \| null)[] }`; row values use the same types. Den only sends read-only statements to `query`. The Worker does not sandbox the Den service token to read-only SQL. POST bodies are limited to 1 MiB, each statement list to 64 entries, and query results to 2,000 rows. Errors are JSON `{ error, message }`: invalid inputs and SQLite errors are 400 (`sql_error` for SQLite), oversized bodies 413, and bad credentials 401.
@@ -17,6 +20,12 @@ IDs must match `^[a-z]{2,12}_[0-9a-z]{26}$`. A statement is `{ sql: string, para
 `schema` is `{ version: number, statements: string[] }` with idempotent DDL. The cell applies it before SQL on the first access to a written database in an activation, and again when a higher version arrives. A write applies DDL and the batch in one synchronous transaction. `changes[i]` counts rows written by statement `i`; `sizeBytes` is the cell's SQLite `databaseSize`, which includes runtime overhead. Reads of cells without a committed write return `rows: []` without initializing the user schema; celld may still create the cell on that first event. `deleteAll()` clears the active cell's storage, including the first-write marker; it does not promise physical erasure from retained history or backups.
 
 Den exports by reading `sqlite_schema` (available on celld v0.6.3), excluding `sqlite_*`, `_cf_*`, and `_litestream_*`, then rebuilding ordinary tables, indexes and row values in a standalone SQLite file. No committed write or no user tables means `null`, not an empty SQLite file. A database with tables but zero rows exports its schema. This is a logical export, not a byte-for-byte copy or a snapshot across concurrent writes. It does not preserve views, triggers, or implicit row IDs of tables without an explicit integer primary key. Pause writes for a consistent export.
+
+## Drive-backed artifacts
+
+Den owns the published file versions and authorizes access. The worker caches one app manifest in memory per artifact and checks its SHA-256 digest. The app endpoint allows 2 MiB of source and compiled content plus 4 KiB of metadata. SQL requests keep their 1 MiB limit.
+
+The `drive` endpoint checks a generation, file digest and row count. A `query` runs only when the worker holds that version. Den can `restore` a missing database in ordered pages of typed rows. The final page installs the rows and generation atomically. An `advance` applies an already committed change against its exact base. A failed replay triggers restoration on the next read. The worker refuses older generations, conflicting digests and ordinary writes to a Drive database. Den continues to serve app HTML through the authenticated MCP resource.
 
 ## Run on workerd
 

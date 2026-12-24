@@ -319,6 +319,7 @@ export type DenOrgCapabilities = {
   auditLogs: boolean;
   installLinks: boolean;
   mcpConnections: boolean;
+  personalDrive?: boolean;
   appMcpServers?: boolean;
   workflows: boolean;
   openworkWeb: boolean;
@@ -1361,6 +1362,7 @@ function parseOrgCapabilities(value: unknown): DenOrgCapabilities {
     auditLogs: value.auditLogs === true,
     installLinks: value.installLinks === true,
     mcpConnections: value.mcpConnections === true,
+    personalDrive: value.personalDrive === true,
     appMcpServers: value.appMcpServers === true,
     workflows: value.workflows !== false,
     openworkWeb: value.openworkWeb === true,

@@ -175,6 +175,7 @@ import { WorkspaceAvatarPicker } from "./workspace-avatar-picker";
 import { isSameWorkbenchSession, useWorkbenchStore, workbenchSessionKey, type WorkbenchSessionTab } from "../chat/workbench-store";
 import { shouldHideAttachedSideChat } from "./side-chat-status";
 import { hideParentSideChat, returnToParentEligibility, returnToParentMenuProps, sideChatStatus, type ParentSideChatIndex } from "./parent-side-chats";
+import { MyDriveDestination } from "./my-drive-destination";
 import { SidebarDestination } from "./sidebar-destination";
 import { SessionTitle } from "./session-title";
 import { VirtualFeedRows } from "./virtual-feed-rows";
@@ -874,6 +875,7 @@ export function AppSidebar(props: AppSidebarProps) {
                 onSelect={props.onOpenDashboard}
               />
             ) : null}
+            <MyDriveDestination />
             {props.onOpenAutomations ? (
               <SidebarDestination
                 active={props.automationsActive === true}

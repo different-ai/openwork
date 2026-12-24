@@ -2,6 +2,7 @@ import { BILLING_PLAN_SOURCES, BILLING_PLAN_TIERS } from "@openwork/types/den/bi
 import { memberSandboxStatusSchema } from "@openwork/types/den/sandbox-organizations"
 import { sandboxState } from "../../sandbox-organizations.js"
 import { createHash } from "node:crypto"
+import { driveConnected } from "../../drives/connection.js"
 import { WorkspaceLimitReachedError, recordWorkspaceLimitReached, workspaceLimitReachedSchema } from "../../workspace-create-limit.js"
 import { deploymentCapabilitiesSchema } from "@openwork/types/den/deployment-capabilities"
 import { permissionKeySchema } from "@openwork/types/den/permissions"
@@ -195,6 +196,7 @@ const organizationContextResponseSchema = z.object({
   }).passthrough(),
   currentMemberTeams: z.array(z.object({}).passthrough()),
   capabilities: z.object({
+    personalDrive: z.boolean().optional(),
     auditLogs: z.boolean(),
     gatewayDashboard: z.literal(true).meta({
       deprecated: true,
@@ -836,6 +838,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
         capabilities: {
           auditLogs: env.auditVisibilityEnabled,
           gatewayDashboard: true,
+          personalDrive: features.personalDrives && await driveConnected(currentOrganization.id),
           orgManagedDashboards: false,
           mcpConnections: true,
           appMcpServers: env.appMcpServersEnabled,

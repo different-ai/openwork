@@ -325,7 +325,9 @@ export function OrgDashboardProvider({
     setMutationBusy((current) => current === "switch-organization" ? null : current);
     setOrgSelectionOpen(false);
     setOrgError(null);
-    const hasWorkbotLink = new URL(window.location.href).searchParams.has("workbotOrganizationId");
+    const location = new URL(window.location.href);
+    const hasTeamLink = location.searchParams.has("workbotOrganizationId")
+      || (location.pathname === "/dashboard/drive" && location.searchParams.has("org"));
     const boot = bootRequestsRef.current;
     bootRequestsRef.current = null;
 
@@ -427,7 +429,7 @@ export function OrgDashboardProvider({
       if (!isCurrent()) return;
       if (linkedOrgId) {
         const url = new URL(window.location.href);
-        url.searchParams.delete("workbotOrganizationId");
+        url.searchParams.delete(url.pathname === "/dashboard/drive" ? "org" : "workbotOrganizationId");
         window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
       }
 
@@ -441,7 +443,7 @@ export function OrgDashboardProvider({
         redirectToOrganizationSso(error.signInPath);
         return;
       }
-      if (setupOrganizationId || hasWorkbotLink) {
+      if (setupOrganizationId || hasTeamLink) {
         setOrgError(error instanceof Error ? error.message : "Could not restore the linked workspace.");
         return;
       }

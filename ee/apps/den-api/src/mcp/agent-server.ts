@@ -89,6 +89,7 @@ export function createAgentMcpServer(options: {
   slackRichMessages?: boolean
   myAgent?: boolean
   personalAgents?: boolean
+  personalDrive?: boolean
   harnessFeedbackInstructions?: string
   skillsExtension?: boolean
   nativeEvents?: boolean
@@ -101,6 +102,7 @@ export function createAgentMcpServer(options: {
     ...(options.canSendSlackMessages && options.slackRichMessages ? [SLACK_SEND_AS_BOT_RICH_INSTRUCTIONS] : []),
     ...(options.harnessFeedbackInstructions ? [options.harnessFeedbackInstructions] : []),
     ...(options.myAgent ? [MY_AGENT_INSTRUCTIONS] : []),
+    ...(options.personalDrive ? ["For OpenWork My Drive, use usePersonalDrive. Show the approval link and request number, wait for the person, then retry the exact action with requestId."] : []),
     ...(options.personalAgents ? [PERSONAL_AGENT_INSTRUCTIONS] : [])].join("\n")
   const skillIndex = options.skills ? skillIndexInstructions(options.skills, AGENT_MCP_INSTRUCTIONS_MAX_CHARS - listed.length - 1) : ""
   const server = new McpServer({
