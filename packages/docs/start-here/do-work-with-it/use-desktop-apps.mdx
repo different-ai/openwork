@@ -1,16 +1,45 @@
 ---
-title: Use desktop apps
-description: Let your agent work in Mac apps.
+title: "Use desktop apps"
+description: "Let your agent work in the apps on your Mac or Windows PC: what to set up, how to watch or take over, and which apps it can't use."
+keywords: ["computer use", "desktop apps", "control apps", "Mac apps", "Windows apps", "Accessibility", "Screen Recording", "take over"]
 ---
 
-Computer use lets the agent read and control Mac apps when the feature is enabled for your organization. Ask for the task in chat; OpenWork opens the app and selects its window automatically.
+Computer use lets the agent see and use the apps on your computer. Ask for the task in chat, and OpenWork opens the app and works in its window. For websites, use the [built-in browser](/start-here/do-work-with-it/control-the-browser) instead.
+
+Your organization can turn this off. See [Agent permissions](/cloud/share-with-your-team/agent-permissions).
 
 ## Set up your Mac
 
-Use macOS 14 or later. If macOS permissions are missing, OpenWork shows a setup checklist. Turn on Accessibility and Screen Recording for the app named in that checklist. These are macOS system permissions; there are no additional chat or window approval prompts.
+You need macOS 14 or later.
+
+1. Open **Settings › Computer use**.
+2. Under **macOS permissions**, open **Accessibility** and **Screen Recording**, and turn both on for the app named on that page.
+
+You can also just ask for a task. If a permission is missing, OpenWork shows you what to turn on.
+
+## Set up Windows
+
+There are no permissions to turn on. Some things work differently from a Mac:
+
+- The agent briefly brings the app's window to the front when it clicks or types, then gives the front back to the window you were using.
+- It can't use apps that run as administrator.
+- It works from pictures of the window, so small controls can take it more than one try.
 
 ## Watch and take over
 
-The Computer view shows the app window and the agent's activity. Use **Take over** to pause input, **Continue** to hand control back, or **Stop** to end the current task. A new message can start another task without asking for access again.
+While the agent works, the chat shows a live view of the app:
 
-Only the selected app window is captured. Its content may be sent to your selected model provider. Turning the computer-use feature off ends active computer work.
+- **Take over** pauses the agent so you can use the app yourself.
+- **Continue** hands control back.
+- **Stop** ends the task.
+
+## What the agent sees
+
+The agent sees only the window of the app it's using, not your whole screen. Pictures of that window may be sent to the AI model you chose.
+
+On Windows, the agent never opens terminals, code editors, password managers or security settings.
+
+## Related
+
+- [Control the browser](/start-here/do-work-with-it/control-the-browser)
+- [Use your other computers](/start-here/do-work-with-it/use-your-other-computers)
