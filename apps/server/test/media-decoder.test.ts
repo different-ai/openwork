@@ -62,6 +62,17 @@ describe("client video decoder with local synthetic recordings", { timeout: 45_0
     await assert.rejects(audioDuration(silent, signal), /duration is unavailable/);
   });
 
+  test("fits 4K MOV frames to the default preview size without changing the source or explicit limits", async () => {
+    const movie = join(directory, "large.mov");
+    ffmpeg("-f", "lavfi", "-i", "color=s=3840x2160:r=2:d=1", "-c:v", "mpeg4", movie);
+    const request = { ...read, start_seconds: 0, end_seconds: 0.5, modalities: ["frames"], frames: { fps: 2 } };
+    const { frames } = framesOutput.parse((await decodeVideoCall(movie, request, signal)).output);
+    const jpeg = decode(dataUrl(frames[0].image_url, "image/jpeg"));
+    assert.deepEqual([jpeg.width, jpeg.height], [1280, 720]);
+    const oversized = { ...request, frames: { fps: 2, size: { width: 3840, height: 2160 } } };
+    assert.match(String((await decodeVideoCall(movie, oversized, signal)).output), /dimensions exceed/);
+  });
+
   test("returns the exact timestamp grid, crops before resizing, and supplies a playable WAV", async () => {
     const request = { ...read, frames: { fps: 4, crop: { x: 57, y: 3, width: 55, height: 59 }, size: { width: 31, height: 21 } } };
     const { output, ...envelope } = await decodeVideoCall(video, request, signal);
