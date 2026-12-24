@@ -3,6 +3,7 @@ import { activeBrowserTabIdForSession, browserTabsForSession } from "@openwork/b
 
 import type { BrowserStatePayload } from "@/app/lib/desktop";
 import { toast } from "@/components/ui/sonner";
+import { markFeatureUsed } from "@/app/lib/den";
 import { featureAnalytics } from "@/app/lib/analytics";
 
 import {
@@ -19,6 +20,7 @@ export function useSidePanelTabs(sessionId: string) {
     const activeTabId = activeBrowserTabIdForSession(browserState, sessionId, tabs);
 
     syncBrowserTabs(sessionId, tabs, activeTabId);
+    if (browserState.phonePasskeyShown) markFeatureUsed("browserPhonePasskeys");
   }, [sessionId, syncBrowserTabs]);
 
   React.useEffect(() => {

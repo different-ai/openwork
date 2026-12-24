@@ -374,6 +374,7 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
     setProxy(proxy) { return ipcRenderer.invoke("openwork:browser:setProxy", proxy); },
     throttleIdle(enabled, saveMemory) { return ipcRenderer.invoke("openwork:browser:throttleIdle", enabled, saveMemory); },
     setControlEnabled(enabled) { return ipcRenderer.invoke("openwork:browser:setControlEnabled", enabled); },
+    setPhonePasskeysEnabled(enabled) { return ipcRenderer.invoke("openwork:browser:setPhonePasskeysEnabled", enabled); },
     setTabPageSize(tabId, key) { return ipcRenderer.invoke("openwork:browser:setTabPageSize", tabId, key); },
     startAgentTurn(sessionId) { return ipcRenderer.invoke("openwork:browser:startAgentTurn", sessionId); },
     endAgentTurn(sessionId) { return ipcRenderer.invoke("openwork:browser:endAgentTurn", sessionId); },

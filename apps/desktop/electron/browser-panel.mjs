@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { inspect } from "node:util";
 
-import { app, BrowserWindow, WebContentsView, clipboard, dialog, nativeImage, session, shell } from "electron";
+import { app, BrowserWindow, WebContentsView, clipboard, dialog, nativeImage, session, shell, webContents as electronWebContents } from "electron";
 import {
   AGENT_VIEWPORTS,
   DEFAULT_AGENT_VIEWPORT as DEFAULT_PAGE_SIZE,
@@ -28,6 +28,8 @@ import { createSecretInterception } from "./browser-secret-interception.mjs";
 import { installBrowserPartitionPermissionHandlers } from "./media-permissions.mjs";
 import { createWebMcpBroker } from "./webmcp-host.mjs";
 import { createWebMcpFramePolicy } from "./webmcp-policy.mjs";
+import { createBrowserPhonePasskeys } from "./browser-phone-passkeys.mjs";
+import { openPhonePasskeySheet } from "./phone-passkey-sheet.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BROWSER_SESSION_PARTITION = "persist:openwork-browser";
@@ -929,6 +931,42 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     return !!tab && browserViewVisible && registry.onScreenTabId() === tabId
       && viewHost()?.contentView.children.includes(tab.view) === true && tab.view.getVisible();
   }
+  // Passkeys from a phone (browserPhonePasskeys, off by default). Only the
+  // person sees the QR code, in a sheet over the tab that asked, and only while
+  // that tab is on screen. Nothing is sent to the app or to agents.
+  const phonePasskeys = createBrowserPhonePasskeys({
+    getSession: () => ensureBrowserSession(),
+    tabForFrame: (frame) => {
+      let contents = null;
+      try { contents = electronWebContents.fromFrame(/** @type {import("electron").WebFrameMain} */ (frame)); } catch { return null; }
+      if (!contents) return null;
+      return [...browserTabs.values()].find((tab) => !tab.suspending && tab.view.webContents === contents) ?? null;
+    },
+    ownerOf: (tabId) => (registry.has(tabId) ? registry.ownerOf(tabId) : undefined),
+    isTabOnScreen: (tabId) => {
+      const parent = viewHost();
+      return !!parent && !parent.isDestroyed() && parent.isVisible() && !parent.isMinimized() && browserTabVisible(tabId);
+    },
+    // Only on a Mac so far: Windows shows its own passkey window, and Linux can
+    // offer a code without Bluetooth. A debugging port would let any program on
+    // this computer read the code, so there is no code while one is open.
+    isAvailable: () => process.platform === "darwin" && !(remoteDebugPort > 0)
+      && !app.commandLine.hasSwitch("remote-debugging-port") && !app.commandLine.hasSwitch("remote-debugging-pipe"),
+    // Only the person can finish this, so an agent working here stops and waits.
+    onRequested: (tabId) => {
+      if (getBrowserTab(tabId)?.agentTurn || taskHost.stateFor(tabId).controller) {
+        taskHost.pause(tabId, "Finish signing in with your phone, then send your next message");
+      }
+    },
+    onShown: () => sendToRenderer("openwork:browser:state", { ...browserStatePayload(), phonePasskeyShown: true }),
+    // The page can move between the main window and its own; the code follows it.
+    sheetHost: () => viewHost(),
+    openSheet: (view, actions) => {
+      const parent = viewHost();
+      if (!parent || parent.isDestroyed()) return { update() {}, close() {} };
+      return openPhonePasskeySheet(BrowserWindow, parent, view, actions);
+    },
+  });
   const webMcpBroker = createWebMcpBroker({
     // Site tools and their results are page text: what the broker returns or reports is redacted.
     ...(secrets ? { redact: (value) => secrets.redact(value) } : {}),
@@ -1207,7 +1245,11 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     // page view, and Chromium dereferences that missing view when a viewport
     // emulation arrives, crashing the whole app. Stop emulating until a reload
     // brings a new document, then emulate it as on first load.
+    view.webContents.on("did-frame-navigate", (_event, _url, _code, _status, isMainFrame, processId, routingId) => {
+      if (!isMainFrame) phonePasskeys.frameNavigated(processId, routingId);
+    });
     view.webContents.on("render-process-gone", () => {
+      phonePasskeys.documentGone(tabId);
       tab.rendererGone = true;
       clearIdleTimer(tab);
       cancelMemoryTimer(tab);
@@ -1314,6 +1356,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       // retain its warning; old resource failures cannot affect the new document.
       if (status !== 200 || tab.lookupUrl !== url || tab.documentGeneration > 0) tab.lookupUrl = null;
       tab.documentGeneration += 1;
+      phonePasskeys.documentGone(tabId);
       // The old document's placeholders cover the requests it left in flight, then expire.
       secrets?.documentChanged(tabId);
       tab.requests = new Set();
@@ -1382,10 +1425,13 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       resetViewportEmulation(view);
     });
     view.webContents.on("before-mouse-event", (_event, mouse) => {
-      if (mouse.type === "mouseDown") tab.lookupUrl = null;
+      if (mouse.type !== "mouseDown") return;
+      tab.lookupUrl = null;
+      phonePasskeys.personActed(tabId);
     });
     view.webContents.on("before-input-event", (event, input) => {
       tab.lookupUrl = null;
+      if (input.type === "keyDown") phonePasskeys.personActed(tabId);
       if (input.type === "keyDown" && input.key === "Escape" && !input.alt && !input.control && !input.meta && !input.shift
         && requestPresentationExit(tab)) {
         event.preventDefault();
@@ -2022,6 +2068,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     const tab = getBrowserTab(tabId);
     if (!registry.has(tabId)) return null;
     taskHost.invalidate(tabId, { closed: true, reason });
+    phonePasskeys.tabClosed(tabId);
     if (tab) { clearIdleTimer(tab); cancelMemoryTimer(tab); }
     // A closed, destroyed or suspended tab sends nothing more for a secret.
     secrets?.tabClosed(tabId);
@@ -2161,7 +2208,17 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     return true;
   }
 
+  // A phone passkey code waits while its window is hidden or minimized.
+  function followWindowVisibility(host) {
+    const refresh = () => phonePasskeys.refresh();
+    host.on("show", refresh);
+    host.on("hide", refresh);
+    host.on("minimize", refresh);
+    host.on("restore", refresh);
+  }
+
   function registerWindowShortcuts(host) {
+    followWindowVisibility(host);
     host.webContents.on("before-input-event", (event, input) => {
       if (host !== window()) return;
       if (input.type === "keyDown" && (input.key === "Tab" || input.key === "Escape")) shortcutFocus = null;
@@ -2348,6 +2405,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
 
   function sendBrowserState() {
     sendToRenderer("openwork:browser:state", browserStatePayload());
+    phonePasskeys.refresh();
   }
 
   /**
@@ -2380,13 +2438,15 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     hideContextMenu();
     browserViewVisible = false;
     invalidateBrowserBounds();
+    // A phone passkey code is shown only over its visible tab.
+    phonePasskeys.refresh();
   }
 
   // A new thread's first message makes it a conversation. Its pages go with it
   // and stay on screen, so nothing leaves the window or reloads on the way.
   function claimDraftTabs(sessionId) {
     const onScreen = registry.visibleSessionId() === DRAFT_OWNER_KEY;
-    registry.reassignOwner(DRAFT_OWNER_KEY, sessionId);
+    phonePasskeys.ownerRenamed(registry.reassignOwner(DRAFT_OWNER_KEY, sessionId), sessionId);
     if (onScreen) registry.setVisibleSession(sessionId);
     closedTabs = closedTabs.map((entry) => (entry.ownerSessionId === DRAFT_OWNER_KEY ? { ...entry, ownerSessionId: sessionId } : entry));
     if (shortcutFocus?.ownerSessionId === DRAFT_OWNER_KEY) shortcutFocus = null;
@@ -2403,6 +2463,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
   /** The renderer just opened the browser's own window; the page moves in once it reports bounds. */
   function adoptPopOutWindow(child) {
     popOutWindow = child;
+    followWindowVisibility(child);
     // Follow the window's edge during a drag; the renderer's measurement catches up.
     child.on("resize", () => {
       const tab = getBrowserTab();
@@ -2523,9 +2584,11 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       }
     });
     ipcMain.handle("openwork:browser:bounds", (event, bounds, target) => {
-      if (!isMainRenderer(event) || !acceptBrowserBounds(bounds, target)) return false;
-      attachActiveBrowserView();
-      return true;
+      if (!isMainRenderer(event)) return false;
+      const accepted = acceptBrowserBounds(bounds, target);
+      if (accepted) attachActiveBrowserView();
+      phonePasskeys.refresh();
+      return accepted;
     });
     ipcMain.handle("openwork:browser:state", () => ({
       ...browserStatePayload(),
@@ -2614,6 +2677,10 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       browserControlEnabled = enabled === true;
       if (!browserControlEnabled) for (const tab of browserTabs.values()) taskHost.pause(tab.tabId, "Browser control disabled");
       return browserControlEnabled;
+    });
+    ipcMain.handle("openwork:browser:setPhonePasskeysEnabled", (event, enabled) => {
+      if (!isMainRenderer(event)) return false;
+      return phonePasskeys.setEnabled(enabled === true);
     });
     ipcMain.handle("openwork:browser:setTabPageSize", async (event, tabId, key) => {
       const tab = typeof tabId === "string" ? browserTabs.get(tabId) : null;
