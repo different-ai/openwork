@@ -65,6 +65,7 @@ test("a due automation runs once, opens its chat and moves to the next day", asy
   await settled();
 
   assert.equal(tasks.length, 1);
+  assert.equal(tasks[0]?.title, definition.name);
   assert.equal(tasks[0]?.instructions, definition.instructions);
   assert.deepEqual(tasks[0]?.model, definition.model);
   const { latestRun, automation: after } = automations.get(automation.id);
@@ -192,7 +193,7 @@ for (const native of [true, false]) {
     const started: string[] = [];
     const run = createLocalAutomationSession({ config, request, usesNativeEngine: () => native });
     const answer = await run({
-      workspaceId: "ws_1", title: "Automation: Morning report", instructions: "Go", model: { providerId: "local", modelId: "fast" },
+      workspaceId: "ws_1", title: "Morning report", instructions: "Go", model: { providerId: "local", modelId: "fast" },
       signal: AbortSignal.timeout(20_000), started: async (id) => { started.push(id); },
     });
     assert.equal(answer, "Done.");

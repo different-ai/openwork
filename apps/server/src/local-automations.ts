@@ -208,7 +208,7 @@ export async function createLocalAutomations(input: {
       try {
         const result = await input.runTask({
           workspaceId,
-          title: `Automation: ${automation.name}`.slice(0, 120),
+          title: automation.name.slice(0, 120),
           instructions: revision.instructions,
           model: revision.model,
           signal: AbortSignal.any([controller.signal, deadline]),
