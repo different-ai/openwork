@@ -108,7 +108,7 @@ function WorkspaceBridges({ children }: AppProvidersProps) {
   const phonePasskeys = useResolvedDesktopFeature("browserPhonePasskeys");
   useQuery({
     queryKey: ["desktop", "browser", "phone-passkeys", phonePasskeys],
-    queryFn: () => window.__OPENWORK_ELECTRON__?.browser?.setPhonePasskeysEnabled?.(phonePasskeys === true) ?? false,
+    queryFn: ({ signal }) => (signal.aborted ? false : window.__OPENWORK_ELECTRON__?.browser?.setPhonePasskeysEnabled?.(phonePasskeys === true) ?? false),
     enabled: isDesktopRuntime() && phonePasskeys !== undefined,
     networkMode: "always",
     gcTime: 0,
