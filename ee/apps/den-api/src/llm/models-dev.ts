@@ -1,5 +1,4 @@
-import { withBedrockMantleProvider } from "@openwork-ee/utils/bedrock-mantle-catalog"
-import { withMicrosoftFoundryProvider } from "@openwork-ee/utils/microsoft-foundry-catalog"
+import { withBedrockMantleProvider, withMicrosoftFoundryProvider } from "@openwork-ee/gateway-catalog"
 
 const MODELS_DEV_API_URL = "https://models.openworklabs.com/api.json"
 const MODELS_DEV_CACHE_TTL_MS = 1000 * 60 * 10
@@ -55,27 +54,20 @@ function asStringList(value: unknown): string[] {
     : []
 }
 
-async function fetchModelsDevCatalog() {
-  const response = await fetch(MODELS_DEV_API_URL, {
-    signal: AbortSignal.timeout(10_000),
-    headers: {
-      Accept: "application/json",
-      "User-Agent": "OpenWork Den API",
-    },
-  })
+export function hasModelsDevPrice(cost: unknown): boolean {
+  return isRecord(cost) && [cost.input, cost.output].every((rate) => typeof rate === "number" && Number.isFinite(rate) && rate >= 0)
+}
 
-  if (!response.ok) {
-    throw new Error(`models.dev returned ${response.status}`)
-  }
+export function hasModelsDevPricing(providers: readonly ModelsDevProvider[]): boolean {
+  return providers.some(({ models }) => models.some(({ config }) => hasModelsDevPrice(config.cost)))
+}
 
-  const payload = await response.json()
+export function parseModelsDevCatalogProviders(payload: unknown): ModelsDevProvider[] {
   if (!isRecord(payload)) {
     throw new Error("models.dev returned an invalid payload")
   }
 
-  // Mantle and Foundry Claude models need their own SDK per gateway provider; see
-  // bedrock-mantle-catalog and microsoft-foundry-catalog.
-  const providers = Object.entries(withMicrosoftFoundryProvider(withBedrockMantleProvider(payload)))
+  return Object.entries(withMicrosoftFoundryProvider(withBedrockMantleProvider(payload)))
     .map(([providerKey, rawProvider]) => {
       if (!isRecord(rawProvider)) {
         throw new Error("models.dev returned an invalid provider")
@@ -114,19 +106,25 @@ async function fetchModelsDevCatalog() {
       } satisfies ModelsDevProvider
     })
     .sort((left, right) => left.name.localeCompare(right.name))
+}
 
+async function fetchModelsDevCatalog() {
+  const response = await fetch(MODELS_DEV_API_URL, {
+    signal: AbortSignal.timeout(10_000),
+    headers: { Accept: "application/json", "User-Agent": "OpenWork Den API" },
+  })
+  if (!response.ok) throw new Error(`models.dev returned ${response.status}`)
+  const providers = parseModelsDevCatalogProviders(await response.json())
   const nextCache = {
     expiresAt: Date.now() + MODELS_DEV_CACHE_TTL_MS,
     providers,
     providersById: new Map(providers.map((provider) => [provider.id, provider])),
   }
 
-  modelsDevCache = nextCache
+  if (hasModelsDevPricing(providers)) modelsDevCache = nextCache
   return nextCache
 }
 
-// Only the public catalog is shared. Provider configuration and authorization
-// still run independently for every request. Failed refreshes remain retryable.
 let modelsDevInflight: Promise<ModelsDevCatalog> | null = null
 
 async function loadModelsDevCatalog() {
@@ -153,7 +151,10 @@ export async function getModelsDevProvider(providerId: string): Promise<ModelsDe
   return catalog.providersById.get(providerId) ?? null
 }
 
-/** Resolve several providers from a single cached catalog read. */
+export async function getModelsDevCatalogProviders(): Promise<readonly ModelsDevProvider[]> {
+  return (await loadModelsDevCatalog()).providers
+}
+
 export async function getModelsDevProviders(providerIds: readonly string[]): Promise<ModelsDevProvider[]> {
   const catalog = await loadModelsDevCatalog()
   return [...new Set(providerIds)].flatMap((id) => {

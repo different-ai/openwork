@@ -1,3 +1,5 @@
+import { workspaceBinding, type WorkspaceBinding } from "./differently-workspace.js"
+import { agentChatProfileSchema, type AgentChatProfile } from "@openwork-ee/headless-protocol"
 import { randomUUID } from "node:crypto"
 import type { SqlDriver } from "./sql.js"
 import { migrateCells } from "./cells-store.js"
@@ -8,36 +10,45 @@ import {
   enqueueIndexUpdate,
   INDEX_SIZE_STEP_BYTES,
   indexSnapshotAll,
+  indexSnapshotAt,
   nextIndexUpdateAt,
   pendingIndexUpdates,
   setIndexCapability,
   type PendingIndexUpdate,
 } from "./storage/index-outbox.js"
+import { engineSchema, PI_ENGINE, type EngineName } from "./pi/contract.js"
 import type { LargeBodyRef } from "./storage/large-bodies.js"
-import { runMigrations } from "./storage/migrations.js"
+import { addColumn, runMigrations } from "./storage/migrations.js"
 import { storageSchema } from "./storage/schema.js"
+import type { TraceOutcome } from "./trace/events.js"
+import { deleteTurnTrace, traceSchema, type TraceJournal } from "./trace/journal.js"
 import { z } from "zod"
 import type { Usage } from "./model.js"
 import { stepStateSchema, type StepState } from "./steps.js"
 import { withoutAttachments } from "./tool-files.js"
 import {
   ACTIVE,
+  DESKTOP_VIEWS,
   attachmentSchema,
+  desktopViewSchema,
   messageSchema,
   repeatLimitsSchema,
   turnStatusSchema,
   type Attachment,
+  type DesktopView,
   type Execution,
   type Message,
   type RepeatLimits,
   type TurnStatus,
 } from "./types.js"
 
+const storedProfile = z.union([z.literal("standard"), agentChatProfileSchema])
+
 const sessionRow = z.object({
+  profile: storedProfile,
   id: z.string(),
   title: z.string(),
   instructions: z.string(),
-  /** JSON of the caller's per-session settings; null for sessions created before there were any. */
   options: z.string().nullable().optional(),
   owner: z.string().nullable().optional(),
   ref: z.string().nullable().optional(),
@@ -45,20 +56,42 @@ const sessionRow = z.object({
   updated_at: z.number(),
 })
 const sessionOptions = z.object({
+  engine: engineSchema.optional(),
   repeats: repeatLimitsSchema.optional(),
   files: z.boolean().optional(),
   computer: z.boolean().optional(),
+  differentlyOrganizationId: z.string().optional(),
+  differentlyUserId: z.string().optional(),
   desktop: z.boolean().optional(),
+  desktopViews: z.array(desktopViewSchema).optional(),
   reactions: z.boolean().optional(),
   tasks: z.boolean().optional(),
+  documentNavigation: z.boolean().optional(),
+  teachingNavigation: z.boolean().optional(),
+  officeVisualReview: z.boolean().optional(),
+  browserRecovery: z.boolean().optional(),
   timeZone: z.string().optional(),
   autoTitle: z.boolean().optional(),
   memoryOf: z.string().optional(),
   memoryScope: z.literal("owner").optional(),
 })
 type SessionOptions = z.infer<typeof sessionOptions>
+const storedEngine = z.object({ engine: engineSchema.optional() })
+const PI_DELETION_PREFIX = "pi-session-delete:"
+
+export function storedEngineOf(options: unknown): EngineName | undefined {
+  if (typeof options !== "string") return undefined
+  try {
+    const parsed = storedEngine.safeParse(JSON.parse(options))
+    return parsed.success ? parsed.data.engine : undefined
+  } catch {
+    return undefined
+  }
+}
+
 const tableColumns = z.array(z.object({ name: z.string() }).loose())
 const turnRow = z.object({
+  profile: storedProfile.optional(),
   session_id: z.string(),
   message_id: z.string(),
   status: turnStatusSchema,
@@ -81,51 +114,51 @@ const fileRow = z.object({ path: z.string(), size: z.number(), updated_at: z.num
 const countRow = z.object({ n: z.number() })
 
 export type Session = {
+  profile?: AgentChatProfile
+  engine?: EngineName
   id: string
   title: string
   instructions: string
-  /** The caller's limits for repeated steps; null uses the runner's defaults. */
   repeats: RepeatLimits | null
-  /**
-   * Whether this conversation keeps files (uploads, files the agent hands back) and has a computer. Both are off
-   * unless the caller asks for them, so turning a capability on for the runner changes nothing for callers that
-   * never asked (Slack replies and Automations keep their exact behavior). The runner must also be configured
-   * for them; a conversation asking for a capability the runner lacks simply doesn't get it.
-   */
   files: boolean
   computer: boolean
+  differentlyOrganizationId?: string
+  differentlyUserId?: string
   desktop: boolean
-  /** Whether the model may react to the person's message with an emoji (the caller shows it). */
+  desktopViews: DesktopView[] | null
   reactions: boolean
-  /** Whether the conversation may hand work to background tasks (start_task) and keep talking meanwhile. */
   tasks: boolean
-  /**
-   * Who the conversation belongs to, in the caller's own terms (for example one person in one organization), and
-   * the caller's id for it. A caller with several conversations per person lists them by owner (GET /v1/sessions).
-   */
+  documentNavigation: boolean
+  teachingNavigation: boolean
+  officeVisualReview?: boolean
+  browserRecovery: boolean
   owner: string | null
   ref: string | null
-  /** The person's IANA time zone: their messages are shown to the model with the time they sent them, in it. */
   timeZone: string | null
-  /** Name the conversation after its first answer, while its title is empty. */
   autoTitle: boolean
-  /** Another conversation of the same person whose memory/ this one reads and writes, so they remember together. */
   memoryOf: string | null
-  /** `owner`: memory/ is the owner's, shared by all their conversations (see memory.ts); replaces memoryOf. */
   memoryScope: "owner" | null
   createdAt: number
   updatedAt: number
 }
-/** What a caller may set on a session: its text, who it belongs to, and its settings (stored together as JSON). */
 export type SessionInput = {
+  profile?: AgentChatProfile
+  engine?: EngineName
   title?: string
   instructions?: string
   repeats?: RepeatLimits
   files?: boolean
   computer?: boolean
+  differentlyOrganizationId?: string
+  differentlyUserId?: string
   desktop?: boolean
+  desktopViews?: DesktopView[] | null
   reactions?: boolean
   tasks?: boolean
+  documentNavigation?: boolean
+  teachingNavigation?: boolean
+  officeVisualReview?: boolean
+  browserRecovery?: boolean
   owner?: string
   ref?: string
   timeZone?: string
@@ -134,14 +167,21 @@ export type SessionInput = {
   memoryScope?: "owner"
 }
 
-/** The settings part of a session, leaving out what the caller didn't set. */
 function optionsOf(input: {
+  engine?: EngineName
   repeats?: RepeatLimits | null
   files?: boolean
   computer?: boolean
+  differentlyOrganizationId?: string
+  differentlyUserId?: string
   desktop?: boolean
+  desktopViews?: DesktopView[] | null
   reactions?: boolean
   tasks?: boolean
+  documentNavigation?: boolean
+  teachingNavigation?: boolean
+  officeVisualReview?: boolean
+  browserRecovery?: boolean
   timeZone?: string | null
   autoTitle?: boolean
   memoryOf?: string | null
@@ -151,62 +191,65 @@ function optionsOf(input: {
     ...(input.repeats ? { repeats: input.repeats } : {}),
     ...(input.files !== undefined ? { files: input.files } : {}),
     ...(input.computer !== undefined ? { computer: input.computer } : {}),
+    ...(input.differentlyUserId ? { differentlyUserId: input.differentlyUserId } : {}),
+    ...(input.differentlyOrganizationId ? { differentlyOrganizationId: input.differentlyOrganizationId } : {}),
     ...(input.desktop !== undefined ? { desktop: input.desktop } : {}),
+    ...(input.desktopViews !== undefined ? { desktopViews: input.desktopViews ?? [...DESKTOP_VIEWS] } : {}),
     ...(input.reactions !== undefined ? { reactions: input.reactions } : {}),
     ...(input.tasks !== undefined ? { tasks: input.tasks } : {}),
+    ...(input.documentNavigation !== undefined ? { documentNavigation: input.documentNavigation } : {}),
+    ...(input.teachingNavigation !== undefined ? { teachingNavigation: input.teachingNavigation } : {}),
+    ...(input.officeVisualReview !== undefined ? { officeVisualReview: input.officeVisualReview } : {}),
+    ...(input.browserRecovery !== undefined ? { browserRecovery: input.browserRecovery } : {}),
     ...(input.timeZone ? { timeZone: input.timeZone } : {}),
     ...(input.autoTitle !== undefined ? { autoTitle: input.autoTitle } : {}),
     ...(input.memoryOf ? { memoryOf: input.memoryOf } : {}),
     ...(input.memoryScope ? { memoryScope: input.memoryScope } : {}),
+    ...(input.engine ? { engine: input.engine } : {}),
   }
 }
 
-/** A new conversation's title: the caller's, or none yet when it is to be named after its first answer. */
 const initialTitle = (input: SessionInput) => input.title ?? (input.autoTitle ? "" : "Untitled")
 
-/** Stable JSON for the options column (null when there is nothing to keep), so equal settings compare equal. */
 function serializeOptions(options: SessionOptions) {
   const ordered = {
     ...(options.repeats ? { repeats: options.repeats } : {}),
     ...(options.files ? { files: true } : {}),
     ...(options.computer ? { computer: true } : {}),
+    ...(options.differentlyUserId ? { differentlyUserId: options.differentlyUserId } : {}),
+    ...(options.differentlyOrganizationId ? { differentlyOrganizationId: options.differentlyOrganizationId } : {}),
     ...(options.desktop ? { desktop: true } : {}),
+    ...(options.desktopViews && !DESKTOP_VIEWS.every(view => options.desktopViews!.includes(view)) ? { desktopViews: DESKTOP_VIEWS.filter(view => options.desktopViews!.includes(view)) } : {}),
     ...(options.reactions ? { reactions: true } : {}),
     ...(options.tasks ? { tasks: true } : {}),
+    ...(options.documentNavigation ? { documentNavigation: true } : {}),
+    ...(options.teachingNavigation ? { teachingNavigation: true } : {}),
+    ...(options.officeVisualReview ? { officeVisualReview: true } : {}),
+    ...(options.browserRecovery ? { browserRecovery: true } : {}),
     ...(options.timeZone ? { timeZone: options.timeZone } : {}),
     ...(options.autoTitle ? { autoTitle: true } : {}),
-    // Owner-scoped memory replaces another conversation's: never both.
     ...(options.memoryOf && !options.memoryScope ? { memoryOf: options.memoryOf } : {}),
     ...(options.memoryScope ? { memoryScope: options.memoryScope } : {}),
+    ...(options.engine ? { engine: options.engine } : {}),
   }
   return Object.keys(ordered).length ? JSON.stringify(ordered) : null
 }
 
 export type Turn = {
+  profile?: AgentChatProfile
   sessionId: string
   messageId: string
   status: TurnStatus
   model: string | null
-  /** Nonsecret durable policy: callers must reacquire scoped access even after a rollout is disabled. */
   modelAccessRequired?: boolean
   error: string | null
-  /**
-   * What the model provider said when the turn failed (its error message and request id), for logs and support.
-   * Never shown to the person as is.
-   */
   errorDetail?: string
   usage: Usage
   createdAt: number
   updatedAt: number
-  /**
-   * Set for turns the runner started itself: a background `task` (its own lane; `parent` is the turn that started
-   * it, `title` its name) and the `report` that brings a finished task back to the conversation (`parent` is the
-   * task). Turns a caller sends have none of these.
-   */
   kind?: "task" | "report"
   parent?: string
   title?: string
-  /** `steps` for a turn that runs one step at a time (see steps.ts); its tasks and reports inherit it. */
   execution?: Execution
 }
 export type StoredMessage = { seq: number; messageId: string; message: Message; createdAt?: number }
@@ -224,7 +267,6 @@ const savedFileRow = z.object({
   updated_at: z.number().nullable().optional(),
 })
 
-/** A file the person sent or the agent handed back; its bytes live in the blob store. */
 export type SavedFile = {
   id: string
   sessionId: string
@@ -233,7 +275,6 @@ export type SavedFile = {
   size: number
   source: "user" | "agent"
   createdAt: number
-  /** When its bytes last changed: the agent revised it in place. Equal to createdAt for an unchanged file. */
   updatedAt: number
 }
 
@@ -267,6 +308,7 @@ export function parseMessageRow(row: unknown): StoredMessage {
 export function toTurn(row: unknown): Turn {
   const value = turnRow.parse(row)
   return {
+    ...(value.profile === "agent_chat" ? { profile: value.profile } : {}),
     sessionId: value.session_id,
     messageId: value.message_id,
     status: value.status,
@@ -280,37 +322,34 @@ export function toTurn(row: unknown): Turn {
     ...(value.kind ? { kind: value.kind } : {}),
     ...(value.parent ? { parent: value.parent } : {}),
     ...(value.title ? { title: value.title } : {}),
-    // An unknown value (a newer runner's) runs as it always did.
     ...(value.execution === "steps" ? { execution: "steps" as const } : {}),
   }
 }
 
-/**
- * A turn's columns without its prompt and attachments (a prompt can be 100k characters), so listing turns reads only
- * their state. The prompt is read where it is needed (startTranscript, waitingPrompts).
- */
 export const TURN_COLUMNS =
-  "session_id, message_id, status, model, model_access_required, error, input_tokens, cached_input_tokens, output_tokens, created_at, updated_at, kind, parent, title, error_detail, execution"
+  "session_id, message_id, status, model, model_access_required, error, input_tokens, cached_input_tokens, output_tokens, created_at, updated_at, kind, parent, title, error_detail, execution, profile"
 
-/** Leaves out background tasks' own transcripts: the conversation hears from a task through its report. */
+const storedPiOption = "CASE WHEN json_valid(options) THEN json_extract(options, '$.engine') END"
+
+function piRecoveryWhere(errors: readonly string[]) {
+  const recoverable = errors.length ? ` OR (status = 'interrupted' AND error IN (${errors.map(() => "?").join(", ")}))` : ""
+  return `(status = 'queued'${recoverable}) AND session_id IN (
+    SELECT id FROM sessions WHERE ${storedPiOption} = ?
+  )`
+}
+
 const CONVERSATION_ROWS = "message_id NOT IN (SELECT message_id FROM turns WHERE session_id = ? AND kind = 'task')"
 
-/**
- * Durable state in SQLite, supplied by the host runtime. Every transcript step is written
- * before the next one starts, so a crash loses at most the in-flight step.
- */
 export class Store {
-  /** Called after every write to a turn or its transcript, so live readers can re-read. */
   onChange: ((sessionId: string, messageId: string, status?: TurnStatus) => void) | null = null
+  trace: TraceJournal | null = null
 
-  /**
-   * Why the schema couldn't be brought up to date, when it couldn't: the host reports it as `store_migration_failed`
-   * and stops (createRuntime), as it does when startup recovery fails.
-   */
   readonly migrationError: unknown = null
-  /** Turns ended in this process so far: the sealer looks for work after one ends (see storage/sealer.ts). */
   turnsEnded = 0
   private transactionDepth = 0
+  private readonly piDeletions = new Map<string, Promise<void>>()
+  private readonly piOperations = new Map<string, number>()
+  private readonly deletingPiSessions = new Set<string>()
 
   constructor(readonly db: SqlDriver, private readonly now: () => number = Date.now) {
     try {
@@ -320,22 +359,41 @@ export class Store {
     }
   }
 
-  /**
-   * Schema changes are shared by every SQLite host; connection settings belong to the driver. Numbered migrations
-   * (storage/migrations.ts): each runs once per database, in order, and is additive and repeatable.
-   */
   migrate() {
     runMigrations(this.db, [
-      // Every table and column from before numbered migrations; a no-op on any database that already has them.
       { version: 1, name: "base", up: () => this.baseSchema() },
-      // Sealed segments, large bodies, the Den index outbox (storage/schema.ts).
       { version: 2, name: "session-storage", up: storageSchema },
-      // Session cells: owner directory, owner-scoped memory, forwarding rows, splits (cells-store.ts).
       { version: 3, name: "session-cells", up: migrateCells },
+      { version: 4, name: "computer-pauses", up: (db) => db.exec(`
+        CREATE TABLE IF NOT EXISTS computer_pauses (
+          session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+          due_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS computer_pauses_by_due ON computer_pauses (due_at);
+      `) },
+      { version: 5, name: "computer-sides", up: (db) => db.exec(`
+        CREATE TABLE IF NOT EXISTS computer_sides (
+          session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+          side TEXT NOT NULL,
+          placed_at INTEGER NOT NULL
+        );
+      `) },
+      { version: 6, name: "agent-chat-profile", up: (db) => {
+        addColumn(db, "sessions", "profile", "TEXT NOT NULL DEFAULT 'standard'")
+        addColumn(db, "turns", "profile", "TEXT NOT NULL DEFAULT 'standard'")
+      } },
+      { version: 7, name: "workbot-computer-binding", up: (db) => db.exec(`
+        CREATE TABLE IF NOT EXISTS workbot_computer_bindings (
+          session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+          backend TEXT NOT NULL,
+          sandbox_id TEXT
+        );
+      `) },
+      { version: 8, name: "differently-workspace", up: db => addColumn(db, "workbot_computer_bindings", "workspace_json", "TEXT") },
+      { version: 9, name: "trace-events", up: traceSchema },
     ])
   }
 
-  /** Migration 1: the schema as the ad-hoc column checks before numbered migrations left it. */
   private baseSchema() {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS sessions (
@@ -388,33 +446,23 @@ export class Store {
       );
       CREATE INDEX IF NOT EXISTS saved_files_by_session ON saved_files (session_id, created_at);
     `)
-    // Columns added after the first release; existing rows keep their defaults.
     const columnsOf = (table: string) => tableColumns.parse(this.db.prepare(`PRAGMA table_info(${table})`).all()).map((column) => column.name)
-    // Per-session settings (repeat limits).
     if (!columnsOf("sessions").includes("options")) this.db.exec("ALTER TABLE sessions ADD COLUMN options TEXT")
-    // The files a person sent with a turn.
     if (!columnsOf("turns").includes("attachments")) this.db.exec("ALTER TABLE turns ADD COLUMN attachments TEXT")
-    // A saved file the agent revises keeps its id; this is when its bytes last changed.
     if (!columnsOf("saved_files").includes("updated_at")) this.db.exec("ALTER TABLE saved_files ADD COLUMN updated_at INTEGER")
-    // Background tasks and their reports (see Turn.kind), and what the provider said when a turn failed.
     const turnColumns = columnsOf("turns")
     for (const column of ["kind", "parent", "title", "error_detail"]) {
       if (!turnColumns.includes(column)) this.db.exec(`ALTER TABLE turns ADD COLUMN ${column} TEXT`)
     }
-    // Several conversations per person (Session.owner, .ref), and where a long conversation's context starts now
-    // (see contextMessages).
     const sessionColumns = columnsOf("sessions")
     for (const column of ["owner", "ref"]) {
       if (!sessionColumns.includes(column)) this.db.exec(`ALTER TABLE sessions ADD COLUMN ${column} TEXT`)
     }
     if (!sessionColumns.includes("context_from")) this.db.exec("ALTER TABLE sessions ADD COLUMN context_from INTEGER")
     this.db.exec("CREATE INDEX IF NOT EXISTS sessions_by_owner ON sessions (owner, updated_at)")
-    // A turn's resume grant, encrypted (see resume-grants.ts), and finding interrupted turns without reading them all.
     if (!turnColumns.includes(RESUME_GRANT_COLUMN)) this.db.exec(`ALTER TABLE turns ADD COLUMN ${RESUME_GRANT_COLUMN} TEXT`)
-    // Nonsecret downgrade guard: scoped inference must be reacquired, never replaced by a deployment key.
     if (!turnColumns.includes("model_access_required")) this.db.exec("ALTER TABLE turns ADD COLUMN model_access_required INTEGER NOT NULL DEFAULT 0")
     this.db.exec("CREATE INDEX IF NOT EXISTS turns_by_status ON turns (status)")
-    // Step mode (see steps.ts): how a turn runs, its next step and the text a step's model call has written so far.
     if (!turnColumns.includes("execution")) this.db.exec("ALTER TABLE turns ADD COLUMN execution TEXT")
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS step_schedule (
@@ -441,7 +489,6 @@ export class Store {
     this.db.close()
   }
 
-  /** One atomic transaction; a call inside another joins it (so a change and its index update commit together). */
   transaction<T>(fn: () => T): T {
     if (this.transactionDepth > 0) return fn()
     this.transactionDepth += 1
@@ -453,12 +500,13 @@ export class Store {
   }
 
   createSession(input: SessionInput): Session {
+    if (input.engine && input.profile !== "agent_chat") throw new Error("invalid_request")
     const at = this.now()
     const id = `hs_${randomUUID().replaceAll("-", "")}`
     this.transaction(() => {
       this.db
-        .prepare("INSERT INTO sessions (id, title, instructions, options, owner, ref, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-        .run(id, initialTitle(input), input.instructions ?? "", serializeOptions(optionsOf(input)), input.owner ?? null, input.ref ?? null, at, at)
+        .prepare("INSERT INTO sessions (id, title, instructions, options, owner, ref, created_at, updated_at, profile) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(id, initialTitle(input), input.instructions ?? "", serializeOptions(optionsOf(input)), input.owner ?? null, input.ref ?? null, at, at, input.profile ?? "standard")
       this.sessionCreated(id)
     })
     const session = this.getSession(id)
@@ -466,32 +514,35 @@ export class Store {
     return session
   }
 
-  /** A new session starts with nothing hot, and the Den index hears of it (same transaction as its row). */
   private sessionCreated(id: string) {
     this.db.prepare("UPDATE sessions SET hot_bytes = 0 WHERE id = ?").run(id)
     enqueueIndexUpdate(this.db, id, this.now())
   }
 
-  /**
-   * Creates the session under a caller-chosen id, or updates its title and
-   * instructions when it already exists. Lets a caller keep one durable
-   * conversation per person without storing the runner's id itself.
-   */
   putSession(id: string, input: SessionInput): { session: Session; created: boolean } {
     return this.transaction(() => this.putSessionRow(id, input))
   }
 
   private putSessionRow(id: string, input: SessionInput): { session: Session; created: boolean } {
+    if (input.engine && input.profile !== "agent_chat") throw new Error("invalid_request")
     const existing = this.getSession(id)
+    if (!existing && this.piDeletionPending(id)) throw new Error("engine_cleanup_pending")
+    if (existing && (input.profile !== existing.profile || (existing.profile === "agent_chat" && input.owner !== undefined && input.owner !== existing.owner))) {
+      throw new Error("session_profile_mismatch")
+    }
+    if (existing && input.engine && input.engine !== existing.engine && this.hasSessionTurns(id)) {
+      const { engine: _requested, ...kept } = input
+      input = kept
+    }
     const at = this.now()
     if (!existing) {
       this.db
-        .prepare("INSERT INTO sessions (id, title, instructions, options, owner, ref, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-        .run(id, initialTitle(input), input.instructions ?? "", serializeOptions(optionsOf(input)), input.owner ?? null, input.ref ?? null, at, at)
+        .prepare("INSERT INTO sessions (id, title, instructions, options, owner, ref, created_at, updated_at, profile) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(id, initialTitle(input), input.instructions ?? "", serializeOptions(optionsOf(input)), input.owner ?? null, input.ref ?? null, at, at, input.profile ?? "standard")
       this.sessionCreated(id)
     } else {
-      // Settings the caller leaves out keep their current value.
       const options = { ...optionsOf(existing), ...optionsOf(input) }
+      if (input.instructions !== undefined && input.computer !== undefined) options.officeVisualReview = input.officeVisualReview === true
       const changed =
         (input.title !== undefined && input.title !== existing.title) ||
         (input.instructions !== undefined && input.instructions !== existing.instructions) ||
@@ -510,7 +561,6 @@ export class Store {
             at,
             id,
           )
-        // Renamed (or otherwise changed): a fresh index snapshot.
         enqueueIndexUpdate(this.db, id, at)
       }
     }
@@ -519,37 +569,50 @@ export class Store {
     return { session, created: !existing }
   }
 
+  sessionEngine(id: string): EngineName | undefined {
+    const row = this.db.prepare(`SELECT ${storedPiOption} AS engine FROM sessions WHERE id = ?`).get(id)
+    return z.object({ engine: engineSchema }).safeParse(row).data?.engine
+  }
+
   getSession(id: string): Session | null {
     const row = this.db.prepare("SELECT * FROM sessions WHERE id = ?").get(id)
     if (!row) return null
     const value = sessionRow.parse(row)
-    const parsed = value.options ? sessionOptions.safeParse(JSON.parse(value.options)) : null
-    const options: SessionOptions = parsed?.success ? parsed.data : {}
+    const rawOptions: unknown = value.options ? JSON.parse(value.options) : null
+    const parsed = sessionOptions.safeParse(rawOptions)
+    const options: SessionOptions = parsed.success ? parsed.data : {}
+    const engine = parsed.success ? parsed.data.engine : storedEngine.safeParse(rawOptions).data?.engine
+    const isolated = value.profile === "agent_chat"
     return {
+      ...(value.profile === "agent_chat" ? { profile: value.profile } : {}),
+      ...(engine ? { engine } : {}),
       id: value.id,
       title: value.title,
       instructions: value.instructions,
       repeats: options.repeats ?? null,
-      files: options.files ?? false,
-      computer: options.computer ?? false,
-      desktop: options.desktop ?? false,
-      reactions: options.reactions ?? false,
-      tasks: options.tasks ?? false,
+      files: options.files === true,
+      computer: options.computer === true,
+      ...(!isolated && options.differentlyUserId ? { differentlyUserId: options.differentlyUserId } : {}),
+      ...(!isolated && options.differentlyOrganizationId ? { differentlyOrganizationId: options.differentlyOrganizationId } : {}),
+      desktop: options.desktop === true,
+      desktopViews: options.desktopViews ?? null,
+      reactions: !isolated && options.reactions === true,
+      tasks: !isolated && options.tasks === true,
+      documentNavigation: !isolated && options.documentNavigation === true,
+      teachingNavigation: !isolated && options.teachingNavigation === true,
+      ...(!isolated && options.officeVisualReview ? { officeVisualReview: true } : {}),
+      browserRecovery: !isolated && options.browserRecovery === true,
       owner: value.owner ?? null,
       ref: value.ref ?? null,
       timeZone: options.timeZone ?? null,
-      autoTitle: options.autoTitle ?? false,
-      memoryOf: options.memoryScope ? null : options.memoryOf ?? null,
-      memoryScope: options.memoryScope ?? null,
+      autoTitle: !isolated && options.autoTitle === true,
+      memoryOf: isolated || options.memoryScope ? null : options.memoryOf ?? null,
+      memoryScope: isolated ? null : options.memoryScope ?? null,
       createdAt: value.created_at,
       updatedAt: value.updated_at,
     }
   }
 
-  /**
-   * One owner's conversations that have at least one message, most recently active first. `updatedAt` moves when a
-   * turn changes, so it is when the conversation was last used.
-   */
   listSessions(owner: string, limit: number): Array<{ id: string; ref: string | null; title: string; createdAt: number; updatedAt: number }> {
     return this.db
       .prepare(
@@ -564,7 +627,6 @@ export class Store {
       })
   }
 
-  /** Names a conversation without counting as activity: the list order stays when it was last used. */
   setTitle(id: string, title: string) {
     this.transaction(() => {
       this.db.prepare("UPDATE sessions SET title = ? WHERE id = ?").run(title, id)
@@ -572,11 +634,6 @@ export class Store {
     })
   }
 
-  /**
-   * Where the model's view of a long conversation starts (a message seq at the start of a turn), or null while it
-   * still sees the whole conversation. It only moves forward, in big steps (see buildContext), so the start of the
-   * context stays the same for many turns and the model provider's prompt cache keeps hitting.
-   */
   contextFrom(id: string): number | null {
     const row = this.db.prepare("SELECT context_from FROM sessions WHERE id = ?").get(id)
     return row ? z.object({ context_from: z.number().nullable() }).parse(row).context_from : null
@@ -586,47 +643,121 @@ export class Store {
     this.db.prepare("UPDATE sessions SET context_from = ? WHERE id = ?").run(seq, id)
   }
 
-  /**
-   * Deletes the session's rows (its turns, messages, files and storage bookkeeping go with it) and queues the Den
-   * index's `deleted` update, in one transaction. Objects in the blob store are the storage module's to delete
-   * (SessionStorage.deleteSession), after this commits.
-   */
-  deleteSession(id: string, options: { inTransaction?: () => void } = {}) {
+  workbotComputerBinding(sessionId: string): string | null {
+    const row = this.db.prepare("SELECT backend FROM workbot_computer_bindings WHERE session_id = ?").get(sessionId)
+    return row ? z.object({ backend: z.string() }).parse(row).backend : null
+  }
+
+  bindWorkbotComputer(sessionId: string, backend: string): string {
     return this.transaction(() => {
+      this.db.prepare("INSERT INTO workbot_computer_bindings (session_id, backend) VALUES (?, ?) ON CONFLICT (session_id) DO NOTHING").run(sessionId, backend)
+      return this.workbotComputerBinding(sessionId) ?? backend
+    })
+  }
+
+  differentlyWorkspace(sessionId: string): WorkspaceBinding {
+    const row = this.db.prepare("SELECT workspace_json FROM workbot_computer_bindings WHERE session_id = ?").get(sessionId)
+    const raw = row ? z.object({ workspace_json: z.string().nullable() }).parse(row).workspace_json : null
+    return raw ? workspaceBinding.parse(JSON.parse(raw)) : {}
+  }
+
+  saveDifferentlyWorkspace(sessionId: string, workspace: WorkspaceBinding) {
+    const result = this.db.prepare("UPDATE workbot_computer_bindings SET workspace_json = ? WHERE session_id = ?").run(JSON.stringify(workspace), sessionId)
+    if (Number(result.changes) !== 1) throw new Error("Differently workspace binding is unavailable")
+  }
+
+  workbotSandboxId(sessionId: string): string | null {
+    const row = this.db.prepare("SELECT sandbox_id FROM workbot_computer_bindings WHERE session_id = ?").get(sessionId)
+    return row ? z.object({ sandbox_id: z.string().nullable() }).parse(row).sandbox_id : null
+  }
+
+  recordWorkbotSandbox(sessionId: string, sandboxId: string) {
+    this.db.prepare("UPDATE workbot_computer_bindings SET sandbox_id = ? WHERE session_id = ?").run(sandboxId, sessionId)
+  }
+
+  hasSessionTurns(id: string): boolean {
+    return this.db.prepare(`SELECT 1 FROM turns WHERE session_id = ? UNION ALL SELECT 1 FROM segments WHERE session_id = ? LIMIT 1`).get(id, id) !== undefined
+  }
+
+  piDeletionInProgress(id: string): boolean {
+    return this.deletingPiSessions.has(id)
+  }
+
+  beginPiDeletion(id: string): boolean {
+    if (this.piOperations.has(id) || this.deletingPiSessions.has(id)) return false
+    this.deletingPiSessions.add(id)
+    return true
+  }
+
+  endPiDeletion(id: string) {
+    this.deletingPiSessions.delete(id)
+  }
+
+  async withPiOperation<T>(id: string, run: () => Promise<T>): Promise<T> {
+    this.piOperations.set(id, (this.piOperations.get(id) ?? 0) + 1)
+    try {
+      return await run()
+    } finally {
+      const remaining = (this.piOperations.get(id) ?? 1) - 1
+      if (remaining === 0) this.piOperations.delete(id)
+      else this.piOperations.set(id, remaining)
+    }
+  }
+
+  piDeletionPending(id: string): boolean {
+    return this.db.prepare("SELECT 1 FROM cells_meta WHERE key = ?").get(`${PI_DELETION_PREFIX}${id}`) !== undefined
+  }
+
+  pendingPiDeletions(): string[] {
+    const rows = this.db.prepare("SELECT value FROM cells_meta WHERE key GLOB ? ORDER BY key").all(`${PI_DELETION_PREFIX}*`)
+    return z.array(z.object({ value: z.string() })).parse(rows).map((row) => row.value)
+  }
+
+  completePiDeletion(id: string, destroy: () => Promise<void>): Promise<void> {
+    const running = this.piDeletions.get(id)
+    if (running) return running
+    if (!this.piDeletionPending(id)) return Promise.resolve()
+    const deletion = Promise.resolve().then(destroy).then(() => {
+      this.db.prepare("DELETE FROM cells_meta WHERE key = ?").run(`${PI_DELETION_PREFIX}${id}`)
+    }).finally(() => this.piDeletions.delete(id))
+    this.piDeletions.set(id, deletion)
+    return deletion
+  }
+
+  deleteSession(id: string, options: { inTransaction?: () => void; session?: Session } = {}) {
+    return this.transaction(() => {
+      if ((options.session ? options.session.engine : this.sessionEngine(id)) === PI_ENGINE) {
+        this.db.prepare("INSERT INTO cells_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING").run(`${PI_DELETION_PREFIX}${id}`, id)
+      }
       enqueueIndexUpdate(this.db, id, this.now(), { deleted: true })
       options.inTransaction?.()
       return Number(this.db.prepare("DELETE FROM sessions WHERE id = ?").run(id).changes) > 0
     })
   }
 
-  /**
-   * Removes a message from the conversation with everything it led to: its transcript, the background tasks it
-   * started and their reports. With `andAfter`, every message sent after it goes too (editing a message replays the
-   * conversation from there). Returns the removed message ids; null when one of them is still queued or running,
-   * so nothing is removed from under a live answer.
-   */
   deleteTurns(sessionId: string, messageId: string, options: { andAfter?: boolean } = {}): string[] | null {
     const turns = this.listTurns(sessionId)
     const rootOf = (id: string) => id.split(".")[0] ?? id
     const index = turns.findIndex((turn) => turn.messageId === messageId)
     if (index === -1) return []
-    // The conversation's own messages from here on; tasks and reports go with the message that started them.
     const roots = new Set(
       options.andAfter ? turns.slice(index).filter((turn) => turn.kind === undefined).map((turn) => turn.messageId) : [rootOf(messageId)],
     )
     const removed = turns.filter((turn) => roots.has(rootOf(turn.messageId)))
     if (removed.some((turn) => ACTIVE.has(turn.status))) return null
     const ids = removed.map((turn) => turn.messageId)
-    this.transaction(() => this.deleteHotTurns(sessionId, ids))
+    this.transaction(() => {
+      this.deleteHotTurns(sessionId, ids)
+      this.deleteTurnTraces(sessionId, ids)
+    })
     for (const id of ids) this.onChange?.(sessionId, id)
     return ids
   }
 
-  /**
-   * Deletes these turns' hot rows (turn, transcript, large-body references) and keeps the session's hot byte count
-   * and Den index snapshot current. Call inside a transaction. Returns the large-body storage keys nothing references
-   * any more (the caller deletes those objects after the commit).
-   */
+  deleteTurnTraces(sessionId: string, ids: readonly string[]) {
+    for (const id of ids) deleteTurnTrace(this.db, sessionId, id)
+  }
+
   deleteHotTurns(sessionId: string, ids: string[]): string[] {
     const freed = new Set<string>()
     let bytes = 0
@@ -655,7 +786,6 @@ export class Store {
     return [...freed].filter((key) => !this.db.prepare("SELECT 1 AS n FROM large_bodies WHERE storage_key = ? LIMIT 1").get(key))
   }
 
-  /** Moves the session's hot byte count (when it is counted); an index update when it crosses a size step. */
   private addHotBytes(sessionId: string, delta: number) {
     if (delta === 0) return
     const row = this.db.prepare("SELECT hot_bytes FROM sessions WHERE id = ?").get(sessionId)
@@ -666,7 +796,6 @@ export class Store {
     if (Math.floor(after / INDEX_SIZE_STEP_BYTES) !== Math.floor(before.data.hot_bytes / INDEX_SIZE_STEP_BYTES)) enqueueIndexUpdate(this.db, sessionId, this.now())
   }
 
-  /** Counts a session's hot bytes from its rows (a database from before they were kept, or after a rollback). */
   countHotBytes(sessionId: string): number {
     const messages = countRow.parse(this.db.prepare("SELECT COALESCE(SUM(LENGTH(CAST(body AS BLOB))), 0) AS n FROM messages WHERE session_id = ?").get(sessionId)).n
     const prompts = countRow.parse(
@@ -682,7 +811,6 @@ export class Store {
     return row ? toTurn(row) : null
   }
 
-  /** Every turn of the session. Not for reads a caller asks for: those are windowed (recentTurns, turnFamily). */
   listTurns(sessionId: string): Turn[] {
     return this.db
       .prepare(`SELECT ${TURN_COLUMNS} FROM turns WHERE session_id = ? ORDER BY created_at, rowid`)
@@ -690,10 +818,6 @@ export class Store {
       .map(toTurn)
   }
 
-  /**
-   * One turn with the background tasks it started and those tasks' reports, oldest first: everything a caller
-   * following one turn looks at, however long the conversation is.
-   */
   turnFamily(sessionId: string, messageId: string): Turn[] {
     return this.db
       .prepare(
@@ -707,7 +831,6 @@ export class Store {
       .map(toTurn)
   }
 
-  /** The first queued or running turn; with `conversation`, background tasks don't count. */
   activeTurn(sessionId: string, options: { conversation?: boolean } = {}): Turn | null {
     const row = this.db
       .prepare(
@@ -717,7 +840,6 @@ export class Store {
     return row ? toTurn(row) : null
   }
 
-  /** The session's newest background tasks, oldest first. */
   recentTasks(sessionId: string, limit: number): Turn[] {
     return this.db
       .prepare(`SELECT ${TURN_COLUMNS} FROM turns WHERE session_id = ? AND kind = 'task' ORDER BY rowid DESC LIMIT ?`)
@@ -726,7 +848,6 @@ export class Store {
       .reverse()
   }
 
-  /** Tasks that haven't finished: waiting, running, or paused to be resumed. */
   openTaskCount(sessionId: string): number {
     const row = this.db
       .prepare("SELECT COUNT(*) AS n FROM turns WHERE session_id = ? AND kind = 'task' AND status IN ('queued', 'running', 'interrupted')")
@@ -734,17 +855,11 @@ export class Store {
     return countRow.parse(row).n
   }
 
-  /** How many tasks a turn has started. */
   taskCount(sessionId: string, parent: string): number {
     const row = this.db.prepare("SELECT COUNT(*) AS n FROM turns WHERE session_id = ? AND kind = 'task' AND parent = ?").get(sessionId, parent)
     return countRow.parse(row).n
   }
 
-  /**
-   * Records the turn and its prompt. The user message joins the transcript only
-   * when the turn starts, so a follow-up queued behind a running turn is never
-   * interleaved into that turn's transcript.
-   */
   admitTurn(input: {
     sessionId: string
     messageId: string
@@ -758,11 +873,13 @@ export class Store {
     execution?: Execution
   }): Turn {
     const at = this.now()
+    const profile = this.getSession(input.sessionId)?.profile
+    if (profile === "agent_chat" && (input.kind || input.parent || input.execution)) throw new Error("invalid_agent_chat_turn")
     const attachments = input.attachments?.length ? JSON.stringify(input.attachments) : null
     this.transaction(() => {
       this.db
         .prepare(
-          "INSERT INTO turns (session_id, message_id, status, prompt, model, error, attachments, kind, parent, title, model_access_required, execution, created_at, updated_at) VALUES (?, ?, 'queued', ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO turns (session_id, message_id, status, prompt, model, error, attachments, kind, parent, title, model_access_required, execution, created_at, updated_at, profile) VALUES (?, ?, 'queued', ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .run(
           input.sessionId,
@@ -777,15 +894,16 @@ export class Store {
           input.execution ?? null,
           at,
           at,
+          profile ?? "standard",
         )
       this.addHotBytes(input.sessionId, Buffer.byteLength(input.prompt) + (attachments ? Buffer.byteLength(attachments) : 0))
+      this.traceStatus(input.sessionId, input.messageId, "queued", null, at)
     })
     const turn = this.getTurn(input.sessionId, input.messageId)
     if (!turn) throw new Error("turn_admission_failed")
     return turn
   }
 
-  /** Appends the turn's user message the first time the turn starts. */
   startTranscript(sessionId: string, messageId: string) {
     this.transaction(() => {
       const existing = this.db
@@ -812,10 +930,33 @@ export class Store {
         .prepare("UPDATE turns SET status = ?, error = ?, error_detail = ?, updated_at = ? WHERE session_id = ? AND message_id = ?")
         .run(status, error, errorDetail, at, sessionId, messageId)
       this.db.prepare("UPDATE sessions SET updated_at = ? WHERE id = ?").run(at, sessionId)
-      // A turn started or ended: the Den index's activeTurnSince moves (same transaction).
       if (status !== "queued") enqueueIndexUpdate(this.db, sessionId, at)
+      this.traceStatus(sessionId, messageId, status, error, at)
     })
     if (!ACTIVE.has(status)) this.turnsEnded += 1
+  }
+
+  private traceStatus(sessionId: string, messageId: string, status: TurnStatus, error: string | null, at: number) {
+    const trace = this.trace
+    if (!trace?.enabled) return
+    try {
+      const row = this.db.prepare("SELECT kind, parent, execution FROM turns WHERE session_id = ? AND message_id = ?").get(sessionId, messageId)
+      const turn = z.object({ kind: z.enum(["task", "report"]).nullable(), parent: z.string().nullable(), execution: z.string().nullable() }).safeParse(row)
+      if (!turn.success) return
+      const outcomes: Record<TurnStatus, TraceOutcome | null> = { queued: null, running: null, completed: "ok", failed: "error", aborted: "cancelled", interrupted: null }
+      trace.append({
+        sessionId,
+        messageId,
+        kind: turn.data.kind ?? "message",
+        parentMessageId: turn.data.parent,
+        type: status === "queued" ? "turn.admitted" : status === "running" ? "turn.started" : "turn.ended",
+        outcome: outcomes[status],
+        at,
+        data: { status, execution: turn.data.execution === "steps" ? "steps" : "turn", ...(error ? { errorCode: error } : {}) },
+      })
+    } catch {
+      trace.failures += 1
+    }
   }
 
   addUsage(sessionId: string, messageId: string, usage: Usage) {
@@ -827,7 +968,6 @@ export class Store {
       .run(usage.inputTokens, usage.cachedInputTokens, usage.outputTokens, sessionId, messageId)
   }
 
-  /** Only a nonsecret boolean is durable; endpoint credentials stay in the runner's memory. */
   modelAccessRequired(sessionId: string, messageId: string): boolean {
     const row = this.db.prepare("SELECT model_access_required FROM turns WHERE session_id = ? AND message_id = ?").get(sessionId, messageId)
     return z.object({ model_access_required: z.number() }).parse(row).model_access_required === 1
@@ -837,19 +977,19 @@ export class Store {
     this.db.prepare("UPDATE turns SET model_access_required = 1 WHERE session_id = ? AND message_id = ?").run(sessionId, messageId)
   }
 
-  /** Keeps (or, with null, forgets) a turn's encrypted resume grant. Never part of a turn as callers read it. */
   setResumeGrant(sessionId: string, messageId: string, sealed: string | null) {
-    this.db.prepare(`UPDATE turns SET ${RESUME_GRANT_COLUMN} = ? WHERE session_id = ? AND message_id = ?`).run(sealed, sessionId, messageId)
+    this.db.prepare(`UPDATE turns SET ${RESUME_GRANT_COLUMN} = ? WHERE session_id = ? AND message_id = ?
+      AND (? IS NULL OR NOT EXISTS (
+        SELECT 1 FROM sessions WHERE id = turns.session_id AND profile = 'agent_chat' AND ${storedPiOption} IS NOT ?
+      ))`).run(sealed, sessionId, messageId, sealed, PI_ENGINE)
   }
 
-  /**
-   * The encrypted resume grant a turn resumes with: its own, else the one of the turn that started it (a report's
-   * task, then that task's message). `holder` is the turn that keeps it.
-   */
   resumeGrantOf(sessionId: string, messageId: string): { sealed: string; holder: string } | null {
     let id = messageId
     for (let hop = 0; hop < 3; hop += 1) {
-      const row = this.db.prepare(`SELECT ${RESUME_GRANT_COLUMN}, kind, parent FROM turns WHERE session_id = ? AND message_id = ?`).get(sessionId, id)
+      const row = this.db.prepare(`SELECT ${RESUME_GRANT_COLUMN}, kind, parent FROM turns WHERE session_id = ? AND message_id = ?
+        AND NOT EXISTS (SELECT 1 FROM sessions WHERE id = turns.session_id AND profile = 'agent_chat' AND ${storedPiOption} IS NOT ?)`)
+        .get(sessionId, id, PI_ENGINE)
       if (!row) return null
       const value = grantRow.parse(row)
       if (value.resume_grant) return { sealed: value.resume_grant, holder: id }
@@ -859,7 +999,6 @@ export class Store {
     return null
   }
 
-  /** Every interrupted turn stopped for one of these reasons, oldest first, across sessions. */
   interruptedTurns(errors: readonly string[]): Turn[] {
     if (errors.length === 0) return []
     return this.db
@@ -868,15 +1007,20 @@ export class Store {
       .map(toTurn)
   }
 
-  /** Whether any turn, in any session, is queued or running. */
+  hasPiRecovery(errors: readonly string[]): boolean {
+    return this.db.prepare(`SELECT 1 FROM turns WHERE ${piRecoveryWhere(errors)}
+      UNION ALL SELECT 1 FROM cells_meta WHERE key GLOB ? LIMIT 1`).get(...errors, PI_ENGINE, `${PI_DELETION_PREFIX}*`) !== undefined
+  }
+
+  piRecoveryTurns(errors: readonly string[]): Turn[] {
+    return this.db.prepare(`SELECT ${TURN_COLUMNS} FROM turns WHERE ${piRecoveryWhere(errors)} ORDER BY created_at, rowid`)
+      .all(...errors, PI_ENGINE).map(toTurn)
+  }
+
   hasActiveTurns(): boolean {
     return this.db.prepare(`SELECT 1 AS n FROM turns WHERE status IN (${[...ACTIVE].map(() => "?").join(", ")}) LIMIT 1`).get(...ACTIVE) !== undefined
   }
 
-  /**
-   * Marks every turn a previous process left queued or running as interrupted, except step-mode turns that can go
-   * on from what is stored (queued, or running with a next step): the runner continues those (Runner.recoverSteps).
-   */
   recoverInterruptedTurns() {
     const where = `status IN ('queued', 'running')
          AND NOT (execution IS 'steps' AND (status = 'queued' OR EXISTS (
@@ -887,21 +1031,22 @@ export class Store {
         .prepare(`SELECT DISTINCT session_id FROM turns WHERE ${where}`)
         .all()
         .map((row) => z.object({ session_id: z.string() }).parse(row).session_id)
+      const interrupted = this.trace?.enabled
+        ? this.db.prepare(`SELECT session_id, message_id FROM turns WHERE ${where} LIMIT 500`).all().map((row) => z.object({ session_id: z.string(), message_id: z.string() }).parse(row))
+        : []
       const result = this.db.prepare(`UPDATE turns SET status = 'interrupted', error = 'runner_restarted', updated_at = ? WHERE ${where}`).run(this.now())
-      // Those turns ended: the Den index's activeTurnSince moves.
+      for (const turn of interrupted) this.traceStatus(turn.session_id, turn.message_id, "interrupted", "runner_restarted", this.now())
       for (const sessionId of sessions) enqueueIndexUpdate(this.db, sessionId, this.now())
       return Number(result.changes)
     })
   }
 
-  /** `body`: the message's large part, already in the blob store (see storage/large-bodies.ts). */
   appendMessage(sessionId: string, messageId: string, message: Message, body?: LargeBodyRef) {
     this.transaction(() => this.insertMessage(sessionId, messageId, message, body))
     this.onChange?.(sessionId, messageId)
   }
 
   private insertMessage(sessionId: string, messageId: string, message: Message, body?: LargeBodyRef) {
-    // Sealed messages keep their seq: a new one never reuses one (a sealed turn's can be the newest).
     const row = countRow.parse(
       this.db
         .prepare("SELECT MAX(COALESCE((SELECT MAX(seq) FROM messages WHERE session_id = ?), 0), COALESCE((SELECT MAX(seq_to) FROM segments WHERE session_id = ?), 0)) AS n")
@@ -918,9 +1063,6 @@ export class Store {
     this.addHotBytes(sessionId, Buffer.byteLength(json))
   }
 
-  // ------------------------------------------------------------------ step mode (see steps.ts)
-
-  /** A step-mode turn's run starts: it is running, and its first step is due at `dueAt`. */
   beginStepRun(sessionId: string, messageId: string, dueAt: number, state: StepState) {
     this.transaction(() => {
       this.db
@@ -932,10 +1074,6 @@ export class Store {
     this.onChange?.(sessionId, messageId, "running")
   }
 
-  /**
-   * A step-mode turn's next step: null without one; `invalid` when its stored row can't be read (that turn fails,
-   * nothing else does).
-   */
   stepRow(sessionId: string, messageId: string): { dueAt: number; attempt: number; state: StepState } | "invalid" | null {
     const row = this.db.prepare("SELECT due_at, attempt, state FROM step_schedule WHERE session_id = ? AND message_id = ?").get(sessionId, messageId)
     if (!row) return null
@@ -951,17 +1089,14 @@ export class Store {
     return parsed.success ? { dueAt: value.data.due_at, attempt: value.data.attempt, state: parsed.data } : "invalid"
   }
 
-  /** A step starts: its attempt is counted, and the step is due again at `retryAt` if it never commits. */
   startStepAttempt(sessionId: string, messageId: string, attempt: number, retryAt: number) {
     this.db.prepare("UPDATE step_schedule SET attempt = ?, due_at = ? WHERE session_id = ? AND message_id = ?").run(attempt, retryAt, sessionId, messageId)
   }
 
-  /** Keeps a step's bookkeeping now, before the step commits (the model's answer before its tool calls run). */
   setStepState(sessionId: string, messageId: string, state: StepState) {
     this.db.prepare("UPDATE step_schedule SET state = ? WHERE session_id = ? AND message_id = ?").run(JSON.stringify(stepStateSchema.parse(state)), sessionId, messageId)
   }
 
-  /** The step's model answer is kept (`pending`), so its streamed text so far is no longer needed. */
   keepStepAnswer(sessionId: string, messageId: string, state: StepState) {
     this.transaction(() => {
       this.setStepState(sessionId, messageId, state)
@@ -969,7 +1104,6 @@ export class Store {
     })
   }
 
-  /** The text model call `step` of a turn has written so far. */
   saveCheckpoint(sessionId: string, messageId: string, step: number, text: string) {
     this.db
       .prepare(
@@ -989,15 +1123,10 @@ export class Store {
     this.db.prepare("DELETE FROM step_checkpoints WHERE session_id = ? AND message_id = ?").run(sessionId, messageId)
   }
 
-  /**
-   * One step, all of it or none: its messages and tool results, its usage, and either the turn's next step (with the
-   * attempt reset) or how the turn ended. The step's checkpoint goes with it. Live readers hear of it after it commits.
-   */
   commitStep(input: {
     sessionId: string
     messageId: string
     messages?: Message[]
-    /** Each message's large part already in the blob store, by index (see storage/large-bodies.ts). */
     bodies?: Array<LargeBodyRef | undefined>
     usage?: Usage
     outcome: { next: { dueAt: number; state: StepState } } | { end: { status: TurnStatus; error?: string | null; errorDetail?: string | null } }
@@ -1021,7 +1150,6 @@ export class Store {
     if ("end" in input.outcome) this.onChange?.(sessionId, messageId, input.outcome.end.status)
   }
 
-  /** Forgets a turn's next step and checkpoint (its run is over). */
   endStepRun(sessionId: string, messageId: string) {
     this.transaction(() => {
       this.db.prepare("DELETE FROM step_schedule WHERE session_id = ? AND message_id = ?").run(sessionId, messageId)
@@ -1029,7 +1157,28 @@ export class Store {
     })
   }
 
-  /** Step-mode turns whose next step is due, oldest first. */
+  setComputerPause(sessionId: string, dueAt: number) {
+    this.db
+      .prepare("INSERT INTO computer_pauses (session_id, due_at) SELECT id, ? FROM sessions WHERE id = ? ON CONFLICT (session_id) DO UPDATE SET due_at = excluded.due_at")
+      .run(dueAt, sessionId)
+  }
+
+  clearComputerPause(sessionId: string) {
+    this.db.prepare("DELETE FROM computer_pauses WHERE session_id = ?").run(sessionId)
+  }
+
+  dueComputerPauses(now: number): string[] {
+    return this.db
+      .prepare("SELECT session_id FROM computer_pauses WHERE due_at <= ? ORDER BY due_at")
+      .all(now)
+      .map((row) => z.object({ session_id: z.string() }).parse(row).session_id)
+  }
+
+  nextComputerPauseAt(): number | null {
+    const row = z.object({ due_at: z.number().nullable() }).parse(this.db.prepare("SELECT MIN(due_at) AS due_at FROM computer_pauses").get())
+    return row.due_at
+  }
+
   dueSteps(now: number): Array<{ sessionId: string; messageId: string }> {
     return this.db
       .prepare("SELECT session_id, message_id FROM step_schedule WHERE due_at <= ? ORDER BY due_at, rowid")
@@ -1040,18 +1189,22 @@ export class Store {
       })
   }
 
-  /** When the earliest next step is due, or null without step-mode turns. */
+  scheduledSteps(): Array<{ sessionId: string; messageId: string; dueAt: number }> {
+    return this.db
+      .prepare("SELECT session_id, message_id, due_at FROM step_schedule ORDER BY due_at, rowid")
+      .all()
+      .flatMap((row) => {
+        const value = z.object({ session_id: z.string(), message_id: z.string(), due_at: z.number() }).safeParse(row)
+        return value.success ? [{ sessionId: value.data.session_id, messageId: value.data.message_id, dueAt: value.data.due_at }] : []
+      })
+  }
+
   nextStepAt(): number | null {
     const row = this.db.prepare("SELECT MIN(due_at) AS n FROM step_schedule").get()
     const value = z.object({ n: z.number().nullable() }).safeParse(row)
     return value.success ? value.data.n : null
   }
 
-  /**
-   * The step-mode turns a previous process left going, in the order they were sent: `running` ones go on from their
-   * next step, `queued` ones wait for their lane again. Never throws on what it reads: a turn whose row can't be read
-   * fails on its own (`step_state_invalid`), and a running turn without a next step is interrupted as on any restart.
-   */
   stepTurnsToContinue(): { running: StepTurnRef[]; queued: StepTurnRef[]; failed: number } {
     const running: StepTurnRef[] = []
     const queued: StepTurnRef[] = []
@@ -1081,7 +1234,6 @@ export class Store {
     return { running, queued, failed }
   }
 
-  /** A step-mode turn whose stored state can't be read fails, without reading anything else of it. */
   failUnreadable(sessionId: string, messageId: string) {
     this.transaction(() => {
       this.db.prepare("DELETE FROM step_schedule WHERE session_id = ? AND message_id = ?").run(sessionId, messageId)
@@ -1091,7 +1243,6 @@ export class Store {
     this.onChange?.(sessionId, messageId, "failed")
   }
 
-  /** Replaces the image and PDF bytes in one turn's tool results with the note later turns see instead. */
   stripAttachments(sessionId: string, messageId: string) {
     const rows = this.db
       .prepare("SELECT seq, message_id, body FROM messages WHERE session_id = ? AND message_id = ? ORDER BY seq")
@@ -1110,7 +1261,6 @@ export class Store {
     })
   }
 
-  /** The whole transcript. Not for reads a caller asks for: a long conversation's can be hundreds of megabytes. */
   messages(sessionId: string): StoredMessage[] {
     return this.db
       .prepare("SELECT seq, message_id, body, created_at FROM messages WHERE session_id = ? ORDER BY seq")
@@ -1118,7 +1268,6 @@ export class Store {
       .map(parseMessageRow)
   }
 
-  /** One turn's transcript, without reading the rest of the session. */
   turnMessages(sessionId: string, messageId: string): StoredMessage[] {
     return this.db
       .prepare("SELECT seq, message_id, body, created_at FROM messages WHERE session_id = ? AND message_id = ? ORDER BY seq")
@@ -1126,13 +1275,6 @@ export class Store {
       .map(parseMessageRow)
   }
 
-  /**
-   * The part of the transcript the model's context is built from, in whole turns: a turn is never split, since its
-   * tool results would lose the calls they answer. Once the conversation has outgrown the context it starts at
-   * `contextFrom`; until then rows are read newest first and reading stops, after finishing the turn being read,
-   * once the older turns' estimated size passes the budget. Either way a step reads about one context's worth of
-   * rows, however long the conversation gets. `partial` says the conversation goes back further than the rows.
-   */
   contextMessages(sessionId: string, currentMessageId: string, budget: number): { rows: StoredMessage[]; partial: boolean } {
     const from = this.contextFrom(sessionId)
     if (from !== null) {
@@ -1159,13 +1301,11 @@ export class Store {
         seenCurrent = true
         continue
       }
-      // Earlier turns are compacted for the model (see buildContext); this estimate errs on the large side.
       used += entry.message.role === "tool" ? Math.min(entry.message.output.length, 1_000) + 200 : JSON.stringify(entry.message).length
     }
     return { rows: rows.reverse(), partial }
   }
 
-  /** The newest `limit` turns, optionally only those before `beforeMessageId`, oldest first. */
   recentTurns(sessionId: string, limit: number, beforeMessageId?: string): { turns: Turn[]; hasEarlier: boolean } {
     const rows = beforeMessageId
       ? this.db
@@ -1179,10 +1319,6 @@ export class Store {
     return { turns, hasEarlier: rows.length > limit }
   }
 
-  /**
-   * What caller-sent turns with no transcript yet were sent with: a message waiting behind the answer in progress, or
-   * one stopped before it started. Its transcript only starts when it runs, so a reader shows it from this.
-   */
   waitingPrompts(sessionId: string, messageIds: string[]): Map<string, string> {
     if (messageIds.length === 0) return new Map()
     const rows = this.db
@@ -1194,10 +1330,6 @@ export class Store {
     return new Map(z.array(z.object({ message_id: z.string(), prompt: z.string() })).parse(rows).map((row) => [row.message_id, row.prompt]))
   }
 
-  /**
-   * The newest `limit` transcript messages of the turns from `firstMessageId` to `lastMessageId` (a window from
-   * recentTurns, so a run of consecutive turns), oldest first. Only those rows are read, whatever the turns hold.
-   */
   windowMessages(sessionId: string, firstMessageId: string, lastMessageId: string, limit: number): StoredMessage[] {
     return this.db
       .prepare(
@@ -1212,7 +1344,6 @@ export class Store {
       .reverse()
   }
 
-  /** The files under memory/, which the model sees at the start of every turn. */
   memoryFiles(sessionId: string): Array<{ path: string; content: string }> {
     return this.db
       .prepare("SELECT path, content FROM files WHERE session_id = ? AND path LIKE 'memory/%' ORDER BY path")
@@ -1226,14 +1357,12 @@ export class Store {
       .run(file.id, file.sessionId, file.name, file.mediaType, file.size, file.source, file.storageKey, file.createdAt, file.updatedAt)
   }
 
-  /** Records a new version of a saved file's bytes (same id, same storage key). */
   updateSavedFile(sessionId: string, id: string, change: { size: number; mediaType: string; updatedAt: number }) {
     this.db
       .prepare("UPDATE saved_files SET size = ?, media_type = ?, updated_at = ? WHERE session_id = ? AND id = ?")
       .run(change.size, change.mediaType, change.updatedAt, sessionId, id)
   }
 
-  /** Newest first. */
   listSavedFiles(sessionId: string): SavedFile[] {
     return this.db
       .prepare("SELECT * FROM saved_files WHERE session_id = ? ORDER BY created_at DESC, rowid DESC")
@@ -1250,8 +1379,6 @@ export class Store {
     return Number(this.db.prepare("DELETE FROM saved_files WHERE session_id = ? AND id = ?").run(sessionId, id).changes) > 0
   }
 
-  /** Storage keys of every saved file in a session, so deleting the session can delete their bytes. */
-  /** Bytes kept for a conversation, across all its saved files. */
   savedFilesBytes(sessionId: string): number {
     const row = this.db.prepare("SELECT COALESCE(SUM(size), 0) AS n FROM saved_files WHERE session_id = ?").get(sessionId)
     return countRow.parse(row).n
@@ -1292,10 +1419,6 @@ export class Store {
     return Number(this.db.prepare("DELETE FROM files WHERE session_id = ? AND path = ?").run(sessionId, path).changes) > 0
   }
 
-  /**
-   * Every row of one conversation exactly as stored, to move it to another runner (GET /v1/sessions/:id/export),
-   * except resume grants: they are secrets sealed with this runner's key, so the conversation's callers resume it there.
-   */
   exportConversation(id: string): ConversationRows | null {
     const session = this.db.prepare("SELECT * FROM sessions WHERE id = ?").get(id)
     if (!session) return null
@@ -1303,13 +1426,13 @@ export class Store {
     return { session: withoutBookkeeping(sqlRow.parse(session)), turns: rows("turns").map(withoutGrant), messages: rows("messages"), files: rows("files"), saved_files: rows("saved_files") }
   }
 
-  /** The columns this database has for a table: an export from a newer runner can name ones it lacks. */
   columns(table: "sessions" | ConversationTable): Set<string> {
     return new Set(tableColumns.parse(this.db.prepare(`PRAGMA table_info(${table})`).all()).map((column) => column.name))
   }
 
-  /** Writes an exported conversation in one transaction: all of it, or nothing. Columns must be checked first. */
   importConversation(conversation: ConversationRows) {
+    const profile = storedProfile.parse(conversation.session.profile ?? "standard")
+    if (conversation.turns.some(turn => (turn.profile ?? "standard") !== profile)) throw new Error("session_profile_mismatch")
     const insert = (table: "sessions" | ConversationTable, row: SqlRow) => {
       const names = Object.keys(row)
       if (!names.length || names.some((name) => !/^[a-z_]+$/.test(name))) throw new Error("invalid_column")
@@ -1319,15 +1442,11 @@ export class Store {
       insert("sessions", withoutBookkeeping(conversation.session))
       for (const table of CONVERSATION_TABLES) for (const row of conversation[table]) insert(table, table === "turns" ? withoutGrant(row) : row)
       const id = z.string().parse(conversation.session.id)
-      // Everything imported is hot; it is counted once here, and the Den index hears of the session.
       this.countHotBytes(id)
       enqueueIndexUpdate(this.db, id, this.now())
     })
   }
 
-  // ------------------------------------------------------------------ Den index outbox (storage/index-outbox.ts)
-
-  /** Keeps the Den index capability from the session's latest turn token. Never logged, never exported. */
   setIndexCapability(sessionId: string, capability: string): void {
     setIndexCapability(this.db, sessionId, capability)
   }
@@ -1336,7 +1455,6 @@ export class Store {
     return pendingIndexUpdates(this.db, now, limit)
   }
 
-  /** Den took this version: the row goes, unless a newer snapshot replaced it meanwhile. */
   ackIndexUpdate(sessionId: string, version: number): void {
     ackIndexUpdate(this.db, sessionId, version)
   }
@@ -1357,13 +1475,15 @@ export class Store {
     this.transaction(() => indexSnapshotAll(this.db, now))
   }
 
-  /** Queues a fresh index snapshot of one session (same transaction as the caller's change). */
+  indexSnapshotAt(): number | null {
+    return indexSnapshotAt(this.db)
+  }
+
   enqueueIndexUpdate(sessionId: string, options: { deleted?: boolean } = {}) {
     enqueueIndexUpdate(this.db, sessionId, this.now(), options)
   }
 }
 
-/** Storage bookkeeping on a session row that belongs to this runner, not to the conversation: never exported. */
 const BOOKKEEPING_COLUMNS = new Set(["hot_bytes", "index_capability", "index_version"])
 function withoutBookkeeping(row: SqlRow): SqlRow {
   return Object.fromEntries(Object.entries(row).filter(([name]) => !BOOKKEEPING_COLUMNS.has(name)))
@@ -1375,7 +1495,6 @@ const stepTurnRow = z.object({ status: z.enum(["queued", "running"]), kind: z.en
 
 const RESUME_GRANT_COLUMN = "resume_grant"
 const grantRow = z.object({ resume_grant: z.string().nullable().optional(), kind: z.string().nullable().optional(), parent: z.string().nullable().optional() })
-/** A turn row without its resume grant, which never leaves the runner that sealed it. */
 function withoutGrant(row: SqlRow): SqlRow {
   const { [RESUME_GRANT_COLUMN]: _grant, ...rest } = row
   return rest

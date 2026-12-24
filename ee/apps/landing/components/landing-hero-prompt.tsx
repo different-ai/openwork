@@ -1,9 +1,5 @@
 "use client";
 
-/**
- * Hero agent-install prompt with copied feedback states.
- */
-
 import { Check } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
@@ -18,14 +14,11 @@ type CopyMethod = "clipboard" | "execCommand" | "none";
 type Props = {
   className?: string;
   compact?: boolean;
-  /** Another prompt for another page; defaults to the setup prompt. */
   prompt?: string;
   heading?: string;
   description?: string;
-  /** Analytics variant and placement for this card. */
   variant?: string;
   placement?: string;
-  /** Show the prompt text in the card, so people see what they paste. */
   showPrompt?: boolean;
 };
 
@@ -34,7 +27,7 @@ export function LandingHeroPrompt({
   compact = false,
   prompt = AGENT_START_PROMPT,
   heading = "Already use an AI agent?",
-  description = "Paste one prompt. It installs and sets up OpenWork for you.",
+  description = "Paste this prompt into your agent to install OpenWork and set up your first workspace.",
   variant = PROMPT_VARIANT,
   placement = "hero",
   showPrompt = false

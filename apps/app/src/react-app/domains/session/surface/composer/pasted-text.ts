@@ -11,6 +11,7 @@ export type PastedTextChip = {
   label: string;
   text: string;
   lines: number;
+  literal?: true;
 };
 
 const WHITESPACE_RE = /\s/;
@@ -23,28 +24,32 @@ export function shouldCollapsePastedText(text: string, wouldOverflowComposer: bo
   return wouldOverflowComposer && !isStandaloneHttpUrl(text);
 }
 
-export function createPastedTextChip(text: string): PastedTextChip {
+export type PasteTextOptions = { editorOwnsDraft: true };
+
+export function createPastedTextChip(text: string, restoredLinkCount = 0, options?: PasteTextOptions): PastedTextChip {
   const id = `paste-${Math.random().toString(36).slice(2)}`;
   const lines = text.split(/\r?\n/).length;
-  return {
+  const part: PastedTextChip = {
     id,
-    label: `${id.slice(-4)} · ${lines} lines`,
+    label: `${id.slice(-4)} · ${lines} lines${restoredLinkCount ? ` · ${restoredLinkCount} links` : ""}`,
     text,
     lines,
   };
+  if (options?.editorOwnsDraft) part.literal = true;
+  return part;
 }
 
-/** Inserts a chip token where the caret was (a draft offset), or at the end when the caret is unknown. */
 export function insertDraftToken(draft: string, token: string, offset?: number) {
   if (offset === undefined) return `${draft}${token}`;
   const at = Math.min(Math.max(offset, 0), draft.length);
   return `${draft.slice(0, at)}${token}${draft.slice(at)}`;
 }
 
-export function resolvePastedTextPlaceholders(text: string, pastedText: readonly Pick<PastedTextChip, "label" | "text">[]) {
+export function resolvePastedTextPlaceholders(text: string, pastedText: readonly Pick<PastedTextChip, "label" | "text" | "literal">[]) {
   let resolved = text;
   for (const part of pastedText) {
-    resolved = resolved.replace(`[pasted text ${part.label}]`, part.text);
+    const token = `[pasted text ${part.label}]`;
+    resolved = part.literal ? resolved.replace(token, () => part.text) : resolved.replace(token, part.text);
   }
   return resolved;
 }

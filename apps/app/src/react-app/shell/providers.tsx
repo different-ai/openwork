@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, type ReactNode } from "react";
 
 import { Toaster } from "@/components/ui/sonner";
@@ -7,22 +8,35 @@ import { isWebDeployment } from "@/app/lib/openwork-deployment";
 import { hydrateOpenworkServerSettingsFromEnv } from "@/app/lib/openwork-server";
 import { isDesktopRuntime } from "@/app/utils";
 import { ConnectLinkProvider } from "@/react-app/domains/cloud/connect-link-provider";
+import { useOrgFeature } from "@/react-app/domains/cloud/use-org-feature";
 import { DenAuthProvider } from "@/react-app/domains/cloud/den-auth-provider";
+import { CloudEngineRegistration } from "@/react-app/kernel/cloud-engine-registration";
 import { AutoRejectedTurnRecoveryBridge } from "@/react-app/domains/cloud/auto-access-ui";
+import { FreeAutoAnalyticsBridge } from "@/react-app/domains/cloud/free-auto-analytics-bridge";
 import { AutomationRunnerBridge } from "@/react-app/domains/automations/automation-runner-bridge";
 import { GlobalQueueDrainerBridge } from "@/react-app/domains/session/sync/global-queue-drainer-bridge";
 import { BrandThemeProvider } from "@/react-app/domains/cloud/brand-theme";
 import { DesktopConfigProvider } from "@/react-app/domains/cloud/desktop-config-provider";
 import { RestrictionNoticeProvider } from "@/react-app/domains/cloud/restriction-notice-provider";
 import { LocalProvider } from "@/react-app/kernel/local-provider";
+import { KeepAwakeBridge } from "@/react-app/domains/session/status/keep-awake-bridge";
+import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
+import { FileListPresentation, OfficeVisualReviewEnabled } from "@/lib/target-provider";
+import { presentFileLists } from "@/react-app/domains/session/artifacts/file-list";
+import { ClientlessFileActionsEnabled } from "@/react-app/design-system/clientless-file-action-provider";
 import { ServerProvider } from "@/react-app/kernel/server-provider";
 import { ArchitectureMismatchGate } from "./architecture-mismatch-gate";
 import { BootStateProvider } from "./boot-state";
 import { DesktopRuntimeBoot } from "./desktop-runtime-boot";
 import { startDebugLogger, stopDebugLogger } from "./debug-logger";
+import { installHostedWebRuntimeSource } from "./hosted-web-runtime-source";
+import { CloudRuntimeEndedNotice } from "./cloud-runtime-ended-notice";
 import { resolveOpenworkConnection } from "./openwork-connection";
 import { ReloadCoordinatorProvider } from "./reload-coordinator";
 import { LinkOpenDialog } from "./link-open-dialog";
+import { ShellConfigProvider } from "./shell-config";
+
+installHostedWebRuntimeSource();
 
 export function resolveDefaultServerUrl(): string {
   if (isDesktopRuntime()) return "http://127.0.0.1:4096";
@@ -53,42 +67,87 @@ type AppProvidersProps = {
   children: ReactNode;
 };
 
-// One provider tree for every activation state. The runtime bridges below
-// (DesktopRuntimeBoot, AutomationRunnerBridge,
-// GlobalQueueDrainerBridge) each render nothing until enterprise activation
-// completes, so AppRoot-level consumers such as DesktopUpdaterProvider always
-// find the same contexts and nothing privileged starts before activation.
-export function EnterpriseAwareAppProviders({ children }: AppProvidersProps) {
+function RunnerBridge() {
+  const computersEnabled = useOrgFeature("computers", { desktopOnly: true });
+  return <AutomationRunnerBridge computersEnabled={computersEnabled} />;
+}
+
+function FileActionFeatureProvider({ children }: AppProvidersProps) {
+  const enabled = useDesktopFeature("unifiedFileActions");
+  const officeVisualReview = useDesktopFeature("officeVisualReview");
+  return (
+    <OfficeVisualReviewEnabled.Provider value={officeVisualReview}>
+      <FileListPresentation.Provider value={officeVisualReview ? presentFileLists : null}>
+        <ClientlessFileActionsEnabled.Provider value={enabled}>{children}</ClientlessFileActionsEnabled.Provider>
+      </FileListPresentation.Provider>
+    </OfficeVisualReviewEnabled.Provider>
+  );
+}
+
+export type AppRuntime = "workspace" | "durable";
+
+function MemberAppProviders({ children }: AppProvidersProps) {
+  return (
+    <LocalProvider>
+      <ShellConfigProvider>{children}</ShellConfigProvider>
+      <Toaster />
+    </LocalProvider>
+  );
+}
+
+function WorkspaceBridges({ children }: AppProvidersProps) {
+  const saveMemory = useDesktopFeature("browserMemorySaver");
+  const throttleIdle = useDesktopFeature("idleBrowserThrottling");
+  useQuery({
+    queryKey: ["desktop", "browser", "throttle-idle", throttleIdle, saveMemory],
+    queryFn: () => window.__OPENWORK_ELECTRON__?.browser?.throttleIdle?.(throttleIdle, saveMemory) ?? false,
+    enabled: isDesktopRuntime(),
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  });
+  const phonePasskeys = useDesktopFeature("browserPhonePasskeys");
+  useQuery({
+    queryKey: ["desktop", "browser", "phone-passkeys", phonePasskeys],
+    queryFn: () => window.__OPENWORK_ELECTRON__?.browser?.setPhonePasskeysEnabled?.(phonePasskeys) ?? false,
+    enabled: isDesktopRuntime(),
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  });
+
   return (
     <>
-      <DesktopRuntimeBoot />
-      <ConnectLinkProvider>
-        <DesktopConfigProvider>
-          <BrandThemeProvider>
-            <RestrictionNoticeProvider>
-              <LocalProvider>
-                <AutomationRunnerBridge />
-                <GlobalQueueDrainerBridge />
-                <AutoRejectedTurnRecoveryBridge />
-                <ReloadCoordinatorProvider>{children}</ReloadCoordinatorProvider>
-                <LinkOpenDialog />
-                <Toaster />
-              </LocalProvider>
-            </RestrictionNoticeProvider>
-          </BrandThemeProvider>
-        </DesktopConfigProvider>
-      </ConnectLinkProvider>
+      <RunnerBridge />
+      <GlobalQueueDrainerBridge />
+      <AutoRejectedTurnRecoveryBridge />
+      <FreeAutoAnalyticsBridge />
+      <KeepAwakeBridge />
+      <ReloadCoordinatorProvider><FileActionFeatureProvider>{children}</FileActionFeatureProvider></ReloadCoordinatorProvider>
+      <LinkOpenDialog />
     </>
   );
 }
 
-export function AppProviders({ children }: AppProvidersProps) {
+export function AppProviders({ children, runtime }: AppProvidersProps & { runtime: AppRuntime }) {
+  const workspace = runtime === "workspace";
+  const app = <MemberAppProviders>{workspace ? <WorkspaceBridges>{children}</WorkspaceBridges> : children}</MemberAppProviders>;
+  const configured = <DesktopConfigProvider>{workspace ? (
+    <BrandThemeProvider><RestrictionNoticeProvider>{app}</RestrictionNoticeProvider></BrandThemeProvider>
+  ) : app}</DesktopConfigProvider>;
+  const member = <DenAuthProvider>
+    <CloudEngineRegistration />
+    <CloudRuntimeEndedNotice />
+    {workspace ? <>
+      <DesktopRuntimeBoot />
+      <ConnectLinkProvider>{configured}</ConnectLinkProvider>
+    </> : configured}
+  </DenAuthProvider>;
+  return <BootStateProvider>{workspace ? <WorkspaceAppProviders>{member}</WorkspaceAppProviders> : member}</BootStateProvider>;
+}
+
+function WorkspaceAppProviders({ children }: AppProvidersProps) {
   hydrateOpenworkServerSettingsFromEnv();
 
   useEffect(() => {
-    // Start the dev observability forwarder. Reads the current openwork-server
-    // URL on every flush so reconnects after port changes still work. In prod
-    // builds `startDebugLogger` is a no-op.
     startDebugLogger({
       serverUrl: async () => (await resolveOpenworkConnection()).normalizedBaseUrl,
     });
@@ -99,14 +158,8 @@ export function AppProviders({ children }: AppProvidersProps) {
 
   const defaultUrl = resolveDefaultServerUrl();
   return (
-    <BootStateProvider>
-      <ServerProvider defaultUrl={defaultUrl}>
-        <ArchitectureMismatchGate>
-          <DenAuthProvider>
-            <EnterpriseAwareAppProviders>{children}</EnterpriseAwareAppProviders>
-          </DenAuthProvider>
-        </ArchitectureMismatchGate>
-      </ServerProvider>
-    </BootStateProvider>
+    <ServerProvider defaultUrl={defaultUrl}>
+      <ArchitectureMismatchGate>{children}</ArchitectureMismatchGate>
+    </ServerProvider>
   );
 }

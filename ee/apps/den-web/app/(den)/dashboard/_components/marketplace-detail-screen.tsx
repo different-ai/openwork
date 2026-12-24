@@ -60,7 +60,7 @@ const COMPONENT_TYPE_LABELS: Record<string, { singular: string; plural: string }
   lsp_server: { singular: "LSP server", plural: "LSP servers" },
   monitor: { singular: "monitor", plural: "monitors" },
   workflow: { singular: "Workflow", plural: "Workflows" },
-  app: { singular: "App", plural: "Apps" },
+  app: { singular: "Artifact", plural: "Artifacts" },
   settings: { singular: "setting", plural: "settings" },
 };
 
@@ -154,7 +154,6 @@ export function MarketplaceDetailScreen({ marketplaceId }: { marketplaceId: stri
       router.push(getMarketplacesRoute(orgSlug));
       router.refresh();
     } catch {
-      // The mutation error is rendered below the action.
     }
   }
   const tabs: readonly TabItem<MarketplaceDetailTab>[] = [
@@ -418,7 +417,6 @@ function EditMarketplaceDialog({
       });
       onSaved();
     } catch {
-      // The mutation error is rendered in the dialog.
     }
   }
 
@@ -637,7 +635,7 @@ function MarketplaceAccessSection({ marketplaceId }: { marketplaceId: string }) 
             role="switch"
             aria-checked={Boolean(orgWideGrant)}
             className={`relative inline-flex h-6 w-[42px] shrink-0 items-center rounded-full transition-colors ${
-              orgWideGrant ? "bg-[#0f172a]" : "bg-gray-200"
+              orgWideGrant ? "bg-[var(--den-ink)]" : "bg-gray-200"
             }`}
           >
             <span
@@ -890,7 +888,6 @@ function MarketplaceConfigureSection({
 }: {
   connectError: { connectionId: string; message: string } | null;
   connectingConnectionId: string | null;
-  /** `connections.manage`: configure services and connect organization accounts. */
   canManageConnections: boolean;
   onConnect: (connectionId: string) => void;
   pollingConnectionId: string | null;
@@ -1039,10 +1036,6 @@ function MarketplacePluginRow({
   );
 }
 
-/**
- * Every plugin on Den is cloud ready, so saying so is noise. The badge only
- * appears for the states an administrator or member has to act on.
- */
 function renderCloudReadinessBadge(readiness?: MarketplacePluginCloudReadiness) {
   if (!readiness || readiness.state === "ready" || readiness.state === "desktop_only") return undefined;
 
@@ -1139,7 +1132,6 @@ export function PluginMcpSetupDialog({
       setResult(configured);
     } catch {
       setApiKey("");
-      // The mutation error is rendered below.
     }
   }
 

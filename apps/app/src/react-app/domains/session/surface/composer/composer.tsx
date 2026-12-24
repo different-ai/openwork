@@ -1,8 +1,13 @@
 /** @jsxImportSource react */
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useSessionExtensions } from "@/react-app/kernel/session-extensions";
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import type { Agent } from "@opencode-ai/sdk/v2/client";
-import { Cloud, Monitor, ArrowUp, Check, ChevronDown, FileText, LoaderCircle, RefreshCw, Square, Terminal, Zap } from "lucide-react";
+import type { PickerComputer } from "@openwork/types/computer-picker";
+import { Check, ChevronDown, FileText, RefreshCw, Terminal, Zap } from "lucide-react";
+import { isSelectedPrompt, promptEditorSelector, requestPromptFocus } from "./prompt-focus";
+import { ComposerFrame } from "./composer-frame";
+import { ComposerSendButton } from "./composer-send-button";
 import fuzzysort from "fuzzysort";
 import { toast } from "@/components/ui/sonner";
 import type { CloudImportedPlugin, CloudImportedPluginFile } from "@/app/cloud/import-state";
@@ -16,6 +21,7 @@ import {
   type ComposerSettingsSection,
 } from "@/react-app/domains/settings/library";
 import { ModelSelect } from "@/components/model-select";
+import { CloudEngineCatalogContext, type CloudCatalogControls } from "@/react-app/kernel/cloud-catalog-state";
 import { ImageLightbox } from "@/components/chat/image-lightbox";
 import {
   DropdownMenu,
@@ -26,16 +32,22 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { LexicalPromptEditor, syncAttachmentChipStatus, type ComposerAttachmentToken, type LexicalPromptEditorHandle } from "./editor";
-import { COMPUTER_MENTIONS } from "./computer-mentions";
+import { readDrop, type FolderSource } from "./folder-attachments";
+import { isHtmlTextPaste, isOfficeTextPaste } from "./html-paste-links";
 import type { ComposerMentionKind } from "./mention-encoding";
 import {
   connectSkillSlashCommandOptions,
+  filterSlashCommands,
   getSlashCommandQuery,
+  parseSlashCommandInvocation,
+  pastedSkillToken,
   skillSlashCommandName,
   type ComposerSlashCommandOption,
+  type SlashTrigger,
 } from "./slash-command";
-import { encodeConnectSkillToken } from "./connect-skill-token";
-import { FILE_URL_RE, HTTP_URL_RE, type PastedTextChip } from "./pasted-text";
+import { agentDisplayName, connectSkillDraft } from "@/react-app/kernel/capability-draft";
+import { PLUGIN_AGENT_PREFIX } from "@openwork/types/plugin-agents";
+import { FILE_URL_RE, HTTP_URL_RE, type PastedTextChip, type PasteTextOptions } from "./pasted-text";
 import { loadSessionConnectCapabilities } from "@/react-app/domains/connections/cloud-inventory-cache";
 import { useOrgMcpConnections } from "@/react-app/domains/connections/use-org-mcp-connections";
 import {
@@ -48,36 +60,61 @@ import { ComposerPlusMenu, type ComposerPlusMenuPick } from "./composer-plus-men
 import { ComposerSuggestionMenu, composerSuggestionRowClass } from "./composer-suggestion-menu";
 import type { PlusMenuAgent, PlusMenuConnector, PlusMenuSection } from "./composer-plus-menu-model";
 import { connectionDiagnosticHistory, type ConnectionDiagnosticSource, type SendDiagnosticReason } from "@/app/lib/connection-diagnostic-history";
-import { composerDiagnosticBlockers } from "./composer-diagnostics";
+import { composerDiagnosticBlockers, firstSubmitBlock } from "./composer-diagnostics";
+import { attemptFirstSubmit, blockFirstSubmit, observeFirstComposer, observeFirstSubmitDisabled, startFirstTask, type StarterVariant } from "@/app/lib/analytics";
+import { resolveComposerSubmit } from "./composer-submit";
 import { ModelRecoveryNote } from "./model-recovery-note";
 import { modelRecoveryChatKey, useModelRecoveryStore } from "../model-recovery-store";
 import { useNativeDictation } from "@openwork/ui/react";
-import { useNativeDictationFeature } from "./use-native-dictation-feature";
 import { startNativeDictation } from "./start-native-dictation";
+import { useDesktopSpeechDictation } from "./desktop-speech-dictation";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { NativeDictationControl } from "./native-dictation-control";
+import {
+  APP_ACTION_EVENT,
+  DICTATION_HOLD_EVENT,
+  appActionFromEvent,
+  dictationHoldFromEvent,
+} from "@/react-app/kernel/app-actions";
+import { useSessionReferencesMaybe, type SessionReferenceCandidate } from "@/components/chat/session-reference-context";
+import { formatRelativeTime } from "@/app/utils";
+import { filterSessionReferenceCandidates } from "./session-reference-search";
+import { AgentFace } from "@/react-app/design-system/agent-face";
+import { resolveExtensionIconSrc } from "@/react-app/design-system/extension-icon-src";
+import { ComputerKindIcon } from "./computer-picker";
+import { computerPickerRows } from "./computer-picker-model";
 
-type MentionItem = {
-  id: string;
-  kind: ComposerMentionKind;
-  value: string;
-  label: string;
-  description?: string;
-};
+import {
+  computerMentionSuggestions,
+  filterMentionItems,
+  filterPersonalAgentCandidates,
+  inlineMentionAtCaret,
+  inlineMentionSuggestions,
+  isSingleWordMentionQuery,
+  type ComputerMentionSuggestion,
+  type MentionItem,
+  type MentionSuggestion,
+  type MentionTrigger,
+  type PersonalAgentMentionCandidate,
+} from "./mention-suggestions";
 
-
-type ComposerProps = {
+type ComposerProps = CloudCatalogControls & {
   draft: string;
   mentions: Record<string, ComposerMentionKind>;
-  onDraftChange: (value: string) => void;
+  onDraftChange: (value: string, options?: { preserveAttachments?: boolean }) => void;
+  firstTaskStarter?: StarterVariant;
   onSend: () => void | Promise<void>;
   onSteer: () => void | Promise<void>;
   onQueue: () => void | Promise<void>;
   onStop: () => void | Promise<void>;
   busy: boolean;
+  childConversation?: boolean;
   editing?: boolean;
   stopping?: boolean;
   steering: boolean;
+  followUpDefault?: "queue" | "steer";
+  answeringQuestion?: boolean;
+  questionPlaceholder?: string;
   submissionPreparing: boolean;
   submissionPreparingLabel?: string;
   queuedCount: number;
@@ -90,33 +127,37 @@ type ComposerProps = {
   organizationModelsEmpty?: boolean;
   statusLabel: string;
   modelPickerOpen: boolean;
+  cloudModelCatalog?: boolean;
+  registeredSession?: boolean;
+  cloudConnectorFilter?: (connection: import("@/app/lib/den").DenExternalMcpConnection) => boolean;
   selectedModel: ModelRef;
   modelOptions?: readonly ModelOption[];
-  /** When set, the full model picker opened from here targets this session. */
   sessionId?: string;
+  draftFocusKey?: string;
   openWorkModelsEntitled?: boolean;
   openWorkModelsSyncing?: boolean;
   onRefreshOrganizationModels?: () => void | Promise<void>;
   onModelPickerOpenChange: (open: boolean) => void;
   onModelChange: (model: ModelRef, variant?: string | null) => void;
   attachments: ComposerAttachment[];
-  /** `draftOffset` is the caret position in the draft; omitted, the chips are appended. */
   onAttachFiles: (files: File[], draftOffset?: number) => void;
+  onAttachFolder?: (source: FolderSource) => void;
   onRemoveAttachment: (id: string) => void;
   attachmentsEnabled: boolean;
-  /** True while the draft's attachments are being compressed/uploaded during a send; chips show a spinner overlay. */
   attachmentsUploading?: boolean;
   attachmentsDisabledReason: string | null;
   modelVariantLabel: string;
   modelVariant: string | null;
   modelBehaviorOptions?: { value: string | null; label: string }[];
   onModelVariantChange: (value: string | null) => void;
+  modelSelectionPending?: boolean;
   agentLabel: string;
   selectedAgent: string | null;
   listAgents: () => Promise<Agent[]>;
   onSelectAgent: (agent: string | null) => void;
   listCommands: () => Promise<SlashCommandOption[]>;
-  listSkills?: () => Promise<SkillCard[]>;
+  inlineSuggestions?: boolean;
+  listSkills?: (options?: { waitForConnect?: boolean }) => Promise<SkillCard[]>;
   skills?: SkillCard[];
   listMcp?: () => Promise<{ servers: McpServerEntry[]; statuses: McpStatusMap; status: string | null }>;
   mcpServers?: McpServerEntry[];
@@ -128,29 +169,31 @@ type ComposerProps = {
   recentFiles: string[];
   searchFiles: (query: string) => Promise<string[]>;
   onInsertMention: (kind: ComposerMentionKind, value: string, draft?: string) => void;
-  /** Sent-prompt history (oldest first) recalled with ArrowUp/ArrowDown (#2012). */
   inputHistory?: string[];
-  onPasteText: (text: string, draftOffset?: number) => void;
+  followUpSuggestion?: string | null;
+  pasteLinks?: boolean;
+  onPasteText: (text: string, draftOffset?: number, restoredLinkCount?: number, options?: PasteTextOptions) => PastedTextChip | void;
   onUnsupportedFileLinks: (links: string[]) => void;
   pastedText: PastedTextChip[];
   onExpandPastedText: (id: string) => void;
   onRemovePastedText: (id: string) => void;
   draftScopeKey?: string;
   compactTopSpacing?: boolean;
-  /** Render inline in a page (new-task hero): no sticky dock chrome or inner max-width, aligning with sibling content. */
   flush?: boolean;
   topAccessory?: ReactNode;
   runModeControl?: ReactNode;
+  computerMentions?: {
+    computers: readonly PickerComputer[];
+    selectedId: string | null;
+    onSelect: (computerId: string) => void;
+  };
+  sandboxModeControl?: ReactNode;
   contextControl?: ReactNode;
 };
 
 const FLUSH_PROMPT_EVENT = "openwork:flushPromptDraft";
 const FOCUS_PROMPT_EVENT = "openwork:focusPrompt";
-/**
- * The composer the person last typed in. With a side window open, "focus the
- * prompt" (after a palette pick, a dialog, a model change) returns to that one
- * instead of whichever composer registered last.
- */
+
 let lastFocusedComposerRoot: HTMLElement | null = null;
 const DEFAULT_AGENT_NAME = "openwork";
 
@@ -158,14 +201,6 @@ function isNonDefaultAgent(agent: Agent) {
   return agent.name !== DEFAULT_AGENT_NAME;
 }
 
-/**
- * Extract external file/URL drops from a clipboard. Only used when the user
- * drag-drops a file reference from another app (Finder / browser), which sets
- * the text/uri-list MIME type explicitly. Plain text pastes — even ones that
- * contain absolute paths like "/Users/..." — are NEVER treated as links here
- * because that intercepted real text pastes and made composer paste feel
- * broken. Plain text goes straight into the editor via Lexical's default.
- */
 function parseClipboardUriList(clipboard: DataTransfer) {
   const raw = clipboard.getData("text/uri-list") ?? "";
   if (!raw.trim()) return [];
@@ -219,10 +254,18 @@ function pluginSlashCommandName(file: CloudImportedPluginFile) {
   return null;
 }
 
+function hasUnreferencedAttachments(draft: string, attachments: ComposerAttachment[]) {
+  return attachments.some(({ id }) => !draft.includes(`[attachment ${id}]`));
+}
+
 export const ReactSessionComposer = memo(function ReactSessionComposer(props: ComposerProps) {
+  const engineCatalog = useContext(CloudEngineCatalogContext);
+  const catalog = props.cloudCatalogState ? props : engineCatalog;
+  const catalogUnavailable = catalog?.cloudCatalogState === "empty" || catalog?.cloudCatalogState === "error";
   const latestProps = useRef(props);
   latestProps.current = props;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
   const orgMcp = useOrgMcpConnections();
   const [agents, setAgents] = useState<Agent[]>([]);
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
@@ -233,13 +276,26 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const [skills, setSkills] = useState<SkillCard[]>(props.skills ?? []);
   const [importedPlugins, setImportedPlugins] = useState<CloudImportedPlugin[]>(props.importedPlugins ?? []);
   const [pluginsLoading, setPluginsLoading] = useState(false);
-  const [slashOpen, setSlashOpen] = useState(false);
+  const inlineSuggestions = props.inlineSuggestions === true;
+  const [legacySlashOpen, setSlashOpen] = useState(false);
+  const [pastedSlash, setPastedSlash] = useState<string | null>(null);
+  const pendingSkill = useRef<Promise<string | null> | null>(null);
+  const slashTriggerRef = useRef<SlashTrigger | null>(null);
+  const [activeSlashTrigger, setActiveSlashTrigger] = useState<SlashTrigger | null>(null);
+  const [slashDismissedAt, setSlashDismissedAt] = useState<number | null>(null);
   const [toolMenuOpen, setToolMenuOpen] = useState(false);
   const [plusMenuQuery, setPlusMenuQuery] = useState("");
   const [workspaceFileResults, setWorkspaceFileResults] = useState<string[]>([]);
   const [mentionItems, setMentionItems] = useState<MentionItem[]>([]);
   const [activeMentionQuery, setActiveMentionQuery] = useState<string | null>(null);
   const [mentionOpen, setMentionOpen] = useState(false);
+  const inlineMentionRef = useRef<MentionTrigger | null>(null);
+  const [inlineMention, setInlineMention] = useState<MentionTrigger | null>(null);
+  const [mentionDismissedAt, setMentionDismissedAt] = useState<number | null>(null);
+  const [activeSessionTrigger, setActiveSessionTrigger] = useState<{ query: string; offset: number } | null>(null);
+  const [sessionMenuDismissedAt, setSessionMenuDismissedAt] = useState<number | null>(null);
+  const sessionReferences = useSessionReferencesMaybe();
+  const sessionReferencesEnabled = Boolean(sessionReferences);
   const [menuIndex, setMenuIndex] = useState(0);
   const menuItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const commandsCacheRef = useRef<SlashCommandOption[] | null>(null);
@@ -258,48 +314,78 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     mcps: false,
   });
   const [commandsLoaded, setCommandsLoaded] = useState(false);
+  const sessionExtensions = useSessionExtensions();
+  const extensionPlaceholder = sessionExtensions.composerPlaceholders.get(props.sessionId ?? "");
+  const personalAgentMentions = props.cloudModelCatalog ? [] : sessionExtensions.mentionableAgents ?? [];
+  const sessionAgents = props.cloudModelCatalog ? undefined : sessionExtensions.sessionAgents;
   const [skillsLoaded, setSkillsLoaded] = useState(Boolean(props.skills?.length));
   const [pluginsLoaded, setPluginsLoaded] = useState(Boolean(props.importedPlugins?.length));
   const [mcpLoaded, setMcpLoaded] = useState(Boolean(props.mcpServers?.length));
   const [mcpLoading, setMcpLoading] = useState(false);
   const [dropzoneActive, setDropzoneActive] = useState(false);
+  const pasteLinks = props.pasteLinks === true;
   const editorRef = useRef<LexicalPromptEditorHandle | null>(null);
-  // The `/` and `@` suggestion lists are anchored to the composer panel.
   const panelRef = useRef<HTMLDivElement | null>(null);
-  // IME composition guard: while an IME composition is active, we must not
-  // treat Enter as a submit. Three signals keep this reliable across WebKit,
-  // Chrome, and Safari: event.isComposing, event.keyCode === 229, and the
-  // compositionstart/compositionend events below.
   const imeComposingRef = useRef(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const nativeDictationEnabled = useNativeDictationFeature();
+  const speechDictation = useDesktopSpeechDictation();
+  const provisionalDraft = useRef<{ sessionId: ComposerProps["sessionId"] } | null>(null);
   const dictationInput = () => rootRef.current?.querySelector<HTMLElement>("[contenteditable='true']") ?? null;
   const dictation = useNativeDictation({
-    enabled: nativeDictationEnabled,
+    enabled: true,
     scope: props.sessionId,
     text: props.draft,
-    onText: props.onDraftChange,
+    onText: (value, options) => {
+      if (options?.provisional) {
+        provisionalDraft.current = { sessionId: props.sessionId };
+        props.onDraftChange(value, { preserveAttachments: true });
+      } else {
+        props.onDraftChange(value);
+      }
+    },
     selection: () => editorRef.current?.draftSelectionRange() ?? { start: props.draft.length, end: props.draft.length },
     focusInput: () => dictationInput()?.focus(),
     startNative: isDesktopRuntime() ? startNativeDictation : undefined,
+    ...speechDictation,
   });
-  const prepareVoiceSubmission = () => {
-    if (!nativeDictationEnabled) return latestProps.current;
-    const text = dictation.commit();
-    const current = latestProps.current;
-    if (text !== current.draft) flushSync(() => current.onDraftChange(text));
-    return latestProps.current;
+  const submissionPending = useRef(false);
+  const [dictationSubmitting, setDictationSubmitting] = useState(false);
+  const prepareSubmission = async () => {
+    if (submissionPending.current) return null;
+    if (dictation.holdActive) return null;
+    if (dictation.localRecording && dictation.state === "starting") return null;
+    const { sessionId: scope, draft } = latestProps.current;
+    submissionPending.current = true;
+    if (dictation.localRecording) setDictationSubmitting(true);
+    try {
+      if (pendingSkill.current && (await pendingSkill.current) !== draft) return null;
+      const text = dictation.localRecording ? await dictation.finish() : dictation.commit();
+      const current = latestProps.current;
+      if (text === null || current.sessionId !== scope) return null;
+      if (text !== current.draft || (provisionalDraft.current?.sessionId === scope && hasUnreferencedAttachments(text, current.attachments))) {
+        provisionalDraft.current = null;
+        flushSync(() => current.onDraftChange(text));
+      }
+      return latestProps.current;
+    } finally {
+      submissionPending.current = false;
+      if (dictation.localRecording) setDictationSubmitting(false);
+    }
   };
   const draftRef = useRef(props.draft);
   useEffect(() => {
     draftRef.current = props.draft;
-  }, [props.draft]);
+    const pending = provisionalDraft.current;
+    if (!pending) return;
+    if (pending.sessionId !== props.sessionId) {
+      provisionalDraft.current = null;
+      return;
+    }
+    if (dictation.state !== "idle") return;
+    provisionalDraft.current = null;
+    if (hasUnreferencedAttachments(props.draft, props.attachments)) props.onDraftChange(props.draft);
+  }, [dictation.state, props.sessionId, props.draft, props.attachments, props.onDraftChange]);
 
-  // Follow-up message UX (only relevant while the agent is busy):
-  // - Enter (and the send button) queues the message until the agent finishes.
-  // - Cmd/Ctrl+Enter sends immediately (the agent adjusts mid-task, aka "steer").
-  // - Escape arms a "Hit Escape again to stop the agent" prompt for 3s;
-  //   a second Escape within that window stops the agent.
   const [escapeArmed, setEscapeArmed] = useState(false);
   const escapeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -311,7 +397,6 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     setEscapeArmed(false);
   }, []);
 
-  // Reset the escape-to-stop prompt whenever the agent stops being busy.
   useEffect(() => {
     if (!props.busy) disarmEscape();
   }, [props.busy, disarmEscape]);
@@ -335,10 +420,6 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     }
   }, [props.onRefreshOrganizationModels, refreshingOrganizationModels]);
 
-  // Input history recall (#2012): ArrowUp on an empty composer recalls the
-  // previous sent prompt; repeated ArrowUp/ArrowDown walk the history.
-  // Editing the recalled text exits recall mode, and ArrowDown past the
-  // newest entry restores whatever was typed before recall started.
   const historyPosRef = useRef<number | null>(null);
   const historyExpectedRef = useRef<string | null>(null);
   const historyStashRef = useRef("");
@@ -355,48 +436,106 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     if (escapeTimerRef.current) clearTimeout(escapeTimerRef.current);
   }, []);
 
-  // Editor submit (Enter). While idle this sends normally; while busy
-  // Enter queues until the agent finishes, and Cmd/Ctrl+Enter steers.
-  // An edit always replaces its original turn through the immediate send path.
-  const handleEditorSubmit = useCallback((options: { queue: boolean }) => {
-    const current = prepareVoiceSubmission();
-    const hasContent = current.draft.trim().length > 0 || current.attachments.length > 0;
-    if (!hasContent) return;
-    if (current.submissionPreparing) return;
-    // A new Enter after Stop is fresh work, not a follow-up to the interrupted
-    // turn. The immediate send path fences admission on the shared interruption
-    // promise; dropping Enter here silently leaves the person's draft unsent.
-    if (current.stopping) {
-      void current.onSend();
+  const handleEditorSubmit = useCallback(async (options: { queue: boolean }) => {
+    const before = latestProps.current;
+    const firstSubmit = Boolean(before.draft.trim() || before.attachments.length);
+    if (firstSubmit) attemptFirstSubmit();
+    if (dictation.holdActive) return;
+    const current = await prepareSubmission();
+    if (!current) return;
+    const action = resolveComposerSubmit({
+      hasContent: current.draft.trim().length > 0 || current.attachments.length > 0,
+      disabled: current.disabled,
+      busy: current.busy && !current.childConversation,
+      editing: Boolean(current.editing),
+      stopping: Boolean(current.stopping),
+      submissionPreparing: current.submissionPreparing,
+      modifier: options.queue,
+      followUpDefault: current.followUpDefault,
+      answeringQuestion: current.answeringQuestion,
+    });
+    if (catalogUnavailable && !current.answeringQuestion && (action === "send" || action === "queue" || action === "steer")) {
+      if (firstSubmit) blockFirstSubmit("model");
+      toast.error(catalog.cloudCatalogMessage || "Couldn’t load models. Try again.");
       return;
     }
-    if (current.busy && !current.editing) {
-      if (options.queue) void current.onSteer();
-      else void current.onQueue();
-      return;
-    }
-    void current.onSend();
-  }, [props.busy, props.editing, props.draft, props.attachments, props.onSend, props.onSteer, props.onQueue, props.submissionPreparing, props.stopping]);
+    if (action === "send") void current.onSend();
+    else if (action === "steer") void current.onSteer();
+    else if (action === "queue") void current.onQueue();
+    else if (firstSubmit) blockFirstSubmit(firstSubmitBlock(current.disabled ? current.disabledReasons : current.preparingReasons));
+  }, [catalog, catalogUnavailable, dictation, props.childConversation, props.busy, props.disabled, props.editing, props.draft, props.attachments, props.onSend, props.onSteer, props.onQueue, props.submissionPreparing, props.stopping]);
 
   const showStop = props.busy && !props.editing;
 
-  const slashCommandQuery = getSlashCommandQuery(props.draft);
+  const slashCommandQuery = inlineSuggestions || pastedSlash ? null : getSlashCommandQuery(props.draft);
   const slashOpenNext = slashCommandQuery !== null;
   const slashQuery = slashCommandQuery ?? "";
   const mentionOpenNext = activeMentionQuery !== null;
-  const mentionQuery = activeMentionQuery ?? "";
+  const legacyMentionQuery = activeMentionQuery ?? "";
+  const mentionIsLatest = inlineMention !== null && (!activeSlashTrigger || inlineMention.offset > activeSlashTrigger.offset);
+  const mentionTrigger = inlineSuggestions && mentionIsLatest && inlineMention.offset !== mentionDismissedAt ? inlineMention : null;
+  const computers = props.computerMentions?.computers;
+  const selectedComputerId = props.computerMentions?.selectedId ?? null;
+  const legacyComputerMentionTrigger = !inlineSuggestions && computers?.length && inlineMention
+    && inlineMention.offset !== mentionDismissedAt && !isSingleWordMentionQuery(inlineMention.query)
+    ? inlineMention : null;
+  const mentionQuery = inlineSuggestions ? mentionTrigger?.query ?? "" : legacyMentionQuery;
+  const mentionSearchActive = inlineSuggestions ? mentionTrigger !== null && isSingleWordMentionQuery(mentionQuery) : mentionOpen;
+  const handleInlineMentionChange = useCallback((next: MentionTrigger | null) => {
+    const previous = inlineMentionRef.current;
+    if (previous?.query === next?.query && previous?.offset === next?.offset) return;
+    inlineMentionRef.current = next;
+    setInlineMention(next);
+    setMentionDismissedAt((offset) => offset === next?.offset ? offset : null);
+    if (next) setMenuIndex(0);
+  }, []);
+  const dismissMentionMenu = () => {
+    if (inlineSuggestions || legacyComputerMentionTrigger) setMentionDismissedAt(inlineMention?.offset ?? null);
+    if (!inlineSuggestions) setMentionOpen(false);
+  };
   const nonDefaultAgents = useMemo(() => agents.filter(isNonDefaultAgent), [agents]);
-  const showAgentPicker = props.selectedAgent !== null;
+  const showAgentPicker = !props.registeredSession && props.selectedAgent !== null;
 
   useEffect(() => {
     setSlashOpen(slashOpenNext);
     setMenuIndex(0);
   }, [slashOpenNext, slashQuery]);
 
+  const handleSlashTriggerChange = useCallback((next: SlashTrigger | null) => {
+    const previous = slashTriggerRef.current;
+    if (previous?.query === next?.query && previous?.offset === next?.offset) return;
+    slashTriggerRef.current = next;
+    setMenuIndex(0);
+    setActiveSlashTrigger(next);
+    setSlashDismissedAt((offset) => offset === next?.offset ? offset : null);
+  }, []);
+  const slashTrigger = inlineSuggestions && !pastedSlash && !mentionIsLatest && activeSlashTrigger?.offset !== slashDismissedAt ? activeSlashTrigger : null;
+  const slashActive = inlineSuggestions ? slashTrigger !== null : legacySlashOpen;
+  const dismissSlashMenu = () => {
+    if (inlineSuggestions) setSlashDismissedAt(activeSlashTrigger?.offset ?? null);
+    else setSlashOpen(false);
+  };
+
   useEffect(() => {
     setMentionOpen(mentionOpenNext);
     setMenuIndex(0);
-  }, [mentionOpenNext, mentionQuery]);
+  }, [mentionOpenNext, legacyMentionQuery]);
+
+  const handleSessionTriggerChange = useCallback((next: { query: string; offset: number } | null) => {
+    setActiveSessionTrigger((current) => (
+      current?.query === next?.query && current?.offset === next?.offset ? current : next
+    ));
+  }, []);
+  const sessionTriggerActive = !inlineSuggestions && sessionReferencesEnabled && activeSessionTrigger !== null;
+  const sessionQuery = activeSessionTrigger?.query ?? "";
+  useEffect(() => {
+    if (!sessionTriggerActive) setSessionMenuDismissedAt(null);
+  }, [sessionTriggerActive]);
+  const sessionMenuOpen = sessionTriggerActive && activeSessionTrigger.offset !== sessionMenuDismissedAt;
+  const dismissSessionMenu = () => setSessionMenuDismissedAt(activeSessionTrigger?.offset ?? null);
+  useEffect(() => {
+    if (sessionMenuOpen) setMenuIndex(0);
+  }, [sessionMenuOpen, sessionQuery]);
 
   useEffect(() => {
     if (!agentMenuOpen && !toolMenuOpen) return;
@@ -482,6 +621,38 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     return request;
   }, []);
 
+  const handleEditorChange = (value: string, pastedAtStart: boolean) => {
+    if (value.trim()) startFirstTask("typed");
+    dictation.edit(value);
+    if (!pastedAtStart && !pendingSkill.current) return;
+    const name = parseSlashCommandInvocation(value)?.name;
+    if (!pastedAtStart && name === pastedSlash) return;
+    pendingSkill.current = null;
+    setPastedSlash(pastedAtStart && name ? name : null);
+    if (!pastedAtStart || !name) return;
+
+    const lookup = loadCommands().then(async (commands) => {
+      if (commands.some((item) => item.name === name && item.source !== "skill")) return null;
+      const skills = await props.listSkills?.({ waitForConnect: true }) ?? props.skills ?? [];
+      return pastedSkillToken(name, commands, skills);
+    }).catch(() => null);
+    const pending = lookup.then((token) => {
+      if (pendingSkill.current !== pending || !rootRef.current) return null;
+      const latest = latestProps.current;
+      pendingSkill.current = null;
+      setPastedSlash(null);
+      if (latest.sessionId !== props.sessionId || latest.draftScopeKey !== props.draftScopeKey ||
+          latest.cloudModelCatalog !== props.cloudModelCatalog || parseSlashCommandInvocation(latest.draft)?.name !== name) return null;
+      if (token) {
+        const slash = `/${name}`;
+        const draft = latest.draft.replace(slash, () => latest.draft.trimStart() === slash ? `${token} ` : token);
+        flushSync(() => latest.onDraftChange(draft));
+      }
+      return latest.draft;
+    });
+    pendingSkill.current = pending;
+  };
+
   useEffect(() => {
     if (!toolMenuOpen) return;
     toolMenuLoadRef.current = {
@@ -498,7 +669,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   }, [toolMenuOpen]);
 
   useEffect(() => {
-    if (!slashOpen && !toolMenuOpen) return;
+    if (!slashActive && !toolMenuOpen) return;
     const openId = toolMenuLoadRef.current.openId;
     if (toolMenuOpen && toolMenuLoadRef.current.commands) return;
     if (toolMenuOpen) toolMenuLoadRef.current.commands = true;
@@ -532,12 +703,12 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     return () => {
       cancelled = true;
     };
-  }, [slashOpen, toolMenuOpen, loadCommands]);
+  }, [slashActive, toolMenuOpen, loadCommands]);
 
   useEffect(() => {
-    if (!mentionOpen) return;
+    if (!mentionSearchActive) return;
     let cancelled = false;
-    setMentionItems(COMPUTER_MENTIONS);
+    setMentionItems([]);
     void Promise.all([
       props.listAgents().catch(() => []),
       props.searchFiles(mentionQuery).catch(() => []),
@@ -545,19 +716,18 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       if (cancelled) return;
       const recent = props.recentFiles.slice(0, 8);
       const next: MentionItem[] = [
-        ...COMPUTER_MENTIONS,
-        ...agentList.map((agent) => ({ id: `agent:${agent.name}`, kind: "agent" as const, value: agent.name, label: agent.name })),
+        ...agentList.map((agent) => ({ id: `agent:${agent.name}`, kind: "agent" as const, value: agent.name, label: agentDisplayName(agent) })),
         ...recent.map((file) => ({ id: `file:${file}`, kind: "file" as const, value: file, label: file })),
         ...files.filter((file) => !recent.includes(file)).map((file) => ({ id: `file:${file}`, kind: "file" as const, value: file, label: file })),
       ];
       setMentionItems(next);
     }).catch(() => {
-      if (!cancelled) setMentionItems(COMPUTER_MENTIONS);
+      if (!cancelled) setMentionItems([]);
     });
     return () => {
       cancelled = true;
     };
-  }, [mentionOpen, mentionQuery, props.listAgents, props.recentFiles, props.searchFiles]);
+  }, [mentionSearchActive, mentionQuery, props.listAgents, props.recentFiles, props.searchFiles]);
 
   useEffect(() => {
     if (!toolMenuOpen) {
@@ -664,7 +834,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   }, [orgMcp.error, toolMenuOpen]);
 
   useEffect(() => {
-    if (!slashOpen && !toolMenuOpen) return;
+    if (!slashActive && !toolMenuOpen) return;
     const openId = toolMenuLoadRef.current.openId;
     if (!toolMenuOpen || !toolMenuLoadRef.current.skills) {
       let cancelled = false;
@@ -694,27 +864,48 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       };
     }
     return undefined;
-  }, [loadSkills, slashOpen, toolMenuOpen]);
+  }, [loadSkills, slashActive, toolMenuOpen]);
 
   const slashItems = useMemo<ComposerSlashCommandOption[]>(
     () => [...commands, ...connectSkillSlashCommandOptions(skills)],
     [commands, skills],
   );
   const slashFiltered = useMemo(() => {
-    if (!slashOpen) return [];
+    if (inlineSuggestions) return slashTrigger ? filterSlashCommands(slashItems, slashTrigger) : [];
+    if (!legacySlashOpen) return [];
     if (!slashQuery) return slashItems.slice(0, 8);
     return fuzzysort.go(slashQuery, slashItems, { keys: ["name", "description"], limit: 8 }).map((entry) => entry.obj);
-  }, [slashItems, slashOpen, slashQuery]);
-  const mentionFiltered = useMemo(() => {
+  }, [inlineSuggestions, slashItems, legacySlashOpen, slashQuery, slashTrigger]);
+  const computerRows = useMemo(() => {
+    if (!computers?.length) return [];
+    const { recent, inactive } = computerPickerRows({ computers, selectedId: selectedComputerId, now: Date.now(), lockedReason: null });
+    return [...recent, ...inactive];
+  }, [computers, selectedComputerId]);
+  const mentionFiltered = useMemo<MentionSuggestion[]>(() => {
+    if (inlineSuggestions) {
+      if (!mentionTrigger) return [];
+      return inlineMentionSuggestions(
+        mentionItems, sessionReferences?.candidates() ?? [], mentionTrigger.query,
+        props.sessionId, personalAgentMentions, sessionAgents, computerRows,
+      );
+    }
+    if (legacyComputerMentionTrigger) return computerMentionSuggestions(computerRows, legacyComputerMentionTrigger.query);
     if (!mentionOpen) return [];
-    if (!mentionQuery) return mentionItems.slice(0, 8);
-    return fuzzysort.go(mentionQuery, mentionItems, { keys: ["label"], limit: 8 }).map((entry) => entry.obj);
-  }, [mentionItems, mentionOpen, mentionQuery]);
+    return [
+      ...filterPersonalAgentCandidates(personalAgentMentions, mentionQuery, 4)
+        .map((agent): MentionSuggestion => ({ id: `personal-agent:${agent.id}`, kind: "personal-agent", agent })),
+      ...computerMentionSuggestions(computerRows, mentionQuery),
+      ...filterMentionItems(mentionItems, mentionQuery),
+    ];
+  }, [inlineSuggestions, mentionTrigger, mentionItems, sessionReferences, props.sessionId, personalAgentMentions, sessionAgents, mentionOpen, mentionQuery, computerRows, legacyComputerMentionTrigger]);
+  const sessionFiltered = useMemo(() => {
+    if (!sessionMenuOpen || !sessionReferences) return [];
+    return filterSessionReferenceCandidates(sessionReferences.candidates(), sessionQuery, { excludeSessionId: props.sessionId });
+  }, [props.sessionId, sessionMenuOpen, sessionQuery, sessionReferences]);
   const pastedTextTokens = useMemo(
     () => props.pastedText.map((item) => ({ label: item.label, lines: item.lines, text: item.text })),
     [props.pastedText],
   );
-  // Stable tokens keep streaming renders from re-running Lexical's draft sync.
   const attachmentTokens = useMemo<ComposerAttachmentToken[]>(
     () => props.attachments.map((attachment) => ({
       id: attachment.id,
@@ -723,6 +914,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       previewUrl: attachment.previewUrl,
       mime: attachment.mimeType,
       bytes: attachment.size,
+      path: attachment.path,
     })),
     [props.attachments],
   );
@@ -733,12 +925,15 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     props.onExpandPastedText(target.id);
   }, [props.onExpandPastedText, props.pastedText]);
 
-  // Draft image chip clicked: show it full-size so it can be inspected before sending.
   const [expandedAttachmentId, setExpandedAttachmentId] = useState<string | null>(null);
   const expandedAttachment = props.attachments.find((attachment) => attachment.id === expandedAttachmentId);
 
-  const activeMenu = slashOpen ? "slash" : mentionOpen ? "mention" : null;
-  const activeItems = activeMenu === "slash" ? slashFiltered : activeMenu === "mention" ? mentionFiltered : [];
+  const slashMenuOpen = inlineSuggestions ? slashFiltered.length > 0 : legacySlashOpen;
+  const mentionMenuOpen = inlineSuggestions || legacyComputerMentionTrigger ? mentionFiltered.length > 0 : mentionOpen;
+  const activeMenu = slashMenuOpen ? "slash" : mentionMenuOpen ? "mention" : sessionMenuOpen ? "session" : null;
+  const activeItems: readonly unknown[] = activeMenu === "slash"
+    ? slashFiltered
+    : activeMenu === "mention" ? mentionFiltered : activeMenu === "session" ? sessionFiltered : [];
   const toolCommandItems = commands.filter(isLibraryCommand);
   const toolSkillItems = commands.filter((command) => command.source === "skill");
   const localCommandSkillNames = new Set(toolSkillItems.map((command) => command.name));
@@ -757,9 +952,9 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     () => mergeComposerConnectionInventory({
       mcpServers: props.mcpServers ?? [],
       mcpStatuses: props.mcpStatuses,
-      orgConnections: orgMcp.connections,
+      orgConnections: props.cloudConnectorFilter ? orgMcp.connections.filter(props.cloudConnectorFilter) : orgMcp.connections,
     }),
-    [orgMcp.connections, props.mcpServers, props.mcpStatuses],
+    [orgMcp.connections, props.cloudConnectorFilter, props.mcpServers, props.mcpStatuses],
   );
   const plusMenuConnectors = useMemo<PlusMenuConnector[]>(
     () => connectionInventory.servers.map((server) => {
@@ -780,21 +975,26 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   );
   const plusMenuAgents = useMemo<PlusMenuAgent[]>(
     () => [
-      { name: null, label: t("composer.default_agent"), selected: props.selectedAgent === null },
+      ...(props.cloudModelCatalog ? [] : [{ name: null, label: t("composer.default_agent"), selected: props.selectedAgent === null }]),
       ...nonDefaultAgents.map((agent) => ({
         name: agent.name,
-        label: agent.name.charAt(0).toUpperCase() + agent.name.slice(1),
+        label: agentDisplayName(agent),
         description: agent.description,
         selected: props.selectedAgent === agent.name,
       })),
     ],
-    [nonDefaultAgents, props.selectedAgent],
+    [nonDefaultAgents, props.selectedAgent, props.cloudModelCatalog],
   );
   const plusMenuFiles = useMemo(
     () => [...new Set([...props.recentFiles, ...workspaceFileResults])],
     [props.recentFiles, workspaceFileResults],
   );
   const canSend = props.draft.trim().length > 0 || props.attachments.length > 0;
+  const canSubmitVoice = dictation.localRecording && dictation.state !== "starting";
+  const sendPreparing = Boolean(props.submissionPreparing) || dictationSubmitting;
+  const sendUnavailable = (!canSend && !canSubmitVoice) || sendPreparing || (dictation.localRecording && dictation.state === "starting");
+  const initialDraft = useRef(canSend);
+  const disabledSubmitReason = firstSubmitBlock(props.disabledReasons);
   const diagnosticsRef = useRef<ConnectionDiagnosticSource | null>(null);
   useEffect(() => {
     const diagnostics = connectionDiagnosticHistory.createSource();
@@ -805,6 +1005,15 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     };
   }, [props.sessionId, props.draftScopeKey]);
   useEffect(() => {
+    if (props.firstTaskStarter !== undefined) {
+      const editable = rootRef.current?.querySelector('[data-composer-editor][contenteditable="true"]') != null;
+      const modelState = catalogUnavailable || props.modelUnavailable ? "unavailable"
+        : props.modelSelectionPending || props.openWorkModelsSyncing ? "pending" : "ready";
+      observeFirstComposer(editable, modelState, props.firstTaskStarter);
+      if (initialDraft.current) startFirstTask(props.attachments.length ? "attachment" : "typed", true);
+      const blocked = props.disabled ? disabledSubmitReason : sendUnavailable && !showStop ? firstSubmitBlock(props.preparingReasons) : null;
+      observeFirstSubmitDisabled(canSend ? blocked : null);
+    }
     diagnosticsRef.current?.blockers(composerDiagnosticBlockers({
       disabled: props.disabled,
       disabledReasons: props.disabledReasons,
@@ -844,18 +1053,38 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     setToolMenuOpen(false);
   };
 
+  const applySlashSelection = (command: ComposerSlashCommandOption) => {
+    if (!inlineSuggestions) {
+      applyCommandSelection(command, { replaceSkillDraft: true });
+      return true;
+    }
+    if (!slashTrigger) return false;
+    const editor = editorRef.current;
+    const skill = command.skill;
+    let applied: boolean | undefined;
+    if (skill?.origin === "openwork-connect") {
+      const slug = skillSlashCommandName(skill);
+      applied = editor?.replaceSlashAtSelection(slashTrigger, {
+        kind: "skill", name: slug, token: connectSkillDraft(skill),
+      });
+    } else {
+      applied = editor?.replaceSlashAtSelection(slashTrigger, {
+        kind: command.source === "skill" ? "skill" : "command",
+        name: skill?.name ?? command.name,
+      });
+    }
+    if (!applied) return false;
+    setToolMenuOpen(false);
+    return true;
+  };
+
   const applySkillSelection = (input: string | SkillCard, options?: { replaceSkillDraft?: boolean }) => {
     const skill = typeof input === "string"
       ? { name: input, path: "", origin: "local" as const }
       : input;
     if (skill.origin === "openwork-connect") {
       const slug = skillSlashCommandName(skill);
-      const token = encodeConnectSkillToken({
-        slug,
-        name: skill.name,
-        marketplace: skill.marketplaceName ?? "assigned",
-        capability: skill.connectCapabilityName ?? skill.name,
-      });
+      const token = connectSkillDraft(skill);
       if (options?.replaceSkillDraft) {
         props.onDraftChange(`${token} `);
       } else {
@@ -891,6 +1120,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     if (file.skillOrigin === "openwork-connect") {
       applySkillSelection({
         name: file.skillName ?? file.title,
+        trigger: file.skillTrigger,
         path: file.path,
         origin: "openwork-connect",
         marketplaceName: file.marketplaceName,
@@ -907,7 +1137,13 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       });
       return;
     }
-    if (file.objectType === "mcp" || file.objectType === "agent") return;
+    if (file.objectType === "agent") {
+      const agent = agents.find(entry => entry.name === (file.agentId ?? file.title));
+      if (agent) applyAgentSelection(agent.name);
+      else toast.warning(t("composer.plugin_agent_unavailable"));
+      return;
+    }
+    if (file.objectType === "mcp") return;
     const commandName = pluginSlashCommandName(file);
     if (commandName) {
       if (file.objectType === "skill") applySkillSelection(commandName);
@@ -935,6 +1171,25 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       return;
     }
     fileInputRef.current?.click();
+  };
+
+  const openFolderPicker = () => {
+    if (!props.attachmentsEnabled) {
+      toast.warning(props.attachmentsDisabledReason ?? t("composer.attachments_unavailable"));
+      return;
+    }
+    folderInputRef.current?.click();
+  };
+
+  const attachFolder = (source: FolderSource) => {
+    if (!props.attachmentsEnabled) {
+      toast.warning(props.attachmentsDisabledReason ?? t("composer.attachments_unavailable"));
+      return;
+    }
+    if (props.onAttachFolder) {
+      startFirstTask("attachment");
+      props.onAttachFolder(source);
+    }
   };
 
   const applyConnectorSelection = (name: string) => {
@@ -983,25 +1238,83 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   };
 
   const applyMentionSelection = (item: MentionItem) => {
-    const draft = editorRef.current?.insertMentionAtSelection(item.kind, item.value);
+    const draft = editorRef.current?.insertMentionAtSelection(item.kind, item.value, inlineSuggestions);
     if (draft == null) return false;
     props.onInsertMention(item.kind, item.value, draft);
     setMentionOpen(false);
     return true;
   };
 
+  const applySessionReferenceSelection = (candidate: SessionReferenceCandidate) => {
+    const draft = editorRef.current?.insertSessionReferenceAtSelection({
+      workspaceId: candidate.workspaceId,
+      sessionId: candidate.sessionId,
+      title: candidate.title,
+    }, inlineSuggestions);
+    if (draft == null) return false;
+    props.onDraftChange(draft);
+    setActiveSessionTrigger(null);
+    return true;
+  };
+
+  const applyPersonalAgentSelection = (agent: PersonalAgentMentionCandidate) => {
+    const draft = editorRef.current?.insertPersonalAgentAtSelection({
+      agentId: agent.id,
+      name: agent.name,
+    }, inlineSuggestions);
+    if (draft == null) return false;
+    props.onDraftChange(draft);
+    setMentionOpen(false);
+    return true;
+  };
+
+  const applyComputerSelection = (item: ComputerMentionSuggestion) => {
+    const editor = editorRef.current;
+    const target = props.computerMentions;
+    if (!editor || !target) return false;
+    const trigger = mentionTrigger ?? legacyComputerMentionTrigger;
+    let draft: string | null;
+    if (trigger && !isSingleWordMentionQuery(trigger.query)) {
+      const caret = editor.draftOffsetAtSelection();
+      if (caret === null) return false;
+      const match = inlineMentionAtCaret(props.draft, caret);
+      if (match?.offset !== trigger.offset || match.query !== trigger.query) return false;
+      draft = props.draft.slice(0, match.offset) + props.draft.slice(match.end);
+    } else {
+      draft = editor.insertMentionAtSelection("agent", "", inlineSuggestions);
+    }
+    if (draft === null) return false;
+    props.onDraftChange(draft);
+    setMentionOpen(false);
+    editor.focus();
+    target.onSelect(item.row.id);
+    return true;
+  };
+
+  const applyMentionSuggestion = (item: MentionSuggestion) => {
+    switch (item.kind) {
+      case "task": return applySessionReferenceSelection(item.candidate);
+      case "personal-agent": return applyPersonalAgentSelection(item.agent);
+      case "computer-target": return applyComputerSelection(item);
+      default: return applyMentionSelection(item);
+    }
+  };
+
   const acceptActiveItem = () => {
     if (!activeItems.length) return false;
+    if (activeMenu === "session") {
+      const candidate = sessionFiltered[menuIndex];
+      return candidate ? applySessionReferenceSelection(candidate) : false;
+    }
     if (activeMenu === "slash") {
       const command = slashFiltered[menuIndex];
       if (!command) return false;
-      applyCommandSelection(command, { replaceSkillDraft: true });
-      return true;
+      return applySlashSelection(command);
     }
     if (activeMenu === "mention") {
       const item = mentionFiltered[menuIndex];
       if (!item) return false;
-      return applyMentionSelection(item);
+      return applyMentionSuggestion(item);
     }
     return false;
   };
@@ -1009,52 +1322,113 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const focusRequested = useComposerStateStore((state) => (
     Boolean(props.sessionId) && state.pendingFocusSessionId === props.sessionId
   ));
+  const settledDraft = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!focusRequested || props.disabled) return;
-    // Wait for the editor to mount and the creating menu to close. Keep the
-    // request until this session is ready, even when its snapshot loads slowly.
-    const frame = requestAnimationFrame(() => {
-      if (useComposerStateStore.getState().pendingFocusSessionId !== props.sessionId) return;
-      const editable = rootRef.current?.querySelector<HTMLElement>("[contenteditable='true']");
-      if (!editable) return;
-      editable.focus({ preventScroll: window.matchMedia("(max-width: 1023px)").matches });
-      useComposerStateStore.setState({ pendingFocusSessionId: null });
+    const draftKey = props.draftFocusKey;
+    const openingDraft = draftKey !== undefined && settledDraft.current !== draftKey
+      && !window.matchMedia("(pointer: coarse)").matches;
+    if (!openingDraft && (!focusRequested || props.disabled)) return;
+    return requestPromptFocus(() => rootRef.current?.querySelector<HTMLElement>(promptEditorSelector), {
+      restoreSelection: openingDraft && draftRef.current ? () => editorRef.current?.focus("rootEnd") : undefined,
+      isCurrent: () => !focusRequested || useComposerStateStore.getState().pendingFocusSessionId === props.sessionId,
+      onSettled: () => {
+        settledDraft.current = draftKey;
+        if (focusRequested && useComposerStateStore.getState().pendingFocusSessionId === props.sessionId) {
+          useComposerStateStore.setState({ pendingFocusSessionId: null });
+        }
+      },
     });
-    return () => cancelAnimationFrame(frame);
-  }, [focusRequested, props.disabled, props.sessionId]);
+  }, [focusRequested, props.disabled, props.sessionId, props.draftFocusKey]);
 
-  // Listen for cross-app focus + draft flush events. The Solid shell uses
-  // these from deep-link handlers, the command palette, and the browser
-  // pagehide/beforeunload cycle so no in-flight draft is lost.
+  const runComposerAppAction = (event: Event) => {
+    const target = appActionFromEvent(event);
+    if (!target) return false;
+    if (target.type === "skill") {
+      if (props.disabled) return false;
+      const editor = editorRef.current;
+      if (editor) {
+        editor.insertSkillAtSelection(target.name);
+        return false;
+      }
+      const draft = draftRef.current;
+      const separator = draft.length > 0 && !/\s$/.test(draft) ? " " : "";
+      props.onDraftChange(`${draft}${separator}[skill ${target.name}] `);
+      return true;
+    }
+    if (target.actionId !== "dictation.toggle") return false;
+    const stopping = dictation.state === "listening";
+    if (dictation.busy || (!stopping && (!dictation.available || props.disabled))) return false;
+    void dictation.toggle();
+    return !props.disabled;
+  };
+  const runComposerAppActionRef = useRef(runComposerAppAction);
+  runComposerAppActionRef.current = runComposerAppAction;
+  const runComposerDictationHold = (event: Event) => {
+    const detail = dictationHoldFromEvent(event);
+    if (!detail) return false;
+    if (detail.phase === "end") {
+      dictation.endHold(detail.holdId);
+      return false;
+    }
+    if (detail.phase === "cancel") {
+      dictation.cancelHold(detail.holdId);
+      return false;
+    }
+    if (event.defaultPrevented) return false;
+    const root = rootRef.current;
+    if (!root || (lastFocusedComposerRoot?.isConnected && lastFocusedComposerRoot !== root)) return false;
+    if (props.disabled || !dictation.managedAvailable) return false;
+    const started = dictation.startHold(detail.holdId);
+    if (started) event.preventDefault();
+    return started;
+  };
+  const runComposerDictationHoldRef = useRef(runComposerDictationHold);
+  runComposerDictationHoldRef.current = runComposerDictationHold;
   useEffect(() => {
+    let cancelFocus: (() => void) | undefined;
     const handleFocus = () => {
+      cancelFocus?.();
       const root = rootRef.current;
-      if (!root) return;
-      if (lastFocusedComposerRoot?.isConnected && lastFocusedComposerRoot !== root) return;
-      const editable = root.querySelector<HTMLElement>("[contenteditable='true']");
-      editable?.focus({ preventScroll: window.matchMedia("(max-width: 1023px)").matches });
+      if (!root || !isSelectedPrompt(root)) return;
+      cancelFocus = requestPromptFocus(() => root.querySelector<HTMLElement>(promptEditorSelector), {
+        isCurrent: () => isSelectedPrompt(root),
+        transferBetweenPanes: true,
+      });
     };
     const handleFlush = () => {
-      // onDraftChange always runs synchronously on every keystroke, so this
-      // listener is effectively a hook for the shell to signal "we're about
-      // to unmount, commit any debounced state". Re-fire with the current
-      // draft so downstream stores can checkpoint it.
-      props.onDraftChange(draftRef.current);
+      const pending = provisionalDraft.current;
+      props.onDraftChange(draftRef.current, pending && pending.sessionId === props.sessionId ? { preserveAttachments: true } : undefined);
+    };
+    const handleAppAction = (event: Event) => {
+      const root = rootRef.current;
+      if (!root || (lastFocusedComposerRoot?.isConnected && lastFocusedComposerRoot !== root)) return;
+      if (runComposerAppActionRef.current(event)) handleFocus();
+    };
+    const handleDictationHold = (event: Event) => {
+      if (runComposerDictationHoldRef.current(event)) handleFocus();
     };
     window.addEventListener(FOCUS_PROMPT_EVENT, handleFocus);
     window.addEventListener(FLUSH_PROMPT_EVENT, handleFlush);
+    window.addEventListener(APP_ACTION_EVENT, handleAppAction);
+    window.addEventListener(DICTATION_HOLD_EVENT, handleDictationHold);
     window.addEventListener("beforeunload", handleFlush);
     window.addEventListener("pagehide", handleFlush);
     return () => {
+      cancelFocus?.();
       window.removeEventListener(FOCUS_PROMPT_EVENT, handleFocus);
       window.removeEventListener(FLUSH_PROMPT_EVENT, handleFlush);
+      window.removeEventListener(APP_ACTION_EVENT, handleAppAction);
+      window.removeEventListener(DICTATION_HOLD_EVENT, handleDictationHold);
       window.removeEventListener("beforeunload", handleFlush);
       window.removeEventListener("pagehide", handleFlush);
     };
-  }, [props.onDraftChange]);
+  }, [props.onDraftChange, props.sessionId]);
+
+  const followUpSuggestion = props.followUpSuggestion && !props.draft && props.attachments.length === 0 && !props.disabled
+    ? props.followUpSuggestion
+    : null;
 
   const handleKeyDownCapture: React.KeyboardEventHandler<HTMLDivElement> = (event) => {
-    // IME composition guard — block Enter while IME is mid-character.
     const imeActive =
       imeComposingRef.current ||
       (event.nativeEvent as KeyboardEvent).isComposing === true ||
@@ -1062,11 +1436,29 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     if (event.key === "Enter" && imeActive) {
       return;
     }
-    // Escape-to-stop while the agent is busy. Only when no menu is open so
-    // Escape can still close menus. First press arms a confirmation prompt
-    // for 3s; a second Escape within that window stops the agent.
+    if (event.key === "Enter" && dictation.holdActive) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    if (
+      event.key === "Tab" && followUpSuggestion && !imeActive
+      && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey
+      && !agentMenuOpen && !toolMenuOpen && !props.modelPickerOpen && !activeMenu
+      && event.target instanceof HTMLElement && event.target.closest("[data-composer-editor]")
+    ) {
+      event.preventDefault();
+      props.onDraftChange(followUpSuggestion);
+      return;
+    }
     const anyMenuOpen = agentMenuOpen || toolMenuOpen || props.modelPickerOpen || Boolean(activeMenu);
-    if (event.key === "Escape" && props.busy && !anyMenuOpen) {
+    if (event.key === "Escape" && (dictation.localRecording || dictation.holdActive) && !anyMenuOpen) {
+      event.preventDefault();
+      event.stopPropagation();
+      dictation.cancel();
+      return;
+    }
+    if (event.key === "Escape" && props.busy && !props.childConversation && !anyMenuOpen) {
       event.preventDefault();
       if (props.stopping) return;
       if (escapeArmed) {
@@ -1082,11 +1474,8 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       }
       return;
     }
-    // The agent menu handles its own keys.
     if (agentMenuOpen) return;
 
-    // The + menu renders in a portal, but its key events still bubble through this
-    // React tree; the menu handles its own keys.
     const fromComposerDom = event.target instanceof Node && Boolean(rootRef.current?.contains(event.target));
     if (toolMenuOpen && event.key === "Escape" && fromComposerDom) {
       event.preventDefault();
@@ -1105,8 +1494,6 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       return;
     }
 
-    // Input history recall (#2012). Only when no menu is consuming the
-    // arrow keys and IME composition is not active.
     if (
       (event.key === "ArrowUp" || event.key === "ArrowDown") &&
       !imeActive &&
@@ -1144,6 +1531,13 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       }
     }
 
+    if (activeMenu && event.key === "Escape") {
+      event.preventDefault();
+      if (activeMenu === "session") dismissSessionMenu();
+      if (!inlineSuggestions || activeMenu === "slash") dismissSlashMenu();
+      if (!inlineSuggestions || activeMenu === "mention") dismissMentionMenu();
+      return;
+    }
     if (!activeMenu || !activeItems.length) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
@@ -1161,15 +1555,8 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       void acceptActiveItem();
       return;
     }
-    if (event.key === "Escape") {
-      event.preventDefault();
-      setSlashOpen(false);
-      setMentionOpen(false);
-    }
   };
 
-  // Attachment chips are raw Lexical token DOM, so their uploading overlay is
-  // synced by attribute whenever the uploading flag or the chip set changes.
   useEffect(() => {
     const root = rootRef.current;
     if (!root) return;
@@ -1183,15 +1570,12 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       return;
     }
 
-    // No client-side size cap: oversized files are rejected upstream (upload
-    // endpoint or provider) with their own errors instead of a composer rule.
-    // Oversized images are compressed at send time (see image-compression.ts)
-    // so the chip appears instantly instead of blocking on canvas work here.
+    startFirstTask("attachment");
     props.onAttachFiles(inputFiles, draftOffset);
   };
 
   const renderSlashMenu = () => (
-    <ComposerSuggestionMenu open={activeMenu === "slash"} anchor={panelRef} onDismiss={() => setSlashOpen(false)}>
+    <ComposerSuggestionMenu quiet={inlineSuggestions} open={activeMenu === "slash"} anchor={panelRef} onDismiss={dismissSlashMenu}>
       {slashFiltered.length > 0 ? (
         <div role="listbox" aria-label={t("composer.plus_commands")} className="flex flex-col gap-0.5">
           {slashFiltered.map((command, index) => (
@@ -1206,16 +1590,14 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               tabIndex={-1}
               title={command.description || undefined}
               className={composerSuggestionRowClass(index === menuIndex)}
-              // Move, not enter: rows sliding under a resting cursor (the list
-              // opening or scrolling) must not steal the keyboard highlight.
               onMouseMove={() => setMenuIndex(index)}
               onMouseDown={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
-                applyCommandSelection(command, { replaceSkillDraft: true });
+                applySlashSelection(command);
               }}
               onClick={(event) => {
-                if (event.detail === 0) applyCommandSelection(command, { replaceSkillDraft: true });
+                if (event.detail === 0) applySlashSelection(command);
               }}
             >
               <Terminal size={14} className="mt-0.5 shrink-0 text-gray-9" />
@@ -1241,55 +1623,202 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     </ComposerSuggestionMenu>
   );
 
+  const renderPersonalAgentOption = (agent: PersonalAgentMentionCandidate, index: number) => (
+    <button
+      key={`personal-agent:${agent.id}`}
+      ref={(element) => {
+        menuItemRefs.current[index] = element;
+      }}
+      type="button"
+      role="option"
+      aria-selected={index === menuIndex}
+      tabIndex={-1}
+      title={agent.name}
+      className={composerSuggestionRowClass(index === menuIndex)}
+      onMouseMove={() => setMenuIndex(index)}
+      onMouseDown={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        applyPersonalAgentSelection(agent);
+      }}
+      onClick={(event) => {
+        if (event.detail === 0) applyPersonalAgentSelection(agent);
+      }}
+    >
+      <AgentFace name={agent.name} size="sm" className="mt-0.5 size-4" />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-xs font-semibold">{agent.name}</span>
+        <span className="block truncate text-xs text-gray-10">
+          {agent.paused ? t("agents.panel_admin_paused") : t("composer.agent_label")}
+        </span>
+      </span>
+    </button>
+  );
+
+  const renderComputerOption = (item: ComputerMentionSuggestion, index: number) => {
+    const { row } = item;
+    return (
+      <button
+        key={item.id}
+        ref={(element) => {
+          menuItemRefs.current[index] = element;
+        }}
+        type="button"
+        role="option"
+        aria-selected={index === menuIndex}
+        tabIndex={-1}
+        title={t("composer.computer_picker_mention", { computer: row.name })}
+        data-composer-mention-kind="computer"
+        data-computer-id={row.id}
+        className={composerSuggestionRowClass(index === menuIndex)}
+        onMouseMove={() => setMenuIndex(index)}
+        onClick={() => applyMentionSuggestion(item)}
+      >
+        <ComputerKindIcon kind={row.kind} className="mt-0.5 shrink-0 text-gray-9" />
+        <span className="min-w-0 flex-1">
+          <span className="flex items-baseline gap-2">
+            <span className={row.group === "inactive" ? "truncate text-xs font-semibold text-gray-10" : "truncate text-xs font-semibold"}>
+              {row.name}
+            </span>
+            {row.differentiator ? (
+              <span className="max-w-1/2 shrink-0 truncate text-xs text-gray-10" title={row.differentiator}>
+                {row.differentiator}
+              </span>
+            ) : null}
+          </span>
+          <span className="block truncate text-xs text-gray-10">{row.description}</span>
+        </span>
+      </button>
+    );
+  };
+
+  const renderMentionOption = (item: MentionSuggestion, index: number) => {
+    if (item.kind === "task") return renderTaskOption(item.candidate, index);
+    if (item.kind === "personal-agent") return renderPersonalAgentOption(item.agent, index);
+    if (item.kind === "computer-target") return renderComputerOption(item, index);
+    return (
+      <button
+        key={item.id}
+        ref={(element) => {
+          menuItemRefs.current[index] = element;
+        }}
+        type="button"
+        role="option"
+        aria-selected={index === menuIndex}
+        tabIndex={-1}
+        className={composerSuggestionRowClass(index === menuIndex)}
+        onMouseMove={() => setMenuIndex(index)}
+        onClick={() => {
+          applyMentionSuggestion(item);
+        }}
+      >
+        {item.kind === "agent" ? (
+          <Zap size={14} className="mt-0.5 shrink-0 text-gray-9" />
+        ) : (
+          <FileText size={14} className="mt-0.5 shrink-0 text-gray-9" />
+        )}
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-xs font-semibold">@{item.label}</span>
+          <span className="block truncate text-xs text-gray-10">
+            {item.description ? item.description : item.kind === "agent"
+              ? t("composer.agent_label")
+              : t("composer.file_kind")}
+          </span>
+        </span>
+      </button>
+    );
+  };
+
   const renderMentionMenu = () => (
     <ComposerSuggestionMenu
       open={activeMenu === "mention" && mentionFiltered.length > 0}
       anchor={panelRef}
-      onDismiss={() => setMentionOpen(false)}
+      quiet={inlineSuggestions}
+      onDismiss={dismissMentionMenu}
     >
       <div role="listbox" aria-label={t("composer.mentions_label")} className="flex flex-col gap-0.5">
-        {mentionFiltered.map((item, index) => (
-          <button
-            key={item.id}
-            ref={(element) => {
-              menuItemRefs.current[index] = element;
-            }}
-            type="button"
-            role="option"
-            aria-selected={index === menuIndex}
-            tabIndex={-1}
-            className={composerSuggestionRowClass(index === menuIndex)}
-            onMouseMove={() => setMenuIndex(index)}
-            onClick={() => {
-              applyMentionSelection(item);
-            }}
-          >
-            {item.kind === "computer" ? (
-              item.value === "cloud" ? <Cloud size={14} className="mt-0.5 shrink-0 text-gray-9" /> : <Monitor size={14} className="mt-0.5 shrink-0 text-gray-9" />
-            ) : item.kind === "agent" ? (
-              <Zap size={14} className="mt-0.5 shrink-0 text-gray-9" />
-            ) : (
-              <FileText size={14} className="mt-0.5 shrink-0 text-gray-9" />
-            )}
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-xs font-semibold">@{item.label}</span>
-              <span className="block truncate text-xs text-gray-10">
-                {item.description ? item.description : item.kind === "agent"
-                  ? t("composer.agent_label")
-                  : t("composer.file_kind")}
-              </span>
-            </span>
-          </button>
-        ))}
+        {mentionFiltered.map(renderMentionOption)}
       </div>
     </ComposerSuggestionMenu>
   );
+
+  const renderTaskOption = (candidate: SessionReferenceCandidate, index: number) => {
+    const owner = sessionAgents?.get(candidate.sessionId);
+    return (
+      <button
+        key={`${candidate.workspaceId}:${candidate.sessionId}`}
+        ref={(element) => {
+          menuItemRefs.current[index] = element;
+        }}
+        type="button"
+        role="option"
+        aria-selected={index === menuIndex}
+        tabIndex={-1}
+        title={candidate.title}
+        className={composerSuggestionRowClass(index === menuIndex)}
+        onMouseMove={() => setMenuIndex(index)}
+        onMouseDown={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          applySessionReferenceSelection(candidate);
+        }}
+        onClick={(event) => {
+          if (event.detail === 0) applySessionReferenceSelection(candidate);
+        }}
+      >
+        {owner ? (
+          <AgentFace name={owner.name} size="sm" className="mt-0.5 size-4" />
+        ) : (
+          <img src={resolveExtensionIconSrc("/openwork-sidebar-mark.svg")} alt="" aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 object-contain opacity-80 dark:invert" />
+        )}
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center justify-between gap-3">
+            <span className="truncate text-xs font-semibold">{candidate.title}</span>
+            {candidate.updatedAt > 0 ? (
+              <span className="shrink-0 text-[11px] text-gray-10 tabular-nums">{formatRelativeTime(candidate.updatedAt)}</span>
+            ) : null}
+          </span>
+          <span className="flex items-center gap-2 text-xs text-gray-10">
+            <span className="min-w-0 truncate">{owner ? (owner.name === candidate.title ? t("composer.agent_label") : owner.name) : candidate.workspaceTitle}</span>
+            {candidate.archived ? (
+              <span className="shrink-0 rounded-sm bg-gray-3 px-1 text-[11px] text-gray-11">{t("composer.session_reference_archived")}</span>
+            ) : null}
+          </span>
+        </span>
+      </button>
+    );
+  };
+
+  const renderSessionMenu = () => (
+    <ComposerSuggestionMenu
+      open={activeMenu === "session"}
+      anchor={panelRef}
+      onDismiss={dismissSessionMenu}
+    >
+      {sessionFiltered.length > 0 ? (
+        <div role="listbox" aria-label={t("composer.session_references_label")} className="flex flex-col gap-0.5" data-session-reference-menu="">
+          {sessionFiltered.map(renderTaskOption)}
+        </div>
+      ) : (
+        <div role="status" className="px-3 py-2 text-xs text-gray-10">
+          {sessionQuery.trim() ? t("composer.session_references_no_match") : t("composer.session_references_empty")}
+        </div>
+      )}
+    </ComposerSuggestionMenu>
+  );
+
+  const hasTaskPickers = Boolean(props.contextControl || props.cloudModelCatalog);
+  const agentLabel = props.selectedAgent?.startsWith(PLUGIN_AGENT_PREFIX)
+    ? plusMenuAgents.find(agent => agent.selected)?.label ?? t("composer.agent_label")
+    : props.agentLabel;
 
   return (
     <DevProfiler id="SessionComposer">
     <div
       ref={rootRef}
+      data-composer-root=""
       onFocusCapture={() => { lastFocusedComposerRoot = rootRef.current; }}
+      data-composer-menu-open={agentMenuOpen || toolMenuOpen || props.modelPickerOpen || Boolean(activeMenu) ? "true" : undefined}
       className={props.flush ? `relative ${toolMenuOpen ? "z-50" : "z-20"}` : `sticky bottom-0 shrink-0 ${toolMenuOpen ? "z-50" : "z-20"} bg-gradient-to-t from-dls-surface via-dls-surface/95 to-transparent px-4 pb-[max(0.5rem,env(safe-area-inset-bottom))] max-lg:px-3 lg:px-8 ${props.compactTopSpacing ? "pt-0" : "pt-1"}`}
       style={{ contain: "layout style" }}
       onKeyDownCapture={handleKeyDownCapture}
@@ -1301,23 +1830,10 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       }}
     >
       <div className={props.flush ? "" : "max-w-[800px] mx-auto"}>
-        {/* Main composer panel */}
-        <div
-          ref={panelRef}
-          className="@container/composer relative overflow-visible rounded-[18px] border border-dls-border bg-dls-surface transition-all"
-        >
-          {props.topAccessory ? <div className="relative z-10">{props.topAccessory}</div> : null}
-
+        <ComposerFrame panelRef={panelRef} topAccessory={props.topAccessory}>
           {renderMentionMenu()}
           {renderSlashMenu()}
-
-          {/*
-            The pasted-text chip used to render twice — once inline inside
-            the Lexical editor (via ComposerPastedTextNode) and again as a
-            separate rail here above the composer. Keep only the inline
-            chip; its pill already shows label + line count, and the user
-            removes it with backspace like any other inline token.
-          */}
+          {renderSessionMenu()}
 
           {dropzoneActive ? (
             <div className="pointer-events-none absolute inset-3 z-20 flex items-center justify-center rounded-[20px] border-2 border-dashed border-dls-accent bg-[color:color-mix(in_oklab,var(--dls-accent)_10%,transparent)]">
@@ -1329,7 +1845,6 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
           ) : null}
 
           <div className="px-4 pt-3 pb-2">
-            {/* Editor */}
             <LexicalPromptEditor
               ref={editorRef}
               value={props.draft}
@@ -1337,26 +1852,30 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               pastedText={pastedTextTokens}
               attachments={attachmentTokens}
               submitDisabled={props.disabled}
-              placeholder={t("composer.placeholder")}
-              onChange={nativeDictationEnabled ? dictation.edit : props.onDraftChange}
-              onMentionQueryChange={setActiveMentionQuery}
+              placeholder={props.questionPlaceholder ?? followUpSuggestion ?? extensionPlaceholder ?? t("composer.placeholder")}
+              placeholderShortcut={followUpSuggestion ? "Tab" : undefined}
+              onChange={handleEditorChange}
+              onInlineMentionChange={inlineSuggestions || computers?.length ? handleInlineMentionChange : undefined}
+              onMentionQueryChange={inlineSuggestions ? undefined : setActiveMentionQuery}
+              onSlashQueryChange={inlineSuggestions ? handleSlashTriggerChange : undefined}
+              onSessionReferenceQueryChange={!inlineSuggestions && sessionReferencesEnabled ? handleSessionTriggerChange : undefined}
+              onOpenSessionReference={sessionReferences?.openReference}
               onSubmit={handleEditorSubmit}
+              onDisabledSubmit={() => {
+                if (!canSend) return;
+                attemptFirstSubmit();
+                blockFirstSubmit(disabledSubmitReason);
+              }}
+              onTextPaste={() => startFirstTask("paste")}
               onExpandPastedText={handleExpandPastedText}
               onExpandAttachment={setExpandedAttachmentId}
               onRemoveAttachment={props.onRemoveAttachment}
+              pasteLinks={pasteLinks}
               onPasteText={props.onPasteText}
               onPaste={(event) => {
-                // Paste policy:
-                // 1. Actual files on the clipboard -> attach them.
-                // 2. Explicit text/uri-list (drag from Finder / browser) -> insert links.
-                // 3. Plain text -> DO NOTHING. Let Lexical's PlainTextPlugin
-                //    handle the paste natively so newlines render correctly
-                //    and no content is silently dropped. Previous behavior
-                //    hijacked pastes that merely contained absolute paths
-                //    like "/Users/..." or pastes longer than 10 lines, which
-                //    was the root cause of "paste into composer is broken".
+                const officeText = pasteLinks && isOfficeTextPaste(event.clipboardData);
                 const files = Array.from(event.clipboardData?.files ?? []);
-                if (files.length) {
+                if (files.length && !officeText) {
                   event.preventDefault();
                   void addAttachments(files, editorRef.current?.draftOffsetAtSelection() ?? undefined);
                   return;
@@ -1365,18 +1884,12 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                 const uriList = event.clipboardData
                   ? parseClipboardUriList(event.clipboardData)
                   : [];
-                if (uriList.length) {
+                if (uriList.length && !officeText && !(pasteLinks && isHtmlTextPaste(event.clipboardData))) {
                   event.preventDefault();
                   props.onUnsupportedFileLinks(uriList);
                   return;
                 }
 
-                // Plain text paste display is owned by PasteChipPlugin inside
-                // the Lexical editor: text collapses when it would exceed the
-                // editor's current width and maximum height, unless the whole
-                // string is a standalone HTTP(S) URL. Text that fits, or is
-                // expanded from a chip, renders like normal text. Do NOT
-                // duplicate that here.
               }}
               onDragOver={(event) => {
                 if (event.dataTransfer?.files?.length) {
@@ -1390,11 +1903,18 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                 setDropzoneActive(false);
               }}
               onDrop={(event) => {
-                const files = Array.from(event.dataTransfer?.files ?? []);
+                const dropped = props.onAttachFolder ? readDrop(event.dataTransfer) : null;
+                const files = dropped?.folders.length ? dropped.files : Array.from(event.dataTransfer?.files ?? []);
                 setDropzoneActive(false);
-                if (!files.length) return;
+                if (!files.length && !dropped?.folders.length) return;
                 event.preventDefault();
+                if (dropped && dropped.folders.length > 1) {
+                  toast.warning(t("composer.one_folder_at_a_time"));
+                  return;
+                }
                 void addAttachments(files);
+                const [entry] = dropped?.folders ?? [];
+                if (entry) attachFolder({ kind: "dropped", entry });
               }}
             />
 
@@ -1405,15 +1925,13 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               onChange={() => props.onModelPickerOpenChange(true)}
               onSwitchBack={(model) => props.onModelChange(model, null)}
             />
-            {/* Respond to the pane width, including desktop split views. */}
             {props.busy && !props.stopping && escapeArmed ? (
               <div data-composer-stop-confirmation role="status" className="mt-2 text-[12px] font-medium text-gray-10">
                 {t("composer.escape_to_stop")}
               </div>
             ) : null}
-            <div data-composer-toolbar className="mt-2 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-1.5 gap-y-2 max-lg:flex @min-[560px]/composer:flex">
-              <div className="contents">
-                <div className="col-start-1 row-start-2 flex shrink-0 items-center gap-1.5">
+            <div data-composer-toolbar className={`mt-2 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-1.5 gap-y-2 ${hasTaskPickers ? "@min-[430px]/composer:flex" : "@min-[560px]/composer:flex max-lg:flex"}`}>
+              <div className="col-start-1 row-start-2 flex shrink-0 items-center">
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -1425,13 +1943,30 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                     event.currentTarget.value = "";
                   }}
                 />
-                <ComposerPlusMenu
+                {props.onAttachFolder ? (
+                  <input
+                    ref={(node) => {
+                      folderInputRef.current = node;
+                      node?.setAttribute("webkitdirectory", "");
+                    }}
+                    type="file"
+                    multiple
+                    className="hidden"
+                    data-composer-folder-input=""
+                    onChange={(event) => {
+                      const files = Array.from(event.currentTarget.files ?? []);
+                      if (files.length) attachFolder({ kind: "picked", files });
+                      event.currentTarget.value = "";
+                    }}
+                  />
+                ) : null}
+                {!props.registeredSession && <ComposerPlusMenu
                   open={toolMenuOpen}
                   onOpenChange={(open) => {
                     if (open) {
-                      setMentionOpen(false);
+                      dismissMentionMenu();
                       setMentionItems([]);
-                      setSlashOpen(false);
+                      dismissSlashMenu();
                     }
                     setToolMenuOpen(open);
                   }}
@@ -1445,6 +1980,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                   attachmentsEnabled={props.attachmentsEnabled}
                   attachmentsDisabledReason={props.attachmentsDisabledReason}
                   onAttach={openFilePicker}
+                  onAttachFolder={props.onAttachFolder ? openFolderPicker : undefined}
                   onPick={handlePlusMenuPick}
                   onConnect={(connector) => {
                     if (!connector.signIn) return;
@@ -1453,64 +1989,66 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                   onManage={handlePlusMenuManage}
                   onQueryChange={setPlusMenuQuery}
                   returnFocus={() => rootRef.current?.querySelector<HTMLElement>("[contenteditable='true']") ?? null}
-                />
-                {props.runModeControl}
-                </div>
+                />}
+              </div>
 
-                <div data-composer-settings className="col-span-2 row-start-1 flex min-w-0 flex-wrap items-center gap-1 border-b border-dls-border pb-2 max-lg:flex-1 max-lg:flex-nowrap max-lg:border-0 max-lg:pb-0 @min-[560px]/composer:flex-1 @min-[560px]/composer:border-0 @min-[560px]/composer:pb-0">
-                {/* Agent picker (#2101/#1971). Only shown once a non-default
-                    agent is selected. Switching back to Default agent lives in
-                    this menu and in the + tools menu. Selection configures
-                    subsequent submissions without interrupting the running turn. */}
-                <div className={showAgentPicker ? "relative min-w-0 max-w-full shrink-0 max-lg:max-w-[40%] max-lg:shrink" : "hidden"}>
-                  <DropdownMenu open={agentMenuOpen} onOpenChange={setAgentMenuOpen}>
-                    <DropdownMenuTrigger
-                      className="flex h-9 max-h-9 max-w-full items-center gap-1 rounded-md px-1.5 text-[12px] font-medium text-gray-10 transition-colors hover:bg-gray-3 hover:text-gray-12"
-                      title={t("composer.agent_label")}
-                    >
-                      <span className="max-w-[140px] truncate">{props.agentLabel}</span>
-                      <ChevronDown size={13} />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-64">
-                      <DropdownMenuGroup>
-                        <DropdownMenuLabel>{t("composer.agent_label")}</DropdownMenuLabel>
-                        {[null, ...nonDefaultAgents.map((agent) => agent.name)].map((name) => (
-                          <DropdownMenuItem key={name ?? ""} onClick={() => applyAgentSelection(name)}>
-                            <span className="min-w-0 flex-1 truncate">
-                              {name === null ? t("composer.default_agent") : name.charAt(0).toUpperCase() + name.slice(1)}
-                            </span>
-                            {props.selectedAgent === name ? <Check aria-hidden="true" /> : null}
-                          </DropdownMenuItem>
-                        ))}
-                      </DropdownMenuGroup>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </div>
+              <div data-composer-settings className={`col-span-2 row-start-1 flex min-w-0 flex-1 flex-wrap items-center gap-1 border-dls-border ${hasTaskPickers ? "@max-[430px]/composer:border-b @max-[430px]/composer:pb-2" : "@max-[560px]/composer:lg:border-b @max-[560px]/composer:lg:pb-2"}`}>
+                <div className="flex min-w-0 items-center gap-1">
+                  {props.runModeControl}
+                  <div className={showAgentPicker ? "relative min-w-0 max-w-[40%]" : "hidden"}>
+                    <DropdownMenu open={agentMenuOpen} onOpenChange={setAgentMenuOpen}>
+                      <DropdownMenuTrigger
+                        className="flex h-9 max-h-9 max-w-full items-center gap-1 rounded-md px-1.5 text-[12px] font-medium text-gray-10 transition-colors hover:bg-gray-3 hover:text-gray-12"
+                        title={agentLabel}
+                      >
+                        <span className="max-w-[140px] truncate">{agentLabel}</span>
+                        <ChevronDown size={13} className="shrink-0" />
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-64">
+                        <DropdownMenuGroup>
+                          <DropdownMenuLabel>{t("composer.agent_label")}</DropdownMenuLabel>
+                          {plusMenuAgents.map(({ name, label, description }) => (
+                            <DropdownMenuItem key={name ?? ""} title={description} onClick={() => applyAgentSelection(name)}>
+                              <span className="min-w-0 flex-1 truncate">{label}</span>
+                              {props.selectedAgent === name ? <Check aria-hidden="true" /> : null}
+                            </DropdownMenuItem>
+                          ))}
+                        </DropdownMenuGroup>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </div>
 
-                <ModelSelect
-                  open={props.modelPickerOpen}
-                  value={props.selectedModel}
-                  hideValue={props.organizationModelsEmpty}
-                  onOpenChange={props.onModelPickerOpenChange}
-                  onChange={(model, variant) => {
-                    if (!props.steering) {
-                      props.onModelChange(model, variant);
-                      if (props.modelRecoveryScope) useModelRecoveryStore.getState().clear(modelRecoveryChatKey(props.modelRecoveryScope, props.sessionId));
-                    }
-                  }}
-                  disabled={props.steering}
-                  sessionId={props.sessionId}
-                  openWorkModelsEntitled={props.openWorkModelsEntitled}
-                  openWorkModelsSyncing={props.openWorkModelsSyncing}
-                  fallbackOptions={props.modelOptions}
-                  behaviorValue={props.modelVariant}
-                  behaviorLabel={props.modelVariantLabel}
-                  behaviorOptions={props.modelBehaviorOptions}
-                  onBehaviorChange={(value) => {
-                    if (!props.steering) props.onModelVariantChange(value);
-                  }}
-                />
-                {props.modelUnavailable ? props.onRefreshOrganizationModels ? (
+                  {!props.registeredSession && <ModelSelect
+                    cloudCatalog={props.cloudModelCatalog}
+                    cloudCatalogState={catalog?.cloudCatalogState}
+                    cloudCatalogMessage={catalog?.cloudCatalogMessage}
+                    onRetryCloudCatalog={catalog?.onRetryCloudCatalog}
+                    open={props.modelPickerOpen}
+                    value={props.selectedModel}
+                    hideValue={props.organizationModelsEmpty}
+                    onOpenChange={props.onModelPickerOpenChange}
+                    onChange={(model, variant) => {
+                      if (!props.steering && !props.modelSelectionPending) {
+                        props.onModelChange(model, variant);
+                        if (props.modelRecoveryScope) useModelRecoveryStore.getState().clear(modelRecoveryChatKey(props.modelRecoveryScope, props.sessionId));
+                      }
+                    }}
+                    disabled={props.steering || props.modelSelectionPending}
+                    sessionId={props.sessionId}
+                    openWorkModelsEntitled={props.openWorkModelsEntitled}
+                    openWorkModelsSyncing={props.openWorkModelsSyncing}
+                    fallbackOptions={catalog?.cloudCatalogState === "loading" ? undefined : props.modelOptions}
+                    behaviorValue={props.modelVariant}
+                    behaviorLabel={props.modelVariantLabel}
+                    behaviorOptions={props.modelBehaviorOptions}
+                    onBehaviorChange={(value) => {
+                      if (!props.steering && !props.modelSelectionPending) props.onModelVariantChange(value);
+                    }}
+                  />}
+                  {props.contextControl}
+                </div>
+                {props.sandboxModeControl}
+                {props.modelUnavailable && !catalogUnavailable ? props.onRefreshOrganizationModels ? (
                   <button
                     type="button"
                     className="inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 px-2 text-xs text-dls-secondary transition-colors hover:text-foreground disabled:cursor-wait disabled:opacity-70 sm:max-w-80"
@@ -1531,93 +2069,47 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                     {props.modelUnavailableMessage ?? t("models.model_unavailable_short")}
                   </span>
                 ) : null}
-                {props.contextControl}
-                </div>
-
               </div>
 
-              {/*
-                Action area: one circular control.
-                - Idle or editing: send arrow.
-                - Busy follow-up: stop icon in that same slot (Enter still queues;
-                  Cmd/Ctrl+Enter still steers).
-              */}
               <div data-composer-actions className="col-start-2 row-start-2 ml-auto flex shrink-0 items-center gap-1.5">
-                {nativeDictationEnabled ? <NativeDictationControl dictation={dictation} disabled={props.disabled} text={props.draft} /> : null}
-                <button
-                  type="button"
+                <NativeDictationControl dictation={dictation} disabled={props.disabled} text={props.draft} />
+                <ComposerSendButton
+                  mode={props.stopping ? "stopping" : showStop ? "stop" : sendPreparing ? "preparing" : "send"}
+                  ready={(canSend || canSubmitVoice) && !props.disabled}
                   onPointerDown={(event) => {
-                    // Preserve focus until submission succeeds; rejected sends keep the keyboard.
                     if (event.pointerType === "touch" && window.matchMedia("(max-width: 1023px)").matches) event.preventDefault();
                   }}
                   onClick={
                     showStop
-                      ? props.onStop
-                      : !canSend || props.submissionPreparing
+                      ? () => void props.onStop()
+                      : sendUnavailable
                         ? undefined
-                        : () => void prepareVoiceSubmission().onSend()
+                        : () => { void handleEditorSubmit({ queue: false }); }
                   }
                   disabled={
                     props.disabled
-                    || props.stopping
-                    || (!showStop && (!canSend || props.submissionPreparing))
+                    || Boolean(props.stopping)
+                    || (!showStop && sendUnavailable)
                   }
-                  aria-label={
+                  label={
                     props.stopping
                       ? t("composer.stopping")
                       : showStop
                         ? t("composer.stop")
-                        : props.submissionPreparing
-                          ? props.submissionPreparingLabel ?? "Preparing connected service tools…"
-                          : t("composer.run_task")
+                        : dictationSubmitting
+                          ? "Finishing dictation"
+                          : props.submissionPreparing
+                            ? props.submissionPreparingLabel ?? "Preparing connected service tools…"
+                            : t("composer.run_task")
                   }
-                  aria-busy={props.stopping || props.submissionPreparing || undefined}
-                  className={`inline-flex h-9 max-h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
-                    props.stopping
-                      ? "cursor-wait bg-[var(--dls-accent)] text-[var(--dls-accent-fg)]"
-                      : showStop
-                        ? "bg-[var(--dls-accent)] text-[var(--dls-accent-fg)] hover:bg-[var(--dls-accent-hover)]"
-                        : !canSend || props.disabled || props.submissionPreparing
-                          ? "bg-gray-4 text-gray-10"
-                          : "bg-[var(--dls-accent)] text-[var(--dls-accent-fg)] hover:bg-[var(--dls-accent-hover)]"
-                  }`}
-                  title={
-                    props.stopping
-                      ? t("composer.stopping")
-                      : showStop
-                        ? t("composer.stop")
-                        : props.submissionPreparing
-                          ? props.submissionPreparingLabel ?? "Preparing connected service tools…"
-                          : t("composer.run_task")
-                  }
-                >
-                  {props.stopping ? (
-                    <LoaderCircle size={15} className="animate-spin" />
-                  ) : showStop ? (
-                    <Square size={12} fill="currentColor" />
-                  ) : props.submissionPreparing ? (
-                    <LoaderCircle size={15} className="animate-spin" />
-                  ) : (
-                    <ArrowUp size={15} />
-                  )}
-                  <span className="sr-only">
-                    {props.stopping
-                      ? t("composer.stopping")
-                      : showStop
-                        ? t("composer.stop")
-                        : props.submissionPreparing
-                          ? props.submissionPreparingLabel ?? "Preparing connected service tools…"
-                          : t("composer.run_task")}
-                  </span>
-                </button>
+                />
               </div>
             </div>
           </div>
-        </div>
+        </ComposerFrame>
 
       </div>
     </div>
-    {/* Sibling of the composer root so Escape closes the lightbox without arming stop. */}
     {expandedAttachment?.previewUrl ? (
       <ImageLightbox
         src={expandedAttachment.previewUrl}

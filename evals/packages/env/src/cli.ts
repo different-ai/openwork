@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { cuaCheck, reapCua } from "../../../../worlds/lib/cua/host.ts";
 import { fileURLToPath } from "node:url";
 import { createConnection } from "mysql2/promise";
 import { main as runWorldCli, parseWorldArgs, type PreflightCheck, type Reaper } from "@openwork/world";
@@ -9,7 +10,7 @@ import { daytonaLoginCheck, diagnoseWorldFailure, freestyleKeyCheck } from "./wo
  * What the world driver and its recipes load from this checkout. When a remote
  * world builds another commit, drift here means the driver is not that commit's.
  */
-const WORLD_RECIPE_PATHS = ["worlds", "packages/world", "packages/freestyle", "evals/packages", ".devcontainer"];
+const WORLD_RECIPE_PATHS = ["worlds", "packages/world", "packages/world-freestyle", "evals/packages", ".devcontainer"];
 
 const REPO_ROOT = fileURLToPath(new URL("../../../..", import.meta.url));
 const WORLDS_DIRECTORY = fileURLToPath(new URL("../../../../worlds", import.meta.url));
@@ -92,11 +93,12 @@ export function main(argv = process.argv.slice(2)): Promise<number> {
   return runWorldCli(argv, {
     cwd: REPO_ROOT,
     worldsDirectory: WORLDS_DIRECTORY,
-    preflight: [dockerCheck, mysqlCheck, redisCheck, daytonaLoginCheck, freestyleKeyCheck],
+    preflight: [dockerCheck, mysqlCheck, redisCheck, daytonaLoginCheck, freestyleKeyCheck, cuaCheck],
     diagnose: diagnoseWorldFailure,
     recipePaths: WORLD_RECIPE_PATHS,
     reapers: {
       "mysql-db": dropEphemeralDatabase,
+      "cua-vm": reapCua,
       "daytona-windows-preview": async (entry) => {
         if (!/^openwork-world-win-[0-9a-f]{16}$/.test(entry.match ?? "") || !/^[a-zA-Z0-9-]{1,100}$/.test(entry.id)) {
           return { status: "skipped", reason: "outside Windows world ownership boundary" };
@@ -120,13 +122,13 @@ export function main(argv = process.argv.slice(2)): Promise<number> {
       },
       "freestyle-evidence": async (entry) => {
         if (entry.match !== entry.id) return { status: "skipped", reason: "identity mismatch" };
-        const { deleteEvidenceVm } = await import("../../../../packages/freestyle/src/checkpoints.ts");
+        const { deleteEvidenceVm } = await import("../../../../packages/world-freestyle/src/checkpoints.ts");
         await deleteEvidenceVm(entry.id);
         return { status: "reaped" };
       },
       "freestyle-preview": async (entry) => {
         if (entry.match !== entry.id) return { status: "skipped", reason: "identity mismatch" };
-        const { deletePreview } = await import("../../../../packages/freestyle/src/index.ts");
+        const { deletePreview } = await import("../../../../packages/world-freestyle/src/index.ts");
         await deletePreview(entry.id);
         return { status: "reaped" };
       },

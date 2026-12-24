@@ -84,7 +84,7 @@ For mover and leaver handling:
 - Rotate or revoke organization API keys that were issued for the affected member.
 - Prefer SCIM deprovisioning where an identity provider is the system of record.
 
-SCIM lifecycle failures should not be treated as successful offboarding. OpenWork records failed SCIM provisioning and deprovisioning work for retry, runs periodic local SCIM drift reconciliation, and surfaces unresolved SCIM health issues in the organization SCIM screen. Operators should monitor those health indicators and route Den API logs that include `[scim][sync_failure_recorded]` or `[scim][maintenance_failed]` to their alerting system.
+SCIM lifecycle failures should not be treated as successful offboarding. OpenWork records failed SCIM provisioning and deprovisioning work for retry, runs periodic local SCIM drift reconciliation, and surfaces unresolved SCIM health issues in **Settings → Auth & Security → User provisioning (SCIM)**. Operators should monitor those health indicators and route Den API logs that include `[scim][sync_failure_recorded]` or `[scim][maintenance_failed]` to their alerting system.
 
 ## Emergency access
 
@@ -112,7 +112,20 @@ OpenWork records structured organization audit events for privileged Cloud actio
 - SCIM token rotation and connection deletion
 - SSO registration and deletion
 
+To browse, filter and export these events, see [Audit logs](/cloud/audit-logs).
+
 Audit payloads avoid bearer tokens, API key secrets, SCIM tokens, SAML certificates, and OIDC client secrets. Sensitive access changes also emit structured `[audit-alert]` log lines so operators can route SSO, SCIM, API-key, role, invitation, and member-change events into alerting. For private deployments, export audit data and audit-alert logs through the deployment's database or logging pipeline into the organization's retention and SIEM process.
+
+## Model and runtime controls
+
+These controls address different boundaries; configuring one does not turn the others on:
+
+- [Model access and teams](/ai-gateway/users-and-teams) control which Gateway models a member can invoke.
+- [Desktop policies](/cloud/share-with-your-team/desktop-policies) govern supported desktop configuration, including locally added providers.
+- [Agent permissions](/cloud/share-with-your-team/agent-permissions) govern agent tool use, not the model provider's content policy.
+- [Bedrock guardrails](/cloud/security-controls/bedrock-guardrails) explains how admins can apply guardrails to Bedrock Runtime requests through AI Gateway and enforce them independently with AWS IAM. This option is standard on Cloud and on by default on self-hosted installations unless explicitly disabled. It does not cover other providers, direct desktop connections or tool traffic.
+
+Review the actual client route, provider, AWS principal and effective rollout state before treating a model-content policy as enforced. A successful credential diagnostic or a saved provider setting alone is not proof.
 
 ## Availability and failover
 

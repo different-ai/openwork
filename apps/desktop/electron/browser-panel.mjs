@@ -1,20 +1,31 @@
 // Embedded browser panel: tab state, BrowserView lifecycle, native context menus,
 // proxy configuration, and browser IPC registrations. Extracted from
 // main.mjs as a factory so the main process only owns window creation.
+import { constants as fsConstants } from "node:fs";
+import { access, lstat, realpath } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { inspect } from "node:util";
 
-import { app, BrowserWindow, WebContentsView, clipboard, dialog, session, shell, webContents as electronWebContents } from "electron";
+import { app, BrowserWindow, WebContentsView, clipboard, dialog, nativeImage, session, shell, webContents as electronWebContents } from "electron";
 import {
+  AGENT_VIEWPORTS,
+  DEFAULT_AGENT_VIEWPORT as DEFAULT_PAGE_SIZE,
   BACKGROUND_TAB_VIEWPORT,
+  DRAFT_OWNER_KEY,
+  agentViewportEmulationCommands,
   backgroundTabEmulationCommands,
   createBrowserTabRegistry,
+  fitAgentViewport,
+  lockedAgentViewport,
   foregroundTabEmulationCommands,
 } from "@openwork/browser-tabs";
-import { runDetachedTask } from "./process-resilience.mjs";
+import { runDetachedTask as runDetached } from "./process-resilience.mjs";
 import { openExternalUrl } from "./open-external.mjs";
 import { BrowserTaskError, createBrowserTaskHost } from "@openwork/computer-use/browser-task";
 import { agentPermissionDenialMessage, decideAgentPermission, stricterAgentPermissionDecision } from "@openwork/types/den/agent-permissions-runtime";
+import { createSecretInterception } from "./browser-secret-interception.mjs";
+import { installBrowserPartitionPermissionHandlers } from "./media-permissions.mjs";
 import { createWebMcpBroker } from "./webmcp-host.mjs";
 import { createWebMcpFramePolicy } from "./webmcp-policy.mjs";
 import { createBrowserPhonePasskeys } from "./browser-phone-passkeys.mjs";
@@ -26,10 +37,6 @@ const BROWSER_DEFAULT_URL = "about:blank";
 // URL a user-initiated new tab (the "+" button / opening the browser panel)
 // lands on. The agent's programmatic path keeps BROWSER_DEFAULT_URL.
 const BROWSER_NEW_TAB_URL = "https://www.google.com";
-// Bound native page allocation across conversations. Refuse new work rather
-// than evicting a live document (unsaved input and CDP handles cannot be restored
-// from a URL). This is a tab bound, not a Chromium process or memory limit.
-const MAX_BROWSER_TABS = 12;
 const MAX_CLOSED_BROWSER_TABS = 20;
 const BROWSER_TARGET_RESOLVE_TIMEOUT_MS = 2500;
 const BROWSER_SECURITY_PREFERENCES = Object.freeze({
@@ -45,7 +52,33 @@ const BROWSER_SECURITY_PREFERENCES = Object.freeze({
   webviewTag: false,
 });
 
-export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, checkPolicy, readWebsiteRules, websiteRulesWereInForce = false, onWebsiteRulesInForce, showNativeContextMenu, closeNativeContextMenu }) {
+export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, readWebsiteRules, websiteRulesWereInForce = false, onWebsiteRulesInForce, showNativeContextMenu, closeNativeContextMenu,
+  idleDelayMs = 15_000, memoryDelayMs = 10 * 60_000,
+  approveFiles = async () => false, approveCredential = undefined,
+  // Secret handles: the app's one store, whether the feature is on (read at each use), and the
+  // in-chat question asked before a secret is entered. Without a store nothing here changes.
+  secrets = /** @type {ReturnType<typeof import("@openwork/computer-use/browser-secrets").createBrowserSecrets> | undefined} */ (undefined),
+  secretsEnabled = /** @type {() => boolean | Promise<boolean>} */ (() => false),
+  approveSecret = /** @type {((sessionId: string, request: { site: string, label: string, kind: string, field: string }, signal: AbortSignal) => Promise<boolean>) | undefined} */ (undefined),
+  // Fields filled with a private value: whether the feature is on (read at each use), the in-chat question that
+  // lists every command and takes what the person pastes, and the runner. What a command prints, and what the
+  // person pasted, goes to `secrets` for redaction and to the page.
+  valuesEnabled = /** @type {() => boolean | Promise<boolean>} */ (() => false),
+  approveValues = /** @type {((sessionId: string, request: { site: string, fills: Array<{ field: string, command: string[] } | { field: string, ask: string, kept?: true }> }, signal: AbortSignal) => Promise<{ approved: boolean, values: Array<string | null>, keep: boolean[], refused?: { code: string, error: string } }>) | undefined} */ (undefined),
+  runValueCommand = /** @type {((command: string[], signal: AbortSignal) => Promise<import("@openwork/computer-use/value-command").ValueCommandResult>) | undefined} */ (undefined),
+  noteValueFill = /** @type {((sessionId: string, fill: { site: string, field: string, source: "command" | "paste" | "kept", program?: string, result: string }) => void) | undefined} */ (undefined) }) {
+  // A page can echo a secret, or keep a placeholder, in its title or address. Whatever of a page
+  // this file shows, remembers or logs passes through here first.
+  /** @template T @param {T} text @returns {T | string} */
+  const pageText = (text) => secrets && typeof text === "string" ? secrets.redactText(text) : text;
+  // A failed load names the address it was loading. A task failure is logged as before unless
+  // what would be printed holds a secret or a placeholder; then the redacted text is logged instead.
+  /** @param {string} label @param {() => unknown} task */
+  const runDetachedTask = (label, task) => runDetached(label, task, (message, error) => {
+    const printed = inspect(error);
+    const safe = pageText(printed);
+    console.error(message, safe === printed ? error : safe);
+  });
   // The member's agent permission rules for websites, from their desktop
   // config. They apply to every page, frame and request the built-in browser
   // makes, whoever opens it, as the engines apply them to the agent's web fetches.
@@ -78,8 +111,9 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     }
     return websiteRulesArrival.arrived;
   }
-  /** The address website rules judge: a WebSocket connects to its site over http or https. */
+  /** Judge local object URLs by their web origin and WebSockets by their HTTP counterpart. */
   function websiteAddress(url) {
+    if (String(url).startsWith("blob:")) return URL.parse(url)?.origin ?? url;
     return String(url).replace(/^ws(s?):/i, "http$1:");
   }
   /** What the rules decide for an address; while new rules load, nothing opens. */
@@ -104,7 +138,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     const pending = websiteApprovals.get(site.origin);
     if (pending) return pending;
     const rules = websiteRules;
-    const parent = window();
+    const parent = viewHost();
     const approval = (parent && !parent.isDestroyed()
       ? dialog.showMessageBox(parent, {
         type: "question",
@@ -165,14 +199,13 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     return tab.loadError?.code === "page_load_failed" || tab.loadError?.code === "blocked_by_organization";
   }
   /**
-   * Website rules first, then the managed policy. A site under an "Ask first"
-   * rule passes here; the member is asked as its page loads. Opening a link
+   * A site under an "Ask first" rule passes here; the member is asked
+   * as its page loads. Opening a link
    * outside OpenWork is not a built-in browser load.
    */
   async function checkBrowserPolicy(input) {
     const decision = input.external ? { effect: "allow" } : websiteDecision(input.url);
     if (decision.effect === "deny") throw Object.assign(new Error(decision.message), { code: "organization_policy_denied" });
-    await checkPolicy?.(input);
   }
   /** What rules decide for an address, with a site the member approved under "Ask first" allowed. */
   function approvedEffect(rules, approvals, address) {
@@ -243,8 +276,10 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       const contents = tab.view.webContents;
       if (contents.isDestroyed() || waiting.some(([waitingTab]) => waitingTab === tab) || showsErrorPage(tab)) continue;
       const url = contents.getURL();
-      if (newlyRestricted(previousRules, previousApprovals, url)) {
-        closeRestrictedPage(tab, url);
+      // A blank popup can contain a live document belonging to its opener.
+      const policyUrl = url === "about:blank" ? contents.mainFrame.origin : url;
+      if (newlyRestricted(previousRules, previousApprovals, policyUrl)) {
+        closeRestrictedPage(tab, policyUrl);
         continue;
       }
       let frames;
@@ -265,7 +300,11 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       const tab = [...browserTabs.values()].find((candidate) => candidate.view.webContents === contents);
       if (!tab) return;
       tab.downloads.add(item);
-      item.once("done", () => tab.downloads.delete(item));
+      updateTabActivity(tab);
+      item.once("done", () => {
+        tab.downloads.delete(item);
+        updateTabActivity(tab);
+      });
     });
     browserSessionHooksInstalled = true;
     // The session request boundary covers normal navigation, redirects, frames,
@@ -273,23 +312,20 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     browserSession.webRequest.onBeforeRequest({ urls: ["<all_urls>"] }, (details, callback) => {
       if (["about:", "data:", "blob:"].some((scheme) => details.url.startsWith(scheme))) { callback({ cancel: false }); return; }
       const tab = [...browserTabs.values()].find((item) => item.view.webContents.id === details.webContentsId);
+      if (tab?.lookupUrl && (details.resourceType === "webSocket" || !["GET", "HEAD"].includes(details.method))) tab.lookupUrl = null;
       const owner = registry.ownerOf(tab?.tabId);
       const documentGeneration = tab?.documentGeneration;
       const guard = details.resourceType === "mainFrame" ? taskHost.navigationGuard(tab?.tabId) : null;
-      const request = { url: details.url, method: details.method, hasUpload: Boolean(details.uploadData?.length) };
       if (tab && details.resourceType !== "mainFrame") rememberRequest(tab, details.url);
+      // Browser tasks wait for requests an action started before reporting settled.
+      if (tab && details.resourceType !== "webSocket") tab.inFlight.set(details.id, Date.now());
       Promise.resolve().then(async () => {
         // Every request follows the website rules; only a page may ask first.
         const page = details.resourceType === "mainFrame";
         await checkWebsiteRules(details.url, { page });
         const checkedRules = websiteRules;
-        await checkPolicy?.(request);
-        let validate;
-        if (guard) {
-          validate = await guard(details.url);
-          await checkPolicy?.(request);
-        }
-        // Rules that changed during those checks apply to this request too.
+        const validate = await guard?.(details.url);
+        // Rules that changed during navigation approval apply to this request too.
         if (websiteRules !== checkedRules) await checkWebsiteRules(details.url, { page });
         return validate;
       })
@@ -327,6 +363,9 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
           callback({ cancel: true });
         });
     });
+    const finished = (details) => { [...browserTabs.values()].find((item) => item.view.webContents.id === details.webContentsId)?.inFlight.delete(details.id); };
+    browserSession.webRequest.onCompleted({ urls: ["<all_urls>"] }, finished);
+    browserSession.webRequest.onErrorOccurred({ urls: ["<all_urls>"] }, finished);
   }
   // tabId -> { tabId, view, favicon, background }. Order, ownership, the active
   // tab per conversation, and which conversation is on screen live in the
@@ -336,6 +375,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
   function ensureBrowserSession() {
     if (!browserSession) {
       browserSession = session.fromPartition(BROWSER_SESSION_PARTITION);
+      installBrowserPartitionPermissionHandlers(browserSession);
       // Capture the first response, before a view can load any document.
       webMcpFramePolicy = createWebMcpFramePolicy(browserSession);
       webMcpFramePolicy.install();
@@ -348,6 +388,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
   }
   const browserTabs = new Map();
   const suspendedTabs = new Map();
+  const restoringLookups = new Map();
   const registry = createBrowserTabRegistry();
   // URL-only, memory-only history. Closed pages never retain task/approval/CDP
   // handles, and a conversation can only reopen its own most recent entry.
@@ -360,6 +401,11 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
   // screen. It never survives a conversation switch.
   let browserPresentation = null;
   let backgroundWindow = null;
+  // The browser's own OS window while the person has it popped out, and whether
+  // the on-screen page is in it rather than in the app window. Each bounds call
+  // says which window it measured, so the page moves once its new place exists.
+  let popOutWindow = null;
+  let pageInPopOut = false;
   // Last accepted geometry in window DIPs. Reattaching must not scale an old
   // CSS rectangle with a newer zoom while the renderer is still catching up.
   let lastBrowserBounds = null;
@@ -368,6 +414,8 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
   // Active proxy for the built-in browser session: { rules, username, password }.
   let browserProxy = null;
   let browserControlEnabled = true;
+  let throttleIdle = false;
+  let saveMemory = false;
   let menuRequest = null;
   let menuShowSerial = 0;
   let linkChoiceRequest = null;
@@ -376,6 +424,11 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
 
   function window() {
     return getWindow?.() ?? null;
+  }
+
+  /** The window the on-screen page is in: the popped-out browser, or the app. */
+  function viewHost() {
+    return pageInPopOut && popOutWindow && !popOutWindow.isDestroyed() ? popOutWindow : window();
   }
 
   /** Send an IPC message to the main renderer, guarding against disposed frames. */
@@ -397,7 +450,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
   }
 
   async function browserTaskAllowed(url) {
-    if (!browserControlEnabled || typeof checkPolicy !== "function") return false;
+    if (!browserControlEnabled || typeof readWebsiteRules !== "function") return false;
     try {
       await checkBrowserPolicy({ url });
       return browserControlEnabled;
@@ -424,11 +477,16 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
   function routeBlockedMainWindowNavigation(url) {
     if (!/^https?:\/\//i.test(String(url ?? ""))) return;
     const ownerSessionId = registry.visibleSessionId();
-    runDetachedTask("open linked browser page", () => openBrowserUrlForAutomation(url, "builtin", { ownerSessionId }));
+    // Promise callbacks still run inside Electron's native navigation event.
+    // Defer the whole routing operation, not just the main-window stop.
+    setImmediate(() => {
+      runDetachedTask("open linked browser page", () => openBrowserUrlForAutomation(url, "builtin", { ownerSessionId }));
+    });
   }
 
+  // Absent unless this launch opened the debug port. Browser tools never need it.
   function cdpBrowserUrl() {
-    return `http://127.0.0.1:${remoteDebugPort}`;
+    return remoteDebugPort > 0 ? `http://127.0.0.1:${remoteDebugPort}` : undefined;
   }
 
   /**
@@ -440,16 +498,20 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
   async function openBrowserUrlForAutomation(rawUrl, provider = "auto", { ownerSessionId = null } = {}) {
     const requestedProvider = String(provider || "auto").trim().toLowerCase();
     const url = normalizeBrowserUrl(rawUrl);
-    const result = await taskHost.request({ sessionId: ownerSessionId, operation: "open", args: { url, provider: requestedProvider } });
+    const result = await taskHost.request({ sessionId: ownerSessionId, operation: "open", args: { url, provider: requestedProvider, disposition: "keep" } });
     if (!result.ok) throw new BrowserTaskError(result.code, result.error);
     // Electron supplies the exact target without a marker navigation or focus.
-    const targetId = getBrowserTab(result.tabId).view.webContents.getOrCreateDevToolsTargetId();
+    const tab = getBrowserTab(result.tabId);
+    const targetId = tab.view.webContents.getOrCreateDevToolsTargetId();
+    tab.lookupUrl = null;
+    tab.externalCdpControl = true;
+    wakeTab(tab);
     return {
       provider: "builtin",
       browser_url: cdpBrowserUrl(),
       target_id: targetId,
       tab_id: result.tabId,
-      url: getBrowserTab(result.tabId).view.webContents.getURL(),
+      url: pageText(tab.view.webContents.getURL()),
       owner_session_id: registry.ownerOf(result.tabId),
       visible: registry.surfacingFor(result.tabId) === "foreground",
     };
@@ -459,25 +521,36 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     signal?.throwIfAborted();
     const tab = createBrowserTab("about:blank", { select: true, initializeBlank: false, deferBackground: true, ownerSessionId, automationProtected: true });
     tab.operation = true;
-    const stop = () => {
-      if (!tab.view.webContents.isDestroyed()) tab.view.webContents.stop();
-      closeBrowserTab(tab.tabId);
+    let cleanupQueued = false;
+    const closeAfterNavigation = (error = undefined) => {
+      if (cleanupQueued) return;
+      cleanupQueued = true;
+      // Revoke the tab/control synchronously, before a retry can reuse them.
+      // Only native destruction waits for the navigation callback to unwind.
+      if (getBrowserTab(tab.tabId) === tab) closeBrowserTab(tab.tabId, false, error, { deferNativeClose: true });
     };
+    const stop = () => closeAfterNavigation(signal?.reason);
     signal?.addEventListener("abort", stop, { once: true });
     try {
       await beforeLoad?.(tab);
+      if (tab.agentTab === "working") {
+        const target = new URL(url);
+        if (!target.search && !target.hash && !target.username && !target.password
+          && !/(?:auth|login|sign[-_]?in|checkout|payment|token|password|verify|reset)/i.test(target.pathname)) tab.lookupUrl = url;
+      }
       signal?.throwIfAborted();
       if (getBrowserTab(tab.tabId) !== tab || tab.view.webContents.isDestroyed() || registry.ownerOf(tab.tabId) !== ownerSessionId) throw new BrowserTaskError("tab_closed", "The browser tab closed or changed owner before navigation.");
       await tab.view.webContents.loadURL(url); signal?.throwIfAborted();
       tab.deferBackground = false;
-      applySurfacing();
-      await tab.emulation;
+      await lockAgentViewport(tab);
       signal?.throwIfAborted();
+      // Sites pick their phone pages from the first request's user agent.
+      if (tab.agentViewportSize?.mobile) { await tab.view.webContents.loadURL(tab.view.webContents.getURL()); signal?.throwIfAborted(); }
       return tab;
     }
     catch (error) {
       // Preserve the initiating failure when last-tab cleanup revokes control.
-      closeBrowserTab(tab.tabId, false, error);
+      closeAfterNavigation(error);
       throw error;
     }
     finally { signal?.removeEventListener("abort", stop); tab.operation = false; sendBrowserState(); }
@@ -518,8 +591,8 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
   function browserTabToPanelTab(tabId, tab) {
     const webContents = tab.view.webContents;
     const failed = showsErrorPage(tab) ? tab.loadError : null;
-    const url = failed?.url ?? webContents.getURL();
-    const title = failed ? "" : webContents.getTitle();
+    const url = pageText(failed?.url ?? webContents.getURL());
+    const title = failed ? "" : pageText(webContents.getTitle());
     const isLoading = webContents.isLoading();
 
     return {
@@ -527,14 +600,17 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       type: "browser",
       label: getBrowserTabLabel(title, url),
       url,
-      favicon: tab.favicon ?? null,
+      favicon: pageText(tab.favicon ?? null),
       status: tab.suspending ? "suspending" : tab.operation ? "restoring" : isLoading ? "loading" : "ready",
       automationProtected: tab.automationProtected,
       canGoBack: webContents.canGoBack(),
       canGoForward: webContents.canGoForward(),
       ownerSessionId: registry.ownerOf(tabId),
-      loadError: tab.loadError,
+      loadError: tab.loadError && "url" in tab.loadError ? { ...tab.loadError, url: pageText(tab.loadError.url) } : tab.loadError,
       browserTask: tab.browserTask,
+      agentViewport: tab.agentViewport
+        ? { key: tab.agentViewport, width: tab.agentViewportSize.width, height: tab.agentViewportSize.height, scale: tab.viewportScale }
+        : null,
       siteToolCount: Number.isInteger(tab.webMcpToolCount) ? tab.webMcpToolCount : 0,
       siteTools: Array.isArray(tab.webMcpTools) ? tab.webMcpTools : [],
       siteToolActivity: Array.isArray(tab.webMcpActivity) ? tab.webMcpActivity : [],
@@ -573,6 +649,8 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
         attached: index !== -1,
         // BrowserWindow's primary renderer is below the entire contentView.
         aboveApp: index !== -1,
+        poppedOut: Boolean(popOutWindow && !popOutWindow.isDestroyed() && popOutWindow.contentView.children.includes(view)),
+        focused: !view.webContents.isDestroyed() && view.webContents.isFocused(),
         visible: view.getVisible(),
         bounds: view.getBounds(),
       };
@@ -652,6 +730,14 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     });
   }
 
+  async function writeClipboardText(text, label) {
+    try {
+      await clipboard.writeText(text);
+    } catch (error) {
+      console.warn(`[browser] Could not copy ${label}`, error);
+    }
+  }
+
   async function showPageContextMenu(tab, params) {
     if (!browserTabVisible(tab.tabId)) return;
     const contents = tab.view.webContents;
@@ -664,12 +750,12 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     const separator = () => { if (items.length) items.push({ type: "separator" }); };
     if (params.linkURL) {
       add("open-new-tab", "Open Link in New Tab", null, isHttpUrl(params.linkURL));
-      add("copy-link", "Copy Link Address", () => clipboard.writeText(params.linkURL));
+      add("copy-link", "Copy Link Address", () => writeClipboardText(params.linkURL, "link address"));
     }
     if (params.mediaType === "image") {
       separator();
       add("copy-image", "Copy Image", () => contents.copyImageAt(params.x, params.y), params.hasImageContents === true);
-      if (params.srcURL) add("copy-image-address", "Copy Image Address", () => clipboard.writeText(params.srcURL));
+      if (params.srcURL) add("copy-image-address", "Copy Image Address", () => writeClipboardText(params.srcURL, "image address"));
     }
     if (params.isEditable || params.selectionText) {
       separator();
@@ -694,7 +780,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     // Chromium supplies view-relative coordinates, already in window DIPs.
     // Convert to app CSS pixels for the shared helper, not through page zoom.
     const bounds = tab.view.getBounds();
-    const appZoom = window().webContents.getZoomFactor();
+    const appZoom = viewHost().webContents.getZoomFactor();
     await showContextMenu({
       source: "page", tabId: tab.tabId, ownerSessionId: registry.ownerOf(tab.tabId),
       url: params.linkURL, items, actions,
@@ -705,11 +791,13 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
   async function showContextMenu(request) {
     hideContextMenu();
     const showSerial = ++menuShowSerial;
-    const mainWindow = window();
-    if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
+    // A page's menu opens over the page, wherever the page is.
+    const menuWindow = () => (request.source === "page" ? viewHost() : window());
+    const host = menuWindow();
+    if (!host || host.isDestroyed() || host.webContents.isDestroyed()) return;
     const tab = request.tabId ? getBrowserTab(request.tabId) : null;
-    const isCurrent = () => showSerial === menuShowSerial && window() === mainWindow
-      && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()
+    const isCurrent = () => showSerial === menuShowSerial && menuWindow() === host
+      && !host.isDestroyed() && !host.webContents.isDestroyed()
       && (!tab || (getBrowserTab(tab.tabId) === tab && !tab.view.webContents.isDestroyed() && registry.ownerOf(tab.tabId) === request.ownerSessionId))
       && (request.source !== "page" || browserTabVisible(request.tabId));
     const dismiss = () => { if (menuRequest === request) hideContextMenu(); };
@@ -720,9 +808,9 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     };
     const navigated = (_event, _url, _isInPlace, isMainFrame) => { if (isMainFrame || request.source === "page") invalidate(); };
     menuRequest = request;
-    mainWindow.on("blur", dismiss);
-    mainWindow.webContents.on("did-start-navigation", navigated);
-    mainWindow.webContents.on("destroyed", invalidate);
+    host.on("blur", dismiss);
+    host.webContents.on("did-start-navigation", navigated);
+    host.webContents.on("destroyed", invalidate);
     tab?.view.webContents.on("did-start-navigation", navigated);
     try {
       if (request.source === "link") {
@@ -734,7 +822,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
         ];
       }
       // The native helper owns zoom conversion and resolves only an ID or null.
-      const itemId = await showNativeContextMenu({ items: request.items, point: request.point });
+      const itemId = await showNativeContextMenu({ items: request.items, point: request.point }, host);
       if (!isCurrent()) return;
       menuRequest = null;
       if (!request.items.some((item) => item.type === "item" && item.id === itemId && item.enabled !== false)) return;
@@ -743,9 +831,9 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       await handleMenuChoice(request, itemId, isCurrent);
     } finally {
       dismiss();
-      mainWindow.removeListener("blur", dismiss);
-      mainWindow.webContents.removeListener("did-start-navigation", navigated);
-      mainWindow.webContents.removeListener("destroyed", invalidate);
+      host.removeListener("blur", dismiss);
+      host.webContents.removeListener("did-start-navigation", navigated);
+      host.webContents.removeListener("destroyed", invalidate);
       tab?.view.webContents.removeListener("did-start-navigation", navigated);
     }
   }
@@ -759,10 +847,11 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
         await checkBrowserPolicy({ url: request.url, external });
         if (!isCurrent()) return;
         if (!external) {
-          createBrowserTab(request.url, { ownerSessionId: request.ownerSessionId, initializeBlank: false });
+          createBrowserTab(request.url, { ownerSessionId: request.ownerSessionId, initializeBlank: false, forPerson: true });
         } else {
           const result = await openExternalUrl(request.url);
-          if (!result.ok) throw new Error(result.error);
+          // A slow browser is still opening the link; only a real failure needs a dialog.
+          if (!result.ok && !result.pending) throw new Error(result.error);
         }
       } catch (error) {
         if (isCurrent()) {
@@ -776,17 +865,16 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     }
 
     if (request.source === "page") {
-      request.actions.get(itemId)?.();
+      await request.actions.get(itemId)?.();
       return;
     }
 
     switch (itemId) {
       case "copy-url":
-        if (request.url) clipboard.writeText(request.url);
+        if (request.url) await writeClipboardText(request.url, "link address");
         break;
       case "open-external":
         if (request.url && isHttpUrl(request.url)) {
-          await checkPolicy?.({ url: request.url, external: true });
           if (isCurrent()) await shell.openExternal(request.url);
         }
         break;
@@ -841,7 +929,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
   function browserTabVisible(tabId) {
     const tab = getBrowserTab(tabId);
     return !!tab && browserViewVisible && registry.onScreenTabId() === tabId
-      && window()?.contentView.children.includes(tab.view) === true && tab.view.getVisible();
+      && viewHost()?.contentView.children.includes(tab.view) === true && tab.view.getVisible();
   }
   // Passkeys from a phone (browserPhonePasskeys, off by default). Only the
   // person sees the QR code, in a sheet over the tab that asked, and only while
@@ -856,16 +944,20 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     },
     ownerOf: (tabId) => (registry.has(tabId) ? registry.ownerOf(tabId) : undefined),
     isTabOnScreen: (tabId) => {
-      const parent = window();
+      const parent = viewHost();
       return !!parent && !parent.isDestroyed() && browserTabVisible(tabId) && registry.ownerOf(tabId) === registry.visibleSessionId();
     },
+    // The page can move between the main window and its own; the code follows it.
+    sheetHost: () => viewHost(),
     openSheet: (view, actions) => {
-      const parent = window();
+      const parent = viewHost();
       if (!parent || parent.isDestroyed()) return { update() {}, close() {} };
       return openPhonePasskeySheet(BrowserWindow, parent, view, actions);
     },
   });
   const webMcpBroker = createWebMcpBroker({
+    // Site tools and their results are page text: what the broker returns or reports is redacted.
+    ...(secrets ? { redact: (value) => secrets.redact(value) } : {}),
     getTab: (tabId) => getBrowserTab(tabId),
     getActiveTabId: (sessionId) => registry.activeTabIdFor(sessionId),
     assertTabAccess: async (tabId, sessionId) => {
@@ -896,19 +988,121 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
   });
 
 
+  // While a tab has a live secret placeholder, its requests pause in its debugger and are answered
+  // by the interception. Detaching that debugger would let them through unswapped and revoke the
+  // placeholder, so the debugger of a tab is only ever detached through detachTabDebugger.
+  const secretInterception = secrets ? createSecretInterception({
+    secrets,
+    // Attaching a debugger before a tab has a document can hang it.
+    hasDocument: (candidate) => {
+      const tab = getBrowserTab(candidate.tabId);
+      return tab === candidate && tab.domReady && !tab.rendererGone && !tab.suspending;
+    },
+    // Background tabs and the agent's viewport are emulated through the same debugger.
+    keepDebugger: (candidate) => {
+      const tab = getBrowserTab(candidate.tabId);
+      return tab === candidate && (tab.background || Boolean(tab.agentViewport));
+    },
+  }) : null;
+  /** Detaches a tab's debugger, or leaves that to the secret interception while it holds the tab. */
+  function detachTabDebugger(tab) {
+    const cdp = tab.view.webContents.debugger;
+    if (!cdp.isAttached()) return;
+    if (secretInterception?.holds(tab)) secretInterception.detachOnRelease(tab);
+    else cdp.detach();
+  }
+
+  // Only tabs created for this turn can be recycled. Taking control or
+  // navigating from the toolbar hands the page back to the person.
+  function availableForAgent(tab) {
+    const contents = tab.view.webContents;
+    return tab.automationProtected && !tab.operation && !tab.suspending && !tab.downloads.size
+      && !tab.mediaPlaying && !contents.isDestroyed() && !contents.isCurrentlyAudible();
+  }
+
+  function finishBrowserTurn(tab) {
+    const temporary = tab.agentTab === "temporary";
+    tab.agentTab = null;
+    if (temporary && availableForAgent(tab)) closeBrowserTab(tab.tabId);
+    else releaseAgentViewport(tab);
+  }
+
   const taskHost = createBrowserTaskHost({
     getTab: getBrowserTab,
     tabsFor: (sessionId) => registry.tabsFor(sessionId).map((item) => getBrowserTab(item.tabId)).filter(Boolean),
     ownerOf: (tabId) => registry.ownerOf(tabId),
     activeFor: (sessionId) => registry.activeTabIdFor(sessionId),
+    sleepingTabsFor: (sessionId) => registry.tabsFor(sessionId)
+      .map(({ tabId }) => suspendedTabs.get(tabId))
+      .filter((saved) => saved?.automatic && !browserTabs.has(saved.id)),
+    pendingLookup: (sessionId, url) => registry.tabsFor(sessionId)
+      .find(({ tabId }) => restoringLookups.has(tabId) && suspendedTabs.get(tabId)?.url === url)?.tabId,
+    resumeLookup,
     isVisible: browserTabVisible,
     enabled: () => browserControlEnabled,
     allowed: browserTaskAllowed,
     openTab: openBrowserTab,
+    closeTemporaryTab: (tab) => tab.agentTab === "temporary" && availableForAgent(tab)
+      && getBrowserTab(tab.tabId) === tab && closeBrowserTab(tab.tabId) === tab.tabId,
+    onTabCreated: (tab, disposition) => {
+      if (disposition !== "keep") tab.agentTab = disposition === "temporary" ? "temporary" : "working";
+    },
+    canReuse: (tab, disposition) => tab.agentTab === (disposition === "temporary" ? "temporary" : "working")
+      && !tab.releaseViewportWhenIdle && availableForAgent(tab),
     navigate: (tab, url) => tab.view.webContents.loadURL(url),
-    changed: (tabId, activity) => { const tab = getBrowserTab(tabId); if (tab) { tab.thumbnailRevision = (tab.thumbnailRevision ?? 0) + 1; tab.browserTask = activity; sendBrowserState(); } },
+    // Pages get files through the intercepted chooser, never the system picker. Run only
+    // after the person approved these exact paths: each must be its own real path (no link
+    // anywhere in it) to a readable regular file, so what is attached is what they saw.
+    checkFiles: async (paths) => {
+      for (const file of paths) {
+        if (await realpath(file) !== file) throw new Error("not_the_real_path");
+        if (!(await lstat(file)).isFile()) throw new Error("not_a_file");
+        await access(file, fsConstants.R_OK);
+      }
+    },
+    approveFiles,
+    approveCredential,
+    secrets,
+    secretsEnabled,
+    approveSecret,
+    valuesEnabled,
+    approveValues,
+    runValueCommand,
+    noteValueFill,
+    armSecretSwap: async ({ tabId }) => {
+      const tab = getBrowserTab(tabId);
+      return Boolean(tab && secretInterception) && await secretInterception.arm(tab);
+    },
+    changed: (tabId, activity) => {
+      const tab = getBrowserTab(tabId);
+      if (!tab) return;
+      tab.browserTask = activity;
+      if (activity.status === "paused" || ["act", "site_tool"].includes(activity.operation)) tab.lookupUrl = null;
+      if (activity.status === "running") wakeTab(tab);
+      // A takeover hands the page back at the panel's own width.
+      if (activity.status === "paused") {
+        tab.agentTab = null;
+        releaseAgentViewport(tab);
+      }
+      sendBrowserState();
+    },
     siteTools: (args) => webMcpBroker.listTools(args),
     runSiteTool: (args, options) => webMcpBroker.executeTool(args, options),
+    inFlight: (tab, since) => [...tab.inFlight.values()].filter((started) => started >= since).length,
+    prepare: async (tab, args) => {
+      if (args?.pageSize) await setTabPageSize(tab, args.pageSize, "agent");
+      return lockAgentViewport(tab);
+    },
+    onTaskEnd: (tab) => {
+      if (getBrowserTab(tab.tabId) !== tab) return;
+      if (tab.releaseViewportWhenIdle) {
+        tab.releaseViewportWhenIdle = false;
+        finishBrowserTurn(tab);
+      }
+      updateTabActivity(tab);
+    },
+    inputScale: (tab) => tab.agentViewport && !tab.background ? tab.viewportScale : 1,
+    capture: (tab, viewport) => captureAgentViewport(tab, viewport),
   });
 
   function scheduleWebMcpToolCountRefresh(tabId) {
@@ -949,13 +1143,9 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     callback(browserProxy.username, browserProxy.password);
   });
 
-  function createBrowserTab(url = "about:blank", { select = true, initializeBlank = true, deferBackground = false, ownerSessionId = null, restoreTabId = null, automationProtected = false, contentsOptions = /** @type {import("electron").WebContentsViewConstructorOptions} */ ({}) } = {}) {
-    // Check synchronously before creating a WebContentsView, including pending
-    // opens, popups, transcript links and the tab-strip button.
-    if (browserTabs.size >= MAX_BROWSER_TABS) {
-      throw new BrowserTaskError("tab_limit", `OpenWork has ${MAX_BROWSER_TABS} browser tabs open. Close an unused browser tab in any conversation, then try again.`);
-    }
-    if (!restoreTabId && registry.size() >= 100) throw new Error("OpenWork has 100 saved browser tabs. Close an unused tab, then try again.");
+  function createBrowserTab(url = "about:blank", { select = true, initializeBlank = true, deferBackground = false, ownerSessionId = null, restoreTabId = null, automationProtected = false, forPerson = false, contentsOptions = /** @type {import("electron").WebContentsViewConstructorOptions} */ ({}) } = {}) {
+    // Keep existing documents intact when opening a tab: never evict a page
+    // (and its unsaved input or automation handles) to make room for another.
     installBrowserSessionHooks();
     ensureWebMcpFramePolicy();
     const tabId = restoreTabId ?? createBrowserTabId();
@@ -964,6 +1154,9 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       webPreferences: {
         ...contentsOptions.webPreferences,
         backgroundThrottling: false,
+        // The agent and policy checks load pages too: a load must never take the
+        // keyboard from what the person is typing. Their own navigations focus the page.
+        focusOnNavigation: false,
         ...BROWSER_SECURITY_PREFERENCES,
         preload: path.join(__dirname, "browser-content-preload.cjs"),
         partition: BROWSER_SESSION_PARTITION,
@@ -974,9 +1167,35 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       deferBackground,
       operation: false, suspending: false, mediaPlaying: false, downloads: new Set(),
       domReady: false, emulation: Promise.resolve(),
+      // Set from render-process-gone until the next document is ready.
+      rendererGone: false,
+      // A person can keep a fixed page size even when no task needs the page to paint.
+      agentTurn: false,
+      externalCdpControl: false,
+      throttled: false,
+      idleTimer: null,
+      memoryTimer: null,
+      lookupUrl: null,
+      restoringLookup: false,
+      agentTab: null,
+      releaseViewportWhenIdle: false,
+      // AGENT_VIEWPORTS key while the agent controls the tab, the size it was
+      // locked at, and the scale its emulation currently draws at inside the
+      // panel (1 when not scaled).
+      /** @type {string | null} */
+      agentViewport: null,
+      /** @type {Readonly<import("@openwork/browser-tabs").AgentViewport> | null} */
+      agentViewportSize: null,
+      agentViewportAwaitsPanel: false,
+      // A fixed page size (phone, tablet, desktop) someone picked for this tab.
+      // Without one the page shows at the panel's own width, like any website.
+      // The person's pick stays until they change it; the agent's ends with its turn.
+      /** @type {{ key: string, by: "person" | "agent" } | null} */
+      pageSize: null,
+      viewportScale: 1,
+      agentViewportQueued: false,
       /** @type {((error: Error | null) => void) | null} */
       finishSuspension: null,
-      thumbnailRevision: 0,
       webMcpRevision: 0,
       documentGeneration: 0,
       /** @type {import("@openwork/browser-tabs").BrowserPanelTab["loadError"]} */
@@ -984,6 +1203,8 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       /** What the page requested since it opened (origin and path), for checking it against new website rules. */
       requests: new Set(),
       requestsOverflowed: false,
+      /** @type {Map<number, number>} Request id -> start time, until it completes or fails. */
+      inFlight: new Map(),
       // Set while a page reloads, or is replaced by a blank one, because new website rules restrict it.
       websiteRecheck: false,
       closingRestrictedPage: false,
@@ -996,12 +1217,33 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     view.webContents.on("context-menu", (_event, params) => {
       runDetachedTask("show browser page menu", () => showPageContextMenu(tab, params));
     });
-    view.webContents.once("dom-ready", () => {
+    const onDomReady = () => {
       tab.domReady = true;
+      tab.rendererGone = false;
+      // A viewport update skipped while the renderer was gone left this set.
+      tab.agentViewportQueued = false;
       if (tab.background) emulateBackgroundTab(tab);
+      else if (tab.agentViewport) emulateAgentViewport(tab);
+      // Updates skipped while the renderer was gone may have left emulation
+      // from the background or the agent on this foreground tab.
+      else if (view.webContents.debugger.isAttached()) clearLeftoverEmulation(tab);
+    };
+    view.webContents.once("dom-ready", onDomReady);
+    // A dead renderer leaves the contents alive (not destroyed) but without a
+    // page view, and Chromium dereferences that missing view when a viewport
+    // emulation arrives, crashing the whole app. Stop emulating until a reload
+    // brings a new document, then emulate it as on first load.
+    view.webContents.on("render-process-gone", () => {
+      tab.rendererGone = true;
+      clearIdleTimer(tab);
+      cancelMemoryTimer(tab);
+      if (!tab.domReady) return;
+      tab.domReady = false;
+      view.webContents.once("dom-ready", onDomReady);
     });
-    view.webContents.on("media-started-playing", () => { tab.mediaPlaying = true; });
-    view.webContents.on("media-paused", () => { tab.mediaPlaying = false; });
+    view.webContents.on("media-started-playing", () => { tab.mediaPlaying = true; updateTabActivity(tab); });
+    view.webContents.on("media-paused", () => { tab.mediaPlaying = false; updateTabActivity(tab); });
+    view.webContents.on("audio-state-changed", () => updateTabActivity(tab));
     view.webContents.on("will-prevent-unload", (event) => {
       // A page new agent permissions restrict cannot keep itself open.
       if (tab.websiteRecheck || tab.closingRestrictedPage) {
@@ -1023,7 +1265,17 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       runDetachedTask("initialize browser tab", () => view.webContents.loadURL("about:blank"));
     }
     view.webContents.setWindowOpenHandler(({ url: targetUrl, disposition }) => {
-      if (!/^https?:\/\//i.test(targetUrl)) return { action: "deny" };
+      tab.lookupUrl = null;
+      if (!isHttpUrl(targetUrl)) {
+        // A site may open a blank tab during a click, then navigate it after an async step.
+        const openerOrigin = view.webContents.mainFrame.origin;
+        const inheritedBlank = targetUrl === "about:blank";
+        const ownBlob = targetUrl.startsWith("blob:") && URL.parse(targetUrl)?.origin === openerOrigin;
+        if (!isHttpUrl(openerOrigin) || (!inheritedBlank && !ownBlob)) return { action: "deny" };
+        const address = inheritedBlank ? openerOrigin : targetUrl;
+        const decision = websiteDecision(address);
+        if (decision.effect === "deny" || (decision.effect === "ask" && !websiteApproved(address))) return { action: "deny" };
+      }
       // The shared all-request policy hook checks popup requests too. Never
       // fall back to an external browser when that policy denies a request.
       return { action: "allow", overrideBrowserWindowOptions: { webPreferences: BROWSER_SECURITY_PREFERENCES }, createWindow: (options) => {
@@ -1031,17 +1283,16 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
         // a different one leaves the synchronous window.open handshake waiting.
         const popup = createBrowserTab("about:blank", { select: disposition !== "background-tab", initializeBlank: false, ownerSessionId: registry.ownerOf(tabId), contentsOptions: options });
         taskHost.inheritNavigation(tabId, popup);
-        if (disposition === "background-tab") runDetachedTask("load background browser popup", () => popup.view.webContents.loadURL(targetUrl));
+        if (disposition === "background-tab" && targetUrl !== "about:blank") runDetachedTask("load background browser popup", () => popup.view.webContents.loadURL(targetUrl));
         return popup.view.webContents;
       } };
     });
     view.webContents.on("did-start-navigation", (_event, targetUrl, isInPlace, isMainFrame) => {
-      if (isMainFrame) tab.thumbnailRevision = (tab.thumbnailRevision ?? 0) + 1;
       if (isMainFrame || !isInPlace) {
         invalidateWebMcpTab(tab);
         sendBrowserState();
       }
-      if (!isMainFrame || isInPlace) return;
+      if (!isMainFrame || isInPlace || tab.restoringLookup) return;
       const target = String(targetUrl ?? "");
       // data: loads are internal plumbing (CDP target-marker pages), not
       // user-visible navigations — don't surface the panel for them.
@@ -1084,10 +1335,13 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       }
       sendToRenderer("openwork:browser:panel-opened", { ownerSessionId: registry.ownerOf(tabId) });
     });
-    view.webContents.on("did-navigate", (_event, url) => {
+    view.webContents.on("did-navigate", (_event, url, status) => {
       // Only a main-frame commit replaces the document. Aborts and downloads
       // retain its warning; old resource failures cannot affect the new document.
+      if (status !== 200 || tab.lookupUrl !== url || tab.documentGeneration > 0) tab.lookupUrl = null;
       tab.documentGeneration += 1;
+      // The old document's placeholders cover the requests it left in flight, then expire.
+      secrets?.documentChanged(tabId);
       tab.requests = new Set();
       tab.requestsOverflowed = false;
       tab.websiteRecheck = false;
@@ -1140,8 +1394,12 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       tab.favicon = Array.isArray(favicons) ? favicons[0] ?? null : null;
       sendBrowserState();
     });
-    view.webContents.on("did-start-loading", () => sendBrowserState());
+    view.webContents.on("did-start-loading", () => {
+      wakeTab(tab);
+      sendBrowserState();
+    });
     view.webContents.on("did-stop-loading", () => {
+      updateTabActivity(tab);
       sendBrowserState();
       scheduleWebMcpToolCountRefresh(tabId);
     });
@@ -1149,7 +1407,11 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       if (isFocusedBrowserTab(tab)) setShortcutFocus(tabId);
       resetViewportEmulation(view);
     });
+    view.webContents.on("before-mouse-event", (_event, mouse) => {
+      if (mouse.type === "mouseDown") tab.lookupUrl = null;
+    });
     view.webContents.on("before-input-event", (event, input) => {
+      tab.lookupUrl = null;
       if (input.type === "keyDown" && input.key === "Escape" && !input.alt && !input.control && !input.meta && !input.shift
         && requestPresentationExit(tab)) {
         event.preventDefault();
@@ -1187,18 +1449,37 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       sendToRenderer("openwork:browser:panel-opened", {
         ownerSessionId: registry.ownerOf(tabId),
         tab: browserTabToPanelTab(tabId, tab),
+        // A page the person opened is for reading, so the panel opens wide enough for it.
+        ...(forPerson ? { forPerson: true } : {}),
       });
     }
     const finalUrl = normalizeBrowserUrl(url, "about:blank");
     if (finalUrl !== "about:blank") {
-      runDetachedTask("navigate new browser tab", () => view.webContents.loadURL(finalUrl));
+      runDetachedTask("navigate new browser tab", () => (forPerson ? loadForPerson(view, finalUrl) : view.webContents.loadURL(finalUrl)));
     }
     return tab;
   }
 
+  /**
+   * A page the person asked for takes the keyboard, as in any browser. A page
+   * that changes process commits unfocused, so it takes it again then, but only
+   * if they have not moved on: focus() also raises the window over other apps.
+   */
+  function loadForPerson(view, url) {
+    const contents = view.webContents;
+    const focusIfUntouched = () => {
+      const host = viewHost();
+      if (!contents.isDestroyed() && host?.isFocused() && !host.webContents.isFocused()) contents.focus();
+    };
+    contents.once("did-navigate", focusIfUntouched);
+    const loading = contents.loadURL(url).finally(() => contents.removeListener("did-navigate", focusIfUntouched));
+    contents.focus();
+    return loading;
+  }
+
   function detachBrowserView(view) {
     if (!view) return;
-    for (const host of [window(), backgroundWindow]) {
+    for (const host of [window(), popOutWindow, backgroundWindow]) {
       try {
         if (host && !host.isDestroyed() && host.contentView.children.includes(view)) {
           host.contentView.removeChildView(view);
@@ -1207,6 +1488,90 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
         // already removed
       }
     }
+  }
+
+  function clearIdleTimer(tab) {
+    if (!tab.idleTimer) return;
+    clearTimeout(tab.idleTimer);
+    tab.idleTimer = null;
+  }
+
+  function cancelMemoryTimer(tab) {
+    if (tab.memoryTimer) clearTimeout(tab.memoryTimer);
+    tab.memoryTimer = null;
+  }
+
+  function wakeTab(tab, showing = false) {
+    cancelMemoryTimer(tab);
+    clearIdleTimer(tab);
+    if (!tab.throttled || tab.view.webContents.isDestroyed()) return;
+    tab.throttled = false;
+    tab.view.webContents.setBackgroundThrottling(false);
+    if (!showing && !browserTabVisible(tab.tabId) && (tab.agentTurn || registry.surfacingFor(tab.tabId) === "background")) {
+      enterBackgroundMode(tab);
+    }
+  }
+
+  function idleTab(tab) {
+    const contents = tab.view.webContents;
+    return !tab.externalCdpControl && !tab.operation && !tab.suspending
+      && !browserTabVisible(tab.tabId) && !taskHost.stateFor(tab.tabId).controller
+      && !contents.isLoading() && !tab.downloads.size && !tab.mediaPlaying && !contents.isCurrentlyAudible();
+  }
+
+  function canUnloadLookup(tab) {
+    const contents = tab.view.webContents;
+    return saveMemory && tab.lookupUrl && !tab.agentTurn && !tab.agentTab && !tab.pageSize
+      && !tab.loadError && tab.domReady && !tab.rendererGone && getBrowserTab(tab.tabId) === tab
+      && !contents.isDestroyed() && !contents.isDevToolsOpened()
+      && !contents.navigationHistory.canGoBack() && !contents.navigationHistory.canGoForward()
+      && contents.getURL() === tab.lookupUrl && pageText(tab.lookupUrl) === tab.lookupUrl
+      && taskHost.stateFor(tab.tabId).status === "idle" && idleTab(tab);
+  }
+
+  function scheduleMemorySaver(tab) {
+    if (!canUnloadLookup(tab)) return cancelMemoryTimer(tab);
+    if (tab.memoryTimer) return;
+    const timer = setTimeout(async () => {
+      try {
+        if (!canUnloadLookup(tab)) return;
+        if (tab.inFlight.size || tab.view.webContents.isBeingCaptured()) {
+          tab.memoryTimer = null;
+          scheduleMemorySaver(tab);
+          return;
+        }
+        const clean = await tab.view.webContents.executeJavaScriptInIsolatedWorld(1001, [{
+          code: `document.contentType === "text/html" && !document.querySelector('iframe, frame, object, embed, input, textarea, select, [contenteditable], [role="textbox"], [role="dialog"], video, audio') &&
+            !document.scrollingElement?.scrollTop && !document.scrollingElement?.scrollLeft &&
+            !window.opener && document.designMode === "off"`,
+        }]);
+        if (clean !== true || tab.memoryTimer !== timer || !canUnloadLookup(tab) || tab.inFlight.size || tab.view.webContents.isBeingCaptured()) return;
+        await suspendPage(tab, true);
+      } catch {
+        tab.lookupUrl = null;
+      } finally {
+        if (tab.memoryTimer === timer) tab.memoryTimer = null;
+      }
+    }, memoryDelayMs);
+    tab.memoryTimer = timer;
+  }
+
+  function updateTabActivity(tab) {
+    const contents = tab.view.webContents;
+    if (getBrowserTab(tab.tabId) !== tab || contents.isDestroyed() || tab.rendererGone) return;
+    if ((!throttleIdle && !saveMemory) || !idleTab(tab)) return wakeTab(tab);
+    if (!throttleIdle && (tab.throttled || tab.idleTimer)) wakeTab(tab);
+    scheduleMemorySaver(tab);
+    if (!throttleIdle) return;
+    if (tab.throttled || tab.idleTimer) return;
+    tab.idleTimer = setTimeout(() => {
+      tab.idleTimer = null;
+      if (getBrowserTab(tab.tabId) !== tab || contents.isDestroyed() || tab.rendererGone || !throttleIdle || !idleTab(tab)) return;
+      tab.throttled = true;
+      contents.setBackgroundThrottling(true);
+      exitBackgroundMode(tab);
+      releaseEmptyBackgroundWindow();
+    }, idleDelayMs);
   }
 
   function backgroundBrowserWindow() {
@@ -1240,19 +1605,23 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     // A task's blank consent tab has no document to paint or observe. Attaching
     // its uninitialized widget to a hidden host can crash Electron on Linux.
     // Keep it detached until its approved first navigation has completed.
-    if (!tab || tab.background || tab.deferBackground) return;
-    const webContents = tab.view.webContents;
-    if (webContents.isDestroyed()) return;
-    tab.background = true;
+    if (!tab || tab.background || tab.throttled || tab.view.webContents.isDestroyed()) return;
     detachBrowserView(tab.view);
-    tab.view.setBounds({ x: 0, y: 0, ...BACKGROUND_TAB_VIEWPORT });
+    if (tab.deferBackground) return;
+    tab.background = true;
+    const viewport = tab.agentViewport ? tab.agentViewportSize : BACKGROUND_TAB_VIEWPORT;
+    tab.view.setBounds({ x: 0, y: 0, width: viewport.width, height: viewport.height });
     backgroundBrowserWindow().contentView.addChildView(tab.view);
     if (tab.domReady) emulateBackgroundTab(tab);
   }
 
   function queueBrowserTabEmulation(tab, label, operation) {
-    const isCurrent = () => browserTabs.get(tab.tabId) === tab && !tab.view.webContents.isDestroyed();
-    const execute = () => { if (isCurrent()) return operation(isCurrent); };
+    const isOwned = () => browserTabs.get(tab.tabId) === tab && !tab.view.webContents.isDestroyed();
+    // Emulating a tab whose renderer is gone crashes Electron's main process
+    // (see render-process-gone in createBrowserTab), so a dead tab is not
+    // current. Detaching the debugger is still safe: use `isOwned` for that.
+    const isCurrent = () => isOwned() && !tab.rendererGone && !tab.view.webContents.isCrashed();
+    const execute = () => { if (isCurrent()) return operation(isCurrent, isOwned); };
     const emulation = tab.emulation.then(execute, execute);
     tab.emulation = emulation;
     runDetachedTask(label, () => emulation);
@@ -1263,10 +1632,15 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     queueBrowserTabEmulation(tab, "emulate background browser tab", async (isCurrent) => {
       if (!tab.background) return;
       if (!cdp.isAttached()) cdp.attach("1.3");
-      for (const { method, params } of backgroundTabEmulationCommands()) {
+      // Off screen the view is already the agent's size, so it draws unscaled.
+      const commands = tab.agentViewport
+        ? [...agentViewportEmulationCommands(tab.agentViewportSize, 1, process.versions.chrome), { method: "Emulation.setFocusEmulationEnabled", params: { enabled: true } }]
+        : backgroundTabEmulationCommands();
+      for (const { method, params } of commands) {
         if (!isCurrent() || !tab.background) return;
         await cdp.sendCommand(method, params);
       }
+      tab.viewportScale = 1;
     });
   }
 
@@ -1277,7 +1651,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     detachBrowserView(tab.view);
     if (webContents.isDestroyed()) return;
     const cdp = webContents.debugger;
-    queueBrowserTabEmulation(tab, "restore foreground browser tab", async (isCurrent) => {
+    queueBrowserTabEmulation(tab, "restore foreground browser tab", async (isCurrent, isOwned) => {
       if (tab.background || !cdp.isAttached()) return;
       try {
         for (const { method, params } of foregroundTabEmulationCommands()) {
@@ -1285,18 +1659,189 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
           await cdp.sendCommand(method, params);
         }
       } finally {
-        if (isCurrent() && !tab.background && cdp.isAttached()) cdp.detach();
+        if (isOwned() && !tab.background && !tab.agentViewport) detachTabDebugger(tab);
+      }
+    });
+    if (tab.agentViewport) emulateAgentViewport(tab);
+  }
+
+  // While the agent controls a tab it lays out at one fixed size, drawn scaled
+  // to fit the panel like Chrome's device mode. Resizing the panel then only
+  // rescales the page, so what the agent observed stays valid. The person's own
+  // browsing, and a takeover, fit the panel as before.
+  function agentViewportPlacement(tab) {
+    if (!tab.agentViewport || !lastBrowserBounds) return null;
+    return fitAgentViewport(tab.agentViewportSize, lastBrowserBounds);
+  }
+
+  function emulateAgentViewport(tab) {
+    // Panel resizes arrive every frame; one queued update reads the latest bounds.
+    if (tab.view.webContents.isDestroyed() || tab.agentViewportQueued) return;
+    tab.agentViewportQueued = true;
+    const cdp = tab.view.webContents.debugger;
+    queueBrowserTabEmulation(tab, "emulate agent browser viewport", async (isCurrent) => {
+      tab.agentViewportQueued = false;
+      if (tab.background || !tab.agentViewport || !tab.domReady) return;
+      if (!cdp.isAttached()) cdp.attach("1.3");
+      const scale = agentViewportPlacement(tab)?.scale ?? 1;
+      for (const { method, params } of agentViewportEmulationCommands(tab.agentViewportSize, scale, process.versions.chrome)) {
+        if (!isCurrent() || tab.background || !tab.agentViewport) return;
+        await cdp.sendCommand(method, params);
+        // Agent input converts with the scale Chromium now draws at.
+        if (method === "Emulation.setDeviceMetricsOverride") tab.viewportScale = scale;
+      }
+      sendBrowserState();
+    });
+  }
+
+  /**
+   * Lock a tab to its picked page size, or to the panel's width when none is
+   * picked; resolves once it is applied. A failed emulation leaves the page at
+   * the panel's size rather than failing the agent's operation.
+   */
+  function lockAgentViewport(tab, { forAgent = true } = {}) {
+    if (forAgent) {
+      tab.agentTurn = true;
+      wakeTab(tab);
+    }
+    const key = tab.pageSize?.key ?? DEFAULT_PAGE_SIZE;
+    const resized = tab.agentViewport !== key;
+    const bounds = browserTabVisible(tab.tabId) ? lastBrowserBounds : null;
+    if (resized) {
+      tab.agentViewport = key;
+      // `panel` keeps the page's current size, so taking the tab rescales
+      // nothing. A page off screen takes the panel's size when it is shown.
+      tab.agentViewportSize = lockedAgentViewport(key, bounds);
+      tab.agentViewportAwaitsPanel = Boolean(tab.agentViewportSize.fitsPanel && !bounds);
+    }
+    if (tab.agentTurn && !bounds && !tab.background) enterBackgroundMode(tab);
+    else if (resized) {
+      if (tab.background) enterBackgroundSize(tab);
+      else {
+        placeOnScreenView(tab);
+        emulateAgentViewport(tab);
+      }
+    }
+    if (resized) sendBrowserState();
+    return tab.emulation.catch(() => {});
+  }
+
+  /**
+   * Pick a fixed page size for a tab, or `panel` for the normal website view.
+   * The person's page reloads when phone changes, because sites choose their
+   * phone layout from the first request's user agent; the agent's next
+   * navigation loads with it.
+   */
+  async function setTabPageSize(tab, key, by) {
+    const wasMobile = Boolean(tab.agentViewportSize?.mobile);
+    tab.pageSize = key === DEFAULT_PAGE_SIZE ? null : { key, by };
+    if (tab.pageSize) await lockAgentViewport(tab, { forAgent: by === "agent" });
+    else releaseAgentViewport(tab, { keepPersonSize: false });
+    const contents = tab.view.webContents;
+    if (by === "person" && wasMobile !== Boolean(tab.agentViewportSize?.mobile) && !contents.isDestroyed() && contents.getURL()) contents.reload();
+  }
+
+  /**
+   * Hand a tab back at the panel's own width when the agent's turn ends or the
+   * person takes over. A size the person picked for the tab stays.
+   */
+  function releaseAgentViewport(tab, { keepPersonSize = true } = {}) {
+    tab.agentTurn = false;
+    updateTabActivity(tab);
+    if (tab.background && registry.surfacingFor(tab.tabId) === "foreground") {
+      exitBackgroundMode(tab);
+      releaseEmptyBackgroundWindow();
+    }
+    if (keepPersonSize && tab.pageSize?.by === "person") return;
+    const wasMobile = Boolean(tab.agentViewportSize?.mobile);
+    tab.pageSize = null;
+    if (!tab.agentViewport) return;
+    tab.agentViewport = null;
+    tab.agentViewportSize = null;
+    tab.agentViewportAwaitsPanel = false;
+    tab.viewportScale = 1;
+    if (tab.background) enterBackgroundSize(tab);
+    else if (!tab.view.webContents.isDestroyed()) {
+      placeOnScreenView(tab);
+      const cdp = tab.view.webContents.debugger;
+      queueBrowserTabEmulation(tab, "release agent browser viewport", async (isCurrent, isOwned) => {
+        if (tab.background || tab.agentViewport || !cdp.isAttached()) return;
+        try {
+          for (const { method, params } of [
+            { method: "Emulation.setTouchEmulationEnabled", params: { enabled: false } },
+            { method: "Emulation.setUserAgentOverride", params: { userAgent: "" } },
+            ...foregroundTabEmulationCommands(),
+          ]) {
+            if (!isCurrent() || tab.background || tab.agentViewport) return;
+            await cdp.sendCommand(method, params);
+          }
+        } finally {
+          if (isOwned() && !tab.background && !tab.agentViewport) detachTabDebugger(tab);
+        }
+      });
+      if (wasMobile && keepPersonSize && tab.view.webContents.getURL()) tab.view.webContents.reload();
+    }
+    sendBrowserState();
+  }
+
+  /**
+   * Undo every emulation the background or the agent sets, then detach, for a
+   * foreground tab whose renderer came back after updates were skipped.
+   */
+  function clearLeftoverEmulation(tab) {
+    const cdp = tab.view.webContents.debugger;
+    queueBrowserTabEmulation(tab, "clear leftover browser tab emulation", async (isCurrent, isOwned) => {
+      if (tab.background || tab.agentViewport || !cdp.isAttached()) return;
+      try {
+        for (const { method, params } of [
+          { method: "Emulation.setTouchEmulationEnabled", params: { enabled: false } },
+          { method: "Emulation.setUserAgentOverride", params: { userAgent: "" } },
+          ...foregroundTabEmulationCommands(),
+        ]) {
+          if (!isCurrent() || tab.background || tab.agentViewport) return;
+          await cdp.sendCommand(method, params);
+        }
+      } finally {
+        if (isOwned() && !tab.background && !tab.agentViewport) detachTabDebugger(tab);
       }
     });
   }
 
-  /** Re-evaluate every tab after the on-screen conversation changed. */
-  function applySurfacing() {
-    for (const tab of browserTabs.values()) {
-      if (registry.surfacingFor(tab.tabId) === "background") enterBackgroundMode(tab);
-      else exitBackgroundMode(tab);
+  /** A background tab's view and emulation follow its current viewport. */
+  function enterBackgroundSize(tab) {
+    const viewport = tab.agentViewport ? tab.agentViewportSize : BACKGROUND_TAB_VIEWPORT;
+    tab.view.setBounds({ x: 0, y: 0, width: viewport.width, height: viewport.height });
+    if (tab.domReady) {
+      if (!tab.agentViewport) {
+        const cdp = tab.view.webContents.debugger;
+        queueBrowserTabEmulation(tab, "clear agent device emulation", async () => {
+          if (!tab.background || !cdp.isAttached()) return;
+          await cdp.sendCommand("Emulation.setTouchEmulationEnabled", { enabled: false });
+          await cdp.sendCommand("Emulation.setUserAgentOverride", { userAgent: "" });
+        });
+      }
+      emulateBackgroundTab(tab);
     }
-    releaseEmptyBackgroundWindow();
+  }
+
+  /** Size the on-screen tab's native view: the whole panel, or its fitted agent viewport. */
+  function placeOnScreenView(tab) {
+    const host = viewHost();
+    if (!lastBrowserBounds || !host || !host.contentView.children.includes(tab.view)) return;
+    tab.view.setBounds(agentViewportPlacement(tab)?.bounds ?? lastBrowserBounds);
+  }
+
+  /** The agent's screenshot at the full emulated resolution, not the scaled pixels on screen. */
+  async function captureAgentViewport(tab, viewport) {
+    const cdp = tab.view.webContents.debugger;
+    if (!tab.agentViewport || !cdp.isAttached()) return null;
+    try {
+      await tab.emulation;
+      const { data } = await cdp.sendCommand("Page.captureScreenshot", { format: "png" });
+      return nativeImage.createFromBuffer(Buffer.from(data, "base64")).resize({ width: viewport.width, height: viewport.height }).toPNG({ scaleFactor: 1 });
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -1321,55 +1866,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     if (!["hidden", "floating", "side", "fullscreen"].includes(mode)) return false;
     const sessionId = normalizeSessionId(input.sessionId);
     browserPresentation = sessionId === registry.visibleSessionId() ? { sessionId, mode } : null;
-    if (mode !== "floating" && !browserViewVisible) {
-      const tab = getBrowserTab();
-      if (tab && backgroundWindow?.contentView.children.includes(tab.view) && !tab.background) detachBrowserView(tab.view);
-      releaseEmptyBackgroundWindow();
-    }
     return browserPresentation !== null;
-  }
-
-  // A small preview of the visible conversation's on-screen tab for the
-  // floating browser card. Never for a background conversation, a page the
-  // person controls (it may hold sign-in details) or a hidden error page.
-  async function captureBrowserThumbnail(tabId) {
-    const id = typeof tabId === "string" ? tabId : null;
-    const tab = id ? getBrowserTab(id) : null;
-    if (!tab || tab.view.webContents.isDestroyed()) return null;
-    const owner = id ? registry.ownerOf(id) : null;
-    const revision = tab.thumbnailRevision;
-    const url = tab.view.webContents.getURL();
-    const usable = () => {
-      const mainWindow = window();
-      return getBrowserTab(id) === tab && !tab.view.webContents.isDestroyed() && tab.thumbnailRevision === revision
-        && tab.view.webContents.getURL() === url && !tab.view.webContents.isLoadingMainFrame() && !tab.suspending && !tab.background
-        && registry.ownerOf(id) === owner && owner === registry.visibleSessionId() && registry.onScreenTabId() === id
-        && tab.browserTask?.status !== "paused" && !showsErrorPage(tab)
-        && !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized();
-    };
-    if (!usable()) return null;
-    // A detached WebContentsView has no compositor surface. Keep the selected
-    // floating page painting in the existing never-shown host, at its last
-    // viewport, without placing a native page over the conversation.
-    if (!browserViewVisible && browserPresentation?.mode === "floating") {
-      const host = backgroundBrowserWindow();
-      if (!host.contentView.children.includes(tab.view)) {
-        const bounds = tab.view.getBounds();
-        detachBrowserView(tab.view);
-        host.contentView.addChildView(tab.view);
-        tab.view.setBounds({ x: 0, y: 0, width: bounds.width || 800, height: bounds.height || 600 });
-      }
-    }
-    const image = await tab.view.webContents.capturePage(undefined, { stayHidden: true });
-    if (!usable() || image.isEmpty()) return null;
-    const size = image.getSize();
-    if (size.width <= 0 || size.height <= 0) return null;
-    const scale = Math.min(1, 480 / size.width, 300 / size.height);
-    const width = Math.max(1, Math.floor(size.width * scale));
-    const height = Math.max(1, Math.floor(size.height * scale));
-    const jpeg = image.resize({ width, height, quality: "good" }).toJPEG(60);
-    if (jpeg.byteLength > 512 * 1024) return null;
-    return { tabId: id, url, dataUrl: `data:image/jpeg;base64,${jpeg.toString("base64")}`, width, height, capturedAt: Date.now() };
   }
 
   function setVisibleSession(sessionId) {
@@ -1379,14 +1876,13 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     browserPresentation = null;
     shortcutFocus = null;
     hideBrowserView();
-    applySurfacing();
     sendBrowserState();
     return next;
   }
 
-  function mainWindowZoomFactor() {
+  function viewHostZoomFactor() {
     try {
-      const factor = window()?.webContents.getZoomFactor();
+      const factor = viewHost()?.webContents.getZoomFactor();
       return Number.isFinite(factor) && factor > 0 ? factor : 1;
     } catch {
       return 1;
@@ -1396,17 +1892,17 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
   function invalidateBrowserBounds() {
     lastBrowserBounds = null;
     lastBrowserZoomFactor = null;
-    detachIdleBrowserViews();
+    placeOffscreenBrowserViews();
     return false;
   }
 
   function clampBrowserBounds(bounds) {
-    const mainWindow = window();
-    if (!mainWindow || mainWindow.isDestroyed()) return null;
+    const host = viewHost();
+    if (!host || host.isDestroyed()) return null;
     const right = bounds.x + bounds.width;
     const bottom = bounds.y + bounds.height;
     if (![bounds.x, bounds.y, right, bottom].every(Number.isFinite)) return null;
-    const [width, height] = mainWindow.getContentSize();
+    const [width, height] = host.getContentSize();
     const x = Math.max(0, bounds.x);
     const y = Math.max(0, bounds.y);
     const clippedRight = Math.min(width, right);
@@ -1415,12 +1911,17 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     return { x, y, width: clippedRight - x, height: clippedBottom - y };
   }
 
-  function acceptBrowserBounds(bounds) {
+  /** `target` names the window that measured these bounds: "window" for the popped-out browser. */
+  function acceptBrowserBounds(bounds, target) {
     if (!bounds || ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite)
       || bounds.width <= 0 || bounds.height <= 0) return invalidateBrowserBounds();
-    const currentZoom = mainWindowZoomFactor();
-    // Unstamped callers retain the existing CSS-pixel IPC contract.
-    const zoom = bounds.zoomFactor === undefined ? currentZoom : bounds.zoomFactor;
+    const popOut = target === "window";
+    if (popOut && (!popOutWindow || popOutWindow.isDestroyed())) return invalidateBrowserBounds();
+    pageInPopOut = popOut;
+    const currentZoom = viewHostZoomFactor();
+    // Unstamped callers retain the existing CSS-pixel IPC contract. The stamp
+    // is the app window's zoom; the popped-out window has its own.
+    const zoom = popOut || bounds.zoomFactor === undefined ? currentZoom : bounds.zoomFactor;
     if (!Number.isFinite(zoom) || zoom <= 0 || Math.abs(zoom - currentZoom) > 1e-6) return invalidateBrowserBounds();
     // Round edges (not width/height) so the far edge has no sub-pixel seam.
     const x = Math.round(bounds.x * zoom);
@@ -1452,7 +1953,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     const tab = tabForView(view);
     if (!tab?.domReady || tab.background || tab.suspending) return;
     const cdp = webContents.debugger;
-    queueBrowserTabEmulation(tab, "reset browser viewport emulation", async (isCurrent) => {
+    queueBrowserTabEmulation(tab, "reset browser viewport emulation", async (isCurrent, isOwned) => {
       if (tab.background || tab.suspending || cdp.isAttached()) return;
       cdp.attach("1.3");
       try {
@@ -1465,22 +1966,29 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
         if (!isCurrent() || tab.background || tab.suspending) return;
         await cdp.sendCommand("Emulation.clearDeviceMetricsOverride");
       } finally {
-        if (isCurrent() && !tab.background && cdp.isAttached()) cdp.detach();
+        if (isOwned() && !tab.background) detachTabDebugger(tab);
       }
     });
   }
 
-  /** Detach every view that is neither on screen nor a background presence. */
-  function detachIdleBrowserViews(keepView = null) {
+  // Selecting a conversation can precede its panel by several frames, or the
+  // panel can stay closed. A detached agent page stops painting and leaves
+  // captureScreenshot pending, blocking every subsequent action on that tab.
+  function placeOffscreenBrowserViews(keepView = null) {
     for (const tab of browserTabs.values()) {
-      if (tab.view !== keepView && !tab.background) detachBrowserView(tab.view);
+      if (tab.view === keepView) continue;
+      if (tab.agentTurn || registry.surfacingFor(tab.tabId) === "background") enterBackgroundMode(tab);
+      else if (tab.background) exitBackgroundMode(tab);
+      else detachBrowserView(tab.view);
+      updateTabActivity(tab);
     }
+    releaseEmptyBackgroundWindow();
   }
 
   function attachActiveBrowserView() {
-    const mainWindow = window();
-    if (!mainWindow || !browserViewVisible) return;
-    if (!lastBrowserBounds || lastBrowserZoomFactor !== mainWindowZoomFactor()) {
+    const host = viewHost();
+    if (!host || !browserViewVisible) return;
+    if (!lastBrowserBounds || lastBrowserZoomFactor !== viewHostZoomFactor()) {
       invalidateBrowserBounds();
       sendToRenderer("openwork:browser:bounds-invalidated");
       return;
@@ -1498,15 +2006,31 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       sendToRenderer("openwork:browser:bounds-invalidated");
     }
     const tab = getBrowserTab();
-    if (!tab) { detachIdleBrowserViews(); return; }
+    if (!tab) {
+      placeOffscreenBrowserViews();
+      const id = registry.onScreenTabId();
+      if (suspendedTabs.get(id)?.automatic) runDetachedTask("restore idle browser tab", () => resumeLookup(id));
+      return;
+    }
+    wakeTab(tab, true);
     exitBackgroundMode(tab);
     tab.view.setVisible(!showsErrorPage(tab));
-    detachIdleBrowserViews(tab.view);
-    // Size before attaching so a restored view never flashes at stale bounds.
-    tab.view.setBounds(lastBrowserBounds);
-    if (!mainWindow.contentView.children.includes(tab.view)) {
-      mainWindow.contentView.addChildView(tab.view);
+    placeOffscreenBrowserViews(tab.view);
+    // A `panel` page the agent took while it was off screen lays out at the
+    // panel's size once, rather than being drawn scaled for the whole turn.
+    const adopted = tab.agentViewportAwaitsPanel;
+    if (adopted) {
+      tab.agentViewportSize = lockedAgentViewport(tab.agentViewport, lastBrowserBounds);
+      tab.agentViewportAwaitsPanel = false;
     }
+    // Size before attaching so a restored view never flashes at stale bounds.
+    tab.view.setBounds(agentViewportPlacement(tab)?.bounds ?? lastBrowserBounds);
+    if (!host.contentView.children.includes(tab.view)) {
+      // The same view moves between windows, so the page keeps its document.
+      detachBrowserView(tab.view);
+      host.contentView.addChildView(tab.view);
+    }
+    if (tab.agentViewport && (adopted || agentViewportPlacement(tab)?.scale !== tab.viewportScale)) emulateAgentViewport(tab);
   }
 
   function selectBrowserTab(tabId) {
@@ -1514,23 +2038,21 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     if (!tab) throw new Error(`Unknown browser tab: ${tabId}`);
     if (tab.suspending) throw new Error("Browser tab is suspending.");
     hideContextMenu();
-    const previousView = getActiveBrowserView();
     registry.select(tabId);
-    if (registry.surfacingFor(tabId) === "foreground") {
-      if (previousView && previousView !== tab.view && !tabForView(previousView)?.background) {
-        detachBrowserView(previousView);
-      }
-      attachActiveBrowserView();
-    }
+    if (registry.surfacingFor(tabId) === "foreground") attachActiveBrowserView();
     sendBrowserState();
     return tab;
   }
 
-  function closeBrowserTab(tabId = registry.onScreenTabId(), preserve = false, reason = undefined) {
+  function closeBrowserTab(tabId = registry.onScreenTabId(), preserve = false, reason = undefined, { deferNativeClose = false } = {}) {
     const tab = getBrowserTab(tabId);
     if (!registry.has(tabId)) return null;
     taskHost.invalidate(tabId, { closed: true, reason });
     phonePasskeys.tabClosed(tabId);
+    if (tab) { clearIdleTimer(tab); cancelMemoryTimer(tab); }
+    // A closed, destroyed or suspended tab sends nothing more for a secret.
+    secrets?.tabClosed(tabId);
+    if (tab && secretInterception) runDetachedTask("end secret interception for a closed tab", () => secretInterception.release(tab));
     if (!preserve) suspendedTabs.delete(tabId);
     if (menuRequest?.tabId === tabId) hideContextMenu();
     const wasOnScreen = registry.onScreenTabId() === tabId;
@@ -1555,9 +2077,13 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     if (removed && !removed.ownerHasTabs) {
       sendToRenderer("openwork:browser:panel-closed", { ownerSessionId: removed.tab.ownerSessionId });
     }
-    try {
-      if (tab && !tab.view.webContents.isDestroyed()) tab.view.webContents.close({ waitForBeforeUnload: false });
-    } catch { /* already destroyed */ }
+    const closeContents = () => {
+      try {
+        if (tab && !tab.view.webContents.isDestroyed()) tab.view.webContents.close({ waitForBeforeUnload: false });
+      } catch { /* already destroyed */ }
+    };
+    if (deferNativeClose) setImmediate(closeContents);
+    else closeContents();
     releaseEmptyBackgroundWindow();
     sendBrowserState();
     return tabId;
@@ -1566,7 +2092,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
   function isFocusedBrowserTab(tab) {
     return browserViewVisible && registry.onScreenTabId() === tab.tabId
       && !tab.view.webContents.isDestroyed() && tab.view.webContents.isFocused()
-      && tab.view.getVisible() && window()?.contentView.children.includes(tab.view);
+      && tab.view.getVisible() && viewHost()?.contentView.children.includes(tab.view);
   }
 
   function hasBrowserShortcutFocus() {
@@ -1637,11 +2163,13 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
 
   function focusBrowserShortcutTarget() {
     const tab = getBrowserTab();
-    if (tab && shortcutFocus?.tabId === tab.tabId && browserViewVisible && tab.view.getVisible() && window()?.contentView.children.includes(tab.view)) tab.view.webContents.focus();
+    if (tab && shortcutFocus?.tabId === tab.tabId && browserViewVisible && tab.view.getVisible() && viewHost()?.contentView.children.includes(tab.view)) tab.view.webContents.focus();
     else window()?.webContents.focus();
   }
 
   function closeFocusedBrowserTab(host = window()) {
+    // In the popped-out browser Close means the tab, wherever focus is, as in any browser.
+    if (host && host === popOutWindow) return closeUserBrowserTab() !== null;
     if (host !== window() || !hasBrowserShortcutFocus()) return false;
     if (shortcutFocus.tabId) closeUserBrowserTab(shortcutFocus.tabId);
     focusBrowserShortcutTarget();
@@ -1672,10 +2200,10 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     host.webContents.on("did-navigate", () => {
       // Only a committed main-frame document replaces the container. A started
       // navigation may be canceled and rerouted to the browser by the host.
-      if (host === window()) hideBrowserView();
+      if (host === window()) closePresentedBrowser();
     });
     host.webContents.on("render-process-gone", () => {
-      if (host === window()) hideBrowserView();
+      if (host === window()) closePresentedBrowser();
     });
   }
 
@@ -1704,7 +2232,12 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     });
     if (response !== 1) return null;
     check();
-    suspendedTabs.set(tabId, { ...browserTabToPanelTab(tabId, tab), status: "suspended", canGoBack: false, canGoForward: false });
+    return suspendPage(tab, false);
+  }
+
+  function suspendPage(tab, automatic) {
+    const { tabId } = tab;
+    suspendedTabs.set(tabId, { ...browserTabToPanelTab(tabId, tab), automatic, status: "suspended", canGoBack: false, canGoForward: false });
     tab.suspending = true;
     sendBrowserState();
     return new Promise((resolve, reject) => {
@@ -1724,6 +2257,16 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     });
   }
 
+  function resumeLookup(id) {
+    const pending = restoringLookups.get(id);
+    if (pending) return pending;
+    const live = browserTabs.get(id);
+    if (live) return Promise.resolve(live);
+    const restore = restoreBrowserTab(id).then(({ tab }) => tab).finally(() => restoringLookups.delete(id));
+    restoringLookups.set(id, restore);
+    return restore;
+  }
+
   // Known live contents can identify their target without replacing the document
   // with a marker. Task protection is held by the page until explicit release.
   async function restoreBrowserTab(tabId, protect = false) {
@@ -1732,10 +2275,16 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     if (live?.suspending || live?.operation) throw new Error("Browser tab is busy.");
     if (!live && !saved) throw new Error("Unknown browser tab.");
     const tab = live ?? createBrowserTab("about:blank", {
-      initializeBlank: false, ownerSessionId: registry.ownerOf(tabId), restoreTabId: tabId, automationProtected: protect,
+      initializeBlank: false, ownerSessionId: registry.ownerOf(tabId), restoreTabId: tabId, automationProtected: protect || saved.automationProtected,
+      select: !saved?.automatic,
     });
+    if (!live && saved.automatic) {
+      tab.lookupUrl = saved.url;
+      tab.restoringLookup = true;
+    }
     const wasProtected = tab.automationProtected;
     tab.operation = true;
+    wakeTab(tab);
     if (protect) tab.automationProtected = true;
     sendBrowserState();
     try {
@@ -1765,24 +2314,30 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
           if (!targetInfo?.targetId) throw new Error("Could not resolve built-in browser CDP target.");
           handle = {
             provider: "builtin", browser_url: cdpBrowserUrl(), target_id: targetInfo.targetId,
-            tab_id: tabId, url: tab.view.webContents.getURL(), owner_session_id: registry.ownerOf(tabId),
+            tab_id: tabId, url: pageText(tab.view.webContents.getURL()), owner_session_id: registry.ownerOf(tabId),
             visible: registry.surfacingFor(tabId) === "foreground",
           };
         } finally {
-          if (!attached && !tab.view.webContents.isDestroyed() && cdp.isAttached()) cdp.detach();
+          if (!attached && !tab.view.webContents.isDestroyed()) detachTabDebugger(tab);
         }
       }
       if (browserTabs.get(tabId) !== tab) throw new Error("Browser tab was closed.");
+      if (protect) { tab.lookupUrl = null; tab.externalCdpControl = true; }
       suspendedTabs.delete(tabId);
       return { tab, handle };
     } catch (error) {
       if (browserTabs.get(tabId) === tab) {
-        if (!live) closeBrowserTab(tabId, true);
+        if (!live) {
+          saved.automatic = false;
+          closeBrowserTab(tabId, true);
+        }
         else tab.automationProtected = wasProtected;
       }
       throw error;
     } finally {
+      tab.restoringLookup = false;
       tab.operation = false;
+      updateTabActivity(tab);
       sendBrowserState();
     }
   }
@@ -1807,6 +2362,8 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       .filter((tab) => tab.ownerSessionId === ownerSessionId)
       .map((tab) => tab.tabId);
     for (const tabId of closedTabIds) closeBrowserTab(tabId);
+    // The app closes a conversation's tabs when that conversation is deleted: its secrets go with it.
+    secrets?.clearSession(ownerSessionId);
     return closedTabIds;
   }
 
@@ -1822,13 +2379,14 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
   }
 
   /**
-   * Attach the browser view to the main window.
+   * Attach the browser view to the window that shows it.
    * @param {object} bounds — { x, y, width, height }
    * @param {object} [opts]
    * @param {string | null} [opts.sessionId] - the conversation whose panel is showing
+   * @param {string} [opts.target] - "window" when the popped-out browser measured `bounds`
    */
-  function attachBrowserView(bounds, { sessionId } = {}) {
-    if (!window() || !acceptBrowserBounds(bounds)) return false;
+  function attachBrowserView(bounds, { sessionId, target } = {}) {
+    if (!window() || !acceptBrowserBounds(bounds, target)) return false;
     browserViewVisible = true;
     if (sessionId !== undefined) {
       const previous = registry.visibleSessionId();
@@ -1836,7 +2394,6 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
         browserPresentation = null;
         shortcutFocus = null;
         hideContextMenu();
-        applySurfacing();
       }
     }
     const view = getActiveBrowserView();
@@ -1855,9 +2412,52 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
     phonePasskeys.refresh();
   }
 
+  // A new thread's first message makes it a conversation. Its pages go with it
+  // and stay on screen, so nothing leaves the window or reloads on the way.
+  function claimDraftTabs(sessionId) {
+    const onScreen = registry.visibleSessionId() === DRAFT_OWNER_KEY;
+    registry.reassignOwner(DRAFT_OWNER_KEY, sessionId);
+    if (onScreen) registry.setVisibleSession(sessionId);
+    closedTabs = closedTabs.map((entry) => (entry.ownerSessionId === DRAFT_OWNER_KEY ? { ...entry, ownerSessionId: sessionId } : entry));
+    if (shortcutFocus?.ownerSessionId === DRAFT_OWNER_KEY) shortcutFocus = null;
+    sendBrowserState();
+    return true;
+  }
+
+  /** The app's renderer draws the popped-out window, so it cannot outlive that document. */
+  function closePresentedBrowser() {
+    hideBrowserView();
+    if (popOutWindow && !popOutWindow.isDestroyed()) popOutWindow.close();
+  }
+
+  /** The renderer just opened the browser's own window; the page moves in once it reports bounds. */
+  function adoptPopOutWindow(child) {
+    popOutWindow = child;
+    // Follow the window's edge during a drag; the renderer's measurement catches up.
+    child.on("resize", () => {
+      const tab = getBrowserTab();
+      if (!pageInPopOut || popOutWindow !== child || !lastBrowserBounds || !tab) return;
+      const [width, height] = child.getContentSize();
+      lastBrowserBounds = { ...lastBrowserBounds, width: width - lastBrowserBounds.x, height: height - lastBrowserBounds.y };
+      placeOnScreenView(tab);
+    });
+    child.once("close", () => {
+      if (popOutWindow !== child) return;
+      // Closing a window would take its views with it; every page lives on.
+      for (const { view } of browserTabs.values()) {
+        if (child.contentView.children.includes(view)) child.contentView.removeChildView(view);
+      }
+      popOutWindow = null;
+      if (!pageInPopOut) return;
+      pageInPopOut = false;
+      hideBrowserView(true);
+    });
+    sendToRenderer("openwork:browser:bounds-invalidated");
+  }
+
   function destroyBrowserView() {
     linkChoiceRequest?.finish(null);
-    hideBrowserView();
+    closePresentedBrowser();
     browserPresentation = null;
     menuShowSerial += 1;
     closeAllBrowserTabs();
@@ -1885,15 +2485,17 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       if (!contents || event.sender !== contents || event.senderFrame !== contents.mainFrame) throw new Error("Use the browser toolbar to navigate.");
       const tabId = registry.onScreenTabId();
       if (tabId && registry.ownerOf(tabId) !== registry.visibleSessionId()) throw new Error("Select this conversation first.");
+      const tab = getBrowserTab(tabId);
+      if (tab) { tab.agentTab = null; tab.lookupUrl = null; }
       taskHost.manualNavigation(tabId);
     }
     function isMainRenderer(event) {
       const contents = window()?.webContents;
       return !!contents && event.sender === contents && event.senderFrame === contents.mainFrame;
     }
-    ipcMain.handle("openwork:browser:show", (event, bounds, sessionId) => {
+    ipcMain.handle("openwork:browser:show", (event, bounds, sessionId, target) => {
       if (!isMainRenderer(event)) return false;
-      return attachBrowserView(bounds, sessionId === undefined ? {} : { sessionId: normalizeSessionId(sessionId) });
+      return attachBrowserView(bounds, { target, ...(sessionId === undefined ? {} : { sessionId: normalizeSessionId(sessionId) }) });
     });
     ipcMain.handle("openwork:browser:hide", (event, options) => {
       if (!isMainRenderer(event)) return false;
@@ -1903,13 +2505,20 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       if (!isMainRenderer(event)) return false;
       return setVisibleSession(normalizeSessionId(sessionId));
     });
+    ipcMain.handle("openwork:browser:claimDraftTabs", (event, sessionId) => {
+      const owner = normalizeSessionId(sessionId);
+      if (!isMainRenderer(event) || !owner) return false;
+      return claimDraftTabs(owner);
+    });
     ipcMain.handle("openwork:browser:presentation", (event, input) => {
       if (!isMainRenderer(event)) return false;
       return setBrowserPresentation(input);
     });
-    ipcMain.handle("openwork:browser:thumbnail", (event, tabId) => {
-      if (!isMainRenderer(event)) return null;
-      return captureBrowserThumbnail(tabId);
+    ipcMain.handle("openwork:browser:focusWindow", (event) => {
+      if (!isMainRenderer(event) || !popOutWindow || popOutWindow.isDestroyed()) return false;
+      popOutWindow.show();
+      popOutWindow.focus();
+      return true;
     });
     ipcMain.handle("openwork:browser:openUrl", (_event, url, provider, options) => (
       openBrowserUrlForAutomation(url, provider, {
@@ -1921,7 +2530,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       getActiveWebContents(); // Reject navigation while suspension is pending.
       const view = getActiveBrowserView()
         ?? createBrowserTab("about:blank", { select: true, ownerSessionId: registry.visibleSessionId() }).view;
-      runDetachedTask("navigate browser tab", () => view.webContents.loadURL(normalizeBrowserUrl(url)));
+      runDetachedTask("navigate browser tab", () => loadForPerson(view, normalizeBrowserUrl(url)));
     });
     ipcMain.handle("openwork:browser:back", (event) => {
       authorizeManualNavigation(event);
@@ -1943,23 +2552,23 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
         webContents?.reload();
       }
     });
-    ipcMain.handle("openwork:browser:bounds", (event, bounds) => {
-      if (!isMainRenderer(event) || !acceptBrowserBounds(bounds)) return false;
+    ipcMain.handle("openwork:browser:bounds", (event, bounds, target) => {
+      if (!isMainRenderer(event) || !acceptBrowserBounds(bounds, target)) return false;
       attachActiveBrowserView();
       return true;
     });
     ipcMain.handle("openwork:browser:state", () => ({
       ...browserStatePayload(),
       nativeViews: browserNativeViews(),
-      tabLimit: MAX_BROWSER_TABS,
       backgroundWindowCount: Number(Boolean(backgroundWindow && !backgroundWindow.isDestroyed())),
       backgroundWindowVisible: Boolean(backgroundWindow && !backgroundWindow.isDestroyed() && backgroundWindow.isVisible()),
+      popOutAboveOthers: Boolean(popOutWindow && !popOutWindow.isDestroyed() && popOutWindow.isAlwaysOnTop()),
       visibleWindowCount: BrowserWindow.getAllWindows().filter((host) => host.isVisible()).length,
     }));
     ipcMain.handle("openwork:browser:createTab", (_event, url, sessionId) => {
       const target = typeof url === "string" && url.trim() ? url : BROWSER_NEW_TAB_URL;
       const ownerSessionId = sessionId === undefined ? registry.visibleSessionId() : normalizeSessionId(sessionId);
-      const tab = createBrowserTab(target, { select: true, ownerSessionId });
+      const tab = createBrowserTab(target, { select: true, ownerSessionId, forPerson: true });
       return { tabId: tab.tabId };
     });
     ipcMain.handle("openwork:browser:closeTab", (_event, tabId) => closeUserBrowserTab(tabId == null ? undefined : String(tabId)));
@@ -1972,25 +2581,24 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       requireTabOwner(tabId, sessionId);
       const tab = browserTabs.get(tabId);
       if (tab?.operation || tab?.suspending) throw new Error("Browser tab is busy.");
-      if (tab) tab.automationProtected = false;
+      if (tab) {
+        tab.automationProtected = false;
+        tab.externalCdpControl = false;
+        updateTabActivity(tab);
+      }
       sendBrowserState();
       return { tabId, released: true };
     });
     ipcMain.handle("openwork:browser:closeSessionTabs", (_event, sessionId) => closeSessionBrowserTabs(sessionId));
     ipcMain.handle("openwork:browser:selectTab", async (_event, tabId) => {
       const id = String(tabId ?? "");
-      if (!browserTabs.has(id) && suspendedTabs.has(id)) await restoreBrowserTab(id);
+      if (suspendedTabs.get(id)?.automatic) await resumeLookup(id);
+      else if (!browserTabs.has(id) && suspendedTabs.has(id)) await restoreBrowserTab(id);
       const tab = selectBrowserTab(id);
       resetViewportEmulation(tab.view);
       return tab.tabId;
     });
     ipcMain.handle("openwork:browser:reorderTabs", (_event, tabIds) => reorderBrowserTabs(tabIds));
-    ipcMain.handle("openwork:browser:taskControl", (event, tabId, action) => {
-      if (event.sender !== window()?.webContents || event.senderFrame !== window()?.webContents.mainFrame || !getBrowserTab(tabId) || registry.ownerOf(tabId) !== registry.visibleSessionId()) throw new Error("Select this conversation first.");
-      if (action === "resume") taskHost.resume(tabId);
-      else if (action === "pause") taskHost.pause(tabId);
-      else throw new Error("Unsupported browser control.");
-    });
     ipcMain.handle("openwork:webmcp:frame-policy", (event) => {
       const tab = [...browserTabs.values()].find((candidate) => candidate.view.webContents === event.sender);
       if (!tab || !event.senderFrame) {
@@ -2024,6 +2632,13 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       }
       return false;
     });
+    ipcMain.handle("openwork:browser:throttleIdle", (event, enabled, memorySaver) => {
+      if (!isMainRenderer(event)) return false;
+      throttleIdle = enabled === true;
+      saveMemory = memorySaver === true;
+      for (const tab of browserTabs.values()) updateTabActivity(tab);
+      return throttleIdle;
+    });
     ipcMain.handle("openwork:browser:setControlEnabled", (event, enabled) => {
       if (event.sender !== window()?.webContents || event.senderFrame !== window()?.webContents.mainFrame) return false;
       browserControlEnabled = enabled === true;
@@ -2031,8 +2646,42 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
       return browserControlEnabled;
     });
     ipcMain.handle("openwork:browser:setPhonePasskeysEnabled", (event, enabled) => {
-      if (event.sender !== window()?.webContents || event.senderFrame !== window()?.webContents.mainFrame) return false;
+      if (!isMainRenderer(event)) return false;
       return phonePasskeys.setEnabled(enabled === true);
+    });
+    ipcMain.handle("openwork:browser:setTabPageSize", async (event, tabId, key) => {
+      const tab = typeof tabId === "string" ? browserTabs.get(tabId) : null;
+      if (!isMainRenderer(event) || !tab || typeof key !== "string" || !Object.hasOwn(AGENT_VIEWPORTS, key)) return false;
+      await setTabPageSize(tab, key, "person");
+      return true;
+    });
+    // The agent stepped back for the person, who then wrote to it again: that
+    // message hands the conversation's tabs back, so the new turn can use them.
+    ipcMain.handle("openwork:browser:startAgentTurn", (event, sessionId) => {
+      const owner = normalizeSessionId(sessionId);
+      if (!isMainRenderer(event) || !owner || !browserControlEnabled) return false;
+      const tabs = registry.tabsFor(owner);
+      for (const item of tabs) {
+        const tab = browserTabs.get(item.tabId);
+        if (tab) tab.releaseViewportWhenIdle = false;
+      }
+      const paused = tabs.find((item) => taskHost.stateFor(item.tabId).status === "paused");
+      if (!paused) return false;
+      taskHost.resume(paused.tabId);
+      return true;
+    });
+    ipcMain.handle("openwork:browser:endAgentTurn", (event, sessionId) => {
+      const owner = normalizeSessionId(sessionId);
+      if (!isMainRenderer(event) || !owner) return false;
+      for (const item of registry.tabsFor(owner)) {
+        const tab = browserTabs.get(item.tabId);
+        if (!tab) continue;
+        // Session status can settle before the last load or screenshot.
+        // Keep the view painting until that request returns the tab.
+        if (taskHost.stateFor(item.tabId).controller) tab.releaseViewportWhenIdle = true;
+        else finishBrowserTurn(tab);
+      }
+      return true;
     });
     ipcMain.handle("openwork:browser:tabContextMenu", (_event, tabId, point) => showBrowserTabContextMenu(tabId, point));
     ipcMain.handle("openwork:browser:chooseLinkDestination", (event, id, destination) => {
@@ -2116,13 +2765,13 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, che
   }
 
   return {
+    liveTabCount: () => browserTabs.size,
+    adoptPopOutWindow,
     closeFocusedBrowserTab,
     registerWindowShortcuts,
     destroy: destroyBrowserView,
     isMainWindowAllowedNavigation,
     browserTask: (args, options) => taskHost.request(args, options),
-    listWebMcpTools: (args, options) => taskHost.request({ sessionId: args?.sessionId, operation: "site_tools", args }, options),
-    executeWebMcpTool: (args, options) => taskHost.request({ sessionId: args?.sessionId, operation: "site_tool", args }, options),
     registerIpc,
     routeBlockedMainWindowNavigation,
   };

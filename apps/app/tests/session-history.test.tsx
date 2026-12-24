@@ -13,7 +13,7 @@ import { flushSessionScrollState, readPersistedSessionScrollState, sessionScroll
 import { getReactQueryClient } from "../src/react-app/infra/query-client";
 import { __applySessionSyncEventForTest, __createWorkspaceSessionSyncForTest, applySessionRevert, applySessionUnrevert, seedSessionState, sessionHistoryCredential, sessionMetadataKey, snapshotKey, trackWorkspaceSessionSync, transcriptKey } from "../src/react-app/domains/session/sync/session-sync";
 import type { OpencodeEvent } from "../src/app/types";
-import { deriveRenderedSessionMessages, type LatestSessionHistory } from "../src/react-app/domains/session/surface/session-render-state";
+import { applyHistorySourceChanges, deriveRenderedSessionMessages, type LatestSessionHistory } from "../src/react-app/domains/session/surface/session-render-state";
 import { snapshotToUIMessages } from "../src/react-app/domains/session/sync/usechat-adapter";
 import { resolveForkBoundaryId } from "../src/react-app/domains/session/sync/transcript-reconcile";
 import { resolveAdmissionOutcome } from "../src/react-app/domains/session/surface/session-admission-outcome";
@@ -28,6 +28,14 @@ Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 const frames = new Map<number, FrameRequestCallback>();
 const cleanups: (() => Promise<void>)[] = [];
 let frameId = 0;
+
+test("a late inbox delivery stays above the reply without rolling back streamed text", () => {
+  const reply: UIMessage = { id: "reply", role: "assistant", parts: [] };
+  const streamed: UIMessage = { ...reply, parts: [{ type: "text", text: "Done" }] };
+  const prompt: UIMessage = { id: "prompt", role: "user", parts: [{ type: "text", text: "Go" }] };
+  const result = applyHistorySourceChanges({ messages: [streamed], source: [reply] }, [prompt, reply]);
+  expect(result.messages).toEqual([prompt, streamed]);
+});
 
 beforeEach(() => {
   Reflect.deleteProperty(globalThis, "__owReactQueryClient");
@@ -108,7 +116,7 @@ function fixture(navigation = false) {
     const top = useRef(0);
     const scroll = useSessionScrollController({
       selectedSessionId: owner, geometryOwner: owner, submittedMessageId: null,
-      historyReady: opening.pages.ready, windowReady: opening.pages.ready && !opening.pages.anchorPending,
+      historyReady: opening.pages.ready || opening.previewing, windowReady: opening.pages.ready && !opening.pages.anchorPending,
       historyComplete: opening.complete, historyPages: opening.pages,
       renderedMessages: opening.pageMessages, containerRef, contentRef,
     });
@@ -269,6 +277,112 @@ function visibleIds(view: ReturnType<typeof fixture>) {
   return [...view.host.querySelectorAll("[data-message-id]")].map((message) => message.getAttribute("data-message-id"));
 }
 
+describe("recent thread viewport", () => {
+  async function leave(view: ReturnType<typeof fixture>, initial = page(["cached"], null, "older"), delay = 2_001) {
+    await view.render();
+    await view.resolve(0, initial);
+    await view.render("b");
+    await act(async () => { jest.advanceTimersByTime(delay); });
+  }
+
+  test("return paints immediately without reseeding or using the preview for sends", async () => {
+    const view = fixture();
+    await leave(view);
+    const transcript = view.client.getQueryState(view.input().transcriptQueryKey);
+    await view.render();
+    expect(visibleIds(view)).toEqual(["cached"]);
+    expect(view.client.getQueryState(view.input().transcriptQueryKey)?.dataUpdateCount).toBe(transcript?.dataUpdateCount);
+    expect(view.reads).toHaveLength(3);
+    const send = view.readSendHistory({ revealLatest: true });
+    await view.resolveLatest(0, snapshot("a", "Latest", ["fresh"]));
+    expect((await send).map((item) => item.info.id)).toEqual(["fresh"]);
+    await view.resolve(2, page(["cached", "fresh"], null, "older"));
+    expect(visibleIds(view)).toEqual(["cached", "fresh"]);
+  });
+
+  test("return to the latest manual anchor displays only the matching page", async () => {
+    const view = fixture();
+    await leave(view);
+    const store = useSessionScrollStore.getState();
+    store.setManualScroll("a", 300, null, { messageId: "cached", offset: -12 });
+    store.setGeometry("a", { owner: "a", scrollHeight: 700, viewportWidth: 400, before: 0, after: 0,
+      messageIds: ["cached"], page: { before: null, limit: 24, lineage: [null] } });
+    await view.render();
+    expect(visibleIds(view)).toEqual(["cached"]);
+    await act(async () => view.reads[2].reject(Object.assign(new Error("Denied"), { status: 403 })));
+    await settle();
+    expect(visibleIds(view)).toEqual([]);
+  });
+
+  for (const reason of ["archived", "expiry", "size", "credential", "owner", "source", "deleted", "revert", "invalidated"]) {
+    test(`rejects an unsafe or ineligible viewport after ${reason}`, async () => {
+      const view = fixture();
+      const initial = page(["cached"], null, "older");
+      if (reason === "archived") initial.session.time.archived = 1;
+      if (reason === "size") initial.messages[0].parts[0] = { ...initial.messages[0].parts[0], type: "text", text: "x".repeat(600_000) };
+      await leave(view, initial, reason === "expiry" ? 15_001 : 2_001);
+      const { metadataQueryKey, transcriptQueryKey, snapshotQueryKey } = view.input();
+      if (reason === "source") view.client.setQueryData(transcriptQueryKey, [{ id: "other", role: "user", parts: [] }]);
+      if (reason === "deleted") view.client.removeQueries({ queryKey: transcriptQueryKey, exact: true });
+      if (reason === "revert") view.client.setQueryData(metadataQueryKey, { revert: { messageID: "cached" } });
+      if (reason === "invalidated") await view.client.invalidateQueries({ queryKey: snapshotQueryKey, refetchType: "none" });
+      await view.render("a", reason === "credential" ? "other" : undefined, reason === "owner" ? "replacement" : "a");
+      expect(visibleIds(view)).toEqual([]);
+    });
+  }
+
+  test("a manual return keeps its exact offset and saved cursor before and after validation", async () => {
+    const view = fixture(true);
+    await leave(view, page(["first", "anchor", "tail"], null, "older"));
+    const store = useSessionScrollStore.getState();
+    const key = sessionScrollKey("a", "a");
+    store.setManualScroll(key, 312, null, { messageId: "anchor", offset: -12 });
+    store.setGeometry(key, { owner: "a", scrollHeight: 900, viewportWidth: 500, before: 0, after: 0,
+      messageIds: ["anchor"], page: { before: null, limit: 24, lineage: [null] } });
+    await view.render();
+    const viewport = view.host.querySelector("[data-thread-scroll]");
+    expect(viewport?.scrollTop).toBe(312);
+    expect(useSessionScrollStore.getState().sessions[key]?.geometry?.page?.before).toBeNull();
+    await view.resolve(2, page(["first", "anchor", "tail", "added"], null, "older"));
+    expect(viewport?.scrollTop).toBe(312);
+  });
+
+  test("a sticky preview follows a new message from the background refresh", async () => {
+    const view = fixture(true);
+    await leave(view, page(["first", "tail"], null, "older"));
+    await view.render();
+    const viewport = view.host.querySelector("[data-thread-scroll]");
+    expect(viewport?.scrollTop).toBe(400);
+    await view.resolve(2, page(["first", "tail", "added"], null, "older"));
+    expect(viewport?.scrollTop).toBe(700);
+  });
+
+  test("revoking the runtime prevents a completed page from previewing after reauthorization", async () => {
+    const view = fixture();
+    const options = view.input("a", "credential", "a", "runtime");
+    const owners = [{ owner: "runtime", authToken: "credential" }];
+    await view.renderRuntimeOwners(owners, [options]);
+    await view.resolve(0, page(["cached"], null, "older"));
+    await view.renderRuntimeOwners([], []);
+    await act(async () => { jest.advanceTimersByTime(2_001); });
+    await view.renderRuntimeOwners(owners, [options]);
+    expect(visibleIds(view)).toEqual([]);
+  });
+
+  test("only the last five conversations can preview", async () => {
+    const view = fixture();
+    for (const id of ["a", "b", "c", "d", "e", "f"]) {
+      await view.render(id);
+      await view.resolve(view.reads.length - 1, page([id], null, "older", id));
+    }
+    await act(async () => { jest.advanceTimersByTime(2_001); });
+    await view.render("a");
+    expect(visibleIds(view)).toEqual([]);
+    await view.render("b");
+    expect(visibleIds(view)).toEqual(["b"]);
+  });
+});
+
 describe("explicit navigation cancels saved-page recovery", () => {
   function saveAnchor(before: string | null = null, owner = "a") {
     const store = useSessionScrollStore.getState();
@@ -276,6 +390,109 @@ describe("explicit navigation cancels saved-page recovery", () => {
     store.setGeometry(owner, { owner, scrollHeight: 1000, viewportWidth: 500, before: 0, after: 300,
       messageIds: ["saved-anchor"], page: { before, limit: 24, lineage: before ? [null, before] : [null] } });
   }
+
+  test("returning to the saved page keeps the anchor visible through delayed revalidation", async () => {
+    saveAnchor("middle");
+    const view = fixture();
+    await view.render();
+    await view.resolve(0, page(["before", "saved-anchor"], "middle", "older"));
+    await view.render("b");
+    await view.render("c");
+    await act(async () => { jest.advanceTimersByTime(2_001); });
+    await view.render("a");
+    expect(view.reads[3].window).toEqual({ limit: 24, before: "middle" });
+    expect(visibleIds(view)).toEqual(["before", "saved-anchor"]);
+    await act(async () => { jest.advanceTimersByTime(2_000); });
+    expect(visibleIds(view)).toEqual(["before", "saved-anchor"]);
+    await view.resolve(3, page(["corrected", "saved-anchor"], "middle", "older"));
+    expect(visibleIds(view)).toEqual(["corrected", "saved-anchor"]);
+    expect(view.pages.hasNewer).toBe(true);
+    expect(view.pages.pageForAnchor("saved-anchor")?.lineage).toEqual([null, "middle"]);
+  });
+
+  test("the first return to a page loaded by scrolling reuses only the matching saved window", async () => {
+    const view = fixture();
+    await view.render();
+    await view.resolve(0, page(["latest"], null, "middle"));
+    const older = await demand(view, "older");
+    await view.resolve(1, page(["before", "saved-anchor"], "middle", "older"));
+    await older.settled;
+    await view.render("b");
+    // Model gcTime: 0 for the unmounted pane independently of scheduler timing.
+    view.client.removeQueries({ type: "inactive", predicate: ({ queryKey }) => queryKey.at(-1) === "pages" });
+    saveAnchor("middle");
+    await view.render("a");
+    expect(view.reads[3].window).toEqual({ limit: 24, before: "middle" });
+    expect(visibleIds(view)).toEqual(["before", "saved-anchor"]);
+    expect(view.pages.hasNewer).toBe(true);
+    await view.resolve(3, page(["before", "saved-anchor", "after"], "middle", "older"));
+    expect(visibleIds(view)).toEqual(["before", "saved-anchor", "after"]);
+  });
+
+  test("revalidating a cached middle page cannot cancel an explicit jump to latest", async () => {
+    saveAnchor("middle");
+    const view = fixture();
+    await view.render();
+    await view.resolve(0, page(["saved-anchor"], "middle", "older"));
+    await view.render("b");
+    await act(async () => { jest.advanceTimersByTime(2_001); });
+    await view.render("a");
+    expect(visibleIds(view)).toEqual(["saved-anchor"]);
+    const jump = await demand(view, "latest");
+    expect(view.reads[3].window).toEqual({ limit: 24 });
+    await view.resolve(2, page(["saved-anchor", "update"], "middle", "older"));
+    expect(view.reads[3].signal.aborted).toBe(false);
+    await view.resolve(3, page(["latest"], null, "middle"));
+    await jump.settled;
+    expect(visibleIds(view)).toEqual(["latest"]);
+    expect(view.pages.hasNewer).toBe(false);
+  });
+
+  test("an old saved-page refresh cannot swallow a failed jump's retry", async () => {
+    saveAnchor("middle");
+    const view = fixture();
+    await view.render();
+    await view.resolve(0, page(["saved-anchor"], "middle", "older"));
+    await view.render("b");
+    await act(async () => { jest.advanceTimersByTime(2_001); });
+    await view.render("a");
+    const jump = await demand(view, "latest");
+    await view.resolve(2, page(["saved-anchor", "update"], "middle", "older"));
+    await act(async () => view.reads[3].reject(new Error("Offline")));
+    await jump.settled;
+    expect(view.pages.failed).toBe(true);
+    await act(async () => { void view.pages.retry(); });
+    expect(view.reads[4].window).toEqual({ limit: 24 });
+    await view.resolve(4, page(["latest"], null, "middle"));
+    expect(visibleIds(view)).toEqual(["latest"]);
+  });
+
+  test("denied revalidation cannot keep a cached reading page on screen", async () => {
+    saveAnchor("middle");
+    const view = fixture();
+    await view.render();
+    await view.resolve(0, page(["saved-anchor"], "middle", "older"));
+    await view.render("b");
+    await act(async () => { jest.advanceTimersByTime(2_001); });
+    await view.render("a");
+    expect(visibleIds(view)).toEqual(["saved-anchor"]);
+    await act(async () => view.reads[2].reject(Object.assign(new Error("Access denied"), { status: 403 })));
+    await settle();
+    expect(view.openingError?.message).toBe("Access denied");
+    expect(visibleIds(view)).toEqual([]);
+  });
+
+  test("a different credential cannot preview the same thread and cursor", async () => {
+    saveAnchor("middle");
+    const view = fixture();
+    await view.render("a", "first");
+    await view.resolve(0, page(["saved-anchor"], "middle", "older"));
+    await view.render("b");
+    await view.render("a", "replacement");
+    expect(visibleIds(view)).toEqual([]);
+    await view.resolve(2, page(["from-other-runtime"], "middle", null));
+    expect(visibleIds(view)).toEqual(["from-other-runtime"]);
+  });
 
   test.each(["scrollToBottom", "jumpToLatest"])("%s does not restart an abandoned older anchor after latest replaces its IDs", async (action) => {
     saveAnchor("middle");
@@ -1641,6 +1858,7 @@ describe("opening a thread", () => {
     await paint();
     expect(view.reads).toHaveLength(1);
     expect(view.host.querySelector("[data-thread-loading]")).toBeNull();
+    expect(view.host.querySelector("[data-thread-skeleton]")).toBeNull();
     expect(view.host.querySelector("[data-thread-placeholder]")?.getAttribute("style")).toBe(geometry);
     const retry = view.host.querySelector("button");
     expect(retry?.type).toBe("button");
@@ -1706,6 +1924,66 @@ describe("opening a thread", () => {
     expect(view.host.textContent).toContain("Fresh preview");
   });
 
+  test("switching intent aborts the previous row before pressing the new one and reuses its request on click", async () => {
+    const { createSessionPrefetchIntent } = await import("../src/react-app/domains/session/surface/session-history");
+    const intent = createSessionPrefetchIntent();
+    const view = fixture();
+    const a = () => prefetchOpeningSessionHistory(view.client, view.input("a"));
+    const b = () => prefetchOpeningSessionHistory(view.client, view.input("b"));
+    intent.request(a);
+    jest.advanceTimersByTime(65);
+    intent.request(b, true);
+    expect(view.reads.map(read => [read.owner, read.signal.aborted])).toEqual([["a", true], ["b", false]]);
+    intent.cancel(a);
+    intent.commit(b);
+    intent.scroll();
+    await view.render("b");
+    expect(view.reads).toHaveLength(2);
+    expect(view.reads[1].signal.aborted).toBe(false);
+    await view.resolve(0, "Wrong opening");
+    await view.resolve(1, "Correct opening");
+    expect(view.host.textContent).not.toContain("Wrong opening");
+    expect(view.host.textContent).toContain("Correct opening");
+  });
+
+  test("only the last deliberate hover after scrolling preloads and a click adopts it", async () => {
+    const { createSessionPrefetchIntent } = await import("../src/react-app/domains/session/surface/session-history");
+    const intent = createSessionPrefetchIntent();
+    const view = fixture();
+    for (const id of ["a", "b", "c"]) {
+      intent.scroll();
+      intent.request(() => prefetchOpeningSessionHistory(view.client, view.input(id)));
+      jest.advanceTimersByTime(75);
+      expect(view.reads).toHaveLength(0);
+    }
+    const target = () => prefetchOpeningSessionHistory(view.client, view.input("d"));
+    intent.request(target);
+    jest.advanceTimersByTime(64);
+    expect(view.reads).toHaveLength(0);
+    jest.advanceTimersByTime(386);
+    expect(view.reads.map(read => read.owner)).toEqual(["d"]);
+    intent.request(target, true);
+    intent.commit(target);
+    await view.render("d");
+    expect(view.reads).toHaveLength(1);
+    expect(view.reads[0].signal.aborted).toBe(false);
+    await view.resolve(0, "Settled row");
+    expect(view.host.textContent).toContain("Settled row");
+  });
+
+  test("a delayed release cannot cancel a later intent for the same conversation", async () => {
+    const view = fixture();
+    const first = prefetchOpeningSessionHistory(view.client, view.input());
+    first?.();
+    expect(view.reads[0].signal.aborted).toBe(true);
+    const next = prefetchOpeningSessionHistory(view.client, view.input());
+    expect(view.reads).toHaveLength(2);
+    first?.();
+    expect(view.reads[1].signal.aborted).toBe(false);
+    next?.();
+    expect(view.reads[1].signal.aborted).toBe(true);
+  });
+
   test("prefetch and click fence credentials and owners without putting credentials in keys", async () => {
     const view = fixture();
     const original = view.input("a", "credential-old");
@@ -1740,9 +2018,16 @@ describe("opening a thread", () => {
     const cancel = mock();
     const prefetch = mock(() => cancel);
     const replacement = mock(() => cancel);
+    const { createSessionPrefetchIntent } = await import("../src/react-app/domains/session/surface/session-history");
+    const scope = createSessionPrefetchIntent();
     let commit = () => {};
     function Intent({ hover, focus, callback }: { hover: boolean; focus: boolean; callback: typeof prefetch }) {
-      commit = useSessionPrefetchIntent(hover || focus, callback);
+      commit = useSessionPrefetchIntent(callback, scope);
+      const active = hover || focus;
+      useEffect(() => {
+        if (active) scope.request(callback);
+        else scope.cancel(callback);
+      }, [active, callback]);
       return null;
     }
     const render = async (hover: boolean, focus = false, callback = prefetch) => {
@@ -1753,12 +2038,12 @@ describe("opening a thread", () => {
     await render(false);
     for (let row = 0; row < 5; row++) {
       await render(true);
-      await advance(249);
+      await advance(64);
       await render(false);
     }
     expect(prefetch).not.toHaveBeenCalled();
     await render(false, true);
-    await advance(250);
+    await advance(65);
     expect(prefetch).toHaveBeenCalledTimes(1);
     await render(true, true);
     await render(true, false);
@@ -1766,17 +2051,17 @@ describe("opening a thread", () => {
     await render(false);
     expect(cancel).toHaveBeenCalledTimes(1);
     await render(true);
-    await advance(100);
+    await advance(25);
     await render(true, false, replacement);
-    await advance(150);
+    await advance(40);
     expect(replacement).not.toHaveBeenCalled();
-    await advance(100);
+    await advance(25);
     expect(replacement).toHaveBeenCalledTimes(1);
     commit();
     await render(false, false, replacement);
     expect(cancel).toHaveBeenCalledTimes(1); // Click owns the in-flight query now.
     await render(false, true, replacement);
-    await advance(250);
+    await advance(65);
     await cleanups.pop()?.();
     expect(cancel).toHaveBeenCalledTimes(2);
   });
@@ -2070,6 +2355,23 @@ describe("opening a thread", () => {
     expect("snapshot" in outcome ? outcome.snapshot.session.title : outcome.error).toBe("Complete history for the send");
   });
 
+  test("switching shows a silent message skeleton immediately without carrying over the previous conversation", async () => {
+    const view = fixture();
+    await view.render();
+    await view.resolve(0, snapshot("a", "Previous conversation", ["private message"]));
+    expect(view.host.textContent).toContain("Previous conversation");
+    await view.render("b");
+    const skeleton = view.host.querySelector("[data-thread-scroll] [data-thread-skeleton]");
+    expect(skeleton).not.toBeNull();
+    expect(skeleton?.closest('[aria-hidden="true"]')).not.toBeNull();
+    expect(skeleton?.textContent).toBe("");
+    expect(view.host.textContent).not.toContain("Previous conversation");
+    expect(view.host.querySelector("[data-message-id], [data-thread-loading-visual]")).toBeNull();
+    await view.resolve(1, snapshot("b", "Destination conversation", ["first message"]));
+    expect(view.host.textContent).toContain("Destination conversation");
+    expect(view.host.querySelector("[data-thread-skeleton], [data-thread-loading-visual]")).toBeNull();
+  });
+
   test("announces immediately, reveals fast content without a spinner, and stages the uncapped read", async () => {
     const view = fixture();
     await view.render();
@@ -2091,6 +2393,8 @@ describe("opening a thread", () => {
     expect(view.host.querySelector('[data-thread-scroll] [data-thread-history-status]')).toBeNull();
     expect(view.host.querySelector('[data-thread-history-status]')?.classList.contains("absolute")).toBe(false);
     expect(view.host.querySelector('[data-thread-history-status]')?.classList.contains("shrink-0")).toBe(true);
+    // A read in flight takes no row, so the thread keeps its size while it loads.
+    expect(view.host.querySelector('[data-thread-history-status]')?.classList.contains("h-0")).toBe(true);
     expect(view.host.textContent).toContain("Latest messages");
     await view.resolve(1, "Complete history");
     expect(view.host.textContent).toContain("Complete history");
@@ -2166,6 +2470,7 @@ describe("opening a thread", () => {
     await view.render();
     expect(view.reads[0].window).toEqual({ messageIds: ["before", "reading", "after"] });
     expect(view.host.querySelector('[data-thread-loading]')?.getAttribute("style")).toContain("3968px");
+    expect(view.host.querySelector("[data-thread-skeleton]")?.closest(".sticky")).toBeTruthy();
     await act(async () => { jest.advanceTimersByTime(149); });
     expect(view.host.querySelector('[data-thread-loading-visual]')).toBeNull();
     await act(async () => { jest.advanceTimersByTime(1); });

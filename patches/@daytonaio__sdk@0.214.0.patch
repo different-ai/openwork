@@ -1,0 +1,38 @@
+diff --git a/cjs/ObjectStorage.js b/cjs/ObjectStorage.js
+--- a/cjs/ObjectStorage.js
++++ b/cjs/ObjectStorage.js
+@@ -181,14 +181,12 @@
+                 portable: true,
+                 gzip: false,
+             }, [normalizedArchiveBasePath]);
+-            const pass = new stream.PassThrough();
+-            tarStream.pipe(pass);
+             const uploader = new lib_storage_1.Upload({
+                 client: this.s3Client,
+                 params: {
+                     Bucket: this.bucketName,
+                     Key: s3Key,
+-                    Body: pass,
++                    Body: stream.Readable.fromWeb(tarStream),
+                 },
+             });
+             await uploader.done();
+diff --git a/esm/ObjectStorage.js b/esm/ObjectStorage.js
+--- a/esm/ObjectStorage.js
++++ b/esm/ObjectStorage.js
+@@ -178,14 +178,12 @@
+                 portable: true,
+                 gzip: false,
+             }, [normalizedArchiveBasePath]);
+-            const pass = new stream.PassThrough();
+-            tarStream.pipe(pass);
+             const uploader = new Upload({
+                 client: this.s3Client,
+                 params: {
+                     Bucket: this.bucketName,
+                     Key: s3Key,
+-                    Body: pass,
++                    Body: stream.Readable.fromWeb(tarStream),
+                 },
+             });
+             await uploader.done();

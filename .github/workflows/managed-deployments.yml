@@ -1,10 +1,14 @@
 name: Managed Deployments
 
+# Not on PRs (only the quick check runs there): dev pushes that change the
+# installers or their Terraform, and manual runs.
 on:
-  pull_request:
+  push:
+    branches: [dev]
     paths:
       - "infra/managed-deployments/**"
       - "infra/terraform/modules/openwork-aws-ecs/**"
+      - "infra/terraform/modules/openwork-gcp-cloud-run/**"
       - "packages/managed-deployments/**"
   workflow_dispatch:
     inputs:
@@ -61,7 +65,7 @@ jobs:
           RELEASE_PROVIDER: ${{ inputs.provider }}
         run: node infra/managed-deployments/tools/build-release.mjs "$RELEASE_PROVIDER" "$RELEASE_VERSION" "dist/managed-deployments/$RELEASE_PROVIDER"
       - name: Retain installer for operator publication
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: managed-deployment-${{ inputs.provider }}-installer
           path: dist/managed-deployments/${{ inputs.provider }}/

@@ -56,6 +56,7 @@ Tailwind 4 requires Safari 16.4+, Chrome 111+, or Firefox 128+; see the
 
 - `DEN_API_BASE` (server-only): upstream API base used by server-side health/readiness and compatibility auth proxy routes. Required outside local dev wrappers.
 - `DEN_API_PUBLIC_URL` (server/runtime): browser-reachable Den API origin handed to clients by `/api/runtime-config` and used as the `Location` of the legacy `/api/den/*` 307 redirect. Set it whenever `DEN_API_BASE` is a container-internal URL; when unset, the redirect falls back to `DEN_API_BASE`, then `api.<web host>`.
+- `DEN_WEB_CLIENT_IP_SECRET` (server-only, 32+ characters): on Vercel, Den Web signs the address Vercel saw for each person onto requests it forwards to Den API, so sign-ins and rate limits use the person's address instead of Vercel's. Set the same value on Den API; unset sends nothing.
 - `DEN_AUTH_ORIGIN` (server-only): Origin header sent to Better Auth endpoints when the browser request does not include one. Required outside local dev wrappers.
 - `DEN_WEB_PUBLIC_ORIGIN` (server/runtime): public origin used for metadata.
 - `DEN_WEB_OPENWORK_WEB_URL` (runtime): URL opened by the dashboard Web tab.
@@ -76,6 +77,7 @@ Tailwind 4 requires Safari 16.4+, Chrome 111+, or Firefox 128+; see the
 
 - `none`: no SDK initializes; den-web runtime logs are structured JSON on stdout.
 - `otel`: server-only OpenTelemetry. The Next instrumentation starts the NodeSDK only when `NEXT_RUNTIME=nodejs` and exports traces, metrics, and logs over OTLP HTTP/protobuf (`*-otlp-proto` exporters). Configure with standard `OTEL_EXPORTER_OTLP_ENDPOINT`, per-signal endpoint/protocol/exporter vars, `OTEL_TRACES_SAMPLER` / `OTEL_TRACES_SAMPLER_ARG`, and optional `OTEL_SERVICE_NAME` (defaults to `den-web`).
+- When metrics export is enabled, den-web reports `openwork.den_web.process.memory` in bytes (RSS, used heap, and total heap) and `openwork.den_web.process.uptime` in seconds, per Node.js process. Set `OTEL_METRIC_EXPORT_INTERVAL` in milliseconds to change the default 60-second export interval. These are runtime metrics, not request or browser metrics.
 - `sentry`: intended Vercel backend. Set server `SENTRY_DSN`; optional `SENTRY_TRACES_SAMPLE_RATE`, `SENTRY_ENVIRONMENT`, `SENTRY_RELEASE`, and `SENTRY_DIST` tune runtime events. Browser Sentry is explicit at build time with `NEXT_PUBLIC_DEN_OBSERVABILITY_BACKEND=sentry` and `NEXT_PUBLIC_SENTRY_DSN`; `NEXT_PUBLIC_DEN_OBSERVABILITY_BACKEND=otel` disables browser collection because OTEL is server-only.
 
 Direct OTLP shutdown/flush for stock `next start` and Vercel deployments is operational best-effort because the platform owns process shutdown timing. Sentry remains the recommended backend for Vercel-hosted Den Web.

@@ -5,7 +5,6 @@ import {
   renderRestoreMarkerExistsCommand,
   type OpenWorkBootstrapConfig,
   type OpenWorkCheckpointConfig,
-  type OpenWorkDocumentsEditorConfig,
 } from "../bootstrap/openwork-runtime"
 import { runtimeProviderErrorCode } from "@openwork/sandbox"
 import type {
@@ -36,6 +35,12 @@ export type ProvisionInput = {
   hostToken: string
   clientToken: string
   activityToken: string
+  machine?: ProvisionMachine
+}
+
+export type ProvisionMachine = {
+  image?: ImageRef
+  resources?: SandboxResources
 }
 
 export type ProvisionedInstance = {
@@ -64,28 +69,19 @@ export type CloudRuntimeOrchestratorConfig = {
   publicEndpoint: boolean
   lifecycle: SandboxLifecyclePolicy
   resources: SandboxResources
-  /** Requested endpoint lifetime; the provider may cap it. */
   endpointTtlSeconds: number
-  /** Stop handing out an endpoint this long before it expires. */
   endpointRefreshLeadMs: number
   createTimeoutMs: number
   stopTimeoutMs: number
   destroyTimeoutMs: number
   healthcheckTimeoutMs: number
   pollIntervalMs: number
-  /** Bound for the best-effort checkpoint flush before a running instance is stopped for recovery. */
   stopFlushTimeoutMs?: number
   activityHeartbeatUrl: (workerId: string) => string
-  /** Start the image's document editor beside the server; absent leaves it off. */
-  documentsEditor?: OpenWorkDocumentsEditorConfig
   bootstrap: {
     cloudComputerDisplay?: string
     imageDescription: string
     rebuildHint: string
-    /** Resolve afresh for every process start, including wakes and checkpoint restores. */
-    enginePolicy?: (workerId: string) => Promise<{
-      engineV2ForceUpgrade: boolean
-    }>
   }
 }
 
@@ -112,7 +108,6 @@ export interface CloudRuntimeOrchestrator {
   currentImageVersion(): string | null
   instanceName(input: InstanceNameInput): string
   provision(input: ProvisionInput): Promise<ProvisionedInstance>
-  /** Throws `instance_missing` when there is nothing to wake; callers fall back to `provision`. */
   wake(input: ProvisionInput): Promise<ProvisionedInstance>
   stop(workerId: string): Promise<StopInstanceResult>
   deprovision(workerId: string): Promise<void>
@@ -120,7 +115,6 @@ export interface CloudRuntimeOrchestrator {
   inspect(workerId: string): Promise<RuntimeInstanceInspection | null>
   recordActivity(workerId: string): Promise<void>
   refreshEndpoint(workerId: string): Promise<RuntimeInstanceRecord | null>
-  /** A fresh signed endpoint for another port on the live instance; not stored. */
   portEndpoint(workerId: string, port: number, ttlSeconds: number): Promise<{ url: string; expiresAt: Date | null } | null>
   getRecord(workerId: string): Promise<RuntimeInstanceRecord | null>
 }
@@ -162,6 +156,14 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
     return currentImage()?.version ?? null
   }
 
+  function imageFor(input: ProvisionInput) {
+    return input.machine?.image ?? currentImage()
+  }
+
+  function imageVersionFor(input: ProvisionInput) {
+    return imageFor(input)?.version ?? null
+  }
+
   function endpointTtlSeconds() {
     return Math.max(1, Math.min(config.endpointTtlSeconds, maxEndpointTtlSeconds))
   }
@@ -198,8 +200,6 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
       cloudComputerDisplay: config.bootstrap.cloudComputerDisplay,
       imageDescription: config.bootstrap.imageDescription,
       rebuildHint: config.bootstrap.rebuildHint,
-      ...(config.documentsEditor ? { documentsEditor: config.documentsEditor } : {}),
-      ...await config.bootstrap.enginePolicy?.(input.workerId),
     }
   }
 
@@ -227,8 +227,8 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
     return {
       workerId: input.workerId,
       idempotencyKey: name,
-      image: currentImage(),
-      resources: config.resources,
+      image: imageFor(input),
+      resources: input.machine?.resources ?? config.resources,
       labels: labels(input.workerId),
       env: {
         DEN_WORKER_ID: input.workerId,
@@ -245,7 +245,7 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
     return currentInstanceName(config.instanceNamePrefix, input, currentImageVersion())
   }
 
-  function provisioned(url: string, region: string | null, imageVersion: string | null | undefined = currentImageVersion()): ProvisionedInstance {
+  function provisioned(input: ProvisionInput, url: string, region: string | null, imageVersion: string | null | undefined = imageVersionFor(input)): ProvisionedInstance {
     return {
       provider: provider.id,
       url,
@@ -317,7 +317,6 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
           return
         }
       } catch {
-        // ignore transient startup failures
       }
 
       try {
@@ -379,7 +378,7 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
   async function startOnInstance(context: WakeContext, sessionId: string): Promise<ProvisionedInstance> {
     const started = await startProcess(context.input, context.handle, sessionId)
     await persist(context.input, context.handle, started, context.workspaceVolumeId, context.dataVolumeId)
-    return provisioned(started.endpointUrl, context.handle.region, context.imageVersion)
+    return provisioned(context.input, started.endpointUrl, context.handle.region, context.imageVersion)
   }
 
   async function waitForStartToSettle(handle: SandboxHandle) {
@@ -437,12 +436,6 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
     throw lastError ?? new CloudRuntimeError("instance_start_failed", `Instance ${describeHandle(handle)} start failed`)
   }
 
-  /**
-   * Save whatever the instance still has on disk before it is stopped. The
-   * periodic flush runs every few minutes, so a stop without this can lose that
-   * much session and workspace state. Best effort and bounded: a dead or wedged
-   * instance must not delay its own recovery.
-   */
   async function flushBeforeStop(workerId: string, handle: SandboxHandle) {
     try {
       const exec = await provider.exec(handle, {
@@ -462,12 +455,8 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
 
   async function wakeExisting(context: WakeContext): Promise<ProvisionedInstance> {
     let handle = context.handle
-    // A resolve can arrive while the provider is still finishing pause.
     const canResumeMemory = ["stopped", "stopping"].includes(handle.state) && Boolean(provider.blocks?.pause) && provider.describe().memorySnapshotRestore
     if (handle.state === "running") {
-      // A failed health probe means an already-running OpenWork process cannot be
-      // trusted. Restart the instance before launching a new process so recovery
-      // cannot leave two servers competing for the same port and state files.
       await flushBeforeStop(context.input.workerId, handle)
       await provider.stop(handle, { timeoutMs: config.stopTimeoutMs })
       handle = await provider.inspect(handle)
@@ -483,17 +472,15 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
         const checks = await Promise.all([
           fetchImpl(`${baseUrl}/health`, { redirect: "error", signal: AbortSignal.timeout(healthRequestTimeoutMs) }),
           fetchImpl(`${baseUrl}/whoami`, { redirect: "error", headers: { Authorization: `Bearer ${context.input.clientToken}` }, signal: AbortSignal.timeout(healthRequestTimeoutMs) }),
-          // Host-only probe, with no bearer fallback. A token rotated while the
-          // VM slept must reach the live server before clients reconnect.
           fetchImpl(`${baseUrl}/tokens`, { redirect: "error", headers: { "x-openwork-host-token": context.input.hostToken }, signal: AbortSignal.timeout(healthRequestTimeoutMs) }),
         ])
         healthy = checks.every(response => response.ok)
         for (const response of checks) void response.body?.cancel().catch(() => {})
-      } catch { /* Cold stopped VMs have no process to resume. Bootstrap below. */ }
+      } catch {}
       if (healthy) {
         const resumed = { endpointUrl: endpoint.url, endpointExpiresAt: endpointSafeUntil(endpoint.expiresAt, issuedAtMs, ttlSeconds) }
         await persist(context.input, handle, resumed, context.workspaceVolumeId, context.dataVolumeId)
-        return provisioned(resumed.endpointUrl, handle.region, context.imageVersion)
+        return provisioned(context.input, resumed.endpointUrl, handle.region, context.imageVersion)
       }
     }
 
@@ -538,7 +525,11 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
 
     try {
       replacement = await provider.create(
-        instanceSpec(input.provisionInput, input.replacementName ?? instanceName(input.provisionInput), input.volume),
+        instanceSpec(
+          input.provisionInput,
+          input.replacementName ?? currentInstanceName(config.instanceNamePrefix, input.provisionInput, imageVersionFor(input.provisionInput)),
+          input.volume,
+        ),
         { timeoutMs: config.createTimeoutMs },
       )
       const started = await startProcess(
@@ -553,7 +544,7 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
 
       await persist(input.provisionInput, replacement, started, input.volume.id, input.volume.id)
       await provider.destroy(input.oldHandle, { timeoutMs: config.destroyTimeoutMs })
-      return provisioned(started.endpointUrl, replacement.region)
+      return provisioned(input.provisionInput, started.endpointUrl, replacement.region)
     } catch (error) {
       if (replacement) {
         await provider.destroy(replacement, { timeoutMs: config.destroyTimeoutMs }).catch((destroyError) => {
@@ -564,7 +555,6 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
       logger.warn("instance recycle failed; waking existing instance", { worker_id: input.provisionInput.workerId, error })
       return wakeExisting({
         input: input.provisionInput,
-        // A failed wake may have started the old instance since this handle was read.
         handle: await provider.inspect(input.oldHandle),
         workspaceVolumeId: input.oldWorkspaceVolumeId,
         dataVolumeId: input.oldDataVolumeId,
@@ -578,7 +568,7 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
   }
 
   async function provision(input: ProvisionInput): Promise<ProvisionedInstance> {
-    const version = currentImageVersion()
+    const version = imageVersionFor(input)
     const name = currentInstanceName(config.instanceNamePrefix, input, version)
     const volume = await sharedVolume()
     const existing = await findOwnedInstance(input, version)
@@ -609,8 +599,8 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
     }
   }
 
-  function shouldRecycle(workerImageVersion: string | null, handle: SandboxHandle) {
-    const imageVersion = currentImageVersion()
+  function shouldRecycle(input: ProvisionInput, workerImageVersion: string | null, handle: SandboxHandle) {
+    const imageVersion = imageVersionFor(input)
     return Boolean(imageVersion && workerImageVersion !== imageVersion && handle.state === "stopped")
   }
 
@@ -641,7 +631,7 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
     const workerImageVersion = await store.getWorkerImageVersion(input.workerId)
     const handle = await requireLiveHandle(record)
 
-    if (shouldRecycle(workerImageVersion, handle)) {
+    if (shouldRecycle(input, workerImageVersion, handle)) {
       const volume = await sharedVolume()
       if (await checkpointExists(input.workerId, volume)) {
         return recycle({
@@ -683,14 +673,12 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
         oldWorkspaceVolumeId: record.storage.workspaceVolumeId,
         oldDataVolumeId: record.storage.dataVolumeId,
         oldImageVersion: workerImageVersion,
-        replacementName: recoveryInstanceName(config.instanceNamePrefix, input, currentImageVersion(), randomSuffix()),
+        replacementName: recoveryInstanceName(config.instanceNamePrefix, input, imageVersionFor(input), randomSuffix()),
         requireRestoreMarker: hasCheckpoint,
       })
     }
   }
 
-  // This preserves customer data: deprovision erases workers/<id>/, while stop
-  // must not destroy the instance, erase data, or touch volumes.
   async function stop(workerId: string): Promise<StopInstanceResult> {
     const record = await store.get(workerId)
     if (!record) {
@@ -761,8 +749,6 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
     if (!activity) return
     const record = await store.get(workerId)
     if (!record) return
-    // Preview requests do not refresh Daytona's idle timer. Only actual work
-    // heartbeats reach this path; a dormant or paused instance stays asleep.
     const handle = await provider.get(record.sandbox)
     if (handle?.state === "running") await activity(handle, { timeoutMs: 5_000 })
   }
@@ -810,12 +796,13 @@ export function createCloudRuntimeOrchestrator(deps: CloudRuntimeOrchestratorDep
       } catch (error) {
         logger.warn("failed to destroy instance", { worker_id: workerId, instance: record.sandbox.ref, error })
       }
-
-      await eraseWorkerData(workerId)
-      return
     }
 
-    const orphans = await provider.list({ labels: labels(workerId) })
+    const orphans = await provider.list({ labels: labels(workerId) }).catch((error: unknown) => {
+      if (!record) throw error
+      logger.warn("failed to list additional worker instances", { worker_id: workerId, error })
+      return []
+    })
     for (const orphan of orphans) {
       await provider.destroy(orphan, { timeoutMs: config.destroyTimeoutMs }).catch((error) => {
         logger.warn("failed to destroy instance", { worker_id: workerId, instance: orphan.ref.ref, error })

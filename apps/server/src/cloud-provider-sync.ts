@@ -2,6 +2,14 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { GatewayAuthorizationRequest, GatewayDesktopOauthStartResponse, GatewayUsableModel } from "@openwork/types/den/gateway";
 import { CLOUD_MODEL_CONFIG_VERSION } from "@openwork/types/cloud-model-fast";
+import { composeMemberPromptText, memberPromptsSchema } from "@openwork/types/den/prompts";
+import {
+  AUTO_ROUTER_PRODUCT_NAME,
+  AUTO_ROUTER_PROVIDER_ID,
+  autoRouterModelName,
+  autoRouterConnectSchema,
+  type AutoRouterConnect,
+} from "@openwork/types/den/auto-router";
 
 import { enginePoolForConfig, rolloverOutcomeApplied, type RolloverOutcome } from "./engine-pool.js";
 import type { EnvService } from "./env-file.js";
@@ -20,6 +28,7 @@ import {
   readRuntimeOpencodeConfig,
   runtimeProviderMap,
   writeGlobalRuntimeOpencodeConfig,
+  writeManagedPrompt,
   writeRuntimeOpencodeConfig,
 } from "./runtime-opencode-config-store.js";
 import type { ServerConfig } from "./types.js";
@@ -49,7 +58,6 @@ export function gatewayAuthorizationUrl(raw: unknown, session: CloudProviderDenS
 }
 
 export type CloudProviderDenSession = {
-  /** Resolved Den API base URL, including any required `/api/den` prefix. */
   baseUrl: string;
   token: string;
   orgId: string;
@@ -73,33 +81,20 @@ export type CloudProviderSyncStatusProvider = {
   modelConfigVersion: number;
 };
 
-/**
- * A Den-granted provider the sync pass could NOT materialize. Skips used to be
- * silent (the provider simply never appeared in `providers`); every skip now
- * names itself with a machine-readable reason so a dropped provider is
- * diagnosable from `GET /cloud-provider-sync/status` alone.
- */
 export type CloudProviderSyncSkippedProvider = {
   cloudProviderId: string;
   providerId: string;
+  sourceProviderId?: string;
   name: string;
-  /**
-   * Why materialization skipped this provider (e.g. declared env vars but no
-   * credential to fill them). Gateway providers report Den's credentialStatus
-   * verbatim when it is not "ready".
-   */
   reason: "missing_credentials" | "needs_key" | "member_auth_required" | "org_credential_missing" | "no_accessible_models";
   credentialSetId?: string;
   models?: GatewayUsableModel[];
-  /**
-   * Legacy Den OAuth URL, kept for older readers. Current clients must start
-   * OAuth using the host-authenticated provider-ID action, not this URL.
-   */
   authUrl?: string | null;
 };
 
 export type CloudProviderSyncRunDetail = {
   fingerprintChanged: boolean;
+  promptChanged?: boolean;
   providerStateChanged: boolean;
   envUpserts: number;
   envDeletes: number;
@@ -118,15 +113,7 @@ export type CloudProviderSyncStatus = {
     detail?: CloudProviderSyncRunDetail;
   } | null;
   providers: CloudProviderSyncStatusProvider[];
-  /**
-   * True while a managed engine reload is still owed (deferred behind live
-   * sessions or failed and awaiting retry). A provider listed in `providers`
-   * with `reloadPending: true` is materialized on disk but not yet served by
-   * the engine — the "applied but engine empty" gap is visible, not silent.
-   * Additive: old readers ignore it.
-   */
   reloadPending: boolean;
-  /** Providers granted by Den but skipped by materialization, each with a reason. Additive. */
   skippedProviders: CloudProviderSyncSkippedProvider[];
 };
 
@@ -151,21 +138,15 @@ type DenProviderConnection = DenProvider & {
   apiKey: string | null;
   apiKeys: Record<string, string> | null;
   memberCredentialState: "missing" | "active" | "blocked" | "stale" | "error" | null;
-  /**
-   * The env names as stored in Den (from the list payload). The connect
-   * payload carries the runtime names, which Den scopes per provider for
-   * catalog providers; where the two differ, the stored name is where an
-   * earlier release put this credential.
-   */
   declaredEnvNames: string[];
-  /** Gateway providers only: Den's readiness verdict for this member. */
   credentialStatus: "ready" | "member_auth_required" | "org_credential_missing" | null;
-  /** Gateway providers only: OAuth start URL when the member must authorize. */
   authUrl: string | null;
   authorizationRequests?: GatewayAuthorizationRequest[];
 };
 
 const gatewayProviderSource = "openwork_gateway";
+const autoRouterProviderSource = "openwork_auto_router";
+export const AUTO_ROUTER_API_KEY_ENV = "OW_AUTO_ROUTER_API_KEY";
 
 type EnvEntry = {
   key: string;
@@ -183,11 +164,6 @@ type PreparedMaterialization = {
   fingerprint: string;
   providers: MaterializedProvider[];
   envEntries: EnvEntry[];
-  /**
-   * Entries an earlier release wrote under a catalog provider's declared name.
-   * Deleted only while the store still holds exactly the value now written
-   * under the runtime name; a different value there is the user's own key.
-   */
   supersededEntries: EnvEntry[];
   skipped: CloudProviderSyncSkippedProvider[];
 };
@@ -220,27 +196,16 @@ type CloudProviderSyncPendingSession = {
   promise: Promise<void>;
 };
 
+type CloudProviderReloadOutcome = RolloverOutcome | { action: "deferred" };
+
 export type CloudProviderSyncOptions = {
   config: ServerConfig;
   env: EnvService;
-  /**
-   * Bring the engine onto the materialized config and credentials. The
-   * outcome decides whether the owed reload clears: only an applied action
-   * (`rolled_over`, `reloaded_in_place`) proves the engine read them. A
-   * `skipped` or `coalesced` answer leaves the reload pending and retried.
-   */
-  reloadEngine: () => Promise<RolloverOutcome>;
-  /**
-   * Reports whether the managed engine currently has non-idle sessions.
-   * When it returns true a pending engine reload is deferred to a later
-   * pass instead of disposing a live instance ("no auto-reload while
-   * sessions are running"). Absent means "unknown" and never blocks.
-   */
+  reloadEngine: () => Promise<CloudProviderReloadOutcome>;
   engineBusy?: () => Promise<boolean>;
   fetchImpl?: typeof globalThis.fetch;
   logger?: CloudProviderSyncLogger;
   intervalMs?: number;
-  /** Resolve Den rollout, then return the selected engine's frozen Gateway owner. */
   liveProviderSync?: () => Promise<boolean>;
 };
 
@@ -385,8 +350,6 @@ function parseCredentialStatus(value: unknown): DenInferenceProviderSummary["cre
     : null;
 }
 
-// Gateway rows (`ipr_*`) are a distinct Den resource: one runtime provider per
-// row, `source` pinned to "openwork_gateway" so the desktop can badge them.
 function parseInferenceProvider(value: unknown): DenInferenceProviderSummary | null {
   const provider = parseProvider(value, /^ipr_/i);
   if (!provider || !isRecord(value)) return null;
@@ -426,7 +389,6 @@ function parseInferenceProvider(value: unknown): DenInferenceProviderSummary | n
       authorizationRequests.push({ credentialSetId, name, authUrl, ...(request.models === undefined ? {} : { models }) });
     }
   }
-  // Tolerant: older Den servers omit authUrl; a non-string is treated as absent.
   const authUrl = typeof value.authUrl === "string" && value.authUrl.trim() ? value.authUrl : null;
   return { ...provider, source: gatewayProviderSource, credentialStatus, authUrl, authorizationRequests };
 }
@@ -507,7 +469,6 @@ async function requestJson(
   } catch (error) {
     throw new Error(error instanceof Error ? `den_request_failed: ${error.message}` : "den_request_failed");
   }
-  // JSON null is an invalid payload, not evidence that the resource is absent.
   if (options.allowUnavailableResource && [404, 405, 501].includes(response.status)) return undefined;
   if (response.status === 409 && path.startsWith("/v1/inference-providers/")) {
     const conflict: unknown = await response.json().catch(() => null);
@@ -545,15 +506,11 @@ async function fetchInferenceProviders(
   session: CloudProviderDenSession,
   signal: AbortSignal,
 ): Promise<DenProviderConnection[] | undefined> {
-  // Only an unavailable list resource permits legacy-only sync. Once Gateway
-  // advertises a row, connect failures must abort rather than retire owned rows
-  // or send Gateway IDs/credentials through the legacy provider API.
   const payload = await requestJson(fetchImpl, session, "/v1/inference-providers?scope=usable", signal, { allowUnavailableResource: true });
   if (payload === undefined) return undefined;
   const providers = parseInferenceProviderList(payload);
   return Promise.all(
     providers.map(async (provider) => {
-      // Ready combinations and pending member-auth sets can coexist.
       if (provider.models.length === 0) {
         return { ...provider, apiKey: null, apiKeys: null, memberCredentialState: null, declaredEnvNames: [] };
       }
@@ -579,6 +536,109 @@ async function fetchProviders(
     liveProviderSync ? Promise.resolve([]) : fetchInferenceProviders(fetchImpl, session, signal),
   ]);
   return { llmProviders, inferenceProviders };
+}
+
+async function fetchOrganizationPrompts(
+  fetchImpl: typeof globalThis.fetch,
+  session: CloudProviderDenSession,
+  signal: AbortSignal,
+  logger?: CloudProviderSyncLogger,
+): Promise<string | null> {
+  try {
+    const payload = await requestJson(fetchImpl, session, "/v1/me/prompts", signal, { allowUnavailableResource: true });
+    if (payload === undefined) return "";
+    const parsed = memberPromptsSchema.safeParse(payload);
+    if (!parsed.success) throw new Error("den_prompts_invalid_response");
+    return composeMemberPromptText(parsed.data.prompts);
+  } catch (error) {
+    if (signal.aborted) throw error;
+    logger?.warn("organization prompts could not be read; keeping the last known prompts", {
+      message: error instanceof Error ? error.message : "den_prompts_failed",
+    });
+    return null;
+  }
+}
+
+async function fetchAutoRouter(
+  fetchImpl: typeof globalThis.fetch,
+  session: CloudProviderDenSession,
+  signal: AbortSignal,
+  logger?: CloudProviderSyncLogger,
+): Promise<AutoRouterConnect | null | undefined> {
+  let payload: unknown;
+  try {
+    payload = await requestJson(fetchImpl, session, "/v1/org/auto-router/connect", signal, { allowUnavailableResource: true });
+  } catch (error) {
+    if (signal.aborted) throw error;
+    logger?.warn("auto router could not be read; keeping the last known state", {
+      message: error instanceof Error ? error.message : "den_auto_router_failed",
+    });
+    return undefined;
+  }
+  if (payload === undefined) return null;
+  const parsed = autoRouterConnectSchema.safeParse(payload);
+  const models = parsed.success ? smartModels(parsed.data.models) : [];
+  if (!parsed.success || !parsed.data.apiKey.trim() || !isHttpUrl(parsed.data.baseURL) || !models.length) {
+    logger?.warn("auto router connect response is invalid; Smart is not offered", {});
+    return null;
+  }
+  return { ...parsed.data, models };
+}
+
+function smartModels(models: AutoRouterConnect["models"]): AutoRouterConnect["models"] {
+  const seen = new Set<string>();
+  const usable: AutoRouterConnect["models"] = [];
+  for (const model of models) {
+    const id = model.id.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    usable.push({ id, name: model.name.trim() || autoRouterModelName("") });
+  }
+  return usable;
+}
+
+function isHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+function autoRouterProvider(connect: AutoRouterConnect): DenProviderConnection {
+  return {
+    id: AUTO_ROUTER_PROVIDER_ID,
+    providerId: AUTO_ROUTER_PROVIDER_ID,
+    name: AUTO_ROUTER_PRODUCT_NAME,
+    source: autoRouterProviderSource,
+    updatedAt: null,
+    providerConfig: {
+      npm: "@ai-sdk/openai-compatible",
+      env: [AUTO_ROUTER_API_KEY_ENV],
+      options: { baseURL: connect.baseURL.replace(/\/+$/, "") },
+    },
+    models: connect.models.map(({ id, name }) => ({
+      id,
+      name,
+      config: {
+        id,
+        name,
+        attachment: true,
+        reasoning: false,
+        tool_call: true,
+        limit: { context: 200_000, output: 32_000 },
+        modalities: { input: ["text", "image"], output: ["text"] },
+      },
+    })),
+    pinnedModelIds: [],
+    apiKey: connect.apiKey.trim(),
+    apiKeys: null,
+    memberCredentialState: null,
+    declaredEnvNames: [],
+    credentialStatus: null,
+    authUrl: null,
+  };
 }
 
 function stableValue(value: unknown): unknown {
@@ -622,8 +682,6 @@ function readOpenWorkInferenceBaseUrl(providerConfig: JsonRecord): string | null
   return api ? api.replace(/\/api\/v1\/?$/, "") : null;
 }
 
-// Ported from ee/apps/den-api/src/llm/cloud-provider-materialization.ts.
-// Keep local: the open-source server must never depend on ee modules.
 function providerEnvEntries(provider: DenProviderConnection): EnvEntry[] {
   const entries: EnvEntry[] = [];
   const envNames = readProviderEnvNames(provider.providerConfig);
@@ -650,7 +708,6 @@ function buildProviderConfig(provider: DenProviderConnection): JsonRecord {
   return buildManagedProviderConfig({
     ...provider,
     models: provider.models.map((model) => {
-      // Older Den responses included routing labels in the display name.
       const selection = model.modelGroupName && model.credentialSetName ? ` (${model.modelGroupName} / ${model.credentialSetName})` : "";
       return { ...model, name: selection && model.name.endsWith(selection) ? model.name.slice(0, -selection.length) : model.name };
     }),
@@ -665,9 +722,15 @@ function prepareMaterialization(
   const skipped: CloudProviderSyncSkippedProvider[] = [];
   const availableLocalEnvNames = [...localEnvNames];
   for (const provider of providers) {
+    const sourceProviderId = provider.providerId.trim();
+    const skippedProvider = {
+      cloudProviderId: provider.id,
+      providerId: runtimeProviderId(provider),
+      ...(sourceProviderId ? { sourceProviderId } : {}),
+    };
     for (const request of provider.authorizationRequests ?? []) {
       skipped.push({
-        cloudProviderId: provider.id, providerId: runtimeProviderId(provider),
+        ...skippedProvider,
         credentialSetId: request.credentialSetId, name: `${provider.name} / ${request.name}`,
         reason: "member_auth_required",
         ...(request.models === undefined ? {} : { models: request.models }),
@@ -675,8 +738,7 @@ function prepareMaterialization(
     }
     if (provider.memberCredentialState && provider.memberCredentialState !== "active") {
       skipped.push({
-        cloudProviderId: provider.id,
-        providerId: runtimeProviderId(provider),
+        ...skippedProvider,
         name: provider.name,
         reason: "needs_key",
       });
@@ -684,8 +746,7 @@ function prepareMaterialization(
     }
     if (provider.source === gatewayProviderSource && provider.models.length === 0) {
       if (!provider.authorizationRequests?.length) skipped.push({
-        cloudProviderId: provider.id,
-        providerId: runtimeProviderId(provider),
+        ...skippedProvider,
         name: provider.name,
         reason: provider.credentialStatus === "member_auth_required" ? "member_auth_required" : provider.credentialStatus === "org_credential_missing" ? "org_credential_missing" : "no_accessible_models",
       });
@@ -700,13 +761,8 @@ function prepareMaterialization(
           [...envEntries.map((entry) => entry.key), ...availableLocalEnvNames],
         );
     if (envNames.length > 0 && !primaryCredentialName) {
-      // The provider declares credential env vars but the connect payload
-      // and the local Desktop environment yielded no primary credential.
-      // Materializing it would produce a provider whose every request fails
-      // with a missing API key, so it is skipped loudly.
       skipped.push({
-        cloudProviderId: provider.id,
-        providerId: runtimeProviderId(provider),
+        ...skippedProvider,
         name: provider.name,
         reason: "missing_credentials",
       });
@@ -744,7 +800,6 @@ function prepareMaterialization(
     });
   }
 
-  // Preserve den-api's stable, secret-safe owp:v1 fingerprint format.
   const fingerprintPayload = materialized.map((entry) => ({
     id: entry.provider.id,
     runtimeProviderId: entry.runtimeProviderId,
@@ -806,7 +861,7 @@ function configuredReloadRetryMs(): number {
 export class CloudProviderSync {
   private readonly config: ServerConfig;
   private readonly env: EnvService;
-  private readonly reloadEngine: () => Promise<RolloverOutcome>;
+  private readonly reloadEngine: () => Promise<CloudProviderReloadOutcome>;
   private readonly engineBusy?: () => Promise<boolean>;
   private readonly fetchImpl: typeof globalThis.fetch;
   private readonly logger?: CloudProviderSyncLogger;
@@ -823,7 +878,9 @@ export class CloudProviderSync {
   private managedProviderIds = new Set<string>();
   private providerEnvHashes = new Map<string, Record<string, string>>();
   private importedAtByCloudProviderId = new Map<string, number>();
+  private autoRouter: { contextKey: string; connect: AutoRouterConnect | null } | null = null;
   private reloadPending = false;
+  private reloadRevision = 0;
   private queue: Promise<void> = Promise.resolve();
   private contextGeneration = 0;
   private pendingSession: CloudProviderSyncPendingSession | null = null;
@@ -832,6 +889,7 @@ export class CloudProviderSync {
   private interval: ReturnType<typeof setInterval> | null = null;
   private pendingReloadRetry: ReturnType<typeof setTimeout> | null = null;
   private suspended = false;
+  private bridgeSession: CloudProviderDenSession | null = null;
   private providerFetchController = new AbortController();
   private readonly reloadRetryMs: number;
 
@@ -847,20 +905,28 @@ export class CloudProviderSync {
     this.reloadRetryMs = configuredReloadRetryMs();
   }
 
-  /** Process-local credential handoff. Never expose this through ordinary server status/config. */
   currentSession(): CloudProviderDenSession | null {
     return this.session ? { ...this.session } : null;
   }
 
-  /** Invalidate the credential bridge before asynchronous policy hydration. */
+  providerBridgeSession(): CloudProviderDenSession | null {
+    return this.bridgeSession ? { ...this.bridgeSession } : null;
+  }
+
   suspendForSession(session: CloudProviderDenSession): Promise<void> {
-    return this.session && this.sessionContextKey(this.session) === this.sessionContextKey(session)
+    const contextKey = this.sessionContextKey(session);
+    if (this.bridgeSession && this.sessionContextKey(this.bridgeSession) !== contextKey) this.bridgeSession = null;
+    return this.session && this.sessionContextKey(this.session) === contextKey
       ? Promise.resolve() : this.suspend();
   }
 
   setSession(session: CloudProviderDenSession): Promise<void> {
     const contextKey = this.sessionContextKey(session);
-    if (this.session && this.sessionContextKey(this.session) === contextKey) return Promise.resolve();
+    if (this.bridgeSession && this.sessionContextKey(this.bridgeSession) !== contextKey) this.bridgeSession = null;
+    if (this.session && this.sessionContextKey(this.session) === contextKey) {
+      this.bridgeSession = session;
+      return Promise.resolve();
+    }
     if (this.pendingSession?.contextKey === contextKey) return this.pendingSession.promise;
 
     const hasMaterializedContext = this.session !== null
@@ -872,7 +938,9 @@ export class CloudProviderSync {
 
     if (!hasMaterializedContext && !this.suspended) {
       this.session = session;
+      this.bridgeSession = session;
       this.startInterval();
+      if (this.reloadPending) this.scheduleReloadRetry();
       void this.run("den_session_updated");
       return Promise.resolve();
     }
@@ -897,8 +965,10 @@ export class CloudProviderSync {
       }
       if (generation !== this.contextGeneration) return;
       this.session = session;
+      this.bridgeSession = session;
       this.suspended = false;
       this.startInterval();
+      if (this.reloadPending) this.scheduleReloadRetry();
       void this.run("den_session_updated");
     });
     const pending = { contextKey, promise };
@@ -915,8 +985,6 @@ export class CloudProviderSync {
   }
 
   async suspend(): Promise<void> {
-    // Identity delivery must not materialize providers or reload an unready
-    // engine. Keep cleanup ownership for the next full session (or sign-out).
     this.suspended = true;
     this.providerFetchController.abort();
     this.providerFetchController = new AbortController();
@@ -931,8 +999,6 @@ export class CloudProviderSync {
     this.lastRun = null;
     this.providers = [];
     this.skippedProviders = [];
-    // Let already-started writes finish before acknowledging the identity;
-    // queued/fetching runs are invalidated by contextGeneration.
     await this.enqueue(async () => undefined);
   }
 
@@ -941,7 +1007,9 @@ export class CloudProviderSync {
     this.contextGeneration += 1;
     this.pendingSession = null;
     this.session = null;
+    this.bridgeSession = null;
     this.stopInterval();
+    this.stopReloadRetry();
     const trailing = this.trailingRun;
     this.trailingRun = null;
     trailing?.resolve({ status: "no_session" });
@@ -967,10 +1035,6 @@ export class CloudProviderSync {
       session,
       reason,
     };
-    // A routing transition changes the provider owner even when the Den
-    // identity is unchanged. Joining an already-running live pass can lose
-    // v1's only restoration request; always reconcile the latest owner after
-    // that pass finishes. Ordinary same-context refreshes still coalesce.
     if (reason === "engine_routing_changed" && this.activeRun) {
       if (this.trailingRun) {
         this.trailingRun.contextKey = request.contextKey;
@@ -1028,10 +1092,19 @@ export class CloudProviderSync {
     this.stopReloadRetry();
   }
 
-  /** External runtime-config writers park their engine reload here when the engine is busy. */
   markReloadPending(): void {
+    this.reloadRevision += 1;
     this.reloadPending = true;
     this.scheduleReloadRetry();
+  }
+
+  private async attemptEngineReload(): Promise<CloudProviderReloadOutcome> {
+    const revision = this.reloadRevision;
+    const outcome = await this.reloadEngine();
+    if (revision === this.reloadRevision && outcome.action !== "deferred" && rolloverOutcomeApplied(outcome)) {
+      this.reloadPending = false;
+    }
+    return outcome;
   }
 
   private enqueue<T>(operation: () => Promise<T>): Promise<T> {
@@ -1043,11 +1116,6 @@ export class CloudProviderSync {
     return run;
   }
 
-  /**
-   * Whether there is an engine to write provider state into and reload: a
-   * managed engine (which runs before the first workspace exists) or a
-   * workspace attached to one.
-   */
   private engineAvailable(): boolean {
     return enginePoolForConfig(this.config) !== null
       || Boolean(findManagedEngineWorkspace(this.config.workspaces) ?? this.config.workspaces[0]);
@@ -1068,6 +1136,7 @@ export class CloudProviderSync {
     this.managedProviderIds.clear();
     this.providerEnvHashes.clear();
     this.importedAtByCloudProviderId.clear();
+    this.autoRouter = null;
   }
 
   private createTrailingRun(request: CloudProviderSyncRequest): Promise<CloudProviderSyncRunResult> {
@@ -1121,13 +1190,6 @@ export class CloudProviderSync {
     this.interval = null;
   }
 
-  /**
-   * A deferred reload must not wait for the next user gesture or the 5-minute
-   * interval — and a reload parked by markReloadPending() may have no Den
-   * session at all, so no sync pass would ever retry it. Poll the (local,
-   * cheap) engine busy probe and land the reload moments after the last
-   * session idles. Serialized on the same queue as sync passes.
-   */
   private scheduleReloadRetry(): void {
     if (this.suspended || this.pendingReloadRetry) return;
     const generation = this.contextGeneration;
@@ -1143,16 +1205,11 @@ export class CloudProviderSync {
           return;
         }
         try {
-          const outcome = await this.reloadEngine();
-          if (!rolloverOutcomeApplied(outcome)) {
-            // Still owed: the engine did not read the materialized config.
+          await this.attemptEngineReload();
+          if (this.reloadPending) {
             this.scheduleReloadRetry();
             return;
           }
-          this.reloadPending = false;
-          // A landed retry settles a previously failed run: without this the
-          // status would stay "failed" forever even though the engine now
-          // serves every synced provider.
           if (this.session && this.lastRun?.status === "failed") {
             this.lastRun = {
               at: new Date().toISOString(),
@@ -1161,14 +1218,9 @@ export class CloudProviderSync {
             };
           }
         } catch (error) {
-          // Never silent: a signed-in desktop whose engine keeps rejecting
-          // reloads must say so in status instead of reporting the last
-          // pass's stale outcome while models never arrive.
-          if (this.session) {
-            const message = error instanceof Error ? error.message : "cloud_provider_engine_reload_failed";
-            this.lastRun = { at: new Date().toISOString(), status: "failed", message };
-            this.logger?.warn("cloud provider engine reload retry failed", { message });
-          }
+          const message = error instanceof Error ? error.message : "cloud_provider_engine_reload_failed";
+          if (this.session) this.lastRun = { at: new Date().toISOString(), status: "failed", message };
+          this.logger?.warn("cloud provider engine reload retry failed", { message });
           this.scheduleReloadRetry();
         }
       });
@@ -1182,11 +1234,6 @@ export class CloudProviderSync {
     this.pendingReloadRetry = null;
   }
 
-  /**
-   * A pending reload never disposes a live engine: sessions (including
-   * subagent children) would abort mid-turn. Unknown activity never blocks —
-   * a dead engine surfaces through the dispose call itself.
-   */
   private async reloadDeferredByActivity(): Promise<boolean> {
     if (!this.engineBusy) return false;
     try {
@@ -1211,28 +1258,31 @@ export class CloudProviderSync {
       if (request.generation !== this.contextGeneration) return { status: "no_session" };
       const liveProviderSync = await this.liveProviderSync?.() ?? false;
       if (request.generation !== this.contextGeneration) return { status: "no_session" };
-      const [{ llmProviders, inferenceProviders }, storedEnv] = await Promise.all([
+      const [{ llmProviders, inferenceProviders }, storedEnv, organizationPrompts, fetchedAutoRouter] = await Promise.all([
         fetchProviders(this.fetchImpl, session, this.providerFetchController.signal, liveProviderSync),
         this.env.list(),
+        fetchOrganizationPrompts(this.fetchImpl, session, this.providerFetchController.signal, this.logger),
+        fetchAutoRouter(this.fetchImpl, session, this.providerFetchController.signal, this.logger),
       ]);
       if (request.generation !== this.contextGeneration) return { status: "no_session" };
       if (inferenceProviders === undefined && hadGatewayProviders && matchesMaterializationContext) {
         throw new Error("den_inference_provider_list_unavailable");
       }
-      // Local credentials only satisfy materialization eligibility. Never add
-      // their values to Den's env entries or cloud cleanup ownership.
       const localEnvNames = storedEnv
         .filter((entry) => entry.value.trim().length > 0 && this.ownedEnvKeys.get(entry.key) !== hashString(entry.value))
         .map((entry) => entry.key);
-      const prepared = prepareMaterialization([...llmProviders, ...(inferenceProviders ?? [])], localEnvNames);
-      // Ownership follows the apply that can write, not a pending session.
-      // Retain it through suspension, including a partially completed apply.
+      const autoRouter = fetchedAutoRouter !== undefined
+        ? fetchedAutoRouter
+        : this.autoRouter?.contextKey === request.contextKey ? this.autoRouter.connect : null;
+      this.autoRouter = { contextKey: request.contextKey, connect: autoRouter };
+      const prepared = prepareMaterialization([
+        ...llmProviders,
+        ...(inferenceProviders ?? []),
+        ...(autoRouter ? [autoRouterProvider(autoRouter)] : []),
+      ], localEnvNames);
       this.materializationContextKey = request.contextKey;
-      const { changed, detail, reloadError } = await this.apply(prepared, liveProviderSync);
+      const { changed, detail, reloadError } = await this.apply(prepared, liveProviderSync, organizationPrompts);
       if (request.generation !== this.contextGeneration) return { status: "no_session" };
-      // The materialization itself succeeded (config + env writes landed), so
-      // record it even when the engine reload failed: hiding the providers
-      // made a reload-only failure indistinguishable from "nothing synced".
       this.updateProviderStatus(prepared);
       this.skippedProviders = prepared.skipped;
       this.fingerprint = prepared.fingerprint;
@@ -1257,6 +1307,7 @@ export class CloudProviderSync {
   private async apply(
     prepared: PreparedMaterialization,
     liveProviderSync = false,
+    organizationPrompts: string | null = null,
   ): Promise<{ changed: boolean; detail: CloudProviderSyncRunDetail; reloadError?: unknown }> {
     const contextHash = this.materializationContextKey === null ? null : hashString(this.materializationContextKey);
     const desiredProviders = desiredProviderMap(prepared);
@@ -1280,9 +1331,6 @@ export class CloudProviderSync {
         && value !== undefined && hashString(value) === hash;
     }).map(([key]) => key);
     for (const providerId of Object.keys(desiredProviders)) this.managedProviderIds.add(providerId);
-    // Approve only values delivered for this provider, not other Settings
-    // secrets that a remote definition happens to name. Hashes also prevent a
-    // shared env name from leaking another provider's later replacement value.
     const providerEnvHashes = new Map(prepared.providers.map(entry => [entry.runtimeProviderId,
       Object.fromEntries(entry.envEntries.map(env => [env.key, hashString(env.value)])),
     ]));
@@ -1290,7 +1338,6 @@ export class CloudProviderSync {
     this.providerEnvHashes = providerEnvHashes;
     for (const entry of prepared.envEntries) this.ownedEnvKeys.set(entry.key, hashString(entry.value));
     if (this.materializationContextHash !== contextHash) this.materializationContextHash = null;
-    // Keep retired rows until auth removal has been persisted by its owner.
     await this.persistOwnership();
 
     if (providerStateChanged) {
@@ -1298,10 +1345,6 @@ export class CloudProviderSync {
       for (const providerId of Object.keys(currentManagedProviders)) {
         if (providerId in desiredProviders) continue;
         const previous = currentManagedProviders[providerId];
-        // Retain only catalog preferences when handing Gateway ownership to
-        // the native plugin. No adapter/model/credential config survives. The
-        // v2 renderer strips these rows entirely and feeds the rules only to
-        // its model filter plugin, including after a server restart.
         const filters: JsonRecord = {};
         if (liveProviderSync && /^ipr_/i.test(providerId) && isRecord(previous)) {
           for (const key of ["whitelist", "blacklist"]) {
@@ -1320,7 +1363,6 @@ export class CloudProviderSync {
     if (envUpserts.length > 0) {
       await this.env.upsertMany(envUpserts);
     }
-    // Migrate earlier bare catalog slots only on an exact credential match.
     for (const entry of prepared.supersededEntries) {
       if (storedEnv.get(entry.key) === entry.value && !envDeletes.includes(entry.key)) envDeletes.push(entry.key);
     }
@@ -1329,16 +1371,14 @@ export class CloudProviderSync {
       this.ownedEnvKeys.delete(key);
     }
 
+    const promptChanged = organizationPrompts === null
+      ? false
+      : (await writeManagedPrompt(this.config, organizationPrompts)).changed;
     const workspaceCleanup = await this.cleanupWorkspaceTakeovers();
     const engineAvailable = this.engineAvailable();
     const runtimeFileChanged = engineAvailable
       ? (await writeOpenworkRuntimeConfigFile(this.config)).changed
       : false;
-    // Deliver credentials before disposing the current provider instances.
-    // OpenCode constructs and caches SDK clients from config + auth together;
-    // reloading first can cache a client without the just-synced credential,
-    // even though PUT /auth/{providerID} later reports success. Credential
-    // rotation therefore needs the same instance refresh as provider config.
     const authResult = await syncManagedProviderAuth({
       config: this.config,
       env: this.env,
@@ -1346,23 +1386,12 @@ export class CloudProviderSync {
       logger: this.logger,
       retiredProviderIds,
     });
-    // Only a rotated value or a removal invalidates cached SDK clients.
-    // Re-seeding the same key to a replaced engine generation is not a
-    // change; counting it forced a standby after every rollover, and the
-    // next sync then re-seeded that generation, forever.
     const authChanged = authResult.rotated.length > 0 || authResult.removed.length > 0;
 
-    // Provider *config* (models, npm,
-    // options.baseURL) has no live path: the engine reads it from
-    // OPENCODE_CONFIG when it builds an instance, and the only write endpoint
-    // that accepts it, PATCH /config, performs the same instance dispose as
-    // POST /instance/dispose (verified against opencode 1.18.15 — both drop an
-    // open /event stream, GET /config and PUT /auth do not). So a config delta
-    // still reloads. Without a rollover-capable engine pool it is deferred
-    // while sessions are live; with one, reloadEngine flips generations.
     this.reloadPending = this.reloadPending
       || templateBindingsChanged
       || providerStateChanged
+      || promptChanged
       || workspaceCleanup.runtimeChanged
       || runtimeFileChanged
       || authChanged;
@@ -1374,27 +1403,15 @@ export class CloudProviderSync {
         this.scheduleReloadRetry();
       } else {
         try {
-          const outcome = await this.reloadEngine();
-          if (rolloverOutcomeApplied(outcome)) {
-            this.reloadPending = false;
-          } else if (outcome.action === "coalesced") {
-            // Parked behind a drain or throttle inside the pool: it lands
-            // later, so keep it owed and visible rather than calling it done.
-            reloadDeferred = true;
-            this.scheduleReloadRetry();
-          } else {
-            // The engine answered "skipped" to a change it must apply (a
-            // rotated key never shows in its config fingerprint). Clearing
-            // reloadPending here is what reported "applied" while the engine
-            // still served the previous credential.
+          const outcome = await this.attemptEngineReload();
+          if (outcome.action === "skipped") {
             reloadError = new Error(`cloud_provider_engine_reload_skipped: ${outcome.reason}`);
-            this.scheduleReloadRetry();
+          } else {
+            reloadDeferred = this.reloadPending;
           }
+          if (this.reloadPending) this.scheduleReloadRetry();
         } catch (error) {
           reloadError = error;
-          // Self-heal like the busy-deferral path: without this, a failed
-          // reload waited for the next external trigger (user gesture or the
-          // 5-minute interval) while the status kept promising the providers.
           this.scheduleReloadRetry();
         }
       }
@@ -1404,6 +1421,7 @@ export class CloudProviderSync {
     await this.persistOwnership();
     const detail: CloudProviderSyncRunDetail = {
       fingerprintChanged: this.fingerprint !== prepared.fingerprint,
+      promptChanged,
       providerStateChanged,
       envUpserts: envUpserts.length,
       envDeletes: envDeletes.length,
@@ -1413,6 +1431,7 @@ export class CloudProviderSync {
       reloadDeferred,
     };
     const changed = detail.fingerprintChanged
+      || promptChanged
       || templateBindingsChanged
       || providerStateChanged
       || envUpserts.length > 0
@@ -1461,7 +1480,7 @@ export class CloudProviderSync {
       if (!desiredCloudIds.has(cloudId)) this.importedAtByCloudProviderId.delete(cloudId);
     }
     const now = Date.now();
-    this.providers = prepared.providers.map((entry) => {
+    this.providers = prepared.providers.filter((entry) => entry.provider.source !== autoRouterProviderSource).map((entry) => {
       const importedAt = this.importedAtByCloudProviderId.get(entry.provider.id) ?? now;
       this.importedAtByCloudProviderId.set(entry.provider.id, importedAt);
       return {
@@ -1490,6 +1509,8 @@ export class CloudProviderSync {
       }));
       providerChanged = result.changed;
     }
+    const promptCleared = (await writeManagedPrompt(this.config, "")).changed;
+    providerChanged = providerChanged || promptCleared;
     const storedEnv = new Map((await this.env.list()).map((entry) => [entry.key, entry.value]));
     for (const [key, hash] of this.ownedEnvKeys) {
       const value = storedEnv.get(key);
@@ -1521,12 +1542,10 @@ export class CloudProviderSync {
       this.scheduleReloadRetry();
     } else if (this.reloadPending) {
       try {
-        const outcome = await this.reloadEngine();
-        if (rolloverOutcomeApplied(outcome)) this.reloadPending = false;
-        else this.scheduleReloadRetry();
+        await this.attemptEngineReload();
+        if (this.reloadPending) this.scheduleReloadRetry();
       } catch (error) {
         reloadError = error;
-        // Sign-out cleanup must still reach the engine once it recovers.
         this.scheduleReloadRetry();
       }
     }
@@ -1563,8 +1582,6 @@ export class CloudProviderSync {
           .filter((entry): entry is [string, string] => typeof entry[1] === "string" && /^[a-f0-9]{64}$/.test(entry[1]))));
       }
     }
-    // Workspace import baselines are collaborator-writable metadata, not proof
-    // of ownership for runtime, credential, or auth cleanup.
     const runtimes = [await readGlobalRuntimeOpencodeConfig(this.config)];
     for (const workspace of this.config.workspaces) {
       runtimes.push(await readRuntimeOpencodeConfig(this.config, workspace.id));

@@ -1,7 +1,7 @@
 /** @jsxImportSource react */
 import type * as React from "react";
 import {
-  ArrowLeft,
+  MessagesSquare,
   Bug,
   Cable,
   ChevronDown,
@@ -9,7 +9,9 @@ import {
   Cog,
   FolderLock,
   Gauge,
+  HardDriveDownload,
   Keyboard,
+  Monitor,
   Paintbrush,
   Puzzle,
   RefreshCcw,
@@ -34,7 +36,10 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarRail,
+  useSidebar,
 } from "@/components/ui/sidebar";
+import { SidebarTitlebar } from "../../../shell/sidebar-chrome";
+import type { HistoryControls } from "../../../shell/view-history";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -42,9 +47,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { t } from "../../../../i18n";
-import { isSettingsTabAllowed } from "../../../../app/cloud/desktop-app-restrictions";
+import { isSettingsTabAllowed, type DesktopAppRestrictionChecker } from "../../../../app/cloud/desktop-app-restrictions";
 import type { PlatformCapabilities } from "../../../../app/lib/platform-capabilities";
 import type { SettingsTab } from "../../../../app/types";
+import { isElectronRuntime } from "../../../../app/utils";
 import { cn } from "@/lib/utils";
 import { usePlatform } from "../../../kernel/platform";
 import { useCheckDesktopRestriction } from "../../cloud/desktop-config-provider";
@@ -88,10 +94,15 @@ export function getSettingsTabIcon(tab: SettingsTab) {
       return Terminal;
     case "advanced":
       return Wrench;
+    case "import":
+      return HardDriveDownload;
     case "appearance":
       return Paintbrush;
     case "shortcuts":
       return Keyboard;
+    case "computer":
+    case "devices":
+      return Monitor;
     case "updates":
       return RefreshCcw;
     case "recovery":
@@ -131,10 +142,16 @@ export function getSettingsTabLabel(tab: SettingsTab) {
       return t("settings.tab_environment");
     case "advanced":
       return t("settings.tab_advanced");
+    case "import":
+      return t("settings.tab_import");
     case "appearance":
       return t("settings.tab_appearance");
     case "shortcuts":
       return "Keyboard shortcuts";
+    case "computer":
+      return "Computer use";
+    case "devices":
+      return "Devices";
     case "updates":
       return t("settings.tab_updates");
     case "recovery":
@@ -176,10 +193,16 @@ export function getSettingsTabDescription(tab: SettingsTab) {
       return t("settings.tab_description_environment");
     case "advanced":
       return t("settings.tab_description_advanced");
+    case "import":
+      return t("settings.tab_description_import");
     case "appearance":
       return t("settings.tab_description_appearance");
     case "shortcuts":
       return "Keys that switch to the models you use most";
+    case "computer":
+      return "Let the agent use apps on this computer";
+    case "devices":
+      return "Your desktops and cloud computers";
     case "updates":
       return t("settings.tab_description_updates");
     case "recovery":
@@ -194,14 +217,16 @@ export function getSettingsTabDescription(tab: SettingsTab) {
 }
 
 export function getWorkspaceSettingsTabs(): SettingsTab[] {
-  return ["preferences", "permissions", "extensions", "advanced"];
+  return ["preferences", "permissions", "extensions", "import", "advanced"];
 }
 
 export function getGlobalSettingsTabs(
   developerMode: boolean,
   capabilities: Pick<PlatformCapabilities, "autoUpdate">,
+  options: { desktop?: boolean } = {},
 ): SettingsTab[] {
   const tabs: SettingsTab[] = ["ai", "ollama", "appearance", "shortcuts", "environment"];
+  if (options.desktop) tabs.push("computer");
   if (capabilities.autoUpdate) tabs.push("updates");
   if (developerMode) tabs.push("debug");
   return tabs;
@@ -249,23 +274,25 @@ export type SettingsNavGroups = {
   cloud: SettingsTab[];
 };
 
-/**
- * Every settings navigation surface (sidebar + compact section menu) reads its
- * tabs from here so platform capabilities, preview flags, and the
- * `allowControlSettings` desktop policy cannot drift between them. When the
- * organization blocks settings control, only the Cloud group remains.
- */
-export function useSettingsNavGroups(developerMode: boolean): SettingsNavGroups {
-  const platform = usePlatform();
-  const checkRestriction = useCheckDesktopRestriction();
+export function getSettingsNavGroups(input: {
+  developerMode: boolean;
+  capabilities: Pick<PlatformCapabilities, "autoUpdate">;
+  checkRestriction: DesktopAppRestrictionChecker;
+}): SettingsNavGroups {
   const allowed = (tabs: SettingsTab[]) =>
-    tabs.filter((tab) => isSettingsTabAllowed({ tab, checkRestriction }));
+    tabs.filter((tab) => isSettingsTabAllowed({ tab, checkRestriction: input.checkRestriction }));
   return {
     hub: allowed(["general"]),
     workspace: allowed(getWorkspaceSettingsTabs()),
-    global: allowed(getGlobalSettingsTabs(developerMode, platform.capabilities)),
-    cloud: allowed(CLOUD_SETTINGS_TABS),
+    global: allowed(getGlobalSettingsTabs(input.developerMode, input.capabilities, { desktop: isElectronRuntime() })),
+    cloud: allowed([...CLOUD_SETTINGS_TABS, "devices"]),
   };
+}
+
+export function useSettingsNavGroups(developerMode: boolean): SettingsNavGroups {
+  const platform = usePlatform();
+  const checkRestriction = useCheckDesktopRestriction();
+  return getSettingsNavGroups({ developerMode, capabilities: platform.capabilities, checkRestriction });
 }
 
 type SettingsPageProps = {
@@ -285,6 +312,7 @@ type SettingsPageProps = {
 };
 
 type SettingsSidebarProps = Pick<SettingsPageProps, "activeTab" | "onSelectTab" | "developerMode"> & {
+  history?: HistoryControls;
   onClose: () => void;
   selectedWorkspaceId: string;
   selectedWorkspaceName: string;
@@ -326,15 +354,16 @@ function SettingsSidebarGroup(props: {
 
 export function SettingsSidebar(props: SettingsSidebarProps) {
   const groups = useSettingsNavGroups(props.developerMode);
+  const { open, isMobile } = useSidebar();
 
   return (
     <Sidebar collapsible="icon" className="mac:**:data-[sidebar=sidebar]:bg-transparent">
-      <div className="hidden h-10 mac:block mac:titlebar-drag" />
+      {open && !isMobile ? <SidebarTitlebar history={props.history} /> : <div className="hidden h-10 mac:block mac:titlebar-drag" />}
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton type="button" onClick={props.onClose}>
-              <ArrowLeft size={14} />
+              <MessagesSquare size={14} />
               <span>{t("dashboard.back_to_app")}</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
@@ -364,7 +393,6 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
         </SidebarMenu>
       </SidebarHeader>
       <SidebarContent>
-        {/* Top-level hub entry */}
         {groups.hub.length > 0 ? (
           <SidebarGroup>
             <SidebarGroupContent>
@@ -414,7 +442,7 @@ export function SettingsPageHeading({ activeTab }: Pick<SettingsPageProps, "acti
   return (
     <SettingsPanelHeading>
       <SettingsPanelTitle>{getSettingsTabLabel(activeTab)}</SettingsPanelTitle>
-      <SettingsPanelDescription>{getSettingsTabDescription(activeTab)}</SettingsPanelDescription>
+      {activeTab !== "devices" ? <SettingsPanelDescription>{getSettingsTabDescription(activeTab)}</SettingsPanelDescription> : null}
     </SettingsPanelHeading>
   );
 }

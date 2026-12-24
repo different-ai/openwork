@@ -1,12 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { openMcpAuthorizationTab, safeMcpAuthorizationUrl, showMcpAuthorizationFailure } from "./mcp-authorization-url";
+import { navigateMcpAuthorization, openMcpAuthorizationTab, showMcpAuthorizationFailure, watchMcpAuthorization } from "./mcp-authorization-url";
 import {
+  hasFreshMcpAuthorization,
   MCP_AUTHORIZATION_TIMEOUT_MESSAGE,
   MCP_AUTHORIZATION_UNCONFIRMED_CONNECTED_MESSAGE,
   MCP_AUTHORIZATION_WINDOW_CLOSED_MESSAGE,
-  resolveMcpAuthorizationPollOutcome,
+  pollMcpAuthorization,
 } from "./mcp-account-authorization-state";
 import {
   McpOAuthStartError,
@@ -22,7 +23,7 @@ export function useMcpAccountAuthorization(onConnected?: () => void) {
   const startOAuth = useStartMcpConnectionOAuth();
   const [pollingConnectionId, setPollingConnectionId] = useState<string | null>(null);
   const [error, setError] = useState<{ connectionId: string; message: string } | null>(null);
-  const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pollTimer = useRef<(() => void) | null>(null);
   const onConnectedRef = useRef(onConnected);
 
   useEffect(() => {
@@ -31,13 +32,13 @@ export function useMcpAccountAuthorization(onConnected?: () => void) {
 
   useEffect(() => {
     return () => {
-      if (pollTimer.current) clearInterval(pollTimer.current);
+      if (pollTimer.current) pollTimer.current();
     };
   }, []);
 
   function stopPolling() {
     if (pollTimer.current) {
-      clearInterval(pollTimer.current);
+      pollTimer.current();
       pollTimer.current = null;
     }
     setPollingConnectionId(null);
@@ -51,7 +52,7 @@ export function useMcpAccountAuthorization(onConnected?: () => void) {
   function finishFailed(
     connectionId: string,
     connectionName: string,
-    authorizationTab: Window,
+    authorizationTab: Window | null,
     message: string,
   ) {
     stopPolling();
@@ -59,17 +60,19 @@ export function useMcpAccountAuthorization(onConnected?: () => void) {
     setError({ connectionId, message });
   }
 
-  function pollUntilConnected(connectionId: string, connectionName: string, authorizationTab: Window) {
+  function pollUntilConnected(connectionId: string, connectionName: string, authorizationTab: Window | null, previousConnectedAt: string | null) {
     stopPolling();
     setPollingConnectionId(connectionId);
     const startedAt = Date.now();
-    pollTimer.current = setInterval(async () => {
-      const result = await refetch();
-      const connection = result.data?.find((entry) => entry.id === connectionId);
-      const outcome = resolveMcpAuthorizationPollOutcome({
-        connected: Boolean(connection?.connectedForMe && connection.needsReconnect !== true),
-        authorizationWindowClosed: authorizationTab.closed,
-        elapsedMs: Date.now() - startedAt,
+    pollTimer.current = watchMcpAuthorization(async () => {
+      const outcome = await pollMcpAuthorization({
+        authorizationWindow: authorizationTab,
+        readConnected: async () => {
+          const connection = (await refetch()).data?.find((entry) => entry.id === connectionId);
+          return Boolean(connection?.connectedForMe && connection.needsReconnect !== true
+            && hasFreshMcpAuthorization(connection, previousConnectedAt));
+        },
+        startedAt,
         timeoutMs: OAUTH_POLL_TIMEOUT_MS,
       });
       if (outcome === "connected") {
@@ -88,12 +91,14 @@ export function useMcpAccountAuthorization(onConnected?: () => void) {
     let authorizationTab: Window | null = null;
     try {
       authorizationTab = openMcpAuthorizationTab({ connectionId, connectionName });
+      const previousConnectedAt = (await refetch({ throwOnError: true })).data
+        ?.find((entry) => entry.id === connectionId)?.connectedAt ?? null;
       const result = await startOAuth.mutateAsync(connectionId);
       if (result.status === "connected") {
         const refreshed = await refetch();
         const connection = refreshed.data?.find((entry) => entry.id === connectionId);
         if (connection?.connectedForMe && connection.needsReconnect !== true) {
-          authorizationTab.close();
+          authorizationTab?.close();
           finishConnected();
         } else {
           finishFailed(
@@ -108,8 +113,8 @@ export function useMcpAccountAuthorization(onConnected?: () => void) {
       if (!result.authorizeUrl) {
         throw new Error("The MCP provider did not return an authorization URL.");
       }
-      authorizationTab.location.href = safeMcpAuthorizationUrl(result.authorizeUrl);
-      pollUntilConnected(connectionId, connectionName, authorizationTab);
+      navigateMcpAuthorization(authorizationTab, result.authorizeUrl);
+      pollUntilConnected(connectionId, connectionName, authorizationTab, previousConnectedAt);
     } catch (connectError) {
       const message = connectError instanceof Error ? connectError.message : "Failed to connect account.";
       showMcpAuthorizationFailure(authorizationTab, {

@@ -43,6 +43,5 @@ mkdirSync(distDir, { recursive: true })
 rmSync(distMigrationsDir, { recursive: true, force: true })
 cpSync(migrationsDir, distMigrationsDir, { recursive: true })
 writeFileSync(currentSchemaPath, generateCurrentSchemaSql())
-
 console.log(`[den-db] copied migrations to ${path.relative(packageDir, distMigrationsDir)}`)
 console.log(`[den-db] wrote ${path.relative(packageDir, currentSchemaPath)}`)

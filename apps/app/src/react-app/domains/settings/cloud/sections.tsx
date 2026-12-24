@@ -37,11 +37,16 @@ import {
 } from "../settings-list";
 import { t } from "@/i18n";
 import { useCloudSession } from "./cloud-session-provider";
-import { ArrowUpRight, RefreshCcw, Users } from "lucide-react";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { AudienceRow, ProviderActions } from "../pages/audience-rows";
+import { ArrowUpRight, Lock, RefreshCcw, Users } from "lucide-react";
+import { shareLockedLine, type OrganizationShareEmptyState } from "../provider-share/device-provider-share";
 import { OrganizationMark, ProviderList, ProviderMeta, ProviderRow, ProviderStatus, ProviderTile } from "../pages/provider-rows";
 
 export type CloudProviderRowStatus =
   | "connected"
+  | "credential_unverified"
+  | "credential_rejected"
   | "syncing"
   | "error"
   | "conflict"
@@ -58,11 +63,10 @@ export type CloudProviderRow = {
   status: CloudProviderRowStatus;
   name: string;
   detail: string;
-  /** Monospace id at the start of the meta line, e.g. Den's provider id. */
   metaId?: string;
-  /** Who Den grants it to: "Everyone", team names, or a member count. */
+  sourceProviderId?: string | null;
+  modelCountLabel?: string | null;
   access?: string | null;
-  /** The provider has a credential this member can use. */
   credentialReady?: boolean;
 };
 
@@ -103,6 +107,10 @@ function resourceStatusTone(status: string) {
 
 function cloudProviderStatusLabel(status: CloudProviderRowStatus) {
   switch (status) {
+    case "credential_unverified":
+      return "Not checked yet";
+    case "credential_rejected":
+      return "Key not accepted";
     case "connected":
       return t("den.cloud_provider_connected");
     case "syncing":
@@ -189,10 +197,16 @@ function MarketplacePluginListItem({
   );
 }
 
+export type OpenWorkModelsToggle =
+  | { managed?: false; turnedOff: boolean; busy: boolean; onToggle: (enabled: boolean) => void | Promise<void> }
+  | { managed: true };
+
 interface CloudProviderListItemProps {
   actionId: string | null;
   row: CloudProviderRow;
   onRetry: (cloudProviderId: string) => void | Promise<void>;
+  openWorkModelsToggle?: OpenWorkModelsToggle;
+  organizationName?: string;
 }
 
 function cloudProviderRowStatus(status: CloudProviderRowStatus) {
@@ -202,6 +216,9 @@ function cloudProviderRowStatus(status: CloudProviderRowStatus) {
     case "error":
     case "conflict":
       return <ProviderStatus tone="error">{cloudProviderStatusLabel(status)}</ProviderStatus>;
+    case "blocked":
+      return <ProviderStatus tone="locked">{cloudProviderStatusLabel(status)}</ProviderStatus>;
+    case "credential_rejected":
     case "needs_credential":
     case "needs_server":
       return <ProviderStatus tone="attention">{cloudProviderStatusLabel(status)}</ProviderStatus>;
@@ -210,10 +227,43 @@ function cloudProviderRowStatus(status: CloudProviderRowStatus) {
   }
 }
 
-function CloudProviderListItem({ actionId, row, onRetry }: CloudProviderListItemProps) {
+function CloudProviderListItem({ actionId, row, onRetry, openWorkModelsToggle, organizationName }: CloudProviderListItemProps) {
   const actionBusy = actionId === row.cloudProviderId;
   const status = actionBusy ? "syncing" : row.status;
-  const providerId = row.imported?.sourceProviderId ?? row.provider?.providerId ?? "";
+  const providerId = row.sourceProviderId ?? row.imported?.sourceProviderId ?? row.provider?.providerId ?? "";
+  const aside = row.access
+    ? <><Users className="size-4" strokeWidth={1.5} aria-hidden />{row.access}</>
+    : row.modelCountLabel ? <span className="tabular-nums">{row.modelCountLabel}</span> : null;
+  const toggle = row.provider?.source === "openwork" ? openWorkModelsToggle : undefined;
+
+  if (toggle?.managed) {
+    return (
+      <ProviderRow
+        testId="org-openwork-models-provider"
+        scope="organization"
+        tile={<ProviderTile providerId={providerId} name={row.name} />}
+        name={row.name}
+        status={cloudProviderRowStatus(status)}
+        meta={<ProviderMeta id={row.metaId} parts={[row.detail, organizationName ? `Managed by ${organizationName}` : "Managed by your organization"]} />}
+        aside={aside}
+      />
+    );
+  }
+
+  if (toggle) {
+    return (
+      <ProviderRow
+        testId="org-openwork-models-provider"
+        scope="organization"
+        tile={<ProviderTile providerId={providerId} name={row.name} />}
+        name={row.name}
+        status={toggle.turnedOff ? <ProviderStatus tone="neutral">Turned off</ProviderStatus> : cloudProviderRowStatus(status)}
+        meta={<ProviderMeta id={row.metaId} parts={[toggle.turnedOff ? "Turned off on this device" : row.detail]} />}
+        aside={aside}
+        actions={<Button variant="ghost" disabled={toggle.busy} onClick={() => void toggle.onToggle(toggle.turnedOff)}>{toggle.turnedOff ? "Turn on" : "Turn off"}</Button>}
+      />
+    );
+  }
 
   return (
     <ProviderRow
@@ -222,8 +272,8 @@ function CloudProviderListItem({ actionId, row, onRetry }: CloudProviderListItem
       name={row.name}
       status={cloudProviderRowStatus(status)}
       meta={<ProviderMeta id={row.metaId} parts={[row.detail]} />}
-      aside={row.access ? <><Users className="size-3.5" aria-hidden />{row.access}</> : null}
-      actions={row.status === "error" && row.provider ? (
+      aside={aside}
+      actions={status === "credential_rejected" ? <span className="text-xs text-muted-foreground">Contact your admin</span> : row.status === "error" && row.provider ? (
         <Button
           variant="outline"
           size="sm"
@@ -238,6 +288,8 @@ function CloudProviderListItem({ actionId, row, onRetry }: CloudProviderListItem
 }
 
 export interface CloudProvidersSectionProps {
+  audience?: boolean;
+  shareEmptyState?: OrganizationShareEmptyState;
   actionError: string | null;
   actionId: string | null;
   busy: boolean;
@@ -245,19 +297,78 @@ export interface CloudProvidersSectionProps {
   onRefresh: () => void | Promise<void>;
   onRetry: (cloudProviderId: string) => void | Promise<void>;
   onOpenDen?: () => void;
+  onManageGateway?: () => void;
+  onManageProvider?: (id: string) => void;
   onOpenModelConnections?: () => void;
   lastVerifiedAt?: string | number | null;
   additionalRows?: React.ReactNode;
-  additionalCount?: number;
+  additionalProviderIds?: readonly string[];
+  waitingRows?: readonly CloudProviderRow[];
+  openWorkModelsToggle?: OpenWorkModelsToggle;
 }
 
-export function CloudProvidersSection({ actionError, actionId, busy, rows, onRefresh, onRetry, onOpenDen, onOpenModelConnections, lastVerifiedAt, additionalRows, additionalCount = 0 }: CloudProvidersSectionProps) {
+export function OrganizationShareEmpty({ state, organizationName, onOpenDen }: {
+  state: NonNullable<OrganizationShareEmptyState>;
+  organizationName: string;
+  onOpenDen?: () => void;
+}) {
+  if (state.kind === "locked") {
+    return <p data-testid="organization-share-empty" data-state="locked" className="flex items-center gap-2 rounded-2xl border border-dashed border-dls-border px-5 py-4 text-sm text-muted-foreground">
+      <Lock className="size-4 shrink-0" strokeWidth={1.5} aria-hidden />
+      <span>{shareLockedLine(state.managerName, organizationName)}</span>
+    </p>;
+  }
+  return <div data-testid="organization-share-empty" data-state={state.kind} className="flex flex-col gap-3 rounded-2xl border border-dashed border-dls-border px-5 py-4 sm:flex-row sm:items-center">
+    <p className="min-w-0 flex-1 text-sm text-muted-foreground">
+      {state.kind === "share"
+        ? `Nothing shared with ${organizationName} yet. Teammates can't use the keys on this device.`
+        : `Nothing shared with ${organizationName} yet.`}
+    </p>
+    {state.kind === "add" && onOpenDen ? <Button variant="outline" className="shrink-0 self-start sm:self-center" onClick={onOpenDen}>Add a provider<ArrowUpRight className="size-3.5" aria-hidden /></Button> : null}
+  </div>;
+}
+
+export function CloudProvidersSection({ audience, actionError, actionId, busy, rows, waitingRows = [], onRefresh, onRetry, onOpenDen, onManageGateway = onOpenDen, onManageProvider, onOpenModelConnections, lastVerifiedAt, additionalRows, additionalProviderIds = [], shareEmptyState, openWorkModelsToggle }: CloudProvidersSectionProps) {
   const { hasActiveOrg, activeOrgName } = useCloudSession();
   const organizationName = activeOrgName || "your organization";
   const verified = lastVerifiedAt ? new Date(lastVerifiedAt) : null;
   const timestamp = verified && Number.isFinite(verified.getTime()) ? formatRelativeTime(verified.getTime()) : null;
-  const providerCount = rows.length + additionalCount;
+  const providerCount = new Set([...rows, ...waitingRows].map((row) => row.cloudProviderId).concat(additionalProviderIds)).size;
   const credentialCount = rows.filter((row) => row.credentialReady).length;
+  if (audience) {
+    const visible = [...rows, ...waitingRows].filter(row => row.provider?.source !== "openwork" && row.imported?.source !== "openwork" && row.metaId !== "openwork");
+    const count = visible.length + additionalProviderIds.length;
+    const entireTeam = visible.length > 0 && !additionalProviderIds.length && visible.every(row => row.provider?.access?.allMembers);
+    return <section className="space-y-3" aria-labelledby="ai-providers-organization">
+      <div className="flex items-center justify-between">
+        <h2 id="ai-providers-organization" className="text-base font-medium">{entireTeam ? "My entire organization" : "My organization"}</h2>
+        <ProviderActions label="organization providers">
+          <DropdownMenuItem disabled={busy || !hasActiveOrg} onClick={() => void onRefresh()}>Sync now</DropdownMenuItem>
+          {onOpenModelConnections ? <DropdownMenuItem onClick={onOpenModelConnections}>My model connections</DropdownMenuItem> : null}
+          {onOpenDen ? <DropdownMenuItem onClick={onManageGateway}>Manage in AI Gateway</DropdownMenuItem> : null}
+          {openWorkModelsToggle && !openWorkModelsToggle.managed ? <DropdownMenuItem disabled={openWorkModelsToggle.busy} onClick={() => void openWorkModelsToggle.onToggle(openWorkModelsToggle.turnedOff)}>{openWorkModelsToggle.turnedOff ? "Turn on OpenWork Models" : "Turn off OpenWork Models"}</DropdownMenuItem> : null}
+        </ProviderActions>
+      </div>
+      {actionError ? <SettingsNotice tone="error">{actionError}</SettingsNotice> : null}
+      {!count ? <p className="text-muted-foreground" role="status">{busy ? "Loading organization providers…" : !hasActiveOrg ? t("den.choose_org_for_providers") : shareEmptyState?.kind === "locked" ? shareLockedLine(shareEmptyState.managerName, organizationName) : "No providers shared with you yet."}</p> : <ProviderList>
+        {visible.map(row => {
+          const id = row.sourceProviderId ?? row.imported?.sourceProviderId ?? row.provider?.providerId ?? "";
+          const access = row.provider?.access?.allMembers ? `Everyone at ${organizationName}` : row.access || `Managed by ${organizationName}`;
+          const normal = row.status === "connected" || row.status === "credential_unverified";
+          return <AudienceRow key={row.key} team id={id} name={row.name} state={normal ? access : cloudProviderStatusLabel(row.status)}>
+            {row.status === "error" && row.provider ? <Button variant="outline" size="sm" disabled={actionId !== null} onClick={() => void onRetry(row.cloudProviderId)}>Retry</Button> : null}
+            {onOpenDen ? <ProviderActions label={row.name}>
+              {onManageProvider && row.cloudProviderId.startsWith("ipr_")
+                ? <DropdownMenuItem onClick={() => onManageProvider(row.cloudProviderId)}>Manage models and access</DropdownMenuItem>
+                : <DropdownMenuItem onClick={onManageGateway}>Manage in AI Gateway</DropdownMenuItem>}
+            </ProviderActions> : null}
+          </AudienceRow>;
+        })}
+        {additionalRows}
+      </ProviderList>}
+    </section>;
+  }
+  const renderRow = (row: CloudProviderRow) => <CloudProviderListItem key={row.key} actionId={actionId} row={row} onRetry={onRetry} openWorkModelsToggle={openWorkModelsToggle} organizationName={activeOrgName} />;
   return <section className="flex flex-col gap-3" aria-labelledby="ai-providers-organization">
     <div className="space-y-1">
       <div className="flex items-start justify-between gap-3">
@@ -275,10 +386,13 @@ export function CloudProvidersSection({ actionError, actionId, busy, rows, onRef
     </div>
     {actionError ? <SettingsNotice tone="error">{actionError}</SettingsNotice> : null}
     {busy && !providerCount ? <div role="status" aria-label="Loading organization providers" className="grid gap-2">{[0, 1].map((key) => <div key={key} className="h-16 animate-pulse rounded-2xl bg-muted" />)}</div> : null}
-    {!busy && !providerCount ? <SettingsListEmptyState>{hasActiveOrg ? t("den.no_cloud_providers") : t("den.choose_org_for_providers")}</SettingsListEmptyState> : null}
+    {!busy && !providerCount ? hasActiveOrg && shareEmptyState
+      ? <OrganizationShareEmpty state={shareEmptyState} organizationName={organizationName} onOpenDen={onManageGateway} />
+      : <SettingsListEmptyState>{hasActiveOrg ? t("den.no_cloud_providers") : t("den.choose_org_for_providers")}</SettingsListEmptyState> : null}
     {providerCount ? <ProviderList>
-      {rows.map((row) => <CloudProviderListItem key={row.key} actionId={actionId} row={row} onRetry={onRetry} />)}
+      {rows.map(renderRow)}
       {additionalRows}
+      {waitingRows.map(renderRow)}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-dls-surface-muted px-4 py-2.5 text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-2"><RefreshCcw className="size-3.5" aria-hidden />{timestamp ? `Synced with Den ${timestamp}` : "Not synced with Den yet"} · {providerCount === 1 ? "1 provider" : `${providerCount} providers`}, {credentialCount === 1 ? "1 credential" : `${credentialCount} credentials`}</span>
         <Button variant="ghost" size="sm" disabled={busy || !hasActiveOrg} onClick={() => void onRefresh()}>{busy ? "Syncing…" : "Sync now"}</Button>

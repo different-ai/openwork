@@ -19,7 +19,6 @@ import { getToolActivityLabel, isToolPartInFlight } from "@/lib/tool-activity"
 import { cn } from "@/lib/utils"
 import {
   Bot,
-  BookOpenCheck,
   Check,
   Copy,
   ExternalLink,
@@ -32,7 +31,7 @@ import {
   SquareCode,
   Wrench,
 } from "lucide-react"
-import { useCallback, useState } from "react"
+import { useCallback, useState, type ReactNode } from "react"
 import type { DynamicToolUIPart, ToolUIPart } from "ai"
 
 function toolIcon(part: ToolPart) {
@@ -48,7 +47,7 @@ function toolIcon(part: ToolPart) {
     case "lsp":
       return SquareCode
     case "skill":
-      return BookOpenCheck
+      return null
     case "todowrite":
       return ListTodo
     case "question":
@@ -64,6 +63,8 @@ export type ToolPart = ToolUIPart | DynamicToolUIPart
 
 export type ToolProps = {
   title?: string
+  detail?: string
+  children?: ReactNode
   toolPart: ToolPart
   defaultOpen?: boolean
   className?: string
@@ -91,7 +92,6 @@ function isDiffText(value: unknown): value is string {
   )
 }
 
-/** Tools like apply_patch carry the diff in their input (patchText). */
 function getInputDiff(input: unknown): string | null {
   if (isDiffText(input)) {
     return input
@@ -142,6 +142,8 @@ function reconnectAttribution(action: ChatToolReconnectAction, label: string): T
 
 const Tool = ({
   title,
+  detail,
+  children,
   toolPart,
   defaultOpen = false,
   className,
@@ -166,7 +168,6 @@ const Tool = ({
       : null
   const inputDiff = getInputDiff(input)
   const Icon = toolIcon(toolPart)
-  const isSkill = toolPart.type === "dynamic-tool" && toolPart.toolName === "skill"
   const [copied, setCopied] = useState(false)
   const ReconnectIcon = reconnectState === "opening"
     ? LoaderCircle
@@ -181,7 +182,6 @@ const Tool = ({
       setCopied(true)
       window.setTimeout(() => setCopied(false), 2000)
     } catch {
-      // Clipboard access can be unavailable outside a secure browser context.
     }
   }, [resultText])
 
@@ -203,14 +203,10 @@ const Tool = ({
         <CollapsibleTrigger
           className="group text-muted-foreground hover:text-foreground flex min-w-0 flex-1 cursor-pointer items-center justify-start gap-2 overflow-hidden text-start text-sm transition-colors"
         >
-          <span className="inline-flex size-4 shrink-0 items-center justify-center">
-            {inFlight ? (
-              <LoaderCircle className="size-4 animate-spin" />
-            ) : (
-              <Icon className={cn("size-3.5", isSkill && "text-violet-11")} />
-            )}
-          </span>
-          <span className="min-w-0 truncate">{label}</span>
+          {Icon && <span data-tool-icon="" className="inline-flex size-4 shrink-0 items-center justify-center">
+            {inFlight ? <LoaderCircle className="size-4 animate-spin" /> : <Icon className="size-3.5" />}
+          </span>}
+          <span className="min-w-0 truncate" title={detail}>{detail ? `${label} · ${detail}` : label}</span>
           {errorAttribution ? (
             <span
               className="shrink-0 text-xs text-dls-secondary"
@@ -260,6 +256,7 @@ const Tool = ({
               {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
             </Button>
           ) : null}
+          {children ?? (<>
           {hasInput ? (
             inputDiff !== null ? (
               <DiffLines diff={inputDiff} />
@@ -281,6 +278,7 @@ const Tool = ({
           {inFlight && !hasInput ? (
             <span className="text-muted-foreground">Waiting for input…</span>
           ) : null}
+          </>)}
         </div>
       </CollapsibleContent>
     </Collapsible>

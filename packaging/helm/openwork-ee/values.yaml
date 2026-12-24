@@ -1,3 +1,6 @@
+# New installs: standard includes AI Gateway; minimal omits it. Both start
+# without hosted execution. Omit this key to preserve existing chart behavior.
+# installationProfile: standard
 nameOverride: ""
 fullnameOverride: ""
 
@@ -9,38 +12,76 @@ image:
   tag: ""
   pullPolicy: IfNotPresent
 
+# Omit imageLocks to keep tags. If present, pin every rendered image, including
+# jobs and tests, by its exact repository:tag after any component overrides.
+# imageLocks:
+#   ghcr.io/different-ai/openwork-den-api:1.2.3: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+
 imagePullSecrets: []
+
+# Optional chart-managed companions. Independent opt-ins, both OFF by default.
+# Older saved values also keep both companions default-off. See companions.md
+# for the complete interface and staged lifecycle.
+# headlessRunner.runtime defaults to node. See companions.md for workerd-staging and workerd.
+headlessRunner: {}
+workbot:
+  httpRoute:
+    enabled: false
+    parentRefs: []
+    hostnames: []
+    annotations: {}
+    labels: {}
+    matches:
+      - path:
+          type: PathPrefix
+          value: /
+    filters: []
+    timeouts: {}
+    extraRules: []
 
 config:
   databaseMode: mysql
+  database:
+    pool:
+      # Optional MySQL connection pool settings for den-api and gateway pods.
+      # Leave blank to use runtime defaults (connectionLimit: 10, maxIdle:
+      # connectionLimit <= 1 ? 1 : min(connectionLimit - 1, max(4, floor(connectionLimit / 2))),
+      # idleTimeoutMs: 60000, gateway auxConnectionLimit: min(5, connectionLimit)).
+      # Verify total connections across all replicas fit inside MySQL max_connections.
+      connectionLimit: ""
+      maxIdle: ""
+      idleTimeoutMs: ""
+      auxConnectionLimit: ""
   openworkDevMode: "0"
   # Passed to the den-api Node.js process as NODE_OPTIONS at container startup.
   denApiNodeOptions: ""
   # Which product this install is. Only OpenWork Cloud sets "cloud"; features
   # declared unavailable for self-hosted cannot be turned on here. Renders DEN_DEPLOYMENT.
   deployment: self_hosted
-  # BEGIN GENERATED features (pnpm features:sync; source: packages/features/src/registry.ts)
+  # BEGIN GENERATED features (pnpm features:sync; source: packages/features/src/flags)
   # Operator locks for this install. Each key renders DEN_FEATURE_<KEY>.
   #   ""      follow /admin: on or off for everyone, plus per-organization overrides
   #   "true"  on for everyone; /admin shows "Set by deployment config"
   #   "false" off for everyone; /admin shows "Set by deployment config"
   # The /admin kill switch still turns a feature off, even when locked on.
-  features:
-    nativeDictation: ""           # default off · Dictate editable prompts in OpenWork and Workbot using native desktop dictation or live browser speech recognition.
-    organizationGrants: ""        # default off · Platform admins control complimentary access and grant organizations extra or unlimited Free Auto usage, with optional expiration.
-    liveProviderSync: ""          # default off · Keep desktop OpenCode v2 models up to date with the organization's AI Gateway in real time.
-    managedDeployments: ""        # default off (cloud only) · Organization admins install OpenWork in their own AWS account or Google Cloud project and see its health and updates in OpenWork, and agents connected to OpenWork can create and follow those deployments.
-    workbotDocuments: ""          # default off · Members browse recent Google Drive files and folders in Workbot, open documents in tabs, and save supported text and spreadsheet edits to Drive.
-    workbotDocumentEditing: ""    # default off · Members choose Edit from a document preview. Full Office editing starts their Cloud workspace only when requested. Requires Workbot Documents.
-    workbotWorkspaceAssistant: "" # default off · Members ask Workbot about the document or calendar view they have open, chat without leaving their work, and navigate from a compact sidebar. Workbot offers to open the documents it mentions, and the conversation stays open beside the document.
-    automationCalendar: ""        # default off · Members see a Calendar in the desktop app with their Automations next to meetings from their connected Google or Outlook calendar.
-    engineV2ForceUpgrade: ""      # default off · Desktop and web instances still on OpenCode v1 copy their chats with a backup and switch to OpenCode v2 automatically when idle.
-    computerUse: ""               # default off · Let agents use Mac apps or a managed cloud desktop with a live view and Take over and Stop controls. While enabled, requested apps and windows open directly without additional OpenWork approval prompts. GUI access is experimental and is not sandboxed by structured-tool permission rules.
-    browserFloatingView: ""       # default off · The built-in browser can float as a small live card over the chat, sit beside it, or fill the window, with a Browser button in the chat header that shows when it needs the person.
-    browserPhonePasskeys: ""      # default off · Sign in to sites in the built-in browser with a passkey on a nearby phone or tablet by scanning a QR code, when the desktop app's browser engine supports it.
-    remoteComputers: ""           # default off · Use a Linux cloud computer with its browser and desktop in OpenWork Web, or connect a VM from Desktop. Configured and conversation-owned desktops open directly when enabled, including follow-ups and internal session renewal. Take over and Stop stay available.
-    remoteSessionSubagents: ""    # default off · A task the agent starts on the cloud or another computer shows in the chat like a sub-agent: whether it is working, needs an answer or finished, and its conversation, which people can open, follow up on and stop.
+  # The published chart lists every key here with its default and description
+  # (`helm show values oci://ghcr.io/different-ai/charts/openwork-ee`). In a
+  # checkout the keys are the file names under packages/features/src/flags, in
+  # lowerCamelCase; `node scripts/features-sync.mjs --chart` writes them here.
+  features: {}
   # END GENERATED features
+  sandboxLink:
+    # Default Differently server for organizations without their own sandbox link.
+    # Leave URL empty to omit all sandbox link settings from the Den API pod.
+    url: ""
+    projectId: ""
+    template: ""
+    portMode: native
+    # Optional 40-digit hexadecimal commit for the Differently contract.
+    contractCommit: ""
+    # Required when URL is set. Use a separate existing Secret in this release namespace.
+    apiKeySecret: ""
+    apiKeyKey: DEN_SANDBOX_LINK_API_KEY
   tenancy:
     mode: single_org
     singleOrgName: OpenWork
@@ -60,6 +101,22 @@ config:
     visibilityEnabled: "true"
   auth:
     passwordBreachScreeningEnabled: "false"
+    # Requests per minute each API key may make. Blank keeps the default of 600.
+    # Applies to keys created after the change; existing keys keep their limit.
+    # Renders DEN_API_KEY_RATE_LIMIT_MAX.
+    apiKeyRateLimitMax: ""
+    # Blank keeps 1500 authenticated SCIM requests per organization per minute.
+    # Microsoft's Entra App Gallery requires at least 25 requests/sec per tenant for listed apps.
+    # That is the sizing target for this per-minute default, not a general SCIM requirement.
+    # https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/app-gallery-user-provisioning-requirements
+    # https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/troubleshoot-user-provisioning-validation
+    # Use the same value on every Den API replica. Renders DEN_SCIM_RATE_LIMIT_MAX.
+    scimRateLimitMax: ""
+  email:
+    # Where replies to invitation emails and their "Report abuse" link go, such as
+    # your IT help desk. Leave blank to send replies to the person who invited them.
+    # Renders EMAIL_SUPPORT_ADDRESS.
+    supportAddress: ""
   githubConnector:
     appId: ""
     clientId: ""
@@ -84,11 +141,13 @@ config:
     betterAuthTrustedOrigins: ""
     webAppHosts: ""
     bootstrapAdminEmails: ""
-    # Self-hosted Automations are opt-in. Hosted OpenWork Cloud enables them.
-    automationsEnabled: "false"
+    # Automations are on. Organization admins turn Desktop or Cloud Automations
+    # off in Settings; set "false" to turn them off for the whole install.
+    automationsEnabled: "true"
     # Self-hosted Dashboards are opt-in. Hosted environments use the same Den flag.
     dashboardsEnabled: "false"
-    # OpenWork Web is hosted-only by default. OpenWork Cloud enables it explicitly.
+    # OpenWork Web is offered on OpenWork Cloud only and is not supported on
+    # self-hosted installs; this chart does not deploy the OpenWork Web proxy.
     openworkWebEnabled: "false"
     # Preserve the Den runtime for published legacy Desktops during upgrades.
     # Set false only after every Desktop is v0.18.35+ to hard-disable Automations.
@@ -205,6 +264,7 @@ secret:
     inferenceAdminToken: INFERENCE_ADMIN_TOKEN
     inferenceWebhookSecret: INFERENCE_WEBHOOK_SECRET
     emailFrom: EMAIL_FROM
+    emailUrl: EMAIL_URL
     smtpHost: SMTP_HOST
     smtpPort: SMTP_PORT
     smtpUser: SMTP_USER
@@ -215,6 +275,7 @@ secret:
     githubConnectorAppWebhookSecret: GITHUB_CONNECTOR_APP_WEBHOOK_SECRET
     initialAdminBootstrapCode: DEN_INITIAL_ADMIN_BOOTSTRAP_CODE
     maintenanceToken: DEN_MAINTENANCE_TOKEN
+    typesafeApiKey: TYPESAFE_API_KEY
   values:
     databaseUrl: mysql://openwork:change-me@mysql:3306/openwork_den
     databaseHost: ""
@@ -228,6 +289,12 @@ secret:
     inferenceAdminToken: ""
     inferenceWebhookSecret: ""
     emailFrom: ""
+    # The mail transport as one URL: smtp://user:password@smtp.example.com:587
+    # (STARTTLS required), smtps://user:password@smtp.example.com (TLS from the
+    # first byte) or ses://us-east-1 (Amazon SES with the pod's AWS
+    # credentials). Only rendered when set; when set, the smtp* values below
+    # are not read. See "Transactional Email" in the chart README.
+    emailUrl: ""
     smtpHost: ""
     smtpPort: "587"
     smtpUser: ""
@@ -237,8 +304,13 @@ secret:
     githubConnectorAppPrivateKey: ""
     githubConnectorAppWebhookSecret: ""
     initialAdminBootstrapCode: ""
-    # 24+ characters. Only rendered when set; used by denApi.auditUsage.
+    # 24+ characters. Only rendered when set; used by denApi.auditUsage and
+    # denApi.githubReconcile.
     maintenanceToken: ""
+    # TypeSafe API key for Jev, which picks the model for each Smart request
+    # (AI Gateway Smart Model Router). Only rendered when set; without it
+    # Smart is off.
+    typesafeApiKey: ""
 
 installerArtifacts:
   enabled: false
@@ -248,6 +320,8 @@ installerArtifacts:
 
 denApi:
   replicaCount: 1
+  terminationGracePeriodSeconds: 270
+  preStopSleepSeconds: 10
   image:
     repository: ghcr.io/different-ai/openwork-den-api
     tag: ""
@@ -267,6 +341,19 @@ denApi:
   auditUsage:
     enabled: false
     schedule: "30 3 * * *"
+    timeZone: "Etc/UTC"
+    tokenSecret: ""
+    tokenKey: DEN_MAINTENANCE_TOKEN
+  # GitHub connector reconcile. Checks due GitHub connector targets for new
+  # commits and queues a resync, by calling den-api POST /internal/github/reconcile/run
+  # every few minutes. Each run reads due targets in small pages, so it never loads
+  # every target at once. Push webhooks still sync without it; it is the backstop
+  # for webhooks that never arrived, and nothing else runs the check.
+  # Uses the same maintenance token as auditUsage: secret.values.maintenanceToken,
+  # or tokenSecret/tokenKey (here or under auditUsage; if both are set they must match).
+  githubReconcile:
+    enabled: false
+    schedule: "*/5 * * * *"
     timeZone: "Etc/UTC"
     tokenSecret: ""
     tokenKey: DEN_MAINTENANCE_TOKEN
@@ -317,7 +404,11 @@ denWeb:
 # Sparse canonical overrides. Do not add defaults here: they would mask legacy
 # inference values. Only explicit enabled: true advertises the Gateway capability.
 # Same structural keys as inference; nonempty maps merge recursively, empty maps
-# and lists clear inherited values. See README for admin/webhook opt-in.
+# and lists clear inherited values. These overrides affect AI Gateway runtime
+# and workload settings. Even with installationProfile: standard, configure
+# public Kubernetes routing under inference.ingress and inference.httpRoute.
+# The chart does not read gateway.ingress or gateway.httpRoute.
+# See README for admin/webhook opt-in.
 gateway: {}
 
 # Legacy runtime defaults. Resource names, selectors and image repo stay stable.
@@ -347,6 +438,30 @@ inference:
     annotations: {}
     loadBalancerClass: ""
     loadBalancerSourceRanges: []
+  # Opt-in public routing to the Service. Does not install an Ingress controller.
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    host: "" # Falls back to the hostname in config.public.gatewayPublicBaseUrl.
+    path: /
+    pathType: Prefix
+    tls: []
+  httpRoute:
+    enabled: false
+    parentRefs: []
+    # Required when enabled: 1 to 16 explicit DNS hostnames. Unlike
+    # inference.ingress.host, these do not fall back to config.public.* URLs.
+    hostnames: []
+    annotations: {}
+    labels: {}
+    matches:
+      - path:
+          type: PathPrefix
+          value: /
+    filters: []
+    timeouts: {}
+    extraRules: []
   containerPort: 8791
   env: {}
   podAnnotations: {}
@@ -370,8 +485,12 @@ migrations:
   # lack the database name needed for the committed-migration phase).
   enabled: true
   hook: true
+  # Default cleanup: replace a failed Job on retry; delete after success.
   hookDeletePolicy: before-hook-creation,hook-succeeded
   writersStoppedFor0097: false
+  # Acknowledge an external write fence for the supplementary text repair only.
+  writersStoppedForUtf8mb4: false
+  decodeFoldedUtf8mb4: false
   backoffLimit: 2
   # Counts from Job creation and includes pulling the den-api image (~800 MB),
   # so it must cover a cold pull on the slowest node. Pass a matching Helm
@@ -398,3 +517,39 @@ ingress:
     path: /
     pathType: Prefix
   tls: []
+
+# Each enabled Den route needs 1 to 16 explicit DNS hostnames. Unlike
+# inference.ingress.host, these do not fall back to config.public.* URLs.
+httpRoute:
+  enabled: false
+
+  # Shared Gateway attachments. A non-empty per-route list replaces these.
+  parentRefs: []
+
+  web:
+    enabled: true
+    parentRefs: []
+    hostnames: []
+    annotations: {}
+    labels: {}
+    matches:
+      - path:
+          type: PathPrefix
+          value: /
+    filters: []
+    timeouts: {}
+    extraRules: []
+
+  api:
+    enabled: false
+    parentRefs: []
+    hostnames: []
+    annotations: {}
+    labels: {}
+    matches:
+      - path:
+          type: PathPrefix
+          value: /
+    filters: []
+    timeouts: {}
+    extraRules: []

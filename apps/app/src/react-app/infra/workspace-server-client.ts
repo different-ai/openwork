@@ -14,6 +14,7 @@ export type WorkspaceServerClientResolver = (
 type NormalizedLocalServer = {
   baseUrl: string;
   token: string;
+  cloudEngine: boolean;
 };
 
 function trim(value: string | null | undefined): string {
@@ -24,6 +25,7 @@ function normalizeLocalServer(localServer: LocalServerHandle): NormalizedLocalSe
   return {
     baseUrl: trim(localServer.baseUrl),
     token: trim(localServer.token),
+    cloudEngine: localServer.cloudEngine === true,
   };
 }
 
@@ -39,20 +41,13 @@ export function createWorkspaceServerClientCacheKey(
 
   const normalizedLocalServer = normalizeLocalServer(localServer);
   return cacheKey([
-    "workspace:local",
+    normalizedLocalServer.cloudEngine ? "workspace:cloud" : "workspace:local",
     trim(workspace.id),
     normalizedLocalServer.baseUrl,
     normalizedLocalServer.token,
   ]);
 }
 
-/**
- * Workspace-scoped OpenWork server client resolver.
- *
- * The returned endpoint includes the correctly mounted workspace URLs and a
- * memoized OpenWork server client. The cache is intentionally per resolver so
- * React routes/stores do not share mutable clients across workspace contexts.
- */
 export function createWorkspaceServerClientResolver(
   localServer: LocalServerHandle,
 ): WorkspaceServerClientResolver {
@@ -72,7 +67,6 @@ export function createWorkspaceServerClientResolver(
   };
 }
 
-/** Keep a route's client identities stable across equivalent connection refreshes. */
 export function createWorkspaceServerClientResolverState(localServer: LocalServerHandle) {
   let current = normalizeLocalServer(localServer);
   let resolver = createWorkspaceServerClientResolver(current);
@@ -82,7 +76,7 @@ export function createWorkspaceServerClientResolverState(localServer: LocalServe
     },
     update(nextServer: LocalServerHandle): WorkspaceServerClientResolver {
       const next = normalizeLocalServer(nextServer);
-      if (next.baseUrl !== current.baseUrl || next.token !== current.token) {
+      if (next.baseUrl !== current.baseUrl || next.token !== current.token || next.cloudEngine !== current.cloudEngine) {
         current = next;
         resolver = createWorkspaceServerClientResolver(next);
       }
@@ -97,15 +91,15 @@ export function useWorkspaceServerClient(
 ): ResolvedWorkspaceEndpoint | null {
   const localBaseUrl = trim(localServer.baseUrl);
   const localToken = trim(localServer.token);
+  const cloudEngine = localServer.cloudEngine === true;
   const workspaceKey = createWorkspaceServerClientCacheKey(workspace, {
     baseUrl: localBaseUrl,
     token: localToken,
+    cloudEngine,
   });
 
-  // `workspaceKey` intentionally includes only fields that change endpoint
-  // behavior.
   return useMemo(
-    () => createWorkspaceServerClientResolver({ baseUrl: localBaseUrl, token: localToken })(workspace),
+    () => createWorkspaceServerClientResolver({ baseUrl: localBaseUrl, token: localToken, cloudEngine })(workspace),
     [workspaceKey],
   );
 }

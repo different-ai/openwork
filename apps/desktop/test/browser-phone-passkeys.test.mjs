@@ -18,6 +18,7 @@ const QR = `FIDO:/${"0123456789".repeat(20)}`;
 
 function harness({ onScreen = new Set(["tab-1"]), owners = new Map([["tab-1", "ses-a"], ["tab-2", "ses-b"]]) } = {}) {
   const session = new EventEmitter();
+  const host = { current: "main" };
   const frames = new Map();
   const sheets = [];
   const passkeys = createBrowserPhonePasskeys({
@@ -25,6 +26,7 @@ function harness({ onScreen = new Set(["tab-1"]), owners = new Map([["tab-1", "s
     tabForFrame: (frame) => frames.get(frame) ?? null,
     ownerOf: (tabId) => owners.get(tabId),
     isTabOnScreen: (tabId) => onScreen.has(tabId),
+    sheetHost: () => host.current,
     openSheet: (view, actions) => {
       const sheet = { views: [view], actions, closed: false, update(next) { this.views.push(next); }, close() { this.closed = true; } };
       sheets.push(sheet);
@@ -37,11 +39,9 @@ function harness({ onScreen = new Set(["tab-1"]), owners = new Map([["tab-1", "s
     return value;
   }
   function request(details) {
-    const event = { prevented: false, preventDefault() { this.prevented = true; } };
-    session.emit(PHONE_PASSKEY_REQUEST_EVENT, event, details);
-    return event;
+    session.emit(PHONE_PASSKEY_REQUEST_EVENT, {}, details);
   }
-  return { session, passkeys, sheets, frame, request, onScreen, owners };
+  return { session, passkeys, sheets, frame, request, onScreen, owners, host };
 }
 
 test("off by default: no listeners, so Electron never configures hybrid", () => {
@@ -61,8 +61,7 @@ test("shows Chromium's own QR payload over the on-screen tab that asked, and com
   const { passkeys, sheets, frame, request, session } = harness();
   passkeys.setEnabled(true);
   const f = frame("tab-1");
-  const event = request({ relyingPartyId: "example.com", requestType: "get", qrCode: QR, frame: f });
-  assert.equal(event.prevented, true);
+  request({ relyingPartyId: "example.com", requestType: "get", qrCode: QR, frame: f });
   assert.equal(sheets.length, 1);
   assert.equal(sheets[0].views[0].qrCode, QR);
   assert.equal(sheets[0].views[0].origin, "https://accounts.example.com");
@@ -100,7 +99,7 @@ test("ignores anything that is not a real request from a browser tab", () => {
     { relyingPartyId: "example.com", requestType: "get", qrCode: QR, frame: frame("tab-1", { origin: "http://example.com" }) },
     { relyingPartyId: "example.com", requestType: "get", qrCode: QR, frame: { ...frame("tab-1"), detached: true } },
   ];
-  for (const details of cases) assert.equal(request(details).prevented, false, JSON.stringify(details));
+  for (const details of cases) request(details);
   assert.equal(sheets.length, 0);
   assert.deepEqual(passkeys.pending(), []);
 });
@@ -143,6 +142,31 @@ test("cancel ends the WebAuthn request when Electron offers cancel(), and closin
   request({ relyingPartyId: "example.com", requestType: "get", qrCode: QR, frame: frame("tab-1", { routingId: 3 }), requestId: "r3", cancel: () => { cancelled += 1; } });
   passkeys.setEnabled(false);
   assert.equal(cancelled, 3);
+});
+
+test("the code follows its page into the browser's own window, still scannable", () => {
+  const { passkeys, sheets, frame, request, host } = harness();
+  passkeys.setEnabled(true);
+  request({ relyingPartyId: "example.com", requestType: "get", qrCode: QR, frame: frame("tab-1") });
+  host.current = "pop-out";
+  passkeys.refresh();
+  assert.equal(sheets[0].closed, true);
+  assert.equal(sheets.length, 2);
+  assert.equal(sheets[1].views[0].qrCode, QR);
+  assert.equal(passkeys.pending().length, 1);
+});
+
+test("without cancel() from Electron, Cancel closes the code and it does not come back", () => {
+  const { passkeys, sheets, frame, request, session } = harness();
+  passkeys.setEnabled(true);
+  const f = frame("tab-1");
+  request({ relyingPartyId: "example.com", requestType: "get", qrCode: QR, frame: f });
+  sheets[0].actions.cancel();
+  passkeys.refresh();
+  assert.equal(sheets[0].closed, true);
+  assert.equal(sheets.length, 1);
+  session.emit(PHONE_PASSKEY_COMPLETED_EVENT, {}, { relyingPartyId: "example.com", frame: f });
+  assert.deepEqual(passkeys.pending(), []);
 });
 
 test("one code per tab: a new request cancels and replaces the old one", () => {

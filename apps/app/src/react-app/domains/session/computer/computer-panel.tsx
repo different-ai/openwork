@@ -1,22 +1,23 @@
-import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react"
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react"
 import { createPortal } from "react-dom"
 import { motion, useReducedMotion } from "motion/react"
-import { GripVertical, Maximize2, Minimize2, Minus, Monitor, PictureInPicture2 } from "lucide-react"
+import { ExternalLink, Maximize2, Minimize2, Minus, Monitor, PanelBottomClose, PictureInPicture2 } from "lucide-react"
 import type { ComputerPresentation } from "@openwork/types/desktop-ipc"
 
 import { desktopBridge } from "@/app/lib/desktop"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
+import { openComputerPopout, type ComputerPopout } from "./computer-popout"
+import { useComputerStore } from "./computer-store"
 
 type Observation = Omit<ComputerPresentation, "phase" | "frame"> & {
   phase: ComputerPresentation["phase"] | "unavailable" | "stopping"
   frame?: NonNullable<ComputerPresentation["frame"]> & { key: string }
 }
 type Interaction = "takeover" | "resume"
-const inputLabels: Record<string, string> = { move: "Moving", click: "Click", double_click: "Double click", triple_click: "Triple click", drag: "Dragging", scroll: "Scrolling", key: "Key press", type: "Typing", press: "Press", set_value: "Editing" }
+const inputLabels: Record<string, string> = { move: "Moving", click: "Click", double_click: "Double click", triple_click: "Triple click", drag: "Dragging", scroll: "Scrolling", key: "Key press", type: "Typing", press: "Press", set_value: "Editing", enter_value: "Editing", focus: "Focus" }
 const pausedPhases = ["paused", "person_interacting", "ready_to_continue", "requery_required"]
 
-/** Full window, like the browser's full screen: Escape returns to the floating view. */
 function FullScreen({ children, onExit }: { children: ReactNode; onExit: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   useLayoutEffect(() => {
@@ -43,7 +44,6 @@ function FullScreen({ children, onExit }: { children: ReactNode; onExit: () => v
   )
 }
 
-/** A watch surface. Only the explicit controls below can hand back control. */
 export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy, stopping, cleanupPending, stopError, onStop }: {
   sessionId: string
   slot: HTMLElement
@@ -69,19 +69,20 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
   const [cardSize, setCardSize] = useState({ width: 0, height: 0 })
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null)
   const [screenSize, setScreenSize] = useState({ width: 0, height: 0 })
-  const [position, setPosition] = useState({ x: 12, y: 12 })
+  const [position, setPosition] = useState({ x: Number.MAX_SAFE_INTEGER, y: 12 })
   const [dragging, setDragging] = useState(false)
+  const [popout, setPopout] = useState<ComputerPopout | null>(null)
   const reducedMotion = useReducedMotion()
   const card = useRef<HTMLElement>(null)
   const moveButton = useRef<HTMLButtonElement>(null)
-  const drag = useRef<{ id: number; x: number; y: number; origin: { x: number; y: number } } | null>(null)
+  const drag = useRef<{ id: number; x: number; y: number; origin: { x: number; y: number }; grab: { x: number; y: number } } | null>(null)
   const latest = useRef<Pick<ComputerPresentation, "id" | "phase"> | null>(null)
   const activeFrame = useRef<string | null>(null)
   const scope = useRef("")
   const mounted = useRef(false)
   const acting = useRef(false)
   const transport = useRef<Promise<ComputerPresentation | null> | null>(null)
-  const monitor = useRef({ minimized: false, fullscreen: false, revision: 0, freshAfter: 0, capture: 0, working: false, wake: () => {} })
+  const monitor = useRef({ minimized: false, fullscreen: false, popout: null as ComputerPopout | null, revision: 0, freshAfter: 0, capture: 0, working: false, wake: () => {} })
   const id = useId()
 
   function clearScreen() {
@@ -112,6 +113,52 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
     monitor.current.wake()
   }
 
+  function popOut(grab?: { x: number; y: number; screenX: number; screenY: number }) {
+    if (monitor.current.popout) return
+    const size = { width: 460, height: Math.max(260, Math.min(520, card.current?.offsetHeight ?? 360)) }
+    const at = grab ? { left: grab.screenX - grab.x, top: grab.screenY - grab.y }
+      : { left: window.screenX + window.outerWidth - size.width - 32, top: window.screenY + 72 }
+    const next = openComputerPopout({ ...at, ...size })
+    if (!next) { setActionError("The computer view could not open in its own window."); return }
+    drag.current = null; setDragging(false)
+    monitor.current.popout = next
+    monitor.current.minimized = false; monitor.current.fullscreen = false
+    setMinimized(false); setFullscreen(false)
+    setPopout(next)
+    next.window.addEventListener("pagehide", () => { if (monitor.current.popout === next) popIn() })
+    if (grab) {
+      const follow = (event: PointerEvent) => { if (!next.window.closed) next.window.moveTo(event.screenX - grab.x, event.screenY - grab.y) }
+      const end = () => { window.removeEventListener("pointermove", follow); window.removeEventListener("pointerup", end); window.removeEventListener("blur", end) }
+      window.addEventListener("pointermove", follow)
+      window.addEventListener("pointerup", end)
+      window.addEventListener("blur", end)
+    }
+    monitor.current.revision += 1
+    clearScreen()
+    monitor.current.wake()
+  }
+
+  function popIn() {
+    const current = monitor.current.popout
+    if (!current) return
+    monitor.current.popout = null
+    setPopout(null)
+    current.dispose()
+    monitor.current.revision += 1
+    clearScreen()
+    monitor.current.wake()
+  }
+
+  useEffect(() => () => { monitor.current.popout?.dispose(); monitor.current.popout = null }, [])
+
+  useEffect(() => {
+    if (!popout) return
+    const target = popout.window.document
+    const changed = () => { monitor.current.revision += 1; clearScreen(); monitor.current.wake() }
+    target.addEventListener("visibilitychange", changed)
+    return () => target.removeEventListener("visibilitychange", changed)
+  }, [popout])
+
   const captureAllowed = useEffectEvent(() => enabled && !stopping && !cleanupPending)
   const stopUnconfirmed = useEffectEvent(() => stopping || cleanupPending || Boolean(stopError && canStop))
   useEffect(() => {
@@ -120,15 +167,15 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
     let reading = false
     let again = false
     let timer = 0
-    const shown = () => monitor.current.fullscreen || (slot.getClientRects().length > 0 && slot.clientWidth > 24 && slot.clientHeight > 24)
-    const visible = () => latest.current !== null && !monitor.current.minimized && document.visibilityState === "visible" && captureAllowed() && shown()
+    const shown = () => monitor.current.fullscreen || monitor.current.popout !== null || (slot.getClientRects().length > 0 && slot.clientWidth > 24 && slot.clientHeight > 24)
+    const viewDocument = () => monitor.current.popout?.window.document ?? document
+    const visible = () => latest.current !== null && !monitor.current.minimized && viewDocument().visibilityState === "visible" && captureAllowed() && shown()
     async function poll() {
       window.clearTimeout(timer)
       if (reading) { again = true; return }
       reading = true
       again = false
       try {
-        // Serialize visibility changes with the current read, including Strict Mode cleanup.
         await transport.current?.catch(() => null)
         if (disposed) return
         const revision = monitor.current.revision
@@ -150,8 +197,6 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
         const sameScope = scope.current === nextScope
         const working = watching && next.phase === "working"
         const uninterrupted = sameScope && working && monitor.current.working && latest.current?.phase === "working"
-        // Pauses, visibility gaps and target changes end the capture generation.
-        // Even a quick resume must wait for an image captured after that boundary.
         if (!sameScope || latest.current?.phase !== next.phase || monitor.current.working !== working) clearScreen()
         if (!sameScope) {
           const newSession = latest.current?.id !== next.id
@@ -162,7 +207,7 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
         latest.current = { id: next.id, phase: next.phase }
         monitor.current.working = working
         const frame = next.frame
-        const usable = working && frame?.mimeType === "image/png" && frame.width > 0 && frame.height > 0
+        const usable = working && frame?.mimeType === "image/jpeg" && frame.width > 0 && frame.height > 0
           && Number.isFinite(frame.width) && Number.isFinite(frame.height) && frame.capturedAt > monitor.current.freshAfter
         const nextFrame = usable && frame ? { ...frame, key: JSON.stringify([nextScope, monitor.current.capture, frame.sequence, frame.capturedAt]) } : undefined
         if (nextFrame) activeFrame.current = nextFrame.key
@@ -177,7 +222,7 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
         }
       } finally {
         reading = false
-        if (!disposed) timer = window.setTimeout(() => void poll(), again ? 0 : visible() ? 225 : 1_250)
+        if (!disposed) timer = window.setTimeout(() => void poll(), again ? 0 : visible() ? 125 : 1_250)
       }
     }
     const wake = () => { void poll() }
@@ -199,7 +244,6 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
       monitor.current.wake = () => {}
       window.clearTimeout(timer)
       document.removeEventListener("visibilitychange", visibility)
-      // Never revoke on navigation. A final hidden heartbeat follows any outstanding read.
       transport.current = (transport.current ?? Promise.resolve(null)).catch(() => null)
         .then(() => desktopBridge.computerPresentation(sessionId, false)).catch(() => null)
     }
@@ -227,9 +271,10 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
     const resize = new ResizeObserver(measure)
     resize.observe(slot)
     if (card.current) resize.observe(card.current)
-    if (viewport) resize.observe(viewport)
-    return () => resize.disconnect()
-  }, [slot, viewport, Boolean(presentation), fullscreen])
+    const viewResize = popout && viewport ? new (popout.window as Window & typeof globalThis).ResizeObserver(measure) : null
+    if (viewport) (viewResize ?? resize).observe(viewport)
+    return () => { resize.disconnect(); viewResize?.disconnect() }
+  }, [slot, viewport, Boolean(presentation), fullscreen, popout])
 
   async function interact(action: Interaction) {
     const current = latest.current
@@ -242,6 +287,7 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
     if (action === "takeover" || action === "resume") clearScreen()
     try {
       await desktopBridge.computerInteract({ sessionId, id: current.id, action })
+      if (action === "resume") useComputerStore.getState().markContinued(sessionId)
     } catch {
       if (mounted.current && scope.current === actionScope) {
         setActionError(`${action === "takeover" ? "Take over" : action === "resume" ? "Continue" : "Window choice"} was not confirmed. Check the updated state before trying again.`)
@@ -258,7 +304,7 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
   const stopPending = stopping || cleanupPending || presentation.phase === "stopping"
   const unavailable = readFailed || presentation.phase === "unavailable"
   const frame = !minimized && !unavailable && !stopPending && !paused && presentation.frame?.key !== failedFrame ? presentation.frame : undefined
-  const live = !minimized && document.visibilityState === "visible" && presentation.phase === "working" && frame && loadedFrame === frame.key && now - frame.capturedAt >= 0 && now - frame.capturedAt < 1_500
+  const live = !minimized && (popout?.window.document ?? document).visibilityState === "visible" && presentation.phase === "working" && frame && loadedFrame === frame.key && now - frame.capturedAt >= 0 && now - frame.capturedAt < 1_500
   const status = unavailable || failedFrame !== null ? "View unavailable" : paused ? "Paused" : live ? "Live" : "Connecting"
   const disabled = controlsBusy || busy !== null || unavailable || cleanupPending || !enabled
   const maxX = Math.max(12, bounds.width - cardSize.width - 12)
@@ -284,14 +330,14 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
   const screen = (
     <div
       ref={setViewport}
-      className={cn("relative flex min-h-0 items-center justify-center overflow-hidden bg-black/90", fullscreen ? "flex-1" : "shrink")}
-      style={fullscreen ? undefined : { aspectRatio: frame ? `${frame.width} / ${frame.height}` : "16 / 10" }}
+      className={cn("relative flex min-h-0 items-center justify-center overflow-hidden bg-black/90", fullscreen || popout ? "flex-1" : "shrink")}
+      style={fullscreen || popout ? undefined : { aspectRatio: frame ? `${frame.width} / ${frame.height}` : "16 / 10" }}
       data-testid="session-computer-screen"
     >
       {frame ? <div className="pointer-events-none relative shrink-0 overflow-hidden" style={{ width: imageWidth, height: imageHeight }}>
         <img
           key={frame.key}
-          src={`data:image/png;base64,${frame.data}`}
+          src={`data:image/jpeg;base64,${frame.data}`}
           alt={`${presentation.windowTitle || presentation.appName || "Computer"}, watch only`}
           draggable={false}
           className="block h-full w-full select-none object-contain"
@@ -319,14 +365,14 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
           </div>
         </div> : null}
       </div> : <p role="status" className="max-w-64 px-5 text-center text-xs leading-relaxed text-white/70">{stopPending ? "Stopping computer use. Waiting for release confirmation." : unavailable || failedFrame !== null ? "The computer view is unavailable. This does not confirm a stop." : paused ? "You have control. Continue when you are ready." : "Connecting to the app window..."}</p>}
-      {badge && (interrupted || (frame && loadedFrame !== null)) ? <span className={cn("pointer-events-none absolute bottom-2 left-2 rounded-md border border-white/10 bg-black/70 px-2 py-1 text-xs", interrupted ? "text-amber-9" : "text-white")} aria-label={`Latest computer input: ${badge}`}>{badge}</span> : null}
+      {badge && (interrupted || (frame && loadedFrame !== null)) ? <span className={cn("pointer-events-none absolute bottom-2.5 left-2.5 z-20 rounded-full bg-black/55 px-2 py-0.5 text-[11px] backdrop-blur-md", interrupted ? "text-amber-9" : "text-white/90")} aria-label={`Latest computer input: ${badge}`}>{badge}</span> : null}
     </div>
   )
 
   const footer = <>
     <footer className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-3 py-2">
       <div className="min-w-0 flex-1 basis-24 text-xs text-muted-foreground">
-        <p className="truncate" title={presentation.windowTitle}>{presentation.windowTitle || presentation.appName || "This Mac"}</p>
+        <p className="truncate" title={presentation.windowTitle}>{presentation.windowTitle || presentation.appName || "This computer"}</p>
         <p className="mt-0.5">{stopPending ? "Stop not yet confirmed" : paused ? presentation.canContinue ? "Ready when you are" : "Waiting for your input to finish" : "Watch only"}</p>
       </div>
       {!stopPending ? <Button
@@ -346,11 +392,30 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
 
   const liveStatus = <span role="status" className={cn("shrink-0 text-xs", live ? "text-green-11" : "text-muted-foreground")} data-testid="session-computer-live-status">{status}</span>
 
+  if (popout) {
+    return createPortal(
+      <div className="flex h-dvh flex-col bg-popover text-popover-foreground" data-testid="session-computer-popout">
+        <header className="titlebar-drag flex h-10 shrink-0 items-center gap-2 border-b border-border pl-3 pr-1.5">
+          <Monitor size={14} className="shrink-0 text-muted-foreground" />
+          <h2 className="min-w-0 truncate text-xs font-medium">{title}</h2>
+          {liveStatus}
+          <span className="flex-1" />
+          <Button variant="ghost" size="icon-xs" className="titlebar-no-drag" aria-label="Put the computer view back in the chat" title="Back in the chat" data-testid="session-computer-pop-in" onClick={popIn}>
+            <PanelBottomClose />
+          </Button>
+        </header>
+        {screen}
+        {footer}
+      </div>,
+      popout.window.document.body,
+    )
+  }
+
   if (fullscreen) {
     return (
       <FullScreen onExit={() => expand(false)}>
         <div className="flex h-full flex-col">
-          <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3 mac:pl-24 electron:titlebar-drag">
+          <header className="window-titlebar flex shrink-0 items-center gap-2 border-b border-border px-3 mac:mac-window-controls-inset electron:titlebar-drag">
             <Monitor size={16} className="text-muted-foreground" />
             <h2 className="min-w-0 truncate text-sm font-medium">{title}</h2>
             {liveStatus}
@@ -366,6 +431,55 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
     )
   }
 
+  const dot = <span aria-hidden className={cn("size-2 shrink-0 rounded-full", live ? "bg-green-9" : paused ? "bg-amber-9" : unavailable || stopPending ? "bg-red-9" : "bg-white/40")} />
+  const toolButton = "rounded-full text-white/85 hover:bg-white/15 hover:text-white focus-visible:ring-white/40"
+  const reveal = "opacity-0 transition-opacity duration-150 group-hover/pip:opacity-100 group-focus-within/pip:opacity-100"
+  const alert = unavailable || actionError || stopError || cleanupPending
+    ? <p role="alert" className="max-h-20 overflow-y-auto bg-black/85 px-3 py-1.5 text-[11px] leading-relaxed text-amber-9">{stopError || actionError || (cleanupPending ? "Stopping is not yet confirmed. Access stays off while release is checked." : "View unavailable. Work may still be running; Stop is available.")}</p>
+    : null
+  const moveHandlers = {
+    onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => {
+      if (event.button !== 0 || !event.isPrimary) return
+      event.preventDefault(); event.currentTarget.focus(); event.currentTarget.setPointerCapture(event.pointerId)
+      const rect = card.current?.getBoundingClientRect()
+      drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY, origin: shown, grab: { x: event.clientX - (rect?.left ?? 0), y: event.clientY - (rect?.top ?? 0) } }; setDragging(true)
+    },
+    onPointerMove: (event: ReactPointerEvent<HTMLButtonElement>) => {
+      const current = drag.current
+      if (!current || current.id !== event.pointerId) return
+      if (event.clientX < 0 || event.clientY < 0 || event.clientX > window.innerWidth || event.clientY > window.innerHeight) {
+        popOut({ ...current.grab, screenX: event.screenX, screenY: event.screenY })
+        return
+      }
+      setPosition({ x: Math.max(12, Math.min(maxX, current.origin.x + event.clientX - current.x)), y: Math.max(12, Math.min(maxY, current.origin.y + event.clientY - current.y)) })
+    },
+    onPointerUp: (event: ReactPointerEvent<HTMLButtonElement>) => { drag.current = null; setDragging(false); if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId) },
+    onPointerCancel: () => { if (drag.current) setPosition(drag.current.origin); drag.current = null; setDragging(false) },
+    onLostPointerCapture: () => { drag.current = null; setDragging(false) },
+    onKeyDown: (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+      if (event.key === "Escape" && drag.current) { event.preventDefault(); event.stopPropagation(); setPosition(drag.current.origin); drag.current = null; setDragging(false); return }
+      const step = event.shiftKey ? 40 : 16
+      const next = event.key === "Home" ? { x: 12, y: 12 } : event.key === "End" ? { x: maxX, y: maxY }
+        : event.key === "ArrowLeft" ? { ...shown, x: shown.x - step } : event.key === "ArrowRight" ? { ...shown, x: shown.x + step }
+        : event.key === "ArrowUp" ? { ...shown, y: shown.y - step } : event.key === "ArrowDown" ? { ...shown, y: shown.y + step } : null
+      if (next) { event.preventDefault(); setPosition({ x: Math.max(12, Math.min(maxX, next.x)), y: Math.max(12, Math.min(maxY, next.y)) }) }
+    },
+  }
+  const controls = !stopPending || canStop ? <div className="pointer-events-auto flex items-center gap-0.5 rounded-full bg-black/60 p-0.5 shadow-sm backdrop-blur-md">
+    {!stopPending ? <Button
+      size="xs"
+      variant="ghost"
+      className={cn("rounded-full px-2.5", paused ? "bg-white text-black hover:bg-white/90 hover:text-black" : toolButton)}
+      data-testid={paused ? "session-computer-resume" : "session-computer-takeover"}
+      disabled={disabled || (paused && presentation.canContinue !== true) || (!paused && presentation.phase !== "working")}
+      aria-busy={busy === "takeover" || busy === "resume"}
+      onClick={() => void interact(paused ? "resume" : "takeover")}
+    >
+      {busy === "takeover" ? "Pausing..." : busy === "resume" ? "Continuing..." : paused ? "Continue" : "Take over"}
+    </Button> : null}
+    <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-red-9 hover:bg-white/15 hover:text-red-9" data-testid="session-computer-panel-stop" disabled={controlsBusy || !canStop} aria-busy={stopping} title="Stop this task. The next message can start a new task." onClick={onStop}>{stopping ? "Stopping..." : "Stop"}</Button>
+  </div> : null
+
   return createPortal(
     <aside
       ref={card}
@@ -373,57 +487,63 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
       data-testid="session-computer-floating"
       data-minimized={minimized}
       className={cn(
-        "pointer-events-auto absolute z-20 flex min-w-0 flex-col overflow-x-hidden overflow-y-auto overscroll-contain rounded-2xl border bg-popover text-popover-foreground shadow-[0_12px_36px_rgba(0,0,0,0.25)] focus-within:z-30",
-        dragging ? "border-primary/60" : "border-border",
+        "group/pip pointer-events-auto absolute z-20 flex min-w-0 flex-col overflow-hidden bg-black text-white shadow-[0_14px_40px_rgba(0,0,0,0.32)] transition-shadow focus-within:z-30",
+        minimized ? "rounded-full" : "rounded-2xl",
+        dragging && "shadow-[0_20px_56px_rgba(0,0,0,0.45)]",
       )}
-      style={{ left: shown.x, top: shown.y, width: Math.min(minimized ? 300 : 460, Math.max(0, bounds.width - 24)), maxHeight: Math.max(0, bounds.height - 24) }}
+      style={{ left: shown.x, top: shown.y, width: minimized ? undefined : Math.min(320, Math.max(0, bounds.width - 24)), maxWidth: Math.max(0, bounds.width - 24), maxHeight: Math.max(0, bounds.height - 24) }}
       onKeyDown={(event) => { if (event.key === "Escape" && !drag.current && !minimized) { event.preventDefault(); event.stopPropagation(); minimize(true) } }}
     >
-      <header className="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1">
+      <p id={`${id}-move`} className="sr-only">Drag anywhere within the chat, or past the edge of OpenWork to give it its own window. Arrow keys also move it. Shift moves faster. Home and End move to corners. Escape minimizes the view without stopping work.</p>
+      {minimized ? <div className="flex h-9 items-center gap-1 pl-1 pr-1">
         <button
           ref={moveButton}
           type="button"
           aria-label={`Move ${title} view`}
           aria-describedby={`${id}-move`}
           data-testid="session-computer-drag"
-          className="flex min-w-0 flex-1 touch-none select-none items-center gap-2 rounded-lg px-1.5 py-2 text-left text-xs font-medium outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="flex min-w-0 touch-none select-none items-center gap-2 rounded-full px-2 py-1 text-xs font-medium outline-none hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/40"
           style={{ cursor: dragging ? "grabbing" : "grab" }}
-          onPointerDown={(event) => {
-            if (event.button !== 0 || !event.isPrimary) return
-            event.preventDefault(); event.currentTarget.focus(); event.currentTarget.setPointerCapture(event.pointerId)
-            drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY, origin: shown }; setDragging(true)
-          }}
-          onPointerMove={(event) => {
-            const current = drag.current
-            if (!current || current.id !== event.pointerId) return
-            setPosition({ x: Math.max(12, Math.min(maxX, current.origin.x + event.clientX - current.x)), y: Math.max(12, Math.min(maxY, current.origin.y + event.clientY - current.y)) })
-          }}
-          onPointerUp={(event) => { drag.current = null; setDragging(false); if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId) }}
-          onPointerCancel={() => { if (drag.current) setPosition(drag.current.origin); drag.current = null; setDragging(false) }}
-          onLostPointerCapture={() => { drag.current = null; setDragging(false) }}
-          onKeyDown={(event) => {
-            if (event.key === "Escape" && drag.current) { event.preventDefault(); event.stopPropagation(); setPosition(drag.current.origin); drag.current = null; setDragging(false); return }
-            const step = event.shiftKey ? 40 : 16
-            const next = event.key === "Home" ? { x: 12, y: 12 } : event.key === "End" ? { x: maxX, y: maxY }
-              : event.key === "ArrowLeft" ? { ...shown, x: shown.x - step } : event.key === "ArrowRight" ? { ...shown, x: shown.x + step }
-              : event.key === "ArrowUp" ? { ...shown, y: shown.y - step } : event.key === "ArrowDown" ? { ...shown, y: shown.y + step } : null
-            if (next) { event.preventDefault(); setPosition({ x: Math.max(12, Math.min(maxX, next.x)), y: Math.max(12, Math.min(maxY, next.y)) }) }
-          }}
+          {...moveHandlers}
         >
-          <GripVertical size={12} className="shrink-0 text-muted-foreground" />
-          <Monitor size={14} className="shrink-0 text-muted-foreground" />
-          <span className="truncate">{title}</span>
+          {dot}
+          <span className="max-w-32 truncate">{presentation.appName || "Computer"}</span>
         </button>
-        {!minimized ? liveStatus : null}
-        {!minimized ? <Button variant="ghost" size="icon-xs" aria-label="Expand computer view full screen" data-testid="session-computer-fullscreen-toggle" onClick={() => expand(true)}><Maximize2 /></Button> : null}
-        <Button variant="ghost" size="icon-xs" aria-label={minimized ? "Restore computer view" : "Minimize computer view"} title={minimized ? "Show the computer view" : "Hide the view without stopping work"} data-testid="session-computer-minimize" onClick={() => minimize(!minimized)}>
-          {minimized ? <PictureInPicture2 /> : <Minus />}
-        </Button>
-        {minimized ? <Button variant="ghost" size="xs" className="text-red-11 hover:text-red-11" disabled={controlsBusy || !canStop} aria-busy={stopping} onClick={onStop}>{stopping ? "Stopping..." : "Stop"}</Button> : null}
-      </header>
-      <p id={`${id}-move`} className="sr-only">Drag anywhere within the chat, or use the arrow keys. Shift moves faster. Home and End move to corners. Escape minimizes the view without stopping work.</p>
-      {minimized && (stopPending || stopError) ? <p role="status" className="px-3 py-2 text-[11px] text-amber-11">Stop not yet confirmed. Restore the view for details.</p> : null}
-      {!minimized ? <>{screen}{footer}</> : null}
+        <Button variant="ghost" size="icon-xs" className={toolButton} aria-label="Restore computer view" title="Show the computer view" data-testid="session-computer-minimize" onClick={() => minimize(false)}><PictureInPicture2 /></Button>
+        <Button variant="ghost" size="xs" className="rounded-full px-2 text-red-9 hover:bg-white/15 hover:text-red-9" disabled={controlsBusy || !canStop} aria-busy={stopping} onClick={onStop}>{stopping ? "Stopping..." : "Stop"}</Button>
+      </div> : <>
+        <div className="relative">
+          {screen}
+          <button
+            ref={moveButton}
+            type="button"
+            aria-label={`Move ${title} view`}
+            aria-describedby={`${id}-move`}
+            data-testid="session-computer-drag"
+            className="absolute inset-0 z-10 touch-none select-none rounded-2xl outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/50"
+            style={{ cursor: dragging ? "grabbing" : "grab" }}
+            {...moveHandlers}
+          />
+          <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center gap-2 bg-gradient-to-b from-black/45 to-transparent p-2">
+            <div className="flex min-w-0 items-center rounded-full bg-black/55 px-1.5 py-1.5 text-[11px] font-medium leading-none backdrop-blur-md">
+              {dot}
+              <span className="max-w-0 truncate opacity-0 transition-all duration-150 group-hover/pip:ml-1.5 group-hover/pip:max-w-40 group-hover/pip:opacity-100 group-focus-within/pip:ml-1.5 group-focus-within/pip:max-w-40 group-focus-within/pip:opacity-100">{presentation.appName || "Computer"}</span>
+              <span className="sr-only">{liveStatus}</span>
+            </div>
+            <span className="flex-1" />
+            <div className={cn("pointer-events-auto flex items-center rounded-full bg-black/55 p-0.5 backdrop-blur-md", reveal)}>
+              <Button variant="ghost" size="icon-xs" className={toolButton} aria-label="Open computer view in its own window" title="Its own window, over any app" data-testid="session-computer-pop-out" onClick={() => popOut()}><ExternalLink /></Button>
+              <Button variant="ghost" size="icon-xs" className={toolButton} aria-label="Expand computer view full screen" title="Full screen" data-testid="session-computer-fullscreen-toggle" onClick={() => expand(true)}><Maximize2 /></Button>
+              <Button variant="ghost" size="icon-xs" className={toolButton} aria-label="Minimize computer view" title="Hide the view without stopping work" data-testid="session-computer-minimize" onClick={() => minimize(true)}><Minus /></Button>
+            </div>
+          </div>
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-end justify-end bg-gradient-to-t from-black/45 to-transparent p-2">
+            {controls}
+          </div>
+        </div>
+        {alert}
+      </>}
+      {minimized && (stopPending || stopError) ? <p role="status" className="px-3 pb-2 text-[11px] text-amber-9">Stop not yet confirmed. Restore the view for details.</p> : null}
     </aside>,
     slot,
   )

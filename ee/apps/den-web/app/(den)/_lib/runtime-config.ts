@@ -11,6 +11,7 @@ export type DenWebRuntimeConfig = {
   singleOrgSlug: string;
   singleOrgAllowPublicSignup: boolean;
   singleOrgSsoConfigured: boolean;
+  contactAdminForPasswordReset?: boolean;
 };
 
 export const DEFAULT_OPENWORK_WEB_URL = "https://web.openworklabs.com";
@@ -60,7 +61,8 @@ function normalizeRuntimeConfig(value: unknown): DenWebRuntimeConfig {
     singleOrgName: singleOrgName || "OpenWork",
     singleOrgSlug: singleOrgSlug || "default",
     singleOrgAllowPublicSignup: readBooleanProperty(value, "singleOrgAllowPublicSignup"),
-    singleOrgSsoConfigured: readBooleanProperty(value, "singleOrgSsoConfigured")
+    singleOrgSsoConfigured: readBooleanProperty(value, "singleOrgSsoConfigured"),
+    contactAdminForPasswordReset: readBooleanProperty(value, "contactAdminForPasswordReset"),
   };
 }
 

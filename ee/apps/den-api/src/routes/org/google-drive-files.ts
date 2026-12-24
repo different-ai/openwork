@@ -1,4 +1,3 @@
-import { createHmac, timingSafeEqual } from "node:crypto"
 import { Hono, type Context } from "hono"
 import { describeRoute } from "hono-openapi"
 import { z } from "zod"
@@ -6,6 +5,7 @@ import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { GOOGLE_DRIVE_EXPORT_FORMATS, GOOGLE_DRIVE_PULL_CHUNK_BYTES, GOOGLE_DRIVE_PULL_MAX_BYTES } from "@openwork/types/google-drive-upload"
 import { attributeAuditRequest, auditSessionUserAttribution } from "../../audit/request-capture.js"
 import { resolvePublicApiBaseUrl } from "../../capability-sources/generic-oauth.js"
+import { signLink, verifyLink } from "../../capability-sources/signed-links.js"
 import { env } from "../../env.js"
 import { cloudTransportReadRoute, jsonValidator, orgMemberRoute, paramValidator, queryValidator, tokenRoute } from "../../middleware/index.js"
 import { invalidRequestSchema, jsonResponse, unauthorizedSchema } from "../../openapi.js"
@@ -21,9 +21,7 @@ const DRIVE_READ_SCOPES = [
 ]
 const DRIVE_FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 const DRIVE_SHORTCUT_MIME_TYPE = "application/vnd.google-apps.shortcut"
-// Streams are relayed at the client's pace, so they outlive the 30 s Google API budget; a client disconnect still stops them.
 const DRIVE_STREAM_TIMEOUT_MS = 10 * 60 * 1000
-// Short-lived like other agents' file download URLs (OpenAI's last about five minutes); a download in progress continues.
 const DOWNLOAD_LINK_TTL_SECONDS = 5 * 60
 const DOWNLOAD_LINK_DOMAIN = "openwork.google-drive.download-link.v1"
 const FILE_FIELDS = "id,name,mimeType,size,md5Checksum,headRevisionId,version,modifiedTime,webViewLink,parents,trashed,shortcutDetails(targetId)"
@@ -115,7 +113,6 @@ function selected(dependencies: GoogleWorkspaceActionDependencies, connectionId:
   }
 }
 
-/** Metadata and the exact bytes a pull would save, without downloading anything. Shortcuts resolve to their target. */
 async function describeDriveDownload(c: DriveContext, dependencies: GoogleWorkspaceActionDependencies, fileId: string, format: string | undefined, followShortcut = true): Promise<DescribeResult> {
   const url = new URL(`${googleApiBase()}/drive/v3/files/${encodeURIComponent(fileId)}`)
   url.searchParams.set("supportsAllDrives", "true")
@@ -167,7 +164,6 @@ async function describeDriveDownload(c: DriveContext, dependencies: GoogleWorksp
   return { ok: true, file, download: { format: null, mimeType: google.mimeType, extension: null, size: file.size, exported: false, maxBytes: GOOGLE_DRIVE_PULL_MAX_BYTES } }
 }
 
-/** Stops a stream that grows past the pull cap; the client sees a short, failed download. */
 function capped(body: ReadableStream<Uint8Array>, maxBytes: number) {
   let seen = 0
   return body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
@@ -221,37 +217,19 @@ async function streamDriveContent(
   return c.body(capped(upstream.body, range ? GOOGLE_DRIVE_PULL_CHUNK_BYTES : GOOGLE_DRIVE_PULL_MAX_BYTES), upstream.status === 206 ? 206 : 200, headers)
 }
 
-type DownloadLinkPayload = { v: 1; o: string; u: string; m: string; c: string | null; f: string; x: string | null; e: number }
+const downloadLinkPayloadSchema = z.object({
+  v: z.literal(1), o: z.string(), u: z.string(), m: z.string(), c: z.string().nullable(),
+  f: driveIdSchema, x: z.string().nullable(), e: z.number().int(),
+})
 
-function linkSignature(payload: string) {
-  return createHmac("sha256", env.betterAuthSecret).update(DOWNLOAD_LINK_DOMAIN).update("\0").update(payload).digest("base64url")
+function signDownloadLink(payload: z.infer<typeof downloadLinkPayloadSchema>) {
+  return signLink(DOWNLOAD_LINK_DOMAIN, payload)
 }
 
-function signDownloadLink(payload: DownloadLinkPayload) {
-  const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url")
-  return `${encoded}.${linkSignature(encoded)}`
+function verifyDownloadLink(token: string) {
+  return verifyLink(DOWNLOAD_LINK_DOMAIN, token, downloadLinkPayloadSchema)
 }
 
-function verifyDownloadLink(token: string): DownloadLinkPayload | null {
-  const [encoded, signature, extra] = token.split(".")
-  if (!encoded || !signature || extra !== undefined) return null
-  const expected = new TextEncoder().encode(linkSignature(encoded))
-  const received = new TextEncoder().encode(signature)
-  if (expected.byteLength !== received.byteLength || !timingSafeEqual(expected, received)) return null
-  try {
-    const payload: unknown = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"))
-    const parsed = z.object({
-      v: z.literal(1), o: z.string(), u: z.string(), m: z.string(), c: z.string().nullable(),
-      f: driveIdSchema, x: z.string().nullable(), e: z.number().int(),
-    }).safeParse(payload)
-    if (!parsed.success || parsed.data.e * 1000 < Date.now()) return null
-    return parsed.data
-  } catch {
-    return null
-  }
-}
-
-/** Drive file downloads for host file transport and shell clients; bytes never enter tool results. */
 export function registerGoogleDriveFileRoutes<T extends { Variables: OrgRouteVariables }>(routeApp: Hono<T>, dependencies: GoogleWorkspaceActionDependencies) {
   const app = new Hono<{ Variables: OrgRouteVariables }>()
   const fileParams = z.object({ fileId: driveIdSchema })
@@ -266,6 +244,7 @@ export function registerGoogleDriveFileRoutes<T extends { Variables: OrgRouteVar
   }
 
   app.get("/v1/direct-downloads/google-workspace/drive-files/:fileId", describeRoute({
+    "x-mcp": false,
     operationId: "describeHostGoogleDriveDownload", tags: ["Direct uploads"], security: [{ mcpAccessToken: [] }],
     summary: "Describe a Google Drive file pull for host file transport",
     description: "Returns the file's revision, checksum and the exact format and size a pull would save, without downloading content. Hosts then fetch the content route in ranged chunks. Optional connectionId selects a native Google Workspace connection; unavailable selections never fall back to the default.",
@@ -280,6 +259,7 @@ export function registerGoogleDriveFileRoutes<T extends { Variables: OrgRouteVar
   })
 
   app.get("/v1/direct-downloads/google-workspace/drive-files/:fileId/content", describeRoute({
+    "x-mcp": false,
     operationId: "downloadHostGoogleDriveFile", tags: ["Direct uploads"], security: [{ mcpAccessToken: [] }],
     summary: "Stream a Google Drive file's bytes to host file transport",
     description: "Streams stored files as-is (Range: bytes=START-END, up to 8 MiB per request) or exports Google files whole in the requested format. Den does not keep or inspect the bytes. Responses stop at the pull size limit.",
@@ -295,6 +275,7 @@ export function registerGoogleDriveFileRoutes<T extends { Variables: OrgRouteVar
   })
 
   app.post("/v1/capabilities/google-workspace/drive-download-links", describeRoute({
+    "x-mcp": true,
     operationId: "createGoogleDriveDownloadLink", tags: ["Capability Sources"],
     summary: "Create a five-minute download link for one Google Drive file, for clients with a shell",
     description: "For clients without OpenWork host file transport but with a shell, such as a Workbot computer or a coding agent. Download with curl into a file instead of reading the file into context; Docs, Sheets and Slides export to Office formats by default. To save edits back, prepare createGoogleDriveUploadSession with fileId and this revision as baseRevision. Uses the selected connection.",
@@ -311,7 +292,6 @@ export function registerGoogleDriveFileRoutes<T extends { Variables: OrgRouteVar
       v: 1, o: context.organization.id, u: context.currentMember.userId, m: context.currentMember.id,
       c: connectionId, f: described.file.id, x: described.download.format, e: expires,
     })
-    // In the query, which request traces strip, rather than the path they keep.
     const downloadUrl = `${resolvePublicApiBaseUrl(c.req.raw, env.apiPublicUrl)}/v1/direct-downloads/google-workspace/drive-link?token=${token}`
     const name = `${described.file.name}${described.download.extension && !described.file.name.toLowerCase().endsWith(described.download.extension) ? described.download.extension : ""}`
     c.header("cache-control", "no-store")
@@ -323,6 +303,7 @@ export function registerGoogleDriveFileRoutes<T extends { Variables: OrgRouteVar
   })
 
   app.get("/v1/direct-downloads/google-workspace/drive-link", describeRoute({
+    "x-mcp": false,
     operationId: "downloadGoogleDriveFileByLink", tags: ["Direct uploads"], security: [],
     summary: "Download one Google Drive file with a short-lived link",
     description: "The signed link names one member, connection, file and format and expires after five minutes. The member's current organization access and Google connection are checked again on every download.",

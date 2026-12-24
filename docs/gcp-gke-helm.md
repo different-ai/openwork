@@ -9,9 +9,12 @@ web/API exposure, use GKE Ingress with Google-managed certificates, a reserved
 global IP address, and explicit backend health checks.
 
 Google recommends Gateway API for new L7 traffic management, and GKE Ingress is
-in maintenance mode. The current OpenWork chart emits Ingress resources, so GKE
-Ingress is the simplest supported GCP path today. Treat Gateway API support as a
-future chart/platform hardening item.
+in maintenance mode. The chart can render opt-in `gateway.networking.k8s.io/v1`
+`HTTPRoute` resources. See the [chart routing reference](../packaging/helm/openwork-ee/README.md#gateway-api-httproute)
+and [How to expose OpenWork EE with Envoy Gateway](kubernetes-gateway-api-envoy.md).
+For GKE Gateway, configure a `HealthCheckPolicy` per routed Service for Den Web
+(`/api/health`), Den API (`/health`), and AI Gateway (`/ready`) if enabled.
+Verify backend streaming timeouts on the chosen GatewayClass before cutover.
 
 Do not use raw Kubernetes `LoadBalancer` Services as the normal GCP path for
 OpenWork. GKE `LoadBalancer` Services are useful for TCP services and quick
@@ -520,7 +523,8 @@ Configure the IdP application with this callback URL:
 https://openwork.example.com/api/auth/sso/callback/openwork-sso-<org-id>
 ```
 
-In OpenWork, sign in as the owner, open the organization SSO settings, and enter
+In OpenWork, sign in as the owner, open **Settings → Auth & Security → Single sign-on (SSO)**
+(older versions: **Settings → SSO**), and enter
 the IdP issuer/client details. After saving, the organization sign-in path is:
 
 ```text

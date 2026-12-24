@@ -9,6 +9,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { devOpenworkProxy } from "./dev-openwork-proxy";
 import { devDenProxy } from "./dev-den-proxy";
+import { MCP_APP_SANDBOX_PROXY_VERSION } from "../server/src/mcp-app-sandbox";
 
 const portValue = Number.parseInt(process.env.PORT ?? "", 10);
 const devPort = Number.isFinite(portValue) && portValue > 0 ? portValue : 5173;
@@ -75,17 +76,8 @@ const buildSha = firstNonEmpty([
 ]) ?? readLocalGitSha();
 const shortBuildSha = buildSha ? buildSha.slice(0, 7) : "";
 
-// Electron packaged builds load index.html via `file://`, so asset URLs
-// must be relative. Tauri serves via its own protocol so absolute paths
-// work there. Gate on an env var the electron build script sets.
 const isElectronPackagedBuild = process.env.OPENWORK_ELECTRON_BUILD === "1";
 
-// Headless-web dev (scripts/dev-headless-web.ts): serve /api/den same-origin
-// from the dev server, proxied to the Den control plane, so the browser never
-// issues cross-origin Den API calls (Den does not serve CORS). The app is
-// pointed here via VITE_DEN_API_BASE_URL; sign-in still opens the real Den
-// web app. Inert unless the launcher sets the target env. No gateway marker:
-// that runtime implies a provisioned cloud instance, which local dev lacks.
 export default defineConfig(({ command, isPreview }) => {
   const denProxy = devDenProxy(command === "serve" && !isPreview ? process.env : {});
   const openworkProxy = devOpenworkProxy(command === "serve" && !isPreview ? process.env : {});
@@ -101,10 +93,9 @@ export default defineConfig(({ command, isPreview }) => {
     define: {
       "import.meta.env.VITE_OPENWORK_APP_VERSION": JSON.stringify(buildAppVersion),
       "import.meta.env.VITE_OPENWORK_BUILD_SHA": JSON.stringify(shortBuildSha),
+      "import.meta.env.VITE_OPENWORK_MCP_APP_SANDBOX_VERSION": JSON.stringify(MCP_APP_SANDBOX_PROXY_VERSION),
     },
-    // The compiler injects this import after Vite's initial dependency scan.
-    // Prebundle it before the first navigation to avoid a startup-time reload.
-    optimizeDeps: { include: ["react/compiler-runtime"] },
+    optimizeDeps: { include: ["react/compiler-runtime"], esbuildOptions: { target: "esnext" } },
     plugins: [
       {
         name: "openwork-dev-server-id",
@@ -113,6 +104,20 @@ export default defineConfig(({ command, isPreview }) => {
             res.setHeader("Content-Type", "application/json");
             res.end(JSON.stringify({ appRoot }));
           });
+        },
+      },
+      {
+        name: "organization-settings-browser-adapters",
+        enforce: "pre",
+        resolveId(source, importer) {
+          if (source === "@openwork-ee/utils") return resolve(appRoot, "../../ee/packages/utils/src/index.ts");
+          if (source === "@openwork-ee/utils/typeid") return resolve(appRoot, "../../ee/packages/utils/src/typeid.ts");
+          if (!importer?.includes("/ee/apps/den-web/")) return;
+          if (source === "next/dynamic") return resolve(appRoot, "../../ee/packages/organization-settings/src/dynamic.ts");
+          if (source === "next/navigation" || source === "next/link" || source.endsWith("/_providers/den-flow-provider")) {
+            return resolve(appRoot, "../../ee/packages/organization-settings/src/navigation.tsx");
+          }
+          if (source.startsWith("next/") || source === "server-only") this.error("Server module in organization settings: " + source);
         },
       },
       tailwindcss(),
@@ -142,6 +147,7 @@ export default defineConfig(({ command, isPreview }) => {
       },
     },
     resolve: {
+      dedupe: ["react", "react-dom", "@tanstack/react-query"],
       alias: {
         "@": resolve(appRoot, "src"),
       },

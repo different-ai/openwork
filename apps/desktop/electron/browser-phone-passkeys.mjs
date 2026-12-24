@@ -9,11 +9,11 @@
 // OpenWork never generates a QR payload, never sees or stores phone secrets,
 // and never approves anything: approval happens on the phone.
 //
-// Stock Electron (43.x through 45.x) does not expose hybrid transport to apps,
-// so these events never fire there and nothing changes. The events consumed
-// here are the ones proposed upstream in electron/electron#53733, plus the
-// request id, state updates and cancel() described in
-// docs/browser-phone-passkeys.md. Hybrid is only configured for a request
+// Stock Electron (through 45.x) does not expose hybrid transport to apps, so
+// these events never fire there and nothing changes. The events consumed here
+// are the ones proposed upstream in electron/electron#55427. That proposal has
+// no request id, progress events or cancel(); they are used when present. See
+// docs/features/browser-phone-passkeys/README.md. Hybrid is only configured for a request
 // while a listener is attached, so the listeners are attached only while the
 // feature is on.
 //
@@ -50,9 +50,10 @@ function frameKey(frame) {
  * @param {(frame: unknown) => { tabId: string } | null} options.tabForFrame The browser tab a frame belongs to, or null.
  * @param {(tabId: string) => string | null | undefined} options.ownerOf The conversation that owns a tab now.
  * @param {(tabId: string) => boolean} options.isTabOnScreen Whether the person is looking at that tab now.
+ * @param {() => unknown} [options.sheetHost] The window the browser page is in now; the sheet reopens when it changes.
  * @param {(view: PhonePasskeyView, actions: { cancel: () => void }) => { update: (view: PhonePasskeyView) => void, close: () => void }} options.openSheet
  */
-export function createBrowserPhonePasskeys({ getSession, tabForFrame, ownerOf, isTabOnScreen, openSheet }) {
+export function createBrowserPhonePasskeys({ getSession, tabForFrame, ownerOf, isTabOnScreen, sheetHost = () => null, openSheet }) {
   /** @type {Map<string, PhonePasskeyRequest>} */
   const requests = new Map();
   let attachedSession = null;
@@ -70,6 +71,9 @@ export function createBrowserPhonePasskeys({ getSession, tabForFrame, ownerOf, i
 
   function showOrHide(request) {
     if (isTabOnScreen(request.tabId)) {
+      const host = sheetHost();
+      if (request.sheet && request.sheetHost !== host) { request.sheet.close(); request.sheet = null; }
+      request.sheetHost = host;
       // refresh() runs on every browser state change; redraw only on a new state.
       if (!request.sheet) request.sheet = openSheet(viewOf(request), { cancel: () => cancelRequest(request.key) });
       else if (request.sheetState !== request.state) request.sheet.update(viewOf(request));
@@ -99,7 +103,7 @@ export function createBrowserPhonePasskeys({ getSession, tabForFrame, ownerOf, i
     end(key);
   }
 
-  function onRequest(event, details) {
+  function onRequest(_event, details) {
     if (!details || typeof details !== "object") return;
     const { relyingPartyId, requestType, qrCode, frame } = details;
     if (typeof qrCode !== "string" || !QR_PAYLOAD.test(qrCode)) return;
@@ -112,9 +116,6 @@ export function createBrowserPhonePasskeys({ getSession, tabForFrame, ownerOf, i
     if (!tab) return;
     const key = typeof details.requestId === "string" && details.requestId ? `request:${details.requestId}` : frameKey(frame);
     if (!key) return;
-    // Accept the request: builds that ask apps to opt in configure hybrid
-    // only when the listener prevents the default.
-    event?.preventDefault?.();
     // A tab shows one code. Another frame's request in the same tab is
     // cancelled rather than left running without a code.
     for (const other of [...requests.values()]) {
@@ -135,6 +136,7 @@ export function createBrowserPhonePasskeys({ getSession, tabForFrame, ownerOf, i
       cancel: typeof details.cancel === "function" ? details.cancel : null,
       sheet: null,
       sheetState: null,
+      sheetHost: null,
     };
     requests.set(key, request);
     showOrHide(request);
@@ -204,5 +206,5 @@ export function createBrowserPhonePasskeys({ getSession, tabForFrame, ownerOf, i
 
 /**
  * @typedef {{ relyingPartyId: string, requestType: "get" | "create", origin: string, qrCode: string, state: string, canCancel: boolean }} PhonePasskeyView
- * @typedef {{ key: string, frameKey: string | null, tabId: string, ownerSessionId: string | null, relyingPartyId: string, requestType: "get" | "create", origin: string, qrCode: string, state: string, cancel: (() => void) | null, sheet: { update: (view: PhonePasskeyView) => void, close: () => void } | null, sheetState: string | null }} PhonePasskeyRequest
+ * @typedef {{ key: string, frameKey: string | null, tabId: string, ownerSessionId: string | null, relyingPartyId: string, requestType: "get" | "create", origin: string, qrCode: string, state: string, cancel: (() => void) | null, sheet: { update: (view: PhonePasskeyView) => void, close: () => void } | null, sheetState: string | null, sheetHost: unknown }} PhonePasskeyRequest
  */

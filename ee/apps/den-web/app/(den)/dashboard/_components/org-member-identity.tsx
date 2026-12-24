@@ -1,4 +1,5 @@
 import { getOrgAccessFlags, type DenOrgMember } from "../../_lib/den-org";
+import { BUILT_IN_ROLES } from "../../_lib/role-catalog";
 
 function getInitials(name: string) {
   return name
@@ -15,14 +16,15 @@ export function OrgMemberIdentity({
 }: {
   member: DenOrgMember;
   inverted?: boolean;
-  /** Role and invitation state already have their own columns in the members list. */
   compact?: boolean;
 }) {
   const access = getOrgAccessFlags(member.role, member.isOwner);
   const roleBadge = access.isOwner
-    ? "Owner"
-    : access.canonicalRole === "admin"
-      ? "Admin"
+    ? BUILT_IN_ROLES.owner.label
+    : access.isSuperAdmin
+      ? BUILT_IN_ROLES["super-admin"].label
+      : access.canonicalRole === "admin"
+      ? BUILT_IN_ROLES.admin.label
       : null;
   const isInvited = !member.joinedAt;
   const name = compact && (isInvited || !member.user.name || member.user.name === member.user.email)
@@ -31,7 +33,7 @@ export function OrgMemberIdentity({
 
   return (
     <div className="flex min-w-0 items-center gap-3" data-testid="org-member-identity">
-      <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold uppercase ${inverted ? "bg-white/15 text-white" : "bg-[#0f172a] text-white"}`}>
+      <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold uppercase ${inverted ? "bg-white/15 text-white" : "bg-[var(--den-ink)] text-white"}`}>
         {getInitials(member.user.name || member.user.email)}
       </div>
       <div className="min-w-0">

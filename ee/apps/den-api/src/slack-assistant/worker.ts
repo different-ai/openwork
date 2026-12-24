@@ -8,13 +8,20 @@ import {
   type Checkpoint,
 } from "./run.js"
 import { z } from "zod"
+import { isDenTypeId } from "@openwork-ee/utils/typeid"
+import { organizationFeatureEnabled } from "../features.js"
+import { getCloudCodingApproval, getCloudCodingPullRequest } from "../cloud-coding/gateway/approvals.js"
+import { markFeaturesUsed } from "../feature-usage.js"
 import { appLogger } from "../observability/logger.js"
+import { claimAgentSlackMention, settleAgentSlackTurn } from "../personal-agents/slack-channels.js"
 import { openworkYourConnectionsUrl } from "../mcp/connection-navigation.js"
+import { settleSlackChoice } from "./choice.js"
 import {
   buildSlackEnvelope,
   buildSlackPrompt,
   isInvocation,
-  SLACK_WORKBOT_INSTRUCTIONS,
+  slackWorkbotInstructions,
+  SLACK_CHOICE_PRESSED,
   SlackApiError,
   slackClient,
   slackEventSchema,
@@ -29,11 +36,13 @@ import {
   type SlackSessionSettings,
 } from "./headless.js"
 import { createLiveFeeds, type LiveFeedSource } from "./live.js"
+import { slackComposeDefaults, slackRichEnabled } from "./rich-delivery.js"
 import { createSlackEventLoop } from "./queue.js"
 import {
   admitSlackRun,
   latestSlackContext,
   removeSlackIdentities,
+  requireSlackLease,
   persistSlackCheckpoint,
   cancelSlackThread,
   checkpointEvent,
@@ -54,6 +63,8 @@ import { pruneSlackEvents, renewSlackLease, SlackLeaseLostError } from "./reposi
 
 type WorkerDeps = {
   model?: typeof slackTurnModel
+  rich?: (actor: SlackActor) => Promise<boolean>
+  choice?: typeof settleSlackChoice
   slack: typeof slackClient
   runner: (actor: SlackActor) => SlackRunner
   live: LiveFeedSource
@@ -61,22 +72,57 @@ type WorkerDeps = {
 
 const defaultWorkerDeps: WorkerDeps = {
   slack: slackClient,
-  // Turns always run step by step.
   runner: (actor) => slackRunnerForActor(actor),
   live: createLiveFeeds({ open: (sessionId, signal) => openSlackRunnerEvents(sessionId, signal) }),
 }
 
-/**
- * The runner session's setup before each message. Off, the instructions travel in each message and the session has
- * none of Workbot's extras, which also takes them away from threads that had them.
- */
-function slackSessionSettings(workbot: boolean): SlackSessionSettings {
-  return workbot
-    ? { instructions: SLACK_WORKBOT_INSTRUCTIONS, reactions: true, tasks: true }
-    : { instructions: "", reactions: false, tasks: false }
+function withSlackDisplayName(slack: SlackCall, displayName: string): SlackCall {
+  return async (method, body) => {
+    if (method !== "chat.postMessage") return slack(method, body)
+    try {
+      return await slack(method, { ...body, username: displayName })
+    } catch (error) {
+      if (error instanceof SlackApiError && (error.code === "missing_scope" || error.code === "not_allowed_token_type")) {
+        const text = typeof body.text === "string" ? `*${displayName}*\n${body.text}` : undefined
+        return slack(method, { ...body, ...(text !== undefined ? { text } : {}) })
+      }
+      throw error
+    }
+  }
 }
 
-/** Every runner call first renews the event's lease, so a slow runner never lets another worker take the event. */
+function agentChannelSessionSettings(agentChannel: NonNullable<Checkpoint["agentChannel"]>, actor: SlackActor): SlackSessionSettings {
+  const instructions = [
+    `You are ${agentChannel.displayName}, an OpenWork organization agent answering a mention in a Slack channel.`,
+    "Follow the organization rules and the agent brief below. Reply concisely and clearly in plain Slack markdown.",
+    "Never claim a connector action completed unless a tool confirmed it, and never invent credentials or expose secrets.",
+    ...(agentChannel.organizationRules ? ["", "Organization rules:", agentChannel.organizationRules] : []),
+    "",
+    "Agent brief:",
+    agentChannel.brief,
+  ].join("\n")
+  return {
+    instructions,
+    reactions: false,
+    tasks: false,
+    computer: agentChannel.computer,
+    mcpScopes: agentChannel.mcpScopes,
+    agentChat: { owner: `agent-slack:${actor.organizationId}:${agentChannel.agentId}:${actor.memberId}` },
+  }
+}
+
+function slackSessionSettings(workbot: boolean, driveFiles: boolean, answerReply: boolean, rich: boolean, computer: boolean, files: boolean): SlackSessionSettings {
+  return workbot
+    ? {
+      instructions: [
+        slackWorkbotInstructions({ driveFiles, answerReply, rich }),
+        ...(files ? ["When asked to attach a generated file here, reuse its id from list_saved_files. For new files use save_file for text or the computer output directory for binary files. Search for slack_upload_files, then execute it with fileId only. Follow the confirmation instructions and reuse the same fileId after approval. Do not substitute a link, change sender or destination, or claim delivery without a Slack file receipt. Explain missing access, and label any download link as a fallback."] : []),
+      ].join("\n"),
+      reactions: true, tasks: true, computer, files,
+    }
+    : { instructions: "", reactions: false, tasks: false, computer }
+}
+
 function leasedRunner(runner: SlackRunner, event: EventRow): SlackRunner {
   return {
     create: async (input) => {
@@ -106,14 +152,11 @@ function leasedRunner(runner: SlackRunner, event: EventRow): SlackRunner {
   }
 }
 
-/** Slack replies need the deployment's headless runner. Without one, say so to the person who asked, once. */
 async function answerWithoutRunner(event: EventRow, slack: SlackCall, invocation: boolean, cp: Checkpoint) {
   if (cp.channel) {
-    // The runner went away mid-run: close the reply instead of leaving Slack's working status on.
     try {
       await stopSlackStream(slack, { ...cp, finalStatus: "suspended" }, { chunks: [{ type: "markdown_text", text: "\n\nThis task stopped." }] })
     } catch {
-      /* Slack may already have closed it. */
     }
   } else if (invocation && event.status === "pending") {
     try {
@@ -124,9 +167,9 @@ async function answerWithoutRunner(event: EventRow, slack: SlackCall, invocation
         text: "OpenWork can't answer in Slack on this deployment yet: it needs the OpenWork cloud runner. Ask your OpenWork admin to set it up.",
       })
     } catch {
-      /* The bot may not be in the channel; nothing else to tell. */
     }
   }
+  if (cp.agentChannel) await settleAgentSlackTurn(cp.agentChannel.turnId, { ok: false, error: "slack_runner_unavailable" })
   await releaseSlackThread(event)
   return checkpointEvent(event, { status: "done" })
 }
@@ -142,18 +185,20 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
       const runner = suppliedDeps.runner(actor)
       return leasedRunner({
         ...runner,
-        // The actor-bound adapter reads the saved turn before resolving a new turn's policy.
         send: (input) => runner.send({
           ...input,
           resolveModel: () => {
             if (!installation) throw new Error("model_access_unavailable")
-            return (suppliedDeps.model ?? slackTurnModel)(installation, actor)
+            const { organizationId, userId, memberId } = actor
+            return (suppliedDeps.model ?? slackTurnModel)({ organizationId, userId, memberId }, installation.model)
           },
         }),
       }, event)
     },
     live: suppliedDeps.live,
+    rich: suppliedDeps.rich ?? ((actor) => slackRichEnabled(actor.organizationId, actor.userId)),
   }
+  const richNow = async (actor: SlackActor) => (await deps.rich?.(actor)) === true
   const installation = await getInstallation(event.connectionId)
   const payload = slackEventSchema.parse(JSON.parse(event.payload))
   if (!installation?.botToken) {
@@ -161,12 +206,17 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
     return checkpointEvent(event, { status: "done" })
   }
   const slack = deps.slack(installation.botToken)
+  if (payload.type === SLACK_CHOICE_PRESSED) {
+    const outcome = await (suppliedDeps.choice ?? settleSlackChoice)(installation, payload, undefined, event)
+    appLogger.info("slack_choice_settled", { event_id: event.id, outcome })
+    return checkpointEvent(event, { status: "done" })
+  }
   if (payload.type === "app_uninstalled") {
     await revokeSlackInstallation(event.connectionId)
     return checkpointEvent(event, { status: "done" })
   }
   if (payload.type === "agent_session_stopped") {
-    await cancelSlackThread(installation, payload)
+    await cancelSlackThread(installation, payload, event)
     return checkpointEvent(event, { status: "done" })
   }
   if (payload.type === "tokens_revoked") {
@@ -217,10 +267,55 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
   if (payload.type === "app_context_changed") return checkpointEvent(event, { status: "context" })
   if (payload.type === "agent_session_title_changed") return checkpointEvent(event, { status: "done" })
   const cp = checkpointSchema.parse(event.checkpoint ? JSON.parse(event.checkpoint) : {})
-  if (event.status === "watching") return watchSlackEvent(event, installation, slack, deps, cp)
+  if (event.status === "watching") return watchSlackEvent(event, installation, slack, deps, cp, richNow)
+  if ((event.status === "pending" || event.status === "awaiting_link") && payload.type === "app_mention" && installation.teamId && isInvocation(payload)
+    && !cp.agentChannel
+    && await organizationFeatureEnabled(installation.organizationId, "personalAgents")) {
+    const speaker = {
+      organizationId: installation.organizationId,
+      connectionId: installation.connectionId,
+      teamId: installation.teamId,
+      channelId: event.channelId,
+      slackUserId: event.slackUserId,
+      eventId: event.id,
+      messageText: payload.text ?? "",
+    }
+    let mention = await claimAgentSlackMention(speaker, async (tx) => { await requireSlackLease(tx, event) })
+    if (mention.claimed && mention.outcome === "unknown_speaker" && installation.enabled && (await linkConnectedSlackMembers(installation, deps.slack)) > 0)
+      mention = await claimAgentSlackMention(speaker, async (tx) => { await requireSlackLease(tx, event) })
+    if (mention.claimed && mention.outcome !== "accepted") {
+      if (installation.enabled) {
+        try {
+          await slack("chat.postEphemeral", { channel: event.channelId, user: event.slackUserId, thread_ts: event.threadTs, text: mention.text })
+        } catch {
+        }
+      }
+      await releaseSlackThread(event)
+      return checkpointEvent(event, { status: "done" })
+    }
+    if (mention.claimed && mention.outcome === "accepted") {
+      cp.agentChannel = {
+        agentId: mention.agentId,
+        agentName: mention.agentName,
+        displayName: mention.displayName,
+        turnId: mention.turnId,
+        brief: mention.brief,
+        organizationRules: mention.organizationRules,
+        computer: mention.computer,
+        mcpScopes: mention.mcpScopes,
+      }
+      await persistSlackCheckpoint(event, cp)
+    }
+  }
+  const activeSlack = cp.agentChannel ? withSlackDisplayName(slack, cp.agentChannel.displayName) : slack
   if (!slackRunnerAvailable()) return answerWithoutRunner(event, slack, isInvocation(payload), cp)
-  let actor = await resolveSlackActor(installation, event.slackUserId)
-  // Members who connected Slack before the assistant existed are linked from their token, not asked to reconnect.
+  const continuation = cp.cloudCodingContinuation
+  const actorForContinuation = continuation ? await resolveSlackActor(installation, event.slackUserId) : null
+  if (continuation && (!actorForContinuation || actorForContinuation.memberId !== continuation.memberId)) {
+    await releaseSlackThread(event)
+    return checkpointEvent(event, { status: "done" })
+  }
+  let actor = actorForContinuation ?? await resolveSlackActor(installation, event.slackUserId)
   if (!actor && event.status !== "running" && installation.enabled && (await linkConnectedSlackMembers(installation, deps.slack)) > 0)
     actor = await resolveSlackActor(installation, event.slackUserId)
   if (!actor) {
@@ -229,9 +324,9 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
         try {
           await stopSlackStream(slack, { ...cp, finalStatus: "suspended" })
         } catch {
-          /* Revoked bot credentials cannot clear Slack status. */
         }
       }
+      if (cp.agentChannel) await settleAgentSlackTurn(cp.agentChannel.turnId, { ok: false, error: "slack_actor_unavailable" })
       await releaseSlackThread(event)
       return checkpointEvent(event, { status: "done" })
     }
@@ -265,8 +360,7 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
   }
   const { thread, busy } = await lockSlackThread(event, actor)
   if (!thread) {
-    // An earlier task of this member holds the thread; this message runs right after it. Say so once.
-    if (busy && !cp.queuedNoticeShown) {
+    if (busy && !continuation && !cp.queuedNoticeShown) {
       const notice = { channel: event.channelId, thread_ts: event.threadTs, text: QUEUED_LINE }
       const privateReply = installation.shadowMode || /(^|\s)--private(?=\s|$)/.test(payload.text ?? "")
       if (privateReply && payload.channel_type !== "im")
@@ -281,6 +375,7 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
     if (cp.sessionId && cp.phase !== "create") await runner.stop({ sessionId: cp.sessionId, messageId: `msg_${event.id}` })
     if (cp.channel)
       await stopSlackStream(slack, { ...cp, finalStatus: "suspended" }, { chunks: [{ type: "markdown_text", text: "\n\nStopped." }] })
+    if (cp.agentChannel) await settleAgentSlackTurn(cp.agentChannel.turnId, { ok: false, error: "stopped_by_user" })
     await releaseSlackThread(event)
     return checkpointEvent(event, { status: "done" })
   }
@@ -291,18 +386,20 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
         user: event.slackUserId,
         text: "OpenWork Slack has paused new requests because of a usage limit or repeated service failures. Please try again later.",
       })
+      if (cp.agentChannel) await settleAgentSlackTurn(cp.agentChannel.turnId, { ok: false, error: "slack_admission_denied" })
       await releaseSlackThread(event)
       return checkpointEvent(event, { status: "done" })
     }
-    // Validate the live user credential again before accepting a new turn.
     const identity = await deps.slack(actor.userToken)("auth.test", {})
     if (identity.user_id !== event.slackUserId || identity.team_id !== event.teamId || identity.bot_id)
       throw new Error("slack_actor_mismatch")
     cp.startedAt ??= Date.now()
-    // Quiet by default: Slack's working status, then the answer. Admins can turn on live steps and notes.
-    cp.live = installation.progressUpdates
-    // Chosen once per message, so turning the feature off never changes a reply half-way.
+    cp.live = cp.agentChannel ? false : installation.progressUpdates
     cp.workbot = true
+    cp.driveFiles = !cp.agentChannel
+    cp.answerReply = true
+    cp.rich = cp.agentChannel ? false : await richNow(actor)
+    if (cp.rich) markFeaturesUsed({ organizationId: actor.organizationId, memberId: actor.memberId, keys: ["slackRichMessages"] })
     cp.recipientUserId = event.slackUserId
     cp.recipientTeamId = event.teamId
     cp.privateReply =
@@ -315,32 +412,47 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
         .parse(await slack("conversations.open", { users: event.slackUserId }))
       const root = z
         .object({ ts: z.string() })
-        .parse(await slack("chat.postMessage", { channel: dm.channel.id, text: "Your private OpenWork reply" }))
+        .parse(await activeSlack("chat.postMessage", { channel: dm.channel.id, text: "Your private OpenWork reply" }))
       cp.channel = dm.channel.id
       cp.threadTs = root.ts
     }
-    // A reaction shows on the person's message to everyone in the channel, so a reply kept private doesn't react.
     cp.reactTo =
       payload.ts && (!cp.privateReply || payload.channel_type === "im") ? { channel: event.channelId, ts: payload.ts } : undefined
-    // Slack's thinking status shows right away; the reply stream opens with the first step or answer text.
     await slack("agents.sessions.setStatus", {
       channel_id: cp.channel,
       thread_ts: cp.threadTs,
       status: "processing",
       initiator_user_id: event.slackUserId,
-      title: "OpenWork task",
+      title: cp.agentChannel ? cp.agentChannel.displayName : "OpenWork task",
     })
     await persistSlackCheckpoint(event, cp)
-    // Fetch with the member's token: bot access must never widen what the actor sees.
     let context: unknown = { unavailable: true, instruction: "Read the relevant thread using your Slack connection." }
-    try {
-      context = await deps.slack(actor.userToken)("conversations.replies", {
-        channel: event.channelId,
-        ts: event.threadTs,
-        limit: 30,
-      })
-    } catch {
-      /* Agent can use the member's MCP tools. */
+    if (cp.agentChannel) {
+      try {
+        context = await slack("conversations.replies", {
+          channel: event.channelId,
+          ts: event.threadTs,
+          limit: 30,
+        })
+      } catch {
+        try {
+          context = await deps.slack(actor.userToken)("conversations.replies", {
+            channel: event.channelId,
+            ts: event.threadTs,
+            limit: 30,
+          })
+        } catch {
+        }
+      }
+    } else {
+      try {
+        context = await deps.slack(actor.userToken)("conversations.replies", {
+          channel: event.channelId,
+          ts: event.threadTs,
+          limit: 30,
+        })
+      } catch {
+      }
     }
     if (!payload.app_context) {
       const latest = await latestSlackContext(event)
@@ -353,16 +465,25 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
       context,
       privateReply: cp.privateReply,
     }
-    // Like Workbot, the instructions live in the session; each message carries only its own data.
     cp.prompt = cp.workbot ? buildSlackEnvelope(request) : buildSlackPrompt(request)
     cp.sessionId = thread.sessionId ?? undefined
     await checkpointEvent(event, { status: "running", checkpoint: JSON.stringify(cp) })
     return
   }
   cp.sessionId ??= thread.sessionId ?? undefined
+  const computer = await organizationFeatureEnabled(actor.organizationId, "cloudCoding", { userId: actor.userId })
+  if (continuation && cp.phase === "send") {
+    const approvalId = continuation.approvalId
+    const approval = isDenTypeId("cloudCodingPushApproval", approvalId)
+      ? await getCloudCodingApproval({ organizationId: actor.organizationId, memberId: actor.memberId }, approvalId) : null
+    if (!computer || !cp.sessionId || cp.sessionId !== thread.sessionId || approval?.status !== "approved" || await getCloudCodingPullRequest(approval.id)) {
+      await releaseSlackThread(event)
+      return checkpointEvent(event, { status: "done" })
+    }
+  }
   const result = await advanceSlackRun({
     checkpoint: cp,
-    slack,
+    slack: activeSlack,
     runner,
     messageId: `msg_${event.id}`,
     saveSession: async (sessionId) => {
@@ -374,14 +495,27 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
       await clearSlackSession(thread.id)
     },
     persist: (checkpoint) => persistSlackCheckpoint(event, checkpoint),
-    title: `${event.channelId} · ${(payload.text ?? "Task").slice(0, 85)}`,
-    settings: slackSessionSettings(cp.workbot),
+    title: cp.agentChannel
+      ? `${cp.agentChannel.displayName} · ${event.channelId}`
+      : `${event.channelId} · ${(payload.text ?? "Task").slice(0, 85)}`,
+    settings: cp.agentChannel
+      ? agentChannelSessionSettings(cp.agentChannel, actor)
+      : slackSessionSettings(cp.workbot, cp.driveFiles, cp.answerReply, cp.rich, computer,
+        await organizationFeatureEnabled(actor.organizationId, "slackFileUploads", { userId: actor.userId })),
     ...(cp.workbot ? { live: deps.live } : {}),
+    ...(cp.rich && cp.phase === "finish" && (await richNow(actor)) ? { richOptions: slackComposeDefaults() } : {}),
     renew: () => renewSlackLease(event),
     log: (message, fields) => appLogger.warn(message, { event_id: event.id, ...fields }),
   })
-  // The answer is done: the thread is free for the next message, even while background tasks it started still run.
-  if (result.done) await releaseSlackThread(event)
+  const { runnerError } = result.checkpoint
+  if (result.done) {
+    if (cp.agentChannel) {
+      await settleAgentSlackTurn(cp.agentChannel.turnId, runnerError !== undefined
+        ? { ok: false, error: runnerError }
+        : { ok: true, reply: result.checkpoint.answerText ?? result.checkpoint.sentText })
+    }
+    await releaseSlackThread(event)
+  }
   await checkpointEvent(
     event,
     {
@@ -394,15 +528,11 @@ export async function processSlackEvent(event: EventRow, suppliedDeps: WorkerDep
     appLogger.info("slack_assistant_completed", {
       event_id: event.id,
       elapsed_ms: Date.now() - event.createdAt.getTime(),
+      ...(runnerError !== undefined ? { runner_error: runnerError } : {}),
     })
 }
 
-/**
- * A message whose background tasks still run: their reports are posted in the thread as they arrive. Stops quietly
- * (the reports stay in the conversation, and the model mentions them next time) when the assistant, the runner or the
- * member's access is gone.
- */
-async function watchSlackEvent(event: EventRow, installation: InstallationRow, slack: SlackCall, deps: WorkerDeps, cp: Checkpoint) {
+async function watchSlackEvent(event: EventRow, installation: InstallationRow, slack: SlackCall, deps: WorkerDeps, cp: Checkpoint, richNow: (actor: SlackActor) => Promise<boolean>) {
   const stop = () => checkpointEvent(event, { status: "done" })
   if (event.cancelled || !installation.enabled || !slackRunnerAvailable()) return stop()
   const actor = await resolveSlackActor(installation, event.slackUserId)
@@ -413,6 +543,8 @@ async function watchSlackEvent(event: EventRow, installation: InstallationRow, s
     slack,
     messageId: `msg_${event.id}`,
     persist: (checkpoint) => persistSlackCheckpoint(event, checkpoint),
+    ...(cp.rich && (await richNow(actor)) ? { richOptions: slackComposeDefaults() } : {}),
+    log: (message, fields) => appLogger.warn(message, { event_id: event.id, ...fields }),
   })
   await checkpointEvent(
     event,
@@ -421,10 +553,22 @@ async function watchSlackEvent(event: EventRow, installation: InstallationRow, s
   )
 }
 
+function slackFailureText(runnerError?: string): string {
+  switch (runnerError) {
+    case "slack_model_budget_exhausted":
+      return "This request reached the spending limit for the selected Slack model. Ask your OpenWork admin about the limit."
+    case "slack_model_preference_blocked":
+      return "No configured Slack model is available for this request. Ask your OpenWork admin to check Slack model access."
+    case "slack_model_preference_unverified":
+      return "OpenWork couldn't verify the Slack model or its spending limit. Try again in a moment."
+    default:
+      return "This task stopped. Try again in a moment."
+  }
+}
+
 export async function handleSlackEventFailure(event: EventRow, error: unknown, deps = defaultWorkerDeps) {
   if (error instanceof SlackLeaseLostError) return
   if (event.status === "watching") {
-    // The answer was delivered; a failure while watching for reports never touches the reply or the runner.
     appLogger.warn("slack_assistant_watch_failed", {
       event_id: event.id,
       code: error instanceof SlackApiError ? error.code : "worker_error",
@@ -446,28 +590,31 @@ export async function handleSlackEventFailure(event: EventRow, error: unknown, d
     )
     return
   }
+  const code = error instanceof SlackApiError
+    ? error.code
+    : error instanceof RemoteSessionUnavailableError
+      ? "remote_session_unavailable"
+      : "worker_error"
+  const runnerError = error instanceof RemoteSessionUnavailableError ? error.runnerError : undefined
   if (!stopped)
     appLogger.warn("slack_assistant_failed", {
       event_id: event.id,
       attempts: event.attempts,
-      code:
-        error instanceof SlackApiError
-          ? error.code
-          : error instanceof RemoteSessionUnavailableError
-            ? "remote_session_unavailable"
-            : "worker_error",
+      code,
+      ...(runnerError ? { runner_error: runnerError } : {}),
       elapsed_ms: Date.now() - event.createdAt.getTime(),
     })
   await renewSlackLease(event)
   const installation = await getInstallation(event.connectionId)
   const cp = checkpointSchema.parse(event.checkpoint ? JSON.parse(event.checkpoint) : {})
+  if (cp.agentChannel) await settleAgentSlackTurn(cp.agentChannel.turnId, { ok: false, error: stopped ? code : cp.runnerError ?? runnerError ?? code })
   if (installation) {
     const actor = await resolveSlackActor(installation, event.slackUserId)
     if (actor && cp.sessionId) {
+      await renewSlackLease(event)
       try {
         await deps.runner(actor).stop({ sessionId: cp.sessionId, messageId: `msg_${event.id}` })
       } catch {
-        /* Runtime may be unreachable. */
       }
     }
     if (installation.botToken && cp.channel) {
@@ -479,13 +626,12 @@ export async function handleSlackEventFailure(event: EventRow, error: unknown, d
             chunks: [
               {
                 type: "markdown_text",
-                text: "\n\nThis task stopped. Try again in a moment.",
+                text: `\n\n${slackFailureText(cp.runnerError ?? runnerError)}`,
               },
             ],
           },
         )
       } catch {
-        /* Slack may already have stopped the stream or revoked the bot. */
       }
     }
   }

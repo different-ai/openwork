@@ -3,9 +3,10 @@ import { createServer } from "node:http"
 import { test } from "node:test"
 import { Hono } from "hono"
 import { createAuth, type AppEnv } from "../src/server/auth.js"
-import { createDen, denSessionSchema } from "../src/server/den.js"
+import { createDen, denSessionSchema, WorkbotTurnAccessError } from "../src/server/den.js"
 import { loadConfig } from "../src/server/config.js"
 import { registerWorkbotRoutes } from "../src/server/routes.js"
+import { createWorkbotRunnerClient } from "../src/server/runner.js"
 
 const session = {
   user: { id: "user_test", name: "Test", email: "person@example.test" },
@@ -38,18 +39,47 @@ async function fixture(handler: (path: string, method: string, body: unknown) =>
   }
 }
 
-function gatewayApp(url: string, model: string, gatewayModels = true) {
+function gatewayApp(url: string, model: string, gatewayModels = true, modelFromRunToken?: boolean) {
   const config = loadConfig({ WORKBOT_PUBLIC_URL: "http://localhost:3090", WORKBOT_DEN_API_URL: url, WORKBOT_DEN_WEB_URL: "http://localhost:3091", WORKBOT_RUNNER_URL: url, WORKBOT_RUNNER_TOKEN: "r".repeat(32), WORKBOT_SESSION_SECRET: "s".repeat(32) })
   const den = { ...createDen({ apiUrl: url, publicUrl: config.publicUrl }), webUrl: async () => "http://localhost:3091" }
   const auth = createAuth({ config, den })
   const app = new Hono<AppEnv>()
+  app.onError((error, c) => error instanceof WorkbotTurnAccessError ? error.response() : c.json({ error: "internal_error" }, 500))
   registerWorkbotRoutes(app, { config, den, sameOrigin: auth.sameOrigin, member: async (c, next) => {
-    const who = denSessionSchema.parse({ ...session, gatewayModels, verifyModel: true, model })
+    const who = denSessionSchema.parse({ ...session, gatewayModels, modelFromRunToken, verifyModel: true, model })
     c.set("member", { session: { id: "session_test", userId: who.user.id, organizationId: who.organization.id, tokens: { accessToken: "access", expiresAt: Date.now() + 60000 }, createdAt: Date.now() }, accessToken: "access", den: who })
     await next()
   } })
   return app
 }
+
+test("credential refusals preserve only allowlisted recovery facts through Workbot HTTP, before execution", async () => {
+  let denial: { status: number; body: unknown } = { status: 403, body: {} }
+  let turns = 0
+  const server = await fixture((path, method) => {
+    if (path === "/v1/workbot/run-token") return denial
+    if (method === "GET" && path.startsWith("/v1/sessions?")) return { body: { sessions: [] } }
+    if (method === "GET" && path.startsWith("/v1/sessions/")) return { status: 404, body: { error: "unknown_session" } }
+    if (method === "PUT") return { body: { id: decodeURIComponent(path.split("/").at(-1) ?? "") } }
+    if (method === "POST" && path.endsWith("/turns")) { turns++; return { status: 202, body: { state: "accepted" } } }
+    return { status: 404, body: {} }
+  })
+  try {
+    const app = gatewayApp(server.url, "saved-alias")
+    for (const reason of ["gateway_not_configured", "gateway_provider_missing", "gateway_member_access_missing", "gateway_model_unavailable", "gateway_authentication_required", "gateway_credentials_unavailable", "oauth_scope_missing", "rate_limited", "unknown-private-detail"]) {
+      denial = { status: reason === "rate_limited" ? 429 : 403, body: { error: "workbot_turn_access_denied", reason, apiKey: "fixture-private-credential", message: "fixture-private-response-body" } }
+      const response = await app.request("http://localhost:3090/v1/workbot/messages", { method: "POST", headers: { origin: "http://localhost:3090", "content-type": "application/json" }, body: JSON.stringify({ id: "message_refused", text: "Keep this message" }) })
+      assert.equal(response.status, denial.status)
+      assert.equal(response.headers.get("cache-control"), "no-store")
+      assert.deepEqual(await response.json(), { error: "workbot_turn_access_denied", reason: reason === "unknown-private-detail" ? "model_access_unavailable" : reason })
+    }
+    denial = { status: 403, body: { error: "insufficient_scope", message: "fixture-private-response-body" } }
+    const hello = await app.request("http://localhost:3090/v1/workbot/hello", { method: "POST", headers: { origin: "http://localhost:3090", "content-type": "application/json" }, body: "{}" })
+    assert.equal(hello.status, 403)
+    assert.deepEqual(await hello.json(), { error: "workbot_turn_access_denied", reason: "oauth_scope_missing" })
+    assert.equal(turns, 0)
+  } finally { await server.close() }
+})
 
 test("session parser keeps the nonsecret gateway flag but strips credentials", () => {
   assert.equal(denSessionSchema.parse(session).gatewayModels, false)
@@ -138,8 +168,92 @@ test("gateway routes skip the runner catalog and keep model credentials only in 
   } finally { await server.close() }
 })
 
-for (const gatewayModels of [true, false]) {
-  test(`reading Workbot resumes a gateway turn with its saved model before minting (gateway rollout ${gatewayModels ? "on" : "off"})`, async () => {
+test("new turns use the fresh alias from Den, never the cached session model or the wire alias", async () => {
+  const minted: unknown[] = []
+  const turns: Record<string, unknown>[] = []
+  const routedAccess = { ...modelAccess, model: "wire-model-id" }
+  const credentials = { token: "mcp-token", modelAccess: routedAccess, resumeGrant: "resume-grant", indexCapability: "index-token" }
+  let reply: { status?: number; body: unknown } = { body: { ...credentials, model: "updated-gateway-alias" } }
+  const server = await fixture((path, method, body) => {
+    if (path === "/v1/workbot/run-token") { minted.push(body); return reply }
+    if (method === "GET" && path.startsWith("/v1/sessions?")) return { body: { sessions: [] } }
+    if (method === "GET" && path.startsWith("/v1/sessions/hs_c_")) return { status: 404, body: { error: "unknown_session" } }
+    if (method === "GET" && path.startsWith("/v1/sessions/")) return { body: { turns: [], messages: [], finalAssistantText: "" } }
+    if (method === "PUT") return { body: { id: decodeURIComponent(path.split("/").at(-1) ?? "") } }
+    if (method === "POST" && path.endsWith("/turns")) {
+      assert.ok(isRecord(body))
+      turns.push(body)
+      return { status: 202, body: { state: "accepted" } }
+    }
+    return { status: 404, body: {} }
+  })
+  try {
+    const app = gatewayApp(server.url, "stale-session-default", true, true)
+    const send = (id: string) => app.request("http://localhost:3090/v1/workbot/messages", {
+      method: "POST", headers: { origin: "http://localhost:3090", "content-type": "application/json" }, body: JSON.stringify({ id, text: "Hello" }),
+    })
+    const first = await send("message_fresh")
+    assert.equal(first.status, 202)
+    assert.deepEqual(await first.json(), { ok: true })
+    assert.equal(turns[0]?.model, "updated-gateway-alias")
+    assert.deepEqual(turns[0]?.credentials, { mcpToken: "mcp-token", modelAccess: routedAccess, resumeGrant: "resume-grant", indexCapability: "index-token" })
+
+    // A flag kill or reset uses the legacy selection returned by the same mint call.
+    reply = { body: { ...credentials, model: "legacy-managed-alias" } }
+    assert.equal((await send("message_legacy")).status, 202)
+    assert.equal(turns[1]?.model, "legacy-managed-alias")
+
+    reply = { status: 403, body: { error: "workbot_turn_access_denied", reason: "gateway_model_unavailable" } }
+    assert.equal((await send("message_blocked")).status, 403)
+    reply = { body: credentials }
+    assert.equal((await send("message_missing_alias")).status, 503)
+    assert.equal(turns.length, 2, "never submit a fallback turn after a refusal or an incomplete mint response")
+    assert.equal(minted.length, 4)
+    for (const request of minted) {
+      assert.ok(isRecord(request))
+      assert.equal("model" in request, false)
+      assert.equal("modelAccessRequired" in request, false)
+    }
+  } finally { await server.close() }
+})
+
+test("an explicit model is pinned at mint and an inconsistent response cannot substitute another alias", async () => {
+  const requests: unknown[] = []
+  const turns: unknown[] = []
+  let responseModel = "chosen-alias"
+  const server = await fixture((path, method, body) => {
+    if (path === "/v1/workbot/run-token") {
+      requests.push(body)
+      return { body: { token: "mcp-token", model: responseModel, modelAccess } }
+    }
+    if (method === "GET" && path.startsWith("/v1/sessions/")) return { body: { turns: [], messages: [], finalAssistantText: "" } }
+    if (method === "POST" && path.endsWith("/turns")) {
+      turns.push(body)
+      return { status: 202, body: { state: "accepted" } }
+    }
+    return { status: 404, body: {} }
+  })
+  try {
+    const den = createDen({ apiUrl: server.url, publicUrl: "http://localhost:3090" })
+    const runner = createWorkbotRunnerClient({
+      config: { url: server.url, token: "r".repeat(32) }, fetch, maxTokenTtlMs: 60_000,
+      gatewayModels: true, modelFromRunToken: true,
+      mintToken: (input) => den.runToken("access", { ...input, gatewayModels: true }),
+    })
+    const actor = { userId: session.user.id, organizationId: session.organization.id }
+    const selected = { sessionId: "session_test", messageId: "message_test", prompt: "Hello", model: "chosen-alias" }
+    assert.equal((await runner.sendTurn(actor, selected)).ok, true)
+    assert.ok(isRecord(turns[0]))
+    assert.equal(turns[0].model, selected.model)
+    responseModel = "another-alias"
+    await assert.rejects(runner.sendTurn(actor, selected), { reason: "model_access_unavailable" })
+    assert.deepEqual(requests, [0, 1].map(() => ({ sessionId: selected.sessionId, messageId: selected.messageId, model: selected.model })))
+    assert.equal(turns.length, 1)
+  } finally { await server.close() }
+})
+
+for (const [gatewayModels, modelFromRunToken] of [[true, false], [false, false], [true, true]] as const) {
+  test(`reading Workbot resumes with the saved alias (gateway=${gatewayModels}, default-at-mint=${modelFromRunToken})`, async () => {
     const originalModel = "original-anthropic-alias"
     const changedDefault = "new-openai-alias"
     const originalAccess = { ...modelAccess, protocol: "anthropic" }
@@ -174,7 +288,7 @@ for (const gatewayModels of [true, false]) {
       return { status: 404, body: { error: "not_found" } }
     })
     try {
-      const app = gatewayApp(server.url, changedDefault, gatewayModels)
+      const app = gatewayApp(server.url, changedDefault, gatewayModels, modelFromRunToken)
       const response = await app.request("http://localhost:3090/v1/workbot")
       assert.equal(response.status, 200)
       assert.deepEqual(sequence, ["thread-read", "scoped-read", "mint", "send"])

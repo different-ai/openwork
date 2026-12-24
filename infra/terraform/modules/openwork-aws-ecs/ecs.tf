@@ -73,7 +73,7 @@ resource "aws_iam_role_policy_attachment" "execution" {
 data "aws_iam_policy_document" "execution_secrets" {
   statement {
     actions   = ["secretsmanager:GetSecretValue"]
-    resources = concat([aws_secretsmanager_secret.app.arn], aws_secretsmanager_secret.runner[*].arn, [for a in local.extra_secret_resource_arns : a if strcontains(a, ":secretsmanager:")])
+    resources = concat([aws_secretsmanager_secret.app.arn], aws_secretsmanager_secret.runner[*].arn, aws_secretsmanager_secret.workbot[*].arn, values(local.runner_external_secrets), [for a in local.extra_secret_resource_arns : a if strcontains(a, ":secretsmanager:")])
   }
 
   dynamic "statement" {
@@ -163,10 +163,14 @@ resource "aws_ecs_task_definition" "api_v1" {
       image        = local.den_api_image
       essential    = true
       portMappings = [{ containerPort = 8788, protocol = "tcp" }]
-      environment  = concat(local.environment_list, [{ name = "PORT", value = "8788" }])
-      secrets      = local.api_secrets_list
-      entryPoint   = ["/bin/sh", "-ec"]
-      command      = ["${local.tls_setup}exec node /app/ee/apps/den-api/dist/main.js"]
+      stopTimeout  = 120
+      environment = concat(local.environment_list, [
+        { name = "PORT", value = "8788" },
+        { name = "DEN_SHUTDOWN_DRAIN_MS", value = "105000" },
+      ])
+      secrets    = local.api_secrets_list
+      entryPoint = ["/bin/sh", "-ec"]
+      command    = ["${local.tls_setup}exec node /app/ee/apps/den-api/dist/main.js"]
       logConfiguration = {
         logDriver = "awslogs"
         options   = merge(local.log_options.api, { "awslogs-stream-prefix" = "den-api" })

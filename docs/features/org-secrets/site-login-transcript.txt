@@ -1,0 +1,186 @@
+# Dana Reyes
+$ openwork secrets set crm-login --login crm.acme.test --username marketing@acme.test
+Password for marketing@acme.test on crm.acme.test (hidden): 
+Stored crm-login: website login for https://crm.acme.test as marketing@acme.test. The value is never shown again.
+Nobody can use it yet. Give it to an agent: openwork agents secrets add <agent> crm-login
+An agent's cloud browser fills it on https://crm.acme.test. The agent never sees the password.
+[exit 0]
+
+# Dana Reyes
+$ openwork agents secrets add "Sales coach" crm-login
+Sales coach can use crm-login for https://crm.acme.test as marketing@acme.test, on its own. It never sees the value.
+Anyone who can use Sales coach can have it use crm-login.
+See what it did: openwork secrets activity crm-login
+[exit 0]
+
+# The Sales coach agent, in a run OpenWork started: what the model gets back from its browser
+> open https://crm.acme.test
+{
+  "ok": true,
+  "url": "https://crm.acme.test/"
+}
+
+# The Sales coach agent, in a run OpenWork started: what the model gets back from its browser
+> observe the sign-in page
+{
+  "ok": true,
+  "url": "https://crm.acme.test/",
+  "availableSecrets": [
+    {
+      "secretRef": "sec_Gs5PA80ce4yMWManMRdkeO",
+      "label": "crm-login: password for marketing@acme.test",
+      "kind": "password"
+    }
+  ]
+}
+
+# The Sales coach agent, in a run OpenWork started: what the model gets back from its browser
+> fill the username, fill the saved password, click Sign in
+{
+  "ok": true,
+  "url": "https://crm.acme.test/session",
+  "availableSecrets": [
+    {
+      "secretRef": "sec_Gs5PA80ce4yMWManMRdkeO",
+      "label": "crm-login: password for marketing@acme.test",
+      "kind": "password"
+    }
+  ],
+  "steps": [
+    "fill: verified",
+    "fill_secret: verified",
+    "click: navigated"
+  ],
+  "secrets": [
+    {
+      "secretRef": "sec_Gs5PA80ce4yMWManMRdkeO",
+      "ref": "e2",
+      "state": "sent",
+      "sentTo": [
+        "https://crm.acme.test"
+      ]
+    }
+  ]
+}
+
+# The Sales coach agent, in a run OpenWork started: what the model gets back from its browser
+> observe the page after signing in
+{
+  "ok": true,
+  "url": "https://crm.acme.test/session",
+  "availableSecrets": [
+    {
+      "secretRef": "sec_Gs5PA80ce4yMWManMRdkeO",
+      "label": "crm-login: password for marketing@acme.test",
+      "kind": "password"
+    }
+  ],
+  "secrets": [
+    {
+      "secretRef": "sec_Gs5PA80ce4yMWManMRdkeO",
+      "ref": "e2",
+      "state": "sent",
+      "sentTo": [
+        "https://crm.acme.test"
+      ]
+    }
+  ]
+}
+
+# The Sales coach agent, in a run OpenWork started: what the model gets back from its browser
+> open https://portal.acme.test
+{
+  "ok": true,
+  "url": "https://portal.acme.test/"
+}
+
+# The Sales coach agent, in a run OpenWork started: what the model gets back from its browser
+> observe another site
+{
+  "ok": true,
+  "url": "https://portal.acme.test/"
+}
+
+# Sam's own Workbot: what the model gets back from its browser
+> open https://crm.acme.test
+{
+  "ok": true,
+  "url": "https://crm.acme.test/"
+}
+
+# Sam's own Workbot: what the model gets back from its browser
+> observe the sign-in page
+{
+  "ok": true,
+  "url": "https://crm.acme.test/",
+  "savedLogins": {
+    "waiting": [
+      "crm-login"
+    ],
+    "note": "A saved login for this site needs a person's approval. They can allow it with openwork secrets my-rule <name> --rule always, or an admin can allow it."
+  }
+}
+
+# Sam Okafor chooses always for this login (openwork secrets my-rule crm-login --rule always)
+[200]
+
+# Sam's own Workbot, after Sam chose always: what the model gets back from its browser
+> open https://crm.acme.test
+{
+  "ok": true,
+  "url": "https://crm.acme.test/"
+}
+
+# Sam's own Workbot, after Sam chose always: what the model gets back from its browser
+> observe the sign-in page
+{
+  "ok": true,
+  "url": "https://crm.acme.test/",
+  "availableSecrets": [
+    {
+      "secretRef": "sec_IrfGr2rlJCfgbDMq4bawPM",
+      "label": "crm-login: password for marketing@acme.test",
+      "kind": "password"
+    }
+  ]
+}
+
+# Dana Reyes
+$ openwork agents secrets remove "Sales coach" crm-login
+Sales coach can no longer use crm-login.
+[exit 0]
+
+# The Sales coach agent, after the login was taken away: what the model gets back from its browser
+> open https://crm.acme.test
+{
+  "ok": true,
+  "url": "https://crm.acme.test/"
+}
+
+# The Sales coach agent, after the login was taken away: what the model gets back from its browser
+> observe the sign-in page
+{
+  "ok": true,
+  "url": "https://crm.acme.test/"
+}
+
+# The Sales coach agent, after the login was taken away: what the model gets back from its browser
+> try the handle it was given earlier
+{
+  "ok": false,
+  "code": "unknown_secret",
+  "error": "That secretRef is not one of this conversation's saved secrets, so nothing was typed. Use one the observation lists in availableSecrets. Without one: Call browser_handoff so the person enters it directly in the browser; never ask for it in chat.",
+  "url": "https://crm.acme.test/",
+  "steps": [],
+  "failedStep": {
+    "type": "fill_secret",
+    "code": "unknown_secret"
+  }
+}
+
+# Dana Reyes
+$ openwork secrets activity crm-login
+WHEN              SECRET     WHO                                     FROM   FOR                    RESULT
+2026-12-03 14:40  crm-login  sam@acme.test                           cloud  https://crm.acme.test  used
+2026-12-03 14:40  crm-login  dana@acme.test (agent Sales coach)      cloud  https://crm.acme.test  used
+[exit 0]

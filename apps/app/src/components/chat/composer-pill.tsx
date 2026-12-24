@@ -11,16 +11,22 @@ import {
   COMPOSER_BADGE_CLASS,
   COMPOSER_BADGE_LABEL_CLASS,
   COMPOSER_BADGE_META_CLASS,
+  COMPOSER_BADGE_SLOT_CLASS,
   attachmentChipIcon,
   attachmentChipMeta,
+  composerBadgeLogoClass,
   composerBadgeSlotClass,
   composerPillBadge,
   lineCount,
   pastedTextBadge,
+  sessionReferenceBadge,
+  shortenAttachmentPath,
   type ChipIcon,
   type ComposerBadge,
 } from "@/react-app/domains/session/surface/composer/composer-chips"
 import type { ComposerPill } from "@/react-app/domains/session/surface/composer/composer-pills"
+import { sessionReferenceHref, type SessionReferenceIdentity } from "./session-reference"
+import { useSessionReferencesMaybe } from "./session-reference-context"
 import { cn } from "@/lib/utils"
 
 export function ChipIconSvg(props: { icon: ChipIcon; className?: string }) {
@@ -45,11 +51,16 @@ function BadgeSlot(props: { badge: ComposerBadge }) {
   const logoUrls = "logoUrls" in slot ? slot.logoUrls : []
   const [failed, setFailed] = React.useState(0)
   const logo = logoUrls[failed]
-  if ("initial" in slot) return <span className={composerBadgeSlotClass(props.badge, false)}>{slot.initial}</span>
+  if ("initial" in slot) {
+    const className = slot.faceClassName
+      ? cn(COMPOSER_BADGE_SLOT_CLASS, "rounded-full text-white", slot.faceClassName)
+      : composerBadgeSlotClass(props.badge, false)
+    return <span className={className}>{slot.initial}</span>
+  }
   if (logo) {
     return (
       <span className={composerBadgeSlotClass(props.badge, true)}>
-        <img src={logo} alt="" decoding="async" className="size-3.5 object-contain" onError={() => setFailed((current) => current + 1)} />
+        <img src={logo} alt="" decoding="async" className={composerBadgeLogoClass(slot)} onError={() => setFailed((current) => current + 1)} />
       </span>
     )
   }
@@ -60,7 +71,6 @@ function BadgeSlot(props: { badge: ComposerBadge }) {
   )
 }
 
-/** A badge drawn outside the editor, identical to its composer chip. */
 export function ComposerBadgeChip(props: { badge: ComposerBadge; className?: string; open?: boolean }) {
   return (
     <span className={cn(COMPOSER_BADGE_CLASS, props.className)} title={props.badge.title} data-composer-badge={props.badge.kind}>
@@ -75,16 +85,46 @@ export function ComposerBadgeChip(props: { badge: ComposerBadge; className?: str
 }
 
 export function ComposerPillChip(props: { pill: ComposerPill; className?: string }) {
+  if (props.pill.kind === "session") return <SessionReferenceChip reference={props.pill} className={props.className} />
   return <ComposerBadgeChip badge={composerPillBadge(props.pill)} className={props.className} />
+}
+
+export function SessionReferenceChip(props: { reference: SessionReferenceIdentity & { title: string }; className?: string }) {
+  const references = useSessionReferencesMaybe()
+  const resolved = references?.resolve(sessionReferenceHref(props.reference))
+  if (!references || !resolved) {
+    return (
+      <ComposerBadgeChip
+        badge={sessionReferenceBadge(props.reference.title, { unavailable: Boolean(references) })}
+        className={cn(references && "opacity-70", props.className)}
+      />
+    )
+  }
+  const badge = sessionReferenceBadge(resolved.title)
+  const open = (event: React.MouseEvent<HTMLAnchorElement>) => {
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.button === 0 || event.button === 1) references.openReference(resolved)
+  }
+  return (
+    <a
+      href={sessionReferenceHref(resolved)}
+      aria-label={`Open ${resolved.archived ? "archived task" : "task"}: ${resolved.title}`}
+      title={resolved.title}
+      data-session-reference=""
+      className="inline-flex max-w-full rounded-lg align-middle transition-colors hover:[&>span]:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+      onClick={open}
+      onAuxClick={open}
+      onMouseDown={(event) => { if (event.button === 1) event.preventDefault() }}
+    >
+      <ComposerBadgeChip badge={badge} className={cn("mx-0 cursor-pointer", props.className)} />
+    </a>
+  )
 }
 
 const PREVIEW_LINES = 6
 
-/**
- * Pasted text stays one badge in the sent message. Its chevron opens a preview
- * in place: counts, Copy, and the first lines.
- */
-export function PastedTextChip(props: { text: string }) {
+export function PastedTextChip(props: { text: string; renderText?: (text: string) => React.ReactNode }) {
   const [open, setOpen] = React.useState(false)
   const [copied, setCopied] = React.useState(false)
   const lines = props.text.split(/\r\n|\r|\n/)
@@ -125,7 +165,7 @@ export function PastedTextChip(props: { text: string }) {
             </Button>
           </span>
           <span className="mt-1 block overflow-hidden whitespace-pre-wrap break-words font-mono text-xs leading-5 text-foreground">
-            {lines.slice(0, PREVIEW_LINES).join("\n")}
+            {props.renderText ? props.renderText(lines.slice(0, PREVIEW_LINES).join("\n")) : lines.slice(0, PREVIEW_LINES).join("\n")}
           </span>
           {more > 0 ? (
             <span className="mt-1 block text-[11px] text-muted-foreground">{more} more line{more === 1 ? "" : "s"}</span>
@@ -136,15 +176,15 @@ export function PastedTextChip(props: { text: string }) {
   )
 }
 
-/** A non-image attachment: type icon, name, type and size. */
 export function AttachmentFileChip(props: {
   filename: string
   mime: string
   bytes?: number
   onOpen?: () => void
-  /** Extra actions (download, reveal) inside the chip's edge. */
   actions?: React.ReactNode
   className?: string
+  contextActions?: Pick<React.ComponentProps<"span">, "onContextMenu" | "onKeyDown">
+  path?: string
 }) {
   const content = (
     <>
@@ -152,13 +192,13 @@ export function AttachmentFileChip(props: {
         <ChipIconSvg icon={attachmentChipIcon(props.filename, props.mime)} className="size-4" />
       </span>
       <span className="min-w-0">
-        <span className={ATTACHMENT_CHIP_NAME_CLASS}>{props.filename}</span>
+        <span className={ATTACHMENT_CHIP_NAME_CLASS}>{props.path ? shortenAttachmentPath(props.path) : props.filename}</span>
         <span className={ATTACHMENT_CHIP_META_CLASS}>{attachmentChipMeta(props)}</span>
       </span>
     </>
   )
   return (
-    <span className={cn(ATTACHMENT_CHIP_CLASS, props.actions ? "pr-1" : null, props.className)} title={props.filename} data-attachment-chip>
+    <span className={cn(ATTACHMENT_CHIP_CLASS, props.actions ? "pr-1" : null, props.className)} title={props.path ?? props.filename} data-attachment-chip {...props.contextActions}>
       {props.onOpen ? (
         <button
           type="button"

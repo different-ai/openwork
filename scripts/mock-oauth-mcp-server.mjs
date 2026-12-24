@@ -86,6 +86,8 @@ const drafts = [];
 let agentWorkloads = [];
 let privateSentinels = [];
 let agentRequiredHeader = null;
+// What the mock answers to a request that offers no tools: a title, a summary or a suggested follow-up.
+let agentUtilityReply = "Active session workload";
 const agentReplyGates = new Map();
 const AGENT_REPLY_GATE_TIMEOUT_MS = 60_000;
 let agentRepliesHeld = false;
@@ -260,15 +262,17 @@ function validateAgentWorkloads(value) {
       if (!step.arguments || typeof step.arguments !== "object" || Array.isArray(step.arguments)) {
         throw new Error(`agent workload ${promptMarker} tool ${step.tool} needs object arguments`);
       }
-      if (step.argumentsFrom !== undefined && !["computer-mention", "skill-catalog", "capability-search", "skill-list", "app-preparation", "app-starter", "app-read"].includes(step.argumentsFrom)) {
+      if (step.argumentsFrom !== undefined && !["computer-mention", "skill-catalog", "capability-search", "skill-list", "app-preparation", "app-starter", "app-read", "browser-page"].includes(step.argumentsFrom)) {
         throw new Error(`agent workload ${promptMarker} has an unknown argument source`);
       }
       if (step.allowUnadvertisedTool !== undefined && typeof step.allowUnadvertisedTool !== "boolean") {
         throw new Error(`agent workload ${promptMarker} allowUnadvertisedTool must be a boolean`);
       }
       if (step.holdUntilReleased !== undefined && typeof step.holdUntilReleased !== "boolean") throw new Error("holdUntilReleased must be a boolean");
+      // Text the agent writes before this tool call, in the same reply, streamed like finalReply.
+      if (step.say !== undefined && (typeof step.say !== "string" || !step.say)) throw new Error(`agent workload ${promptMarker} tool ${step.tool} say must be non-empty text`);
       return { holdUntilReleased: step.holdUntilReleased === true, tool: step.tool.trim(), arguments: structuredClone(step.arguments), argumentsFrom: step.argumentsFrom,
-        allowUnadvertisedTool: step.allowUnadvertisedTool === true };
+        allowUnadvertisedTool: step.allowUnadvertisedTool === true, say: step.say ?? null };
     });
     if (workload.matchAll !== undefined && typeof workload.matchAll !== "boolean")
       throw new Error(`agent workload ${promptMarker} matchAll must be a boolean`);
@@ -556,6 +560,51 @@ function appReadStepArguments(messages, argumentsValue) {
   return { ...argumentsValue, expectedRevisionId: app.revisionId };
 }
 
+// Browser handoff: fixture steps name page controls; each call uses the tab,
+// observation and refs the shipped browser tools actually returned this turn.
+function browserPageArguments(messages, argumentsValue) {
+  let tabId = null, observationId = null;
+  const refs = new Map();
+  const siteTools = new Map();
+  for (const message of messages) {
+    if (message?.role !== "tool") continue;
+    let payload;
+    try {
+      payload = JSON.parse(agentContentText(message));
+      if (Array.isArray(payload?.content)) payload = JSON.parse(agentContentText(payload));
+    } catch { continue; }
+    if (!payload || typeof payload !== "object") continue;
+    if (typeof payload.tabId === "string") tabId = payload.tabId;
+    for (const tool of Array.isArray(payload.tools) ? payload.tools : []) {
+      if (typeof tool?.name === "string" && typeof tool.toolId === "string") siteTools.set(tool.name, tool.toolId);
+    }
+    for (const observation of [payload, payload.observation]) {
+      if (typeof observation?.observationId !== "string") continue;
+      observationId = observation.observationId;
+      for (const element of Array.isArray(observation.elements) ? observation.elements : []) {
+        if (typeof element?.name === "string" && typeof element.ref === "string") refs.set(element.name, element.ref);
+      }
+    }
+  }
+  const resolve = (action) => {
+    if (typeof action?.name !== "string") return action;
+    const { name, ...rest } = action;
+    if (!refs.has(name)) throw new Error(`the browser returned no control named ${name}`);
+    return { ...rest, ref: refs.get(name) };
+  };
+  const value = structuredClone(argumentsValue);
+  if (value.tabId === "__TAB__") value.tabId = tabId ?? (() => { throw new Error("the browser returned no tab"); })();
+  if (value.observationId === "__OBSERVATION__") value.observationId = observationId ?? (() => { throw new Error("the browser returned no observation"); })();
+  if (typeof value.toolName === "string") {
+    if (!siteTools.has(value.toolName)) throw new Error(`the browser listed no website tool named ${value.toolName}`);
+    value.toolId = siteTools.get(value.toolName);
+    delete value.toolName;
+  }
+  if (value.action) value.action = resolve(value.action);
+  if (Array.isArray(value.actions)) value.actions = value.actions.map(resolve);
+  return value;
+}
+
 // list_skills handoff: the next get_skill reads the one skill the catalog returned.
 function skillListArguments(messages) {
   let payload = JSON.parse(lastToolText(messages));
@@ -648,7 +697,7 @@ async function handleAgentCompletion(req, res, entry) {
     entry.agentCompletion = { ...baseRequest, kind: "utility", promptMarker: matchedMarkers[0] ?? null, toolName: null, arguments: {} };
     agentStream(res, model, [
       agentChunk(model, { role: "assistant" }),
-      agentChunk(model, { content: "Active session workload" }),
+      agentChunk(model, { content: agentUtilityReply }),
       agentChunk(model, {}, "stop"),
     ]);
     return;
@@ -724,7 +773,8 @@ async function handleAgentCompletion(req, res, entry) {
     : step.argumentsFrom === "skill-list" ? { ...step.arguments, ...skillListArguments(scopedMessages) }
     : step.argumentsFrom === "app-preparation" ? appPreparationStepArguments(scopedMessages, step.arguments)
     : step.argumentsFrom === "app-starter" ? appStarterStepArguments(scopedMessages, step.arguments)
-    : step.argumentsFrom === "app-read" ? appReadStepArguments(scopedMessages, step.arguments) : step.arguments;
+    : step.argumentsFrom === "app-read" ? appReadStepArguments(scopedMessages, step.arguments)
+    : step.argumentsFrom === "browser-page" ? browserPageArguments(scopedMessages, step.arguments) : step.arguments;
   if (step.argumentsFrom === "skill-catalog" && toolArguments === null) {
     entry.agentCompletion = { ...baseRequest, kind: "final", promptMarker: workload.promptMarker, toolName: null, arguments: {} };
     agentStream(res, model, [agentChunk(model, { role: "assistant" }),
@@ -741,6 +791,7 @@ async function handleAgentCompletion(req, res, entry) {
   };
   agentStream(res, model, [
     agentChunk(model, { role: "assistant" }),
+    ...(step.say ? finalReplyChunks({ ...workload, finalReplyChunks: null, finalReply: step.say }).map(content => agentChunk(model, { content })) : []),
     agentChunk(model, {
       tool_calls: [{
         index: 0,
@@ -1115,9 +1166,24 @@ function tokenFingerprint(req) {
   return createHash("sha256").update(token).digest("hex").slice(0, 12);
 }
 
+/** Deep subset match: every key the tool declares in whenArguments must equal the call's. */
+function argumentsMatch(expected, actual) {
+  if (expected === undefined) return true;
+  if (expected === null || typeof expected !== "object") return Object.is(expected, actual);
+  if (!actual || typeof actual !== "object") return false;
+  return Object.entries(expected).every(([key, value]) => argumentsMatch(value, actual[key]));
+}
+
+/** The configured variant for this call: the first with that name whose whenArguments match. */
+function configuredToolFor(name, args) {
+  return configuredTools.find((candidate) => candidate.name === name && argumentsMatch(candidate.whenArguments, args ?? {}));
+}
+
 function mcpResult(message) {
   if (toolsConfigured && message.method === "tools/list") {
-    return { tools: configuredTools.map(({ result, delayMs, appHtml, validateRequiredArguments, ...tool }) => tool) };
+    const seen = new Set();
+    return { tools: configuredTools.filter((tool) => !seen.has(tool.name) && seen.add(tool.name))
+      .map(({ result, delayMs, appHtml, validateRequiredArguments, whenArguments, ...tool }) => tool) };
   }
   if (message.method === "resources/read") {
     const tool = configuredTools.find((candidate) => candidate._meta?.ui?.resourceUri === message.params?.uri);
@@ -1126,7 +1192,7 @@ function mcpResult(message) {
     }
   }
   if (message.method === "tools/call") {
-    const tool = configuredTools.find((candidate) => candidate.name === message.params?.name);
+    const tool = configuredToolFor(message.params?.name, message.params?.arguments);
     if (tool) return tool.result;
   }
   switch (message.method) {
@@ -1366,8 +1432,7 @@ async function handleMcp(req, res, entry) {
       args: message.params.arguments ?? message.params.args ?? {},
       tokenId: entry.tokenId,
     }));
-  const responseDelay = Math.max(0, ...entry.toolNames.map((name) =>
-    configuredTools.find((tool) => tool.name === name)?.delayMs ?? 0));
+  const responseDelay = Math.max(0, ...entry.toolCalls.map((call) => configuredToolFor(call.name, call.args)?.delayMs ?? 0));
   if (responseDelay > 0) await new Promise((resolve) => setTimeout(resolve, responseDelay));
   const responses = messages.flatMap((message) => {
     if (!message || typeof message !== "object" || message.id === undefined) return [];
@@ -1463,7 +1528,12 @@ const server = http.createServer(async (req, res) => {
         json(res, 400, { error: "requiredHeader needs a name and value" });
         return;
       }
+      if (body?.utilityReply !== undefined && (typeof body.utilityReply !== "string" || !body.utilityReply)) {
+        json(res, 400, { error: "utilityReply must be non-empty text" });
+        return;
+      }
       agentWorkloads = validateAgentWorkloads(body?.workloads);
+      agentUtilityReply = body?.utilityReply ?? "Active session workload";
       for (const state of agentReplyGates.values()) {
         state.aborted = true;
         releaseAgentReplyWaiters(state, false);

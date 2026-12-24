@@ -1,8 +1,12 @@
+import { BILLING_PLAN_SOURCES, BILLING_PLAN_TIERS } from "@openwork/types/den/billing-plans"
+import { memberSandboxStatusSchema } from "@openwork/types/den/sandbox-organizations"
+import { sandboxState } from "../../sandbox-organizations.js"
 import { createHash } from "node:crypto"
+import { WorkspaceLimitReachedError, recordWorkspaceLimitReached, workspaceLimitReachedSchema } from "../../workspace-create-limit.js"
 import { deploymentCapabilitiesSchema } from "@openwork/types/den/deployment-capabilities"
 import { permissionKeySchema } from "@openwork/types/den/permissions"
 import { eq } from "@openwork-ee/den-db/drizzle"
-import { OrganizationTable, ScimProviderTable, SsoConnectionTable } from "@openwork-ee/den-db/schema"
+import { OrganizationTable, SandboxOrganizationTable, ScimProviderTable, SsoConnectionTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
 import type { Hono } from "hono"
 import { describeRoute } from "hono-openapi"
@@ -13,19 +17,29 @@ import { verifyBotProtection } from "../../bot-protection.js"
 import { validateBrandIconUrl } from "../../brand-icon-validation.js"
 import { cloudHostingAvailable } from "../../capability-sources/cloud-hosting.js"
 import { db } from "../../db.js"
-import { checkEntitlement, getOrganizationEntitlements, parseOrganizationPlan } from "../../entitlements.js"
+import { checkEntitlement, enterpriseSoldByCard, getOrganizationEntitlements, parseOrganizationPlan } from "../../entitlements.js"
 import { env } from "../../env.js"
+import { clientFeatures, clientFeaturesSchema } from "../../feature-response.js"
 import { deploymentCapabilities } from "../../gateway-deployment.js"
+import { automationAvailabilityFor, headlessAutomationsConfigured } from "../../automations/organization-availability.js"
+import { cloudComputerSizeMachines } from "../../workers/cloud-runtime.js"
 import { cachedOrganizationServiceReadiness } from "../../service-readiness-runtime.js"
-import { canManageDeploymentServices } from "../../middleware/admin.js"
+import { canManageDeploymentServices, isAdminRouteUserId } from "../../middleware/admin.js"
+import { withoutRecoveryEmail } from "../../member-password-recovery.js"
 import { findEnterpriseAuthRequirementForEmailDomain, resolveNonSsoSignInMethodForEmail } from "../../enterprise-auth-requirement.js"
+import { findDomainSsoRequirement, sessionCanRequireOrganizationSso, ssoSignInUrl } from "../../organization-sso-access.js"
+import { organizationRequiresSsoSession } from "@openwork-ee/den-sso"
+import { ADMIN_REAUTH_MINUTES, MAX_SESSION_LENGTH_DAYS, organizationSessionLimits, SESSION_LENGTH_HOURS } from "../../session-security-settings.js"
+import { shortenMemberSessions } from "../../session-security-lifetime.js"
 import { jsonValidator, memberPermissionsForOrganizationContext, orgMemberRoute, orgPermissionRoute, publicRoute, queryValidator, resolveMemberPermissionsMiddleware, resolveMemberTeamsMiddleware, userSessionRoute } from "../../middleware/index.js"
 import { sortedPermissionKeys } from "../../permissions/effective.js"
-import { denTypeIdSchema, enterprisePlanRequiredSchema, forbiddenSchema, invalidRequestSchema, jsonResponse, notFoundSchema, unauthorizedSchema } from "../../openapi.js"
+import { denTypeIdSchema, enterprisePlanRequiredSchema, forbiddenSchema, invalidRequestSchema, jsonResponse, notFoundSchema, singleOrgModeSchema, unauthorizedSchema } from "../../openapi.js"
 import { validateInvitationAcceptVerification } from "../../organization-join-verification.js"
+import { desktopUpdateModeSchema } from "@openwork/types/den/desktop-policies"
+import { roleIncludesPrivileged } from "../../organization-member-guards.js"
 import { normalizeOrganizationMetadata } from "../../organization-limits.js"
 import { workbotOrigin } from "../../workbot/config.js"
-import { isOpenWorkWebAvailableWithGrants } from "../../openwork-web-availability.js"
+import { isOpenWorkWebAvailableForOrganization } from "../../openwork-web-availability.js"
 import { getOpenWorkWebAccess } from "../../stripe-billing.js"
 import {
   acceptInvitationForUser,
@@ -42,6 +56,7 @@ import {
 } from "../../orgs.js"
 import { getRequiredUserEmail } from "../../user.js"
 import { checkRateLimit } from "../../utils/rate-limit.js"
+import type { ResourceActionContext, ResourceOrganizationContext } from "./declarative.js"
 import type { OrgRouteVariables } from "./shared.js"
 import { requestClientIpKey } from "../../request-client-ip.js"
 
@@ -52,13 +67,18 @@ const createOrganizationSchema = z.object({
 const updateOrganizationSchema = z.object({
   name: z.string().trim().min(2).max(120).optional(),
   allowedEmailDomains: z.array(z.string().trim().min(1).max(255)).max(100).nullable().optional(),
+  desktopUpdateMode: desktopUpdateModeSchema.optional(),
   allowedDesktopVersions: z.array(z.string().trim().min(1).max(32)).max(200).nullable().optional(),
   requireSso: z.boolean().optional(),
+  restrictDomainToSso: z.boolean().optional(),
+  sessionLengthHours: z.literal(SESSION_LENGTH_HOURS).optional(),
+  maxSessionLengthDays: z.literal(MAX_SESSION_LENGTH_DAYS).optional(),
+  adminReauthMinutes: z.literal(ADMIN_REAUTH_MINUTES).optional(),
   brandAppName: z.string().trim().min(1).max(64).nullable().optional(),
   brandLogoUrl: z.string().url().max(2048).nullable().optional(),
   brandIconUrl: z.string().url().max(2048).nullable().optional(),
   brandAccentColor: z.string().trim().min(1).max(32).nullable().optional(),
-}).strict().refine((value) => value.name !== undefined || value.allowedEmailDomains !== undefined || value.allowedDesktopVersions !== undefined || value.requireSso !== undefined || value.brandAppName !== undefined || value.brandLogoUrl !== undefined || value.brandIconUrl !== undefined || value.brandAccentColor !== undefined, {
+}).strict().refine((value) => value.name !== undefined || value.allowedEmailDomains !== undefined || value.allowedDesktopVersions !== undefined || value.desktopUpdateMode !== undefined || value.requireSso !== undefined || value.restrictDomainToSso !== undefined || value.sessionLengthHours !== undefined || value.maxSessionLengthDays !== undefined || value.adminReauthMinutes !== undefined || value.brandAppName !== undefined || value.brandLogoUrl !== undefined || value.brandIconUrl !== undefined || value.brandAccentColor !== undefined, {
   message: "Provide at least one organization field to update.",
 })
 
@@ -72,9 +92,14 @@ const resolveSsoByEmailResponseSchema = z.object({
   organizationSlug: z.string(),
   signInPath: z.string(),
   signInUrl: z.string().url(),
+  ssoRequired: z.boolean().optional(),
 }).or(z.object({
   requireSso: z.literal(false),
   method: z.union([z.literal("google"), z.literal("password"), z.literal("signup")]),
+  ssoRequired: z.boolean().optional(),
+  organizationSlug: z.string().optional(),
+  signInPath: z.string().optional(),
+  signInUrl: z.string().url().optional(),
 })).meta({ ref: "ResolveOrganizationSsoByEmailResponse" })
 
 const botVerificationFailedSchema = z.object({
@@ -89,17 +114,13 @@ const rateLimitedSchema = z.object({
 
 const SSO_RESOLVE_IDENTITY_RATE_LIMIT_MAX = 20
 const SSO_RESOLVE_RATE_LIMIT_WINDOW_MS = 60_000
-// See the login-options buckets: a long domain window buys burst tolerance for
-// a coworker sign-in wave while keeping SUSTAINED per-domain throughput below
-// the previous flat 20/min (120 per 10 min = 12/min; 30 misses per 10 min = 3/min).
 const SSO_RESOLVE_DOMAIN_RATE_LIMIT_WINDOW_MS = 600_000
 const SSO_RESOLVE_DOMAIN_RATE_LIMIT_MAX = 120
 const SSO_RESOLVE_DOMAIN_MISS_RATE_LIMIT_MAX = 30
-// A generous domain bucket bounds distributed enumeration without recreating coworker lockouts;
-// only unresolved addresses pay the tighter miss bucket.
 
 const singleOrgSsoStatusResponseSchema = z.object({
   configured: z.boolean(),
+  contactAdminForPasswordReset: z.boolean().optional(),
   organizationSlug: z.string(),
   signInPath: z.string(),
   signInUrl: z.string().url(),
@@ -121,11 +142,6 @@ const scimDeprovisionedSchema = z.object({
 const organizationResponseSchema = z.object({
   organization: z.object({}).passthrough().nullable(),
 }).meta({ ref: "OrganizationResponse" })
-
-const singleOrgModeSchema = z.object({
-  error: z.literal("single_org_mode"),
-  message: z.string(),
-}).meta({ ref: "SingleOrgModeError" })
 
 const organizationOwnerSchema = z.object({
   memberId: denTypeIdSchema("member"),
@@ -164,6 +180,10 @@ const invitationAcceptedResponseSchema = z.object({
   invitationId: denTypeIdSchema("invitation"),
 }).meta({ ref: "InvitationAcceptedResponse" })
 
+const organizationViewQuerySchema = z.object({
+  view: z.literal("settings").optional().describe("Omit the directory and owner profile for organization settings."),
+})
+
 const organizationContextResponseSchema = z.object({
   organization: z.object({
     owner: organizationOwnerSchema.nullable().optional(),
@@ -180,17 +200,34 @@ const organizationContextResponseSchema = z.object({
       deprecated: true,
       description: "Compatibility field, always true. AI Gateway is available to every organization; deployment configuration and authorization still apply.",
     }),
+    enterpriseByCard: z.boolean().meta({ description: "Whether this deployment sells the Enterprise plan by card. When false, Enterprise is sold as a contract." }),
   }).passthrough(),
-  /**
-   * Effective on/off for every registry feature (packages/features/src/registry.ts).
-   * New clients read this; `capabilities` is frozen for published clients.
-   * A key missing here means an older server: treat it as off.
-   */
-  features: z.record(z.string(), z.boolean()).meta({ description: "Effective on/off for every OpenWork feature in this organization. Treat a missing key as off." }),
+  features: clientFeaturesSchema.meta({ description: "Effective on/off for every OpenWork feature in this organization, plus fixed deprecated client compatibility values. Treat a missing key as off." }),
   canManageDeploymentServices: z.boolean().meta({ description: "Whether this caller may open installation diagnostics: a self-hosted installation administrator (local allowlist), signed in or using an API key they own. Organization ownership and permissions never grant it. False on hosted deployments and when the lookup fails." }),
   deploymentCapabilities: deploymentCapabilitiesSchema,
-  entitlements: z.object({ sso: z.boolean(), desktopPolicies: z.boolean(), orgControls: z.boolean(), analytics: z.boolean(), auditLogs: z.boolean() }),
+  entitlements: z.object({ sso: z.boolean(), desktopPolicies: z.boolean(), orgControls: z.boolean(), analytics: z.boolean(), auditLogs: z.boolean(), scim: z.boolean() }),
 }).passthrough().meta({ ref: "OrganizationContextResponse" })
+
+const organizationSettingsResponseSchema = organizationContextResponseSchema.extend({
+  view: z.literal("settings"),
+  orgMode: z.enum(["single_org", "multi_org"]).optional(),
+  publicApiUrl: z.string().optional(),
+  organization: z.object({
+    id: denTypeIdSchema("organization"),
+    name: z.string(),
+    slug: z.string(),
+    metadata: z.string().nullable(),
+  }).passthrough(),
+  currentMember: organizationContextResponseSchema.shape.currentMember.extend({
+    id: denTypeIdSchema("member"),
+    userId: denTypeIdSchema("user"),
+    role: z.string(),
+    isOwner: z.boolean(),
+    openworkWeb: z.boolean(),
+  }),
+  plan: z.object({ tier: z.enum(BILLING_PLAN_TIERS), source: z.enum(BILLING_PLAN_SOURCES) }).passthrough(),
+  authMethods: z.object({ sso: z.boolean(), scim: z.boolean() }),
+}).meta({ ref: "OrganizationSettingsResponse" })
 
 const userEmailRequiredSchema = z.object({
   error: z.literal("user_email_required"),
@@ -274,7 +311,7 @@ function checkSsoResolveMissRateLimit(key: string) {
   return checkRateLimit(key, SSO_RESOLVE_DOMAIN_MISS_RATE_LIMIT_MAX, SSO_RESOLVE_DOMAIN_RATE_LIMIT_WINDOW_MS, Date.now())
 }
 
-async function setRequestActiveOrganization(
+export async function setRequestActiveOrganization(
   c: {
     get: (key: "session") => { id?: string | null } | null
     req: { raw: Request }
@@ -295,6 +332,100 @@ async function setRequestActiveOrganization(
   }
 }
 
+export type UpdateOrganizationInput = z.infer<typeof updateOrganizationSchema>
+
+export async function updateOrganizationAction(c: ResourceActionContext, payload: ResourceOrganizationContext, input: UpdateOrganizationInput) {
+
+      if (input.desktopUpdateMode !== undefined && !roleIncludesPrivileged(payload.currentMember.role)) {
+        return c.json({ error: "forbidden", message: "Only organization admins can change desktop update mode." }, 403)
+      }
+
+      const normalizedDomains: { domains: string[] | null | undefined; invalidDomains: string[] } = input.allowedEmailDomains === undefined
+        ? { domains: undefined, invalidDomains: [] }
+        : normalizeAllowedEmailDomains(input.allowedEmailDomains)
+
+      if (normalizedDomains.invalidDomains.length > 0) {
+        return c.json({
+          error: "invalid_email_domain",
+          message: "Enter valid email domains like company.com.",
+          invalidDomains: normalizedDomains.invalidDomains,
+        }, 400)
+      }
+
+      const changesSessionLimits = input.sessionLengthHours !== undefined || input.maxSessionLengthDays !== undefined
+
+      const currentMetadata = normalizeOrganizationMetadata(payload.organization.metadata).metadata
+      const enablesRequireSso = (input.requireSso === true && currentMetadata.requireSso !== true)
+        || (input.restrictDomainToSso === true && currentMetadata.restrictDomainToSso !== true)
+      const enablesVersionPinning = Array.isArray(input.allowedDesktopVersions) && input.allowedDesktopVersions.length > 0
+      if (enablesRequireSso) {
+        if (!await sessionCanRequireOrganizationSso({ sessionId: c.get("signInSessionId") ?? null, organizationId: payload.organization.id })) {
+          const signInPath = `/sso/${encodeURIComponent(payload.organization.slug)}`
+          return c.json({
+            error: "sso_session_required",
+            message: "Sign in with this organization's SSO first, then return to Settings and save again. SSO has not been made required.",
+            signInPath,
+            signInUrl: ssoSignInUrl(signInPath),
+          }, 409)
+        }
+      }
+      if (enablesRequireSso || enablesVersionPinning) {
+        const entitlement = checkEntitlement(payload.organization.metadata, "orgControls")
+        if (!entitlement.ok) {
+          return c.json(entitlement.response, entitlement.status)
+        }
+      }
+
+      const enablesBranding = (typeof input.brandAppName === "string") || (typeof input.brandLogoUrl === "string") || (typeof input.brandIconUrl === "string") || (typeof input.brandAccentColor === "string")
+      if (enablesBranding) {
+        const entitlement = checkEntitlement(payload.organization.metadata, "desktopPolicies")
+        if (!entitlement.ok) {
+          return c.json(entitlement.response, entitlement.status)
+        }
+      }
+
+      if (typeof input.brandIconUrl === "string") {
+        const brandIconCheck = await validateBrandIconUrl(input.brandIconUrl)
+        if (!brandIconCheck.ok) {
+          return c.json({
+            error: "invalid_brand_icon",
+            reason: brandIconCheck.reason,
+            message: brandIconCheck.message,
+          }, 400)
+        }
+      }
+
+      const updated = await updateOrganizationSettings({
+        organizationId: payload.organization.id,
+        name: input.name,
+        allowedEmailDomains: normalizedDomains.domains,
+        allowedDesktopVersions: input.allowedDesktopVersions,
+        desktopUpdateMode: input.desktopUpdateMode,
+        requireSso: input.requireSso,
+        restrictDomainToSso: input.restrictDomainToSso,
+        sessionLengthHours: input.sessionLengthHours,
+        maxSessionLengthDays: input.maxSessionLengthDays,
+        adminReauthMinutes: input.adminReauthMinutes,
+        brandAppName: input.brandAppName,
+        brandLogoUrl: input.brandLogoUrl,
+        brandIconUrl: input.brandIconUrl,
+        brandAccentColor: input.brandAccentColor,
+      })
+
+      if (!updated) {
+        return c.json({ error: "organization_not_found" }, 404)
+      }
+
+      if (changesSessionLimits) {
+        await shortenMemberSessions({
+          organizationId: payload.organization.id,
+          limits: organizationSessionLimits(updated.metadata),
+        })
+      }
+
+      return c.json({ organization: updated })
+}
+
 export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }>(app: Hono<T>) {
   app.post(
     "/v1/org",
@@ -308,7 +439,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
         201: jsonResponse("Organization created successfully.", organizationResponseSchema),
         400: jsonResponse("The organization creation request body was invalid.", invalidRequestSchema),
         401: jsonResponse("The caller must be signed in to create an organization.", unauthorizedSchema),
-        403: jsonResponse("API keys cannot create organizations.", forbiddenSchema),
+        403: jsonResponse("API keys cannot create organizations, or the person reached their workspace limit.", forbiddenSchema.or(workspaceLimitReachedSchema)),
         409: jsonResponse("Organization creation is disabled in single-org mode.", singleOrgModeSchema),
       },
     }),
@@ -325,14 +456,19 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
     const user = c.get("user")
     const input = c.req.valid("json")
 
-    const organizationId = await createOrganizationForUser({
-      userId: normalizeDenTypeId("user", user.id),
-      name: input.name,
-    })
+    const userId = normalizeDenTypeId("user", user.id)
+    let organizationId: Awaited<ReturnType<typeof createOrganizationForUser>>
+    try {
+      organizationId = await createOrganizationForUser({ userId, name: input.name, enforceCreateLimit: true })
+    } catch (error) {
+      if (!(error instanceof WorkspaceLimitReachedError)) throw error
+      await recordWorkspaceLimitReached({ requestId: c.get("requestId"), method: "POST", route: "/v1/org", userId })
+      return c.json(error.body, 403)
+    }
 
     await setRequestActiveOrganization(c, organizationId)
 
-    const organization = await db
+    const organization = await db.$primary
       .select()
       .from(OrganizationTable)
       .where(eq(OrganizationTable.id, organizationId))
@@ -345,6 +481,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
   app.get(
     "/v1/orgs/invitations/preview",
     describeRoute({
+      "x-mcp": true,
       tags: ["Invitations"],
       security: [],
       summary: "Preview organization invitation",
@@ -365,8 +502,6 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
       return c.json({ error: "invitation_not_found" }, 404)
     }
 
-    // The invitation token proves its organization: served evidence there
-    // (category read), actor unknown; the token itself is never recorded.
     await attributeAuditRequest(c, { organizationId: invitation.organization.id, actor: { type: "unknown", id: null }, principalKey: "unknown:invitation_token" })
 
     return c.json(invitation)
@@ -376,10 +511,12 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
   app.post(
     "/v1/orgs/invitations/accept",
     describeRoute({
+      "x-mcp": false,
+      "x-mcp-reason": "browser_session_only",
       tags: ["Invitations"],
       security: [{ bearerAuth: [] }],
       summary: "Accept organization invitation",
-      description: "Accepts an organization invitation for the current signed-in user and switches their active organization to the accepted workspace.",
+      description: "Accepts an organization invitation for the current signed-in user and switches their active organization to the accepted workspace. Pass the token from the invitation link. An invitation ID is accepted only when the account has verified the invited email address.",
       responses: {
         200: jsonResponse("Invitation accepted successfully.", invitationAcceptedResponseSchema),
         400: jsonResponse("The invitation acceptance request body was invalid.", invalidRequestSchema),
@@ -415,9 +552,8 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
       accepted = await acceptInvitationForUser({
         userId: normalizeDenTypeId("user", user.id),
         email,
+        emailVerified: user.emailVerified === true,
         invitationId: input.id,
-        // The invitation matched the verified session user's email: its
-        // organization is the tenant; the invitee has no member id yet.
         beforeEffect: async (invitation) => {
           const attribution = auditSessionUserAttribution(user.id)
           if (!attribution) return true
@@ -480,83 +616,23 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
   app.patch(
     "/v1/org",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Update organization",
-      description: "Updates organization fields. Requires the Edit organization settings permission. The slug is immutable to avoid breaking dashboard URLs.",
+      description: "Updates organization fields. Requires the Edit organization settings permission. The slug is immutable to avoid breaking dashboard URLs. Only OpenWork Desktop versions with IT-managed updates support enforce desktopUpdateMode; older versions keep updating themselves.",
       responses: {
         200: jsonResponse("Organization updated successfully.", organizationResponseSchema),
         400: jsonResponse("The organization update request body was invalid, contained malformed email domains, or contained an invalid brand icon URL.", updateOrganizationBadRequestSchema),
         401: jsonResponse("The caller must be signed in to update an organization.", unauthorizedSchema),
         402: jsonResponse("Enabling enforced SSO or desktop version controls requires an Enterprise plan.", enterprisePlanRequiredSchema),
-        403: jsonResponse("The caller does not have permission to update the requested organization fields.", forbiddenSchema),
+        403: jsonResponse("The caller does not have permission to update the requested organization fields. Changing desktopUpdateMode requires an organization admin.", forbiddenSchema),
         404: jsonResponse("The organization could not be found.", notFoundSchema),
+        409: jsonResponse("requiring SSO needs the caller's session to have signed in through this organization's SSO.", z.object({ error: z.literal("sso_session_required"), message: z.string(), signInPath: z.string(), signInUrl: z.string().url() })),
       },
     }),
     orgPermissionRoute("organization.update"),
     jsonValidator(updateOrganizationSchema),
-    async (c) => {
-      const payload = c.get("organizationContext")
-      const input = c.req.valid("json")
-
-      const normalizedDomains: { domains: string[] | null | undefined; invalidDomains: string[] } = input.allowedEmailDomains === undefined
-        ? { domains: undefined, invalidDomains: [] }
-        : normalizeAllowedEmailDomains(input.allowedEmailDomains)
-
-      if (normalizedDomains.invalidDomains.length > 0) {
-        return c.json({
-          error: "invalid_email_domain",
-          message: "Enter valid email domains like company.com.",
-          invalidDomains: normalizedDomains.invalidDomains,
-        }, 400)
-      }
-
-      const currentMetadata = normalizeOrganizationMetadata(payload.organization.metadata).metadata
-      const enablesRequireSso = input.requireSso === true && currentMetadata.requireSso !== true
-      const enablesVersionPinning = Array.isArray(input.allowedDesktopVersions) && input.allowedDesktopVersions.length > 0
-      if (enablesRequireSso || enablesVersionPinning) {
-        const entitlement = checkEntitlement(payload.organization.metadata, "orgControls")
-        if (!entitlement.ok) {
-          return c.json(entitlement.response, entitlement.status)
-        }
-      }
-
-      const enablesBranding = (typeof input.brandAppName === "string") || (typeof input.brandLogoUrl === "string") || (typeof input.brandIconUrl === "string") || (typeof input.brandAccentColor === "string")
-      if (enablesBranding) {
-        const entitlement = checkEntitlement(payload.organization.metadata, "desktopPolicies")
-        if (!entitlement.ok) {
-          return c.json(entitlement.response, entitlement.status)
-        }
-      }
-
-      if (typeof input.brandIconUrl === "string") {
-        const brandIconCheck = await validateBrandIconUrl(input.brandIconUrl)
-        if (!brandIconCheck.ok) {
-          return c.json({
-            error: "invalid_brand_icon",
-            reason: brandIconCheck.reason,
-            message: brandIconCheck.message,
-          }, 400)
-        }
-      }
-
-      const updated = await updateOrganizationSettings({
-        organizationId: payload.organization.id,
-        name: input.name,
-        allowedEmailDomains: normalizedDomains.domains,
-        allowedDesktopVersions: input.allowedDesktopVersions,
-        requireSso: input.requireSso,
-        brandAppName: input.brandAppName,
-        brandLogoUrl: input.brandLogoUrl,
-        brandIconUrl: input.brandIconUrl,
-        brandAccentColor: input.brandAccentColor,
-      })
-
-      if (!updated) {
-        return c.json({ error: "organization_not_found" }, 404)
-      }
-
-      return c.json({ organization: updated })
-    },
+    async (c) => updateOrganizationAction(c, c.get("organizationContext"), c.req.valid("json")),
   )
 
   app.get(
@@ -576,6 +652,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
       const status = await getSingletonSsoStatus()
       return c.json({
         configured: env.orgMode === "single_org" && status.configured,
+        ...(withoutRecoveryEmail() ? { contactAdminForPasswordReset: true } : {}),
         organizationSlug: status.organizationSlug,
         signInPath: status.signInPath,
         signInUrl: new URL(status.signInPath, env.betterAuthTrustedOrigins[0] ?? env.betterAuthUrl).toString(),
@@ -590,7 +667,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
       security: [],
       hide: true,
       summary: "Resolve sign-in method by email",
-      description: "Returns a uniform sign-in routing envelope. SSO routing is resolved by verified domain; non-SSO routing is protected by bot verification and rate limiting.",
+      description: "Returns a uniform sign-in routing envelope. SSO routing is resolved by verified domain; non-SSO routing is protected by bot verification and rate limiting. When the domain's organization has SSO, its sign-in URL is always returned: with requireSso true (method sso) SSO is the only way in; otherwise SSO is one option next to method, and ssoRequired says whether the organization itself only opens from an SSO session.",
       responses: {
         200: jsonResponse("Sign-in resolution returned successfully.", resolveSsoByEmailResponseSchema),
         400: jsonResponse("The SSO resolution query parameters were invalid.", invalidRequestSchema),
@@ -603,13 +680,6 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
     async (c) => {
       const query = c.req.valid("query")
 
-      // Security note:
-      // This endpoint intentionally preserves per-user auth-method routing for non-SSO
-      // accounts as a product UX decision. To reduce enumeration risk it:
-      // 1. resolves SSO by verified domain, not membership,
-      // 2. requires Vercel BotID verification before per-user method resolution,
-      // 3. relies on Better Auth/routing rate limits,
-      // 4. returns a uniform 200 response envelope for successful lookups.
       const botProtection = await verifyBotProtection()
       if (!botProtection.ok) {
         return c.json({
@@ -629,15 +699,20 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
       }
 
       const requirement = await findEnterpriseAuthRequirementForEmailDomain(query.email)
+      const domainPolicy = requirement ? await findDomainSsoRequirement(query.email) : null
+      const permitsNonSsoSignIn = Boolean(domainPolicy?.perOrganization && !domainPolicy.policy.restrictDomainToSso)
 
-      if (requirement) {
-        return c.json({
-          requireSso: true,
-          method: "sso",
-          organizationSlug: requirement.organizationSlug,
-          signInPath: requirement.signInPath,
-          signInUrl: new URL(requirement.signInPath, env.betterAuthTrustedOrigins[0] ?? env.betterAuthUrl).toString(),
-        })
+      const ssoOption = requirement
+        ? {
+            ssoRequired: domainPolicy ? organizationRequiresSsoSession(domainPolicy.policy) : true,
+            organizationSlug: requirement.organizationSlug,
+            signInPath: requirement.signInPath,
+            signInUrl: new URL(requirement.signInPath, env.betterAuthTrustedOrigins[0] ?? env.betterAuthUrl).toString(),
+          }
+        : null
+
+      if (ssoOption && !permitsNonSsoSignIn) {
+        return c.json({ requireSso: true, method: "sso", ...ssoOption, ssoRequired: true })
       }
 
       const method = await resolveNonSsoSignInMethodForEmail(query.email)
@@ -655,41 +730,59 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
       return c.json({
         requireSso: false,
         method,
+        ...(ssoOption ?? {}),
       })
     },
   )
 
+  app.get("/v1/org/sandbox-status", describeRoute({
+    "x-mcp": true,
+    tags: ["Organizations"], summary: "Get the current organization's sandbox trial status",
+    description: "Returns the sandbox lifecycle state for the signed-in member. A null state means the organization has no sandbox notice.",
+    responses: {
+      200: jsonResponse("Sandbox status for the active organization.", memberSandboxStatusSchema),
+      401: jsonResponse("Sign-in required.", unauthorizedSchema),
+      404: jsonResponse("Organization unavailable.", notFoundSchema),
+    },
+  }), orgMemberRoute(), async c => {
+    c.header("Cache-Control", "no-store")
+    const { organization, features } = c.get("organizationContext")
+    if (!features.endedSandboxNotice) return c.json({ state: null })
+    const [row] = await db.select({ expiresAt: SandboxOrganizationTable.expiresAt, closedAt: SandboxOrganizationTable.closedAt })
+      .from(SandboxOrganizationTable).where(eq(SandboxOrganizationTable.organizationId, organization.id)).limit(1)
+    return c.json({ state: row ? sandboxState(row) : null })
+  })
+
   app.get(
     "/v1/org",
     describeRoute({
+      "x-mcp": true,
       tags: ["Organizations"],
       summary: "Get active organization",
-      description: "Returns the active organization from the current session, including its owner, the current member record, and their team memberships.",
+      description: "Returns the active organization from the current session, including its owner, the current member record, and their team memberships. Invitations are listed only for callers with the Invite people permission; pending people still appear in members. Set view=settings to skip members, teams, invitations and the owner profile while retaining the current member and their teams.",
       responses: {
-        200: jsonResponse("Organization context returned successfully.", organizationContextResponseSchema),
+        200: jsonResponse("Organization context returned successfully.", z.union([organizationContextResponseSchema, organizationSettingsResponseSchema])),
+        400: jsonResponse("The requested organization view or scope is invalid.", invalidRequestSchema),
         401: jsonResponse("The caller must be signed in to load organization context.", unauthorizedSchema),
         404: jsonResponse("The organization could not be found.", notFoundSchema),
       },
     }),
     orgMemberRoute(),
+    queryValidator(organizationViewQuerySchema),
     resolveMemberTeamsMiddleware,
     resolveMemberPermissionsMiddleware,
     async (c) => {
+      const { view } = c.req.valid("query")
       const payload = c.get("organizationContext")
 
-      // Same per-request resolution the middleware made.
       const memberPermissions = await memberPermissionsForOrganizationContext(payload, c.get("memberTeams"))
-      // Reuse the organization row and feature snapshot resolved for this request.
       const currentOrganization = payload.organization
       const features = payload.features
-      // Cloud is entitled by OpenWork Web access (paid subscription or the
-      // platform-admin complimentary grant) on hosted deployments; there is no
-      // separate per-organization Cloud rollout flag.
       const cloudEnabled = cloudHostingAvailable({ orgMode: env.orgMode, openworkWebEnabled: env.openworkWebEnabled })
         && (await getOpenWorkWebAccess(payload.organization.id)).hasAccess
-      // The directory is only loaded here, not with every org request's context.
+        && payload.currentMember.openworkWeb
       const [directory, ssoRows, scimRows] = await Promise.all([
-        loadOrganizationDirectory(payload.organization.id),
+        view === "settings" ? null : loadOrganizationDirectory(payload.organization.id),
         db
           .select({ id: SsoConnectionTable.id })
           .from(SsoConnectionTable)
@@ -701,12 +794,19 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
           .where(eq(ScimProviderTable.organizationId, payload.organization.id))
           .limit(1),
       ])
-      const owner = directory.members.find((member) => member.isOwner) ?? null
       const serviceReadiness = await cachedOrganizationServiceReadiness()
+      const mapEnabled = features.deploymentCapabilitiesView && memberPermissions.keys.has("organization.update")
+      const automation = mapEnabled ? automationAvailabilityFor({
+        metadata: currentOrganization.metadata,
+        headlessRunnerConfigured: headlessAutomationsConfigured(),
+      }) : undefined
+      const session = c.get("session")
+      const canCheckServices = mapEnabled && session && !session.organizationScopeId && !c.get("apiKey")
+        ? await isAdminRouteUserId(payload.currentMember.userId).catch(() => false) : false
+      const showSizes = mapEnabled && memberPermissions.keys.has("computers.view") && env.features.deployment === "cloud"
 
-      return c.json({
+      const context = {
         ...payload,
-        ...directory,
         currentMember: {
           ...payload.currentMember,
           permissions: sortedPermissionKeys(memberPermissions.keys),
@@ -714,56 +814,65 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
         organization: {
           ...payload.organization,
           metadata: serializeMemberFacingOrganizationMetadata(payload.organization.metadata),
-          owner: owner
-            ? {
-              memberId: owner.id,
-              userId: owner.user.id,
-              name: owner.user.name,
-              email: owner.user.email,
-              image: owner.user.image,
-            }
-            : null,
         },
         currentMemberTeams: c.get("memberTeams") ?? [],
-        // Caller-specific operator authority is queried only here, not by the
-        // shared org context loader used by unrelated organization requests.
         canManageDeploymentServices: await canManageDeploymentServices({ user: c.get("user"), session: c.get("session"), apiKey: c.get("apiKey") }),
         deploymentCapabilities: {
           ...deploymentCapabilities(),
+          deployment: env.features.deployment,
           ...(serviceReadiness ? { serviceReadiness } : {}),
+          ...(automation ? { controlMap: {
+            canCheckServices,
+            automationRuntime: env.automations.runtimeEnabled,
+            desktopEnabled: env.automations.enabled,
+            runnerConfigured: automation.headlessRunnerConfigured,
+            policy: automation.settings,
+            ...(showSizes ? { computerSizesConfigured: Object.values(cloudComputerSizeMachines()).some(Boolean) } : {}),
+          } } : {}),
         },
         plan: parseOrganizationPlan(currentOrganization.metadata),
         entitlements: getOrganizationEntitlements(currentOrganization.metadata),
-        features,
-        // Frozen for published clients; new clients read `features`.
+        features: clientFeatures(features),
         capabilities: {
           auditLogs: env.auditVisibilityEnabled,
           gatewayDashboard: true,
-          // Organization Dashboards were removed (2026-10). Published desktop
-          // builds call the old dashboard routes only when this is true, so it
-          // stays pinned to false.
           orgManagedDashboards: false,
-          // Compatibility field for published clients: Connect is always on.
           mcpConnections: true,
-          // Building your own Apps is on for every organization unless the
-          // deployment turns it off.
           appMcpServers: env.appMcpServersEnabled,
-          // Workflows/Code Mode are enabled for every organization; the field
-          // remains for published clients that still read it.
           workflows: true,
-          // Compatibility field for published clients: install links are always on.
           installLinks: true,
-          // Effective offer: the deployment switch enables Web generally,
-          // while the platform-admin complimentary grant enables only this
-          // organization when the deployment switch is off.
-          openworkWeb: await isOpenWorkWebAvailableWithGrants(payload.organization.id, payload.organization.metadata),
-          // Workbot is generally available when its app origin is configured (DEN_WORKBOT_URL).
+          openworkWeb: isOpenWorkWebAvailableForOrganization(payload.organization.metadata),
           workbot: workbotOrigin() !== null,
+          enterpriseByCard: enterpriseSoldByCard(),
           ...(cloudEnabled ? { cloud: true } : {}),
         },
         authMethods: {
           sso: Boolean(ssoRows[0]),
           scim: Boolean(scimRows[0]),
+        },
+      }
+
+      if (!directory) {
+        c.header("Cache-Control", "private, no-store")
+        return c.json({ ...context, view: "settings", orgMode: env.orgMode, publicApiUrl: env.apiPublicUrl })
+      }
+
+      const owner = directory.members.find((member) => member.isOwner)
+      const managesInvitations = memberPermissions.keys.has("invitations.manage")
+      return c.json({
+        ...context,
+        ...directory,
+        members: managesInvitations ? directory.members : directory.members.map((member) => ({ ...member, inviteId: null })),
+        invitations: managesInvitations ? directory.invitations : [],
+        organization: {
+          ...context.organization,
+          owner: owner ? {
+            memberId: owner.id,
+            userId: owner.user.id,
+            name: owner.user.name,
+            email: owner.user.email,
+            image: owner.user.image,
+          } : null,
         },
       })
     },

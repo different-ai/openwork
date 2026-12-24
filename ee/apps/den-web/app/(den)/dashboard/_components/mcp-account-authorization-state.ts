@@ -9,6 +9,14 @@ export const MCP_AUTHORIZATION_UNCONFIRMED_CONNECTED_MESSAGE =
 
 export type McpAuthorizationPollOutcome = "connected" | "window_closed" | "timeout" | "pending";
 
+export function hasFreshMcpAuthorization(
+  connection: { connectedAt: string | null } | null | undefined,
+  previousConnectedAt: string | null,
+): boolean {
+  const connectedAt = connection?.connectedAt;
+  return Boolean(connectedAt && (!previousConnectedAt || connectedAt > previousConnectedAt));
+}
+
 export function resolveMcpAuthorizationPollOutcome(input: {
   connected: boolean;
   authorizationWindowClosed: boolean;
@@ -19,4 +27,21 @@ export function resolveMcpAuthorizationPollOutcome(input: {
   if (input.authorizationWindowClosed) return "window_closed";
   if (input.elapsedMs >= input.timeoutMs) return "timeout";
   return "pending";
+}
+
+export async function pollMcpAuthorization(input: {
+  authorizationWindow: Pick<Window, "closed"> | null;
+  readConnected: () => Promise<boolean>;
+  startedAt: number;
+  timeoutMs: number;
+  now?: () => number;
+}): Promise<McpAuthorizationPollOutcome> {
+  const authorizationWindowClosed = input.authorizationWindow?.closed ?? false;
+  const connected = await input.readConnected();
+  return resolveMcpAuthorizationPollOutcome({
+    connected,
+    authorizationWindowClosed,
+    elapsedMs: (input.now ?? Date.now)() - input.startedAt,
+    timeoutMs: input.timeoutMs,
+  });
 }

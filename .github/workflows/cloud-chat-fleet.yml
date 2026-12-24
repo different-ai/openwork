@@ -1,0 +1,112 @@
+name: Cloud chat fleet
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Check the chat bundle, provision the two private nodes, roll them, or connect an already live Den build
+        required: true
+        type: choice
+        default: check
+        options: [check, provision, publish_only, roll, connect, status]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: workerd-runner-deploy
+  cancel-in-progress: false
+  queue: max
+jobs:
+  fleet:
+    if: github.repository == 'different-ai/openwork' && github.ref == 'refs/heads/dev'
+    environment: celld-production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 42
+    env:
+      CHAT: ee/apps/headless-runner/cloud-chats/fleet
+      HOST: ee/packages/cell-host/bin/cell-host.mjs
+      AWS_ENDPOINT_URL: ${{ vars.WORKERD_R2_ENDPOINT }}
+      AWS_REGION: auto
+      SHARED_FLEET: ${{ vars.WORKERD_SHARED_FLEET }}
+      RUNNER_BUCKET: ${{ vars.WORKERD_RUNNER_BUCKET }}
+      RUNNER_SERVICE: ${{ vars.WORKERD_RUNNER_RENDER_SERVICE_ID }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.24.0
+      - name: Pin the chat storage prefix and require the current dev revision
+        env:
+          BASE: ${{ vars.WORKERD_ARTIFACT_BUCKET }}
+          ACTION: ${{ inputs.action }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$BASE" == s3://*/artifact-storage ]]
+          [[ "$(gh api repos/different-ai/openwork/commits/dev --jq .sha)" == "$GITHUB_SHA" ]]
+          case "$SHARED_FLEET" in
+            ""|dedicated|artifacts) echo "CELL_HOST_BUCKET=${BASE%/*}/cloud-chats" >> "$GITHUB_ENV" ;;
+            all)
+              [[ "$RUNNER_BUCKET" == "${BASE%/*}/headless-runner" && "$RUNNER_SERVICE" == srv-* ]]
+              [[ "$ACTION" != provision ]]
+              echo "CELL_HOST_BUCKET=$RUNNER_BUCKET" >> "$GITHUB_ENV"
+              ;;
+            *) exit 1 ;;
+          esac
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        if: inputs.action != 'connect' && inputs.action != 'status'
+        with:
+          version: 11.4.0
+      - name: Build the chat worker without deployment credentials
+        if: inputs.action != 'connect' && inputs.action != 'status'
+        run: |
+          set -euo pipefail
+          bash ee/apps/artifact-storage-cell/scripts/workerd-install-linux.sh "$RUNNER_TEMP/bin"
+          echo "WORKERD_BIN=$RUNNER_TEMP/bin/workerd" >> "$GITHUB_ENV"
+          pnpm install --frozen-lockfile --ignore-scripts --filter '@openwork-ee/headless-runner...'
+          npm install --prefix "$RUNNER_TEMP/chat-sdk" --ignore-scripts --no-audit --no-fund --no-package-lock --workspaces=false --save-exact @opencode/sdk@2.4.3 @opencode/plugin@2.4.3
+          NODE_PATH="$RUNNER_TEMP/chat-sdk/node_modules" node "$CHAT/bundle.mjs" build "$RUNNER_TEMP/chat-bundle"
+          node --test "$CHAT/fleet.test.mjs"
+          WORKERD_BIN="$RUNNER_TEMP/bin/workerd" node "$CHAT/continuity.mjs" "$RUNNER_TEMP/chat-bundle"
+      - name: Verify the real worker on two peers and recover on an empty disk
+        if: inputs.action != 'connect' && inputs.action != 'status'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          : "${AWS_ACCESS_KEY_ID:?}" "${AWS_SECRET_ACCESS_KEY:?}" "${AWS_ENDPOINT_URL:?}"
+          prefix="${CELL_HOST_BUCKET%/*}/ci/cloud-chats-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          [[ "$prefix" == s3://*/ci/cloud-chats-* && ( "$CELL_HOST_BUCKET" == s3://*/cloud-chats || "$CELL_HOST_BUCKET" == s3://*/headless-runner ) ]]
+          trap 'aws s3 rm "$prefix/" --recursive --only-show-errors --endpoint-url "$AWS_ENDPOINT_URL"' EXIT
+          CELL_HOST_BUCKET="$prefix" node "$CHAT/preflight.mjs" "$RUNNER_TEMP/chat-bundle"
+      - name: Publish the stable chat namespace
+        if: inputs.action == 'provision' || inputs.action == 'roll' || inputs.action == 'publish_only'
+        env:
+          OPENWORK_CHAT_CELL_TOKEN: ${{ secrets.WORKERD_CHAT_CELL_TOKEN }}
+          OPENWORK_CHAT_ORG_ID: ${{ vars.WORKERD_CHAT_ORG_ID }}
+          OPENWORK_CHAT_MODEL_ID: ${{ vars.WORKERD_CHAT_MODEL_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          node "$CHAT/bundle.mjs" configure "$RUNNER_TEMP/chat-bundle"
+          unset OPENWORK_CHAT_CELL_TOKEN
+          args=()
+          if [[ "$SHARED_FLEET" == all ]]; then args+=(--shared); fi
+          node "$HOST" deploy "$RUNNER_TEMP/chat-bundle" --bucket "$CELL_HOST_BUCKET" --json "${args[@]}"
+      - name: Operate the Render fleet
+        if: inputs.action != 'check' && inputs.action != 'publish_only'
+        env:
+          ACTION: ${{ inputs.action }}
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          WORKERD_CLUSTER_KEY: ${{ secrets.WORKERD_CHAT_CLUSTER_KEY }}
+          OPENWORK_CHAT_DEN_TOKEN: ${{ secrets.WORKERD_CHAT_DEN_TOKEN }}
+          OPENWORK_CHAT_CELL_TOKEN: ${{ inputs.action == 'connect' && secrets.WORKERD_CHAT_CELL_TOKEN || '' }}
+          OPENWORK_CHAT_ORG_ID: ${{ vars.WORKERD_CHAT_ORG_ID }}
+          OPENWORK_CHAT_MODEL_ID: ${{ vars.WORKERD_CHAT_MODEL_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.WORKERD_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WORKERD_R2_SECRET_ACCESS_KEY }}
+        run: node "$CHAT/render.mjs" "$ACTION"

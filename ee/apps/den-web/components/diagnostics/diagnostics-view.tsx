@@ -1,7 +1,7 @@
 "use client";
 
 import { Check, CircleAlert, Copy, Lock, RefreshCw, TriangleAlert } from "lucide-react";
-import type { MouseEvent, ReactNode } from "react";
+import type { MouseEvent } from "react";
 import type { DiagnosticsAttention, OrgDiagnostics } from "@openwork/types/den/diagnostics";
 import { DenButton } from "../../app/(den)/_components/ui/button";
 import { DenNotice } from "../../app/(den)/_components/ui/notice";
@@ -9,17 +9,16 @@ import { DenSkeleton } from "../../app/(den)/_components/ui/skeleton";
 import { DIAGNOSTICS_COPY, SECTION_TITLES, attentionCopy, attentionCountLabel, checkedAgoLabel } from "./diagnostics-copy";
 import { diagnosticsRowId, formatAgo, latestCheckedAt, orderAttention, overallStatus, type OverallStatus } from "./diagnostics-data";
 import { DiagnosticsSkeletonRow } from "./diagnostics-row";
-import { ConnectorsSection, DesktopSection, InstallationSection, NetworkSection, ProvidersSection } from "./diagnostics-sections";
+import { ConnectorsSection, DesktopSection, InstallationSection, ProvidersSection, providerHref } from "./diagnostics-sections";
 import type { DiagnosticsFailure } from "./diagnostics-transport";
 
 export type DiagnosticsViewProps = {
   report: OrgDiagnostics | null;
+  showProviderList: boolean;
   loading: boolean;
-  /** Why the latest read failed; the last report stays on screen when there is one. */
   loadFailure: DiagnosticsFailure | null;
   checkFailed: boolean;
   checking: boolean;
-  /** Seconds until Check now is admitted again after a rate limit. */
   cooldownSeconds: number | null;
   copied: boolean;
   now: number;
@@ -27,8 +26,6 @@ export type DiagnosticsViewProps = {
   onCheckNow: () => void;
   onCopyReport: () => void;
   onRetry: () => void;
-  /** Advanced › Network check content, mounted only when its row is opened. */
-  renderNetworkCheck: (canRun: boolean) => ReactNode;
 };
 
 const DOT_CLASSES: Record<OverallStatus["kind"] | "error", string> = {
@@ -38,7 +35,6 @@ const DOT_CLASSES: Record<OverallStatus["kind"] | "error", string> = {
   not_checked: "bg-gray-300",
 };
 
-/** Opens the target row and brings it into view; without script the anchor still jumps. */
 function openRow(event: MouseEvent<HTMLAnchorElement>, id: string) {
   const target = document.getElementById(id);
   if (!(target instanceof HTMLDetailsElement)) return;
@@ -49,13 +45,15 @@ function openRow(event: MouseEvent<HTMLAnchorElement>, id: string) {
   target.querySelector("summary")?.focus({ preventScroll: true });
 }
 
-function AttentionList({ items }: { items: readonly DiagnosticsAttention[] }) {
+function AttentionList({ items, providers, orgSlug }: { items: readonly DiagnosticsAttention[]; providers: OrgDiagnostics["providers"] | null; orgSlug: string | null }) {
   if (items.length === 0) return null;
   return (
     <ul aria-label={DIAGNOSTICS_COPY.attentionList} data-testid="diagnostics-attention" className="mt-2.5 grid gap-1.5">
       {orderAttention(items).map((item) => {
         const copy = attentionCopy(item);
         const id = diagnosticsRowId(item.section, item.targetId);
+        const providerAlert = item.section === "providers" && providers !== null;
+        const provider = providerAlert && providers?.access === "granted" ? providers.items.find((row) => row.id === item.targetId) : undefined;
         const AttentionIcon = item.severity === "error" ? CircleAlert : TriangleAlert;
         return (
           <li
@@ -67,13 +65,13 @@ function AttentionList({ items }: { items: readonly DiagnosticsAttention[] }) {
               <AttentionIcon size={16} strokeWidth={1.5} aria-hidden="true" className={`shrink-0 ${item.severity === "error" ? "text-red-600" : "text-amber-700"}`} />
               <span className="min-w-0 [overflow-wrap:anywhere]">{copy.text}</span>
             </span>
-            <a
-              href={`#${id}`}
-              onClick={(event) => openRow(event, id)}
+            {providerAlert && !provider ? null : <a
+              href={provider ? providerHref(provider, orgSlug) : `#${id}`}
+              onClick={provider ? undefined : (event) => openRow(event, id)}
               className="shrink-0 rounded font-medium underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--dls-text-primary)]"
             >
-              {copy.action}
-            </a>
+              {provider ? "Provider settings" : copy.action}
+            </a>}
           </li>
         );
       })}
@@ -88,7 +86,6 @@ function StatusLine({ report, checking, now }: { report: OrgDiagnostics; checkin
     : status.kind === "working" ? DIAGNOSTICS_COPY.everythingWorking
     : DIAGNOSTICS_COPY.notCheckedYet;
   const dot = status.kind === "attention" && status.severity === "error" ? DOT_CLASSES.error : DOT_CLASSES[status.kind];
-  // Desktop reports arrive on their own; only show a check time when a live check has run.
   const meta = checking ? DIAGNOSTICS_COPY.checking : status.kind === "not_checked" || !ago ? null : checkedAgoLabel(ago);
   return (
     <p role="status" data-testid="diagnostics-status" className="mt-[18px] flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
@@ -105,7 +102,7 @@ function DiagnosticsSkeleton() {
   return (
     <div data-testid="diagnostics-loading" aria-busy="true">
       <DenSkeleton className="mt-[22px] h-4 w-48" />
-      {[SECTION_TITLES.desktop, SECTION_TITLES.providers, SECTION_TITLES.installation].map((title, index) => (
+      {[SECTION_TITLES.desktop, SECTION_TITLES.connectors, SECTION_TITLES.installation].map((title, index) => (
         <div key={title} className="mt-[30px]">
           <DenSkeleton className="mb-2 h-3 w-24" />
           <ul className="border-t border-[var(--dls-border)]">
@@ -153,7 +150,6 @@ export function DiagnosticsView(props: DiagnosticsViewProps) {
 
   return (
     <div data-testid="diagnostics-page" className="mx-auto w-full min-w-0 max-w-[880px] p-4 text-[13px] leading-[1.5] text-[var(--dls-text-primary)] sm:p-6 md:p-8">
-      {/* The title keeps its width and the actions wrap below it on narrow screens. */}
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
         <h1 className="text-xl font-semibold tracking-tight text-[var(--dls-text-primary)]">{DIAGNOSTICS_COPY.title}</h1>
         {actions}
@@ -161,14 +157,13 @@ export function DiagnosticsView(props: DiagnosticsViewProps) {
       {report ? (
         <>
           <StatusLine report={report} checking={checking} now={now} />
-          <AttentionList items={report.attention} />
+          <AttentionList items={report.attention} providers={props.showProviderList ? null : report.providers} orgSlug={orgSlug} />
           {loadFailure ? <div className="mt-4"><FailureNotice failure={loadFailure} onRetry={props.onRetry} /></div> : null}
           {checkFailed ? <div className="mt-4"><DenNotice tone="error" message={DIAGNOSTICS_COPY.checkError} /></div> : null}
           <DesktopSection report={report} now={now} orgSlug={orgSlug} />
-          <ProvidersSection report={report} now={now} orgSlug={orgSlug} />
+          {props.showProviderList ? <ProvidersSection report={report} now={now} orgSlug={orgSlug} /> : null}
           <ConnectorsSection report={report} now={now} orgSlug={orgSlug} />
           <InstallationSection report={report} now={now} orgSlug={orgSlug} />
-          <NetworkSection report={report} renderNetworkCheck={props.renderNetworkCheck} />
         </>
       ) : loadFailure && !loading ? (
         <div className="mt-6"><FailureNotice failure={loadFailure} onRetry={props.onRetry} /></div>

@@ -1,6 +1,4 @@
 minimumReleaseAge: 4320
-minimumReleaseAgeExclude:
-  - "vite@6.4.4"
 
 packages:
   - "packages/*"
@@ -11,7 +9,12 @@ allowBuilds:
   msgpackr-extract: false
 
 overrides:
-  "fast-uri@>=3.0.0 <3.1.8": 3.1.8
+  "cross-spawn@>=7.0.0 <7.1.1": 7.1.1
+  "fast-uri@>=3.0.0 <3.1.9": 3.1.9
   "postcss-selector-parser@<7.1.6": 7.1.6
+  "semver@>=7.0.0 <7.8.6": 7.8.6
   "source-map-js@>=1.0.0 <1.2.2": 1.2.2
-  "vite@>=6.0.0 <6.4.4": 6.4.4
+  "terser@>=5.0.0 <5.51.3": 5.51.4
+  "vite@>=6.0.0 <6.4.6": 6.4.6
+  "ws@>=8.0.0 <8.23.1": 8.23.1
+  "zod@<4.6.6": 4.6.7

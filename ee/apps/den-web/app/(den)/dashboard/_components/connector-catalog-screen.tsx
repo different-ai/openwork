@@ -10,6 +10,7 @@ import {
   getMcpConnectionRoute,
   getMcpConnectionsRoute,
 } from "../../_lib/den-org";
+import { standaloneDashboardPrefetch } from "../../_lib/dashboard-host";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { connectionForPresetUrl, GOOGLE_WORKSPACE_QUICK_ADD_ID, MICROSOFT_365_QUICK_ADD_ID } from "./connector-catalog";
 import { displayedConnectorConnections } from "./connector-detail";
@@ -29,18 +30,16 @@ export function customConnectorQuery(input: { name: string; url: string }): stri
   return `?${new URLSearchParams({ name: input.name, url: input.url }).toString()}`;
 }
 
-/** Loads the catalog and its logos ahead of "Add a connector", so it opens filled in. */
 export function usePrefetchConnectorCatalog(): () => void {
   const queryClient = useQueryClient();
-  return () => {
+  return standaloneDashboardPrefetch(() => {
     void queryClient.fetchQuery(mcpConnectionPresetsQueryOptions()).then(
       (presets) => { for (const preset of presets) preloadConnectorLogo(preset.displayName, preset.url); },
       () => undefined,
     );
-  };
+  });
 }
 
-/** Google Workspace and Microsoft 365 are org OAuth apps, set up by admins only. */
 export const NATIVE_CATALOG_ENTRIES: CatalogEntry[] = [
   { id: GOOGLE_WORKSPACE_QUICK_ADD_ID, name: "Google Workspace", description: "Gmail, Drive, Calendar, Sheets and Chat", url: "https://workspace.google.com" },
   { id: MICROSOFT_365_QUICK_ADD_ID, name: "Microsoft 365", description: "Outlook, Calendar, OneDrive and Teams", url: "https://www.microsoft.com/microsoft-365" },
@@ -50,7 +49,6 @@ function nativeConnection(connections: readonly ExternalMcpConnection[], provide
   return connections.find((connection) => connection.id === providerKey || connection.nativeProviderKey === providerKey);
 }
 
-/** A1 to A3 and C1 to C2: pick what to connect. */
 export function ConnectorCatalogScreen({ mode }: { mode: ConnectorFlowMode }) {
   const { orgSlug } = useOrgDashboard();
   const presets = useMcpConnectionPresets();

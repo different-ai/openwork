@@ -262,8 +262,6 @@ export function shouldProxyToInstance(request: Request) {
     return true
   }
 
-  // /workspace/ is ambiguous: openwork-server owns API routes here, while the
-  // BrowserRouter SPA owns reloadable session/settings deep links under it.
   return pathname.startsWith(workspacePathPrefix) && !isDocumentNavigation(request)
 }
 
@@ -362,7 +360,6 @@ function escapeScriptJson(json: string) {
 
 type GatewayMarkerFields = {
   buildVersion?: string
-  /** Den web origin the app signs in with; the published image bakes none in. */
   denWebUrl?: string
 }
 
@@ -612,15 +609,21 @@ async function proxyToDenApi(input: {
   config: GatewayConfig
   request: Request
 }) {
+  const signal = input.request.method === "GET" ? input.request.signal : undefined
   let response: Response
   try {
+    signal?.throwIfAborted()
     response = await input.config.fetchImpl(buildDenApiProxyUrl(input.config.denApiBase, input.request.url), {
       method: input.request.method,
       headers: denApiRequestHeaders(input.request),
       body: await requestBody(input.request),
+      signal,
       redirect: "manual",
     })
-  } catch {
+  } catch (error) {
+    if (signal?.aborted && error === signal.reason) {
+      return new Response(null, { status: 499, statusText: "Client Closed Request", headers: { "Cache-Control": "no-store" } })
+    }
     return jsonResponse({ error: "gateway_den_api_failed" }, 502)
   }
 
@@ -700,7 +703,8 @@ function logResponse(config: GatewayConfig, request: Request, response: Response
     config.logger.error("den-gateway request completed", fields)
     return
   }
-  if (response.status >= 400) {
+  const canceled = response.status === 499 && request.method === "GET" && request.signal.aborted
+  if (response.status >= 400 && !canceled) {
     config.logger.warn("den-gateway request completed", fields)
     return
   }
@@ -711,6 +715,11 @@ export function createGatewayApp(options: GatewayAppOptions = {}) {
   const config = createConfig(options)
   const cache = new Map<string, ReadyCacheEntry>()
   const app = new Hono()
+
+  app.use("*", async (c, next) => {
+    await next()
+    if (c.res.status !== 101) c.header("X-Robots-Tag", "noindex, nofollow, noarchive")
+  })
 
   app.use("*", async (c, next) => {
     const startedAtMs = Date.now()

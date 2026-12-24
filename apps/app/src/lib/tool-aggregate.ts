@@ -1,4 +1,4 @@
-import type { DynamicToolUIPart, ToolUIPart } from "ai"
+import { isToolUIPart, type DynamicToolUIPart, type FileUIPart, type ToolUIPart, type UIMessage } from "ai"
 
 import {
   isApplyPatchToolPart,
@@ -14,22 +14,13 @@ import type { CurrentToolLifecycle } from "./current-tool-lifecycle"
 
 export type AnyToolPart = ToolUIPart | DynamicToolUIPart
 
-/**
- * A thought that happened inside an aggregate run, anchored to its
- * chronological slot: `afterIndex` is how many of the run's tool calls
- * had already happened when the model produced it.
- */
 export type AggregateThought = {
   afterIndex: number
   text: string
   isStreaming: boolean
+  durationMs?: number | null
 }
 
-/**
- * Paper "Recurring actions · aggregate + latest": consecutive tool calls
- * of the same families (commands, file edits, reads, searches) collapse
- * into one aggregate line. Prose from the model always breaks a group.
- */
 export type ToolFamily = "command" | "edit" | "read" | "search"
 
 export type ToolAggregateLifecycle =
@@ -39,16 +30,6 @@ export type ToolAggregateLifecycle =
   | "completed"
   | "failed"
 
-/**
- * Classify only lifecycle facts available to an aggregate tool row.
- *
- * A terminal tool part directly proves completion or failure. An unfinished
- * part is running/waiting only while the current-session observer says so.
- * The observer's generic `interrupted` state merges idle/remount gaps with
- * real session errors, so it is not proof that a process stopped. Keep that
- * case honest until a terminal tool result arrives; directly observed aborts
- * and infrastructure errors remain owned by the session error presentation.
- */
 export function getToolAggregateLifecycle(
   parts: AnyToolPart[],
   currentLifecycle: CurrentToolLifecycle | null,
@@ -76,6 +57,47 @@ export function isAggregatableToolPart(part: AnyToolPart): boolean {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+export type ReadImage = { key: string; name: string; url: string }
+
+const foldedMessages = new WeakMap<UIMessage, UIMessage>()
+
+function readImage(part: FileUIPart, key: string): ReadImage {
+  const name = part.filename?.split(/[\\/]/).pop()
+  return { key, name: name || "Image", url: part.url }
+}
+
+export function foldReadImages(message: UIMessage): UIMessage {
+  if (message.role !== "assistant" || !message.parts.some((part) => part.type === "file")) return message
+  const known = foldedMessages.get(message)
+  if (known) return known
+  const reads = new Set(message.parts.flatMap((part) => isToolUIPart(part) && isReadToolPart(part) ? [part.toolCallId] : []))
+  const images = new Map<string, ReadImage[]>()
+  const rest = message.parts.filter((part) => {
+    const owner = part.type === "file" ? part.providerMetadata?.openwork?.toolCallId : undefined
+    if (part.type !== "file" || !part.url || !part.mediaType.startsWith("image/") || typeof owner !== "string" || !reads.has(owner)) return true
+    const own = images.get(owner) ?? []
+    own.push(readImage(part, `${owner}:${own.length}`))
+    images.set(owner, own)
+    return false
+  })
+  const folded = images.size === 0 ? message : {
+    ...message,
+    parts: rest.map((part) => {
+      const own = isToolUIPart(part) ? images.get(part.toolCallId) : undefined
+      if (!own || !isToolUIPart(part) || part.state !== "output-available") return part
+      return { ...part, callProviderMetadata: { ...part.callProviderMetadata, openwork: { ...part.callProviderMetadata?.openwork, readImages: own } } }
+    }),
+  }
+  foldedMessages.set(message, folded)
+  return folded
+}
+
+export function readImagesOf(part: AnyToolPart): ReadImage[] {
+  const images = part.callProviderMetadata?.openwork?.readImages
+  return Array.isArray(images) ? images.flatMap((image) => isRecord(image) && typeof image.key === "string" && typeof image.name === "string" && typeof image.url === "string"
+    ? [{ key: image.key, name: image.name, url: image.url }] : []) : []
 }
 
 export function getWorkspacePathResolutions(part: AnyToolPart): { requested: string; resolved: string }[] {
@@ -131,10 +153,6 @@ export function getAggregateCountSummary(parts: AnyToolPart[]): string {
   return pieces.join(", ")
 }
 
-/**
- * "Editing 3 files, running 8 commands" / "Edited 3 files, ran 8 commands".
- * File counts are unique paths; searches and commands are call counts.
- */
 export function getAggregateSummary(parts: AnyToolPart[], tense: "present" | "past"): string {
   const commands = parts.filter((part) => getToolFamily(part) === "command").length
   const editPaths = new Set<string>()
@@ -185,10 +203,6 @@ export function fileName(path: string): string {
   return segments[segments.length - 1] || path
 }
 
-/**
- * File-family rows render as "Edited <name>" with the name clickable
- * (absolute path stays in the tooltip, opens in the artifact view).
- */
 export function getAggregateRowFile(part: AnyToolPart): { verb: string; path: string } | null {
   const running = isToolPartInFlight(part)
   const path = filePathOf(part)
@@ -202,10 +216,6 @@ export function getAggregateRowFile(part: AnyToolPart): { verb: string; path: st
   return null
 }
 
-/**
- * Search-family rows render as "Searched code in <scope>" above the exact
- * pattern, so the pattern is never clipped by a summary label.
- */
 export function getAggregateRowSearch(
   part: AnyToolPart,
 ): { verb: string; pattern: string; scope: string | null } | null {
@@ -227,7 +237,6 @@ export function getAggregateRowSearch(
   }
 }
 
-/** Monospace action text for an expanded aggregate row. */
 export function getAggregateRowLabel(part: AnyToolPart): string {
   if (isBashToolPart(part)) {
     const command = part.input?.command?.trim()
@@ -236,7 +245,6 @@ export function getAggregateRowLabel(part: AnyToolPart): string {
   return getToolActivityLabel(part)
 }
 
-/** The single latest in-flight call — the one the self-replacing current-action line names. */
 export function getAggregateNowPart(parts: AnyToolPart[]): AnyToolPart | null {
   for (let index = parts.length - 1; index >= 0; index -= 1) {
     const part = parts[index]

@@ -10,6 +10,7 @@ import {
   gatewayUsageLimitResponse,
 } from "@openwork/types/den/gateway-usage-limits"
 import type { GatewayRequestProtocol } from "@openwork/types/den/gateway"
+import type { ProtocolFamily } from "@openwork-ee/gateway-upstreams"
 import { loadPricingCatalogFromFile, type PricingCatalog } from "./pricing.js"
 
 export type GatewayUsagePreflight = {
@@ -19,16 +20,29 @@ export type GatewayUsagePreflight = {
   upstreamOrigin: string
   upstreamPath: string
   deferred: boolean
-  /** The selected model row carries its own price (synced LiteLLM models). */
   priced?: boolean
-  /** The organization's Gateway provider row, for per-provider limits. */
+  tokenCount?: boolean
   inferenceProviderId?: string
+}
+
+export function isFreeTokenCount(family: ProtocolFamily, upstreamPath: string): boolean {
+  switch (family) {
+    case "google":
+    case "google_vertex":
+      return upstreamPath.endsWith(":countTokens")
+    case "anthropic":
+    case "microsoft_foundry":
+      return upstreamPath.endsWith("/messages/count_tokens")
+    default:
+      return false
+  }
 }
 
 export function isGatewayUsageAccountable(
   input: GatewayUsagePreflight,
   pricing: PricingCatalog | null,
 ): boolean {
+  if (input.tokenCount) return true
   if (input.deferred || input.protocol === "passthrough" || input.modelId === null) return false
 
   const reportsCost =
@@ -37,7 +51,7 @@ export function isGatewayUsageAccountable(
     input.upstreamOrigin === "https://openrouter.ai" &&
     input.upstreamPath === "/api/v1/chat/completions"
 
-  return reportsCost || input.priced === true || pricing?.getModelPrice(input.providerId, input.modelId) != null
+  return reportsCost || (input.priced ?? (pricing?.getModelPrice(input.providerId, input.modelId) != null))
 }
 
 export type CheckGatewayUsage = (
@@ -48,7 +62,6 @@ export type CheckGatewayUsage = (
   },
 ) => Promise<Response | null>
 
-// The kill switch must take effect without a deploy, so the flag is only cached briefly.
 const FEATURE_CACHE_MS = 10_000
 const providerLimitsCache = new Map<string, { enabled: boolean; expiresAt: number }>()
 
@@ -83,7 +96,6 @@ export const checkGatewayUsage: CheckGatewayUsage = async (input) => {
       try {
         providerLimits = await providerLimitsEnabled(db, input.organizationId)
       } catch (error) {
-        // Unknown flag state falls back to default limits, which stay enforced.
         console.warn("[gateway-usage]", { stage: "provider_limits_flag", code: safeUsageDatabaseCode(error) })
       }
     }

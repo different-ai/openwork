@@ -1,4 +1,4 @@
-import { readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { recordAudit } from "../audit.js";
 import { ApiError } from "../errors.js";
@@ -25,11 +25,6 @@ interface RegisterWorkspaceRoutesOptions {
   ensureWritable: (config: ServerConfig) => void;
   resolveWorkspace: (config: ServerConfig, id: string) => Promise<WorkspaceInfo>;
   serializeWorkspace: (workspace: ServerConfig["workspaces"][number]) => unknown;
-  /**
-   * Dispose-free re-attach of the workspace's runtime MCPs via the engine's
-   * dynamic push. The injected engine config file is workspace-independent,
-   * so activation never reloads or disposes an engine instance.
-   */
   syncWorkspaceRuntimeMcp: (config: ServerConfig, workspace: WorkspaceInfo) => Promise<void>;
 }
 
@@ -64,6 +59,7 @@ function serializeWorkspaceConfigEntry(workspace: WorkspaceInfo): Record<string,
     path: workspace.path,
     name: workspace.name,
     preset: workspace.preset,
+    ...(workspace.chatHome ? { chatHome: true } : {}),
     workspaceType: workspace.workspaceType,
     ...(workspace.displayName ? { displayName: workspace.displayName } : {}),
     ...(workspace.sandboxBackend ? { sandboxBackend: workspace.sandboxBackend } : {}),
@@ -93,7 +89,6 @@ async function persistServerWorkspaceState(config: ServerConfig): Promise<boolea
     try {
       await rm(tmpPath);
     } catch {
-      // ignore
     }
   }
 }
@@ -115,9 +110,39 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
 
   const resolveWorkspaceForRegistry = (id: string): Promise<WorkspaceInfo> => resolveWorkspace(config, id);
 
+  let preparingHome: Promise<WorkspaceInfo> | undefined;
+  async function ensureChatHome(): Promise<WorkspaceInfo> {
+    const homes = config.workspaces.filter((item) => item.chatHome);
+    if (homes.length > 1) throw new ApiError(409, "ambiguous_chat_home", "More than one chat location is connected.");
+    const existing = homes[0];
+    if (existing) return existing;
+    if (!config.configPath) throw new ApiError(409, "storage_unavailable", "Chat storage is unavailable.");
+    const parent = resolve(dirname(config.configPath), "chat-homes");
+    await ensureDir(parent);
+    const path = await mkdtemp(resolve(parent, "chat-"));
+    const id = workspaceIdForPath(path);
+    await ensureWorkspaceFiles(path, "starter");
+    await seedOpenworkWorkspaceConfigIfEmpty(config, id, defaultWorkspaceOpenworkConfig(path, "starter"));
+    const home: WorkspaceInfo = {
+      id, path, name: "OpenWork Chat", preset: "starter", workspaceType: "local", chatHome: true,
+      ...inheritWorkspaceOpencodeConnection(config),
+    };
+    const next = { ...config, workspaces: [...config.workspaces, home], authorizedRoots: [...config.authorizedRoots, path] };
+    if (!await persistServerWorkspaceState(next)) throw new ApiError(409, "storage_unavailable", "Chat storage is unavailable.");
+    config.workspaces = next.workspaces;
+    config.authorizedRoots = next.authorizedRoots;
+    onWorkspacesChanged();
+    return home;
+  }
+
   addRoute(routes, "POST", "/workspaces/local", "host", async (ctx) => {
     ensureWritable(config);
     const body = await readJsonBody(ctx.request);
+    if (body.chatHome === true) {
+      preparingHome ??= ensureChatHome().finally(() => { preparingHome = undefined; });
+      const home = await preparingHome;
+      return jsonResponse({ activeId: home.id, workspaces: config.workspaces.map(serializeWorkspace), persisted: true });
+    }
     const folderPath = typeof body.folderPath === "string" ? body.folderPath.trim() : "";
     const name = typeof body.name === "string" && body.name.trim() ? body.name.trim() : basename(folderPath || "Workspace");
     const preset = typeof body.preset === "string" && body.preset.trim() ? body.preset.trim() : "starter";
@@ -127,12 +152,12 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     }
 
     const workspacePath = resolve(folderPath);
+    const workspaceId = workspaceIdForPath(workspacePath);
+    if (config.workspaces.some((item) => item.id === workspaceId && item.chatHome)) {
+      throw new ApiError(409, "chat_home", "Choose a different project folder.");
+    }
     await ensureDir(workspacePath);
     await ensureWorkspaceFiles(workspacePath, preset);
-
-    const workspaceId = workspaceIdForPath(workspacePath);
-    // Seed the per-workspace openwork config in the runtime DB (replaces the
-    // legacy `.opencode/openwork.json` file). No-op if a row already exists.
     await seedOpenworkWorkspaceConfigIfEmpty(
       config,
       workspaceId,
@@ -191,7 +216,6 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     );
 
     const persisted = await persistServerWorkspaceState(config);
-    onWorkspacesChanged();
 
     await recordAudit(workspace.path, {
       id: shortId(),
@@ -222,7 +246,6 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
       ...config.workspaces.filter((entry) => entry.id !== workspace.id),
     ];
     const persisted = persist ? await persistServerWorkspaceState(config) : false;
-    if (persist) onWorkspacesChanged();
     await recordAudit(workspace.path, {
       id: shortId(),
       workspaceId: workspace.id,
@@ -232,9 +255,6 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
       summary: "Switched active workspace",
       timestamp: Date.now(),
     });
-    // The injected engine config file is workspace-independent, so activation
-    // never disposes or reloads an engine instance. Fire-and-forget re-attach
-    // of the activated workspace's runtime MCPs via the dynamic push.
     if (!wasActive && workspace.workspaceType === "local" && resolveWorkspaceOpencodeConnection(config, workspace).baseUrl?.trim()) {
       void syncWorkspaceRuntimeMcp(config, workspace).catch(() => undefined);
     }
@@ -251,7 +271,6 @@ export function registerWorkspaceRoutes(options: RegisterWorkspaceRoutesOptions)
     const deleted = before !== config.workspaces.length;
 
     if (deleted && workspace.workspaceType === "local") {
-      // Only remove exact matches; authorizedRoots can contain broader entries.
       config.authorizedRoots = config.authorizedRoots.filter((root) => resolve(root) !== resolve(workspace.path));
     }
     const persisted = await persistServerWorkspaceState(config);

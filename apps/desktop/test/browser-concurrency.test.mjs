@@ -1,0 +1,23 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+import { promisify } from "node:util";
+import electron from "electron";
+
+test("browser tasks keep working across conversation and panel changes", (t) => run(t, "concurrency"));
+test("browser memory saver releases only idle reference pages and restores them on demand", (t) => run(t, "memory"));
+
+async function run(t, scenario) {
+  const profile = await mkdtemp(path.join(tmpdir(), "openwork-browser-concurrency-"));
+  t.after(() => rm(profile, { recursive: true, force: true }));
+  const env = { ...process.env, OPENWORK_BROWSER_TEST_PROFILE: profile, OPENWORK_BROWSER_SCENARIO: scenario };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const fixture = fileURLToPath(new URL("./fixtures/browser-concurrency.mjs", import.meta.url));
+  const { stdout } = await promisify(execFile)(electron, [fixture], { env, timeout: 25000, killSignal: "SIGKILL" });
+  assert.match(stdout, scenario === "memory" ? /Browser memory saver/ : /Browser sessions stayed independent/);
+  t.diagnostic(stdout.trim());
+}

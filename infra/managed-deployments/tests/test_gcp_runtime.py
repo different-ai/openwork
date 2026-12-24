@@ -32,6 +32,7 @@ ENV = {
     "CONTROL_PLANE_ORIGIN": "https://control.example.com", "VERSION": "0.18.0",
     "STATE_BUCKET": "ow-123456781234-123456789012-state",
     "RUNNER_SERVICE_ACCOUNT": "ow-123456781234-runner@test-project.iam.gserviceaccount.com",
+    "BUILD_ID": "0f0e0d0c-1111-4222-8333-444455556666",
 }
 
 
@@ -76,7 +77,9 @@ class RuntimeIsolationTests(unittest.TestCase):
             self.assertFalse(any(key.startswith("GOOGLE_BACKEND_") for key in result))
             for key in ("GOOGLE_CREDENTIALS", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_OAUTH_ACCESS_TOKEN"):
                 self.assertNotIn(key, result)
-            self.assertEqual(result["GOOGLE_IMPERSONATE_SERVICE_ACCOUNT"], ENV["RUNNER_SERVICE_ACCOUNT"])
+            # Terraform and its backend run as the build's own identity: nothing
+            # inherited may select or impersonate another one.
+            self.assertFalse(any("IMPERSONATE" in key for key in result))
             config = Path(result["TF_CLI_CONFIG_FILE"])
             self.assertEqual(config.parent, root)
             self.assertEqual(config.stat().st_mode & 0o777, 0o600)
@@ -127,6 +130,7 @@ class ImagePinTests(unittest.TestCase):
                          "DOCKER_HOST": "tcp://evil.test:2375"}
             with patch.dict(os.environ, inherited, clear=True), patch.object(runner, "__file__", str(root / "infra/managed-deployments/gcp/runner/runner.py")), \
                     patch.object(Path, "cwd", return_value=root), patch.object(runner, "gcloud", side_effect=cloud) as remote, \
+                    patch.object(runner, "access_token", return_value="private-token"), patch.object(runner, "docker_binary", return_value="docker"), \
                     patch.object(subprocess, "run", side_effect=execute):
                 if manifest is None or manifest.get("images") is None:
                     with self.assertRaises((ValueError, FileNotFoundError)):
@@ -214,7 +218,7 @@ class OrchestrationMutexTests(unittest.TestCase):
                 live = None
                 return b""
             self.assertEqual(query["ifGenerationMatch"], ["0"])
-            self.assertEqual(json.loads(data), {"runId": ENV["RUN_ID"]})
+            self.assertEqual(json.loads(data), {"runId": ENV["RUN_ID"], "buildId": ENV["BUILD_ID"]})
             if live is not None:
                 raise urllib.error.HTTPError(url, 412, "Precondition Failed", {}, None)
             live = "17"
@@ -271,15 +275,21 @@ class OrchestrationMutexTests(unittest.TestCase):
                 order.append("release")
 
         with patch.dict(os.environ, ENV, clear=True), patch.object(runner, "enroll", return_value="run-token"), \
+                patch.object(runner, "refuse_ejected_run", side_effect=lambda: order.append("ejected-check")), \
+                patch.object(runner, "customer_overrides", side_effect=lambda: order.append("overrides")), \
+                patch.object(runner, "write_applied", side_effect=lambda *args: order.append("applied-kit")), \
                 patch.object(runner, "report", side_effect=lambda token, seq, *args: order.append("report-" + str(seq))), \
                 patch.object(runner, "verify_target"), patch.object(runner, "orchestration_mutex", side_effect=mutex), \
                 patch.object(runner, "mirror_images", side_effect=lambda: order.append("mirror") or {}), \
                 patch.object(runner, "apply", side_effect=lambda *args: order.append("migration-and-rollout") or {"health_agent": "health"}), \
                 patch.object(runner, "verify_services", side_effect=lambda *args: order.append("services")), \
                 patch.object(runner, "verify_health", side_effect=lambda *args: order.append("https")), \
-                patch.object(runner, "gcloud", side_effect=lambda *args: order.append("signed-health-receipt")), patch("builtins.print"):
+                patch.object(runner, "verify_health_job", side_effect=lambda *args: order.append("signed-health-receipt")), patch("builtins.print"):
             runner.main()
-        self.assertEqual(order, ["report-1", "report-2", "report-3", "acquire", "mirror", "migration-and-rollout", "report-4", "services", "report-5", "https", "signed-health-receipt", "release", "report-6"])
+        # The marker and the tuning file are checked before "project verified" and
+        # before the lock; the applied record is stored before "infrastructure installed".
+        self.assertEqual(order, ["report-1", "report-2", "ejected-check", "overrides", "report-3", "acquire", "mirror", "migration-and-rollout",
+                                 "applied-kit", "report-4", "services", "report-5", "https", "signed-health-receipt", "release", "report-6"])
 
 
 class TrafficAttributionTests(unittest.TestCase):
@@ -289,6 +299,53 @@ class TrafficAttributionTests(unittest.TestCase):
                 "template": {"containers": [{"image": "expected@sha256:abc"}]},
                 "latestCreatedRevision": revision, "latestReadyRevision": revision,
                 "trafficStatuses": [{"percent": 100, "revision": "ow-api-00002"}]}
+
+    def tagged_service(self):
+        # Neutralized selected live wire: the old tagged target omits its
+        # proto3 int32 default percent=0; this is not explicit null.
+        service = self.service()
+        current = "ow-api-expcurrent"
+        old = "ow-api-00001-old"
+        service.update(generation="3", observedGeneration="3", latestCreatedRevision=current, latestReadyRevision=current)
+        service["traffic"] = [
+            {"type": "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST", "percent": 100},
+            {"type": "TRAFFIC_TARGET_ALLOCATION_TYPE_REVISION", "revision": old, "tag": "exp-test-old"},
+        ]
+        service["trafficStatuses"] = [
+            {"type": "TRAFFIC_TARGET_ALLOCATION_TYPE_REVISION", "revision": old, "tag": "exp-test-old"},
+            {"type": "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST", "revision": current, "percent": 100},
+        ]
+        return service
+
+    def test_tagged_zero_percent_omitted_by_protojson_is_healthy(self):
+        service = self.tagged_service()
+        self.assertNotIn("percent", service["trafficStatuses"][0])
+        self.assertTrue(health.serving_expected_revision(service, "expected@sha256:abc"))
+        service["trafficStatuses"][0]["percent"] = 0
+        self.assertTrue(health.serving_expected_revision(service, "expected@sha256:abc"))
+
+    def test_explicit_malformed_traffic_percent_is_never_defaulted(self):
+        for percent in (None, True, False, "0", "100", 0.0, 100.0, -1, 101):
+            for target in (0, 1):
+                service = self.tagged_service()
+                service["trafficStatuses"][target]["percent"] = percent
+                with self.subTest(percent=percent, target=target):
+                    self.assertFalse(health.serving_expected_revision(service, "expected@sha256:abc"))
+
+    def test_omitted_zero_does_not_relax_totals_or_ready_revision_attribution(self):
+        for old_percent, current_percent in [(None, 99), (1, 100), (1, 99), (100, 0)]:
+            service = self.tagged_service()
+            if old_percent is not None:
+                service["trafficStatuses"][0]["percent"] = old_percent
+            service["trafficStatuses"][1]["percent"] = current_percent
+            with self.subTest(old=old_percent, current=current_percent):
+                self.assertFalse(health.serving_expected_revision(service, "expected@sha256:abc"))
+        service = self.tagged_service()
+        service["trafficStatuses"][1].pop("percent")
+        self.assertFalse(health.serving_expected_revision(service, "expected@sha256:abc"))
+        service = self.tagged_service()
+        service["trafficStatuses"][1]["revision"] = "ow-api-00001-old"
+        self.assertFalse(health.serving_expected_revision(service, "expected@sha256:abc"))
 
     def test_actual_latest_ready_revision_must_serve_all_traffic(self):
         good = self.service()
@@ -336,10 +393,10 @@ class RuntimeReadinessTests(unittest.TestCase):
                       "status": {"observedGeneration": observed, "conditions": [{"type": "Ready", "status": "True"}]}}
             with self.subTest(generation=generation, observed=observed), patch.dict(os.environ, ENV, clear=True), patch.object(runner, "gcloud", return_value=status):
                 if accepted:
-                    runner.verify_services({"service_names": {"den_api": "ow-api"}})
+                    runner.verify_services({"service_names": {"den_api": "ow-api"}}, timeout=0)
                 else:
                     with self.assertRaises(ValueError):
-                        runner.verify_services({"service_names": {"den_api": "ow-api"}})
+                        runner.verify_services({"service_names": {"den_api": "ow-api"}}, timeout=0)
 
     def test_html_and_api_health_are_not_web_upstream_readiness(self):
         outputs = {"web_url": "https://openwork.example.com", "api_url": "https://api.openwork.example.com"}

@@ -2,13 +2,12 @@ import { catalogModelVariants } from "./cloud-model-fast.js";
 
 type JsonRecord = Record<string, unknown>;
 
-export type ManagedProviderModel = { id: string; name: string; config: JsonRecord };
+export type ManagedProviderModel = { id: string; name: string; config: JsonRecord; upstreamModelId?: string | null };
 type ManagedProviderModelConfig = { id: string; name: string } & JsonRecord;
 export type ManagedProviderConfigInput = {
   providerId: string;
   name: string;
   source: string | null;
-  /** Environment names and SDK bindings must already use this target's runtime names. */
   providerConfig: JsonRecord;
   models: readonly ManagedProviderModel[];
 };
@@ -83,6 +82,7 @@ const modelConfigPassthroughKeys = [
   "headers",
   "provider",
   "variants",
+  "compatibility",
 ];
 
 function buildModelConfig(model: ManagedProviderModel, providerNpm: unknown): ManagedProviderModelConfig {
@@ -91,6 +91,9 @@ function buildModelConfig(model: ManagedProviderModel, providerNpm: unknown): Ma
     const value = model.config[key];
     if (value !== undefined) next[key] = value;
   }
+  const canonicalModelId = readString(model.upstreamModelId) ?? readString(model.config.canonical_model_id)
+    ?? (model.config.id !== model.id ? readString(model.config.id) : null);
+  if (canonicalModelId) next.canonical_model_id = canonicalModelId;
   const variants = catalogModelVariants(model.config, providerNpm);
   if (variants) next.variants = variants;
   return next;

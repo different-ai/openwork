@@ -13,7 +13,8 @@ const engineBin = process.env.OPENWORK_TEST_ENGINE_BIN
   || join(repo, "apps/desktop/resources/sidecars", process.platform === "win32" ? "opencode.exe" : "opencode");
 
 test("a fresh bundled engine lists sessions and loads OpenWork tools without npm access", { timeout: 30_000 }, async () => {
-  const profile = await mkdtemp(join(tmpdir(), "openwork-cold-engine-"));
+  // Exercise the same ancestor config discovery as the packaged GUI journey.
+  const profile = await mkdtemp(join(process.env.OPENWORK_PACKAGED_SMOKE_DIR || tmpdir(), "openwork-cold-engine-"));
   const previousEnv = { ...process.env };
   const registryRequests = [];
   // Fault only the dependency registry. The real engine, bundled plugins, and

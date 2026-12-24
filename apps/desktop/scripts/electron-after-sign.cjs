@@ -12,27 +12,34 @@ function run(command, args) {
   }
 }
 
-async function runWithRetry(command, args, attempts, baseDelayMs = 30_000) {
+async function runWithRetry(command, args, attempts, baseDelayMs = 30_000, { spawn = spawnSync } = {}) {
   for (let attempt = 1; ; attempt++) {
-    const result = spawnSync(command, args, { stdio: "inherit" });
+    const result = spawn(command, args, { stdio: "inherit" });
     if (result.status === 0) return;
     if (attempt >= attempts) {
       throw new Error(`${command} ${args.join(" ")} failed with status ${result.status} after ${attempts} attempts`);
     }
     const delayMs = baseDelayMs * attempt;
     console.warn(
-      `[electron-after-sign] ${command} ${args.join(" ")} failed with status ${result.status}; retrying in ${delayMs / 1000}s (attempt ${attempt}/${attempts}).`,
+      `[macos-stapler] ${command} ${args.join(" ")} failed with status ${result.status}; retrying in ${delayMs / 1000}s (attempt ${attempt}/${attempts}).`,
     );
     await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
 }
 
-function requireEnv(name) {
-  const value = process.env[name];
-  if (!value) {
-    throw new Error(`${name} is required to notarize the Electron macOS app`);
+function notaryCredentials(environment = process.env, artifact = "app") {
+  function requireEnv(name) {
+    const value = environment[name];
+    if (!value) {
+      throw new Error(`${name} is required to notarize the Electron macOS ${artifact}`);
+    }
+    return value;
   }
-  return value;
+  return {
+    keyPath: requireEnv("APPLE_API_KEY_PATH"),
+    keyId: requireEnv("APPLE_API_KEY"),
+    issuer: requireEnv("APPLE_API_ISSUER"),
+  };
 }
 
 function computerUseHelperPath(appPath) {
@@ -58,6 +65,21 @@ function verifyComputerUseHelper(appPath, requireDistributionSignature, { runCom
   }
 }
 
+function verifyMicrosandboxRuntime(appPath, { runCommand = run, spawn = spawnSync } = {}) {
+  const nativeRoot = path.join(appPath, "Contents/Resources/app.asar.unpacked/node_modules/@superradcompany/microsandbox-darwin-arm64");
+  if (!existsSync(nativeRoot)) return; // The SDK does not publish a Darwin x64 runtime.
+  const executable = path.join(nativeRoot, "bin/msb");
+  runCommand("codesign", ["--verify", "--strict", "--verbose=2", executable]);
+  const result = spawn("codesign", ["--display", "--entitlements", ":-", "--verbose=4", executable], { encoding: "utf8" });
+  if (result.error) throw result.error;
+  if (result.status !== 0 || result.stderr.includes("Signature=adhoc")) {
+    throw new Error("Notarized microsandbox runtime requires a Developer ID signature.");
+  }
+  if (!/<key>com\.apple\.security\.hypervisor<\/key>\s*<true\s*\/>/.test(result.stdout)) {
+    throw new Error("Signed microsandbox runtime is missing its Hypervisor entitlement.");
+  }
+}
+
 // Offline checks on the signed, notarized, stapled bundle. These read the
 // bundle itself, so they never guess the executable name (it follows each
 // flavor's productName) and never launch the app on the build machine.
@@ -69,7 +91,7 @@ function verifySignedApp(appPath, { runCommand = run } = {}) {
   runCommand("xcrun", ["stapler", "validate", appPath]);
 }
 
-function notarizeApp(zipPath, { keyPath, keyId, issuer }, { spawn = spawnSync, report = console.error } = {}) {
+function submitForNotarization(artifactPath, { keyPath, keyId, issuer }, { spawn = spawnSync, report = console.error, label = "electron-after-sign" } = {}) {
   const credentials = ["--key", keyPath, "--key-id", keyId, "--issuer", issuer];
   const capture = (args, operation) => {
     const result = spawn("xcrun", ["notarytool", ...args, ...credentials], {
@@ -87,7 +109,7 @@ function notarizeApp(zipPath, { keyPath, keyId, issuer }, { spawn = spawnSync, r
 
   let submission;
   try {
-    submission = JSON.parse(capture(["submit", zipPath, "--wait", "--output-format", "json"], "submit"));
+    submission = JSON.parse(capture(["submit", artifactPath, "--wait", "--output-format", "json"], "submit"));
   } catch (error) {
     if (error instanceof SyntaxError) {
       throw new Error("notarytool submit returned malformed JSON");
@@ -104,17 +126,20 @@ function notarizeApp(zipPath, { keyPath, keyId, issuer }, { spawn = spawnSync, r
       const log = capture(["log", submission.id], "log");
       // Redact credentials even if Apple's diagnostic output happens to echo them.
       const safeLog = [keyPath, keyId, issuer].reduce((text, secret) => text.split(secret).join("[redacted]"), log);
-      report(`[electron-after-sign] Notarization issue report:\n${safeLog}`);
+      report(`[${label}] Notarization issue report:\n${safeLog}`);
     } catch (error) {
-      report(`[electron-after-sign] ${error.message}`);
+      report(`[${label}] ${error.message}`);
     }
   } else {
-    report("[electron-after-sign] Notarization response has no submission ID; cannot fetch issue report.");
+    report(`[${label}] Notarization response has no submission ID; cannot fetch issue report.`);
   }
   throw new Error("notarytool submit was not Accepted; notarization failed (see issue report)");
 }
 
-async function afterSign(context, { runCommand = run, runRetry = runWithRetry, spawnNotary = spawnSync, report = console.error } = {}) {
+async function afterSign(context, {
+  runCommand = run, runRetry = runWithRetry, spawnNotary = spawnSync, report = console.error,
+  now = () => performance.now(), reportTiming = console.log,
+} = {}) {
   if (context.electronPlatformName !== "darwin") return;
 
   if (process.env.MACOS_NOTARIZE !== "true") {
@@ -122,22 +147,34 @@ async function afterSign(context, { runCommand = run, runRetry = runWithRetry, s
     return;
   }
 
+  async function timed(stage, operation) {
+    const started = now();
+    let outcome = "failure";
+    try {
+      const result = await operation();
+      outcome = "success";
+      return result;
+    } finally {
+      // Fixed stage names only: never log signing arguments or credentials.
+      reportTiming(`[desktop-package-timing] ${JSON.stringify({ stage, durationMs: Math.round(now() - started), outcome })}`);
+    }
+  }
+
   const appName = `${context.packager.appInfo.productFilename}.app`;
   const appPath = path.join(context.appOutDir, appName);
-  verifyComputerUseHelper(appPath, process.env.MACOS_NOTARIZE === "true", { runCommand, spawn: spawnNotary });
+  await timed("verify-helper", () => verifyComputerUseHelper(appPath, true, { runCommand, spawn: spawnNotary }));
+  await timed("verify-microsandbox", () => verifyMicrosandboxRuntime(appPath, { runCommand, spawn: spawnNotary }));
 
+  const credentials = notaryCredentials();
   const notaryTempDir = mkdtempSync(path.join(tmpdir(), "openwork-electron-notary-"));
   const notaryZipPath = path.join(notaryTempDir, `${context.packager.appInfo.productFilename}-notary.zip`);
-  const keyPath = requireEnv("APPLE_API_KEY_PATH");
-  const keyId = requireEnv("APPLE_API_KEY");
-  const issuer = requireEnv("APPLE_API_ISSUER");
 
   try {
-    runCommand("ditto", ["-c", "-k", "--keepParent", appPath, notaryZipPath]);
-    notarizeApp(notaryZipPath, { keyPath, keyId, issuer }, { spawn: spawnNotary, report });
+    await timed("notary-archive", () => runCommand("ditto", ["-c", "-k", "--keepParent", appPath, notaryZipPath]));
+    await timed("notarization-submit-and-wait", () => submitForNotarization(notaryZipPath, credentials, { spawn: spawnNotary, report }));
     // Notarization tickets can take minutes to propagate to Apple's CDN after acceptance; stapler can transiently fail with status 65 ("CloudKit query failed").
-    await runRetry("xcrun", ["stapler", "staple", appPath], 5);
-    verifySignedApp(appPath, { runCommand });
+    await timed("staple", () => runRetry("xcrun", ["stapler", "staple", appPath], 5));
+    await timed("verify-signed-app", () => verifySignedApp(appPath, { runCommand }));
   } finally {
     rmSync(notaryTempDir, { recursive: true, force: true });
   }
@@ -145,5 +182,9 @@ async function afterSign(context, { runCommand = run, runRetry = runWithRetry, s
 
 module.exports = afterSign;
 module.exports.default = afterSign;
+module.exports.run = run;
 module.exports.runWithRetry = runWithRetry;
+module.exports.notaryCredentials = notaryCredentials;
+module.exports.submitForNotarization = submitForNotarization;
 module.exports.verifySignedApp = verifySignedApp;
+module.exports.verifyMicrosandboxRuntime = verifyMicrosandboxRuntime;

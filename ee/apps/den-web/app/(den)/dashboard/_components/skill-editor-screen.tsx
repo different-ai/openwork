@@ -10,6 +10,9 @@ import { DenTextarea } from "../../_components/ui/textarea";
 import { getPluginRoute, getPluginSkillRoute } from "../../_lib/den-org";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { useCreateSkill, useSkill, useUpdateSkill } from "./skill-data";
+import { SyncedSkillNotice } from "./synced-skill-notice";
+import { ItemHeader, ItemPage } from "./item-header";
+import { skillTitle } from "./skill-preview-model";
 
 const SKILL_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
@@ -62,7 +65,6 @@ export function SkillEditorScreen({ pluginId, skillId }: { pluginId: string; ski
         : await createSkill.mutateAsync(draft);
       router.push(getPluginSkillRoute(orgSlug, pluginId, saved.id));
     } catch {
-      // React Query exposes the request error in the form below.
     } finally {
       submittingRef.current = false;
     }
@@ -77,6 +79,20 @@ export function SkillEditorScreen({ pluginId, skillId }: { pluginId: string; ski
       <EditorMessage error>
         {skillQuery.error instanceof Error ? skillQuery.error.message : "That skill could not be found."}
       </EditorMessage>
+    );
+  }
+
+  const skill = skillQuery.data;
+  if (skillId && skill?.syncedSource) {
+    return (
+      <ItemPage>
+        <ItemHeader
+          compact
+          back={{ href: getPluginSkillRoute(orgSlug, pluginId, skillId), label: "Back to skill" }}
+          title={skillTitle(skill.name)}
+        />
+        <SyncedSkillNotice source={skill.syncedSource} />
+      </ItemPage>
     );
   }
 

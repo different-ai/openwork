@@ -1,0 +1,5 @@
+{"state":{"status":{"first":"missing","...":0}}}
+{"action":"claim","params":["first"],"state":{"status":{"first":"queued","...":0},"attempt":{"first":0,"...":0}}}
+{"action":"requestCancellationRead","params":["first"],"state":{"status":{"first":"queued","...":0}}}
+{"action":"expireUnclaimedDesktop","params":["first"],"state":{"status":{"first":"skipped","...":0}}}
+{"action":"requestCancellation","params":["first"],"state":{"status":{"first":"skipped","...":0}}}

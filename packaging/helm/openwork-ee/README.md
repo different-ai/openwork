@@ -1,10 +1,16 @@
 # OpenWork EE Helm Chart
 
+For a new self-hosted installation, [choose Standard or Minimal and check the configuration](profiles.md). Standard includes AI Gateway. Leave `installationProfile` unset on existing deployments to preserve the current behavior.
+
+For read-only adoption checks, pinning images by digest with `imageLocks`, or rehearsing a move to a new cluster, see the [Helm handoff guide](../../../scripts/helm-handoff/README.md). Existing installs keep tag-based image selection unless you supply locks.
+
 Initial Helm chart for the OpenWork EE Den stack:
 
 - `den-api` control plane on port `8788`
 - `den-web` web app on port `3005`
 - optional OpenWork Gateway service on port `8791` (`gateway.enabled`)
+- optional private headless runner and Workbot, both default-off. See the
+  [staged companion lifecycle, secrets and retention guide](companions.md).
 
 Gateway retains the chart's legacy `inference.*` aliases, secret keys, image
 repository, resource names and selectors for upgrade safety. Only explicit
@@ -13,7 +19,7 @@ alone does not. Gateway here means `ee/apps/gateway`, not the separate
 `den-gateway` web edge application.
 See [Gateway configuration and stable contracts](../../../ee/apps/gateway/README.md).
 - shared ConfigMap and Secret templating
-- optional Ingress for web and API hosts
+- optional Ingress for Den Web, Den API, AI Gateway and Workbot
 - pre-install/pre-upgrade migration Job scaffold
 
 ## Gateway Compatibility (Chart 0.2.0)
@@ -24,6 +30,7 @@ mask an existing `inference.enabled: true`. An absent root (including old
 rejected. Supported structural overrides are
 `enabled`, `replicaCount`, `image`, `service`, `containerPort`, `env`,
 `podAnnotations`, `podLabels`, `resources`, `probes`, and `retention`.
+Public AI Gateway routing is configured under `inference.ingress` and `inference.httpRoute`. The chart ignores `gateway.ingress` and `gateway.httpRoute`.
 
 | Configuration | Service | `GATEWAY_ENABLED` in Den API / Gateway |
 | --- | --- | --- |
@@ -59,9 +66,9 @@ Helm's deletion operator, not a supported chart clear value here.
 
 The `*-inference` Service, Deployment, container name, selectors and default
 `ghcr.io/different-ai/openwork-inference` repository are unchanged. Existing Den
-web/API ingress hosts and resource names are untouched. This chart does not
-create Gateway ingress automatically: provision a desktop-reachable TLS endpoint
-using your existing ingress/mesh or `gateway.service` load balancer settings.
+web/API ingress hosts and resource names are untouched. Gateway Ingress is
+[opt-in](#ai-gateway-ingress). Leave it off to keep your existing ingress, mesh,
+or `gateway.service` load balancer settings.
 
 Explicit enablement with an existing Secret:
 
@@ -143,6 +150,23 @@ clear both token env aliases so `envFrom` cannot accidentally turn them on.
 Shared deployment flags, origins, database keys, and tokens must not be overridden
 through per-app `env` when enabled; Helm rejects conflicting configuration.
 
+The Smart Model Router asks Jev, through TypeSafe's
+API, how well each Smart request fits each task of the member's Smart Router
+and how much thinking it needs. Give the gateway a TypeSafe API key; without
+one, Smart is off and Den refuses to save Smart Routers:
+
+```yaml
+secret:
+  keys:
+    typesafeApiKey: TYPESAFE_API_KEY # key name in the Secret
+  values:
+    typesafeApiKey: "<TypeSafe API key>" # or add it to secret.existingSecret
+```
+
+The gateway reads it as `TYPESAFE_API_KEY` (optional). `AUTO_ROUTER_JEV_MODEL`
+and `AUTO_ROUTER_JEV_TIMEOUT_MS` can be set through `gateway.env`. The feature
+is cloud-only, so it also needs `config.deployment: cloud`.
+
 Retention is separate from member Automations and remains opt-in after the
 accounting migration:
 
@@ -222,6 +246,48 @@ published before this default (0.18.46 and earlier) ship `image.tag: latest`,
 which floats to the newest release on every pull; check with
 `helm show values oci://ghcr.io/different-ai/charts/openwork-ee --version X | grep -A1 '^image:'`
 and, when it prints `tag: latest`, also pass `--set image.tag=X`.
+
+OpenCode v2 history migration is automatic; no Helm feature value or admin
+switch is required. Upgrade the desktop application as well as the chart/server.
+Old `config.features.engineV2ForceUpgrade` entries are accepted but ignored and
+can be removed. Migration keeps backups, waits for idle, and respects explicit
+manual engine choices. See [engine migration](../../../docs/opencode-engine-migration.md).
+
+### Node.js security baseline and image upgrades
+
+Deploy newly published OpenWork application images built with **stable Node.js
+24.x >=24.24.0**. Re-rendering or upgrading only the chart does not patch the
+runtime inside an existing image. Pin the new OpenWork application release with
+`image.tag` (or upgrade to its matching published chart), and review any
+per-component image tag overrides, including legacy `inference.image.tag` and
+canonical `gateway.image.tag`, so they do not retain older images. Update mirrored
+images to the newly built release as well; do not merely retag an old image.
+
+`Chart.appVersion` is the **OpenWork application release**, not the Node.js
+version. Do not set it or `image.tag` to `24.24.0` to request a runtime upgrade.
+
+After upgrading, run the existing test hook:
+
+```sh
+helm test openwork-ee --logs
+```
+
+The `env-probe` Job uses the configured Den API image and reports its actual
+Node.js version, platform, and architecture. It fails for older runtimes,
+prereleases, or other Node.js major versions, in addition to its existing
+environment and custom-CA checks. This is an operator-invoked post-deployment
+check, not an install/upgrade admission gate. It proves the runtime in the probe's
+Den API image only: separately verify the Den web, Gateway/inference, and any other
+application images you deploy, especially with per-component overrides. Helm
+rendering cannot inspect an image's runtime or prove that running pods have
+pulled the new image.
+
+Local regression checks (no cluster required). The image-tag and migration-hook check requires Node.js and installed workspace dependencies (`pnpm install --frozen-lockfile`):
+
+```sh
+node --test packaging/helm/openwork-ee/tests/node-runtime.mjs
+bash packaging/helm/openwork-ee/tests/image-tag-and-migration-hook.sh
+```
 
 Create a values file for the target environment:
 
@@ -334,7 +400,7 @@ helm upgrade --install openwork-ee ./packaging/helm/openwork-ee \
 
 ### Features
 
-OpenWork features are declared once, in `packages/features/src/registry.ts`,
+OpenWork features are declared once, one file each under `packages/features/src/flags`,
 and rolled out along several dimensions: which products a feature exists on,
 on or off for everyone, per-organization overrides, and a kill switch.
 Platform admins change these in `/admin` without a redeploy. As the operator,
@@ -344,7 +410,7 @@ you can also lock a feature for the whole install under `config.features`:
 config:
   features:
     permissions: "true"            # on for everyone on this install
-    automationCalendar: "false"    # off for everyone on this install
+    computerUse: "false" # off for everyone on this install
 ```
 
 - `""` (the default) follows `/admin`, which starts from the default listed
@@ -353,70 +419,104 @@ config:
   deployment config" for it. The `/admin` kill switch still turns it off.
 
 Each key renders `DEN_FEATURE_<KEY>` for den-api. Features that are not part
-of self-hosted installs have no key, so they can't be turned on here. A key
-that isn't declared in `values.schema.json` fails `helm install`.
+of self-hosted installs have no key, so they can't be turned on here. With the
+published chart, a key that isn't a feature fails `helm install`. A chart
+installed from a checkout accepts any key, and den-api ignores the ones it
+does not know with a warning in its log.
+
+`config.features.administratorRecovery` and `config.administratorRecovery` are retired: upgrades accept and ignore both, so you can remove them from your values file.
 
 `config.deployment` (`DEN_DEPLOYMENT`) is `self_hosted` unless this is
 OpenWork Cloud. Don't change it on a customer install.
 
-See [`config.features` in values.yaml](./values.yaml) for supported keys,
-defaults and descriptions. The
-[feature registry](../../../packages/features/src/registry.ts) is the source
-of truth.
+For supported keys, defaults and descriptions, run
+`helm show values oci://ghcr.io/different-ai/charts/openwork-ee` and read
+`config.features`. The [feature registry](../../../packages/features/src/flags)
+is the source of truth.
 
-The `config.features` block and values schema are generated: run
-`pnpm features:sync` after changing the registry.
+The chart in git lists no feature keys, so adding a feature never changes it.
+The publish workflow writes every key into `values.yaml` and
+`values.schema.json` before packaging. To see the same in a checkout, run
+`node scripts/features-sync.mjs --chart` and do not commit the result.
 
-### Automations rollout
+### Automations settings
 
-The Helm chart advertises Automations as unavailable by default for self-hosted
-and customer-managed deployments. Availability and server shutdown are
-separate so a Den upgrade cannot remove routes beneath an older published
-Desktop:
+Automations are on by default in the chart (`config.public.automationsEnabled:
+"true"` and `config.public.automationsRuntimeEnabled: "true"`). Organization
+admins choose in **Settings › General**, under **Where Automations can run**,
+whether members can use Desktop Automations (run on a member's signed-in
+desktop) and Cloud Automations. On a self-hosted deployment, Cloud Automations
+need a configured headless runner. See the [companion chart reference](companions.md)
+for managed runner setup and manual configuration.
+
+Note that the shipped cloud starter values files under `examples/`
+(`values.aws-load-balancer.yaml`, `values.aws-load-balancer-http-smoke.yaml`,
+`values.azure-ingress.yaml`, and `values.gcp-ingress.yaml`) explicitly override
+both `config.public.automationsEnabled` and
+`config.public.automationsRuntimeEnabled` to `"false"`. If you base your values
+on one of those files, remove those overrides or set both keys to `"true"` to
+enable Automations.
+
+Desktop availability and server runtime shutdown remain separate so a Den
+upgrade cannot remove routes beneath an older published Desktop:
 
 | `automationsEnabled` | `automationsRuntimeEnabled` | Behavior |
 | --- | --- | --- |
-| `"false"` | `"true"` | New Desktops hide Automations; legacy routes and scheduling remain available during the upgrade window. |
-| `"false"` | `"false"` | Automations are hard-disabled: routes, MCP resources, and scheduler startup are omitted. |
-| `"true"` | `"true"` | Automations are available and execute normally. |
-| `"true"` | `"false"` | The runtime shutdown wins and Desktop receives `automationsEnabled: false`. |
+| `"true"` (default) | `"true"` (default) | Automations are available and execute normally, subject to organization settings and headless runner configuration for Cloud Automations. |
+| `"false"` | `"true"` | Desktop v0.18.35+ receives `automationsEnabled: false` and hides Automations (no desktop runner registration). Desktop Automations are disabled, while the Den Automations runtime (routes, MCP resources, personal agent routes, scheduler startup, legacy Desktop routes, and eligible Cloud Automation execution when the headless runner is configured) remains active. |
+| `"false"` | `"false"` | Automations are hard-disabled: Desktop receives `automationsEnabled: false`, Desktop and Cloud availability are both off, and routes, MCP resources, personal agent routes, and scheduler startup are omitted. |
+| `"true"` | `"false"` | Runtime shutdown wins. Den forces `automationsEnabled` to `false` as well, matching the `"false"` / `"false"` hard-disabled state. |
 
-Set both values explicitly when the deployment is ready to run Automations:
+To turn Automations off for the whole install in Helm, set **both** values to
+`"false"` (setting only `automationsEnabled: "false"` leaves the chart's
+`"true"` default for `automationsRuntimeEnabled` active):
 
 ```yaml
 config:
   public:
-    automationsEnabled: "true"
-    automationsRuntimeEnabled: "true"
+    automationsEnabled: "false"
+    automationsRuntimeEnabled: "false"
 ```
 
-These render `DEN_AUTOMATIONS_ENABLED=true` and
-`DEN_AUTOMATIONS_RUNTIME_ENABLED=true` for Den. An entirely unconfigured Den
-keeps availability fail-closed while preserving the legacy runtime. When using
-raw environment variables, an explicit `DEN_AUTOMATIONS_ENABLED` value also
-becomes the runtime default: `false` is therefore a complete shutdown unless
-`DEN_AUTOMATIONS_RUNTIME_ENABLED=true` explicitly selects mixed-version
-compatibility. The chart always renders both values to make that choice
-unambiguous. Hosted OpenWork Cloud explicitly enables availability.
+The chart renders `config.public.automationsEnabled` as
+`DEN_AUTOMATIONS_ENABLED` and `config.public.automationsRuntimeEnabled` as
+`DEN_AUTOMATIONS_RUNTIME_ENABLED`, always emitting both keys so the mode is
+explicit. When running Den with raw environment variables outside the chart:
 
-Desktop v0.18.35 and newer consume the value from `/v1/me/desktop-config`, hide
-the Automation surface, and do not register a runner unless the value is
-explicitly true. Older clients predate that contract, so the runtime flag must
-remain true while they are in use even when availability is false.
+- Leaving both `DEN_AUTOMATIONS_ENABLED` and `DEN_AUTOMATIONS_RUNTIME_ENABLED`
+  unset defaults **both** to `true`.
+- Setting `DEN_AUTOMATIONS_ENABLED` while leaving
+  `DEN_AUTOMATIONS_RUNTIME_ENABLED` unset makes `DEN_AUTOMATIONS_ENABLED` the
+  default for the runtime flag as well. Raw `DEN_AUTOMATIONS_ENABLED=false`
+  alone therefore performs a complete shutdown unless
+  `DEN_AUTOMATIONS_RUNTIME_ENABLED=true` is also set.
+- Setting `DEN_AUTOMATIONS_RUNTIME_ENABLED=false` always wins over
+  `DEN_AUTOMATIONS_ENABLED` (whether `"true"` or unset) and disables both
+  availability and runtime.
 
-For an existing deployment, stage the upgrade so independently released Den
-and Desktop versions never observe an unintended flag state:
+Desktop v0.18.35 and newer read `automationsEnabled` from
+`/v1/me/desktop-config`, hide the Automation surface, and do not register a
+desktop runner unless the value is explicitly `true`. Older clients predate
+that contract, so `automationsRuntimeEnabled` must remain `"true"` while they
+are still in use even when `automationsEnabled` is `"false"`.
+
+For an existing deployment with older Desktop clients, stage a shutdown so
+independently released Den and Desktop versions never observe an unintended
+flag state:
 
 1. Keep `config.public.automationsRuntimeEnabled: "true"` while any connected
    Desktop is older than v0.18.35.
-2. Upgrade Den. Legacy Desktops retain their existing routes and scheduling;
-   compatible Desktops honor `automationsEnabled` from desktop config.
+2. Upgrade Den. Legacy Desktop routes and the scheduler stay available, but
+   Desktop runs are skipped when `automationsEnabled` is `"false"`. Compatible
+   Desktops also hide Automations in that state. Eligible Cloud Automations can
+   still run while `automationsRuntimeEnabled` is `"true"`.
 3. Roll out Desktop v0.18.35 or newer to the whole deployment.
-4. To keep Automations, set both values to true. To disable them, set both
-   values to false only after the Desktop rollout is complete.
+4. To keep Automations, set both values to `"true"`. To disable them
+   completely, set both values to `"false"` once the Desktop rollout is
+   complete.
 
 New installations with no legacy Desktop clients can hard-disable Automations
-immediately by setting both values to false.
+immediately by setting both values to `"false"`.
 
 ### Dashboards rollout
 
@@ -485,6 +585,45 @@ Provider-specific starter guides:
 install an ingress controller. Use it only when the cluster already has a
 compatible provider ingress controller.
 
+### AI Gateway Ingress
+
+Set `inference.ingress.enabled: true` to expose the existing `*-inference`
+Service through its named `http` port. The Ingress is independent of the Den
+Web and Den API Ingress and is off by default. It requires the Gateway Service
+(`gateway.enabled: true`, the Standard profile, or legacy `inference.enabled:
+true` without a canonical disable).
+
+```yaml
+config:
+  public:
+    gatewayPublicBaseUrl: https://gateway.example.com
+inference:
+  ingress:
+    enabled: true
+    className: your-ingress-class
+    tls:
+      - hosts: [gateway.example.com]
+        secretName: gateway-tls
+```
+
+`inference.ingress.host` overrides the hostname derived from
+`config.public.gatewayPublicBaseUrl`. The public URL must be an HTTP(S) origin
+without a non-root path, query, or fragment. Set the override to a DNS hostname
+without a scheme, port or path. Hostnames are rendered in lowercase. TLS uses the
+same `hosts` and `secretName` list as `ingress.tls`. Keep DNS, TLS hosts and the
+public URL aligned for clients. Routing defaults to `path: /` and
+`pathType: Prefix`, with no path rewrite configured by the chart. Use a distinct
+hostname or path when sharing an Ingress controller with Den Web, Den API, or
+Workbot, or select a different controller class.
+
+`inference.ingress.annotations` is empty by default. Add annotations supported
+by your controller if needed, for example to allow 32 MiB request bodies for
+image-heavy requests. There is no portable Ingress annotation for this limit.
+The community [ingress-nginx controller retired in March 2026](https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/).
+The Kubernetes `networking.k8s.io/v1` Ingress API still works with maintained
+controllers. To route AI Gateway traffic through a Gateway listener instead,
+see [Gateway API (`HTTPRoute`)](#gateway-api-httproute).
+
 Published self-host planning pages:
 
 - [Private network deployment](../../../packages/docs/start-here/private-network-deployment.mdx)
@@ -508,9 +647,13 @@ The existing Secret must contain the keys listed under `secret.keys`, especially
 - `BETTER_AUTH_SECRET`
 - `DEN_DB_ENCRYPTION_KEY`
 
-Set optional `DATABASE_REDIS_URL` to enable Den API Redis-backed session and query caching. Set `DAYTONA_API_KEY` when `config.provisioner.mode` is `daytona`. Set `OPENROUTER_MANAGEMENT_API_KEY` when enabling OpenWork Models management.
+Set `DATABASE_REDIS_URL` to enable Den API Redis-backed session, membership, feature, and inventory caching. Redis is required before raising `denApi.replicaCount` above `1` (without Redis, cross-pod workflow authoring receipts fail and cache lookups fall back to MySQL). Set `DAYTONA_API_KEY` when `config.provisioner.mode` is `daytona`. Set `OPENROUTER_MANAGEMENT_API_KEY` when enabling OpenWork Models management.
 
-Redis cache examples:
+Because `den-api` mounts the Secret with `envFrom`, keep the Secret key named literally `DATABASE_REDIS_URL` (do not remap it through `secret.keys.databaseRedisUrl`). When `secret.create: false` (`secret.existingSecret`), editing an external Secret does not trigger a rollout automatically, so run `kubectl -n <namespace> rollout restart deployment -l "app.kubernetes.io/instance=<release>,app.kubernetes.io/component=den-api"` afterward.
+
+Configure Redis with `AUTH`, `maxmemory-policy volatile-lru`, and enough memory to keep `evicted_keys` at `0` (persistence is optional). Auth, membership, and feature caches fail open to MySQL if Redis is unreachable, while workflow authoring receipts fail closed. See [Add Redis and scale Den API on Kubernetes](../../../packages/docs/self-host/scale-kubernetes.mdx) for the staged rollout and verification steps.
+
+Redis cache examples (`secret.create: true`):
 
 ```yaml
 secret:
@@ -572,6 +715,37 @@ curl -fsS -X POST -H "Authorization: Bearer $DEN_MAINTENANCE_TOKEN" \
 ```
 
 Render-only verification: `bash packaging/helm/openwork-ee/tests/den-audit-usage.sh`.
+
+## GitHub connector reconcile
+
+GitHub connectors sync on push webhooks. As a backstop for missed webhooks,
+den-api also checks each GitHub connector's branch head every few hours and
+queues a resync when it moved. Each run reads due connectors in small pages from
+an index, so it stays cheap however many connectors exist.
+
+The check runs only when something calls den-api's
+`POST /internal/github/reconcile/run`; den-api does not run it on its own. Turn
+on the CronJob to call it every five minutes. Without it, pushes still sync
+through webhooks, but a push whose webhook never arrived is not picked up until
+the next one:
+
+```yaml
+denApi:
+  githubReconcile:
+    enabled: true
+secret:
+  values:
+    maintenanceToken: "<random 32+ character string>"
+```
+
+It uses the same maintenance token as the audit usage refresh: the chart Secret,
+or `tokenSecret` and `tokenKey` under either `denApi.githubReconcile` or
+`denApi.auditUsage` (set them in one place, or the same in both).
+`schedule` (default `*/5 * * * *`) and `timeZone` (default `Etc/UTC`) are
+configurable. A run is safe to overlap with another: each connector is
+claimed by one run.
+
+Render-only verification: `bash packaging/helm/openwork-ee/tests/den-github-reconcile.sh`.
 
 ## Custom CA certificates
 
@@ -635,13 +809,19 @@ secret:
     databaseUrl: "mysql://openwork:REPLACE_DB_PASSWORD@mysql.example.internal:3306/openwork_den?sslmode=verify-full"
 ```
 
-`sslmode=require`, `sslmode=verify-ca`, `sslmode=verify-full`, and
-`sslaccept=strict` all enable strict certificate verification in Den's MySQL
-client: the chain must be trusted and the certificate must carry the database
-hostname in its SAN (`verify-ca` behaves like `verify-full`). A private-CA
-database therefore needs `customCa` with every one of these modes. Only
-`sslaccept=accept` keeps TLS enabled without verifying the certificate chain, so
-use it only for smoke tests or while preparing the CA bundle.
+What Den's MySQL client checks depends on the mode:
+
+| Mode | The chain must be trusted | The certificate must name the URL's host |
+|---|---|---|
+| `sslmode=verify-full`, `ssl-mode=VERIFY_IDENTITY` | yes | yes |
+| `sslmode=verify-ca`, `ssl-mode=VERIFY_CA`, `sslmode=require`, `sslaccept=strict` | yes | no |
+| `sslaccept=accept` | no | no |
+
+Use `verify-full` with the hostname the certificate carries, not an IP
+address: for an IP the client checks the name `localhost`. A private-CA
+database needs `customCa` with every verifying mode. `sslaccept=accept` keeps
+TLS enabled without verifying the certificate chain, so use it only for smoke
+tests or while preparing the CA bundle.
 
 The custom CA is release-wide for Node.js processes in this chart. Treat it as a
 global trust decision for outbound TLS from those workloads, and include only CA
@@ -926,8 +1106,72 @@ the chart ConfigMap.
 
 ## Transactional Email
 
-Den API can send transactional email through SMTP. Configure the SMTP values in
-the chart Secret:
+Den API sends sign-in codes, password resets, invitations and notifications.
+Two settings describe the mail service: `EMAIL_URL`, the transport, and
+`EMAIL_FROM`, the sender.
+
+```yaml
+secret:
+  values:
+    emailFrom: "OpenWork <no-reply@example.com>"
+    emailUrl: "smtp://openwork%40example.com:REPLACE_ME@smtp.example.com:587"
+```
+
+`EMAIL_URL` takes one of these forms. Percent-encode `@`, `:` and `/` in the
+user name and password (`%40`, `%3A`, `%2F`).
+
+| Form | What it does |
+|---|---|
+| `smtp://user:password@host[:port]` | SMTP submission, port 587 by default. The connection must upgrade with STARTTLS before the user name and password are sent; a server that does not offer it is refused. |
+| `smtps://user:password@host[:port]` | TLS from the first byte, port 465 by default. |
+| `smtp://host[:port]?tls=none` | A relay on a trusted network that takes no TLS. It cannot carry a user name or password. |
+| `ses://REGION[?configurationSet=NAME]` | Amazon SES through its API, with the AWS credentials of the pod: an IAM role through EKS Pod Identity or IRSA, the ECS task role, or `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the Secret. No mail password exists. The chart runs Den API as the namespace's `default` service account, so associate the role with that one. |
+
+Any provider that offers SMTP works with the first two forms, on any cloud:
+
+| Service | `emailUrl` |
+|---|---|
+| Azure Communication Services Email | `smtp://SMTP_USERNAME:CLIENT_SECRET@smtp.azurecomm.net:587`, with the SMTP username set up on the Communication Services resource and the client secret of its Microsoft Entra app. `EMAIL_FROM` must be an address on a domain connected to that resource. |
+| Google Workspace SMTP relay | `smtp://user%40example.com:APP_PASSWORD@smtp-relay.gmail.com:587`, or `smtp://smtp-relay.gmail.com:587` when the relay allows the cluster's outbound IP address. |
+| SendGrid | `smtp://apikey:API_KEY@smtp.sendgrid.net:587` |
+| Postmark, Mailgun, Resend | Their SMTP host, port 587 or 465, and the SMTP credentials they issue. |
+
+Google Cloud has no transactional mail service of its own and blocks outbound
+port 25, so on GKE use one of these over port 587 or 465.
+
+For `ses://`, verify the `EMAIL_FROM` domain (or address) in SES, move the
+account out of the SES sandbox, and give the role these permissions:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["ses:SendEmail", "ses:SendRawEmail"],
+      "Resource": "arn:aws:ses:REGION:ACCOUNT:identity/example.com"
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["ses:GetAccount", "ses:GetEmailIdentity"],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+The second statement lets the Services page check the account and the sender
+without sending anything. A configuration set named in the URL also needs its
+ARN in the first statement's `Resource`.
+
+When `emailUrl` is set, the `smtp*` values below are not read. The chart renders
+`EMAIL_URL` only when `emailUrl` is set, so existing installations render the
+same Secret as before.
+
+### SMTP settings
+
+The six SMTP settings still work, with the behavior they have always had:
+`smtpSecure: "false"` upgrades with STARTTLS only when the server offers it.
 
 ```yaml
 secret:
@@ -949,10 +1193,22 @@ These values are exposed to Den API as:
 - `SMTP_PASS`
 - `SMTP_SECURE`
 
-If `secret.create=false`, add those keys to the existing Secret referenced by
-`secret.existingSecret`. SMTP delivery requires both `EMAIL_FROM` and
-`SMTP_HOST`; leave `smtpHost` blank only when SMTP-backed transactional email
-should be disabled.
+If `secret.create=false`, add those keys, or `EMAIL_URL` and `EMAIL_FROM`, to
+the existing Secret referenced by `secret.existingSecret`. SMTP delivery
+requires both `EMAIL_FROM` and `SMTP_HOST`; leave `smtpHost` and `emailUrl`
+blank only when transactional email should be disabled. An empty `SMTP_PORT` or
+`SMTP_SECURE` means the default (587, STARTTLS when offered).
+
+Invitation emails tell people to reply for help and include a "Report abuse"
+link. Set `config.email.supportAddress` (rendered as `EMAIL_SUPPORT_ADDRESS`)
+to send both to your help desk; when it is blank, replies go to the person who
+sent the invitation and the email omits the report link:
+
+```yaml
+config:
+  email:
+    supportAddress: "it-help@example.com"
+```
 
 ## Tenancy Mode
 
@@ -1066,9 +1322,63 @@ config:
   denApiNodeOptions: "--max-old-space-size=4096"
 ```
 
+Leave `config.denApiNodeOptions` empty by default so Node.js sizes its heap automatically from the container memory limit. If you set `--max-old-space-size` explicitly, keep it roughly 25% below `denApi.resources.limits.memory` (for example `1536` for a `2Gi` limit, or at least a `6Gi` limit for `4096`) to leave headroom for non-heap memory and avoid OOMKills.
+
 `--use-openssl-ca` only changes how Node reads operating-system trust. It does
 not create or mount a private CA bundle into the container; use `customCa` for
 that.
+
+## MySQL Connection Pool
+
+When `config.databaseMode` is `mysql`, Den API and Gateway pods read optional
+pool settings from `config.database.pool` via the shared ConfigMap. Leave keys
+blank to keep the runtime defaults:
+
+| Value | Environment variable | Default | Valid range |
+| --- | --- | --- | --- |
+| `config.database.pool.connectionLimit` | `DATABASE_POOL_CONNECTION_LIMIT` | `10` | `1` to `1000` |
+| `config.database.pool.maxIdle` | `DATABASE_POOL_MAX_IDLE` | `connectionLimit <= 1 ? 1 : min(connectionLimit - 1, max(4, floor(connectionLimit / 2)))` | `0` to `1000` (clamped to `connectionLimit`) |
+| `config.database.pool.idleTimeoutMs` | `DATABASE_POOL_IDLE_TIMEOUT_MS` | `60000` | `1000` to `86400000` |
+| `config.database.pool.auxConnectionLimit` | `DATABASE_POOL_AUX_CONNECTION_LIMIT` | `min(5, connectionLimit)` | `1` to `1000` |
+
+```yaml
+config:
+  database:
+    pool:
+      connectionLimit: 15
+      maxIdle: 8
+      idleTimeoutMs: 60000
+      auxConnectionLimit: 5
+```
+
+Keep `maxIdle` strictly lower than `connectionLimit` if you rely on
+`idleTimeoutMs`. In `mysql2`, the idle-connection sweeper only runs when
+`maxIdle < connectionLimit`, so setting `maxIdle === connectionLimit` disables
+idle connection expiry.
+
+Set `denApi.env` or `gateway.env` if one workload needs different pool limits
+from the shared ConfigMap values. PlanetScale mode (`config.databaseMode: planetscale`)
+uses HTTP queries and ignores these pool settings.
+
+### Sizing against MySQL `max_connections`
+
+Before raising pool limits or replica counts, check your MySQL server budget
+with `SHOW VARIABLES LIKE 'max_connections';` (standard MySQL defaults to `151`).
+Compute worst-case steady-state connections across all replicas:
+
+- Each `den-api` pod opens up to `connectionLimit` connections (multiply by `2`
+  if a read replica user shares the same MySQL server).
+- Each `gateway` pod opens up to `connectionLimit` connections for its primary
+  pool plus up to `2 * auxConnectionLimit` connections for its lazy usage-write
+  and free-auto pools (multiply by `2` if a read replica user shares the same
+  MySQL server).
+- Keep headroom for migration jobs, administrative connections, and rolling
+  updates where old and new pods overlap briefly.
+
+For example, with default settings (`connectionLimit: 10`, `auxConnectionLimit: 5`),
+`2` Den API pods and `2` Gateway pods use at most `2 * 10 + 2 * (10 + 2 * 5) = 60`
+steady-state connections (up to `120` during a simultaneous full surge), leaving
+room inside the default `151` limit.
 
 ## Service Exposure
 
@@ -1117,6 +1427,41 @@ config:
 
 Local sign-in lockout protections stay enabled either way.
 
+Each organization API key can make 600 requests a minute by default. To change
+that, set `config.auth.apiKeyRateLimitMax` (renders `DEN_API_KEY_RATE_LIMIT_MAX`):
+
+```yaml
+config:
+  auth:
+    apiKeyRateLimitMax: 1200
+```
+
+The limit is saved on each key when it is created, so it applies to keys created
+after the change. Existing keys keep their limit until they are replaced.
+
+SCIM provisioning defaults to 1,500 authenticated requests per organization
+per 60-second window. The default averages 25 requests per second, a target
+based on what [Microsoft Entra requires for apps listed in its App Gallery](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/app-gallery-user-provisioning-requirements),
+not a general SCIM requirement. The limiter counts across the whole window
+rather than enforcing a per-second cap. All Den API replicas share the limit through the SQL database. Redis is
+not required. Requests over the limit receive HTTP `429` with a `Retry-After`
+delay in seconds.
+
+To change the SCIM limit, set `config.auth.scimRateLimitMax` (renders
+`DEN_SCIM_RATE_LIMIT_MAX`):
+
+```yaml
+config:
+  auth:
+    scimRateLimitMax: 2400
+```
+
+Use a whole number from 60 to 6000. A blank or null value uses the default of
+1,500. Every Den API replica must use the same value. Compare `scim_rate_limit_max`
+in each replica's `server listening` log to confirm. This setting does not
+affect sign-in, organization API keys, or the fixed limit for invalid SCIM
+credentials.
+
 Den API also protects External MCP connection URLs with an SSRF guard. On a
 hosted multi-tenant deployment, someone who can add an MCP connection could
 otherwise make Den fetch localhost, private-network services, or cloud metadata
@@ -1138,6 +1483,29 @@ config:
 This disables SSRF protection for external MCP connection URLs. Enable it only
 on a deployment where Den's network position and the set of people who can add
 MCP connections are both trusted.
+
+### Config import secrets from environment variables
+
+An imported config file can ask Den API to fill a secret from one of its own
+environment variables (`{ "$secret": "…", "env": "OPENWORK_IMPORT_ANTHROPIC_KEY" }`). Only variables
+whose names start with `OPENWORK_IMPORT_` can ever be read, and none is allowed
+until you list them, by exact name or with a trailing `*` prefix that itself
+starts with `OPENWORK_IMPORT_`:
+
+```yaml
+denApi:
+  env:
+    DEN_CONFIG_BLOB_SECRET_ENV_ALLOWLIST: "OPENWORK_IMPORT_*"
+```
+
+Provide the variables themselves to the Den API container as well (from a
+Secret you manage; `denApi.env` writes plain values into the pod spec, so keep
+it for test keys). Entries outside the `OPENWORK_IMPORT_` namespace (an exact
+name such as `DATABASE_URL`, a bare `*`, or a prefix such as `D*` or
+`OPENWORK_*`) are ignored and logged as a warning when Den API starts. Den API's
+own settings (`DATABASE_*`, `DEN_*`, `BETTER_AUTH_*` and other credentials it
+reads) are refused even if listed, so they can never be read this way. Cloud
+deployments ignore the allowlist.
 
 ## Migrations
 
@@ -1182,7 +1550,65 @@ migrations:
     - /app/ee/packages/den-db/dist/scripts/bootstrap.js
 ```
 
-The default hook executes the precompiled Den DB bootstrap runner already built into the Den API image. On a completely empty database it applies the build-time current-schema SQL snapshot, records the committed migrations as the baseline, then runs pending migrations with Drizzle ORM. On an existing schema without a Drizzle ledger, it records the baseline before migrating.
+The default hook runs the compiled bootstrap from the Den API image. On an
+empty database it applies the current schema and baselines the migration ledger.
+On an existing schema without a ledger it refuses to guess its migration history.
+
+### MySQL character set and legacy upgrades
+
+For a new Den database, use `utf8mb4`. Bootstrap keeps the database's existing
+`utf8mb4` collation, including MySQL 8.4's `utf8mb4_0900_ai_ci`. If an empty
+database has a legacy default, bootstrap changes it to `utf8mb4_unicode_ci`
+before creating tables. If the migration account cannot change the default,
+ask the DBA to do so before retrying. The snapshot and future migrations both
+inherit the database default. For example:
+
+```sql
+CREATE DATABASE openwork CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+```
+
+If you provision MySQL with the Bitnami chart, set these values on the **MySQL
+release**, not the OpenWork release:
+
+```yaml
+primary:
+  extraFlags: "--character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci"
+secondary:
+  extraFlags: "--character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci"
+```
+
+Server flags do not convert an existing database or change its saved defaults.
+
+For a legacy or partially converted Den database, schedule downtime and verify a
+restorable backup. Before `helm upgrade`, fence all writers: scale down the old
+Den API and other writer workloads in a separate step, stop import and external
+writers, and prevent controllers from bringing them back. Setting replicas to
+zero in the same upgrade is too late: the pre-upgrade Job runs before Helm
+updates the Deployment.
+
+Only after verifying the fence, run the upgrade with
+`--set migrations.writersStoppedForUtf8mb4=true`. This flag acknowledges the
+external fence; it does not stop any writers. Bootstrap checks the acknowledgement
+before pending migrations. Keep old writers fenced until the Job succeeds and
+only the upgraded workloads can write.
+
+Charset conversion preserves stored text by default. Use that default for
+upgrades from versions that never folded text, such as v0.18.76. If you have
+confirmed that matching pairs should be decoded, also set
+`--set migrations.decodeFoldedUtf8mb4=true`. Both conversion modes create a
+marker that blocks Den startup until the Job finishes. A retry resumes the
+recorded mode without the decode flag and still requires writers to be stopped.
+If the Job reports `concurrent_writer_detected`, verify
+the fence before rerunning. Do not remove the marker manually. Helm rollback
+does not undo database changes; use the verified backup if you need to restore
+pre-upgrade data. Reset both flags to `false` after maintenance, including when
+reusing release values.
+
+**Databases already converted on v0.18.79:** all seven target columns may report
+`utf8mb4` while still containing folded text. If that history is possible,
+check a restored copy before opting in to decoding: folded pairs can look
+identical to literal private-use characters. See the
+[Den DB supplementary text notes](../../../ee/packages/den-db/README.md#supplementary-text-on-self-hosted-mysql).
 
 ### First install on a cold cluster
 
@@ -1285,6 +1711,147 @@ the browser only talks to Den. Use a shared read-only PVC when
 consumed in MySQL, so the guided flow is safe when preview and acceptance land
 on different API replicas.
 
+## Gateway API (`HTTPRoute`)
+
+The chart renders `gateway.networking.k8s.io/v1` HTTPRoutes. The cluster
+operator installs the Gateway API CRDs and controller, and owns the Gateway,
+its listeners, TLS certificates, and `allowedRoutes` policy. If the Gateway is
+in another namespace, set `parentRefs[].namespace` and allow routes from the
+release namespace on the listener. TLS is configured on the Gateway, not the
+HTTPRoute. For step-by-step Envoy Gateway setup, see
+[How to expose OpenWork EE with Envoy Gateway](../../../docs/kubernetes-gateway-api-envoy.md)
+and the [example values](examples/values.gateway-api-envoy.yaml).
+
+Use `httpRoute.enabled: true` for Den Web and Den API. Den Web is on by default
+when that switch is set, and at least one Den route must be enabled. Use
+`inference.httpRoute.enabled: true` for AI Gateway and
+`workbot.httpRoute.enabled: true` for Workbot. Each is an independent opt-in
+that works with `httpRoute.enabled: false` and requires its backing Service to
+be enabled separately. AI Gateway uses the same enablement and Service port
+as the installed Gateway, including `gateway` overrides to legacy `inference`
+settings. Workbot requires `workbot.enabled: true` and uses port `3020`.
+
+**Single origin:** Attach Den Web to the HTTPS listener. Den Web handles the
+public origin, so no direct public Den API route is needed.
+
+```yaml
+httpRoute:
+  enabled: true
+  parentRefs:
+    - name: public
+      namespace: gateway-system
+      sectionName: https
+  web:
+    enabled: true
+    hostnames: [openwork.example.com]
+  api:
+    enabled: false
+```
+
+**Split origins:** Enable both routes with distinct hostnames. This example
+shows optional timeouts and an additional Web rule for health requests.
+
+```yaml
+httpRoute:
+  enabled: true
+  parentRefs:
+    - name: public
+      namespace: gateway-system
+      sectionName: https
+  web:
+    enabled: true
+    hostnames: [openwork.example.com]
+    extraRules:
+      - matches:
+          - path: {type: Exact, value: /api/health}
+        timeouts: {request: 5s}
+  api:
+    enabled: true
+    hostnames: [api.openwork.example.com]
+    timeouts: {request: 5m, backendRequest: 4m30s}
+```
+
+**All four services:** This example uses the standard installation profile
+and attaches all four routes to a shared HTTPS listener. Provision the
+referenced Secrets and replace the example model alias with one configured in
+AI Gateway. See [chart-managed companions](companions.md) for runner storage
+and Secret requirements.
+
+```yaml
+installationProfile: standard
+secret:
+  create: false
+  existingSecret: openwork-runtime
+config:
+  tenancy:
+    ownerEmails: owner@example.com
+  public:
+    webOrigin: https://openwork.example.com
+    apiOrigin: https://api.openwork.example.com
+    gatewayPublicBaseUrl: https://models.example.com
+httpRoute:
+  enabled: true
+  parentRefs:
+    - name: public
+      namespace: gateway-system
+      sectionName: https
+  web:
+    hostnames: [openwork.example.com]
+  api:
+    enabled: true
+    hostnames: [api.openwork.example.com]
+inference:
+  httpRoute:
+    enabled: true
+    hostnames: [models.example.com]
+    timeouts: {request: 10m, backendRequest: 9m30s}
+headlessRunner:
+  enabled: true
+  persistence:
+    enabled: true
+  model:
+    protocol: openai
+    alias: gwm_00000000000000000000000000_00000000000000000000000001_00000000000000000000000002
+  secret:
+    existingSecret: openwork-runner
+workbot:
+  enabled: true
+  publicUrl: https://bot.example.com
+  secret:
+    existingSecret: openwork-workbot
+  httpRoute:
+    enabled: true
+    hostnames: [bot.example.com]
+    timeouts: {request: 0s, backendRequest: 0s}
+```
+
+All routes inherit `httpRoute.parentRefs` when their own `parentRefs` is omitted
+or empty, even if the Den switch `httpRoute.enabled` is false. A non-empty
+`parentRefs` under `httpRoute.web`, `httpRoute.api`, `inference.httpRoute`, or
+`workbot.httpRoute` replaces the shared list for that route.
+
+Set hostnames explicitly on each enabled route and align them with application
+origins. Each enabled route takes 1 to 16 explicit DNS hostnames, with no fallback
+from `config.public.*` and no empty-list listener-wildcard mode.
+Routing does not set `config.public.webOrigin`, `config.public.apiOrigin`,
+`config.public.gatewayPublicBaseUrl`, or `workbot.publicUrl`. The primary rule
+defaults to `PathPrefix: /`, and extra rules use the same chart-managed Service.
+The chart rejects identical matches for a shared hostname on overlapping Gateway
+listeners. Use distinct hosts or paths if sharing a listener.
+
+The chart does not set timeout defaults. Set AI Gateway timeouts to accommodate
+streaming responses. Workbot uses server-sent events (SSE). The `0s` settings
+above request no per-route request or backend timeout for that stream. Verify
+how your controller handles filters and timeouts, and check idle timeouts and
+response buffering on every proxy in the path.
+
+**Run alongside Ingress:** `ingress.enabled`, `inference.ingress.enabled`, and
+`workbot.ingress.enabled` can stay on alongside their respective HTTPRoutes.
+Check the HTTPRoute parent status for `Accepted=True` and `ResolvedRefs=True`.
+Test application traffic, streaming, and TLS through the Gateway before switching
+DNS. After verifying the cutover, turn off only the Ingress routes you no longer
+need.
+
 ## Health Probes
 
 The chart uses the existing service health endpoints:
@@ -1301,4 +1868,6 @@ Readiness probes use dependency-aware endpoints:
 
 ## Worker Provisioning Recovery
 
-`den-api` periodically reconciles cloud workers that remain in `provisioning` beyond `config.provisioner.reconcileStaleMs`. This lets a replacement pod resume provisioning after a crash. Keep `denApi.replicaCount: 1` unless your worker provider operations are idempotent or you add external leader election.
+When cloud worker provisioning is enabled (`config.provisioner.mode` is not `stub`), `den-api` periodically reconciles cloud workers that remain in `provisioning` beyond `config.provisioner.reconcileStaleMs`. This lets a replacement pod resume provisioning after a crash. Keep `denApi.replicaCount: 1` when cloud worker provisioning is active unless your worker provider operations are idempotent or you add external leader election.
+
+For standard self-hosted Den, AI Gateway, and Workbot deployments without cloud worker provisioning (`config.provisioner.mode: stub`), `denApi.replicaCount` can be greater than `1` once `DATABASE_REDIS_URL` is configured and MySQL `max_connections` has headroom for all replicas plus rolling surge and migration jobs.

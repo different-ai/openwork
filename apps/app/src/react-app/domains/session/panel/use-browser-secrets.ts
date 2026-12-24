@@ -1,0 +1,26 @@
+import { useQuery } from "@tanstack/react-query"
+
+import { desktopBridge } from "@/app/lib/desktop"
+import { isElectronRuntime } from "@/app/lib/runtime-env"
+
+const RETRY_MS = 30_000
+
+export function useBrowserSecretsReport(requested: boolean): boolean {
+  const reported = useQuery({
+    queryKey: ["desktop", "browser-secrets", "enabled", requested],
+    queryFn: () => desktopBridge.browserSecretsSetEnabled(requested),
+    enabled: isElectronRuntime(),
+    retry: false,
+    gcTime: 0,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    refetchInterval: (query) => requested && query.state.data !== true ? RETRY_MS : false,
+    refetchIntervalInBackground: true,
+  })
+  return requested && reported.data === true
+}
+
+export function useBrowserSecretsEnabled(): boolean {
+  return useBrowserSecretsReport(true)
+}

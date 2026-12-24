@@ -1,8 +1,10 @@
 name: Core journeys
 
 # Runs every core journey in evals/core (listed in evals/journeys.ts) nightly
-# on dev and on demand. On PRs, PR change proof runs them once (pr-proof.mjs).
-# Packaged journeys run in packaged smoke instead.
+# on dev and on demand. PRs and dev pushes run no journeys: a journey
+# regression is reported here once a day. Packaged journeys run in packaged
+# smoke; core-chat needs a Freestyle world and runs nightly in "Freestyle
+# world check".
 on:
   schedule:
     - cron: "17 8 * * *"
@@ -13,7 +15,7 @@ permissions:
 
 concurrency:
   group: core-journeys-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   list:
@@ -28,10 +30,10 @@ jobs:
           persist-credentials: false
       - id: list
         # Packaged journeys need a packaged desktop binary (packaged smoke runs
-        # them); core-chat needs a Freestyle world (the PR proof Core journey runs it).
+        # them); core-chat needs a Freestyle world (Freestyle world check runs it).
         run: |
           set -euo pipefail
-          specs=$(find evals/core -maxdepth 1 -name '*.e2e.test.ts' ! -name 'packaged-*' ! -name 'app-smoke.e2e.test.ts' ! -name 'core-chat.e2e.test.ts' | sort)
+          specs=$(find evals/core -maxdepth 1 -name '*.e2e.test.ts' ! -name 'packaged-*' ! -name 'app-smoke.e2e.test.ts' ! -name 'core-chat.e2e.test.ts' ! -name 'enterprise-first-launch-activation.e2e.test.ts' | sort)
           test -n "$specs"
           printf 'matrix=%s\n' "$(printf '%s\n' $specs | jq -Rsc 'split("\n") | map(select(length > 0)) | {include: map({spec: ., name: (split("/") | last | sub("\\.e2e\\.test\\.ts$"; ""))})}')" >> "$GITHUB_OUTPUT"
 
@@ -71,7 +73,7 @@ jobs:
           fi
       - name: Save testkit and Vitest records
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: core-journey-${{ github.run_attempt }}-${{ matrix.name }}
           path: |

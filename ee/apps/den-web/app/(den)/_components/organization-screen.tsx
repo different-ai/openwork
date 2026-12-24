@@ -3,9 +3,10 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { ChevronRight, LogOut, Settings } from "lucide-react";
-import { getErrorMessage, requestJson } from "../_lib/den-flow";
+import { getErrorMessage, getWorkspaceLimitContact, requestJson } from "../_lib/den-flow";
 import { type DenOrgSummary, formatRoleLabel, getJoinOrgRoute, getOnboardingPeopleRoute, getOrgDashboardRoute, parseOrgListPayload } from "../_lib/den-org";
 import { useOrgListWindow } from "../_lib/use-org-list-window";
+import { countLabel, organizationPlanLabel } from "../_lib/plan-display";
 import { useDenFlow } from "../_providers/den-flow-provider";
 
 import { SetupFrame } from "./setup-frame";
@@ -27,6 +28,7 @@ export function OrganizationScreen() {
   const [createdOrg, setCreatedOrg] = useState<{ id: string; slug: string } | null>(null);
   const [createBusy, setCreateBusy] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  const [createErrorContact, setCreateErrorContact] = useState<string | null>(null);
 
   const userDisplayName = useMemo(() => {
     const trimmedName = user?.name?.trim();
@@ -128,6 +130,7 @@ export function OrganizationScreen() {
 
     setCreateBusy(true);
     setCreateError(null);
+    setCreateErrorContact(null);
     try {
       let nextOrg = createdOrg;
       if (!nextOrg) {
@@ -137,6 +140,7 @@ export function OrganizationScreen() {
         });
 
         if (!response.ok) {
+          setCreateErrorContact(getWorkspaceLimitContact(payload));
           throw new Error(getErrorMessage(payload, "Failed to create organization."));
         }
 
@@ -164,7 +168,8 @@ export function OrganizationScreen() {
       <span className="text-[13px] font-medium text-gray-900">Workspace name</span>
       <DenInput value={createName} onChange={(event) => setCreateName(event.target.value)} placeholder="My workspace" minLength={2} maxLength={120} disabled={createBusy || Boolean(createdOrg)} required autoFocus />
     </label>
-    {createError ? <p role="alert" className="text-[13px] text-red-600">{createError}</p> : null}
+    {createError && createErrorContact ? <p role="status" className="text-[13px] text-gray-700">{createError} <a href={createErrorContact} className="font-medium text-gray-900 underline">Contact us</a></p> : null}
+    {createError && !createErrorContact ? <p role="alert" className="text-[13px] text-red-600">{createError}</p> : null}
     <DenButton type="submit" loading={createBusy} disabled={createName.trim().length < 2} className="w-full">Create workspace</DenButton>
     <details className="group">
       <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 rounded-md text-[13px] font-medium text-gray-500 hover:text-gray-900 [&::-webkit-details-marker]:hidden">
@@ -393,7 +398,7 @@ export function OrganizationScreen() {
                         <div className="min-w-0">
                           <h2 className="truncate text-[15px] font-semibold text-gray-950">{org.name}</h2>
                           <p className="mt-1 text-xs text-gray-500">
-                            {org.role === "owner" ? "Creator plan" : "Free plan"} • {formatRoleLabel(org.role)}
+                            {[organizationPlanLabel(org), formatRoleLabel(org.role)].filter(Boolean).join(" • ")}
                           </p>
                         </div>
                         {org.isActive ? (
@@ -437,7 +442,7 @@ export function OrganizationScreen() {
                             <td className="px-6 py-4">
                               <div className="font-medium text-gray-900">{org.name}</div>
                               <div className="mt-1 text-xs text-gray-500">
-                                {org.role === "owner" ? "Creator plan" : "Free plan"} • 1 member
+                                {[organizationPlanLabel(org), countLabel(org.memberCount, "member")].filter(Boolean).join(" • ")}
                               </div>
                             </td>
                             <td className="px-6 py-4">

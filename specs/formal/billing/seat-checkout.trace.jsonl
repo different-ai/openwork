@@ -1,0 +1,11 @@
+{"state":{"invite":"absent","stripeCreated":[],"denSubscription":"none"}}
+{"action":"SaveInvitation","state":{"invite":"pending"}}
+{"action":"CheckTracked","params":["webhook"]}
+{"action":"CheckTracked","params":["sync"]}
+{"action":"StripeCreate","params":["webhook"],"state":{"stripeCreated":["webhook"]}}
+{"action":"WriteStripeQuantity","params":["webhook"],"state":{"stripeQuantity":2}}
+{"action":"WriteDenQuantity","params":["webhook"],"state":{"denSubscription":"webhook","denQuantity":2}}
+{"action":"StripeCreate","params":["sync"],"state":{"stripeCreated":["webhook"]}}
+{"action":"WriteStripeQuantity","params":["sync"],"state":{"stripeQuantity":2}}
+{"action":"WriteDenQuantity","params":["sync"],"state":{"denSubscription":"webhook","denQuantity":2}}
+{"action":"AcceptInvitation","state":{"invite":"accepted","denQuantity":2,"stripeQuantity":2}}

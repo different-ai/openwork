@@ -1,8 +1,16 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import {
+  FEATURE_CATEGORIES,
   FEATURE_KEYS,
   FEATURES,
+  FEATURE_DOCS_BASE_URL,
+  featuresByCategory,
+  featureDocsUrl,
+  featureAvailableOn,
+  featureConfigurableOn,
+  featureGraduatedOn,
+  rolloutCatalogKeys,
   featureKeySchema,
   featureLockEnvName,
   mapFeatures,
@@ -11,21 +19,88 @@ import {
   resolveFeatures,
   RETIRED_FEATURE_KEYS,
   type FeatureContext,
+  type FeatureDefinition,
 } from "@openwork/features"
 
 const base: FeatureContext = { deployment: "cloud", locks: {}, rollouts: {}, overrides: {} }
+const featureDocs = (feature: FeatureDefinition) => feature.docs
 
-test("without stored state, every feature follows its registry default", () => {
+test("without stored state, every feature follows its deployment availability and registry default", () => {
+  for (const deployment of ["cloud", "self_hosted"] as const) {
+    for (const key of FEATURE_KEYS) {
+      const resolved = resolveFeature(key, { ...base, deployment })
+      const available = featureAvailableOn(key, deployment)
+      const graduated = featureGraduatedOn(key, deployment)
+      if (graduated) assert.ok(available, `${deployment}: ${key} must be supported before graduation`)
+      assert.equal(resolved.enabled, graduated || (available && FEATURES[key].default), `${deployment}: ${key}`)
+      assert.equal(resolved.source, available ? "everyone" : "unavailable", `${deployment}: ${key}`)
+      assert.equal(resolved.overrideApplies, available && !graduated, `${deployment}: ${key}`)
+    }
+  }
+})
+
+test("Cloud graduation ignores stale controls while self-hosted keeps its rollout", () => {
+  const graduated = [
+    "artifactWindows", "artifactsCli", "automationHourRuntime",
+    "bedrockGuardrails", "computers", "conversationMentions", "dictationPushToTalk",
+    "endedSandboxNotice", "eventListeners", "gmailThreadRead", "mediaUnderstanding",
+    "notify", "officeVisualReview", "onboardingImprovement", "orgSettingsNavigation",
+    "pluginAgents", "privateValues", "providerAudience", "remoteDesktopDeviceLogin",
+    "remoteSessionLiveSync", "runnerDurableEngine", "slackFileUploads", "slackRichMessages",
+    "ssoModelSignIn", "toolInputSearch", "workbotAdminPane", "workbotLitellmMemberModel",
+    "workbotSettingsPage",
+  ] as const
+  assert.deepEqual(FEATURE_KEYS.filter((key) => featureGraduatedOn(key, "cloud")), graduated)
+  const optIn = new Set<string>([
+    "artifactWindows", "artifactsCli", "conversationMentions",
+    "dictationPushToTalk", "eventListeners", "mediaUnderstanding", "notify",
+    "officeVisualReview", "onboardingImprovement", "orgSettingsNavigation", "pluginAgents",
+    "privateValues", "providerAudience", "runnerDurableEngine", "toolInputSearch",
+    "workbotAdminPane", "workbotSettingsPage",
+  ])
+  for (const key of graduated) {
+    const lock = { [featureLockEnvName(key)]: "false" }
+    assert.equal(parseFeatureEnvironment({ ...lock, DEN_DEPLOYMENT: "cloud" }).locks[key], undefined)
+    assert.equal(parseFeatureEnvironment({ ...lock, DEN_DEPLOYMENT: "self_hosted" }).locks[key], false)
+    assert.equal(featureConfigurableOn(key, "cloud"), false)
+    assert.equal(rolloutCatalogKeys("cloud").includes(key), false)
+    assert.deepEqual(resolveFeature(key, { ...base, locks: { [key]: false }, overrides: { [key]: false },
+      memberOverrides: { [key]: false }, rollouts: { [key]: { enabled: false, killed: true } } }), {
+      key, enabled: true, everyone: true, killed: false, override: null, lock: null, source: "everyone", overrideApplies: false,
+    })
+    const local = { ...base, deployment: "self_hosted" } as const
+    assert.ok(rolloutCatalogKeys(local.deployment).includes(key))
+    assert.equal(resolveFeature(key, local).enabled, !optIn.has(key), key)
+    assert.equal(resolveFeature(key, { ...local, rollouts: { [key]: { enabled: false, killed: false } } }).enabled, false, key)
+    assert.equal(resolveFeature(key, { ...local, overrides: { [key]: false } }).enabled, false, key)
+    assert.equal(resolveFeature(key, { ...local, memberOverrides: { [key]: false } }).enabled, false, key)
+    assert.equal(resolveFeature(key, { ...local, locks: { [key]: false }, overrides: { [key]: true } }).enabled, false, key)
+    assert.equal(resolveFeature(key, { ...local, memberOverrides: { [key]: true } }).enabled, true)
+    assert.equal(resolveFeature(key, { ...local, locks: { [key]: true }, rollouts: { [key]: { enabled: true, killed: true } } }).enabled, false)
+  }
+})
+
+test("features by category keeps category order and lists every feature once", () => {
+  const groups = featuresByCategory()
+  assert.deepEqual(groups.map((group) => group.category), Object.keys(FEATURE_CATEGORIES).filter((category) => groups.some((group) => group.category === category)))
+  assert.deepEqual(groups.flatMap((group) => group.keys).sort(), [...FEATURE_KEYS].sort())
+  assert.ok(groups.every((group) => group.keys.length > 0))
+})
+
+test("feature docs resolve to internal docs in the repo or no link", () => {
   for (const key of FEATURE_KEYS) {
-    const resolved = resolveFeature(key, base)
-    assert.equal(resolved.enabled, FEATURES[key].default)
-    assert.equal(resolved.source, "everyone")
-    assert.equal(resolved.overrideApplies, true)
+    const docs = featureDocs(FEATURES[key])
+    if (docs === undefined) {
+      assert.equal(featureDocsUrl(key), null)
+    } else {
+      assert.ok(docs.startsWith("docs/") && !docs.startsWith("docs/../"), key)
+      assert.equal(featureDocsUrl(key), `${FEATURE_DOCS_BASE_URL}${docs}`)
+    }
   }
 })
 
 test("precedence: unavailable, kill switch, lock, override, everyone", () => {
-  const key = "liveProviderSync"
+  const key = "browserDemonstrations"
   assert.equal(resolveFeature(key, { ...base, rollouts: { [key]: { enabled: true, killed: false } } }).enabled, true)
   const overridden = resolveFeature(key, { ...base, overrides: { [key]: true } })
   assert.equal(overridden.enabled, true)
@@ -38,7 +113,7 @@ test("precedence: unavailable, kill switch, lock, override, everyone", () => {
 })
 
 test("an organization override can turn a feature off while it is on for everyone", () => {
-  const key = "liveProviderSync"
+  const key = "browserDemonstrations"
   const resolved = resolveFeature(key, { ...base, rollouts: { [key]: { enabled: true, killed: false } }, overrides: { [key]: false } })
   assert.equal(resolved.everyone, true)
   assert.equal(resolved.enabled, false)
@@ -53,8 +128,7 @@ test("mapFeatures and the key schema cover exactly the registry", () => {
   assert.deepEqual(Object.keys(resolveFeatures(base)).sort(), [...FEATURE_KEYS].sort())
 })
 
-test("managed deployments stays opt-in and cloud-only after folding GCP and agent tools", () => {
-  assert.equal(resolveFeature("managedDeployments", base).enabled, false)
+test("managed deployments stays cloud-only even when every control enables it", () => {
   const selfHosted = resolveFeature("managedDeployments", {
     ...base,
     deployment: "self_hosted",
@@ -64,46 +138,33 @@ test("managed deployments stays opt-in and cloud-only after folding GCP and agen
   })
   assert.equal(selfHosted.enabled, false)
   assert.equal(selfHosted.source, "unavailable")
-  assert.equal(featureKeySchema.safeParse("managedDeploymentsGcp").success, false)
-  assert.equal(featureKeySchema.safeParse("managedDeploymentsMcp").success, false)
-  const legacyLocks = parseFeatureEnvironment({
-    DEN_DEPLOYMENT: "cloud",
-    DEN_FEATURE_MANAGED_DEPLOYMENTS_GCP: "true",
-    DEN_FEATURE_MANAGED_DEPLOYMENTS_MCP: "true",
-  })
-  assert.deepEqual(legacyLocks.locks, {})
-  assert.equal(resolveFeature("managedDeployments", { ...base, locks: legacyLocks.locks }).enabled, false)
 })
 
-test("retired GA locks cannot disable models, skills, permissions or team membership caching", () => {
-  const parsed = parseFeatureEnvironment({
-    DEN_FEATURE_ORG_DEFAULT_MODEL: "false",
-    DEN_FEATURE_MODEL_REMOVAL_RECOVERY: "false",
-    DEN_FEATURE_LAST_TURN_MODEL_FOOTER: "false",
-    DEN_FEATURE_NATIVE_CLOUD_SKILLS: "false",
-    DEN_FEATURE_MCP_SKILLS_EXTENSION: "false",
-    DEN_FEATURE_PERMISSIONS: "false",
-    DEN_FEATURE_TEAM_MEMBERSHIP_CACHE: "false",
-  })
-  assert.equal(parsed.deployment, "self_hosted")
-  assert.deepEqual(parsed.locks, {})
-  assert.equal(parsed.problems.length, 7)
-  assert.ok(parsed.problems.every((problem) => !problem.fatal && problem.message.includes("ignored")))
-})
-
-test("service readiness is retired: no key, and an old operator lock is ignored with a warning", () => {
-  assert.equal(featureKeySchema.safeParse("serviceReadiness").success, false)
-  const parsed = parseFeatureEnvironment({ DEN_FEATURE_SERVICE_READINESS: "false" })
-  assert.deepEqual(parsed.locks, {})
-  assert.equal(parsed.problems.length, 1)
-  assert.ok(parsed.problems.every((problem) => !problem.fatal && problem.message.includes("ignored")))
+test("unfinished rollouts honor explicit overrides and kill switches", () => {
+  const parents = ["browserDemonstrations"] satisfies Array<keyof typeof FEATURES>
+  for (const key of parents) {
+    for (const deployment of ["cloud", "self_hosted"] satisfies Array<FeatureContext["deployment"]>) {
+      const context = { ...base, deployment }
+      assert.equal(resolveFeature(key, { ...context, overrides: { [key]: true } }).enabled, true)
+      assert.equal(resolveFeature(key, {
+        ...context,
+        overrides: { [key]: true },
+        rollouts: { [key]: { enabled: true, killed: true } },
+      }).enabled, false)
+      assert.equal(resolveFeature(key, {
+        ...context,
+        overrides: { [key]: true },
+        memberOverrides: { [key]: false },
+      }).enabled, false)
+    }
+  }
 })
 
 test("every key maps to a unique DEN_FEATURE_ name", () => {
   const names = FEATURE_KEYS.map(featureLockEnvName)
   for (const name of names) assert.match(name, /^DEN_FEATURE_[A-Z0-9]+(?:_[A-Z0-9]+)*$/)
   assert.equal(new Set(names).size, names.length)
-  assert.equal(featureLockEnvName("liveProviderSync"), "DEN_FEATURE_LIVE_PROVIDER_SYNC")
+  assert.equal(featureLockEnvName("browserDemonstrations"), "DEN_FEATURE_BROWSER_DEMONSTRATIONS")
 })
 
 test("environment: self_hosted by default, strict values, unknown keys warn", () => {
@@ -114,52 +175,38 @@ test("environment: self_hosted by default, strict values, unknown keys warn", ()
 
   const parsed = parseFeatureEnvironment({
     DEN_DEPLOYMENT: "cloud",
-    DEN_FEATURE_WORKBOT_DOCUMENTS: "true",
-    DEN_FEATURE_LIVE_PROVIDER_SYNC: "false",
+    DEN_FEATURE_ENDED_SANDBOX_NOTICE: "true",
+    DEN_FEATURE_BROWSER_DEMONSTRATIONS: "false",
     DEN_FEATURE_WORKBOT: "false",
     DEN_FEATURE_PERMISSIONS: "false",
     DEN_FEATURE_ORG_MANAGED_DASHBOARDS: "",
     DEN_FEATURE_NOT_A_THING: "true",
   })
   assert.equal(parsed.deployment, "cloud")
-  assert.deepEqual(parsed.locks, { workbotDocuments: true, liveProviderSync: false })
+  assert.deepEqual(parsed.locks, { browserDemonstrations: false })
   assert.deepEqual(parsed.problems.map((problem) => [problem.variable, problem.fatal]), [["DEN_FEATURE_WORKBOT", false], ["DEN_FEATURE_PERMISSIONS", false], ["DEN_FEATURE_NOT_A_THING", false]])
 
-  const fatal = parseFeatureEnvironment({ DEN_DEPLOYMENT: "prod", DEN_FEATURE_LIVE_PROVIDER_SYNC: "yes" })
-  assert.deepEqual(fatal.problems.map((problem) => [problem.variable, problem.fatal]), [["DEN_DEPLOYMENT", true], ["DEN_FEATURE_LIVE_PROVIDER_SYNC", true]])
+  const fatal = parseFeatureEnvironment({ DEN_DEPLOYMENT: "prod", DEN_FEATURE_BROWSER_DEMONSTRATIONS: "yes" })
+  assert.deepEqual(fatal.problems.map((problem) => [problem.variable, problem.fatal]), [["DEN_DEPLOYMENT", true], ["DEN_FEATURE_BROWSER_DEMONSTRATIONS", true]])
 })
 
-test("connection presentation is retired and old operator locks are ignored", () => {
-  assert.equal(featureKeySchema.safeParse("offlineRecovery").success, false)
-  for (const value of ["true", "false"]) {
-    const parsed = parseFeatureEnvironment({ DEN_FEATURE_OFFLINE_RECOVERY: value })
-    assert.deepEqual(parsed.locks, {})
-    assert.equal(parsed.problems.length, 1)
-    assert.ok(parsed.problems.every((problem) => !problem.fatal && problem.message.includes("ignored")))
-  }
+test("member overrides inherit by default and take priority over organization and everyone", () => {
+  const key = "browserDemonstrations"
+  const context: FeatureContext = { ...base, overrides: { [key]: false }, memberOverrides: { [key]: true } }
+  assert.equal(resolveFeature(key, context).enabled, true)
+  assert.equal(resolveFeature(key, context).source, "member")
+  assert.equal(resolveFeature(key, { ...context, memberOverrides: {} }).enabled, false)
+  assert.equal(resolveFeature(key, { ...base, overrides: { [key]: true }, memberOverrides: { [key]: false } }).enabled, false)
+  // Other features and organization-only reads are unaffected.
+  assert.equal(resolveFeature(key, { ...base, overrides: context.overrides }).enabled, false)
+  assert.equal(resolveFeature("managedDeployments", context).enabled, resolveFeature("managedDeployments", base).enabled)
 })
 
-test("fourth pass: graduated, folded and removed keys are retired and their old locks are ignored", () => {
-  for (const key of ["cloudAgentGateway", "secureSecretFields", "slackAssistant", "workbotFirstRun", "workbotInlineConnect", "headlessSessionIndex", "workbotGuidedNavigation", "engineV2Upgrade", "headlessStepTurns", "workbotTeamLinks", "remoteSessionEvents", "modelsAnalyticsUi", "taskAnalyticsUi"]) {
-    assert.equal(featureKeySchema.safeParse(key).success, false, `${key} is retired`)
-  }
-  const parsed = parseFeatureEnvironment({ DEN_FEATURE_SLACK_ASSISTANT: "false", DEN_FEATURE_HEADLESS_STEP_TURNS: "true", DEN_FEATURE_REMOTE_SESSION_EVENTS: "true" })
-  assert.deepEqual(parsed.locks, {})
-  assert.equal(parsed.problems.length, 3)
-  assert.ok(parsed.problems.every((problem) => !problem.fatal && problem.message.includes("ignored")))
-})
-
-
-test("retired headless GA locks cannot disable durable turns or session cells", () => {
-  const parsed = parseFeatureEnvironment({
-    DEN_FEATURE_HEADLESS_DURABLE_TURNS: "false",
-    DEN_FEATURE_HEADLESS_SESSION_CELLS: "false",
-  })
-  assert.deepEqual(parsed.locks, {})
-  assert.equal(parsed.problems.length, 2)
-  assert.ok(parsed.problems.every((problem) => !problem.fatal && problem.message.includes("ignored")))
-  for (const key of ["headlessDurableTurns", "headlessSessionCells"]) {
-    assert.equal(featureKeySchema.safeParse(key).success, false)
-    assert.equal(Object.hasOwn(resolveFeatures(base), key), false)
-  }
+test("member overrides cannot bypass deployment restrictions, operator locks or the kill switch", () => {
+  const key = "browserDemonstrations"
+  const context: FeatureContext = { ...base, memberOverrides: { [key]: true } }
+  assert.equal(resolveFeature(key, { ...context, locks: { [key]: false } }).source, "lock")
+  assert.equal(resolveFeature(key, { ...context, locks: { [key]: false } }).enabled, false)
+  assert.equal(resolveFeature(key, { ...context, rollouts: { [key]: { enabled: true, killed: true } } }).enabled, false)
+  assert.equal(resolveFeature("managedDeployments", { ...base, deployment: "self_hosted", memberOverrides: { managedDeployments: true } }).enabled, false)
 })

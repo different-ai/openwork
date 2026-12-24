@@ -3,53 +3,61 @@ import { create } from "zustand"
 import type { ComputerRequest } from "@openwork/types/desktop-ipc"
 
 import { desktopBridge } from "@/app/lib/desktop"
+import { useBrowserSecretsEnabled } from "../panel/use-browser-secrets"
 import { isActiveWorkSessionStatus } from "../sidebar/utils"
 
 type ComputerStore = {
-  /** Chats whose agent is waiting for computer use: setup or the person's allowance. */
   requests: Record<string, ComputerRequest>
-  /** The chat whose setup checklist is open, from the header or an in-chat card. */
-  setupSessionId: string | null
+  continued: Record<string, number>
+  privateInputCleared: Record<string, number>
+  privateValueRevision: Record<string, number>
   setRequest: (sessionId: string, request: ComputerRequest | null) => void
-  openSetup: (sessionId: string) => void
-  closeSetup: () => void
+  markContinued: (sessionId: string) => void
+  clearPrivateInput: (sessionId: string) => void
 }
 
 export const useComputerStore = create<ComputerStore>((set) => ({
   requests: {},
-  setupSessionId: null,
+  continued: {},
+  privateInputCleared: {},
+  privateValueRevision: {},
   setRequest: (sessionId, request) => set((state) => {
     const requests = { ...state.requests }
     if (request) requests[sessionId] = request
     else delete requests[sessionId]
     return { requests }
   }),
-  openSetup: (sessionId) => set({ setupSessionId: sessionId }),
-  closeSetup: () => set({ setupSessionId: null }),
+  markContinued: (sessionId) => set((state) => ({ continued: { ...state.continued, [sessionId]: (state.continued[sessionId] ?? 0) + 1 } })),
+  clearPrivateInput: (sessionId) => set((state) => ({ privateInputCleared: { ...state.privateInputCleared, [sessionId]: (state.privateInputCleared[sessionId] ?? 0) + 1 } })),
 }))
+
+export function clearPrivateInput(sessionId: string) {
+  useComputerStore.getState().clearPrivateInput(sessionId)
+}
+
+export const usePrivateInputCleared = (sessionId: string) => useComputerStore((state) => state.privateInputCleared[sessionId] ?? 0)
 
 export const useComputerRequest = (sessionId: string | null | undefined) =>
   useComputerStore((state) => sessionId ? state.requests[sessionId] ?? null : null)
 
-/**
- * Connects the desktop's computer broker to the chat, once per window: reports
- * the `computerUse` and `remoteComputers` features, keeps in-chat requests current, and
- * hands the Mac back as soon as a chat's turn ends (the broker also releases
- * idle sessions on its own; this only makes it immediate).
- */
-export function useComputerBridge(statusById: Record<string, string>, enabled: boolean, remote: boolean) {
+export function ComputerBridge() {
   useEffect(() => {
-    void desktopBridge.computerSetRemoteEnabled(enabled && remote).catch(() => {})
-  }, [enabled, remote])
+    void desktopBridge.computerSetRemoteEnabled(true).catch(() => {})
+  }, [])
+  useBrowserSecretsEnabled()
 
   useEffect(() => {
-    void desktopBridge.computerSetFeatureEnabled(enabled).catch(() => {})
-    if (!enabled) return
-    return window.__OPENWORK_ELECTRON__?.computer?.onRequest?.(({ sessionId, request }) => {
-      useComputerStore.getState().setRequest(sessionId, request)
-    })
-  }, [enabled])
+    const computer = window.__OPENWORK_ELECTRON__?.computer
+    const stopRequests = computer?.onRequest?.(({ sessionId, request }) => useComputerStore.getState().setRequest(sessionId, request))
+    const stopPrivateValues = computer?.onPrivateValues?.(({ sessionId }) => useComputerStore.setState(({ privateValueRevision }) => ({
+      privateValueRevision: { ...privateValueRevision, [sessionId]: (privateValueRevision[sessionId] ?? 0) + 1 },
+    })))
+    return () => { stopRequests?.(); stopPrivateValues?.() }
+  }, [])
+  return null
+}
 
+export function useComputerEndTurn(statusById: Record<string, string>, enabled: boolean) {
   const previous = useRef<Record<string, string>>({})
   useEffect(() => {
     const before = previous.current

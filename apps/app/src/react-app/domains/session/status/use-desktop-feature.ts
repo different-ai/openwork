@@ -1,36 +1,22 @@
-import { useMemo } from "react"
-import { useQuery } from "@tanstack/react-query"
-
-import { createDenClient, readDenSettings } from "@/app/lib/den"
 import { useDenAuth } from "@/react-app/domains/cloud/den-auth-provider"
 import { useOrgFeatureState } from "@/react-app/domains/cloud/use-org-feature"
 import { useAutomationsDenContext } from "@/react-app/domains/automations/use-automations"
+import { useDeploymentFeatures } from "@/react-app/domains/session/status/use-deployment-feature"
 
-const FEATURE_STALE_MS = 30_000
+export function useCloudChatAccess(scope: string | null) {
+  const context = useAutomationsDenContext()
+  const identity = useDenAuth().verifiedIdentity
+  const active = !!scope && context.ready && identity?.organizationId === context.organizationId
+  const flag = useOrgFeatureState("cloudChats", { active, memberScope: scope ?? undefined })
+  return { ...context, enabled: active && flag.resolved && flag.enabled, checking: active && flag.isLoading }
+}
 
-type DesktopFeatureKey = "computerUse" | "browserFloatingView" | "remoteComputers" | "browserPhonePasskeys"
+type DesktopFeatureKey = "browserAddressSearch" | "chatAndProjects" | "onboardingImprovement" | "providerAudience" | "compactChatActivity" | "inlineQuestionFlow" | "remoteSessionLiveSync" | "parentSideChats" | "conversationMentions" | "dictationPushToTalk" | "assistantProseClipboard" | "composerPasteLinks" | "unifiedFileActions" | "browserMemorySaver" | "idleBrowserThrottling" | "browserPhonePasskeys" | "officeVisualReview" | "computers"
 
-/**
- * Reads one desktop feature from the registry. Signed in, it follows the
- * active organization through the shared org-feature hook; signed out, the
- * deployment switch (`GET /v1/features`). Unreachable or missing means off.
- */
 export function useDesktopFeature(key: DesktopFeatureKey): boolean {
   const denAuth = useDenAuth()
   const context = useAutomationsDenContext()
-  const baseUrl = readDenSettings().baseUrl
-  const deploymentClient = useMemo(() => createDenClient({ baseUrl }), [baseUrl])
-  // Not desktopOnly: the web app shows the cloud computer from these flags too.
   const organization = useOrgFeatureState(key)
-  const deployment = useQuery({
-    queryKey: ["den", "deployment-features", baseUrl],
-    queryFn: () => deploymentClient.getDeploymentFeatures(),
-    enabled: !context.ready && denAuth.status === "signed_out",
-    staleTime: FEATURE_STALE_MS,
-    refetchInterval: FEATURE_STALE_MS,
-    refetchIntervalInBackground: true,
-    retry: false,
-    select: (features) => features[key] === true,
-  })
+  const deployment = useDeploymentFeatures((features) => features[key] === true, !context.ready && denAuth.status === "signed_out")
   return context.ready ? organization.enabled : denAuth.status === "signed_out" && !deployment.isError && deployment.data === true
 }

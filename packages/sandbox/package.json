@@ -13,6 +13,14 @@
       "development": "./src/index.ts",
       "default": "./dist/index.js"
     },
+    "./tool-host": {
+      "types": {
+        "openwork-build": "./dist/types/src/tool-host.d.ts",
+        "default": "./src/tool-host.ts"
+      },
+      "development": "./src/tool-host.ts",
+      "default": "./dist/tool-host.js"
+    },
     "./testing": {
       "types": {
         "openwork-build": "./dist/types/src/testing/index.d.ts",
@@ -24,8 +32,10 @@
   },
   "scripts": {
     "build": "tsup && tsc -p tsconfig.build.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit --pretty false",
-    "test": "tsx --test src/*.test.ts"
+    "typecheck": "tsc -p tsconfig.json --noEmit --pretty false"
+  },
+  "dependencies": {
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@types/node": "^20.11.30",

@@ -13,10 +13,14 @@ import {
 } from "@openwork/types/den/gateway-usage-limits"
 import { describeRoute } from "hono-openapi"
 import { jsonResponse } from "../../openapi.js"
+import { and, eq } from "@openwork-ee/den-db/drizzle"
+import { GatewayCredentialSetTable, GatewayProviderTable, GatewayUsagePolicyTable } from "@openwork-ee/den-db/schema"
+import { isLiteLlmProviderId, isTrueFoundryProviderId, trueFoundryBudgetAuthority, trueFoundryTracksUsageCosts } from "@openwork-ee/gateway-catalog"
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
 import type { Context, Hono, MiddlewareHandler } from "hono"
 import { z } from "zod"
 import { db } from "../../db.js"
+import { readMemberExternalBudgets } from "./gateway-usage.js"
 import { gatewayManagementUnavailable } from "../../gateway-deployment.js"
 import {
   jsonValidator,
@@ -32,8 +36,10 @@ import {
 } from "./shared.js"
 
 const responseError = z.object({ error: z.string(), message: z.string().optional() })
-const route = (summary: string, schema: z.ZodType) =>
+const route = (summary: string, schema: z.ZodType, metadata: { "x-mcp"?: true } = {}) =>
   describeRoute({
+    "x-mcp": false,
+    ...metadata,
     tags: ["Gateway Usage Limits"],
     summary,
     security: [{ denApiKey: [] }, { bearerAuth: [] }],
@@ -125,13 +131,45 @@ const limitsPermission = (
 
 const viewLimits = limitsPermission("gateway_limits.view")
 const manageLimits = limitsPermission("gateway_limits.manage")
+export async function statusWithExternalBudgets(service: Pick<Service, "getStatus">, scope: GatewayUsageScope, memberId?: GatewayUsageScope["memberId"], readExternal = readMemberExternalBudgets) {
+  const status = await service.getStatus(scope, memberId)
+  try {
+    return { ...status, externalBudgets: await readExternal(scope.organizationId, memberId ?? scope.memberId) }
+  } catch (error) {
+    console.warn("[gateway-usage]", { stage: "external_budget_coverage", code: safeUsageDatabaseCode(error) })
+    return status
+  }
+}
+
+async function requireUsableLimitProvider(scope: GatewayUsageScope, providerId: string | null | undefined) {
+  if (!isDenTypeId("inferenceProvider", providerId)) return
+  const provider = GatewayProviderTable
+  const [row] = await db.$primary.select({ providerId: provider.provider_id, settings: provider.settings }).from(provider)
+    .where(and(eq(provider.id, providerId), eq(provider.organization_id, scope.organizationId), eq(provider.status, "active")))
+  if (!row) return
+  const set = GatewayCredentialSetTable
+  const modes = isLiteLlmProviderId(row.providerId) ? await db.$primary.selectDistinct({ mode: set.credential_mode }).from(set)
+    .where(and(eq(set.gateway_provider_id, providerId), eq(set.status, "active"))) : []
+  if ((isTrueFoundryProviderId(row.providerId) && (trueFoundryBudgetAuthority(row.settings) === "provider" || !trueFoundryTracksUsageCosts(row.settings)))
+    || (modes.length > 0 && modes.every(({ mode }) => mode === "member"))) {
+    throw new GatewayUsageError("openwork_limit_not_applied", 409, "OpenWork limits do not apply to this provider. Choose another provider or change its budget settings.")
+  }
+}
+
+async function limitProviderId(scope: GatewayUsageScope, policyId: string) {
+  const policy = GatewayUsagePolicyTable
+  const [row] = await db.$primary.select({ id: policy.inferenceProviderId }).from(policy)
+    .where(and(eq(policy.id, policyId), eq(policy.organizationId, scope.organizationId)))
+  return row?.id
+}
+
 export function registerOrgGatewayUsageLimitRoutes<T extends { Variables: OrgRouteVariables }>(
   app: Hono<T>,
   service: Service = createGatewayUsageLimits(db),
 ) {
   app.get(
     "/v1/gateway/usage-limit-policies",
-    route("List usage limit policies", z.object({ policies: z.array(policyResponse) })),
+    route("List usage limit policies", z.object({ policies: z.array(policyResponse) }), { "x-mcp": true }),
     orgMemberRoute(),
     available,
     viewLimits,
@@ -144,7 +182,12 @@ export function registerOrgGatewayUsageLimitRoutes<T extends { Variables: OrgRou
     available,
     manageLimits,
     jsonValidator(gatewayUsagePolicyWriteSchema),
-    (c) => respond(c, async () => service.savePolicy(scope(c), c.req.valid("json"))),
+    (c) => respond(c, async () => {
+      const actor = scope(c)
+      const input = c.req.valid("json")
+      await requireUsableLimitProvider(actor, input.providerId)
+      return service.savePolicy(actor, input)
+    }),
   )
   app.patch(
     "/v1/gateway/usage-limit-policies/:policyId",
@@ -157,7 +200,10 @@ export function registerOrgGatewayUsageLimitRoutes<T extends { Variables: OrgRou
     (c) =>
       respond(c, async () => {
         const { revision, ...input } = c.req.valid("json")
-        return service.savePolicy(scope(c), input, c.req.valid("param").policyId, revision)
+        const actor = scope(c)
+        const { policyId } = c.req.valid("param")
+        await requireUsableLimitProvider(actor, input.providerId === undefined ? await limitProviderId(actor, policyId) : input.providerId)
+        return service.savePolicy(actor, input, policyId, revision)
       }),
   )
   app.post(
@@ -233,12 +279,12 @@ export function registerOrgGatewayUsageLimitRoutes<T extends { Variables: OrgRou
     (c) =>
       respond(c, async () => {
         const target = c.req.valid("json")
+        const actor = scope(c)
+        await requireUsableLimitProvider(actor, await limitProviderId(actor, c.req.valid("param").policyId))
         if ("organization" in target)
           return service.assign(scope(c), c.req.valid("param").policyId, { organization: true })
         if ("memberId" in target && isDenTypeId("member", target.memberId))
-          return service.assign(scope(c), c.req.valid("param").policyId, {
-            memberId: target.memberId,
-          })
+          return service.assign(scope(c), c.req.valid("param").policyId, { memberId: target.memberId })
         if ("teamId" in target && isDenTypeId("team", target.teamId))
           return service.assign(scope(c), c.req.valid("param").policyId, { teamId: target.teamId })
         throw new GatewayUsageError("invalid_target", 400, "Invalid assignment target.")
@@ -267,6 +313,7 @@ export function registerOrgGatewayUsageLimitRoutes<T extends { Variables: OrgRou
       z.object({
         members: z.array(z.object({ id: z.string(), name: z.string(), email: z.string() })),
       }),
+      { "x-mcp": true },
     ),
     orgMemberRoute(),
     available,
@@ -276,14 +323,14 @@ export function registerOrgGatewayUsageLimitRoutes<T extends { Variables: OrgRou
   )
   app.get(
     "/v1/gateway/usage-limits/me",
-    route("Read own Gateway usage limits", gatewayUsageStatusSchema),
+    route("Read own Gateway usage limits and external budget coverage", gatewayUsageStatusSchema, { "x-mcp": true }),
     orgMemberRoute(),
     available,
-    (c) => respond(c, async () => service.getStatus(scope(c))),
+    (c) => respond(c, async () => statusWithExternalBudgets(service, scope(c))),
   )
   app.get(
     "/v1/gateway/usage-limits/members/:memberId",
-    route("Inspect member Gateway usage limits", gatewayUsageStatusSchema),
+    route("Inspect member Gateway usage limits and external budget coverage", gatewayUsageStatusSchema),
     orgMemberRoute(),
     available,
     viewLimits,
@@ -293,7 +340,7 @@ export function registerOrgGatewayUsageLimitRoutes<T extends { Variables: OrgRou
         const { memberId } = c.req.valid("param")
         if (!isDenTypeId("member", memberId))
           throw new GatewayUsageError("invalid_member", 400, "Invalid membership ID.")
-        return service.getStatus(scope(c), memberId)
+        return statusWithExternalBudgets(service, scope(c), memberId)
       }),
   )
   app.post(

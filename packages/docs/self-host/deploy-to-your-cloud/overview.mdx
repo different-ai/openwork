@@ -1,9 +1,9 @@
 ---
 title: "Deploy to your cloud"
-description: "Run OpenWork in your AWS, Azure, or Google Cloud account with managed MySQL and either Kubernetes or Cloud Run."
+description: "Run OpenWork in your AWS, Azure, or Google Cloud account with managed MySQL on Kubernetes or beta cloud-native Terraform modules."
 ---
 
-OpenWork's primary private-cloud shape uses the published Helm chart, a managed Kubernetes cluster, and a MySQL-compatible database in your own account. A Google Cloud Run starter is also available for Den Web and Den API. You control the network, DNS, certificates, database, backups, identity provider, and secrets.
+OpenWork's primary private-cloud shape uses the published Helm chart, a managed Kubernetes cluster, and a MySQL-compatible database in your own account. Beta Terraform modules are also available for AWS ECS Fargate, Google Cloud Run, and Azure Container Apps. You control the network, DNS, certificates, database, backups, identity provider, and secrets.
 
 <CardGroup cols={3}>
   <Card title="AWS" icon="cloud" href="/self-host/deploy-to-your-cloud/aws">
@@ -62,7 +62,7 @@ Optional Gateway, Workbot and runner services need separate sizing.
 | Google Cloud Run module | 1 vCPU / 2 GiB | 1 vCPU / 1 GiB | db-g1-small, 1.7 GB memory, 20 GB disk | 1 vCPU / 2 GiB |
 | Azure Container Apps module | 1 vCPU / 2 GiB | 0.5 vCPU / 1 GiB | B_Standard_B1ms, 2 GiB memory, 20 GB disk | 0.5 vCPU / 1 GiB |
 
-The Helm chart sets no default resource requests or limits; set them for your cluster.
+The Helm chart sets no default resource requests or limits. Set them for your cluster, and see [Add Redis and scale Den API on Kubernetes](/self-host/scale-kubernetes) for Redis caching, MySQL connection headroom, and multi-replica setup.
 
 Cloud modules start with one API and one web copy; use two API copies when you
 need service redundancy, with additional compute cost. This alone does not make
@@ -109,7 +109,9 @@ rollout. GCP uses customer-approved Google Cloud Shell and requires a dedicated
 billing-enabled project, public Cloud DNS, and an operator-published immutable
 installer release. Local tests are not a live deployment receipt; the GCP
 rollout must stay off until a real release and approved installation are verified.
-Azure is not supported by the managed installer yet.
+Azure is not supported by the managed installer yet. For the step-by-step
+customer flow, see
+[Install from OpenWork Cloud (Deployments)](/self-host/deploy-to-your-cloud/managed-installer).
 
 A locked installer message is server-side publication/configuration—not a
 request for your cloud keys. Signing in to AWS or Google Cloud on your Mac
@@ -121,7 +123,7 @@ manual deployments below remain independent of the rollout.
 
 Every provider guide uses the same OpenWork boundaries:
 
-- Den web listens on port `3005` and serves the browser experience.
+- Den web listens on port `3005` and serves the OpenWork dashboard.
 - Den API listens on port `8788` and owns authentication, organizations, policy, and control-plane APIs.
 - A MySQL 8-compatible database stores shared control-plane state.
 - The default migration Job is a pre-install/pre-upgrade hook, not an automatic safe rolling schema cutover.
@@ -142,6 +144,11 @@ origin must accept traffic only from those proxies, and the proxies must overwri
 or safely append forwarded headers. This setting interprets the forwarded chain;
 it cannot verify the direct sender. Leave it unset when there is no trusted proxy.
 Keep rate limiting enabled in production.
+
+If Den Web runs on Vercel, its outgoing addresses change, so it cannot be listed
+as a trusted proxy. Set the same `DEN_WEB_CLIENT_IP_SECRET` (32+ characters) on
+Den Web and Den API instead. Den Web then signs the address Vercel saw for each
+person, and Den API accepts only a valid signature less than five minutes old.
 
 Sign-up, sign-in, and verification-code limits are counted per email address
 first, with a much larger allowance per client address. People behind one office
@@ -178,18 +185,21 @@ You need:
 
 To configure Gateway, follow [Enable OpenWork Gateway](/self-host/gateway). This requires the Gateway-capable chart implementation introduced in `0.2.0` or later, matching release images, and an authenticated capability-version-1 response. Gateway is GA for admins in every organization when configured; no platform-admin organization grant or organization API toggle is needed. `GATEWAY_ENABLED` and `deploymentCapabilities.aiGateway` remain installation configuration checks. Neither legacy service enablement nor existing OpenWork Models billing enables the deployment automatically.
 
+For browser chat and Cloud Automations on Kubernetes after AI Gateway is running, follow [Set up Workbot on Kubernetes](/self-host/workbot-kubernetes).
+
 ## Scheduled maintenance jobs
 
-Two maintenance tasks run on a schedule instead of on every request, so busy write paths never queue behind a shared totals row. Other background work (SCIM cleanup, Automations, worker reconciliation, provider token refresh) runs inside Den API or the Gateway and needs no setup.
+Two maintenance tasks run on a schedule instead of on every request, so busy write paths never queue behind a shared totals row. A third, the GitHub connector reconcile, is optional. Other background work (SCIM cleanup, Automations, worker reconciliation, provider token refresh) runs inside Den API or the Gateway and needs no setup.
 
 | Job | What it does | Hosted schedule | Helm values | Endpoint and token |
 | --- | --- | --- | --- | --- |
 | Gateway usage rollup | Folds Gateway request logs older than two days into hourly usage rollups and deletes the folded rows; folds hourly rollups older than 90 days into daily ones. | Hourly, `5 * * * *` | `gateway.retention.*` (off by default) | Gateway `POST /internal/rollups/run`, `GATEWAY_ADMIN_TOKEN` |
 | Audit usage refresh | Recomputes each organization's audit usage totals (retained operations, events, bytes). | Daily | `denApi.auditUsage.*` (off by default, `30 3 * * *`) | Den API `POST /internal/audit/usage/refresh`, `DEN_MAINTENANCE_TOKEN` |
+| GitHub connector reconcile (optional) | Checks GitHub connectors for commits a missed webhook did not sync and queues a resync. Pushes still sync through webhooks without it. | Every 5 minutes, `*/5 * * * *` | `denApi.githubReconcile.*` (off by default) | Den API `POST /internal/github/reconcile/run`, `DEN_MAINTENANCE_TOKEN` |
 
-Both endpoints answer `404` when their token is not configured and `401` for a wrong token. Both are safe to rerun.
+Each endpoint answers `404` when its token is not configured and `401` for a wrong token. All are safe to rerun, and GitHub reconcile runs are safe to overlap.
 
-With Helm, enable each job and its token as described in [Enable OpenWork Gateway](/self-host/gateway#optional-admin-webhook-and-retention) and the chart README's *Audit usage refresh* section. On Cloud Run, ECS Fargate, or Docker Compose, schedule the calls yourself with Cloud Scheduler, EventBridge Scheduler, or host cron, from a network location that can reach the internal service:
+With Helm, enable each job and its token as described in [Enable OpenWork Gateway](/self-host/gateway#optional-admin-webhook-and-retention) and the chart README's *Audit usage refresh* and *GitHub connector reconcile* sections. On Cloud Run, ECS Fargate, or Docker Compose, schedule the calls yourself with Cloud Scheduler, EventBridge Scheduler, or host cron, from a network location that can reach the internal service:
 
 ```sh
 # Hourly, only when Gateway is enabled
@@ -201,6 +211,10 @@ curl -fsS -X POST -H "Authorization: Bearer $GATEWAY_ADMIN_TOKEN" \
 # Daily
 curl -fsS -X POST -H "Authorization: Bearer $DEN_MAINTENANCE_TOKEN" \
   http://<den-api-internal-host>:8788/internal/audit/usage/refresh
+
+# Every 5 minutes, optional
+curl -fsS -X POST -H "Authorization: Bearer $DEN_MAINTENANCE_TOKEN" \
+  http://<den-api-internal-host>:8788/internal/github/reconcile/run
 ```
 
 Without the rollup job, Gateway request logs are never compacted and grow without limit. Without the audit refresh, the audit usage screen keeps showing its last measured totals.

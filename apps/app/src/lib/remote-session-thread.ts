@@ -1,22 +1,19 @@
 import type { DynamicToolUIPart } from "ai"
 
-import { parseRecord } from "@/lib/capability-call"
+import type { RemoteSessionPending } from "@openwork/types/automations"
+import { CLOUD_CHAT_MAX_FILES, cloudChatFileInfoSchema, isDelegatedChatId, type CloudChatFileInfo } from "@openwork/types/den/remote-sessions"
 
-/**
- * A task the agent started on another computer through OpenWork Connect
- * (`remote-session:create`), read from the tool call that started it. Den
- * names a desktop or registered client's task by its commandId and a Cloud
- * task by its sessionId; that ref is what the chat follows.
- */
+import { connectRemoteSessionAction, parseRecord } from "@/lib/capability-call"
+import { parseRemotePending } from "@/lib/remote-session-answers"
+
 export type RemoteThreadRef = { commandId: string } | { sessionId: string }
 
 export type RemoteThreadStart = {
-  /** "command:<id>" or "cloud:<id>": one entry however many rows show it. */
+  cloudChat?: boolean
   key: string
   ref: RemoteThreadRef
   toolCallId: string
   title: string
-  /** The task as the agent sent it, shown until the transcript loads. */
   prompt: string | null
   target: "cloud" | "desktop"
   sessionId: string | null
@@ -34,7 +31,6 @@ function text(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null
 }
 
-/** MCP results arrive as an object, a JSON string, or text content blocks. */
 function toolResult(output: unknown): Record<string, unknown> | null {
   if (Array.isArray(output)) {
     const joined = output.flatMap((item) => isRecord(item) && typeof item.text === "string" ? [item.text] : []).join("")
@@ -48,6 +44,8 @@ function toolResult(output: unknown): Record<string, unknown> | null {
 }
 
 function capabilityCall(part: DynamicToolUIPart): { name: string; body: Record<string, unknown> } | null {
+  const action = connectRemoteSessionAction(part.toolName)
+  if (action) return { name: `remote-session:${action}`, body: parseRecord(part.input) ?? {} }
   if (!part.toolName.endsWith("execute_capability")) return null
   const input = parseRecord(part.input)
   const name = text(input?.name)
@@ -62,7 +60,6 @@ function titleFor(body: Record<string, unknown>, prompt: string | null): string 
   return title.length > TITLE_MAX ? `${title.slice(0, TITLE_MAX - 1)}…` : title
 }
 
-/** When the call that started or followed up on a task began, as the engine recorded it. */
 export function remoteToolCallStartedAt(part: DynamicToolUIPart): number | null {
   const value = part.callProviderMetadata?.openwork?.toolStartedAt
   return typeof value === "number" && Number.isFinite(value) ? value : null
@@ -72,7 +69,6 @@ export function remoteThreadKey(ref: RemoteThreadRef): string {
   return "commandId" in ref ? `command:${ref.commandId}` : `cloud:${ref.sessionId}`
 }
 
-/** The task a finished `remote-session:create` call started, or null for anything else. */
 export function remoteThreadFromToolPart(part: DynamicToolUIPart): RemoteThreadStart | null {
   if (part.state !== "output-available") return null
   const call = capabilityCall(part)
@@ -93,31 +89,241 @@ export function remoteThreadFromToolPart(part: DynamicToolUIPart): RemoteThreadS
     title: titleFor(call.body, prompt),
     prompt,
     target: commandId ? "desktop" : "cloud",
+    ...(!commandId && result.cloudChat === true ? { cloudChat: true } : {}),
     sessionId,
     workspaceId: text(result.workspaceId),
     computerId: text(result.computerId),
   }
 }
 
-/** A follow-up the agent sent to a remote session (`remote-session:send`), which makes it run again. */
-export function remoteThreadFollowUpSessionId(part: DynamicToolUIPart): string | null {
-  if (part.state !== "output-available") return null
-  if (capabilityCall(part)?.name !== "remote-session:send") return null
-  const result = toolResult(part.output)
-  if (!result || typeof result.error === "string") return null
-  return text(result.sessionId)
+export type RemoteThreadActivity = {
+  start: RemoteThreadStart
+  kind: "create" | "interaction" | "observed"
 }
 
-/**
- * The agent's own status checks: `remote-session:status`, or a successful
- * `remote-session:read` of a desktop task's receipt. Reading a transcript
- * is work the person may care about and stays shown.
- */
+function buildThreadStart(input: {
+  toolCallId: string
+  commandId: string | null
+  sessionId: string | null
+  targetCloud: boolean
+  title: string
+  prompt: string | null
+  workspaceId: string | null
+  computerId: string | null
+}): RemoteThreadStart | null {
+  const ref: RemoteThreadRef | null = input.commandId
+    ? { commandId: input.commandId }
+    : input.targetCloud && input.sessionId ? { sessionId: input.sessionId } : null
+  if (!ref) return null
+  return {
+    key: remoteThreadKey(ref),
+    ref,
+    toolCallId: input.toolCallId,
+    title: input.title,
+    prompt: input.prompt,
+    target: input.commandId ? "desktop" : "cloud",
+    ...("sessionId" in ref && isDelegatedChatId(ref.sessionId) ? { cloudChat: true } : {}),
+    sessionId: input.sessionId,
+    workspaceId: input.workspaceId,
+    computerId: input.computerId,
+  }
+}
+
+export function remoteThreadActivitiesFromToolPart(part: DynamicToolUIPart): RemoteThreadActivity[] {
+  if (part.state !== "output-available") return []
+  const created = remoteThreadFromToolPart(part)
+  if (created) return [{ start: created, kind: "create" }]
+  const call = capabilityCall(part)
+  if (!call) return []
+  const result = toolResult(part.output)
+  if (result && typeof result.error === "string") return []
+
+  if (call.name === "remote-session:status") {
+    const found = new Map<string, RemoteThreadActivity>()
+    const resultThreads = Array.isArray(result?.threads) ? result.threads : []
+    const bodyThreads = Array.isArray(call.body.threads) ? call.body.threads : []
+    const inputKindByRef = new Map<string, "desktop" | "cloud">()
+    for (const item of bodyThreads) {
+      if (!isRecord(item)) continue
+      const commandId = text(item.commandId)
+      const sessionId = text(item.sessionId)
+      if (commandId) {
+        inputKindByRef.set(commandId, "desktop")
+        const start = buildThreadStart({
+          toolCallId: part.toolCallId,
+          commandId,
+          sessionId: null,
+          targetCloud: false,
+          title: "Task",
+          prompt: null,
+          workspaceId: null,
+          computerId: null,
+        })
+        if (start) found.set(start.key, { start, kind: "observed" })
+      } else if (sessionId) {
+        inputKindByRef.set(sessionId, "cloud")
+        const start = buildThreadStart({
+          toolCallId: part.toolCallId,
+          commandId: null,
+          sessionId,
+          targetCloud: true,
+          title: "Task",
+          prompt: null,
+          workspaceId: null,
+          computerId: null,
+        })
+        if (start) found.set(start.key, { start, kind: "observed" })
+      }
+    }
+    const unknownRefs = new Set<string>()
+    for (const item of resultThreads) {
+      if (!isRecord(item)) continue
+      const refValue = text(item.ref)
+      if (!refValue) continue
+      const itemError = isRecord(item.error) ? text(item.error.code) : null
+      if (item.state === "error" && (itemError === "unknown_command" || itemError === "unknown_session")) {
+        unknownRefs.add(refValue)
+        continue
+      }
+      const target = item.target === "cloud" || item.target === "desktop" ? item.target : inputKindByRef.get(refValue) ?? null
+      const commandId = target === "desktop" ? refValue : null
+      const sessionId = target === "cloud" ? refValue : text(item.sessionId)
+      const rawTitle = text(item.title)
+      const start = buildThreadStart({
+        toolCallId: part.toolCallId,
+        commandId,
+        sessionId,
+        targetCloud: target === "cloud",
+        title: rawTitle && rawTitle !== "Remote session" ? rawTitle : "Task",
+        prompt: null,
+        workspaceId: text(item.workspaceId),
+        computerId: text(item.computerId),
+      })
+      if (start) found.set(start.key, { start, kind: "observed" })
+    }
+    return [...found.values()].filter((activity) => {
+      const refId = "commandId" in activity.start.ref ? activity.start.ref.commandId : activity.start.ref.sessionId
+      return !unknownRefs.has(refId)
+    })
+  }
+
+  if (call.name === "remote-session:attach" || call.name === "remote-session:send" || call.name === "remote-session:answer" || call.name === "remote-session:read" || call.name === "remote-session:stop") {
+    const commandId = text(result?.commandId) ?? text(call.body.commandId)
+    const sessionId = text(result?.sessionId) ?? text(call.body.sessionId)
+    const targetCloud = result?.target === "cloud"
+    const rawTitle = text(result?.title) ?? text(call.body.title)
+    const title = rawTitle && rawTitle !== "Remote session" ? rawTitle : "Task"
+    const start = buildThreadStart({
+      toolCallId: part.toolCallId,
+      commandId,
+      sessionId,
+      targetCloud,
+      title,
+      prompt: null,
+      workspaceId: text(result?.workspaceId) ?? text(call.body.workspaceId),
+      computerId: text(result?.computerId) ?? text(call.body.computerId),
+    })
+    if (!start) return []
+    const kind = call.name === "remote-session:attach" || call.name === "remote-session:send" || call.name === "remote-session:answer"
+      ? "interaction"
+      : "observed"
+    return [{ start, kind }]
+  }
+
+  return []
+}
+
+export function remoteSessionOutputMatchesCall(call: DynamicToolUIPart, output: unknown): boolean {
+  const parsedCall = capabilityCall(call)
+  if (!parsedCall) return false
+  const result = toolResult(output)
+  if (!result || typeof result.error === "string") return false
+  if (parsedCall.name === "remote-session:create") {
+    return !("requestId" in result) && !("answeredRequestId" in result) && (Boolean(text(result.commandId)) || (result.target === "cloud" && Boolean(text(result.sessionId))))
+  }
+  if (parsedCall.name === "remote-session:attach") {
+    return (result.state === "attached" || result.state === "queued") && Boolean(text(result.commandId))
+  }
+  if (parsedCall.name === "remote-session:send") {
+    return (result.state === "accepted" || result.state === "sent" || typeof result.messageId === "string")
+      && (Boolean(text(result.commandId)) || Boolean(text(result.sessionId)))
+  }
+  if (parsedCall.name === "remote-session:answer") {
+    return result.state === "answered" || typeof result.answeredRequestId === "string"
+  }
+  if (parsedCall.name === "remote-session:status") {
+    return Array.isArray(result.threads)
+  }
+  if (parsedCall.name === "remote-session:read") {
+    return Array.isArray(result.messages) || "session" in result
+  }
+  return false
+}
+
+export function mergeRemoteThreadStart(base: RemoteThreadStart, incoming: RemoteThreadStart): RemoteThreadStart {
+  const title = base.title !== "Task" ? base.title : incoming.title
+  const prompt = !base.prompt
+    ? incoming.prompt
+    : incoming.prompt && incoming.prompt.length > base.prompt.length
+      ? incoming.prompt
+      : base.prompt
+  return {
+    ...base,
+    ...(incoming.cloudChat ? { cloudChat: true } : {}),
+    title,
+    prompt,
+    sessionId: base.sessionId ?? incoming.sessionId,
+    workspaceId: base.workspaceId ?? incoming.workspaceId,
+    computerId: base.computerId ?? incoming.computerId,
+  }
+}
+
+export type RemoteThreadFollowUp = {
+  toolCallId: string
+  commandId: string | null
+  sessionId: string | null
+  sentAt: number | null
+}
+
+export function remoteThreadFollowUpFromToolPart(part: DynamicToolUIPart): RemoteThreadFollowUp | null {
+  if (part.state !== "output-available") return null
+  const call = capabilityCall(part)
+  if (call?.name !== "remote-session:send" && call?.name !== "remote-session:answer") return null
+  const result = toolResult(part.output)
+  if (!result || typeof result.error === "string" || result.state === "pending") return null
+  const commandId = text(result.commandId)
+  const sessionId = text(result.sessionId) ?? text(call.body.sessionId)
+  if (!commandId && !sessionId) return null
+  return { toolCallId: part.toolCallId, commandId, sessionId, sentAt: remoteToolCallStartedAt(part) }
+}
+
+export function remoteFollowUpMatches(followUp: RemoteThreadFollowUp, start: RemoteThreadStart, knownSessionId: string | null): boolean {
+  if (followUp.commandId && start.key === remoteThreadKey({ commandId: followUp.commandId })) return true
+  return followUp.sessionId !== null && (start.sessionId === followUp.sessionId || knownSessionId === followUp.sessionId)
+}
+
 export function isRemoteThreadStatusCheck(part: DynamicToolUIPart): boolean {
   const call = capabilityCall(part)
   if (call?.name === "remote-session:status") return part.state === "output-available"
   return call?.name === "remote-session:read" && part.state === "output-available" && text(call.body.commandId) !== null
 }
+
+export type RemoteTranscriptPart =
+  | { type: "text"; text: string }
+  | { type: "reasoning"; text: string; durationMs: number | null }
+  | {
+    type: "tool"
+    id: string
+    name: string
+    status: string | null
+    title: string | null
+    input: string | null
+    output: string | null
+    error: string | null
+    truncated: boolean
+    startedAt: number | null
+    endedAt: number | null
+  }
 
 export type RemoteTranscriptMessage = {
   id: string
@@ -125,37 +331,99 @@ export type RemoteTranscriptMessage = {
   text: string
   steps: number
   error: string | null
+  createdAt: number | null
+  completedAt: number | null
+  parts: RemoteTranscriptPart[]
+  files?: (CloudChatFileInfo | null)[]
 }
 
 export type RemoteTranscriptPage = {
   title: string | null
   messages: RemoteTranscriptMessage[]
-  /** Desktop pages: pass back to read earlier messages. Cloud reads widen their limit instead. */
   nextCursor: string | null
+  hasEarlier?: boolean
+  messageCount?: number | null
+  pending?: RemoteSessionPending | null
 }
 
 export type RemoteReadOutcome =
   | { kind: "page"; page: RemoteTranscriptPage }
-  /** The desktop has not answered yet: read this requestId later. */
   | { kind: "pending"; requestId: string }
   | { kind: "error"; code: string; message: string; retryable: boolean }
 
-function transcriptMessage(value: unknown): RemoteTranscriptMessage | null {
+function nullableText(value: unknown): string | null {
+  return typeof value === "string" ? value : null
+}
+
+function timestamp(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null
+}
+
+function toolPart(value: Record<string, unknown>, fallbackId: string): RemoteTranscriptPart {
+  return {
+    type: "tool",
+    id: text(value.id) ?? fallbackId,
+    name: text(value.name) ?? "tool",
+    status: text(value.status),
+    title: text(value.title),
+    input: nullableText(value.input),
+    output: nullableText(value.output),
+    error: nullableText(value.error),
+    truncated: value.truncated === true,
+    startedAt: timestamp(value.startedAt),
+    endedAt: timestamp(value.endedAt),
+  }
+}
+
+function transcriptPart(value: unknown, fallbackId: string): RemoteTranscriptPart | null {
+  if (!isRecord(value)) return null
+  if (value.type === "text" && typeof value.text === "string") return value.text.trim() ? { type: "text", text: value.text } : null
+  if (value.type === "reasoning" && typeof value.text === "string") {
+    return value.text.trim() ? { type: "reasoning", text: value.text, durationMs: timestamp(value.durationMs) } : null
+  }
+  return value.type === "tool" ? toolPart(value, fallbackId) : null
+}
+
+function transcriptFiles(value: unknown): RemoteTranscriptMessage["files"] {
+  if (!Array.isArray(value) || value.length > CLOUD_CHAT_MAX_FILES) return undefined
+  const files = value.map((item: unknown) => {
+    if (!isRecord(item)) return null
+    const flat = { name: item.name, mime: item.mime }
+    const located = typeof item.path === "string" ? cloudChatFileInfoSchema.safeParse({ ...flat, path: item.path }) : null
+    const parsed = located?.success ? located : cloudChatFileInfoSchema.safeParse(flat)
+    return parsed.success ? parsed.data : null
+  })
+  return files.some(Boolean) ? files : undefined
+}
+
+export function parseRemoteTranscriptMessage(value: unknown): RemoteTranscriptMessage | null {
   if (!isRecord(value)) return null
   const id = text(value.id)
   const role = value.role === "user" || value.role === "assistant" ? value.role : null
   if (!id || !role) return null
   const error = isRecord(value.error) ? text(value.error.message) : null
+  const prose = typeof value.text === "string" ? value.text : ""
+  const toolCalls = Array.isArray(value.toolCalls) ? value.toolCalls : []
+  const parts: RemoteTranscriptPart[] = Array.isArray(value.parts)
+    ? value.parts.flatMap((part, index) => transcriptPart(part, `${id}:${index}`) ?? [])
+    : [
+      ...toolCalls.flatMap((call, index) => isRecord(call) ? [toolPart(call, `${id}:${index}`)] : []),
+      ...(prose.trim() ? [{ type: "text" as const, text: prose }] : []),
+    ]
+  const files = role === "user" ? transcriptFiles(value.files) : undefined
   return {
     id,
     role,
-    text: typeof value.text === "string" ? value.text : "",
-    steps: Array.isArray(value.toolCalls) ? value.toolCalls.length : 0,
+    text: prose,
+    steps: parts.filter((part) => part.type === "tool").length || toolCalls.length,
     error,
+    createdAt: timestamp(value.createdAt),
+    completedAt: timestamp(value.completedAt),
+    parts,
+    ...(files ? { files } : {}),
   }
 }
 
-/** A Den read, send or stop result: done, still pending on the desktop, or failed. */
 export function remoteActionError(payload: unknown): { code: string; message: string; retryable: boolean } | null {
   const record = parseRecord(payload)
   const code = text(record?.error)
@@ -179,19 +447,24 @@ export function parseRemoteRead(payload: unknown): RemoteReadOutcome {
   if (requestId) return { kind: "pending", requestId }
   const record = parseRecord(payload)
   const messages = Array.isArray(record?.messages)
-    ? record.messages.flatMap((message) => transcriptMessage(message) ?? [])
+    ? record.messages.flatMap((message) => parseRemoteTranscriptMessage(message) ?? [])
     : []
+  const messageCount = typeof record?.messageCount === "number" && Number.isFinite(record.messageCount)
+    ? record.messageCount
+    : null
   return {
     kind: "page",
     page: {
       title: text(record?.title),
       messages,
       nextCursor: text(record?.nextCursor),
+      ...(typeof record?.hasEarlier === "boolean" ? { hasEarlier: record.hasEarlier } : {}),
+      ...(messageCount === null ? {} : { messageCount }),
+      pending: parseRemotePending(record?.pending),
     },
   }
 }
 
-/** The latest user turn, which a desktop stop must name so a newer turn is never stopped. */
 export function latestUserMessageId(messages: readonly RemoteTranscriptMessage[]): string | null {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
@@ -200,7 +473,6 @@ export function latestUserMessageId(messages: readonly RemoteTranscriptMessage[]
   return null
 }
 
-/** A stable id for a follow-up, so a retried send is admitted once. */
 export function remoteFollowUpMessageId(): string {
   const random = Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(36).padStart(2, "0")).join("")
   return `msg_${random.replace(/[^a-z0-9]/gi, "")}`

@@ -3,10 +3,6 @@ import { MemoryUnavailableError, type MemoryAccess } from "./memory.js"
 import type { Store } from "./store.js"
 import type { ToolResult, ToolSpec } from "./types.js"
 
-/**
- * A per-session scratch filesystem stored in SQLite. There is no host
- * filesystem, no shell, and no process execution behind these tools.
- */
 export const FILE_LIMITS = {
   maxFileBytes: 1024 * 1024,
   maxSessionBytes: 10 * 1024 * 1024,
@@ -23,6 +19,12 @@ export function normalizePath(input: string): string | null {
 }
 
 const pathInput = z.object({ path: z.string() })
+const readInput = z.object({
+  path: z.string(),
+  start: z.number().int().min(1).optional(),
+  lines: z.number().int().min(1).optional(),
+  find: z.string().min(1).optional(),
+})
 const writeInput = z.object({ path: z.string(), content: z.string() })
 const editInput = z.object({ path: z.string(), find: z.string().min(1), replace: z.string() })
 
@@ -34,10 +36,16 @@ export const FILE_TOOLS: ToolSpec[] = [
   },
   {
     name: "read_file",
-    description: "Read a text file from the scratch workspace.",
+    description:
+      "Read a text file from the scratch workspace. For part of a long file, give `start` (first line) and `lines`, or `find` to get the numbered lines that contain some text.",
     inputSchema: {
       type: "object",
-      properties: { path: { type: "string" } },
+      properties: {
+        path: { type: "string" },
+        start: { type: "integer", minimum: 1 },
+        lines: { type: "integer", minimum: 1 },
+        find: { type: "string" },
+      },
       required: ["path"],
       additionalProperties: false,
     },
@@ -78,6 +86,34 @@ export const FILE_TOOL_NAMES: ReadonlySet<string> = new Set(FILE_TOOLS.map((tool
 
 const fail = (output: string): ToolResult => ({ output, isError: true })
 
+const MAX_READ_CHARS = 40_000
+const MAX_FOUND_LINES = 100
+
+export function readPart(content: string, input: { start?: number; lines?: number; find?: string }) {
+  if (!input.find && !input.start && !input.lines && content.length <= MAX_READ_CHARS) return content
+  const all = content.split("\n")
+  const number = (index: number) => `${index + 1}: ${all[index]}`
+  if (input.find) {
+    const needle = input.find.toLowerCase()
+    const found = all.flatMap((line, index) => (line.toLowerCase().includes(needle) ? [index] : []))
+    if (found.length === 0) return `No line contains "${input.find}" (${all.length} lines).`
+    const shown = found.slice(0, MAX_FOUND_LINES).map(number).join("\n")
+    return found.length > MAX_FOUND_LINES ? `${shown}\n…[${found.length - MAX_FOUND_LINES} more matching lines]` : shown
+  }
+  const first = Math.min((input.start ?? 1) - 1, all.length)
+  const out: string[] = []
+  let size = 0
+  let index = first
+  for (; index < all.length && index < first + (input.lines ?? all.length); index += 1) {
+    size += (all[index]?.length ?? 0) + 10
+    if (size > MAX_READ_CHARS && out.length > 0) break
+    out.push(number(index))
+  }
+  const head = `[lines ${first + 1}-${index} of ${all.length}]`
+  const rest = index < all.length ? `\n[continues at line ${index + 1}]` : ""
+  return `${head}\n${out.join("\n")}${rest}`
+}
+
 function checkedWrite(store: Store, sessionId: string, path: string, content: string): ToolResult {
   const size = Buffer.byteLength(content)
   if (size > FILE_LIMITS.maxFileBytes) return fail(`File is larger than ${FILE_LIMITS.maxFileBytes} bytes.`)
@@ -90,14 +126,8 @@ function checkedWrite(store: Store, sessionId: string, path: string, content: st
   return { output: `Wrote ${path} (${size} bytes).`, isError: false }
 }
 
-/** The memory/ folder, which a conversation may share with others of the same person (see memory.ts). */
 export const isMemoryPath = (path: string) => path === "memory" || path.startsWith("memory/")
 
-/**
- * Runs a scratch file tool. With `memory`, paths under memory/ live there instead (another conversation's, or the
- * owner's), so the person's conversations remember together; everything else stays in this one. Without it, memory/
- * is this conversation's own, as every other path.
- */
 export async function runFileTool(store: Store, sessionId: string, name: string, input: unknown, memory?: MemoryAccess | null): Promise<ToolResult> {
   const shared = (path: string) => (memory && isMemoryPath(path) ? memory : null)
   try {
@@ -140,8 +170,10 @@ export async function runFileTool(store: Store, sessionId: string, name: string,
     const path = parsed.success ? normalizePath(parsed.data.path) : null
     if (!path) return fail("Invalid path.")
     if (name === "read_file") {
+      const part = readInput.safeParse(input)
+      if (!part.success) return fail("read_file needs a string `path`; `start` and `lines` are whole numbers from 1.")
       const content = await read(path)
-      return content === null ? fail("File not found.") : { output: content, isError: false }
+      return content === null ? fail("File not found.") : { output: readPart(content, part.data), isError: false }
     }
     if (name === "delete_file") {
       const target = shared(path)
@@ -150,7 +182,6 @@ export async function runFileTool(store: Store, sessionId: string, name: string,
     }
     return fail(`Unknown file tool: ${name}`)
   } catch (error) {
-    // The owner's memory is in another cell that didn't answer: a write may or may not have reached it.
     if (error instanceof MemoryUnavailableError) return fail("Memory didn't respond, so this call's outcome is unknown. Read the file before repeating a change.")
     throw error
   }

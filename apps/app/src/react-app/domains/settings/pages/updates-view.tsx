@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 import { useEffect, useState } from "react";
-import { CircleAlert, Info } from "lucide-react";
+import { CircleAlert, Info, Lock } from "lucide-react";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { ConfirmModal } from "../../../design-system/modals/confirm-modal";
@@ -62,7 +62,7 @@ export type UpdatesViewProps = {
   busy: boolean;
   webDeployment: boolean;
   appVersion: string | null;
-  updateEnv: { supported?: boolean; reason?: string | null } | null;
+  updateEnv: { supported?: boolean; managed?: boolean; pending?: boolean; policySource?: "device" | "den" | null; reason?: string | null } | null;
   updateAutoCheck: boolean;
   toggleUpdateAutoCheck: () => void;
   updateAutoDownload: boolean;
@@ -72,19 +72,8 @@ export type UpdatesViewProps = {
   checkForUpdates: () => void | Promise<void>;
   downloadUpdate: () => void | Promise<void>;
   installUpdateAndRestart: () => void | Promise<void>;
-  /** Currently selected release channel. Optional; callers may omit. */
   releaseChannel?: ReleaseChannel;
-  /**
-   * Change the release channel. When not provided, the channel row is
-   * rendered read-only — useful for contexts where the pref can't be
-   * mutated (e.g. web preview).
-   */
   onReleaseChannelChange?: (next: ReleaseChannel) => void;
-  /**
-   * Whether the alpha channel is available on this platform. Alpha is
-   * macOS-only today; other platforms should receive `false` so the
-   * toggle is hidden.
-   */
   alphaChannelSupported?: boolean;
 };
 
@@ -129,6 +118,7 @@ export function UpdatesView(props: UpdatesViewProps) {
   const latestVersion = observedLatestVersion ?? (
     lastKnownVersion?.channel === props.releaseChannel ? lastKnownVersion?.version : null
   );
+  const updatesManaged = !props.webDeployment && props.updateEnv?.managed === true;
   const updatesSupported = !props.webDeployment && props.updateEnv?.supported !== false;
   const canDownload = updateState === "available" || Boolean(candidate);
   const statusLabel = checking
@@ -137,18 +127,48 @@ export function UpdatesView(props: UpdatesViewProps) {
       ? t("updates.available")
       : updateState === "blocked"
         ? t("settings.update_blocked_version", undefined, { version: updateVersion ?? "" })
-        : updateState === "downloading"
-          ? t("settings.update_downloading")
-          : updateState === "ready"
-            ? t(props.updateStatus?.newest ? "updates.ready_newest" : "settings.update_ready_version", undefined, { version: updateVersion ?? "" })
-            : updateState === "error"
-              ? updateErrorTitle
-              : latestVersion ? t("settings.update_uptodate") : null;
+        : updateState === "unsupported"
+          ? (updateErrorMessage ?? t("settings.update_unsupported_os"))
+          : updateState === "downloading"
+            ? t("settings.update_downloading")
+            : updateState === "ready"
+              ? t(props.updateStatus?.newest ? "updates.ready_newest" : "settings.update_ready_version", undefined, { version: updateVersion ?? "" })
+              : updateState === "error"
+                ? updateErrorTitle
+                : latestVersion ? t("settings.update_uptodate") : null;
 
   const updateRestartActiveRunsMessage =
     updateState === "ready" && props.anyActiveRuns
       ? t("settings.update_restart_active_tasks")
       : null;
+
+  const policyPending = !props.webDeployment && props.updateEnv?.pending === true;
+  if (updatesManaged || policyPending) {
+    return (
+      <LayoutStack>
+        <LayoutSectionItem>
+          <dl data-testid="updates-versions" className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-6 gap-y-3 text-sm">
+            <dt className="font-medium">{t("updates.current_version")}</dt>
+            <dd data-testid="updates-current-version" className="min-w-0 break-all text-right font-mono text-muted-foreground">
+              {props.appVersion ? `v${props.appVersion}` : "—"}
+            </dd>
+          </dl>
+          <Alert data-testid={policyPending ? "updates-policy-pending" : "updates-managed"}>
+            {updatesManaged ? <Lock aria-hidden="true" /> : null}
+            <AlertDescription>
+              {policyPending ? t("settings.updates_policy_pending") : (
+                <>
+                  {t("settings.updates_managed_by_it")}
+                  {props.updateEnv?.policySource === "device" ? ` (${t("settings.updates_via_device_policy")})` : null}
+                  {props.updateEnv?.policySource === "den" ? ` (${t("settings.updates_via_org_admin")})` : null}
+                </>
+              )}
+            </AlertDescription>
+          </Alert>
+        </LayoutSectionItem>
+      </LayoutStack>
+    );
+  }
 
   return (
     <LayoutStack>
@@ -205,7 +225,7 @@ export function UpdatesView(props: UpdatesViewProps) {
           </LayoutSectionItemHeaderActions>
         </LayoutSectionItemHeader>
 
-        {(updateState === "idle" || updateState === "blocked") && updateLastCheckedAt ? (
+        {(updateState === "idle" || updateState === "blocked" || updateState === "unsupported") && updateLastCheckedAt ? (
           <LayoutSectionItemDescription>
             {t("settings.update_last_checked", undefined, { time: formatRelativeTime(updateLastCheckedAt) })}
           </LayoutSectionItemDescription>

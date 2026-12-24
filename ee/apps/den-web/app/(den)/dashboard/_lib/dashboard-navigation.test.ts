@@ -1,48 +1,84 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { getOrgAccessFlags, type DenOrgCapabilities } from "../../_lib/den-org";
-import { buildDashboardNavSections } from "./dashboard-navigation";
+import {
+  getApiKeysRoute,
+  getAuthSecurityRoute,
+  getBillingRoute,
+  getConfigRoute,
+  getDiagnosticsRoute,
+  getMarketplacesRoute,
+  getOrgAccessFlags,
+  getOrgSettingsRoute,
+  getPermissionsRoute,
+  getToolTesterRoute,
+} from "../../_lib/den-org";
+import { paletteFilter } from "./palette-filter";
+import { flattenNavigationForSearch, buildDashboardNavSections, type BuildDashboardNavSectionsInput } from "./dashboard-navigation";
 
-const capabilities: DenOrgCapabilities = {
-  auditLogs: false, installLinks: false, mcpConnections: false, workflows: true,
-  openworkWeb: false, cloud: false, workbot: false,
+const orgSlug = "example";
+const input: BuildDashboardNavSectionsInput = {
+  orgSlug,
+  // Can see Roles through Settings but not through the Members area.
+  access: getOrgAccessFlags("member", false, [
+    "billing.view", "permissions.view", "sso.view", "api_keys.view",
+    "organization.update", "connections.manage", "connections.view",
+  ]),
+  capabilities: { auditLogs: false, installLinks: false, mcpConnections: true, appMcpServers: false, workflows: false, openworkWeb: false, cloud: true, workbot: false },
+  orgMode: "multi_org",
+  runtimeConfigLoaded: true,
 };
 
-function navigation(permissions: Parameters<typeof getOrgAccessFlags>[2], serviceCapabilities = capabilities) {
-  return buildDashboardNavSections({
-    orgSlug: "workspace", access: getOrgAccessFlags("member", false, permissions),
-    capabilities: serviceCapabilities, orgMode: "multi_org", runtimeConfigLoaded: true,
-  }).flatMap((section) => section.items);
+const general = { href: getOrgSettingsRoute(orgSlug), label: "General" };
+const diagnostics = { href: getDiagnosticsRoute(orgSlug), label: "Diagnostics" };
+const billing = { href: getBillingRoute(orgSlug), label: "Billing" };
+const apiKeys = { href: getApiKeysRoute(orgSlug), label: "API Keys" };
+const roles = { href: getPermissionsRoute(orgSlug), label: "Roles" };
+const authSecurity = { href: getAuthSecurityRoute(orgSlug), label: "Auth & Security" };
+const advanced = { href: getMarketplacesRoute(orgSlug), label: "Advanced" };
+const config = { href: getConfigRoute(orgSlug), label: "Config" };
+const toolTester = { href: getToolTesterRoute(orgSlug), label: "Tool Tester" };
+
+function settingsGroup(overrides: Partial<BuildDashboardNavSectionsInput> = {}) {
+  return buildDashboardNavSections({ ...input, ...overrides })
+    .find(({ label }) => label === "Organization")?.items.find(({ label }) => label === "Settings");
 }
 
-test("a configured Workbot service appears without a rollout", () => {
-  assert.ok(navigation([], { ...capabilities, workbot: true }).some((item) => item.href === "/workbot"));
+test("the flag reorders the existing Settings links", () => {
+  const settings = settingsGroup({ orgSettingsNavigation: true });
+  assert.equal(settings?.href, general.href);
+  assert.deepEqual(settings?.children, [general, billing, roles, authSecurity, apiKeys, config, toolTester, diagnostics, advanced]);
 });
 
-test("an unconfigured Workbot service does not expose the hosted-chat redirect", () => {
-  for (const workbot of [false, undefined]) {
-    assert.ok(!navigation([], { ...capabilities, workbot }).some((item) => item.href === "/workbot"));
+test("Control map follows General only when enabled and permitted in either layout", () => {
+  for (const orgSettingsNavigation of [false, true]) {
+    const options = { orgSettingsNavigation, capabilitiesView: true };
+    assert.deepEqual(settingsGroup(options)?.children?.slice(0, 2).map(item => item.label), ["General", "Control map"]);
+    const access = getOrgAccessFlags("member", false, ["api_keys.view"]);
+    assert.equal(settingsGroup({ ...options, access })?.children?.some(item => item.label === "Control map"), false);
   }
 });
 
-test("Workbot settings remain available without a configured chat service, subject to authorization", () => {
-  assert.ok(navigation(["inference.view"]).some((item) => item.testId === "dashboard-nav-workbot-settings"));
-  assert.ok(!navigation([]).some((item) => item.testId === "dashboard-nav-workbot-settings"));
+test("Settings keeps the legacy order when the flag is omitted or off", () => {
+  const legacy = [general, diagnostics, billing, apiKeys, roles, authSecurity, advanced, config, toolTester];
+  assert.deepEqual(settingsGroup()?.children, legacy);
+  assert.deepEqual(settingsGroup({ orgSettingsNavigation: false })?.children, legacy);
 });
 
-test("roles keep their permission check and have one navigation home", () => {
-  const rolesOnly = navigation(["permissions.view"]).flatMap((item) => item.children ?? []);
-  assert.ok(rolesOnly.some((item) => item.label === "Roles"));
-  const members = navigation(["permissions.view", "teams.view"]);
-  assert.ok(members.some((item) => item.label === "Members"));
-  assert.ok(!members.flatMap((item) => item.children ?? []).some((item) => item.label === "Roles"));
-  assert.ok(!navigation([]).flatMap((item) => item.children ?? []).some((item) => item.label === "Roles"));
+test("Settings reordering preserves permission and capability filtering", () => {
+  const overrides = {
+    access: getOrgAccessFlags("member", false, ["permissions.view", "teams.view", "scim.view", "api_keys.view", "connections.manage"]),
+    capabilities: { ...input.capabilities, mcpConnections: false },
+  };
+  // The Members area already provides Roles, and Tool Tester requires the MCP capability.
+  assert.deepEqual(settingsGroup(overrides)?.children, [general, apiKeys, authSecurity, advanced]);
+  assert.deepEqual(settingsGroup({ ...overrides, orgSettingsNavigation: true })?.children, [general, authSecurity, apiKeys, advanced]);
+  assert.equal(settingsGroup({ access: getOrgAccessFlags("member", false, []), orgSettingsNavigation: true }), undefined);
 });
 
-test("managed deployments remain off unless explicitly enabled", () => {
-  const access = getOrgAccessFlags("owner", true, []);
-  const items = buildDashboardNavSections({
-    orgSlug: "workspace", access, capabilities, orgMode: "multi_org", runtimeConfigLoaded: true,
-  }).flatMap((section) => section.items);
-  assert.ok(!items.some((item) => item.label === "Deployments"));
+test("seat assignment finds Members only when available", () => {
+  const matches = (access: typeof input.access) => flattenNavigationForSearch(buildDashboardNavSections({ ...input, access }))
+    .filter(item => paletteFilter(item.label, "seat assignment", item.keywords) > 0)
+    .map(item => item.href);
+  assert.ok(matches(getOrgAccessFlags("owner", true)).includes("/dashboard/members"));
+  assert.ok(!matches(getOrgAccessFlags("member", false, [])).includes("/dashboard/members"));
 });

@@ -1,0 +1,96 @@
+@import "tailwindcss/theme.css" theme(reference);
+
+@layer utilities {
+  @scope ([data-organization-settings], body:has([data-organization-settings]) > :is([data-base-ui-portal], [data-den-portal])) {
+    @tailwind utilities source(none);
+  }
+}
+
+@source "../../../apps/den-web/app/(den)/dashboard";
+@source "../../../apps/den-web/app/(den)/_components";
+@source "../../../apps/den-web/components";
+@source "./";
+
+:is([data-organization-settings], body:has([data-organization-settings]) > :is([data-base-ui-portal], [data-den-portal])) {
+  --den-ink: var(--foreground);
+  --den-ink-hover: color-mix(in srgb, var(--foreground) 85%, var(--background));
+  --den-shell-canvas: var(--background);
+  --den-shell-topbar: var(--background);
+  --den-shell-sidebar: var(--sidebar);
+  --den-shell-nav-selected: var(--accent);
+  --den-shell-nav-selected-ink: var(--foreground);
+  --den-shell-nav-hover: var(--muted);
+  --den-shell-line: var(--border);
+  --den-list-line: var(--border);
+  --dls-accent: var(--foreground);
+  --dls-text-primary: var(--foreground);
+  --dls-text-secondary: var(--muted-foreground);
+  --dls-surface: var(--background);
+  --dls-hover: var(--muted);
+  --dls-active: var(--accent);
+  --dls-border: var(--border);
+  --ow-card: var(--background);
+  --ow-ink: var(--foreground);
+  --ow-muted: var(--muted-foreground);
+  --ow-line: var(--border);
+  --ow-accent: var(--primary);
+  --ow-bg: var(--background);
+  --ow-success: var(--green-11);
+  --ow-warning: var(--amber-11);
+  --ow-danger: var(--red-11);
+  --color-white: var(--background);
+  --color-gray-50: var(--muted);
+  --color-gray-100: var(--accent);
+  --color-gray-200: var(--border);
+  --color-gray-300: var(--border);
+  --color-gray-400: var(--muted-foreground);
+  --color-gray-500: var(--muted-foreground);
+  --color-gray-600: var(--muted-foreground);
+  --color-gray-700: var(--foreground);
+  --color-gray-800: var(--foreground);
+  --color-gray-900: var(--foreground);
+  --color-gray-950: var(--foreground);
+  --color-slate-50: var(--muted);
+  --color-slate-100: var(--accent);
+  --color-slate-200: var(--border);
+  --color-slate-400: var(--muted-foreground);
+  --color-slate-500: var(--muted-foreground);
+  --color-slate-600: var(--muted-foreground);
+  --color-slate-700: var(--foreground);
+  --color-slate-800: var(--foreground);
+  --color-slate-900: var(--foreground);
+  --color-slate-950: var(--foreground);
+}
+
+[data-organization-settings] { font-size: var(--text-sm); }
+
+/* The shell dims secondary text further, and Den status colours assume a white page. */
+[data-theme="dark"] :is([data-organization-settings], body:has([data-organization-settings]) > :is([data-base-ui-portal], [data-den-portal])) {
+  --muted-foreground: var(--slate-11);
+  --color-red-50: var(--red-3); --color-red-100: var(--red-4); --color-red-200: var(--red-6); --color-red-300: var(--red-7); --color-red-600: var(--red-11); --color-red-700: var(--red-11); --color-red-800: var(--red-11); --color-red-900: var(--red-12);
+  --color-amber-50: var(--amber-3); --color-amber-100: var(--amber-4); --color-amber-200: var(--amber-6); --color-amber-300: var(--amber-7); --color-amber-600: var(--amber-11); --color-amber-700: var(--amber-11); --color-amber-800: var(--amber-11); --color-amber-900: var(--amber-12);
+  --color-emerald-50: var(--green-3); --color-emerald-100: var(--green-4); --color-emerald-200: var(--green-6); --color-emerald-600: var(--green-11); --color-emerald-700: var(--green-11); --color-emerald-800: var(--green-11); --color-emerald-900: var(--green-12);
+  --color-green-50: var(--green-3); --color-green-700: var(--green-11);
+  --color-blue-50: var(--blue-3); --color-blue-100: var(--blue-4); --color-blue-200: var(--blue-6); --color-blue-300: var(--blue-7); --color-blue-600: var(--blue-11); --color-blue-700: var(--blue-11); --color-blue-800: var(--blue-11);
+  --color-sky-50: var(--sky-3); --color-sky-100: var(--sky-4); --color-sky-200: var(--sky-6); --color-sky-600: var(--sky-11); --color-sky-700: var(--sky-11); --color-sky-800: var(--sky-11); --color-sky-900: var(--sky-12);
+  --color-violet-50: var(--violet-3); --color-violet-100: var(--violet-4); --color-violet-200: var(--violet-6); --color-violet-700: var(--violet-11); --color-violet-800: var(--violet-11); --color-violet-900: var(--violet-12);
+  --color-indigo-50: var(--indigo-3); --color-indigo-600: var(--indigo-11);
+  --color-rose-50: var(--ruby-3); --color-rose-200: var(--ruby-6); --color-rose-600: var(--ruby-11); --color-rose-700: var(--ruby-11); --color-rose-900: var(--ruby-12);
+}
+[data-theme="dark"] :is([data-organization-settings], body:has([data-organization-settings]) > :is([data-base-ui-portal], [data-den-portal])) :is([class*="bg-gray-950/"], [class*="bg-slate-950/"]) { background-color: rgb(0 0 0 / 0.5); }
+
+[data-organization-settings] :is(button, a, input, select, textarea) { -webkit-app-region: no-drag; }
+[data-organization-settings] :is([data-settings-titlebar], [data-sidebar-titlebar]) {
+  -webkit-app-region: drag;
+  min-height: var(--window-titlebar-height);
+}
+html.openwork-electron.openwork-platform-mac [data-organization-settings] [data-sidebar-titlebar] {
+  padding-left: max(8px, var(--window-controls-left));
+  padding-right: 4px;
+}
+@media (max-width: 47.999rem) {
+  html.openwork-electron [data-organization-settings] [data-settings-titlebar] {
+    padding-left: max(12px, var(--window-controls-left), env(titlebar-area-x, 0px));
+  }
+}
+[data-organization-settings] a[aria-current=page] { background: var(--accent); color: var(--foreground); }
