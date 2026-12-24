@@ -7,9 +7,11 @@
 // It loads a localhost page in a hidden window with a throwaway partition,
 // turns the integration on, and asks for a passkey that only a phone could
 // hold. On an Electron with the hybrid events, Chromium's own `FIDO:/` payload
-// arrives and the result says so (scan it with a real phone to finish). On
-// stock Electron nothing arrives and the request fails at Chromium's minimum
-// timeout (3 minutes) without any UI. `--sheet` also captures the sheet's
+// arrives and the result says so. There is no code to scan: this checks only
+// that the event fires. Started from a terminal, macOS can blame Bluetooth on
+// the terminal and Chromium then leaves the phone out, so `false` is not proof.
+// On stock Electron nothing arrives and the request fails at its timeout, at
+// least 3 minutes, without any UI. `--sheet` also captures the sheet's
 // layout from a placeholder payload that no phone accepts, for design review.
 import http from "node:http";
 import { writeFileSync } from "node:fs";
@@ -23,9 +25,9 @@ const sheetPath = arg("sheet");
 const result = { electron: process.versions.electron, chrome: process.versions.chrome, platform: process.platform, sheetsOpened: [] };
 
 async function captureSheetLayout(path) {
-  const win = new BrowserWindow({ show: false, width: 360, height: 432, webPreferences: { javascript: false, sandbox: true, partition: "probe-sheet", offscreen: true } });
+  const win = new BrowserWindow({ show: false, width: 360, height: 456, webPreferences: { javascript: false, sandbox: true, partition: "probe-sheet", offscreen: true } });
   const placeholder = `FIDO:/${"0".repeat(200)}`;
-  await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(renderPhonePasskeySheetHtml({ relyingPartyId: "example.com", requestType: "get", origin: "https://example.com", qrCode: placeholder, state: "waiting", canCancel: true }))}`);
+  await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(renderPhonePasskeySheetHtml({ relyingPartyId: "example.com", requestType: "get", origin: "https://example.com", topOrigin: null, qrCode: placeholder, state: "waiting" }))}`);
   await new Promise((resolve) => setTimeout(resolve, 300));
   writeFileSync(path, (await win.webContents.capturePage()).toPNG());
   win.destroy();

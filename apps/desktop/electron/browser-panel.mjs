@@ -945,8 +945,20 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     ownerOf: (tabId) => (registry.has(tabId) ? registry.ownerOf(tabId) : undefined),
     isTabOnScreen: (tabId) => {
       const parent = viewHost();
-      return !!parent && !parent.isDestroyed() && browserTabVisible(tabId) && registry.ownerOf(tabId) === registry.visibleSessionId();
+      return !!parent && !parent.isDestroyed() && parent.isVisible() && !parent.isMinimized() && browserTabVisible(tabId);
     },
+    // Only on a Mac so far: Windows shows its own passkey window, and Linux can
+    // offer a code without Bluetooth. A debugging port would let any program on
+    // this computer read the code, so there is no code while one is open.
+    isAvailable: () => process.platform === "darwin" && !(remoteDebugPort > 0)
+      && !app.commandLine.hasSwitch("remote-debugging-port") && !app.commandLine.hasSwitch("remote-debugging-pipe"),
+    // Only the person can finish this, so an agent working here stops and waits.
+    onRequested: (tabId) => {
+      if (getBrowserTab(tabId)?.agentTurn || taskHost.stateFor(tabId).controller) {
+        taskHost.pause(tabId, "Finish signing in with your phone, then send your next message");
+      }
+    },
+    onShown: () => sendToRenderer("openwork:browser:state", { ...browserStatePayload(), phonePasskeyShown: true }),
     // The page can move between the main window and its own; the code follows it.
     sheetHost: () => viewHost(),
     openSheet: (view, actions) => {
@@ -1233,7 +1245,11 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     // page view, and Chromium dereferences that missing view when a viewport
     // emulation arrives, crashing the whole app. Stop emulating until a reload
     // brings a new document, then emulate it as on first load.
+    view.webContents.on("did-frame-navigate", (_event, _url, _code, _status, isMainFrame, processId, routingId) => {
+      if (!isMainFrame) phonePasskeys.frameNavigated(processId, routingId);
+    });
     view.webContents.on("render-process-gone", () => {
+      phonePasskeys.documentGone(tabId);
       tab.rendererGone = true;
       clearIdleTimer(tab);
       cancelMemoryTimer(tab);
@@ -1340,6 +1356,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       // retain its warning; old resource failures cannot affect the new document.
       if (status !== 200 || tab.lookupUrl !== url || tab.documentGeneration > 0) tab.lookupUrl = null;
       tab.documentGeneration += 1;
+      phonePasskeys.documentGone(tabId);
       // The old document's placeholders cover the requests it left in flight, then expire.
       secrets?.documentChanged(tabId);
       tab.requests = new Set();
@@ -1408,10 +1425,13 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       resetViewportEmulation(view);
     });
     view.webContents.on("before-mouse-event", (_event, mouse) => {
-      if (mouse.type === "mouseDown") tab.lookupUrl = null;
+      if (mouse.type !== "mouseDown") return;
+      tab.lookupUrl = null;
+      phonePasskeys.personActed(tabId);
     });
     view.webContents.on("before-input-event", (event, input) => {
       tab.lookupUrl = null;
+      if (input.type === "keyDown") phonePasskeys.personActed(tabId);
       if (input.type === "keyDown" && input.key === "Escape" && !input.alt && !input.control && !input.meta && !input.shift
         && requestPresentationExit(tab)) {
         event.preventDefault();
@@ -2188,7 +2208,17 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     return true;
   }
 
+  // A phone passkey code waits while its window is hidden or minimized.
+  function followWindowVisibility(host) {
+    const refresh = () => phonePasskeys.refresh();
+    host.on("show", refresh);
+    host.on("hide", refresh);
+    host.on("minimize", refresh);
+    host.on("restore", refresh);
+  }
+
   function registerWindowShortcuts(host) {
+    followWindowVisibility(host);
     host.webContents.on("before-input-event", (event, input) => {
       if (host !== window()) return;
       if (input.type === "keyDown" && (input.key === "Tab" || input.key === "Escape")) shortcutFocus = null;
@@ -2416,7 +2446,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
   // and stay on screen, so nothing leaves the window or reloads on the way.
   function claimDraftTabs(sessionId) {
     const onScreen = registry.visibleSessionId() === DRAFT_OWNER_KEY;
-    registry.reassignOwner(DRAFT_OWNER_KEY, sessionId);
+    phonePasskeys.ownerRenamed(registry.reassignOwner(DRAFT_OWNER_KEY, sessionId), sessionId);
     if (onScreen) registry.setVisibleSession(sessionId);
     closedTabs = closedTabs.map((entry) => (entry.ownerSessionId === DRAFT_OWNER_KEY ? { ...entry, ownerSessionId: sessionId } : entry));
     if (shortcutFocus?.ownerSessionId === DRAFT_OWNER_KEY) shortcutFocus = null;
@@ -2433,6 +2463,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
   /** The renderer just opened the browser's own window; the page moves in once it reports bounds. */
   function adoptPopOutWindow(child) {
     popOutWindow = child;
+    followWindowVisibility(child);
     // Follow the window's edge during a drag; the renderer's measurement catches up.
     child.on("resize", () => {
       const tab = getBrowserTab();
@@ -2553,9 +2584,11 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       }
     });
     ipcMain.handle("openwork:browser:bounds", (event, bounds, target) => {
-      if (!isMainRenderer(event) || !acceptBrowserBounds(bounds, target)) return false;
-      attachActiveBrowserView();
-      return true;
+      if (!isMainRenderer(event)) return false;
+      const accepted = acceptBrowserBounds(bounds, target);
+      if (accepted) attachActiveBrowserView();
+      phonePasskeys.refresh();
+      return accepted;
     });
     ipcMain.handle("openwork:browser:state", () => ({
       ...browserStatePayload(),

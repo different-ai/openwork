@@ -20,7 +20,7 @@ import { DesktopConfigProvider } from "@/react-app/domains/cloud/desktop-config-
 import { RestrictionNoticeProvider } from "@/react-app/domains/cloud/restriction-notice-provider";
 import { LocalProvider } from "@/react-app/kernel/local-provider";
 import { KeepAwakeBridge } from "@/react-app/domains/session/status/keep-awake-bridge";
-import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
+import { useDesktopFeature, useResolvedDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
 import { FileListPresentation, OfficeVisualReviewEnabled } from "@/lib/target-provider";
 import { presentFileLists } from "@/react-app/domains/session/artifacts/file-list";
 import { ClientlessFileActionsEnabled } from "@/react-app/design-system/clientless-file-action-provider";
@@ -105,11 +105,12 @@ function WorkspaceBridges({ children }: AppProvidersProps) {
     gcTime: 0,
     refetchOnWindowFocus: false,
   });
-  const phonePasskeys = useDesktopFeature("browserPhonePasskeys");
+  const phonePasskeys = useResolvedDesktopFeature("browserPhonePasskeys");
   useQuery({
     queryKey: ["desktop", "browser", "phone-passkeys", phonePasskeys],
-    queryFn: () => window.__OPENWORK_ELECTRON__?.browser?.setPhonePasskeysEnabled?.(phonePasskeys) ?? false,
-    enabled: isDesktopRuntime(),
+    queryFn: () => window.__OPENWORK_ELECTRON__?.browser?.setPhonePasskeysEnabled?.(phonePasskeys === true) ?? false,
+    enabled: isDesktopRuntime() && phonePasskeys !== undefined,
+    networkMode: "always",
     gcTime: 0,
     refetchOnWindowFocus: false,
   });

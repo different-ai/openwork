@@ -2,33 +2,49 @@
 // window. It is a separate, sandboxed, script-free window: the page that asked
 // for the passkey cannot reach it, and it has no preload or Node access.
 // Cancel is a link the main process intercepts; Esc cancels too.
+//
+// The page is served from memory at an address that says nothing about the
+// request. Window addresses are recorded in error reports, so the code must
+// never be part of one.
 import { renderSVG } from "uqr";
 
-const CANCEL_URL = "openwork-passkey:cancel";
+const SCHEME = "openwork-passkey";
+const CANCEL_URL = `${SCHEME}:cancel`;
 
 // Mirrors apps/app/src/app/index.css tokens (Radix slate, --radius,
-// --dls-radius, --dls-accent). This window cannot load the app stylesheet.
+// --dls-radius). This window cannot load the app stylesheet.
 const SHEET_CSS = `
-:root { color-scheme: light dark; --background: #fcfcfd; --foreground: #1c2024; --muted-foreground: #60646c; --border: rgba(0, 9, 50, 0.12); --dls-accent: #011627; --dls-accent-fg: #fcfcfd; --radius: 0.45rem; --dls-radius: 16px; }
-@media (prefers-color-scheme: dark) { :root { --background: #111113; --foreground: #edeef0; --muted-foreground: #b0b4ba; --border: rgba(221, 234, 248, 0.12); } }
+:root { color-scheme: light dark; --background: #fcfcfd; --foreground: #1c2024; --muted-foreground: #60646c; --border: #e0e1e6; --radius: 0.45rem; --dls-radius: 16px; }
+@media (prefers-color-scheme: dark) { :root { --background: #111113; --foreground: #edeef0; --muted-foreground: #b0b4ba; --border: #2e3135; } }
 * { box-sizing: border-box; margin: 0; }
 html, body { height: 100%; }
-body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; background: var(--background); color: var(--foreground); display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 20px 16px 16px; user-select: none; }
-h1 { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; text-align: center; }
-.origin { color: var(--muted-foreground); font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; text-align: center; word-break: break-all; }
-.code { width: 232px; height: 232px; border-radius: var(--dls-radius); background: #fcfcfd; padding: 8px; box-shadow: 0 0 0 1px var(--border); }
+body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; background: var(--background); color: var(--foreground); display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 20px 16px 16px; user-select: none; overflow: hidden; }
+header { align-self: stretch; flex: 0 1 auto; min-height: 0; overflow-y: auto; text-align: center; overflow-wrap: anywhere; }
+h1 { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+.origin { color: var(--muted-foreground); font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; margin-top: 4px; }
+.code { flex: none; width: 232px; height: 232px; border-radius: var(--dls-radius); background: #fcfcfd; padding: 4px; overflow: hidden; box-shadow: 0 0 0 1px var(--border); }
 .code svg { width: 100%; height: 100%; display: block; }
 .code.dim { opacity: 0.25; }
-.state { min-height: 20px; text-align: center; font-weight: 500; }
+.state { flex: none; min-height: 20px; text-align: center; font-weight: 500; }
 .state small { display: block; font-weight: 400; color: var(--muted-foreground); font-size: 12px; }
-.actions { margin-top: auto; display: flex; justify-content: flex-end; align-self: stretch; }
+.actions { flex: none; margin-top: auto; display: flex; justify-content: flex-end; align-self: stretch; }
 a.button { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; border-radius: var(--radius); color: var(--foreground); text-decoration: none; box-shadow: inset 0 0 0 1px var(--border); font-weight: 500; }
-a.button:focus-visible { outline: 2px solid var(--dls-accent); outline-offset: 2px; }
+a.button:focus-visible { outline: 2px solid var(--foreground); outline-offset: 2px; }
 kbd { font: 11px ui-monospace, Menlo, monospace; color: var(--muted-foreground); }
 `;
 
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
+}
+
+// The end of a host name says whose site it is, so a long one loses its start.
+const MAX_HOST = 60;
+function shortHost(host) {
+  return host.length > MAX_HOST ? `…${host.slice(-MAX_HOST)}` : host;
+}
+function shortOrigin(origin) {
+  const [scheme, host] = origin.split("://");
+  return `${scheme}://${shortHost(host)}`;
 }
 
 /** What the sheet says for each state: one state line, with a fix when one exists. */
@@ -43,32 +59,47 @@ export function phonePasskeyStateLine(state) {
   }
 }
 
-/** @param {import("./browser-phone-passkeys.mjs").PhonePasskeyView} view */
-export function renderPhonePasskeySheetHtml(view) {
-  const title = view.requestType === "create"
-    ? `Save a passkey for ${view.relyingPartyId} on your phone`
-    : `Sign in to ${view.relyingPartyId} with your phone`;
-  let originHost = "";
-  try { originHost = new URL(view.origin).hostname; } catch { /* validated upstream */ }
-  // Show who asked when the page is not on the relying party's own domain.
-  const showOrigin = originHost !== view.relyingPartyId && !originHost.endsWith(`.${view.relyingPartyId}`);
+/**
+ * @param {import("./browser-phone-passkeys.mjs").PhonePasskeyView} view
+ * @param {{ focusCancel?: boolean }} [options] Redraws put focus back on Cancel.
+ */
+export function renderPhonePasskeySheetHtml(view, { focusCancel = false } = {}) {
+  const saving = view.requestType === "create";
+  const title = saving
+    ? `Save a passkey for ${shortHost(view.relyingPartyId)} on your phone`
+    : `Sign in to ${shortHost(view.relyingPartyId)} with your phone`;
+  // Say who asked whenever it is not exactly the site named in the title, and
+  // which page it is inside when another site embeds it.
+  const origins = [
+    view.origin !== `https://${view.relyingPartyId}` ? `Requested by ${shortOrigin(view.origin)}` : null,
+    view.topOrigin ? `Inside a page from ${shortOrigin(view.topOrigin)}` : null,
+  ].filter((line) => line !== null);
   const line = phonePasskeyStateLine(view.state);
   const dim = ["advert-received", "ready", "bluetooth-off", "bluetooth-permission-denied"].includes(view.state);
-  const qr = renderSVG(view.qrCode, { ecc: "L", border: 2, pixelSize: 4, whiteColor: "#fcfcfd", blackColor: "#1c2024" });
+  const qr = renderSVG(view.qrCode, { ecc: "L", border: 4, pixelSize: 4, whiteColor: "#fcfcfd", blackColor: "#1c2024" });
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
-<title>${escapeHtml(title)}</title><style>${SHEET_CSS}</style></head>
+<title>Use your phone</title><style>${SHEET_CSS}</style></head>
 <body>
-<h1>${escapeHtml(title)}</h1>
-${showOrigin ? `<p class="origin">Requested by ${escapeHtml(view.origin)}</p>` : ""}
-<div class="code${dim ? " dim" : ""}" role="img" aria-label="QR code for signing in with your phone">${qr}</div>
+<header><h1>${escapeHtml(title)}</h1>${origins.map((origin) => `<p class="origin">${escapeHtml(origin)}</p>`).join("")}</header>
+<div class="code${dim ? " dim" : ""}" role="img" aria-label="QR code for ${saving ? "saving a passkey on" : "signing in with"} your phone">${qr}</div>
 <p class="state" role="status">${escapeHtml(line.text)}${line.hint ? `<small>${escapeHtml(line.hint)}</small>` : ""}</p>
-<div class="actions"><a class="button" href="${CANCEL_URL}">Cancel <kbd>esc</kbd></a></div>
+<div class="actions"><a class="button" role="button" aria-label="Cancel" aria-keyshortcuts="Escape" href="${CANCEL_URL}"${focusCancel ? " autofocus" : ""}>Cancel <kbd>esc</kbd></a></div>
 </body></html>`;
 }
 
-function dataUrl(html) {
-  return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+// Address of each open sheet to its page. Entries last as long as the window.
+const pages = new Map();
+let nextSheet = 0;
+
+function servePages(protocol) {
+  if (protocol.isProtocolHandled(SCHEME)) return;
+  protocol.handle(SCHEME, (request) => {
+    const page = pages.get(request.url);
+    return page === undefined
+      ? new Response(null, { status: 404 })
+      : new Response(page, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+  });
 }
 
 /**
@@ -76,16 +107,18 @@ function dataUrl(html) {
  * @param {typeof import("electron").BrowserWindow} BrowserWindow
  * @param {import("electron").BrowserWindow} parent
  * @param {import("./browser-phone-passkeys.mjs").PhonePasskeyView} view
- * @param {{ cancel: () => void }} actions
+ * @param {{ cancel: () => void, failed: () => void }} actions
+ * @returns {import("./browser-phone-passkeys.mjs").PhonePasskeySheet}
  */
 export function openPhonePasskeySheet(BrowserWindow, parent, view, actions) {
   let closedByOwner = false;
+  let load = 0;
   const sheet = new BrowserWindow({
     parent,
     modal: true,
     show: false,
     width: 360,
-    height: 432,
+    height: 456,
     useContentSize: true,
     resizable: false,
     minimizable: false,
@@ -99,12 +132,34 @@ export function openPhonePasskeySheet(BrowserWindow, parent, view, actions) {
       javascript: false,
       webSecurity: true,
       spellcheck: false,
+      devTools: false,
       // In-memory partition: nothing from the browser's profile, nothing kept.
       partition: "openwork-phone-passkey-sheet",
     },
   });
   sheet.removeMenu?.();
   const contents = sheet.webContents;
+  const address = `${SCHEME}:sheet-${++nextSheet}`;
+
+  function close() {
+    closedByOwner = true;
+    pages.delete(address);
+    parent.removeListener("closed", fail);
+    if (!sheet.isDestroyed()) sheet.close();
+  }
+  function fail() {
+    if (closedByOwner) return;
+    close();
+    actions.failed();
+  }
+  function draw(html) {
+    const current = ++load;
+    pages.set(address, html);
+    // A newer draw or a close aborts this load; only the latest one can fail the sheet.
+    sheet.loadURL(address).catch(() => { if (current === load) fail(); });
+  }
+
+  servePages(contents.session.protocol);
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
   contents.on("will-navigate", (event, url) => {
     event.preventDefault();
@@ -116,16 +171,19 @@ export function openPhonePasskeySheet(BrowserWindow, parent, view, actions) {
       actions.cancel();
     }
   });
-  sheet.on("closed", () => { if (!closedByOwner) actions.cancel(); });
-  sheet.once("ready-to-show", () => { if (!sheet.isDestroyed()) sheet.show(); });
-  void sheet.loadURL(dataUrl(renderPhonePasskeySheetHtml(view))).catch(() => {});
+  contents.on("render-process-gone", fail);
+  parent.once("closed", fail);
+  sheet.on("closed", () => {
+    pages.delete(address);
+    if (closedByOwner) return;
+    closedByOwner = true;
+    parent.removeListener("closed", fail);
+    actions.cancel();
+  });
+  sheet.once("ready-to-show", () => { if (!closedByOwner && !sheet.isDestroyed() && !parent.isDestroyed()) sheet.show(); });
+  draw(renderPhonePasskeySheetHtml(view));
   return {
-    update(next) {
-      if (!sheet.isDestroyed()) void sheet.loadURL(dataUrl(renderPhonePasskeySheetHtml(next))).catch(() => {});
-    },
-    close() {
-      closedByOwner = true;
-      if (!sheet.isDestroyed()) sheet.close();
-    },
+    update(next) { if (!closedByOwner && !sheet.isDestroyed()) draw(renderPhonePasskeySheetHtml(next, { focusCancel: true })); },
+    close,
   };
 }

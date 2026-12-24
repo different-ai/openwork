@@ -287,7 +287,6 @@ declare global {
         getProxy?: () => Promise<BrowserProxyState>;
         throttleIdle?: (enabled: boolean, saveMemory?: boolean) => Promise<boolean>;
         setControlEnabled?: (enabled: boolean) => Promise<boolean>;
-        /** Offers passkeys from a phone (QR code) in the built-in browser; the result is whether it is on. Needs an Electron with hybrid WebAuthn events. */
         setPhonePasskeysEnabled?: (enabled: boolean) => Promise<boolean>;
         setTabPageSize?: (tabId: string, key: AgentViewportKey) => Promise<boolean>;
         startAgentTurn?: (sessionId: string) => Promise<boolean>;

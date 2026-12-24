@@ -3,7 +3,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import path from "node:path";
-import { app, BrowserWindow, ipcMain } from "electron";
+import { app, BrowserWindow, ipcMain, session } from "electron";
+import { DRAFT_OWNER_KEY } from "@openwork/browser-tabs";
 import { createBrowserPanel } from "../../electron/browser-panel.mjs";
 
 app.setPath("userData", process.env.OPENWORK_BROWSER_TEST_PROFILE);
@@ -67,6 +68,79 @@ async function run() {
       { type: "click", ref: page.elements.find(item => item.role === "button").ref },
     ],
   });
+
+  if (process.env.OPENWORK_BROWSER_SCENARIO === "phone-passkeys") {
+    websiteRules = [];
+    assert.equal(await ui("refreshWebsiteRules()"), true);
+    // Nothing goes on screen: the sheet is made and drawn, never shown, and the
+    // host says it is visible unless a step says otherwise.
+    BrowserWindow.prototype.show = () => {};
+    let minimized = false;
+    panel.registerWindowShortcuts(host);
+    host.isVisible = () => true;
+    host.isMinimized = () => minimized;
+    const browserSession = session.fromPartition("persist:openwork-browser");
+    const qrCode = `FIDO:/${"0123456789".repeat(17)}`;
+    const contents = () => host.contentView.children[0].webContents;
+    const frame = () => contents().mainFrame;
+    const ask = (from = frame()) => browserSession.emit("webauthn-hybrid-request", {}, { relyingPartyId: "localhost", requestType: "get", qrCode, frame: from });
+    const codes = async (expected, label) => {
+      await delay(150);
+      assert.equal(BrowserWindow.getAllWindows().filter((item) => item !== host && item.getParentWindow() === host).length, expected, label);
+    };
+    await ui(`selectSession(${JSON.stringify(DRAFT_OWNER_KEY)})`);
+    await ui(`show(${JSON.stringify(DRAFT_OWNER_KEY)})`);
+    await ui(`createTab(${JSON.stringify(url)}, ${JSON.stringify(DRAFT_OWNER_KEY)})`);
+    await delay(300);
+
+    ask();
+    await codes(0, "off: no code");
+    assert.equal(await ui("phonePasskeys(true)"), true);
+    ask();
+    await codes(1, "on: one code");
+    await ui('claimDraft("chat")');
+    await codes(1, "a draft that becomes a conversation keeps its code");
+    await ui("hide()");
+    await codes(0, "hidden panel: no code");
+    await ui('show("chat")');
+    await codes(1, "shown panel: the code is back");
+    minimized = true;
+    host.emit("minimize");
+    await codes(0, "minimized window: no code");
+    minimized = false;
+    host.emit("restore");
+    await codes(1, "restored window: the code is back");
+    await ui('selectSession("other")');
+    await codes(0, "another conversation: no code");
+    await ui('selectSession("chat")');
+    await ui('show("chat")');
+    await codes(1, "back in the conversation: the code is back");
+    browserSession.emit("webauthn-hybrid-request-completed", {}, { relyingPartyId: "localhost", frame: frame() });
+    await codes(0, "completed: no code");
+
+    ask();
+    await codes(1, "asked again");
+    await contents().loadURL(`${url}next`);
+    await codes(0, "navigated: no code");
+    ask();
+    await codes(1, "the new page can ask");
+    contents().forcefullyCrashRenderer();
+    await codes(0, "crashed: no code");
+    await contents().loadURL(url);
+
+    const page = await task("chat", "observe", {});
+    ask();
+    await codes(1, "the person sees the code while an agent works");
+    const stopped = await panel.browserTask({ sessionId: "chat", operation: "observe", args: { tabId: page.tabId } });
+    assert.equal(stopped.code, "paused", "the agent waits for the person");
+    assert.doesNotMatch(JSON.stringify([stopped, await ui("state()")]), /FIDO/);
+    assert.equal(await ui("phonePasskeys(false)"), false);
+    await codes(0, "turned off: no code");
+    console.log("Phone passkey code followed its tab.");
+    server.close();
+    app.exit(0);
+    return;
+  }
 
   if (process.env.OPENWORK_BROWSER_SCENARIO === "memory") {
     const denyRules = websiteRules;

@@ -14,9 +14,15 @@ export function useCloudChatAccess(scope: string | null) {
 type DesktopFeatureKey = "browserAddressSearch" | "chatAndProjects" | "onboardingImprovement" | "providerAudience" | "compactChatActivity" | "inlineQuestionFlow" | "remoteSessionLiveSync" | "parentSideChats" | "conversationMentions" | "dictationPushToTalk" | "assistantProseClipboard" | "composerPasteLinks" | "unifiedFileActions" | "browserMemorySaver" | "idleBrowserThrottling" | "browserPhonePasskeys" | "officeVisualReview" | "computers"
 
 export function useDesktopFeature(key: DesktopFeatureKey): boolean {
+  return useResolvedDesktopFeature(key) === true
+}
+
+export function useResolvedDesktopFeature(key: DesktopFeatureKey): boolean | undefined {
   const denAuth = useDenAuth()
   const context = useAutomationsDenContext()
   const organization = useOrgFeatureState(key)
   const deployment = useDeploymentFeatures((features) => features[key] === true, !context.ready && denAuth.status === "signed_out")
-  return context.ready ? organization.enabled : denAuth.status === "signed_out" && !deployment.isError && deployment.data === true
+  if (context.ready) return organization.data ?? (organization.isError ? false : undefined)
+  if (denAuth.status !== "signed_out") return undefined
+  return deployment.isError ? false : deployment.data
 }

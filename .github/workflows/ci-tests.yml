@@ -81,8 +81,6 @@ jobs:
       - name: Check Open With app icons
         if: (success() || failure()) && steps.setup.outcome == 'success'
         run: node --test apps/desktop/electron/open-with-app-icons.test.mjs
-      - name: Test phone passkeys in the built-in browser
-        run: node --test apps/desktop/test/browser-phone-passkeys.test.mjs
       - name: Exercise desktop update policy
         if: (success() || failure()) && steps.setup.outcome == 'success'
         run: |
