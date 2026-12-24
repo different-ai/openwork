@@ -175,11 +175,28 @@ function readJson(filePath: string): unknown {
   return JSON.parse(readFileSync(filePath, "utf8"))
 }
 
+export function includeVertexHelium(catalog: ModelsCatalog, version: 1 | 2) {
+  const vertex = catalog["google-vertex"]?.models
+  const google = catalog.google?.models
+  const id = "gemini-helium"
+  if (!isRecord(vertex) || id in vertex || !isRecord(google)) return
+  const helium = google[id]
+  if (!isRecord(helium) || helium.id !== id) return
+  if (version === 1) {
+    if (!helium.provider) vertex[id] = { ...helium }
+    return
+  }
+  const neon = vertex["gemini-4-neon"]
+  if (!isRecord(neon) || !isRecord(neon.api)) return
+  vertex[id] = { ...helium, api: neon.api, recommended_api: neon.recommended_api }
+}
+
 export function readBaseCatalog(sourceDir: string = MODELS_SOURCE_DIR): ModelsCatalog {
   const base = readJson(path.join(sourceDir, "base.json"))
   if (!isRecord(base)) throw new CatalogValidationError(["base.json: must be an object keyed by provider id"])
   const catalog: ModelsCatalog = {}
   for (const [id, provider] of Object.entries(base)) if (isRecord(provider)) catalog[id] = provider
+  includeVertexHelium(catalog, 1)
   return catalog
 }
 
