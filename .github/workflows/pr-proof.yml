@@ -102,7 +102,7 @@ jobs:
       - id: store
         run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
       - name: Restore the pnpm store
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ${{ steps.store.outputs.path }}
           key: ${{ runner.os }}-pnpm-core-${{ hashFiles('pnpm-lock.yaml', 'evals/pnpm-lock.yaml') }}
@@ -217,7 +217,7 @@ jobs:
           ref: ${{ needs.select.outputs.head }}
           persist-credentials: false
       - name: Cache Electron and pinned sidecars
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cache/electron
