@@ -1,0 +1,48 @@
+{
+  "format": "openwork.config-blob",
+  "formatVersion": 1,
+  "scope": ["members.teams", "connectors.mcp"],
+  "areas": {
+    "members": {
+      "teams": {
+        "specVersion": 1,
+        "items": [
+          {
+            "key": "operations",
+            "name": "Operations",
+            "spec": { "grantsOrganizationAdmin": false, "managedBy": "manual" }
+          }
+        ]
+      }
+    },
+    "connectors": {
+      "mcp": {
+        "specVersion": 1,
+        "items": [
+          {
+            "key": "runbooks",
+            "name": "Runbooks",
+            "spec": {
+              "url": "https://runbooks.example.com/mcp",
+              "authType": "apikey",
+              "credentialMode": "shared",
+              "exposeDirectly": false,
+              "apiKeyAuthScheme": "bearer",
+              "apiKey": {
+                "$secret": "connectors.mcp/runbooks/apiKey",
+                "env": "OPENWORK_IMPORT_RUNBOOKS_KEY"
+              },
+              "requestHeaders": [],
+              "oauth": null,
+              "access": {
+                "orgWide": false,
+                "teams": [{ "$ref": "members.teams/operations" }],
+                "members": []
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}
