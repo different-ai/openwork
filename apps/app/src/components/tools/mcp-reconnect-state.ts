@@ -2,6 +2,7 @@ import { create } from "zustand"
 
 import type { ChatToolReconnectAction } from "./error-attribution"
 import type { ChatConnectionDecisionBinding, ChatConnectionDecisionResponse } from "@/react-app/domains/session/surface/mcp-chat-reconnect"
+import { t } from "@/i18n"
 
 export type ChatMcpReconnectPhase =
   | "ready"
@@ -117,16 +118,16 @@ export function chatMcpReconnectPresentation(
 ): ChatMcpReconnectPresentation {
   switch (phase) {
     case "opening":
-      return { badgeLabel: "Opening sign-in…", buttonLabel: "Opening…", disabled: true }
+      return { badgeLabel: t("chat.opening_sign_in"), buttonLabel: t("common.opening"), disabled: true }
     case "authorization_opened":
-      return { badgeLabel: "Finish sign-in in your browser", buttonLabel: "Open sign-in again", disabled: false }
+      return { badgeLabel: t("chat.finish_sign_in_in_your_browser"), buttonLabel: t("chat.open_sign_in_again"), disabled: false }
     case "connected":
-      return { badgeLabel: `${action.connectionName} connected`, buttonLabel: "Connected", disabled: true }
+      return { badgeLabel: t("chat.connected", { connection_name: action.connectionName }), buttonLabel: t("composer.computer_picker_tooltip_connected"), disabled: true }
     case "skipped":
-      return { badgeLabel: `Skipped ${action.connectionName}`, buttonLabel: "Skipped", disabled: true }
+      return { badgeLabel: t("chat.skipped_2", { connection_name: action.connectionName }), buttonLabel: t("connect.diagnostics_probe_status_skipped"), disabled: true }
     case "failed":
-      return { badgeLabel: `${action.connectionName} sign-in could not finish`, buttonLabel: "Authenticate", disabled: false }
+      return { badgeLabel: t("chat.sign_in_could_not_finish", { connection_name: action.connectionName }), buttonLabel: t("common.authenticate"), disabled: false }
     default:
-      return { badgeLabel: `Authenticate ${action.connectionName} to continue`, buttonLabel: "Authenticate", disabled: false }
+      return { badgeLabel: t("chat.authenticate_to_continue", { connection_name: action.connectionName }), buttonLabel: t("common.authenticate"), disabled: false }
   }
 }

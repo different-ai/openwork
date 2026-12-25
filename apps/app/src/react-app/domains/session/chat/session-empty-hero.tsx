@@ -53,25 +53,25 @@ type HeroSuggestion = {
 
 const DEFAULT_SUGGESTIONS: HeroSuggestion[] = [
   {
-    title: "Summarize my week",
-    description: "Pull highlights from email and calendar.",
-    prompt: "Summarize my week: pull the highlights from my connected email and calendar and give me a short digest of what happened and what needs my attention.",
+    get title() { return t("session.summarize_my_week"); },
+    get description() { return t("session.pull_highlights_from_email_and_calendar"); },
+    get prompt() { return t("session.summarize_my_week_pull_the_highlights_from"); },
   },
   {
-    title: "Clean up a spreadsheet",
-    description: "Drop in a CSV and describe the result you want.",
+    get title() { return t("session.clean_up_a_spreadsheet"); },
+    get description() { return t("session.drop_in_a_csv_and_describe_the"); },
     sample: true,
-    prompt: "Create a sample CSV file with 20 rows of fake customer data (name, email, company, revenue). Then show me a summary of the data.",
+    get prompt() { return t("chat.suggestion_csv_prompt"); },
   },
   {
-    title: "Draft a document",
-    description: "Reports, emails, or briefs from a few bullet points.",
-    prompt: "Draft a one-page project brief. Ask me for the bullet points you need, then turn them into a clear, well-structured document.",
+    get title() { return t("session.draft_a_document"); },
+    get description() { return t("session.reports_emails_or_briefs_from_a_few_text"); },
+    get prompt() { return t("session.draft_a_one_page_project_brief_ask"); },
   },
   {
-    title: "Automate a web task",
-    description: "Use the built-in browser for repetitive steps.",
-    prompt: "Open craigslist.org in the browser and search for couches for sale. Show me the top 5 results with prices.",
+    get title() { return t("session.automate_a_web_task"); },
+    get description() { return t("session.use_the_built_in_browser_for_repetitive"); },
+    get prompt() { return t("session.open_craigslist_org_in_the_browser_and"); },
   },
 ];
 
@@ -216,8 +216,8 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
     })
     : props.onLibraryStart ? [
       ...(props.connectedAppSuggestions ?? []).map(suggestion => ({ ...suggestion, logo: onboardingConnectorLogo(suggestion.title), icon: Plug, requiresEmptyDraft: true })),
-      { title: "Connect an app", icon: Plug, description: "Choose a connector from your Library.", prompt: "", open: () => props.onLibraryStart?.("connection") },
-      { title: "Create a skill", icon: NotebookPen, description: "Save reusable instructions in your Library.", prompt: "", open: () => props.onLibraryStart?.("skill") },
+      { title: t("session.connect_an_app"), icon: Plug, description: t("session.choose_a_connector_from_your_library"), prompt: "", open: () => props.onLibraryStart?.("connection") },
+      { title: t("extensions.create_skill_title"), icon: NotebookPen, description: t("session.save_reusable_instructions_in_your_library"), prompt: "", open: () => props.onLibraryStart?.("skill") },
       { ...DEFAULT_SUGGESTIONS[1], icon: Table2 },
       { ...DEFAULT_SUGGESTIONS[2], icon: FileText },
     ].slice(0, 4) : DEFAULT_SUGGESTIONS;
@@ -262,7 +262,7 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
         </div>
       ) : (
         <div data-empty-greeting hidden={hideIntroduction} className="text-center max-lg:pt-6">
-          <h2 className="text-lg font-medium tracking-tight text-foreground">What do you need done?</h2>
+          <h2 className="text-lg font-medium tracking-tight text-foreground">{t("common.what_do_you_need_done")}</h2>
         </div>
       )}
 
@@ -289,7 +289,7 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
           className="flex items-center justify-center gap-2 text-[12px] text-muted-foreground"
           data-testid="openwork-models-hint"
         >
-          <span>Using the free starter model.</span>
+          <span>{t("session.using_the_free_starter_model")}</span>
           <button
             type="button"
             className="flex items-center gap-1 font-medium text-blue-10 transition-colors hover:text-blue-11"
@@ -299,14 +299,14 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
               else signIn({ url, workspaceId: props.composer?.workspaceId, fallback: () => platform.openLink(url) });
             }}
           >
-            Get frontier models with no API keys
+            {t("session.get_frontier_models_with_no_api_keys")}
             <ArrowRight className="size-3" />
           </button>
           <button
             type="button"
             className="flex size-5 items-center justify-center rounded text-muted-foreground/70 transition-colors hover:text-foreground"
             onClick={hideOpenWorkModelsPromo}
-            aria-label="Hide OpenWork Models hint"
+            aria-label={t("session.hide_openwork_models_hint")}
           >
             <X className="size-3" />
           </button>
@@ -321,9 +321,9 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
         >
           <Zap className="mt-0.5 size-4 shrink-0 text-blue-10" />
           <div>
-            <div className="text-[13px] font-medium text-foreground">Connect a model provider</div>
+            <div className="text-[13px] font-medium text-foreground">{t("common.connect_a_model_provider")}</div>
             <div className="mt-0.5 text-[12px] text-muted-foreground">
-              Add an API key for Anthropic, OpenAI, Google, or other providers so tasks can run.
+              {t("session.add_an_api_key_for_anthropic_openai")}
             </div>
           </div>
         </button>
@@ -336,7 +336,7 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
             className="min-h-10 items-center rounded-xl bg-background px-3 py-2 text-foreground hover:border-foreground/20 hover:bg-muted/60 max-lg:min-h-11"
             aria-label={`${suggestion.title}: ${suggestion.description}`}
             disabled={suggestion.requiresEmptyDraft && Boolean(prompt)}
-            title={suggestion.requiresEmptyDraft && prompt ? "Clear the draft to use this starter." : undefined}
+            title={suggestion.requiresEmptyDraft && prompt ? t("session.clear_the_draft_to_use_this_starter") : undefined}
             onClick={suggestion.open ?? (() => {
               if (!suggestion.requiresEmptyDraft || !promptRef.current) {
                 if (suggestion.prompt) startFirstTask(suggestion.sample ? "sample" : "starter");

@@ -9,13 +9,14 @@ import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { openComputerPopout, type ComputerPopout } from "./computer-popout"
 import { useComputerStore } from "./computer-store"
+import { t } from "@/i18n"
 
 type Observation = Omit<ComputerPresentation, "phase" | "frame"> & {
   phase: ComputerPresentation["phase"] | "unavailable" | "stopping"
   frame?: NonNullable<ComputerPresentation["frame"]> & { key: string }
 }
 type Interaction = "takeover" | "resume"
-const inputLabels: Record<string, string> = { move: "Moving", click: "Click", double_click: "Double click", triple_click: "Triple click", drag: "Dragging", scroll: "Scrolling", key: "Key press", type: "Typing", press: "Press", set_value: "Editing", enter_value: "Editing", focus: "Focus" }
+const inputLabels: Record<string, string> = { get move() { return t("session.moving"); }, get click() { return t("session.click"); }, get double_click() { return t("session.double_click"); }, get triple_click() { return t("session.triple_click"); }, get drag() { return t("session.dragging"); }, get scroll() { return t("session.scrolling"); }, get key() { return t("session.key_press"); }, get type() { return t("session.typing"); }, get press() { return t("session.press"); }, get set_value() { return t("text_activity.verb_editing"); }, get enter_value() { return t("text_activity.verb_editing"); }, get focus() { return t("session.focus"); } }
 const pausedPhases = ["paused", "person_interacting", "ready_to_continue", "requery_required"]
 
 function FullScreen({ children, onExit }: { children: ReactNode; onExit: () => void }) {
@@ -33,7 +34,7 @@ function FullScreen({ children, onExit }: { children: ReactNode; onExit: () => v
   return createPortal(
     <dialog
       ref={dialog}
-      aria-label="Computer view, full screen"
+      aria-label={t("session.computer_view_full_screen")}
       data-testid="session-computer-fullscreen"
       className="fixed inset-0 m-0 h-dvh max-h-none w-dvw max-w-none border-0 bg-dls-surface p-0 text-foreground backdrop:bg-black/70"
       onCancel={(event) => { event.preventDefault(); onExit() }}
@@ -119,7 +120,7 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
     const at = grab ? { left: grab.screenX - grab.x, top: grab.screenY - grab.y }
       : { left: window.screenX + window.outerWidth - size.width - 32, top: window.screenY + 72 }
     const next = openComputerPopout({ ...at, ...size })
-    if (!next) { setActionError("The computer view could not open in its own window."); return }
+    if (!next) { setActionError(t("session.the_computer_view_could_not_open_in")); return }
     drag.current = null; setDragging(false)
     monitor.current.popout = next
     monitor.current.minimized = false; monitor.current.fullscreen = false
@@ -290,7 +291,7 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
       if (action === "resume") useComputerStore.getState().markContinued(sessionId)
     } catch {
       if (mounted.current && scope.current === actionScope) {
-        setActionError(`${action === "takeover" ? "Take over" : action === "resume" ? "Continue" : "Window choice"} was not confirmed. Check the updated state before trying again.`)
+        setActionError(t("session.was_not_confirmed_check_the_updated_state", { value: action === "takeover" ? t("session.take_over") : action === "resume" ? t("extensions.add_picker_continue") : t("session.window_choice") }))
         clearScreen()
       }
     } finally {
@@ -305,7 +306,7 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
   const unavailable = readFailed || presentation.phase === "unavailable"
   const frame = !minimized && !unavailable && !stopPending && !paused && presentation.frame?.key !== failedFrame ? presentation.frame : undefined
   const live = !minimized && (popout?.window.document ?? document).visibilityState === "visible" && presentation.phase === "working" && frame && loadedFrame === frame.key && now - frame.capturedAt >= 0 && now - frame.capturedAt < 1_500
-  const status = unavailable || failedFrame !== null ? "View unavailable" : paused ? "Paused" : live ? "Live" : "Connecting"
+  const status = unavailable || failedFrame !== null ? t("common.view_unavailable") : paused ? t("mcp.friendly_status_paused") : live ? t("session.live") : t("composer.computer_picker_status_connecting")
   const disabled = controlsBusy || busy !== null || unavailable || cleanupPending || !enabled
   const maxX = Math.max(12, bounds.width - cardSize.width - 12)
   const maxY = Math.max(12, bounds.height - cardSize.height - 12)
@@ -318,14 +319,14 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
   const points = interrupted ? [] : recent.filter((input): input is ComputerPresentation["inputs"][number] & { x: number; y: number } => input.x !== undefined && input.y !== undefined && Number.isFinite(input.x) && Number.isFinite(input.y) && input.x >= 0 && input.x <= 1 && input.y >= 0 && input.y <= 1)
   const pointer = points.at(-1)
   const lastInput = recent.at(-1)
-  const badge = interrupted ? "Interrupted" : lastInput ? inputLabels[lastInput.action] : undefined
+  const badge = interrupted ? t("session.interrupted") : lastInput ? inputLabels[lastInput.action] : undefined
   const trail: string[] = []
   for (const point of points.slice(-12).reverse()) {
     if (point.action !== "drag") break
     trail.unshift(`${point.x * imageWidth},${point.y * imageHeight}`)
     if (point.phase === "down") break
   }
-  const title = `Computer${presentation.appName ? ` · ${presentation.appName}` : ""}`
+  const title = (presentation.appName ? t("session.computer", { app_name: presentation.appName }) : t("composer.computer_type_desktop"))
 
   const screen = (
     <div
@@ -338,7 +339,7 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
         <img
           key={frame.key}
           src={`data:image/jpeg;base64,${frame.data}`}
-          alt={`${presentation.windowTitle || presentation.appName || "Computer"}, watch only`}
+          alt={t("session.watch_only", { window_title: presentation.windowTitle || presentation.appName || t("composer.computer_type_desktop") })}
           draggable={false}
           className="block h-full w-full select-none object-contain"
           data-testid="session-computer-frame"
@@ -352,7 +353,7 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
             setPresentation((current) => current?.frame?.key === frame.key ? { ...current, frame: undefined, inputs: [] } : current)
           }}
         />
-        {loadedFrame !== null && pointer ? <div className="pointer-events-none absolute inset-0" role="img" aria-label="Latest computer input position" data-testid="session-computer-input">
+        {loadedFrame !== null && pointer ? <div className="pointer-events-none absolute inset-0" role="img" aria-label={t("session.latest_computer_input_position")} data-testid="session-computer-input">
           {trail.length > 1 ? <svg className="absolute inset-0 h-full w-full text-primary" viewBox={`0 0 ${imageWidth} ${imageHeight}`} aria-hidden><polyline points={trail.join(" ")} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" opacity="0.7" /></svg> : null}
           <div
             className="absolute"
@@ -364,16 +365,16 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
             <svg viewBox="0 0 20 26" width="18" height="24" className="relative drop-shadow-md" aria-hidden><path d="M1 1v19l5-5 4 9 4-2-4-8h8Z" fill="white" stroke="black" strokeWidth="1.5" strokeLinejoin="round" /></svg>
           </div>
         </div> : null}
-      </div> : <p role="status" className="max-w-64 px-5 text-center text-xs leading-relaxed text-white/70">{stopPending ? "Stopping computer use. Waiting for release confirmation." : unavailable || failedFrame !== null ? "The computer view is unavailable. This does not confirm a stop." : paused ? "You have control. Continue when you are ready." : "Connecting to the app window..."}</p>}
-      {badge && (interrupted || (frame && loadedFrame !== null)) ? <span className={cn("pointer-events-none absolute bottom-2.5 left-2.5 z-20 rounded-full bg-black/55 px-2 py-0.5 text-[11px] backdrop-blur-md", interrupted ? "text-amber-9" : "text-white/90")} aria-label={`Latest computer input: ${badge}`}>{badge}</span> : null}
+      </div> : <p role="status" className="max-w-64 px-5 text-center text-xs leading-relaxed text-white/70">{stopPending ? t("session.stopping_computer_use_waiting_for_release") : unavailable || failedFrame !== null ? t("session.the_computer_view_is_unavailable_this_does") : paused ? t("session.you_have_control_continue_when_you_are") : t("session.connecting_to_the_app_window")}</p>}
+      {badge && (interrupted || (frame && loadedFrame !== null)) ? <span className={cn("pointer-events-none absolute bottom-2.5 left-2.5 z-20 rounded-full bg-black/55 px-2 py-0.5 text-[11px] backdrop-blur-md", interrupted ? "text-amber-9" : "text-white/90")} aria-label={t("session.latest_computer_input", { badge })}>{badge}</span> : null}
     </div>
   )
 
   const footer = <>
     <footer className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-3 py-2">
       <div className="min-w-0 flex-1 basis-24 text-xs text-muted-foreground">
-        <p className="truncate" title={presentation.windowTitle}>{presentation.windowTitle || presentation.appName || "This computer"}</p>
-        <p className="mt-0.5">{stopPending ? "Stop not yet confirmed" : paused ? presentation.canContinue ? "Ready when you are" : "Waiting for your input to finish" : "Watch only"}</p>
+        <p className="truncate" title={presentation.windowTitle}>{presentation.windowTitle || presentation.appName || t("composer.computer_type_this_computer")}</p>
+        <p className="mt-0.5">{stopPending ? t("session.stop_not_yet_confirmed") : paused ? presentation.canContinue ? t("session.ready_when_you_are") : t("session.waiting_for_your_input_to_finish") : t("session.watch_only_2")}</p>
       </div>
       {!stopPending ? <Button
         size="sm"
@@ -383,11 +384,11 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
         aria-busy={busy === "takeover" || busy === "resume"}
         onClick={() => void interact(paused ? "resume" : "takeover")}
       >
-        {busy === "takeover" ? "Pausing..." : busy === "resume" ? "Continuing..." : paused ? "Continue" : "Take over"}
+        {busy === "takeover" ? t("session.pausing") : busy === "resume" ? t("session.continuing") : paused ? t("extensions.add_picker_continue") : t("session.take_over")}
       </Button> : null}
-      <Button size="sm" variant="ghost" className="text-red-11 hover:text-red-11" data-testid="session-computer-panel-stop" disabled={controlsBusy || !canStop} aria-busy={stopping} title="Stop this task. The next message can start a new task." onClick={onStop}>{stopping ? "Stopping..." : "Stop"}</Button>
+      <Button size="sm" variant="ghost" className="text-red-11 hover:text-red-11" data-testid="session-computer-panel-stop" disabled={controlsBusy || !canStop} aria-busy={stopping} title={t("session.stop_this_task_the_next_message_can")} onClick={onStop}>{stopping ? t("mcp.auth.force_stopping") : t("composer.stop")}</Button>
     </footer>
-    {unavailable || actionError || stopError || cleanupPending ? <p role="alert" className="max-h-24 shrink-0 overflow-y-auto border-t border-border px-3 py-2 text-[11px] leading-relaxed text-amber-11">{stopError || actionError || (cleanupPending ? "Stopping is not yet confirmed. Access stays off while release is checked." : "View unavailable. Work may still be running; Stop is available.")}</p> : null}
+    {unavailable || actionError || stopError || cleanupPending ? <p role="alert" className="max-h-24 shrink-0 overflow-y-auto border-t border-border px-3 py-2 text-[11px] leading-relaxed text-amber-11">{stopError || actionError || (cleanupPending ? t("session.stopping_is_not_yet_confirmed_access_stays") : t("session.view_unavailable_work_may_still_be_running"))}</p> : null}
   </>
 
   const liveStatus = <span role="status" className={cn("shrink-0 text-xs", live ? "text-green-11" : "text-muted-foreground")} data-testid="session-computer-live-status">{status}</span>
@@ -400,7 +401,7 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
           <h2 className="min-w-0 truncate text-xs font-medium">{title}</h2>
           {liveStatus}
           <span className="flex-1" />
-          <Button variant="ghost" size="icon-xs" className="titlebar-no-drag" aria-label="Put the computer view back in the chat" title="Back in the chat" data-testid="session-computer-pop-in" onClick={popIn}>
+          <Button variant="ghost" size="icon-xs" className="titlebar-no-drag" aria-label={t("session.put_the_computer_view_back_in_the")} title={t("session.back_in_the_chat")} data-testid="session-computer-pop-in" onClick={popIn}>
             <PanelBottomClose />
           </Button>
         </header>
@@ -420,7 +421,7 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
             <h2 className="min-w-0 truncate text-sm font-medium">{title}</h2>
             {liveStatus}
             <span className="flex-1" />
-            <Button variant="ghost" size="icon-sm" className="titlebar-no-drag" aria-label="Exit full screen" data-computer-exit-fullscreen data-testid="session-computer-exit-fullscreen" onClick={() => expand(false)}>
+            <Button variant="ghost" size="icon-sm" className="titlebar-no-drag" aria-label={t("session.exit_full_screen")} data-computer-exit-fullscreen data-testid="session-computer-exit-fullscreen" onClick={() => expand(false)}>
               <Minimize2 size={16} />
             </Button>
           </header>
@@ -435,7 +436,7 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
   const toolButton = "rounded-full text-white/85 hover:bg-white/15 hover:text-white focus-visible:ring-white/40"
   const reveal = "opacity-0 transition-opacity duration-150 group-hover/pip:opacity-100 group-focus-within/pip:opacity-100"
   const alert = unavailable || actionError || stopError || cleanupPending
-    ? <p role="alert" className="max-h-20 overflow-y-auto bg-black/85 px-3 py-1.5 text-[11px] leading-relaxed text-amber-9">{stopError || actionError || (cleanupPending ? "Stopping is not yet confirmed. Access stays off while release is checked." : "View unavailable. Work may still be running; Stop is available.")}</p>
+    ? <p role="alert" className="max-h-20 overflow-y-auto bg-black/85 px-3 py-1.5 text-[11px] leading-relaxed text-amber-9">{stopError || actionError || (cleanupPending ? t("session.stopping_is_not_yet_confirmed_access_stays") : t("session.view_unavailable_work_may_still_be_running"))}</p>
     : null
   const moveHandlers = {
     onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => {
@@ -475,9 +476,9 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
       aria-busy={busy === "takeover" || busy === "resume"}
       onClick={() => void interact(paused ? "resume" : "takeover")}
     >
-      {busy === "takeover" ? "Pausing..." : busy === "resume" ? "Continuing..." : paused ? "Continue" : "Take over"}
+      {busy === "takeover" ? t("session.pausing") : busy === "resume" ? t("session.continuing") : paused ? t("extensions.add_picker_continue") : t("session.take_over")}
     </Button> : null}
-    <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-red-9 hover:bg-white/15 hover:text-red-9" data-testid="session-computer-panel-stop" disabled={controlsBusy || !canStop} aria-busy={stopping} title="Stop this task. The next message can start a new task." onClick={onStop}>{stopping ? "Stopping..." : "Stop"}</Button>
+    <Button size="xs" variant="ghost" className="rounded-full px-2.5 text-red-9 hover:bg-white/15 hover:text-red-9" data-testid="session-computer-panel-stop" disabled={controlsBusy || !canStop} aria-busy={stopping} title={t("session.stop_this_task_the_next_message_can")} onClick={onStop}>{stopping ? t("mcp.auth.force_stopping") : t("composer.stop")}</Button>
   </div> : null
 
   return createPortal(
@@ -494,12 +495,12 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
       style={{ left: shown.x, top: shown.y, width: minimized ? undefined : Math.min(320, Math.max(0, bounds.width - 24)), maxWidth: Math.max(0, bounds.width - 24), maxHeight: Math.max(0, bounds.height - 24) }}
       onKeyDown={(event) => { if (event.key === "Escape" && !drag.current && !minimized) { event.preventDefault(); event.stopPropagation(); minimize(true) } }}
     >
-      <p id={`${id}-move`} className="sr-only">Drag anywhere within the chat, or past the edge of OpenWork to give it its own window. Arrow keys also move it. Shift moves faster. Home and End move to corners. Escape minimizes the view without stopping work.</p>
+      <p id={`${id}-move`} className="sr-only">{t("session.drag_anywhere_within_the_chat_or_past")}</p>
       {minimized ? <div className="flex h-9 items-center gap-1 pl-1 pr-1">
         <button
           ref={moveButton}
           type="button"
-          aria-label={`Move ${title} view`}
+          aria-label={t("session.move_view", { title })}
           aria-describedby={`${id}-move`}
           data-testid="session-computer-drag"
           className="flex min-w-0 touch-none select-none items-center gap-2 rounded-full px-2 py-1 text-xs font-medium outline-none hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/40"
@@ -507,17 +508,17 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
           {...moveHandlers}
         >
           {dot}
-          <span className="max-w-32 truncate">{presentation.appName || "Computer"}</span>
+          <span className="max-w-32 truncate">{presentation.appName || t("composer.computer_type_desktop")}</span>
         </button>
-        <Button variant="ghost" size="icon-xs" className={toolButton} aria-label="Restore computer view" title="Show the computer view" data-testid="session-computer-minimize" onClick={() => minimize(false)}><PictureInPicture2 /></Button>
-        <Button variant="ghost" size="xs" className="rounded-full px-2 text-red-9 hover:bg-white/15 hover:text-red-9" disabled={controlsBusy || !canStop} aria-busy={stopping} onClick={onStop}>{stopping ? "Stopping..." : "Stop"}</Button>
+        <Button variant="ghost" size="icon-xs" className={toolButton} aria-label={t("session.restore_computer_view")} title={t("session.show_the_computer_view")} data-testid="session-computer-minimize" onClick={() => minimize(false)}><PictureInPicture2 /></Button>
+        <Button variant="ghost" size="xs" className="rounded-full px-2 text-red-9 hover:bg-white/15 hover:text-red-9" disabled={controlsBusy || !canStop} aria-busy={stopping} onClick={onStop}>{stopping ? t("mcp.auth.force_stopping") : t("composer.stop")}</Button>
       </div> : <>
         <div className="relative">
           {screen}
           <button
             ref={moveButton}
             type="button"
-            aria-label={`Move ${title} view`}
+            aria-label={t("session.move_view", { title })}
             aria-describedby={`${id}-move`}
             data-testid="session-computer-drag"
             className="absolute inset-0 z-10 touch-none select-none rounded-2xl outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/50"
@@ -527,14 +528,14 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
           <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center gap-2 bg-gradient-to-b from-black/45 to-transparent p-2">
             <div className="flex min-w-0 items-center rounded-full bg-black/55 px-1.5 py-1.5 text-[11px] font-medium leading-none backdrop-blur-md">
               {dot}
-              <span className="max-w-0 truncate opacity-0 transition-all duration-150 group-hover/pip:ml-1.5 group-hover/pip:max-w-40 group-hover/pip:opacity-100 group-focus-within/pip:ml-1.5 group-focus-within/pip:max-w-40 group-focus-within/pip:opacity-100">{presentation.appName || "Computer"}</span>
+              <span className="max-w-0 truncate opacity-0 transition-all duration-150 group-hover/pip:ml-1.5 group-hover/pip:max-w-40 group-hover/pip:opacity-100 group-focus-within/pip:ml-1.5 group-focus-within/pip:max-w-40 group-focus-within/pip:opacity-100">{presentation.appName || t("composer.computer_type_desktop")}</span>
               <span className="sr-only">{liveStatus}</span>
             </div>
             <span className="flex-1" />
             <div className={cn("pointer-events-auto flex items-center rounded-full bg-black/55 p-0.5 backdrop-blur-md", reveal)}>
-              <Button variant="ghost" size="icon-xs" className={toolButton} aria-label="Open computer view in its own window" title="Its own window, over any app" data-testid="session-computer-pop-out" onClick={() => popOut()}><ExternalLink /></Button>
-              <Button variant="ghost" size="icon-xs" className={toolButton} aria-label="Expand computer view full screen" title="Full screen" data-testid="session-computer-fullscreen-toggle" onClick={() => expand(true)}><Maximize2 /></Button>
-              <Button variant="ghost" size="icon-xs" className={toolButton} aria-label="Minimize computer view" title="Hide the view without stopping work" data-testid="session-computer-minimize" onClick={() => minimize(true)}><Minus /></Button>
+              <Button variant="ghost" size="icon-xs" className={toolButton} aria-label={t("session.open_computer_view_in_its_own_window")} title={t("session.its_own_window_over_any_app")} data-testid="session-computer-pop-out" onClick={() => popOut()}><ExternalLink /></Button>
+              <Button variant="ghost" size="icon-xs" className={toolButton} aria-label={t("session.expand_computer_view_full_screen")} title={t("session.full_screen")} data-testid="session-computer-fullscreen-toggle" onClick={() => expand(true)}><Maximize2 /></Button>
+              <Button variant="ghost" size="icon-xs" className={toolButton} aria-label={t("session.minimize_computer_view")} title={t("session.hide_the_view_without_stopping_work")} data-testid="session-computer-minimize" onClick={() => minimize(true)}><Minus /></Button>
             </div>
           </div>
           <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-end justify-end bg-gradient-to-t from-black/45 to-transparent p-2">
@@ -543,7 +544,7 @@ export function ComputerPanel({ sessionId, slot, enabled, canStop, controlsBusy,
         </div>
         {alert}
       </>}
-      {minimized && (stopPending || stopError) ? <p role="status" className="px-3 pb-2 text-[11px] text-amber-9">Stop not yet confirmed. Restore the view for details.</p> : null}
+      {minimized && (stopPending || stopError) ? <p role="status" className="px-3 pb-2 text-[11px] text-amber-9">{t("session.stop_not_yet_confirmed_restore_the_view")}</p> : null}
     </aside>,
     slot,
   )

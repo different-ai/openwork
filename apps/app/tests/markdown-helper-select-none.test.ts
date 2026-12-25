@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 
 import { decorateGitHubReferences } from "../src/components/markdown/github-references";
 import {
-  CODE_RUN_BUTTON_HTML,
+  codeRunButtonHtml,
   renderMarkdownHtml,
 } from "../src/components/markdown/markdown-primitive";
 
@@ -43,7 +43,7 @@ describe("markdown and reply helper chrome exclude themselves from native select
     root.innerHTML = renderMarkdownHtml(SAMPLE_MARKDOWN, "chat");
     const codeBlock = root.querySelector("[data-openwork-code-block]");
     expect(codeBlock).not.toBeNull();
-    codeBlock?.insertAdjacentHTML("afterbegin", CODE_RUN_BUTTON_HTML);
+    codeBlock?.insertAdjacentHTML("afterbegin", codeRunButtonHtml());
     decorateGitHubReferences(root);
 
     const helperSelectors = [

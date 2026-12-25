@@ -216,7 +216,7 @@ export function ComputerPicker(props: ComputerPickerProps) {
               size="sm"
               data-testid="composer-computer-picker"
               data-computer-selected={props.selectedId ?? ""}
-              aria-label={unbound ? "Choose computer" : triggerLabel}
+              aria-label={unbound ? t("session.choose_computer") : triggerLabel}
               aria-description={unbound ? [name, status, lockedReason].filter(Boolean).join(". ") : lockedReason ?? undefined}
               aria-busy={props.pending ? true : undefined}
               className="titlebar-no-drag min-w-0 max-w-full shrink justify-start rounded-lg px-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground aria-expanded:bg-muted motion-reduce:transition-none"
@@ -253,7 +253,7 @@ export function ComputerPicker(props: ComputerPickerProps) {
         aria-describedby={lockId}
         className={cn(COMPACT_MENU_CONTENT_CLASS, "flex w-80 min-w-0 max-w-(--available-width) max-h-[min(30rem,var(--available-height))] flex-col overflow-hidden")}
       >
-        <div className={headingClass}>{remote ? "Use a shared folder in Cloud" : t("composer.computer_picker_heading")}</div>
+        <div className={headingClass}>{remote ? t("session.use_a_shared_folder_in_cloud") : t("composer.computer_picker_heading")}</div>
         {lockedReason != null ? (
           <ComputerLockNotice reason={lockedReason} code={lockedCode} pending={pending} onOpenSettings={props.onOpenSandboxSettings} />
         ) : null}
@@ -261,7 +261,7 @@ export function ComputerPicker(props: ComputerPickerProps) {
           {unbound?.onClear ? (
             <DropdownMenuRadioGroup value={props.selectedId ?? ""}>
               <DropdownMenuRadioItem className={rowClass} value="" disabled={Boolean(lockedReason || pending)} onClick={() => unbound.onClear?.()} closeOnClick>
-                <Cloud aria-hidden="true" size={16} strokeWidth={1.5} />No computer
+                <Cloud aria-hidden="true" size={16} strokeWidth={1.5} />{t("session.no_computer")}
               </DropdownMenuRadioItem>
             </DropdownMenuRadioGroup>
           ) : null}
@@ -278,7 +278,7 @@ export function ComputerPicker(props: ComputerPickerProps) {
                   disabled={pending}
                   onClick={props.onRetry}
                 >
-                  {unbound ? "Refresh computers" : t("composer.computer_picker_retry")}
+                  {unbound ? t("session.refresh_computers") : t("composer.computer_picker_retry")}
                 </DropdownMenuItem>
               ) : null}
             </>
@@ -299,7 +299,7 @@ export function ComputerPicker(props: ComputerPickerProps) {
           {unbound ? renderRows(sections.setup.filter(row => row.section === "setup")) : null}
           {remote ? <DropdownMenuGroup>
             <DropdownMenuSeparator />
-            <DropdownMenuLabel className={headingClass}>Start a session on a computer</DropdownMenuLabel>
+            <DropdownMenuLabel className={headingClass}>{t("session.start_a_session_on_a_computer")}</DropdownMenuLabel>
             {renderRows([...remote.recent, ...remote.inactive])}
           </DropdownMenuGroup> : null}
           {sections.inactive.length > 0 ? (

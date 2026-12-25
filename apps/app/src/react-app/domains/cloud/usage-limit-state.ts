@@ -7,6 +7,7 @@ import {
   isInferenceWindowType,
   type InferenceWindowType,
 } from "@openwork/types/den/inference";
+import { currentLocale } from "@/i18n";
 
 export const openWorkModelsLimitSchema = z.object({
   windowType: z.enum(INFERENCE_WINDOW_TYPES).nullable(),
@@ -69,7 +70,7 @@ export function usageLimitResetPhrase(resetAt: string | null | undefined, now = 
   if (minutes < 60) return `in ${minutes} minute${minutes === 1 ? "" : "s"}`;
   const hours = Math.round(minutes / 60);
   if (hours < 24) return `in ${hours} hour${hours === 1 ? "" : "s"}`;
-  return `on ${new Date(at).toLocaleDateString(undefined, { weekday: "long" })}`;
+  return `on ${new Date(at).toLocaleDateString(currentLocale(), { weekday: "long" })}`;
 }
 
 const windowNames: Record<InferenceWindowType, string> = {

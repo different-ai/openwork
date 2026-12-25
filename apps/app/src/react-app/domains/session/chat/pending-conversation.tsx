@@ -23,7 +23,7 @@ export function PendingConversationView({ conversation, composer }: { conversati
   const failed = conversation.phase === "creation-failed";
   const text = persistableComposerDraftText(resolvePastedTextPlaceholders(conversation.submitted.draft, conversation.submitted.pasteParts));
   const computerError = conversation.error instanceof FirstSendComputerError ? conversation.error.message : null;
-  const error = failed && !computerError ? presentOpencodeSessionError(conversation.error, "Couldn’t send your message") : null;
+  const error = failed && !computerError ? presentOpencodeSessionError(conversation.error, t("session.couldnt_send_your_message")) : null;
   const gatewayProviderAuthFailure = error?.kind === "gateway-provider-authentication-failed" || error?.kind === "gateway-provider-permission-denied";
   return <div className="flex h-full min-h-0 flex-col" data-pending-conversation={conversation.id}>
     <div className="relative min-h-0 flex-1">
@@ -36,10 +36,10 @@ export function PendingConversationView({ conversation, composer }: { conversati
             </MessageContent>
           </Message>
           {failed ? <TaskRecovery state="failed"
-            title={gatewayProviderAuthFailure ? error?.title ?? "Couldn’t send your message" : "Couldn’t send your message"}
+            title={gatewayProviderAuthFailure ? error?.title ?? t("session.couldnt_send_your_message") : t("session.couldnt_send_your_message")}
             description={computerError ?? (gatewayProviderAuthFailure ? error?.description : undefined)}
             technicalDetails={error?.technicalDetails}
-            retryLabel="Retry sending"
+            retryLabel={t("session.retry_sending")}
             onRetry={() => { void retryPendingConversation(conversation.id); }}
             actions={computerError && isCloudEngineScope(conversation.destination.workspaceId) ? (
               <CloudWorkspaceDraftPicker workspaceId={conversation.destination.workspaceId} draftKey={conversation.computerDraftKey} busy={false} />

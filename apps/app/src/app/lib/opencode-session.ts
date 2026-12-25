@@ -2,6 +2,7 @@ import type { Session } from "@opencode-ai/sdk/v2/client";
 import type { Client, ModelRef } from "../types";
 import { isOpencodeV2Client } from "./opencode-v2-adapter";
 import { unwrap } from "./opencode";
+import { t } from "@/i18n";
 
 export type AbortSessionLogContext = {
   source: string;
@@ -117,7 +118,7 @@ export async function setSessionModel(
     throw new Error("Session model reassignment requires a direct v2 session model endpoint.");
   }
   if (!response.response.ok) {
-    let message = `Failed to update session model (${response.response.status}).`;
+    let message = t("app.failed_to_update_session_model", { status: response.response.status });
     const payload = response.error;
     if (payload && typeof payload === "object") {
       const candidate = "message" in payload && typeof payload.message === "string"
@@ -188,5 +189,5 @@ function assertNoClientError(result: unknown): void {
       : typeof maybe.error === "string"
         ? maybe.error
         : JSON.stringify(maybe.error);
-  throw new Error(message || "Unknown error");
+  throw new Error(message || t("app.unknown_error"));
 }

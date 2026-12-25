@@ -5,6 +5,7 @@ import { isAggregatableToolPart, type AggregateThought } from "../../lib/tool-ag
 import { reasoningDurationMs } from "../../lib/text-activity"
 import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX } from "../../app/types"
 import { parseLocalPathReference } from "../../react-app/domains/session/artifacts/local-path"
+import { currentLocale, t } from "@/i18n"
 
 const DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 const PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
@@ -48,10 +49,10 @@ export function getFileTitle(part: Pick<FileUIPart, "filename" | "url">, actionT
   }
 
   if (part.url.startsWith("data:")) {
-    return "Attached file"
+    return t("common.attached_file")
   }
 
-  return part.url || "File"
+  return part.url || t("composer.file_kind")
 }
 
 function extensionBadge(filename: string | undefined) {
@@ -162,14 +163,14 @@ export function getWaitedMs(waits: readonly { start: number; end?: number }[], f
 export function formatMessageTimestamp(timestampMs: number): string {
   const date = new Date(timestampMs)
   const now = new Date()
-  const time = date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+  const time = date.toLocaleTimeString(currentLocale(), { hour: "numeric", minute: "2-digit" })
 
   if (date.toDateString() === now.toDateString()) {
     return time
   }
 
   const sameYear = date.getFullYear() === now.getFullYear()
-  const day = date.toLocaleDateString(undefined, {
+  const day = date.toLocaleDateString(currentLocale(), {
     month: "short",
     day: "numeric",
     ...(sameYear ? {} : { year: "numeric" }),

@@ -8,6 +8,7 @@ import { applyRevertCursor } from "../sync/transcript-reconcile";
 import { applyHistorySourceChanges, reconcileHistoryRead, type LatestSessionHistory } from "./session-render-state";
 import type { OpeningHistoryWindow } from "./session-history";
 import { getSessionScrollState, useSessionScrollStore, type SessionHistoryPagePosition, type SessionScrollState } from "./scroll-store";
+import { t } from "@/i18n";
 
 type Page = OpenworkSessionHistory & { pagination: NonNullable<OpenworkSessionHistory["pagination"]> };
 type Direction = "older" | "newer" | "refresh" | "latest";
@@ -101,7 +102,7 @@ export async function readSessionHistoryPage(client: QueryClient, input: {
         combined.throwIfAborted();
         if (snapshot.session.id !== input.sessionId || snapshot.messages.some(({ info, parts }) =>
           info.sessionID !== input.sessionId || parts.some((part) => part.sessionID !== input.sessionId || part.messageID !== info.id))) {
-          throw new Error("Conversation history belongs to another session.");
+          throw new Error(t("session.conversation_history_belongs_to_another"));
         }
         return { snapshot, messages: snapshotToUIMessages(snapshot), source: EMPTY };
       },
@@ -319,13 +320,13 @@ export function useSessionHistoryPages(input: {
           || (direction === "older" || direction === "newer")
             && [...state.pages, ...state.bridge].some((page) => page.pagination.before === snapshot.pagination.nextCursor)
             && (direction === "older" || snapshot.pagination.nextCursor !== newest.pagination.before && !overlap))) {
-        throw new Error("Conversation pagination did not advance. Retry loading history.");
+        throw new Error(t("session.conversation_pagination_did_not_advance_retry"));
       }
       if (direction === "latest") {
         scope.baseline = sourceBefore;
         publish({ pages: [snapshot], bridge: [], lineage: [null] }, true, baseline, [snapshot], sourceBefore);
       } else if (direction === "older") {
-        if (state.pages.some((page) => (page.pagination.before ?? null) === before)) throw new Error("Conversation pagination repeated a page.");
+        if (state.pages.some((page) => (page.pagination.before ?? null) === before)) throw new Error(t("session.conversation_pagination_repeated_a_page"));
         publish({ ...state, pages: [snapshot, ...state.pages], lineage: [...state.lineage, before] }, false, baseline, [snapshot]);
       } else if (direction === "refresh") {
         if (!snapshot.session.revert && snapshot.pagination.nextCursor !== newest.pagination.nextCursor && newest.messages.length > 0
@@ -349,7 +350,7 @@ export function useSessionHistoryPages(input: {
             ...state.lineage.slice(newestIndex)];
           publish({ pages: [...state.pages, ...bridge], bridge: [], lineage: [...new Set(lineage)] }, false, baseline, bridge);
         } else {
-          if (bridge.slice(1).some((page) => page.pagination.before === snapshot.pagination.nextCursor)) throw new Error("Conversation pagination repeated a page.");
+          if (bridge.slice(1).some((page) => page.pagination.before === snapshot.pagination.nextCursor)) throw new Error(t("session.conversation_pagination_repeated_a_page"));
           publish({ ...state, bridge }, false, baseline, []);
         }
       }
@@ -476,7 +477,7 @@ export function useSessionHistoryPages(input: {
     await load("latest", options);
     if (!scope.active || currentScope.current !== scope) throw new CancelledError();
     const latest = scope.state?.pages.at(-1);
-    if (!latest || latest.pagination.before !== undefined || scope.state?.bridge.length) throw new Error("Latest conversation history is unavailable.");
+    if (!latest || latest.pagination.before !== undefined || scope.state?.bridge.length) throw new Error(t("session.latest_conversation_history_is_unavailable"));
     return latest.messages;
   }, [cancelRestore, load, scope]);
   return {

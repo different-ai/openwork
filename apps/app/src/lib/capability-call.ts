@@ -1,4 +1,5 @@
 import type { DynamicToolUIPart } from "ai"
+import { t } from "@/i18n"
 
 export type CapabilityCallSentence = {
   service: string | null
@@ -8,69 +9,102 @@ export type CapabilityCallSentence = {
 }
 
 const PAST_TENSE: Record<string, string> = {
-  ask: "Asked",
-  search: "Searched",
-  find: "Found",
-  get: "Fetched",
-  fetch: "Fetched",
-  list: "Listed",
-  read: "Read",
-  check: "Checked",
-  prepare: "Prepared",
-  create: "Created",
-  add: "Added",
-  send: "Sent",
-  update: "Updated",
-  delete: "Deleted",
-  remove: "Removed",
-  archive: "Archived",
-  activate: "Activated",
-  deactivate: "Deactivated",
-  pause: "Paused",
-  resume: "Resumed",
-  cancel: "Cancelled",
-  share: "Shared",
-  unshare: "Unshared",
-  duplicate: "Duplicated",
-  remember: "Remembered",
-  request: "Requested",
-  execute: "Ran",
-  run: "Ran",
-  open: "Opened",
-  query: "Queried",
+  get ask() { return t("capability_verb.ask_past"); },
+  get search() { return t("capability_verb.search_past"); },
+  get find() { return t("capability_verb.find_past"); },
+  get get() { return t("capability_verb.get_past"); },
+  get fetch() { return t("capability_verb.fetch_past"); },
+  get list() { return t("capability_verb.list_past"); },
+  get read() { return t("capability_verb.read_past"); },
+  get check() { return t("capability_verb.check_past"); },
+  get prepare() { return t("capability_verb.prepare_past"); },
+  get create() { return t("capability_verb.create_past"); },
+  get add() { return t("capability_verb.add_past"); },
+  get send() { return t("capability_verb.send_past"); },
+  get update() { return t("capability_verb.update_past"); },
+  get delete() { return t("capability_verb.delete_past"); },
+  get remove() { return t("capability_verb.remove_past"); },
+  get archive() { return t("capability_verb.archive_past"); },
+  get activate() { return t("capability_verb.activate_past"); },
+  get deactivate() { return t("capability_verb.deactivate_past"); },
+  get pause() { return t("capability_verb.pause_past"); },
+  get resume() { return t("capability_verb.resume_past"); },
+  get cancel() { return t("capability_verb.cancel_past"); },
+  get share() { return t("capability_verb.share_past"); },
+  get unshare() { return t("capability_verb.unshare_past"); },
+  get duplicate() { return t("capability_verb.duplicate_past"); },
+  get remember() { return t("capability_verb.remember_past"); },
+  get request() { return t("capability_verb.request_past"); },
+  get execute() { return t("capability_verb.execute_past"); },
+  get run() { return t("capability_verb.run_past"); },
+  get open() { return t("capability_verb.open_past"); },
+  get query() { return t("capability_verb.query_past"); },
+}
+
+const BASE_VERB: Record<string, string> = {
+  get ask() { return t("capability_verb.ask_base"); },
+  get search() { return t("capability_verb.search_base"); },
+  get find() { return t("capability_verb.find_base"); },
+  get get() { return t("capability_verb.get_base"); },
+  get fetch() { return t("capability_verb.fetch_base"); },
+  get list() { return t("capability_verb.list_base"); },
+  get read() { return t("capability_verb.read_base"); },
+  get check() { return t("capability_verb.check_base"); },
+  get prepare() { return t("capability_verb.prepare_base"); },
+  get create() { return t("capability_verb.create_base"); },
+  get add() { return t("capability_verb.add_base"); },
+  get send() { return t("capability_verb.send_base"); },
+  get update() { return t("capability_verb.update_base"); },
+  get delete() { return t("capability_verb.delete_base"); },
+  get remove() { return t("capability_verb.remove_base"); },
+  get archive() { return t("capability_verb.archive_base"); },
+  get activate() { return t("capability_verb.activate_base"); },
+  get deactivate() { return t("capability_verb.deactivate_base"); },
+  get pause() { return t("capability_verb.pause_base"); },
+  get resume() { return t("capability_verb.resume_base"); },
+  get cancel() { return t("capability_verb.cancel_base"); },
+  get share() { return t("capability_verb.share_base"); },
+  get unshare() { return t("capability_verb.unshare_base"); },
+  get duplicate() { return t("capability_verb.duplicate_base"); },
+  get remember() { return t("capability_verb.remember_base"); },
+  get request() { return t("capability_verb.request_base"); },
+  get execute() { return t("capability_verb.execute_base"); },
+  get run() { return t("capability_verb.run_base"); },
+  get open() { return t("capability_verb.open_base"); },
+  get query() { return t("capability_verb.query_base"); },
 }
 
 const PRESENT_TENSE: Record<string, string> = {
-  ask: "Asking",
-  search: "Searching",
-  find: "Finding",
-  get: "Fetching",
-  fetch: "Fetching",
-  list: "Listing",
-  read: "Reading",
-  check: "Checking",
-  prepare: "Preparing",
-  create: "Creating",
-  add: "Adding",
-  send: "Sending",
-  update: "Updating",
-  delete: "Deleting",
-  remove: "Removing",
-  archive: "Archiving",
-  activate: "Activating",
-  deactivate: "Deactivating",
-  pause: "Pausing",
-  resume: "Resuming",
-  cancel: "Cancelling",
-  share: "Sharing",
-  unshare: "Unsharing",
-  duplicate: "Duplicating",
-  remember: "Remembering",
-  request: "Requesting",
-  execute: "Running",
-  run: "Running",
-  open: "Opening",
-  query: "Querying",
+  get ask() { return t("capability_verb.ask_present"); },
+  get search() { return t("capability_verb.search_present"); },
+  get find() { return t("capability_verb.find_present"); },
+  get get() { return t("capability_verb.get_present"); },
+  get fetch() { return t("capability_verb.fetch_present"); },
+  get list() { return t("capability_verb.list_present"); },
+  get read() { return t("capability_verb.read_present"); },
+  get check() { return t("capability_verb.check_present"); },
+  get prepare() { return t("capability_verb.prepare_present"); },
+  get create() { return t("capability_verb.create_present"); },
+  get add() { return t("capability_verb.add_present"); },
+  get send() { return t("capability_verb.send_present"); },
+  get update() { return t("capability_verb.update_present"); },
+  get delete() { return t("capability_verb.delete_present"); },
+  get remove() { return t("capability_verb.remove_present"); },
+  get archive() { return t("capability_verb.archive_present"); },
+  get activate() { return t("capability_verb.activate_present"); },
+  get deactivate() { return t("capability_verb.deactivate_present"); },
+  get pause() { return t("capability_verb.pause_present"); },
+  get resume() { return t("capability_verb.resume_present"); },
+  get cancel() { return t("capability_verb.cancel_present"); },
+  get share() { return t("capability_verb.share_present"); },
+  get unshare() { return t("capability_verb.unshare_present"); },
+  get duplicate() { return t("capability_verb.duplicate_present"); },
+  get remember() { return t("capability_verb.remember_present"); },
+  get request() { return t("capability_verb.request_present"); },
+  get execute() { return t("capability_verb.execute_present"); },
+  get run() { return t("capability_verb.run_present"); },
+  get open() { return t("capability_verb.open_present"); },
+  get query() { return t("capability_verb.query_present"); },
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -114,7 +148,8 @@ function normalizeAction(action: string, serviceSlug: string): string {
 }
 
 function baseVerbPhrase(action: string): string {
-  return humanize(action).toLowerCase()
+  const [verb = "", ...rest] = humanize(action).toLowerCase().split(" ")
+  return [BASE_VERB[verb] ?? verb, ...rest].join(" ")
 }
 
 function humanize(slug: string): string {
@@ -158,8 +193,8 @@ function verbPhrase(action: string, tense: "present" | "past"): string {
   if (mapped) {
     return [mapped, ...words.slice(1)].join(" ")
   }
-  const prefix = tense === "past" ? "Used" : "Using"
-  return `${prefix} ${humanize(action)}`
+  const name = humanize(action)
+  return tense === "past" ? t("app.used_tool", { name }) : t("app.using_tool", { name })
 }
 
 function skillReference(part: DynamicToolUIPart): string | null {
@@ -187,31 +222,31 @@ function engineToolSentence(action: string, input: Record<string, unknown> | nul
   if (action === "read_mcp_resource") {
     const uri = typeof input?.uri === "string" ? input.uri : ""
     if (uri === "skill://index.json") {
-      return sentence(null, "Looking through your skills", "Looked through your skills", "Couldn't look through your skills")
+      return sentence(null, t("app.looking_through_your_skills"), t("app.looked_through_your_skills"), t("app.couldnt_look_through_your_skills"))
     }
     const skill = /^skill:\/\/([^/]+)\/SKILL\.md$/.exec(uri)?.[1]
     if (skill) {
-      const target = `your ${plainSkillName(skill)} skill`
-      return sentence(null, `Using ${target}…`, `Used ${target}`, `Couldn't use ${target}`)
+      const target = t("app.your_skill", { plain_skill_name: plainSkillName(skill) })
+      return sentence(null, t("app.using", { target }), t("app.used", { target }), t("app.couldnt_use", { target }))
     }
-    const from = server ? ` from ${server}` : ""
-    return sentence(server, `Reading a document${from}`, `Read a document${from}`, `Couldn't read a document${from}`)
+    const from = server ? ` ${t("app.from", { server })}` : ""
+    return sentence(server, t("app.reading_a_document", { from }), t("app.read_a_document", { from }), t("app.couldnt_read_a_document", { from }))
   }
   if (action === "list_mcp_resources") {
-    const from = server ? ` from ${server}` : ""
-    return sentence(server, `Listing available documents${from}`, `Listed available documents${from}`, `Couldn't list documents${from}`)
+    const from = server ? ` ${t("app.from", { server })}` : ""
+    return sentence(server, t("app.listing_available_documents", { from }), t("app.listed_available_documents", { from }), t("app.couldnt_list_documents", { from }))
   }
-  if (action === "models") return sentence(null, "Looking up models", "Looked up models", "Couldn't look up models")
+  if (action === "models") return sentence(null, t("app.looking_up_models"), t("app.looked_up_models"), t("app.couldnt_look_up_models"))
   if (action === "session_rename") {
-    const title = typeof input?.title === "string" && input.title.trim() ? ` to “${truncate(input.title.trim(), 60)}”` : ""
-    return sentence(null, `Renaming this chat${title}`, `Renamed this chat${title}`, "Couldn't rename this chat")
+    const title = typeof input?.title === "string" && input.title.trim() ? ` ${t("app.to", { truncate: truncate(input.title.trim(), 60) })}` : ""
+    return sentence(null, t("app.renaming_this_chat", { title }), t("app.renamed_this_chat", { title }), t("app.couldnt_rename_this_chat"))
   }
   if (action === "session_move") {
     const folder = typeof input?.directory === "string" ? input.directory.replace(/[\\/]+$/, "").split(/[\\/]/).at(-1) : undefined
-    const to = folder ? ` to ${folder}` : ""
-    return sentence(null, `Moving this chat${to}`, `Moved this chat${to}`, "Couldn't move this chat")
+    const to = folder ? ` ${t("app.to_2", { folder })}` : ""
+    return sentence(null, t("app.moving_this_chat", { to }), t("app.moved_this_chat", { to }), t("app.couldnt_move_this_chat"))
   }
-  return sentence(null, verbPhrase(action, "present"), verbPhrase(action, "past"), `Couldn't ${baseVerbPhrase(action)}`)
+  return sentence(null, verbPhrase(action, "present"), verbPhrase(action, "past"), t("app.couldnt_do", { phrase: baseVerbPhrase(action) }))
 }
 
 const CONNECT_TOOL_PREFIX = "openwork-cloud_"
@@ -227,8 +262,11 @@ export function getArtifactCallSentence(part: DynamicToolUIPart, knownTitle?: st
   if (!action) return null
   const title = parseRecord(part.input)?.title
   const name = (typeof title === "string" ? title.trim() : "") || knownTitle?.trim()
-  const target = name ? `“${truncate(name, 80)}”` : "an artifact"
-  return sentence(null, `${PRESENT_TENSE[action]} ${target}`, `${PAST_TENSE[action]} ${target}`, `Couldn't ${action} ${target}`)
+  const target = name ? `“${truncate(name, 80)}”` : t("app.an_artifact")
+  if (action === "prepare") return sentence(null, t("app.artifact_prepare_present", { target }), t("app.artifact_prepare_past", { target }), t("app.artifact_prepare_failure", { target }))
+  if (action === "create") return sentence(null, t("app.artifact_create_present", { target }), t("app.artifact_create_past", { target }), t("app.artifact_create_failure", { target }))
+  if (action === "update") return sentence(null, t("app.artifact_update_present", { target }), t("app.artifact_update_past", { target }), t("app.artifact_update_failure", { target }))
+  return sentence(null, t("app.artifact_read_present", { target }), t("app.artifact_read_past", { target }), t("app.artifact_read_failure", { target }))
 }
 
 export const CONNECT_STATUS_TOOL = `${CONNECT_TOOL_PREFIX}connection_status`
@@ -298,15 +336,31 @@ function operationAction(name: string): string {
   return [verb ? HTTP_VERBS[verb] ?? verb : "", ...rest].filter(Boolean).join("_").toLowerCase() || name
 }
 
+function searchPhrase(verb: string, service: string, quoted: string): string {
+  return quoted ? t("app.search_service_for", { verb, service, quoted }) : t("app.search_service", { verb, service })
+}
+
+export function searchPhraseWithoutService(text: string, service: string): string {
+  for (const verb of [t("capability_verb.search_past"), t("capability_verb.search_present")]) {
+    const named = searchPhrase(verb, service, " ")
+    if (text.startsWith(named)) return `${t("app.search_for", { verb, quoted: " " })}${text.slice(named.length)}`
+  }
+  return text
+}
+
+export function isServiceSearch(past: string, service: string): boolean {
+  return past === searchPhrase(t("capability_verb.search_past"), service, "")
+}
+
 function connectionActionSentence(rawAction: string, service: string | null, quoted: string): CapabilityCallSentence {
   const action = normalizeAction(rawAction, service ?? "")
   if (service && /^(?:search|find|query)(?:_|$)/i.test(action)) {
     const verb = action.split("_")[0]!.toLowerCase()
     return {
       service,
-      present: `${PRESENT_TENSE[verb]} ${service}${quoted ? ` for${quoted}` : ""}`,
-      past: `${PAST_TENSE[verb]} ${service}${quoted ? ` for${quoted}` : ""}`,
-      failure: `Couldn't ${verb} ${service}`,
+      present: searchPhrase(PRESENT_TENSE[verb] ?? verb, service, quoted),
+      past: searchPhrase(PAST_TENSE[verb] ?? verb, service, quoted),
+      failure: t("app.couldnt_do_in", { verb: BASE_VERB[verb] ?? verb, service }),
     }
   }
   const suffix = quoted ? `:${quoted}` : ""
@@ -315,7 +369,7 @@ function connectionActionSentence(rawAction: string, service: string | null, quo
     service,
     present: `${verbPhrase(action, "present")}${tail}${suffix}`,
     past: `${verbPhrase(action, "past")}${tail}${suffix}`,
-    ...(service ? { failure: `Couldn't ${baseVerbPhrase(action)}${tail}` } : {}),
+    ...(service ? { failure: t("app.couldnt_do", { phrase: `${baseVerbPhrase(action)}${tail}` }) } : {}),
   }
 }
 
@@ -332,39 +386,39 @@ export function getCapabilityCallSentence(
   const toolName = part.toolName
   const artifact = getArtifactCallSentence(part)
   if (artifact) return artifact
-  if (toolName === "browser_observe") return sentence(null, "Reading the page", "Read the page", "Couldn’t read the page")
-  if (toolName === "browser_click") return sentence(null, "Selecting an item", "Selected an item", "Couldn’t select an item")
-  if (toolName === "browser_scroll") return sentence(null, "Scrolling the page", "Scrolled the page", "Couldn’t scroll the page")
-  if (toolName === "browser_open") return sentence(null, "Opening a page", "Opened a page", "Couldn’t open a page")
-  if (toolName === "browser_extract") return sentence(null, "Reading the page", "Read the page", "Couldn’t read the page")
-  if (toolName === "browser_act") return sentence(null, "Working on the page", "Worked on the page", "Couldn’t work on the page")
-  if (toolName === "browser_tabs") return sentence(null, "Checking browser tabs", "Checked browser tabs", "Couldn’t check browser tabs")
-  if (toolName === "browser_handoff") return sentence(null, "Handing the browser to you", "Handed the browser to you", "Couldn’t hand over the browser")
+  if (toolName === "browser_observe") return sentence(null, t("app.reading_the_page"), t("app.read_the_page"), t("app.couldnt_read_the_page"))
+  if (toolName === "browser_click") return sentence(null, t("app.selecting_an_item"), t("app.selected_an_item"), t("app.couldnt_select_an_item"))
+  if (toolName === "browser_scroll") return sentence(null, t("app.scrolling_the_page"), t("app.scrolled_the_page"), t("app.couldnt_scroll_the_page"))
+  if (toolName === "browser_open") return sentence(null, t("app.opening_a_page"), t("app.opened_a_page"), t("app.couldnt_open_a_page"))
+  if (toolName === "browser_extract") return sentence(null, t("app.reading_the_page"), t("app.read_the_page"), t("app.couldnt_read_the_page"))
+  if (toolName === "browser_act") return sentence(null, t("app.working_on_the_page"), t("app.worked_on_the_page"), t("app.couldnt_work_on_the_page"))
+  if (toolName === "browser_tabs") return sentence(null, t("app.checking_browser_tabs"), t("app.checked_browser_tabs"), t("app.couldnt_check_browser_tabs"))
+  if (toolName === "browser_handoff") return sentence(null, t("app.handing_the_browser_to_you"), t("app.handed_the_browser_to_you"), t("app.couldnt_hand_over_the_browser"))
   if (toolName === "computer_run") {
     const browser = parseRecord(part.input)?.surface === "browser"
     return browser
-      ? sentence(null, "Using the browser", "Used the browser", "Couldn’t use the browser")
-      : sentence(null, "Using the computer", "Used the computer", "Couldn’t use the computer")
+      ? sentence(null, t("agents.status_browser"), t("app.used_the_browser"), t("app.couldnt_use_the_browser"))
+      : sentence(null, t("app.using_the_computer"), t("app.used_the_computer"), t("app.couldnt_use_the_computer"))
   }
-  if (toolName === "computer_script") return sentence(null, "Using the computer", "Used the computer", "Couldn’t use the computer")
-  if (toolName === "runs_on") return sentence(null, "Switching computers", "Switched computers", "Couldn’t switch computers")
-  if (toolName === "question" || toolName === "ask_without_waiting") return sentence(null, "Asking a question", "Asked a question", "Couldn’t ask a question")
+  if (toolName === "computer_script") return sentence(null, t("app.using_the_computer"), t("app.used_the_computer"), t("app.couldnt_use_the_computer"))
+  if (toolName === "runs_on") return sentence(null, t("app.switching_computers"), t("app.switched_computers"), t("app.couldnt_switch_computers"))
+  if (toolName === "question" || toolName === "ask_without_waiting") return sentence(null, t("app.asking_a_question"), t("common.asked_a_question"), t("app.couldnt_ask_a_question"))
   if (toolName === "openwork_gmail_draft" || toolName === "openwork_outlook_draft") {
     const service = toolName === "openwork_gmail_draft" ? "Gmail" : "Outlook"
-    return { service, present: `Drafting an email in ${service}`, past: `Drafted an email in ${service}`, failure: `Couldn't draft an email in ${service}` }
+    return { service, present: t("app.drafting_an_email_in", { service }), past: t("app.drafted_an_email_in", { service }), failure: t("app.couldnt_draft_an_email_in", { service }) }
   }
   if (toolName === "use_private_values") {
-    return sentence(null, "Using private values", "Used private values", "Couldn't use private values")
+    return sentence(null, t("common.using_private_values"), t("common.used_private_values"), t("app.couldnt_use_private_values"))
   }
   if (toolName === "openwork_drive_upload") {
     const input = parseRecord(part.input)
     const name = typeof input?.path === "string" ? input.path.split(/[\\/]/).filter(Boolean).at(-1) : null
-    const file = name ? `“${name}”` : "a file"
+    const file = name ? `“${name}”` : t("text_activity.object_file")
     return {
       service: "Google Drive",
-      present: `Uploading ${file} to Google Drive`,
-      past: `Uploaded ${file} to Google Drive`,
-      failure: `Couldn't upload ${file} to Google Drive`,
+      present: t("app.uploading_to_google_drive", { file }),
+      past: t("app.uploaded_to_google_drive", { file }),
+      failure: t("app.couldnt_upload_to_google_drive", { file }),
     }
   }
   if (toolName === "openwork_slack_upload") {
@@ -373,56 +427,56 @@ export function getCapabilityCallSentence(
       ? input.paths.map((path: unknown) => typeof path === "string" ? path.split(/[\\/]/).at(-1)?.trim() : null)
       : []
     const files = names.length > 0 && names.every(Boolean)
-      ? names.length === 1 ? names[0] : `${names.length} files`
-      : "files"
+      ? names.length === 1 ? names[0] : t("common.files", { total: names.length })
+      : t("app.some_files")
     return {
       service: "Slack",
-      present: `Uploading ${files} to Slack`,
-      past: `Uploaded ${files} to Slack`,
-      failure: `Couldn't upload ${files} to Slack`,
+      present: t("app.uploading_to_slack", { files: String(files) }),
+      past: t("app.uploaded_to_slack", { files: String(files) }),
+      failure: t("app.couldnt_upload_to_slack", { files: String(files) }),
     }
   }
   if (getConnectionStatusProbeId(part) || toolName === CONNECT_STATUS_TOOL) {
     const service = options?.connectionName?.trim() || null
-    const target = service ? `${service} connection` : "connection"
+    const target = service ? t("app.connection", { service }) : t("app.a_connection")
     return {
       service,
-      present: `Checking ${target}…`,
-      past: `Checked ${target}`,
-      failure: `Couldn't check ${target}`,
+      present: t("app.checking", { target }),
+      past: t("app.checked", { target }),
+      failure: t("app.couldnt_check", { target }),
     }
   }
   if (toolName.endsWith("_get_skill")) {
     const name = skillReference(part)
-    const target = name ? `your ${name} skill` : "a skill"
+    const target = name ? t("app.your_skill_2", { name }) : t("app.a_skill")
     return {
       service: null,
-      present: `Using ${target}…`,
-      past: `Used ${target}`,
-      failure: `Couldn't use ${target}`,
+      present: t("app.using", { target }),
+      past: t("app.used", { target }),
+      failure: t("app.couldnt_use", { target }),
     }
   }
 
   if (toolName === "request_agent_connector_access") {
-    return { service: null, present: "Asking you for access…", past: "Asked you for access", failure: "Couldn't ask you for access" }
+    return { service: null, present: t("app.asking_you_for_access"), past: t("app.asked_you_for_access"), failure: t("app.couldnt_ask_you_for_access") }
   }
   if (toolName === "bash") {
-    return { service: "Computer", present: "Running a command · Computer", past: "Ran a command · Computer", failure: "Couldn't run command · Computer" }
+    return { service: t("composer.computer_type_desktop"), present: t("app.running_a_command_computer"), past: t("app.ran_a_command_computer"), failure: t("app.couldnt_run_command_computer") }
   }
   if (toolName === "look") {
-    return { service: "Computer", present: "Checking files · Computer", past: "Checked files · Computer", failure: "Couldn't check files · Computer" }
+    return { service: t("composer.computer_type_desktop"), present: t("app.checking_files_computer"), past: t("app.checked_files_computer"), failure: t("app.couldnt_check_files_computer") }
   }
 
   if (toolName.endsWith("_list_skills")) {
-    return { service: null, present: "Looking through your skills…", past: "Looked through your skills" }
+    return { service: null, present: t("app.looking_through_your_skills_2"), past: t("app.looked_through_your_skills") }
   }
 
   if (toolName === "search") {
     return {
       service: null,
-      present: "Checking which tools are available",
-      past: "Checked which tools are available",
-      failure: "Couldn't check which tools are available",
+      present: t("app.checking_which_tools_are_available"),
+      past: t("app.checked_which_tools_are_available"),
+      failure: t("app.couldnt_check_which_tools_are_available"),
     }
   }
 
@@ -431,29 +485,29 @@ export function getCapabilityCallSentence(
 
   if (toolName === "cloud_connector_act" && part.state === "output-error") {
     const error = part.errorText.toLowerCase()
-    const failure = error.includes("could not confirm whether the connected account changed") ? "Connector outcome unknown — check the account before trying again"
-      : error.includes("user rejected this tool call") ? "Connector action denied — no changes made"
-      : error.includes("organization blocked") ? "Connector action blocked by your organization"
-      : error.includes("separate approval") ? "Connector action needs separate approval"
-      : error.includes("do not have access") ? "Connector action unavailable to your account" : "Couldn’t run the connector action"
-    return sentence(null, "Running a connector action", "Ran a connector action", failure)
+    const failure = error.includes("could not confirm whether the connected account changed") ? t("app.connector_outcome_unknown_check_the_account")
+      : error.includes("user rejected this tool call") ? t("app.connector_action_denied_no_changes_made")
+      : error.includes("organization blocked") ? t("app.connector_action_blocked_by_your_organization")
+      : error.includes("separate approval") ? t("app.connector_action_needs_separate_approval")
+      : error.includes("do not have access") ? t("app.connector_action_unavailable_to_your_account") : t("app.couldnt_run_the_connector_action")
+    return sentence(null, t("app.running_a_connector_action"), t("app.ran_a_connector_action"), failure)
   }
 
   if (toolName.endsWith("search_capabilities") || toolName === "cloud_connector_search") {
     return {
       service: null,
-      present: `Searching your connections${quoted ? ` for${quoted}` : ""}`,
-      past: `Searched your connections${quoted ? ` for${quoted}` : ""}`,
-      failure: "Couldn't search your connections",
+      present: (quoted ? t("app.searching_your_connections_for", { quoted }) : t("app.searching_your_connections")),
+      past: (quoted ? t("app.searched_your_connections_for", { quoted }) : t("app.searched_your_connections")),
+      failure: t("app.couldnt_search_your_connections"),
     }
   }
 
   if (toolName.endsWith("execute_capability_script")) {
     return {
       service: "OpenWork Cloud",
-      present: "Running a script on OpenWork Cloud",
-      past: "Ran a script on OpenWork Cloud",
-      failure: "Script on OpenWork Cloud failed",
+      present: t("app.running_a_script_on_openwork_cloud"),
+      past: t("app.ran_a_script_on_openwork_cloud"),
+      failure: t("app.script_on_openwork_cloud_failed"),
     }
   }
 
@@ -463,9 +517,9 @@ export function getCapabilityCallSentence(
     if (name && /(?:^|:)getOrg$/.test(name)) {
       return {
         service: null,
-        present: "Looking up people in your organization",
-        past: "Looked up people in your organization",
-        failure: "Couldn't look up people in your organization",
+        present: t("app.looking_up_people_in_your_organization"),
+        past: t("app.looked_up_people_in_your_organization"),
+        failure: t("app.couldnt_look_up_people_in_your_organization"),
       }
     }
     const split = name && !/^(?:mcp|native|plugin|skill):/.test(name) ? splitCapabilityName(name) : null
@@ -475,7 +529,7 @@ export function getCapabilityCallSentence(
         service: split.service,
         present: `${verbPhrase(split.action, "present")} · ${split.service}${suffix}`,
         past: `${verbPhrase(split.action, "past")} · ${split.service}${suffix}`,
-        failure: `Couldn't ${baseVerbPhrase(split.action)} · ${split.service}`,
+        failure: t("app.couldnt_do", { phrase: `${baseVerbPhrase(split.action)} · ${split.service}` }),
       }
     }
 
@@ -486,8 +540,8 @@ export function getCapabilityCallSentence(
       const output = parseRecord("output" in part ? part.output : undefined)
       const kind = output?.kind === "workflow" ? "workflow" : output?.kind === "skill" ? "skill" : "plugin"
       const pluginName = typeof output?.plugin === "string" ? output.plugin.trim() : ""
-      const label = pluginName ? `${kind} “${pluginName}”` : `a ${kind} action`
-      return sentence(pluginName || null, `Using ${label}`, `Used ${label}`, `Couldn't use ${label}`)
+      const label = pluginName ? (kind === "workflow" ? t("app.workflow_named", { name: pluginName }) : kind === "skill" ? t("app.skill_named", { name: pluginName }) : t("app.plugin_named", { name: pluginName })) : kind === "workflow" ? t("app.a_workflow_action") : kind === "skill" ? t("app.a_skill_action") : t("app.a_plugin_action")
+      return sentence(pluginName || null, t("app.using_2", { label }), t("app.used_2", { label }), t("app.couldnt_use_2", { label }))
     }
 
     if (name) {
@@ -501,16 +555,16 @@ export function getCapabilityCallSentence(
           service: nativeService,
           present: `${verbPresent} ${phrase}${suffix}`,
           past: `${verbPast} ${phrase}${suffix}`,
-          failure: `Couldn't ${first} ${phrase}${suffix}`,
+          failure: t("app.couldnt_do", { phrase: `${first ? BASE_VERB[first] ?? first : ""} ${phrase}${suffix}`.trim() }),
         }
       }
     }
 
     return {
       service: null,
-      present: `Running an action${quoted ? ` for${quoted}` : ""}`,
-      past: `Ran an action${quoted ? ` for${quoted}` : ""}`,
-      failure: "Couldn't run the action",
+      present: (quoted ? t("app.running_an_action_for", { quoted }) : t("app.running_an_action")),
+      past: (quoted ? t("app.ran_an_action_for", { quoted }) : t("app.ran_an_action")),
+      failure: t("app.couldnt_run_the_action"),
     }
   }
 
@@ -530,12 +584,11 @@ export function getCapabilityCallSentence(
     const action = normalizeAction(toolName.slice(underscore + 1), serviceSlug)
     if (/^(?:search|find|query)(?:_|$)/i.test(action)) {
       const verb = action.split("_")[0]!.toLowerCase()
-      const suffix = quoted ? ` for${quoted}` : ""
       return {
         service,
-        present: `${PRESENT_TENSE[verb]} ${service}${suffix}`,
-        past: `${PAST_TENSE[verb]} ${service}${suffix}`,
-        failure: `Couldn't ${verb} ${service}`,
+        present: searchPhrase(PRESENT_TENSE[verb] ?? verb, service, quoted),
+        past: searchPhrase(PAST_TENSE[verb] ?? verb, service, quoted),
+        failure: t("app.couldnt_do_in", { verb: BASE_VERB[verb] ?? verb, service }),
       }
     }
     const suffix = quoted ? `:${quoted}` : ""
@@ -543,7 +596,7 @@ export function getCapabilityCallSentence(
       service,
       present: `${verbPhrase(action, "present")} · ${service}${suffix}`,
       past: `${verbPhrase(action, "past")} · ${service}${suffix}`,
-      failure: `Couldn't ${baseVerbPhrase(action)} · ${service}`,
+      failure: t("app.couldnt_do", { phrase: `${baseVerbPhrase(action)} · ${service}` }),
     }
   }
 

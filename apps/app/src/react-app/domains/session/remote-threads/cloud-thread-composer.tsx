@@ -7,6 +7,7 @@ import { CloudChatComputerPicker, type useCloudChatComputerSelection } from "./c
 import { RemoteThreadAnswerSlot } from "./remote-thread-answer-card"
 import type { RemoteThreadEntry } from "./remote-thread-store"
 import type { useRemoteThreadConversation } from "./use-remote-thread-conversation"
+import { t } from "@/i18n"
 
 type CloudThreadComposerProps = {
   workspaceFiles?: import("../chat/cloud-workspace-files").CloudWorkspaceFiles | null
@@ -30,8 +31,8 @@ function CloudThreadDraft({ entry, conversation, selection, scope, workspaceFile
   const running = view.active && view.started
   const busy = sending || stopping
   const sendPending = !view.started || selection.expectedBindingRevision === undefined
-  const sendBlockedReason = unreachable ? "Can’t reach this chat. Reconnect before sending."
-    : selection.binding.isError ? "Couldn’t verify the computer selection. Refresh computers before sending."
+  const sendBlockedReason = unreachable ? t("session.cant_reach_this_chat_reconnect_before_sending")
+    : selection.binding.isError ? t("session.couldnt_verify_the_computer_selection_refresh")
     : null
 
   return (

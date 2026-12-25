@@ -34,12 +34,12 @@ export function CloudChatSidebar({ threadKey, onOpen, onNew, signOut, searchOpen
     <SidebarHeader className="mb-0 mt-2">
       <SidebarMenu>
         <SidebarNewSession onCreate={onNew} />
-        {automations && <SidebarDestination active={false} icon={Clock3} label="Automations" onSelect={() => destination("automations")} />}
+        {automations && <SidebarDestination active={false} icon={Clock3} label={t("common.automations")} onSelect={() => destination("automations")} />}
         <SidebarDestination active={false} icon={LayoutGrid} label={t("settings.tab_extensions")} onSelect={() => destination("library")} />
       </SidebarMenu>
     </SidebarHeader>
     <SidebarContent className="no-scrollbar gap-0 overflow-x-hidden [overflow-anchor:none]">
-      <nav aria-label="Chat history" className="pb-2">
+      <nav aria-label={t("session.chat_history")} className="pb-2">
         <CloudChats standalone activeId={threadKey ? remoteSessionRouteId(threadKey) : null} onOpen={onOpen}
           searchDialog={{ open: searchOpen, close: () => setSearchOpen(false) }} />
       </nav>

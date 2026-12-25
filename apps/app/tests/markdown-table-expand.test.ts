@@ -54,7 +54,7 @@ function expectScrollableTable(html: string, presentation: "chat" | "remote" | "
 describe("markdown table scrolling", () => {
   test("the expanded table dialog owns scrolling on both axes", () => {
     const source = readFileSync(new URL("../src/components/markdown/markdown.tsx", import.meta.url), "utf8");
-    const dialog = source.match(/<DialogContent className="([^"]+)">\s*<DialogTitle className="sr-only">Table<\/DialogTitle>([\s\S]*?)<\/DialogContent>/);
+    const dialog = source.match(/<DialogContent className="([^"]+)">\s*<DialogTitle className="sr-only">\{t\("chat\.table"\)\}<\/DialogTitle>([\s\S]*?)<\/DialogContent>/);
     const contentClasses = dialog?.[1].split(" ");
     const markdownClasses = dialog?.[2].match(/className="([^"]+)"/)?.[1].split(" ");
 

@@ -9,6 +9,7 @@ import {
   rememberCloudChat,
   type CloudChatAddress,
 } from "./cloud-chat-snapshots"
+import { t } from "@/i18n"
 
 export const CLOUD_OPEN_LIMIT = 30
 
@@ -24,15 +25,15 @@ const denialStatuses = new Set([401, 403, 404, 410])
 const denialCodes = new Set(["unknown_session", "session_access_denied", "openwork_web_access_required", "feature_disabled"])
 
 function unavailable(): RemoteReadOutcome {
-  return { kind: "error", code: "cloud_unavailable", retryable: false, message: "This chat isn’t available." }
+  return { kind: "error", code: "cloud_unavailable", retryable: false, message: t("session.this_chat_isnt_available") }
 }
 
 function canceled(): RemoteReadOutcome {
-  return { kind: "error", code: "aborted", retryable: false, message: "Opening this chat was canceled." }
+  return { kind: "error", code: "aborted", retryable: false, message: t("session.opening_this_chat_was_canceled") }
 }
 
 function failed(code: string, retryable = true): RemoteReadOutcome {
-  return { kind: "error", code, retryable, message: "Couldn’t open this chat. Try again." }
+  return { kind: "error", code, retryable, message: t("session.couldnt_open_this_chat_try_again") }
 }
 
 async function fetchCloudChat(client: CloudChatClient, { org, sessionId }: CloudChatAddress, signal: AbortSignal): Promise<RemoteReadOutcome> {

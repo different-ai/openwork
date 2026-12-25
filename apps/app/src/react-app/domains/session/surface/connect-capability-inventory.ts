@@ -11,6 +11,7 @@ import type {
   DenPluginConfigObject,
 } from "@/app/lib/den";
 import type { McpServerEntry, McpStatus, McpStatusMap, SkillCard } from "@/app/types";
+import { t } from "@/i18n";
 
 export type ConnectCapabilityClient = {
   listAssignedMarketplaceCapabilities: (
@@ -131,10 +132,10 @@ function remoteMcpStatus(
   return {
     status: "failed",
     error: plugin.cloudReadiness?.state === "needs_admin_setup"
-      ? "Organization setup is required."
+      ? t("session.organization_setup_is_required")
       : plugin.cloudReadiness?.state === "not_synced"
-        ? "Marketplace content has not synced yet."
-        : "This OpenWork Connect capability is not ready.",
+        ? t("session.marketplace_content_has_not_synced_yet")
+        : t("session.this_openwork_connect_capability_is_not_ready"),
   };
 }
 

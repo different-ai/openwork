@@ -58,6 +58,7 @@ import type {
 } from "@openwork/browser-tabs";
 import type { RemoteSessionAccessMode } from "@openwork/types/automations";
 import type { ComputerRequest } from "@openwork/types/desktop-ipc";
+import { t } from "@/i18n";
 export type { BrowserStatePayload } from "@openwork/browser-tabs";
 
 export type BrowserPresentationMode = "hidden" | "floating" | "side" | "fullscreen";
@@ -605,10 +606,10 @@ export function assertDesktopWebUrl(url: string): string {
   try {
     parsed = new URL(url);
   } catch {
-    throw new Error("Only valid web links can be opened externally.");
+    throw new Error(t("app.only_valid_web_links_can_be_opened"));
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error(`External URL protocol "${parsed.protocol}" is not allowed.`);
+    throw new Error(t("app.external_url_protocol_is_not_allowed", { protocol: parsed.protocol }));
   }
   return parsed.toString();
 }
@@ -622,7 +623,7 @@ export async function openDesktopUrlWithStatus(url: string): Promise<DesktopUrlO
     const result = await openExternal(safeUrl);
     if (result && result.ok === false) {
       if (result.pending) return "opening";
-      throw new Error(result.error ?? "Failed to open browser");
+      throw new Error(result.error ?? t("app.failed_to_open_browser"));
     }
     return "opened";
   }
@@ -655,9 +656,9 @@ export async function openDesktopPath(target: string): Promise<void> {
 export async function openDesktopWorkspaceFile(workspaceRoot: string, target: string, options?: { reveal?: boolean }): Promise<"opened" | "revealed" | "unavailable"> {
   const result = await invokeElectronHelper("__openWorkspaceFile", workspaceRoot, target, options);
   if (!result || typeof result !== "object" || !("ok" in result)) {
-    throw new Error("Could not open this file.");
+    throw new Error(t("common.could_not_open_this_file"));
   }
-  if (!result.ok) throw new Error(result.error || "Could not open this file.");
+  if (!result.ok) throw new Error(result.error || t("common.could_not_open_this_file"));
   return result.action;
 }
 

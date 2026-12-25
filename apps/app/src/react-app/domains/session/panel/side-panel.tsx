@@ -64,6 +64,7 @@ import {
 import { computeBrowserBounds, createBrowserBoundsSync, observeBrowserBounds } from "./browser-bounds-sync";
 import type { BrowserPresentationMode } from "./browser-presentation-store";
 import { chooseTabPageSize } from "./agent-viewport";
+import { t } from "@/i18n";
 import { useDesktopFeature } from "../status/use-desktop-feature";
 import { markFeatureUsed } from "@/app/lib/den";
 import { browserAddressDestination } from "./browser-address-input";
@@ -110,14 +111,14 @@ function PageSizeMenu({ tabId, viewport }: { tabId: string; viewport: { key: Age
       <PopoverTrigger
         render={(
           <Button variant="ghost" size={fixed ? "sm" : "icon-sm"} className={fixed ? "h-6 shrink-0 px-2 text-xs text-muted-foreground" : "shrink-0"}
-            aria-label={`Page size: ${AGENT_VIEWPORTS[active].label}. Change it`} data-testid="browser-page-size">
+            aria-label={t("session.page_size_change_it", { label: AGENT_VIEWPORTS[active].label })} data-testid="browser-page-size">
             {fixed ? `${AGENT_VIEWPORTS[active].label}${viewport && viewport.scale < 1 ? ` · ${Math.round(viewport.scale * 100)}%` : ""}` : <MonitorSmartphone />}
           </Button>
         )}
       />
       <PopoverContent align="end" side="bottom" sideOffset={8} className="w-64 gap-0 p-1">
         <p className="px-2 pb-1.5 pt-1 text-xs text-muted-foreground">
-          Pages show at the panel's width, like any website. Pick a fixed size to check a phone, tablet or desktop layout.
+          {t("session.pages_show_at_the_panels_width_like")}
         </p>
         {(Object.keys(AGENT_VIEWPORTS) as AgentViewportKey[]).map((key) => (
           <button key={key} type="button" aria-pressed={key === active} data-testid={`browser-page-size-${key}`}
@@ -125,7 +126,7 @@ function PageSizeMenu({ tabId, viewport }: { tabId: string; viewport: { key: Age
             onClick={() => chooseTabPageSize(tabId, key)}>
             <span className="font-medium">{AGENT_VIEWPORTS[key].label}</span>
             <span className="text-muted-foreground">
-              {AGENT_VIEWPORTS[key].fitsPanel ? "Fits the panel" : `${AGENT_VIEWPORTS[key].width} × ${AGENT_VIEWPORTS[key].height}`}
+              {AGENT_VIEWPORTS[key].fitsPanel ? t("session.fits_the_panel") : `${AGENT_VIEWPORTS[key].width} × ${AGENT_VIEWPORTS[key].height}`}
             </span>
           </button>
         ))}
@@ -219,7 +220,7 @@ function SidePanelTab({ tab, active, onSelect, onClose }: SidePanelTabProps) {
             showBrowserTabContextMenu();
           } : undefined}
           title={tab.label}
-          aria-label={`Select tab: ${tab.label}`}
+          aria-label={t("agents.desktop_select_tab", { label: tab.label })}
         >
           {tab.type === "browser" ? <BrowserTabIcon tab={tab} /> : (tab.type === "app" || tab.type === "mcp-app") ? <Blocks /> : tab.type === "remote-thread" ? <MessagesSquare /> : (
             <ArtifactIcon type={tab.preview} />
@@ -277,27 +278,27 @@ export function BrowserPanelContent({
       await getElectronBrowser()?.navigate?.(destination);
       if (addressSearch) markFeatureUsed("browserAddressSearch");
     } catch (error) {
-      reportFailure("Could not open this page. Check the address and try again.", error);
+      reportFailure(t("session.could_not_open_this_page_check_the"), error);
     }
   }, [addressSearch, urlInput, reportFailure]);
   const extendedOccluders = presentation !== undefined;
 
   const back = React.useCallback(() => {
     void getElectronBrowser()?.back?.().catch((error: unknown) => {
-      reportFailure("Could not go back. Try again.", error);
+      reportFailure(t("session.could_not_go_back_try_again"), error);
     });
   }, [reportFailure]);
 
   const forward = React.useCallback(() => {
     void getElectronBrowser()?.forward?.().catch((error: unknown) => {
-      reportFailure("Could not go forward. Try again.", error);
+      reportFailure(t("session.could_not_go_forward_try_again"), error);
     });
   }, [reportFailure]);
 
   const reload = React.useCallback(() => {
     const browser = getElectronBrowser();
     void (suspended ? browser?.selectTab?.(tab.id) : browser?.reload?.())?.catch((error: unknown) => {
-      reportFailure("Could not reload this page. Try again.", error);
+      reportFailure(t("session.could_not_reload_this_page_try_again"), error);
     });
   }, [suspended, tab.id, reportFailure]);
 
@@ -331,7 +332,7 @@ export function BrowserPanelContent({
       browser,
       sessionId,
       (error) => {
-        reportFailure("Could not show the browser. Try reopening this tab.", error);
+        reportFailure(t("session.could_not_show_the_browser_try_reopening"), error);
       },
       view === window ? undefined : "window",
       () => {
@@ -382,7 +383,7 @@ export function BrowserPanelContent({
   return (
     <>
       {failure?.owner === failureOwner ? <div className="shrink-0 px-3 py-2"><TaskRecovery compact title={failure.title} technicalDetails={failure.details}
-        actions={<Button variant="ghost" size="xs" onClick={() => setFailure(null)}>Dismiss</Button>} /></div> : null}
+        actions={<Button variant="ghost" size="xs" onClick={() => setFailure(null)}>{t("question_modal.dismiss")}</Button>} /></div> : null}
       <SidePaneToolbar>
         {isAvailable ? (
           <div data-browser-shortcut-tab={tab.id} className="flex min-w-0 flex-1 items-center gap-1">
@@ -394,13 +395,13 @@ export function BrowserPanelContent({
                     size="icon-sm"
                     onClick={back}
                     disabled={suspended || busy || !tab.canGoBack}
-                    aria-label="Go back"
+                    aria-label={t("session.go_back")}
                   >
                     <ArrowLeft />
                   </Button>
                 )}
               />
-              <TooltipContent>Back</TooltipContent>
+              <TooltipContent>{t("common.back")}</TooltipContent>
             </Tooltip>
             <Tooltip>
               <TooltipTrigger
@@ -410,13 +411,13 @@ export function BrowserPanelContent({
                     size="icon-sm"
                     onClick={forward}
                     disabled={suspended || busy || !tab.canGoForward}
-                    aria-label="Go forward"
+                    aria-label={t("session.go_forward")}
                   >
                     <ArrowRight />
                   </Button>
                 )}
               />
-              <TooltipContent>Forward</TooltipContent>
+              <TooltipContent>{t("agents.desktop_forward")}</TooltipContent>
             </Tooltip>
             <Tooltip>
               <TooltipTrigger
@@ -426,13 +427,13 @@ export function BrowserPanelContent({
                     size="icon-sm"
                     onClick={reload}
                     disabled={busy}
-                    aria-label="Reload page"
+                    aria-label={t("session.reload_page")}
                   >
                     {tab.status === "loading" || busy ? <Loader2 className="animate-spin" /> : <RotateCw />}
                   </Button>
                 )}
               />
-              <TooltipContent>Reload</TooltipContent>
+              <TooltipContent>{t("agents.desktop_reload")}</TooltipContent>
             </Tooltip>
             <InputGroup className="mx-1 h-7 flex-1 rounded-md">
               <InputGroupInput
@@ -450,8 +451,8 @@ export function BrowserPanelContent({
                 onBlur={() => {
                   urlFocusedRef.current = false;
                 }}
-                aria-label={addressSearch ? "Search Google or enter an address" : "Website address"}
-                placeholder={addressSearch ? "Search Google or enter an address" : "Enter URL..."}
+                aria-label={addressSearch ? t("session.browser_search_or_address") : t("session.browser_address")}
+                placeholder={addressSearch ? t("session.browser_search_or_address") : t("session.enter_url")}
                 spellCheck={false}
                 autoComplete="off"
               />
@@ -469,17 +470,17 @@ export function BrowserPanelContent({
                       variant="outline"
                       size="sm"
                       className="h-6 shrink-0 rounded-md bg-muted/60 px-2 text-[11px] font-medium"
-                      aria-label={`${tab.siteToolCount} site ${tab.siteToolCount === 1 ? "tool" : "tools"} available; inspect site tools and activity`}
+                      aria-label={t("session.site_tools_available_inspect_site_tools_and", { count: tab.siteToolCount })}
                     >
-                      {tab.siteToolCount} {tab.siteToolCount === 1 ? "tool" : "tools"}
+                      {t("session.tool_count", { count: tab.siteToolCount })}
                     </Button>
                   )}
                 />
                 <PopoverContent align="end" side="bottom" sideOffset={8} className="w-80 max-w-[calc(100vw-2rem)] gap-0 p-0">
                   <div className="border-b border-border px-4 py-3">
-                    <p className="text-sm font-semibold">Site tools</p>
+                    <p className="text-sm font-semibold">{t("session.site_tools")}</p>
                     <p className="mt-0.5 text-xs text-muted-foreground">
-                      Actions offered by this page. Review the website and the requested action before allowing it.
+                      {t("session.actions_offered_by_this_page_review_the")}
                     </p>
                   </div>
                   <div className="max-h-64 overflow-y-auto px-4 py-2">
@@ -488,7 +489,7 @@ export function BrowserPanelContent({
                         <div className="flex items-center justify-between gap-3">
                           <p className="min-w-0 truncate text-xs font-medium">{tool.title || tool.name}</p>
                           <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                            {tool.readOnly ? "Site says read-only" : "May change data"}
+                            {tool.readOnly ? t("session.site_says_read_only") : t("session.may_change_data")}
                           </span>
                         </div>
                         <p className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">{tool.name}</p>
@@ -498,16 +499,16 @@ export function BrowserPanelContent({
                   </div>
                   {(tab.siteToolActivity ?? []).length > 0 ? (
                     <div className="border-t border-border px-4 py-3">
-                      <p className="mb-1.5 text-xs font-semibold">Recent activity</p>
+                      <p className="mb-1.5 text-xs font-semibold">{t("session.recent_activity")}</p>
                       {(tab.siteToolActivity ?? []).slice(0, 5).map((activity, index) => (
                         <div key={`${activity.at}:${activity.name}:${index}`} className="flex items-center justify-between gap-3 py-1 text-[10px]">
                           <span className="min-w-0 truncate font-mono">{activity.name}</span>
                           <span className={activity.status === "completed" ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"}>
-                            {activity.status === "completed" ? "Returned" : activity.code || "Failed"}
+                            {activity.status === "completed" ? t("session.returned") : activity.code || t("connect.diagnostics_status_failed")}
                           </span>
                         </div>
                       ))}
-                      <p className="mt-1 text-[10px] text-muted-foreground">Arguments and results are not retained in this activity view.</p>
+                      <p className="mt-1 text-[10px] text-muted-foreground">{t("session.arguments_and_results_are_not_retained_in")}</p>
                     </div>
                   ) : null}
                 </PopoverContent>
@@ -516,7 +517,7 @@ export function BrowserPanelContent({
           </div>
         ) : (
           <p className="px-2 text-sm text-muted-foreground">
-            Browser panel is only available in the desktop app.
+            {t("session.browser_panel_is_only_available_in_the")}
           </p>
         )}
         {isAvailable && presentation?.mode === "side" ? (
@@ -524,22 +525,22 @@ export function BrowserPanelContent({
             <Tooltip>
               <TooltipTrigger
                 render={(
-                  <Button variant="ghost" size="icon-sm" aria-label="Pop out browser" data-testid="browser-mode-float" onClick={() => presentation.onPresent("floating")}>
+                  <Button variant="ghost" size="icon-sm" aria-label={t("session.pop_out_browser")} data-testid="browser-mode-float" onClick={() => presentation.onPresent("floating")}>
                     <PictureInPicture2 />
                   </Button>
                 )}
               />
-              <TooltipContent>Pop out into its own window</TooltipContent>
+              <TooltipContent>{t("session.pop_out_into_its_own_window")}</TooltipContent>
             </Tooltip>
             <Tooltip>
               <TooltipTrigger
                 render={(
-                  <Button variant="ghost" size="icon-sm" aria-label="Full screen" data-testid="browser-mode-fullscreen" onClick={() => presentation.onPresent("fullscreen")}>
+                  <Button variant="ghost" size="icon-sm" aria-label={t("session.full_screen")} data-testid="browser-mode-fullscreen" onClick={() => presentation.onPresent("fullscreen")}>
                     <Maximize2 />
                   </Button>
                 )}
               />
-              <TooltipContent>Full screen</TooltipContent>
+              <TooltipContent>{t("session.full_screen")}</TooltipContent>
             </Tooltip>
           </>
         ) : null}
@@ -547,12 +548,12 @@ export function BrowserPanelContent({
           <Tooltip>
             <TooltipTrigger
               render={(
-                <Button variant="ghost" size="icon-sm" aria-label="Open beside chat" data-testid="browser-mode-side" onClick={() => presentation.onPresent("side")}>
+                <Button variant="ghost" size="icon-sm" aria-label={t("session.open_beside_chat")} data-testid="browser-mode-side" onClick={() => presentation.onPresent("side")}>
                   <PanelRight />
                 </Button>
               )}
             />
-            <TooltipContent>Open beside chat</TooltipContent>
+            <TooltipContent>{t("session.open_beside_chat")}</TooltipContent>
           </Tooltip>
         ) : null}
         {presentation?.mode === "fullscreen" || presentation?.mode === "window" ? null : (
@@ -560,8 +561,8 @@ export function BrowserPanelContent({
             variant="ghost"
             size="icon-sm"
             onClick={onClose}
-            title="Close panel"
-            aria-label="Close panel"
+            title={t("agents.desktop_close")}
+            aria-label={t("agents.desktop_close")}
           >
             <X />
           </Button>
@@ -583,14 +584,14 @@ export function BrowserPanelContent({
                   compact
                   title={pageFailure.message}
                   technicalDetails={`${pageFailure.errorDescription} (${pageFailure.errorCode})\n${pageFailure.url}`}
-                  actions={<Button variant="outline" size="sm" disabled={tab.status === "loading" || busy} onClick={reload}>Reload</Button>}
+                  actions={<Button variant="outline" size="sm" disabled={tab.status === "loading" || busy} onClick={reload}>{t("agents.desktop_reload")}</Button>}
                 />
               </div>
             ) : suspended ? (
               <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
-                <p className="text-sm font-medium">Tab suspended</p>
-                <p className="text-sm text-muted-foreground">Reload opens the saved URL, not the previous page state.</p>
-                <Button variant="outline" size="sm" onClick={reload}>Reload</Button>
+                <p className="text-sm font-medium">{t("session.tab_suspended")}</p>
+                <p className="text-sm text-muted-foreground">{t("session.reload_opens_the_saved_url_not_the")}</p>
+                <Button variant="outline" size="sm" onClick={reload}>{t("agents.desktop_reload")}</Button>
               </div>
             ) : null}
           </div>
@@ -835,7 +836,7 @@ export function SidePanel({
                 ))}
               </PanelTabList>
             </SidePaneTabs>
-            {!activeTab ? <span className="sr-only">Panel destinations</span> : null}
+            {!activeTab ? <span className="sr-only">{t("session.panel_destinations")}</span> : null}
             {activeTab && (isBrowserAvailable || compactChrome) ? (
               <Tooltip>
                 <TooltipTrigger
@@ -847,20 +848,20 @@ export function SidePanel({
                         if (compactChrome) usePanelTabStore.getState().selectTab(sessionId, null);
                         else void createTab();
                       }}
-                      aria-label={compactChrome ? "Choose panel destination" : "New tab"}
+                      aria-label={compactChrome ? t("session.choose_panel_destination") : t("session.new_tab")}
                     >
                       <Plus />
                     </Button>
                   )}
                 />
-                <TooltipContent>{compactChrome ? "Choose panel destination" : "New tab"}</TooltipContent>
+                <TooltipContent>{compactChrome ? t("session.choose_panel_destination") : t("session.new_tab")}</TooltipContent>
               </Tooltip>
             ) : !activeTab && !titlebar ? (
               <Button
                 variant="ghost"
                 size="icon-sm"
                 onClick={onClose}
-                aria-label="Close panel"
+                aria-label={t("agents.desktop_close")}
               >
                 <X />
               </Button>
@@ -881,7 +882,7 @@ export function SidePanel({
                 <WorkspaceFileTree
                   client={client}
                   workspaceId={workspaceId}
-                  workspaceName={workspaceRoot.split(/[/\\]/).filter(Boolean).pop() ?? "Workspace"}
+                  workspaceName={workspaceRoot.split(/[/\\]/).filter(Boolean).pop() ?? t("session.workspace_fallback")}
                   selectedPath=""
                   unifiedMenu={unifiedFileActionsEnabled && fileActionController ? { controller: fileActionController, surface: "working-folder-tree" } : undefined}
                   className="h-80 w-full overflow-hidden rounded-xl border border-border bg-background"
@@ -960,7 +961,7 @@ function BlockedSitePage({ url, message, errorDescription }: { url: string; mess
       <div className="flex max-w-sm flex-col items-start gap-3">
         <ShieldOff className="size-8 text-muted-foreground" aria-hidden="true" strokeWidth={1.5} />
         <h2 className="text-lg font-medium text-foreground">
-          <span className="break-all">{siteHost(url)}</span> is blocked
+          <span className="break-all">{siteHost(url)}</span> {t("session.is_blocked")}
         </h2>
         <p className="text-sm text-muted-foreground">{message}</p>
         <p className="font-mono text-xs text-muted-foreground">{errorDescription}</p>

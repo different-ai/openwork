@@ -253,7 +253,7 @@ const NO_WAITING_FOLLOW_UPS: readonly string[] = [];
 const EMPTY_TRANSCRIPT: UIMessage[] = [];
 const IDLE_STATUS: SessionStatus = { type: "idle" };
 const DEFAULT_COMPOSER_CONTROL_TEXT = "Help me outline the next OpenWork task.";
-const COMPUTER_CONTINUE_PROMPT = "I'm done with the computer. Go ahead.";
+const COMPUTER_CONTINUE_PROMPT = () => t("session.computer_continue_prompt");
 const SESSION_SURFACE_SELECTOR = "[data-session-surface-id]";
 
 function sanitizedInspectorDiagnosticText(value: string) {
@@ -265,7 +265,7 @@ function sanitizedInspectorDiagnosticText(value: string) {
     .slice(0, 240);
 }
 
-const MESSAGE_NOT_SENT = "Message not sent. Your text was kept so you can send it again.";
+const MESSAGE_NOT_SENT = () => t("session.message_not_sent_text_kept");
 
 type DirectSessionRetry = { kind: "draft"; draft: ComposerSessionState } | { kind: "resume"; prompt: string };
 type SessionError = SessionErrorCardError & { retry?: DirectSessionRetry };
@@ -417,10 +417,10 @@ function resolveFindOwnerSessionId() {
 }
 
 function statusLabel(status: SessionStatus, busy: boolean) {
-  if (busy) return "Running...";
-  if (status.type === "busy") return "Running...";
-  if (status.type === "retry") return `Retrying: ${status.message}`;
-  return "Ready";
+  if (busy) return t("session.running");
+  if (status.type === "busy") return t("session.running");
+  if (status.type === "retry") return t("session.retrying", { message: status.message });
+  return t("connect.row_chip_ready");
 }
 
 function controlTextArgument(args: unknown) {
@@ -519,7 +519,7 @@ function parseSessionError(thrown: unknown, failedModel?: { providerID: string; 
     if (parsed?.name === "ProviderModelNotFoundError" && parsed?.data) {
       const { providerID, modelID, suggestions } = parsed.data;
       return {
-        message: `Model ${providerID}/${modelID} is not available.`,
+        message: t("session.model_is_not_available", { provider_id: String(providerID), model_id: String(modelID) }),
         kind: "model-not-found",
         suggestions: Array.isArray(suggestions) ? suggestions : [],
       };
@@ -531,7 +531,7 @@ function parseSessionError(thrown: unknown, failedModel?: { providerID: string; 
   }
   let structured: unknown = thrown;
   try { structured = JSON.parse(raw); } catch { structured = thrown; }
-  return { message: raw || "Failed to send prompt.", presentation: presentOpencodeSessionError(structured, undefined, failedModel) };
+  return { message: raw || t("session.failed_to_send_prompt"), presentation: presentOpencodeSessionError(structured, undefined, failedModel) };
 }
 
 function RevertedMessagesBanner(props: { hiddenCount: number; restoring: boolean; onRestore: () => void }) {
@@ -1640,7 +1640,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         await navigator.clipboard.writeText(transcriptToText(messages));
       });
     } catch (nextError) {
-      setError({ message: nextError instanceof Error ? nextError.message : "Failed to copy transcript." });
+      setError({ message: nextError instanceof Error ? nextError.message : t("session.failed_to_copy_transcript") });
     }
   };
 
@@ -1681,8 +1681,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     setSandboxSendNotice(null);
     try {
       if (childReadOnly) return { outcome: "cancelled", reason: "context_changed" };
-      if (archived || !archiveStateKnown) throw new Error("This session is read-only. Restore it before sending.");
-      if (sessionModelPending) throw new Error("The conversation's model is still loading. Retry shortly.");
+      if (archived || !archiveStateKnown) throw new Error(t("session.this_session_is_read_only_restore_it"));
+      if (sessionModelPending) throw new Error(t("session.the_conversations_model_is_still_loading_retry"));
       const identity = readDenSettings();
       const freeBlock = !client || nextDraft.mode === "shell" ? null : isAutoModel(sessionModel.selectedModel) && props.openWorkModelsSyncing
         ? { outcome: "blocked", reason: "auto-access", wall: { state: "sync" } } satisfies AutoAccessBlock
@@ -1719,7 +1719,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       const result = options.dismissQuestions
         ? await submitAfterDismissingSessionQuestions({ client: interruptionClient, workspaceId: props.workspaceId, sessionId: props.sessionId, directory }, () => {
           if (getQueuedSendGeneration(props.sessionId) !== generation) throw new Error("Send cancelled by Stop.");
-          if (sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) throw new Error("This conversation is being archived.");
+          if (sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) throw new Error(t("common.this_conversation_is_being_archived"));
         }, submitWithoutInterrupt, submitNormally)
         : await submitNormally();
       if (result.outcome === "sent" || result.outcome === "accepted") {
@@ -1951,7 +1951,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       if (result.outcome === "blocked" || result.outcome === "cancelled") {
         restore();
         if (result.outcome === "cancelled" && getQueuedSendGeneration(props.sessionId) === generation) {
-          setError({ message: MESSAGE_NOT_SENT });
+          setError({ message: MESSAGE_NOT_SENT() });
         }
         return;
       }
@@ -2145,7 +2145,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   }, [attachments.length, draft, handleSend, props.sessionId, sendQueuedDraftNow, sessionOwner]);
 
   const cancelJob = useCallback(async (jobId: string) => {
-    if (archived || !isOpencodeV2Client(opencodeClient)) throw new Error("Background tasks cannot be stopped here.");
+    if (archived || !isOpencodeV2Client(opencodeClient)) throw new Error(t("session.background_tasks_cannot_be_stopped_here"));
     const result = await opencodeClient.cancelRunningJob(props.sessionId, jobId);
     if (result.error !== undefined) unwrap(result);
     await Promise.all([
@@ -2155,9 +2155,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   }, [archived, opencodeClient, props.opencodeBaseUrl, props.sessionId, props.workspaceId, queryClient]);
 
   const handleStopBackgroundTask = useCallback(async (id: string) => {
-    if (archived || !isOpencodeV2Client(opencodeClient)) throw new Error("Background tasks cannot be stopped here.");
+    if (archived || !isOpencodeV2Client(opencodeClient)) throw new Error(t("session.background_tasks_cannot_be_stopped_here"));
     const task = backgroundTasks.find(task => task.id === id);
-    if (!task) throw new Error("Background task is no longer available.");
+    if (!task) throw new Error(t("session.background_task_is_no_longer_available"));
     if (task.kind !== "shell") return cancelJob(id);
     const result = await opencodeClient.removeBackgroundShell({ shellID: id, sessionID: props.sessionId });
     if (result.error !== undefined) unwrap(result);
@@ -2247,7 +2247,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         });
         setError(null);
         useSessionActivityStore.getState().clearError(props.workspaceId, props.sessionId);
-        if (notify) toast.success("Message acceptance confirmed. Nothing was resent.");
+        if (notify) toast.success(t("session.message_acceptance_confirmed_nothing_was"));
       } else if (admission === "absent") {
         taskTurns.notAdmitted(scope, phase.messageID);
         dispatchQueuedDrain(props.sessionId, { type: "admission_rejected", itemId: phase.itemId, messageID: phase.messageID });
@@ -2259,12 +2259,12 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
             failedDrafts: { ...state.failedDrafts, [sessionOwner]: [...(state.failedDrafts[sessionOwner] ?? []), pending.composer] },
           });
         }
-        if (notify) toast.error("The message was not accepted. Your unsent message is saved.");
+        if (notify) toast.error(t("session.the_message_was_not_accepted_your_unsent"));
       } else if (notify) {
-        toast.info("Acceptance is still unknown. The message has not been resent; check again later.");
+        toast.info(t("session.acceptance_is_still_unknown_the_message_has"));
       }
     } catch {
-      if (notify) toast.error("Could not check acceptance. The message has not been resent; check again when connected.");
+      if (notify) toast.error(t("session.could_not_check_acceptance_the_message_has"));
     }
   }, [opencodeClient, props.opencodeBaseUrl, props.sessionId, props.workspaceId, sessionOwner, setError]);
 
@@ -2386,7 +2386,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
 
   const handleAttachFiles = useCallback((files: File[], draftOffset?: number) => {
     if (!props.attachmentsEnabled) {
-      toast.warning(props.attachmentsDisabledReason ?? "Attachments are unavailable.");
+      toast.warning(props.attachmentsDisabledReason ?? t("composer.attachments_unavailable"));
       return;
     }
     if (!files.length) return;
@@ -2429,7 +2429,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         setComposerAttachments(sessionId, [...getComposerAttachments(current, sessionId), ...next]);
         setComposerDraft(sessionId, insertDraftToken(getComposerDraft(current, sessionId), attachmentTokens(next)));
       },
-      unreadable: () => toast.error("Couldn’t read that folder. Try again, or attach the files instead."),
+      unreadable: () => toast.error(t("session.couldnt_read_that_folder_try_again_or")),
     });
   }, [props.folderAttachments, props.sessionId, setComposerAttachments, setComposerDraft]);
 
@@ -2586,7 +2586,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       if (mcpConnectPushRef.current !== pushId) return;
       const freshServers = [...localServers, ...connect.mcpServers];
       const freshStatuses = { ...connect.mcpStatuses, ...localStatuses };
-      const freshStatus = freshServers.length ? null : "No MCP servers loaded.";
+      const freshStatus = freshServers.length ? null : t("context_panel.no_mcp");
       setToolMcpServers(freshServers);
       setToolMcpStatuses(freshStatuses);
       setToolMcpStatus(freshStatus);
@@ -2611,7 +2611,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
 
     const servers = [...localServers, ...cachedConnect.mcpServers];
     const statuses = { ...cachedConnect.mcpStatuses, ...localStatuses };
-    const status = servers.length ? null : "No MCP servers loaded.";
+    const status = servers.length ? null : t("context_panel.no_mcp");
     setToolMcpServers(servers);
     setToolMcpStatuses(statuses);
     setToolMcpStatus(status);
@@ -2912,7 +2912,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           sessionID: props.sessionId,
           id: createPromptMessageID(),
           text: ranCommandNote(command),
-          description: "Continue from the command",
+          description: t("session.continue_from_the_command"),
           metadata: { source: RAN_COMMAND_NOTE_SOURCE },
           resume: true,
         }));
@@ -2947,13 +2947,13 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     onProgress: (progress: ChatToolReconnectProgress) => void,
     isCurrent: () => boolean = () => true,
   ): Promise<ChatToolReconnectResult> => {
-    if (!isCurrent()) throw new Error("This connection request is no longer pending.");
+    if (!isCurrent()) throw new Error(t("session.this_connection_request_is_no_longer_pending"));
     const settings = readDenSettings();
     const token = settings.authToken?.trim() ?? "";
     const organizationId = settings.activeOrgId?.trim() ?? "";
     if (!token || !organizationId) {
       props.onOpenConnect();
-      throw new Error("Sign in to OpenWork Cloud, then try reconnecting again.");
+      throw new Error(t("session.sign_in_to_openwork_cloud_then_try"));
     }
 
     const scope: ChatMcpReconnectScope = {
@@ -2982,12 +2982,12 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         connectionName: action.connectionName,
         listConnections: () => denClient.listMcpConnections(organizationId, "usable"),
         startConnect: () => denClient.startMcpConnectionConnect(organizationId, action.connectionId),
-        connectPersonalKey: () => openMemberApiKeyDialog(action.connectionId, { connectionName: action.connectionName, replacing: action.label === "Replace key" }),
+        connectPersonalKey: () => openMemberApiKeyDialog(action.connectionId, { connectionName: action.connectionName, replacing: action.label === t("common.replace_key") }),
         openUrl: openDesktopUrl,
         isCurrent: isAuthorizationCurrent,
         onProgress,
       });
-      if (!isAuthorizationCurrent()) throw new Error("The connection request or account changed.");
+      if (!isAuthorizationCurrent()) throw new Error(t("session.the_connection_request_or_account_changed"));
       void refreshOrgMcpConnections();
       recordInspectorEvent("mcp.chat_reconnect.completed", {
         workspaceId: props.workspaceId,
@@ -3011,9 +3011,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     authorizeUrl: string,
     isCurrent: () => boolean = () => true,
   ) => {
-    if (!isCurrent()) throw new Error("This connection request is no longer pending.");
+    if (!isCurrent()) throw new Error(t("session.this_connection_request_is_no_longer_pending"));
     await openDesktopUrl(authorizeUrl);
-    if (!isCurrent()) throw new Error("This connection request is no longer pending.");
+    if (!isCurrent()) throw new Error(t("session.this_connection_request_is_no_longer_pending"));
     recordInspectorEvent("mcp.chat_reconnect.authorization_reopened", {
       workspaceId: props.workspaceId,
       sessionId: props.sessionId,
@@ -3047,11 +3047,11 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       isPending,
       respond: async response => {
         const respond = connectionContextRef.current.respond;
-        if (!isPending() || !respond) throw new Error("This connection request is no longer pending.");
-        const reply = respond(request.requestId, [[response.outcome === "connected" ? "Authenticate" : "Skip"]]);
-        if (!reply) throw new Error("The question reply was not acknowledged.");
+        if (!isPending() || !respond) throw new Error(t("session.this_connection_request_is_no_longer_pending"));
+        const reply = respond(request.requestId, [[response.outcome === "connected" ? t("common.authenticate") : t("question_modal.skip")]]);
+        if (!reply) throw new Error(t("session.the_question_reply_was_not_acknowledged"));
         await reply;
-        if (!isCurrent()) throw new Error("The active conversation or account changed.");
+        if (!isCurrent()) throw new Error(t("session.the_active_conversation_or_account_changed"));
       },
     };
   }, [props.sessionId, sessionOwner, props.activeQuestion, props.respondQuestion, baseRenderedMessages, props.isControlTarget, props.draftScope, archived, archiveStateKnown, archiveHeld]);
@@ -3102,7 +3102,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const continueAfterConnection = useCallback((toolCallId: string, prompt?: string) => {
     const context = continueAfterConnectionRef.current;
     if (context.status !== "ready" || context.asking || !isLatestTurnToolCall(context.messages, toolCallId)) return;
-    void handleResumeInterrupted(prompt ?? CHAT_CONNECTION_CONTINUE_PROMPT);
+    void handleResumeInterrupted(prompt ?? CHAT_CONNECTION_CONTINUE_PROMPT());
   }, [handleResumeInterrupted]);
   const computerContinued = useComputerStore((state) => state.continued[props.sessionId] ?? 0);
   const handledComputerContinue = useRef(computerContinued);
@@ -3111,7 +3111,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     handledComputerContinue.current = computerContinued;
     const context = continueAfterConnectionRef.current;
     if (context.status !== "ready" || context.asking) return;
-    void handleResumeInterrupted(COMPUTER_CONTINUE_PROMPT);
+    void handleResumeInterrupted(COMPUTER_CONTINUE_PROMPT());
   }, [computerContinued, handleResumeInterrupted]);
 
   const handleRevertToUserMessage = useCallback((messageId: string) => {
@@ -3256,7 +3256,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     error={error}
     onDismiss={handleDismissError}
     onRetry={retryDirect}
-    retryLabel={directRetry?.kind === "resume" ? "Retry task" : "Retry sending"}
+    retryLabel={directRetry?.kind === "resume" ? t("common.retry_task") : t("session.retry_sending")}
     onChangeModel={handleModelChange}
     onOpenModelPicker={recoveryWritable ? handleOpenModelPicker : undefined}
     dispatchAction={recoveryWritable ? handleMessageListDispatchAction : undefined}
@@ -3304,11 +3304,11 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           <div ref={contentRef} className="mx-auto w-full max-w-[720px]">
             {findOwned ? <div aria-hidden className="h-12" /> : null}
             {queuedDrainState.phase.kind === "admission_unknown" ? (
-              <TaskRecovery state="paused" title="Couldn’t confirm your message was received"
-                description="It may already be running. Check before sending again."
+              <TaskRecovery state="paused" title={t("session.couldnt_confirm_your_message_was_received")}
+                description={t("session.it_may_already_be_running_check_before")}
                 actions={<>
-                  <Button variant="ghost" size="xs" onClick={() => void checkUnknownAdmission(true)}>Check status</Button>
-                  <Button variant="ghost" size="xs" onClick={() => void handleAbort()}>Stop</Button>
+                  <Button variant="ghost" size="xs" onClick={() => void checkUnknownAdmission(true)}>{t("common.check_status")}</Button>
+                  <Button variant="ghost" size="xs" onClick={() => void handleAbort()}>{t("composer.stop")}</Button>
                 </>} />
             ) : null}
             {revertMessageId ? (
@@ -3321,7 +3321,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
             {showDirectErrorAboveTranscript ? directErrorCard : null}
             {parentID && delegatedBrief ? (
               <Collapsible key={props.sessionId} defaultOpen={false} className="px-2 py-2 text-sm text-muted-foreground" data-child-brief>
-                <CollapsibleTrigger className="cursor-pointer hover:text-foreground">Original task</CollapsibleTrigger>
+                <CollapsibleTrigger className="cursor-pointer hover:text-foreground">{t("session.original_task")}</CollapsibleTrigger>
                 <CollapsibleContent className="pt-2 whitespace-pre-wrap">{delegatedBrief}</CollapsibleContent>
               </Collapsible>
             ) : null}
@@ -3469,16 +3469,16 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
             className="mx-3 mb-2 flex w-[calc(100%-1.5rem)] items-center gap-2 rounded-lg border border-dls-border bg-dls-hover px-3 py-2 text-left text-xs text-dls-text transition-colors hover:bg-dls-active"
             onClick={() => props.onOpenSettingsSection?.("providers")}
           >
-            <span className="font-medium">No AI model connected.</span>
-            <span className="text-dls-secondary">Add a provider to run tasks.</span>
+            <span className="font-medium">{t("session.no_ai_model_connected")}</span>
+            <span className="text-dls-secondary">{t("session.add_a_provider_to_run_tasks")}</span>
           </button>
         ) : null}
         {props.cloudMcpSubmissionState.status === "failed" ? (
           <TaskRecovery testId="cloud-mcp-submission-failure"
-            title={props.cloudMcpSubmissionState.issue?.message ?? "Connected service tools could not be prepared."}
+            title={props.cloudMcpSubmissionState.issue?.message ?? t("session.connected_service_tools_could_not_be_prepared")}
             description={props.cloudMcpSubmissionState.issue?.recommendedAction}
             onRetry={props.cloudMcpSubmissionState.issue?.retryable !== false ? handleRetryCloudSubmission : undefined}
-            actions={<Button variant="ghost" size="xs" onClick={props.onOpenConnect}>Open Connect</Button>} />
+            actions={<Button variant="ghost" size="xs" onClick={props.onOpenConnect}>{t("session.open_connect")}</Button>} />
         ) : null}
         {archived ? (
           <Alert data-testid="archived-session">
@@ -3496,17 +3496,17 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         ) : <>
         {failedDraft ? (
           <div className="mx-3 mb-2 flex items-center gap-3 text-xs text-dls-secondary">
-            <span>Your unsent message is saved. Clear the current draft to restore it.</span>
+            <span>{t("session.your_unsent_message_is_saved_clear_the")}</span>
             <button type="button" disabled={Boolean(draft || attachments.length)} className="font-medium disabled:opacity-50" onClick={() => {
               const state = useComposerStateStore.getState();
               if (getComposerDraft(state, props.sessionId) || getComposerAttachments(state, props.sessionId).length) return;
               if (consumeFailedComposer(props.sessionId, sessionOwner, failedDraft) !== "failedDrafts") return;
               useComposerStateStore.setState({ sessions: { ...state.sessions, [props.sessionId]: failedDraft } });
-            }}>Restore unsent message</button>
+            }}>{t("session.restore_unsent_message")}</button>
           </div>
         ) : null}
         {attachmentsUploading ? <div role="status" className="mx-3 mb-2 text-xs text-muted-foreground" data-attachment-status="uploading">
-          Preparing attachments...
+          {t("session.preparing_attachments")}
         </div> : null}
         <RemoteAccessAsk />
         <SignInHandoffNotice workspaceId={props.workspaceId} sessionId={props.sessionId} hasDraft={Boolean(persistableComposerDraftText(draft).trim())} />
@@ -3678,11 +3678,11 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           modelLabel: sessionModel.modelLabel, threadTitle: snapshot?.session.title ?? "Focused thread",
           selectedModel: sessionModel.selectedModel, variant: sessionModel.modelVariant, historyComplete: hasFullHistory,
           resolveAvailability: props.resolveModelAvailability, onCopyThread: handleCopyTranscript,
-          waitingOn: props.activePermission ? "Permission" : props.activeQuestion ? "Your answer" : attachmentsUploading ? "Attachment upload" : preparingCloudTools ? "Connected tools" : sending ? "Send acknowledgement" : snapshotQuery.isFetching || openingHistory.openingLoading ? "Session history" : liveStatus.type === "retry" ? "Retry backoff" : liveStatus.type === "busy" ? "Assistant" : "Nothing",
+          waitingOn: props.activePermission ? "Permission" : props.activeQuestion ? "Your answer" : attachmentsUploading ? "Attachment upload" : preparingCloudTools ? "Connected tools" : sending ? "Send acknowledgement" : snapshotQuery.isFetching || openingHistory.openingLoading ? "Session history" : liveStatus.type === "retry" ? "Retry backoff" : liveStatus.type === "busy" ? "Assistant" : t("common.nothing"),
           activity: [
-            { label: "Conversation history", state: snapshotQuery.isError || openingHistory.openingError ? "Failed" : snapshotQuery.isFetching || openingHistory.openingLoading || openingHistory.pages.loading ? "Loading" : "Loaded" },
-            { label: "Attachments", state: attachmentsUploading ? "Uploading" : "Idle" },
-            { label: "Connected tools", state: props.cloudMcpSubmissionState.status === "repairing" ? "Reconnecting" : props.cloudMcpSubmissionState.status === "checking" ? "Checking" : props.cloudMcpSubmissionState.status === "failed" ? "Failed" : "Ready" },
+            { label: "Conversation history", state: snapshotQuery.isError || openingHistory.openingError ? "Failed" : snapshotQuery.isFetching || openingHistory.openingLoading || openingHistory.pages.loading ? t("settings.loading") : "Loaded" },
+            { label: t("session.attachments"), state: attachmentsUploading ? "Uploading" : "Idle" },
+            { label: "Connected tools", state: props.cloudMcpSubmissionState.status === "repairing" ? "Reconnecting" : props.cloudMcpSubmissionState.status === "checking" ? "Checking" : props.cloudMcpSubmissionState.status === "failed" ? "Failed" : t("connect.row_chip_ready") },
             { label: "Prompt send", state: sending ? "Sending" : "Idle" },
             { label: "Assistant", state: liveStatus.type === "busy" ? "Running" : liveStatus.type === "retry" ? "Waiting to retry" : "Idle" },
             { label: "Queued messages", state: queuedItems.length > 0 ? `${queuedItems.length} waiting` : "Empty" },

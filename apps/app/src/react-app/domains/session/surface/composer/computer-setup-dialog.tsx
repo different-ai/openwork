@@ -247,7 +247,7 @@ function OpenComputerSetupDialog({ target, setupInstructions, onRegisterSandbox,
                   <p className="text-sm text-muted-foreground">{setupInstructions ?? t("composer.computer_setup_add_body")}</p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {onRegisterSandbox ? <Button type="button" variant="outline" size="sm" disabled={busy !== null} onClick={onRegisterSandbox}>Register sandbox</Button> : null}
+                  {onRegisterSandbox ? <Button type="button" variant="outline" size="sm" disabled={busy !== null} onClick={onRegisterSandbox}>{t("session.register_sandbox")}</Button> : null}
                   {onOpenDevicesSettings ? <Button type="button" variant="outline" size="sm" aria-disabled={busy !== null || undefined} onClick={() => { if (!running.current) onOpenDevicesSettings(); }}>{t("composer.computer_setup_open_devices")}</Button> : null}
                   <Button type="button" variant="ghost" size="sm" aria-disabled={busy !== null || undefined} onClick={() => { if (!running.current) refresh(); }}>{checkAgain}</Button>
                 </div>

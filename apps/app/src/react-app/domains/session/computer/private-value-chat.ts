@@ -3,6 +3,7 @@ import type { PrivateValueChatState } from "@openwork/types/desktop-ipc"
 import { desktopBridge } from "@/app/lib/desktop"
 import { isElectronRuntime } from "@/app/lib/runtime-env"
 import { useComputerStore } from "./computer-store"
+import { t } from "@/i18n"
 
 export const privateValueChatKey = (sessionId: string) => sessionId ? ["private-value-chat", sessionId] : ["private-value-chat"]
 const disabledChat: PrivateValueChatState = { enabled: false, keys: [], handsOff: { on: false, available: false }, receipts: [] }
@@ -24,7 +25,7 @@ export function usePrivateValueAction<T>(sessionId: string, action: (input: T) =
   return useMutation({
     mutationFn: async (input: T) => {
       const result = await action(input)
-      if (!result.ok) throw new Error("That wasn't saved.")
+      if (!result.ok) throw new Error(t("session.that_wasnt_saved_2"))
     },
     onSettled: () => client.invalidateQueries({ queryKey: privateValueChatKey(sessionId) }),
   })

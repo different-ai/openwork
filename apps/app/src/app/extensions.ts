@@ -1,3 +1,4 @@
+import { t } from "@/i18n";
 export type ReloadReason = "plugins" | "skills" | "mcp" | "config" | "agents" | "commands";
 
 export type OpenWorkExtensionSourceFormat =
@@ -145,28 +146,28 @@ export const BUILT_IN_OPENWORK_EXTENSION_MANIFESTS: OpenWorkExtensionManifest[] 
     schemaVersion: 1,
     id: "openwork-browser",
     name: "OpenWork Browser",
-    description: "Automate the built-in browser panel that stays visible inside OpenWork.",
+    get description() { return t("app.automate_the_built_in_browser_panel_that"); },
     source: { format: "openwork-builtin", origin: "builtin", trusted: true },
     icon: { src: "/openwork-mark.svg" },
-    composer: { prompt: "Use the OpenWork Browser extension to " },
+    composer: { get prompt() { return `${t("app.use_the_openwork_browser_extension_to")} `; } },
     setup: {
-      instructions: "OpenWork Browser is ready by default in desktop workspaces.",
+      get instructions() { return t("app.openwork_browser_is_ready_by_default_in"); },
     },
     resources: [
       {
         type: "opencode-plugin",
         id: "openwork-chrome-devtools",
-        label: "OpenWork browser tools",
+        get label() { return t("app.openwork_browser_tools"); },
         required: true,
       },
     ],
     contributions: [
       { type: "settings-panel", ref: "openwork.browser.settings", location: "settings-detail" },
       { type: "session-side-panel", ref: "openwork.browser.panel", location: "session-right-pane" },
-      { type: "composer-prompt", prompt: "Use the OpenWork Browser extension to ", location: "composer" },
+      { type: "composer-prompt", get prompt() { return `${t("app.use_the_openwork_browser_extension_to")} `; }, location: "composer" },
     ],
     enablement: [
-      { type: "toggle-enabled", ref: "openwork-browser", label: "Enabled" },
+      { type: "toggle-enabled", ref: "openwork-browser", get label() { return t("plugins.enabled"); } },
     ],
     lifecycle: { reload: ["plugins", "agents"] },
     defaultEnabled: true,
@@ -176,26 +177,26 @@ export const BUILT_IN_OPENWORK_EXTENSION_MANIFESTS: OpenWorkExtensionManifest[] 
     schemaVersion: 1,
     id: "ollama",
     name: "Ollama",
-    description: "Local model provider at http://localhost:11434.",
+    get description() { return t("app.local_model_provider_at_http_localhost_11434"); },
     source: { format: "openwork-builtin", origin: "builtin", trusted: true },
     icon: { src: "/ext-ollama.svg" },
-    composer: { prompt: "Use the Ollama extension to " },
+    composer: { get prompt() { return `${t("app.use_the_ollama_extension_to")} `; } },
     setup: {
-      instructions: "Run Ollama locally, choose or pull a model, then add it as an OpenCode provider.",
-      primaryCta: "Add Ollama model",
-      secondaryCta: "Pull model",
+      get instructions() { return t("app.run_ollama_locally_choose_or_pull_a"); },
+      get primaryCta() { return t("app.add_ollama_model"); },
+      get secondaryCta() { return t("settings.pull_model"); },
     },
     resources: [
-      { type: "local-service", id: "ollama-api", label: "Ollama API", description: "http://localhost:11434", required: true },
+      { type: "local-service", id: "ollama-api", get label() { return t("app.ollama_api"); }, description: "http://localhost:11434", required: true },
       { type: "provider", id: "ollama", providerId: "ollama", packageName: "@ai-sdk/openai-compatible", required: true },
     ],
     contributions: [
       { type: "settings-panel", ref: "openwork.ollama.settings", location: "settings-detail" },
-      { type: "test-action", ref: "openwork.ollama.listModels", label: "Check local models" },
-      { type: "composer-prompt", prompt: "Use the Ollama extension to ", location: "composer" },
+      { type: "test-action", ref: "openwork.ollama.listModels", get label() { return t("app.check_local_models"); } },
+      { type: "composer-prompt", get prompt() { return `${t("app.use_the_ollama_extension_to")} `; }, location: "composer" },
     ],
     enablement: [
-      { type: "provider-connected", ref: "ollama", label: "Ollama provider" },
+      { type: "provider-connected", ref: "ollama", get label() { return t("app.ollama_provider"); } },
     ],
     lifecycle: { reload: ["config"], detection: ["provider:ollama"] },
   },

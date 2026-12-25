@@ -93,7 +93,7 @@ function useSpreadsheet({ name, content, onSave, onSaveStateChange }: ArtifactSp
 
   const { mutate, reset, error: saveError, isPending: isSaving } = useMutation({
     mutationFn: async (submittedRows: SpreadsheetRows) => {
-      if (!onSave) throw new Error("This sheet can only be viewed here.");
+      if (!onSave) throw new Error(t("session.this_sheet_can_only_be_viewed_here"));
       const serialized = await serializeSpreadsheet(name, submittedRows);
 
       await onSave(serialized);
@@ -171,7 +171,7 @@ function SpreadsheetGrid(props: ArtifactSpreadsheetEditorProps & { sheet: Return
   if (error) {
     return (
       <div className="p-4 text-sm text-muted-foreground">
-        {error instanceof Error ? error.message : "Failed to parse spreadsheet"}
+        {error instanceof Error ? error.message : t("session.failed_to_parse_spreadsheet")}
       </div>
     );
   }
@@ -180,11 +180,11 @@ function SpreadsheetGrid(props: ArtifactSpreadsheetEditorProps & { sheet: Return
     <div className={cn("flex h-full min-h-0 flex-col", props.className)}>
       {props.onSave ? (
         <div className="flex shrink-0 items-center gap-2 px-3 py-2 border-b border-border">
-          <Button variant="ghost" size="xs" onClick={addRow} disabled={editsLocked}><Plus className="size-3" /> Row</Button>
-          <Button variant="ghost" size="xs" onClick={addColumn} disabled={editsLocked}><Plus className="size-3" /> Column</Button>
+          <Button variant="ghost" size="xs" onClick={addRow} disabled={editsLocked}><Plus className="size-3" /> {t("session.row")}</Button>
+          <Button variant="ghost" size="xs" onClick={addColumn} disabled={editsLocked}><Plus className="size-3" /> {t("session.column")}</Button>
           <div className="min-w-0 flex-1" />
-          <Button variant="ghost" size="xs" onClick={discard} disabled={!isDirty || saving}>Discard</Button>
-          <Button variant="default" size="xs" onClick={save} disabled={!isDirty || saving}>{saving ? "Saving" : "Save"}</Button>
+          <Button variant="ghost" size="xs" onClick={discard} disabled={!isDirty || saving}>{t("session.discard")}</Button>
+          <Button variant="default" size="xs" onClick={save} disabled={!isDirty || saving}>{saving ? t("session.saving") : t("common.save")}</Button>
         </div>
       ) : null}
       {props.onSaveStateChange && saveError ? <p role="alert" className="px-3 py-2 text-sm text-muted-foreground">{t("file_actions.save_failed")}</p> : null}

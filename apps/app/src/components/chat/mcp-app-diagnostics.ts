@@ -1,3 +1,4 @@
+import { t } from "@/i18n";
 export type McpAppDiagnosticStage =
   | "resource-resolution"
   | "sandbox-proxy"
@@ -34,10 +35,10 @@ export function safeMcpAppDiagnosticMessage(cause: unknown, fallback: string): s
 export function formatMcpAppDiagnostic(diagnostic: McpAppDiagnostic): string {
   const document = diagnostic.sandboxDocument
   return [
-    `Code: ${diagnostic.code}`,
+    t("common.code", { code: diagnostic.code }),
     diagnostic.causeCode ? `Cause code: ${diagnostic.causeCode}` : null,
     `Stage: ${diagnostic.stage}`,
-    `Message: ${diagnostic.message}`,
+    t("common.message", { message: diagnostic.message }),
     `Tool: ${diagnostic.toolName}`,
     diagnostic.resourceUri ? `Resource: ${diagnostic.resourceUri}` : null,
     diagnostic.sandboxOrigin ? `Sandbox origin: ${diagnostic.sandboxOrigin}` : null,

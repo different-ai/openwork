@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ModelRef } from "../types";
 import { AUTO_MODEL_ID, AUTO_PROVIDER_ID, isAutoModel } from "@/react-app/domains/models/model-catalog";
+import { currentLocale, t } from "@/i18n";
 
 export const desktopFreeAccessStatusSchema = z.object({
   state: z.enum(["ready", "update_required", "unavailable", "exhausted"]),
@@ -58,12 +59,12 @@ export function autoQuietlyUnavailable(status: { code?: string | null } | null |
 }
 function notOfferedCopy(code?: string | null) {
   switch (code) {
-    case "free_sandbox_ended": return { subtitle: "Sandbox has ended", detail: "Ask a platform admin to reopen this sandbox to use OpenWork Free." };
-    case "free_not_enrolled": return { subtitle: "Not on for your organization yet", detail: "Your organization hasn’t turned on OpenWork Free yet. An admin can turn it on. Other models still work." };
-    case "free_not_offered": case "admin_disabled": return { subtitle: "Unavailable for your account here", detail: "Ask your admin to check Free model access for your account." };
-    case "managed_models_disabled_for_dpa": return { subtitle: "Not available for your organization", detail: "OpenWork Free isn’t available under your organization’s data agreement. Other models still work." };
-    case "desktop_app_required": return { subtitle: "Desktop app only", detail: "OpenWork Free works in the OpenWork desktop app. Other models still work." };
-    default: return { subtitle: "Not available for this account", detail: "OpenWork Free isn’t available for this account. Other models still work." };
+    case "free_sandbox_ended": return { subtitle: t("app.sandbox_has_ended"), detail: t("app.ask_a_platform_admin_to_reopen_this") };
+    case "free_not_enrolled": return { subtitle: t("app.not_on_for_your_organization_yet"), detail: t("app.your_organization_hasnt_turned_on_openwork") };
+    case "free_not_offered": case "admin_disabled": return { subtitle: t("app.unavailable_for_your_account_here"), detail: t("app.ask_your_admin_to_check_free_model") };
+    case "managed_models_disabled_for_dpa": return { subtitle: t("app.not_available_for_your_organization"), detail: t("app.openwork_free_isnt_available_under_your") };
+    case "desktop_app_required": return { subtitle: t("app.desktop_app_only"), detail: t("app.openwork_free_works_in_the_openwork_desktop") };
+    default: return { subtitle: t("app.not_available_for_this_account"), detail: t("app.openwork_free_isnt_available_for_this_account") };
   }
 }
 
@@ -120,22 +121,22 @@ export async function preflightAutoSubmission(input: {
 export type AutoPickerState = "ready" | "exhausted" | "update_required" | "unavailable" | "sync" | "not_offered";
 export function autoUpdateTarget(minimumVersion?: string | null) {
   const version = minimumVersion?.trim().replace(/^v/, "");
-  return version ? `OpenWork v${version} or newer` : "OpenWork";
+  return version ? t("app.openwork_v_or_newer", { version }) : "OpenWork";
 }
 export function autoPickerCopy(state: AutoPickerState, signedIn: boolean, minimumVersion?: string | null, code?: string | null, resetsAt?: string | null) {
-  if (code === "email_verification_required") return { subtitle: "Verify your email", detail: "Verify your account email to use OpenWork Free.", action: null };
+  if (code === "email_verification_required") return { subtitle: t("app.verify_your_email"), detail: t("app.verify_your_account_email_to_use_openwork"), action: null };
   switch (state) {
     case "not_offered": return { ...notOfferedCopy(code), action: null };
     case "exhausted": {
       const back = autoResetPhrase(resetsAt ?? undefined)?.replace(/^on /, "");
-      return { subtitle: back ? `Limit used up · resets ${back}` : "Limit used up",
-        detail: signedIn ? "This week’s free limit is used up. Pick another model to keep going." : "This week’s free limit is used up. Sign in for a larger free limit.",
+      return { subtitle: back ? t("app.limit_used_up_resets", { back }) : t("app.limit_used_up"),
+        detail: signedIn ? t("app.this_weeks_free_limit_is_used_up") : t("app.this_weeks_free_limit_is_used_up_2"),
         action: signedIn ? null : "Sign in" };
     }
-    case "update_required": return { subtitle: "Needs an OpenWork update", detail: minimumVersion?.trim() ? `Update to ${autoUpdateTarget(minimumVersion)} to keep using OpenWork Free. Your draft is kept.` : "Update OpenWork to keep using OpenWork Free. Your draft is kept.", action: "Update" };
-    case "unavailable": return { subtitle: "Temporarily unavailable", detail: "OpenWork Free is having trouble right now. Other models still work.", action: "Retry" };
-    case "sync": return { subtitle: "Finishing setup", detail: "OpenWork Free is almost ready. Reload the workspace if it doesn’t appear.", action: "Reload" };
-    case "ready": return { subtitle: "Free with a usage limit", detail: "Free access ready", action: null };
+    case "update_required": return { subtitle: t("app.needs_an_openwork_update"), detail: minimumVersion?.trim() ? t("app.update_to_to_keep_using_openwork_free", { auto_update_target: autoUpdateTarget(minimumVersion) }) : t("app.update_openwork_to_keep_using_openwork_free"), action: "Update" };
+    case "unavailable": return { subtitle: t("app.temporarily_unavailable"), detail: t("app.openwork_free_is_having_trouble_right_now"), action: "Retry" };
+    case "sync": return { subtitle: t("app.finishing_setup"), detail: t("app.openwork_free_is_almost_ready_reload_the"), action: "Reload" };
+    case "ready": return { subtitle: t("app.free_with_a_usage_limit"), detail: t("app.free_access_ready"), action: null };
   }
 }
 
@@ -143,37 +144,37 @@ export function autoResetPhrase(resetsAt: string | undefined, now = Date.now()):
   const at = resetsAt ? Date.parse(resetsAt) : NaN;
   if (!Number.isFinite(at) || at <= now) return null;
   const minutes = Math.ceil((at - now) / 60_000);
-  if (minutes < 60) return `in ${minutes} minute${minutes === 1 ? "" : "s"}`;
+  if (minutes < 60) return t("common.in_minutes", { count: minutes });
   const hours = Math.round(minutes / 60);
-  if (hours < 24) return `in ${hours} hour${hours === 1 ? "" : "s"}`;
-  return `on ${new Date(at).toLocaleDateString(undefined, { weekday: "long" })}`;
+  if (hours < 24) return t("common.in_hours", { count: hours });
+  return t("common.on_2", { to_locale_date_string: new Date(at).toLocaleDateString(currentLocale(), { weekday: "long" }) });
 }
 
-const NEXT_STEP = "Pick another model to keep going.";
+const NEXT_STEP = () => t("app.pick_another_model");
 function limitCopy(wall: AutoAccessWall, signedIn: boolean, now: number) {
   const back = wall.state === "limit" ? autoResetPhrase(wall.resetsAt, now) : null;
-  const more = signedIn ? "" : " Sign in for more free use, or pick another model.";
+  const more = signedIn ? "" : ` ${t("app.sign_in_for_more_free_use_or")}`;
   return {
-    title: back ? "You’ve used OpenWork Free for now" : "You’ve reached the OpenWork Free limit",
-    detail: back ? `It’s back ${back}.${more || ` ${NEXT_STEP}`}` : (more.trim() || NEXT_STEP),
+    title: back ? t("common.youve_used_openwork_free_for_now") : t("app.youve_reached_the_openwork_free_limit"),
+    detail: back ? t("app.its_back", { back, more: more || ` ${NEXT_STEP()}` }) : (more.trim() || NEXT_STEP()),
   };
 }
 
 export function autoWallCopy(wall: AutoAccessWall, signedIn: boolean, now = Date.now()) {
-  const technicalDetails = [wall.code ? `Code: ${wall.code}` : null, wall.message ? `Message: ${wall.message}` : null,
-    wall.resetsAt ? `Resets: ${wall.resetsAt}` : null, wall.minimumVersion ? `Minimum version: ${wall.minimumVersion}` : null]
+  const technicalDetails = [wall.code ? t("common.code", { code: wall.code }) : null, wall.message ? t("common.message", { message: wall.message }) : null,
+    wall.resetsAt ? t("app.resets", { resets_at: wall.resetsAt }) : null, wall.minimumVersion ? t("app.minimum_version", { minimum_version: wall.minimumVersion }) : null]
     .filter(Boolean).join("\n") || null;
   const copy = (() => {
-    if (wall.code === "email_verification_required") return { title: "Verify your email to use OpenWork Free", detail: "One verification covers all your workspaces." };
+    if (wall.code === "email_verification_required") return { title: t("app.verify_your_email_to_use_openwork_free"), detail: t("app.one_verification_covers_all_your_workspaces") };
     switch (wall.state) {
-      case "unavailable": return { title: "OpenWork Free is busy right now", detail: "Pick another model to keep going, or try OpenWork Free again in a bit." };
-      case "sync": return { title: "OpenWork Free is still getting ready", detail: "Wait a moment, or pick another model to keep going." };
+      case "unavailable": return { title: t("app.openwork_free_is_busy_right_now"), detail: t("app.pick_another_model_to_keep_going_or") };
+      case "sync": return { title: t("app.openwork_free_is_still_getting_ready"), detail: t("app.wait_a_moment_or_pick_another_model") };
       case "not_offered":
-        if (wall.code === "free_sandbox_ended") return { title: "This sandbox has ended", detail: notOfferedCopy(wall.code).detail };
-        if (wall.code === "free_not_enrolled") return { title: "OpenWork Free isn’t on for your organization yet", detail: `An admin can turn it on. ${NEXT_STEP}` };
-        if (wall.code === "managed_models_disabled_for_dpa") return { title: "OpenWork Free isn’t available for your organization", detail: NEXT_STEP };
-        if (wall.code === "free_not_offered" || wall.code === "admin_disabled") return { title: "You don’t have access to OpenWork Free in this organization", detail: notOfferedCopy(wall.code).detail };
-        return { title: "OpenWork Free isn’t available here", detail: notOfferedCopy(wall.code).detail };
+        if (wall.code === "free_sandbox_ended") return { title: t("app.this_sandbox_has_ended"), detail: notOfferedCopy(wall.code).detail };
+        if (wall.code === "free_not_enrolled") return { title: t("app.openwork_free_isnt_on_for_your_organization"), detail: t("app.an_admin_can_turn_it_on", { next_step: NEXT_STEP() }) };
+        if (wall.code === "managed_models_disabled_for_dpa") return { title: t("app.openwork_free_isnt_available_for_your"), detail: NEXT_STEP() };
+        if (wall.code === "free_not_offered" || wall.code === "admin_disabled") return { title: t("app.you_dont_have_access_to_openwork_free"), detail: notOfferedCopy(wall.code).detail };
+        return { title: t("app.openwork_free_isnt_available_here"), detail: notOfferedCopy(wall.code).detail };
       case "limit": case "update": return limitCopy(wall, signedIn, now);
     }
   })();

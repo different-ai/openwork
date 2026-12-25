@@ -63,7 +63,7 @@ export class McpAppWindowTransport implements Transport {
   }
 
   async start() {
-    if (!this.host.__openworkArtifactPostMessage) throw new Error("The artifact window is not ready.")
+    if (!this.host.__openworkArtifactPostMessage) throw new Error(t("chat.the_artifact_window_is_not_ready"))
     this.host.addEventListener("message", this.receive)
   }
 
@@ -330,7 +330,7 @@ function isRetiredFirstPartyConfirmation(toolName: string, result: PreservedMcpA
       || launch?.resourceUri === "ui://openwork/plugin-flow/v1/view.html")
 }
 
-const CHAT_MCP_APP_UNAVAILABLE_NOTICE = "Interactive view unavailable. The normal tool result is still available."
+const CHAT_MCP_APP_UNAVAILABLE_NOTICE = () => t("chat.interactive_view_unavailable_notice")
 
 export function McpAppDiagnosticNotice({ error, notice, onRetry, engine }: { error: McpAppDiagnostic; notice: string; onRetry?: () => void; engine?: "v1" | "v2" }) {
   const compact = engine === "v2" && (error.causeCode === "server_unavailable" || error.causeCode === "mcp_unreachable")
@@ -340,19 +340,19 @@ export function McpAppDiagnosticNotice({ error, notice, onRetry, engine }: { err
     <div className="mt-2 text-xs text-muted-foreground" role="status">
       {compact ? (
         <div className="flex items-center gap-2">
-          <p>View unavailable</p>
-          {onRetry ? <Button type="button" variant="link" size="xs" className="px-0" onClick={onRetry}>Retry view</Button> : null}
+          <p>{t("common.view_unavailable")}</p>
+          {onRetry ? <Button type="button" variant="link" size="xs" className="px-0" onClick={onRetry}>{t("chat.retry_view")}</Button> : null}
         </div>
       ) : <p>{notice} {error.message}</p>}
       {!compact && (error.causeCode === "server_unavailable" || error.causeCode === "mcp_unreachable") ? (
-        <p className="mt-1">The connection was not ready. Retry, or check the connection under Settings &gt; Library.</p>
+        <p className="mt-1">{t("chat.the_connection_was_not_ready_retry_or")}</p>
       ) : null}
       {!compact && onRetry ? (
         <Button type="button" variant="link" size="xs" className="mt-1 px-0" onClick={onRetry}>{t("common.retry")}</Button>
       ) : null}
       <details className="mt-1">
-        <summary className="cursor-pointer select-none">Technical details{compact ? null : ` (${error.code})`}</summary>
-        <p className="mt-1">Copy these details when reporting the rendering problem.</p>
+        <summary className="cursor-pointer select-none">{t("chat.technical_details", { value: (compact ? null : ` (${error.code})`) ?? "" })}</summary>
+        <p className="mt-1">{t("chat.copy_these_details_when_reporting_the")}</p>
         <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap rounded-md bg-muted p-2 font-mono text-[11px] text-foreground">{details}</pre>
         <button
           type="button"
@@ -364,7 +364,7 @@ export function McpAppDiagnosticNotice({ error, notice, onRetry, engine }: { err
               .catch(() => setDetailsCopied(false))
           }}
         >
-          {detailsCopied ? "Copied" : "Copy details"}
+          {detailsCopied ? t("composer.computer_setup_copied") : t("common.copy_details")}
         </button>
       </details>
     </div>
@@ -459,10 +459,10 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
     const bindLiveActions = async (staleLaunchId?: string, need?: "lease") => {
       if (!resolveLiveActions) return
       const live = await resolveLiveActions(staleLaunchId, need)
-      if (disposed || failed) throw new Error("This artifact view has closed or changed.")
+      if (disposed || failed) throw new Error(t("common.this_artifact_view_has_closed_or_changed"))
       if (live.origin.readOnly || !live.app.launchId || live.app.serverName !== app.serverName
         || live.app.toolName !== app.toolName || live.app.resourceUri !== app.resourceUri) {
-        throw new Error("This artifact view needs a new live binding.")
+        throw new Error(t("chat.this_artifact_view_needs_a_new_live"))
       }
       if (live.app.launchId === liveLaunchId) return
       actions.dispose()
@@ -507,7 +507,7 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
     checkpoint("resource-resolved")
     if (!readOnly && !app.launchId) {
       fail("MCP_APP_LAUNCH_CONTEXT_MISSING", "resource-resolution", null,
-        "This artifact has no live launch context. Update OpenWork and reopen the artifact before using its actions.")
+        t("chat.this_artifact_has_no_live_launch_context"))
       return
     }
     const sandbox = openworkServerClient.mcpAppSandbox(app, window.location.origin)
@@ -547,7 +547,7 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
       } catch (cause) {
         console.error("[OpenWork MCP App] MCP_APP_OPEN_LINK_BLOCKED", {
           toolName,
-          message: safeMcpAppDiagnosticMessage(cause, "The link could not be opened."),
+          message: safeMcpAppDiagnosticMessage(cause, t("chat.the_link_could_not_be_opened")),
         })
         return { isError: true }
       }
@@ -603,13 +603,13 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
           const stillAllowed = async () => {
             await bindLiveActions(undefined, "lease")
             const identity = await actions.checkRead(name, args ?? {}).catch(() => null)
-            if (disposed || failed) throw new Error("This artifact view has closed or changed.")
+            if (disposed || failed) throw new Error(t("common.this_artifact_view_has_closed_or_changed"))
             if (identity && identity === cached.providerIdentity) return true
             void forgetMcpAppResult(origin, app, name, args ?? {})
             return false
           }
           if (savedLive && memberAccessConfirmed()) {
-            if (disposed || failed) throw new Error("This artifact view has closed or changed.")
+            if (disposed || failed) throw new Error(t("common.this_artifact_view_has_closed_or_changed"))
             void stillAllowed().catch(() => undefined)
             return cached.result
           }
@@ -642,7 +642,7 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
             const identity = await actions.checkRead(name, args ?? {})
             return identity !== null && identity === kept._meta?.["openwork/providerIdentity"]
           })
-          if (disposed || failed) throw new Error("This artifact view has closed or changed.")
+          if (disposed || failed) throw new Error(t("common.this_artifact_view_has_closed_or_changed"))
           toolResult = loaded.result
           reused = loaded.reused
         }
@@ -664,7 +664,7 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
         }
         if (cacheRequest !== "read") loads.failed(call)
         if (!renewsStaleLease && cause instanceof OpenworkServerError && ["missing_launch_context", "stale_launch_context", "inactive_session"].includes(cause.code)) {
-          fail("MCP_APP_LAUNCH_CONTEXT_STALE", "resource-resolution", cause, "Reopen the artifact in its original conversation before trying again.")
+          fail("MCP_APP_LAUNCH_CONTEXT_STALE", "resource-resolution", cause, t("chat.reopen_the_artifact_in_its_original"))
         }
         throw cause
       }
@@ -947,7 +947,7 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
       >
         <iframe
           ref={iframeRef}
-          title={`${toolName} interactive view`}
+          title={t("chat.interactive_view", { tool_name: toolName })}
           sandbox="allow-scripts"
           referrerPolicy="no-referrer"
           className="block w-full border-0 bg-transparent"
@@ -1069,7 +1069,7 @@ function EmbeddedMcpAppFrame({ part, origin: surfaceOrigin, onReady }: { part: D
           if (cancelled) { release(); return }
           resolvedFor.current = resolution
           if (resolved) live.resolve({ origin, app: resolved })
-          else live.reject(new Error("This tool no longer advertises an App."))
+          else live.reject(new Error(t("chat.this_tool_no_longer_advertises_an_app")))
           if (resolved && previewed && sameMcpAppDocument(previewed, resolved)) {
             setLiveApp(resolved)
             return
@@ -1086,7 +1086,7 @@ function EmbeddedMcpAppFrame({ part, origin: surfaceOrigin, onReady }: { part: D
               code: "MCP_APP_RESOURCE_RESOLUTION_FAILED",
               ...(cause instanceof OpenworkServerError ? { causeCode: cause.code } : {}),
               stage: "resource-resolution",
-              message: safeMcpAppDiagnosticMessage(cause, "The interactive view resource could not be resolved."),
+              message: safeMcpAppDiagnosticMessage(cause, t("chat.the_interactive_view_resource_could_not_be")),
               toolName: part.toolName,
               elapsedMs: Math.round(performance.now() - startedAt),
               checkpoints: [...checkpoints],
@@ -1124,13 +1124,13 @@ function EmbeddedMcpAppFrame({ part, origin: surfaceOrigin, onReady }: { part: D
   const revisionId = result?._meta?.viewRevisionId
   if (app && resolvedFor.current === resolution && typeof viewId === "string" && typeof revisionId === "string" && app.resourceUri === `ui://openwork/artifacts/${viewId}/views/${revisionId}/index.html`) {
     const artifact = result?.structuredContent?.artifact
-    const title = typeof result?._meta?.appTitle === "string" ? result._meta.appTitle : isRecord(artifact) && typeof artifact.title === "string" ? artifact.title : "Artifact preview"
+    const title = typeof result?._meta?.appTitle === "string" ? result._meta.appTitle : isRecord(artifact) && typeof artifact.title === "string" ? artifact.title : t("common.artifact_preview")
     const receiptId = isRecord(artifact) && typeof artifact.receiptId === "string" ? artifact.receiptId : undefined
     return <AppChatArtifact key={`${viewId}:${revisionId}:${receiptId}`} appId={viewId} revisionId={revisionId} title={title} receiptId={receiptId} />
   }
   if (!result) return null
-  if (!origin) return <p role="status">This artifact is missing its conversation origin. Reopen the conversation to use it.</p>
-  if (error) return <McpAppDiagnosticNotice error={error} notice={CHAT_MCP_APP_UNAVAILABLE_NOTICE} onRetry={() => setResolveToken((token) => token + 1)} engine={origin.engine} />
+  if (!origin) return <p role="status">{t("chat.this_artifact_is_missing_its_conversation")}</p>
+  if (error) return <McpAppDiagnosticNotice error={error} notice={CHAT_MCP_APP_UNAVAILABLE_NOTICE()} onRetry={() => setResolveToken((token) => token + 1)} engine={origin.engine} />
   if (!app || resolvedFor.current !== resolution) return launch && resolvedFor.current !== resolution
     ? <McpAppLoading /> : null
   if (!app.html.trim()) return null
@@ -1148,7 +1148,7 @@ function EmbeddedMcpAppFrame({ part, origin: surfaceOrigin, onReady }: { part: D
       inputArguments={inputArguments}
       result={result}
       connectionController={connectionController}
-      unavailableNotice={CHAT_MCP_APP_UNAVAILABLE_NOTICE}
+      unavailableNotice={CHAT_MCP_APP_UNAVAILABLE_NOTICE()}
       onReady={onReady}
       openKey={JSON.stringify([scope, part.toolCallId, resolveToken])}
       onRequestTeardown={() => {

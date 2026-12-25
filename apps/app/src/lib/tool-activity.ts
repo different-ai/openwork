@@ -18,6 +18,7 @@ import {
 } from "./build-in-tools"
 import { parseFilename, truncateText } from "../components/tools/path"
 import { getCapabilityCallSentence, isOpenWorkAgentTool } from "./capability-call"
+import { t } from "@/i18n"
 
 type AnyToolPart = ToolUIPart | DynamicToolUIPart
 
@@ -46,63 +47,63 @@ function hostnameOf(url: string | undefined): string | undefined {
 export function getToolActivityLabel(part: AnyToolPart): string {
   if (isBashToolPart(part)) {
     const description = part.input?.description?.trim()
-    return description ? truncateText(description, 64) : "Running a command"
+    return description ? truncateText(description, 64) : t("common.running_a_command")
   }
   if (isReadToolPart(part)) {
-    return `Reading ${parseFilename(part.input?.filePath)}`
+    return t("app.reading", { parse_filename: parseFilename(part.input?.filePath) })
   }
   if (isEditToolPart(part)) {
-    return `Editing ${parseFilename(part.input?.filePath)}`
+    return t("app.editing", { parse_filename: parseFilename(part.input?.filePath) })
   }
   if (isWriteToolPart(part)) {
-    return `Writing ${parseFilename(part.input?.filePath)}`
+    return t("app.writing", { parse_filename: parseFilename(part.input?.filePath) })
   }
   if (isApplyPatchToolPart(part)) {
-    return "Applying changes"
+    return t("app.applying_changes")
   }
   if (isGrepToolPart(part) || isGlobToolPart(part)) {
     const pattern = part.input?.pattern?.trim()
     return pattern
-      ? `Searching for ${truncateText(pattern, 44)}`
-      : "Searching files"
+      ? t("app.searching_for", { truncate_text: truncateText(pattern, 44) })
+      : t("common.searching_files")
   }
   if (isLspToolPart(part)) {
-    return `Inspecting ${parseFilename(part.input?.filePath)}`
+    return t("app.inspecting", { parse_filename: parseFilename(part.input?.filePath) })
   }
   if (isSkillToolPart(part)) {
     const name = skillDisplayName(part.input)
-    return name ? `Loading ${name} skill` : "Loading a skill"
+    return name ? t("app.loading_skill", { name }) : t("common.loading_a_skill")
   }
   if (isTodoWriteToolPart(part)) {
-    return "Updating the plan"
+    return t("common.updating_the_plan")
   }
   if (isWebFetchToolPart(part)) {
     const host = hostnameOf(part.input?.url)
-    return host ? `Reading ${host}` : "Fetching a page"
+    return host ? t("app.reading_2", { host }) : t("app.fetching_a_page")
   }
   if (isWebSearchToolPart(part)) {
     const query = part.input?.query?.trim()
     return query
-      ? `Searching the web for ${truncateText(query, 44)}`
-      : "Searching the web"
+      ? t("app.searching_the_web_for", { truncate_text: truncateText(query, 44) })
+      : t("app.searching_the_web")
   }
   if (isQuestionToolPart(part)) {
-    return "Asking a question"
+    return t("app.asking_a_question")
   }
   if (isTaskToolPart(part)) {
     const description = part.input?.description?.trim()
     return description
-      ? `Agent: ${truncateText(description, 56)}`
-      : "Running an agent"
+      ? t("app.agent", { truncate_text: truncateText(description, 56) })
+      : t("app.running_an_agent")
   }
   if (part.type === "dynamic-tool") {
     if (isOpenWorkAgentTool(part.toolName)) {
       const { present, past, failure } = getCapabilityCallSentence(part)
-      return isToolPartInFlight(part) ? present : part.state === "output-error" || part.state === "output-denied" ? failure ?? `${past} failed` : past
+      return isToolPartInFlight(part) ? present : part.state === "output-error" || part.state === "output-denied" ? failure ?? t("common.failed_2", { past }) : past
     }
-    return `Running ${part.toolName.replace(/[_-]+/g, " ")}`
+    return t("app.running", { tool_name: part.toolName.replace(/[_-]+/g, " ") })
   }
-  return "Working"
+  return t("session.subagent_tracker_working_prefix")
 }
 
 export function sandboxGroupTag(ranInSandbox: readonly boolean[]): { kind: "all" } | { kind: "some"; count: number } | null {

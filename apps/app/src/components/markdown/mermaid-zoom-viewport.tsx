@@ -20,6 +20,7 @@ import {
   type DiagramPoint,
   type DiagramView,
 } from "./mermaid-zoom";
+import { t } from "@/i18n";
 
 export type MermaidZoomDiagram = {
   key: string;
@@ -173,8 +174,8 @@ export function MermaidZoomViewport(props: {
     <div
       ref={frameRef}
       role="group"
-      aria-roledescription="zoomable diagram"
-      aria-label={`Mermaid diagram, zoom ${percent}`}
+      aria-roledescription={t("chat.zoomable_diagram")}
+      aria-label={t("chat.mermaid_diagram_zoom", { percent })}
       tabIndex={0}
       data-openwork-mermaid-zoom-frame=""
       data-zoomed={zoomed ? "true" : "false"}
@@ -203,14 +204,14 @@ export function MermaidZoomViewport(props: {
       />
       <div
         role="toolbar"
-        aria-label="Diagram zoom"
+        aria-label={t("chat.diagram_zoom")}
         className={cn(
           "absolute top-2 inset-e-2 flex items-center gap-0.5 rounded-lg border border-border bg-background p-0.5",
           variant === "inline" &&
             "opacity-0 transition-opacity duration-150 ease-out motion-reduce:transition-none group-hover/diagram:opacity-100 group-focus-within/diagram:opacity-100 group-data-[zoomed=true]/diagram:opacity-100 [@media(hover:none)]:opacity-100",
         )}
       >
-        <ToolbarButton label="Zoom out" chord="-" disabled={view.scale <= DIAGRAM_ZOOM.min} onClick={zoomOut}>
+        <ToolbarButton label={t("chat.zoom_out")} chord="-" disabled={view.scale <= DIAGRAM_ZOOM.min} onClick={zoomOut}>
           <ZoomOutIcon />
         </ToolbarButton>
         <Tooltip>
@@ -221,7 +222,7 @@ export function MermaidZoomViewport(props: {
                 variant="ghost"
                 size="xs"
                 className="min-w-12 rounded-md px-1.5 font-mono text-muted-foreground tabular-nums hover:bg-muted hover:text-foreground"
-                aria-label={`Reset zoom, currently ${percent}`}
+                aria-label={t("chat.reset_zoom_currently", { percent })}
                 aria-keyshortcuts="0"
                 onClick={reset}
               >
@@ -230,15 +231,15 @@ export function MermaidZoomViewport(props: {
             )}
           />
           <TooltipContent>
-            Reset zoom
+            {t("chat.reset_zoom")}
             <kbd data-slot="kbd" className="font-sans opacity-70">0</kbd>
           </TooltipContent>
         </Tooltip>
-        <ToolbarButton label="Zoom in" chord="+" disabled={view.scale >= DIAGRAM_ZOOM.max} onClick={zoomIn}>
+        <ToolbarButton label={t("chat.zoom_in")} chord="+" disabled={view.scale >= DIAGRAM_ZOOM.max} onClick={zoomIn}>
           <ZoomInIcon />
         </ToolbarButton>
         {props.onOpenFullScreen ? (
-          <ToolbarButton label="Open full screen" onClick={props.onOpenFullScreen}>
+          <ToolbarButton label={t("session_management.open_side_chat_full_screen")} onClick={props.onOpenFullScreen}>
             <Maximize2Icon />
           </ToolbarButton>
         ) : null}
@@ -262,9 +263,9 @@ function MermaidZoomDiagramView(props: { svg: string }) {
           className="flex h-[92dvh] flex-col gap-0 p-0 lg:h-[min(88vh,960px)] lg:w-[calc(100%-4rem)] lg:max-w-6xl lg:rounded-[24px]"
         >
           <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border ps-4 pe-2">
-            <DialogTitle className="me-auto text-sm">Mermaid diagram</DialogTitle>
+            <DialogTitle className="me-auto text-sm">{t("chat.mermaid_diagram")}</DialogTitle>
             <DialogClose
-              render={<Button type="button" variant="ghost" size="icon-sm" aria-label="Close full screen" aria-keyshortcuts="Escape" />}
+              render={<Button type="button" variant="ghost" size="icon-sm" aria-label={t("chat.close_full_screen")} aria-keyshortcuts="Escape" />}
             >
               <XIcon />
             </DialogClose>

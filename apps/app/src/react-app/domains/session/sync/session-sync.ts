@@ -567,14 +567,14 @@ function sessionErrorFromProperties(properties: unknown) {
 
 function permissionNotificationDetail(permission: PermissionRequest | PermissionV2Request) {
   if ("action" in permission) {
-    return `A session is waiting for permission to ${permission.action.replace(/[._-]/g, " ")}.`;
+    return t("session.a_session_is_waiting_for_permission_to", { action: permission.action.replace(/[._-]/g, " ") });
   }
-  return `A session is waiting for ${permission.permission} permission.`;
+  return t("session.a_session_is_waiting_for_permission", { permission: permission.permission });
 }
 
 function questionNotificationText(question: QuestionRequest) {
   const prompt = question.questions.find((item) => item.question.trim())?.question.trim();
-  return prompt ? `Question: ${prompt}` : undefined;
+  return prompt ? t("session.question", { prompt }) : undefined;
 }
 
 function latestAssistantMessageId(messages: UIMessage[]) {

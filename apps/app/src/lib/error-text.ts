@@ -1,3 +1,4 @@
+import { t } from "@/i18n";
 export type NormalizeErrorTextOptions = {
   cap?: number
 }
@@ -35,13 +36,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function formatCharacterCount(length: number): string {
-  return `${length.toLocaleString("en-US")} characters`
+  return t("app.characters", { length: length.toLocaleString("en-US") })
 }
 
 function formatHumanSize(length: number): string {
   if (length >= 1_024 * 1_024) return `${(length / (1_024 * 1_024)).toFixed(1)} MB`
   if (length >= 1_024) return `${(length / 1_024).toFixed(1)} KB`
-  return `${length} characters`
+  return t("app.characters", { length })
 }
 
 function truncationMarker(originalLength: number): string {
@@ -101,7 +102,7 @@ function htmlDocumentSummary(raw: string): string | null {
     : title
       ? ` (“${title}”)`
       : ""
-  return `Upstream returned an HTML error page${detail} — ${formatHumanSize(raw.length)} hidden`
+  return t("app.upstream_returned_an_html_error_page_hidden", { detail, total: formatHumanSize(raw.length) })
 }
 
 function jsonRecordRange(raw: string): { start: number; end: number } | null {

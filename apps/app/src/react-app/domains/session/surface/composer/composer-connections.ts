@@ -6,6 +6,7 @@ import {
   nativeProviderDisplayName,
   orgConnectionCanRender,
 } from "@/react-app/domains/settings/extension-items";
+import { t } from "@/i18n";
 
 export type ComposerConnectionSignIn = {
   connectionId: string;
@@ -16,7 +17,7 @@ export function orgMcpConnectionStatus(connection: DenExternalMcpConnection): Mc
   if (isOrgMcpConnectionReady(connection)) return { status: "connected" };
   if (connectionNeedsReconnect(connection)) return { status: "reconnect_required" };
   if (connection.credentialMode === "shared") {
-    return { status: "failed", error: "Organization setup is required." };
+    return { status: "failed", error: t("session.organization_setup_is_required") };
   }
   return { status: "needs_auth" };
 }

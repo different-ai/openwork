@@ -4,6 +4,7 @@ import { connectionActionPayloadSchema, type ConnectionActionPayload } from "@op
 import { parseMcpAppResourceUri } from "@openwork/types/mcp-app"
 import { CONNECT_STATUS_TOOL, connectActionToolName } from "@/lib/capability-call"
 import { DROPPED_CONNECTION_REASON, isDroppedConnection } from "@/lib/code-mode-summary"
+import { t } from "@/i18n"
 
 export type ToolErrorAttribution = {
   label: string
@@ -92,9 +93,9 @@ const PLAN_READ_ONLY = "Plan is read-only. Switch to Build to make changes."
 export function openWorkAgentToolErrorText(errorText: string): { message: string; full: boolean } | null {
   const { code, message } = toolErrorMessage(errorText)
   const errorCode = code ?? stringValue(parseResultRecord(errorText), "error")
-  if (errorCode === "plan_read_only" || message.trim() === PLAN_READ_ONLY) return { message: PLAN_READ_ONLY, full: true }
-  if (errorCode === "unknown_capability") return { message: "That action is no longer available. Search your connections again.", full: true }
-  if (errorCode === "invalid_capability_arguments") return { message: "That action needs different information.", full: true }
+  if (errorCode === "plan_read_only" || message.trim() === PLAN_READ_ONLY) return { message: t("chat.plan_is_read_only"), full: true }
+  if (errorCode === "unknown_capability") return { message: t("chat.that_action_is_no_longer_available_search"), full: true }
+  if (errorCode === "invalid_capability_arguments") return { message: t("chat.that_action_needs_different_information"), full: true }
   if (/[[{]|\b(?:mcp|native|plugin|skill):\S/i.test(message)) return null
   return { message, full: false }
 }
@@ -118,13 +119,13 @@ function confirmed(label: string, description: string): ToolErrorAttribution {
 }
 
 const CONNECTION_ACTION_LABELS = {
-  connect: "Connect your account",
-  reconnect: "Reconnect your account",
-  update_credentials: "Update credentials",
-  inspect_connection: "Inspect the connection",
-  fix_provider: "Fix provider access",
-  fix_network: "Fix network access",
-  contact_openwork: "Contact OpenWork support",
+  get connect() { return t("settings.connect_your_account"); },
+  get reconnect() { return t("chat.reconnect_your_account"); },
+  get update_credentials() { return t("chat.update_credentials"); },
+  get inspect_connection() { return t("chat.inspect_the_connection"); },
+  get fix_provider() { return t("chat.fix_provider_access"); },
+  get fix_network() { return t("chat.fix_network_access"); },
+  get contact_openwork() { return t("chat.contact_openwork_support"); },
 }
 
 export function isOpenworkCloudCapabilityTool(toolName: string): boolean {
@@ -238,7 +239,7 @@ export function reconnectActionFromChatToolResult(
   return {
     connectionId: connection.connectionId,
     connectionName: connection.connectionName,
-    label: target.memberPersonalKey ? connection.state === "reauth_required" ? "Replace key" : "Add key" : connection.state === "needs_connection" ? "Connect" : "Reconnect",
+    label: target.memberPersonalKey ? connection.state === "reauth_required" ? t("common.replace_key") : t("common.add_key") : connection.state === "needs_connection" ? t("composer.plus_connect") : t("common.reconnect"),
     ...(target.memberPersonalKey ? { credentialKind: "personal_key" } : {}),
   }
 }
@@ -289,8 +290,8 @@ export function attributeChatToolError(errorText: string): ToolErrorAttribution 
     || category === "lifecycle_deadline"
   ) {
     return confirmed(
-      "OpenWork timeout",
-      "OpenWork created this deadline. The external operation may still have completed, so verify its state before retrying.",
+      t("chat.openwork_timeout"),
+      t("chat.openwork_created_this_deadline_the_external"),
     )
   }
 
@@ -299,13 +300,13 @@ export function attributeChatToolError(errorText: string): ToolErrorAttribution 
     || code === "MCP_URL_BLOCKED"
     || code === "MCP_FETCH_FORBIDDEN_PORT"
   ) {
-    return confirmed("Blocked by OpenWork", "OpenWork blocked the request before it was sent.")
+    return confirmed(t("chat.blocked_by_openwork"), t("chat.openwork_blocked_the_request_before_it_was"))
   }
 
   if (httpStatus !== undefined && (httpStatus < 200 || httpStatus >= 300)) {
     return confirmed(
-      `Remote MCP · HTTP ${httpStatus}`,
-      `The remote MCP returned HTTP ${httpStatus}.`,
+      t("chat.remote_mcp_http", { http_status: httpStatus }),
+      t("chat.the_remote_mcp_returned_http", { http_status: httpStatus }),
     )
   }
 
@@ -316,18 +317,18 @@ export function attributeChatToolError(errorText: string): ToolErrorAttribution 
     || providerCode !== undefined
   ) {
     return confirmed(
-      "Provider error",
+      t("chat.provider_error"),
       providerStatus === undefined
-        ? "The remote MCP responded, but the downstream provider or tool rejected the operation."
-        : `The remote MCP responded, but the downstream provider returned status ${providerStatus}.`,
+        ? t("chat.the_remote_mcp_responded_but_the_downstream")
+        : t("chat.the_remote_mcp_responded_but_the_downstream_2", { provider_status: providerStatus }),
     )
   }
 
   if (/\b(?:timed out|timeout|deadline exceeded)\b/i.test(errorText)) {
     return {
-      label: "Timeout · source unclear",
+      label: t("chat.timeout_source_unclear"),
       confidence: "Inferred",
-      description: "A timeout was reported, but the client did not receive structured evidence identifying which boundary created it.",
+      description: t("chat.a_timeout_was_reported_but_the_client"),
     }
   }
 
@@ -336,11 +337,11 @@ export function attributeChatToolError(errorText: string): ToolErrorAttribution 
 
 export function describeChatToolFailure(errorText: string): string {
   const attribution = attributeChatToolError(errorText)
-  if (attribution?.label === "Blocked by OpenWork") return "This action is blocked by your workspace settings."
-  if (/timeout|timed out|deadline|\b504\b/i.test(errorText)) return "The service didn’t respond in time. Check whether the action finished before trying again."
-  if (/\b401\b|unauthorized|invalid[_ ]token|authentication required/i.test(errorText)) return "This connection needs attention. Check its sign-in settings."
-  if (/\b403\b|forbidden|access[_ ]denied|insufficient[_ ]scope/i.test(errorText)) return "This connection doesn’t have access to the requested action."
-  if (isDroppedConnection(errorText)) return DROPPED_CONNECTION_REASON
-  if (/\b50[0234]\b|internal[_ ]server[_ ]error|bad gateway|service unavailable|fetch failed|ENOTFOUND/i.test(errorText)) return "The service couldn’t complete this action. Check its status before trying again."
-  return "This action couldn’t finish. Check the details before trying again."
+  if (attribution?.label === t("chat.blocked_by_openwork")) return t("chat.this_action_is_blocked_by_your_workspace")
+  if (/timeout|timed out|deadline|\b504\b/i.test(errorText)) return t("chat.the_service_didnt_respond_in_time_check")
+  if (/\b401\b|unauthorized|invalid[_ ]token|authentication required/i.test(errorText)) return t("chat.this_connection_needs_attention_check_its_sign")
+  if (/\b403\b|forbidden|access[_ ]denied|insufficient[_ ]scope/i.test(errorText)) return t("chat.this_connection_doesnt_have_access_to_the")
+  if (isDroppedConnection(errorText)) return DROPPED_CONNECTION_REASON()
+  if (/\b50[0234]\b|internal[_ ]server[_ ]error|bad gateway|service unavailable|fetch failed|ENOTFOUND/i.test(errorText)) return t("chat.the_service_couldnt_complete_this_action_check")
+  return t("chat.this_action_couldnt_finish_check_the_details")
 }

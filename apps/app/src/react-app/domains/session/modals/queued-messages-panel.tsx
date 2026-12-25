@@ -284,7 +284,7 @@ function QueuedDraftRow(props: {
           </button>
         )}
         {props.item.held ? <span role="status" className="block px-0.5 text-xs text-gray-10">{t(props.item.held === "binding_changed" ? "composer.queue_computer_changed" : "composer.queue_not_sent")}</span> : null}
-        {props.active || props.item.steer ? <span role="status" className="block px-0.5 text-xs text-gray-10">{props.active ? "Sending..." : t("composer.queued_send_requested")}</span> : null}
+        {props.active || props.item.steer ? <span role="status" className="block px-0.5 text-xs text-gray-10">{props.active ? t("session.sending") : t("composer.queued_send_requested")}</span> : null}
       </div>
       <div className="flex shrink-0 items-center gap-0.5">
         {actions.onSendNow ? <Button
@@ -293,8 +293,8 @@ function QueuedDraftRow(props: {
           size="icon-xs"
           onClick={() => actions.onSendNow?.(props.item.id)}
           className="size-5.5 rounded-md text-muted-foreground hover:bg-gray-3"
-          title={props.active ? "Sending..." : t("composer.queued_send_now")}
-          aria-label={props.active ? "Sending..." : t("composer.queued_send_now")}
+          title={props.active ? t("session.sending") : t("composer.queued_send_now")}
+          aria-label={props.active ? t("session.sending") : t("composer.queued_send_now")}
         >
           {props.active ? <LoaderCircle aria-hidden="true" className="motion-safe:animate-spin" /> : <ArrowUp aria-hidden="true" />}
         </Button> : null}

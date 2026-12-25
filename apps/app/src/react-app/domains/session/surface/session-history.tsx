@@ -12,6 +12,7 @@ import { sessionHistoryCredential, snapshotKey } from "../sync/session-sync";
 import { composerAutoSendScopeKey } from "./composer-auto-send";
 import { getSessionScrollState, useSessionScrollStore, type SessionScrollState } from "./scroll-store";
 import { readSessionHistoryPage, useSessionHistoryPages } from "./session-history-pages";
+import { t } from "@/i18n";
 
 export type OpeningHistoryWindow = { limit?: number; before?: string; messageIds?: readonly string[] };
 
@@ -100,7 +101,7 @@ async function readLatestHistory<T>(read: (signal: AbortSignal) => Promise<T>, s
   const aborted = new Promise<never>((_resolve, reject) => { rejectAborted = reject; });
   const onAbort = () => rejectAborted(readSignal.reason);
   readSignal.addEventListener("abort", onAbort, { once: true });
-  const timer = setTimeout(() => deadline.abort(new Error("Latest history read timed out.")), 2_000);
+  const timer = setTimeout(() => deadline.abort(new Error(t("session.latest_history_read_timed_out"))), 2_000);
   try {
     return await Promise.race([read(readSignal), aborted]);
   } finally {
@@ -167,7 +168,7 @@ function retainOpeningHistory(client: QueryClient, input: OpeningHistoryInput, q
   const authorities = openingRuntimeOwners.get(client);
   if (input.runtimeOwner && authorities !== undefined
     && ![...authorities.values()].some((allowed) => allowed.some((authority) => authority.owner === input.runtimeOwner && authority.authToken === authToken))) {
-    throw new Error("Conversation history is unavailable for this runtime.");
+    throw new Error(t("session.conversation_history_is_unavailable_for_this"));
   }
   records.get(query.queryHash)?.dispose();
   for (const entry of records.values()) {
@@ -289,13 +290,13 @@ export function openingSessionHistoryOptions(input: OpeningHistoryInput, saved =
       }
       if (snapshot.session.id !== input.sessionId || snapshot.messages.some(({ info, parts }) =>
         info.sessionID !== input.sessionId || parts.some((part) => part.sessionID !== input.sessionId || part.messageID !== info.id))) {
-        throw new Error("Conversation history belongs to another session.");
+        throw new Error(t("session.conversation_history_belongs_to_another"));
       }
       if (snapshot.pagination && (!Number.isInteger(snapshot.pagination.limit) || snapshot.pagination.limit <= 0
         || snapshot.pagination.nextCursor !== null && typeof snapshot.pagination.nextCursor !== "string"
         || (snapshot.pagination.before ?? null) !== (readWindow.before ?? null)
         || snapshot.pagination.nextCursor !== null && snapshot.pagination.nextCursor === snapshot.pagination.before)) {
-        throw new Error("Conversation pagination did not advance.");
+        throw new Error(t("session.conversation_pagination_did_not_advance"));
       }
       return { snapshot, baseline };
     },
@@ -500,7 +501,7 @@ export function useOpeningSessionHistory(input: OpeningHistoryInput & {
     enabled: entry.warm && Boolean(input.readLatest),
     queryFn: async ({ signal }): Promise<LatestSessionHistory> => {
       const full = client.getQueryData<OpenworkSessionHistory>(input.snapshotQueryKey);
-      if (!input.readLatest || !full) throw new Error("Latest conversation history is unavailable.");
+      if (!input.readLatest || !full) throw new Error(t("session.latest_conversation_history_is_unavailable"));
       const initial = client.getQueryData<LatestSessionHistory>(latestKey) ?? {
         messages: mergeHistoryWindow(projectHistoryRead(full), readSource()), source: readSource(),
       };
@@ -510,7 +511,7 @@ export function useOpeningSessionHistory(input: OpeningHistoryInput & {
       if (history.session.id !== input.sessionId || history.messages.some(({ info, parts }) =>
         info.sessionID !== input.sessionId || parts.some((part) =>
           part.sessionID !== input.sessionId || part.messageID !== info.id))) {
-        throw new Error("Conversation history belongs to another session.");
+        throw new Error(t("session.conversation_history_belongs_to_another"));
       }
       const cachedNow = client.getQueryData<OpenworkSessionHistory>(input.snapshotQueryKey);
       entry.confirmedFull = cachedNow !== undefined && latestConfirmsFullHistory(cachedNow, history) ? new WeakRef(cachedNow) : null;
@@ -554,7 +555,7 @@ export function useOpeningSessionHistory(input: OpeningHistoryInput & {
       ? client.getQueryData<Pick<OpenworkSessionHistory["session"], "revert">>(input.metadataQueryKey) : undefined;
     if (metadataAfter && metadataAfter !== metadataBefore) snapshot = { ...snapshot, session: { ...snapshot.session, ...metadataAfter } };
     if (snapshot.session.id !== input.sessionId || snapshot.pagination && (snapshot.pagination.before !== undefined || snapshot.pagination.nextCursor !== null)) {
-      throw new Error("Complete conversation history is unavailable.");
+      throw new Error(t("session.complete_conversation_history_is_unavailable"));
     }
     entry.fullRead = { baseline, updateCount: (client.getQueryState(input.snapshotQueryKey)?.dataUpdateCount ?? 0) + 1 };
     return snapshot;
@@ -660,7 +661,7 @@ export function useOpeningSessionHistory(input: OpeningHistoryInput & {
         const latest = await readLatest(controller.signal, { desktopTransport: "main" });
         controller.signal.throwIfAborted();
         if (activeOwner.current !== entry) throw new CancelledError();
-        if (latest.session.id !== input.sessionId) throw new Error("Conversation history belongs to another session.");
+        if (latest.session.id !== input.sessionId) throw new Error(t("session.conversation_history_belongs_to_another"));
         return latest.messages;
       } catch (error) {
         if (!canRetry || !controller.signal.aborted || activeOwner.current !== entry) throw error;
@@ -685,7 +686,7 @@ export function useOpeningSessionHistory(input: OpeningHistoryInput & {
       throw error;
     });
     if (!snapshot || activeOwner.current !== entry) return;
-    if (snapshot.session.id !== input.sessionId) throw new Error("Conversation history belongs to another session.");
+    if (snapshot.session.id !== input.sessionId) throw new Error(t("session.conversation_history_belongs_to_another"));
     await action(snapshot);
   }, [client, credential, entry, ensureFullSnapshot, fullReader, input.owner, input.sessionId]);
   const paginated = Boolean(openingSnapshot?.pagination || pages.snapshot?.pagination || query.data?.snapshot?.pagination);
@@ -708,7 +709,7 @@ export function useOpeningSessionHistory(input: OpeningHistoryInput & {
   const transitionError = query.error instanceof CancelledError || query.error?.name === "AbortError";
   const openingError = !hasFullSnapshot && query.fetchStatus === "idle"
     ? (transitionError ? null : query.error) ?? (!snapshot && recovery.attempted
-      ? new Error("Conversation history loading was interrupted.") : null) : null;
+      ? new Error(t("session.conversation_history_loading_was_interrupted")) : null) : null;
   useEffect(() => {
     if (hasFullSnapshot || snapshot || recovery.attempted || query.fetchStatus !== "idle"
       || query.isError && !transitionError) return;
@@ -753,7 +754,7 @@ export function useOpeningSessionHistory(input: OpeningHistoryInput & {
   };
 }
 
-export function SessionHistoryLoading({ saved, failed = false, label = "Loading conversation" }: { saved?: SessionScrollState; failed?: boolean; label?: string }) {
+export function SessionHistoryLoading({ saved, failed = false, label = t("session.loading_conversation") }: { saved?: SessionScrollState; failed?: boolean; label?: string }) {
   const [visible, setVisible] = useState(false);
   useEffect(() => {
     const timer = setTimeout(() => setVisible(true), 150);
@@ -772,7 +773,7 @@ export function SessionHistoryLoading({ saved, failed = false, label = "Loading 
       </div> : null}
       {visible ? <div data-thread-loading-visual className="flex items-center justify-center gap-2 text-sm text-dls-secondary">
         <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" />
-        <span>{saved?.mode === "manual" ? "Returning to your reading position…" : "Loading latest messages…"}</span>
+        <span>{saved?.mode === "manual" ? t("session.returning_to_your_reading_position") : t("session.loading_latest_messages")}</span>
       </div> : null}
     </div>
   </div>;
@@ -791,15 +792,15 @@ export function SessionHistoryStatus({ complete, pending, loading, failed, faile
   if (complete || (pending && !failed && !retrying)) return null;
   if (!loading && !failed && !retrying) return null;
   if (!failed && !retrying) return <div data-thread-history-status className="relative z-10 h-0 shrink-0">
-    <span role="status" className="sr-only">Loading earlier messages…</span>
+    <span role="status" className="sr-only">{t("session.loading_earlier_messages")}</span>
     <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-0.5 bg-dls-accent/60 motion-safe:animate-pulse" />
   </div>;
   return <div data-thread-history-status className="flex shrink-0 justify-center px-3 pt-2 sm:px-5">
     <TaskRecovery compact state={failed && !retrying ? "failed" : "retrying"}
-      title={retrying ? pending ? "Loading conversation…" : "Loading earlier messages…" : failed
-        ? failedReason ?? (pending ? "This conversation could not be loaded." : "The rest of this conversation could not be loaded.")
-        : "Loading earlier messages…"}
-      retryLabel="Reload conversation" retryDisabled={retrying} onRetry={failed || retrying ? () => {
+      title={retrying ? pending ? t("session.loading_conversation_2") : t("session.loading_earlier_messages") : failed
+        ? failedReason ?? (pending ? t("session.this_conversation_could_not_be_loaded") : t("session.the_rest_of_this_conversation_could_not"))
+        : t("session.loading_earlier_messages")}
+      retryLabel={t("session.reload_conversation")} retryDisabled={retrying} onRetry={failed || retrying ? () => {
         if (retryPending.current) return;
         retryPending.current = true;
         setRetrying(true);

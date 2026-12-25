@@ -53,16 +53,16 @@ const archiveSessionSchema = z.object({ data: z.object({ id: z.string(), time: a
 
 function cloudArchiveRequest(baseUrl: string, sessionId: string) {
   const fetch = cloudEngineFetchFor(baseUrl)
-  if (!fetch) throw new Error("Cloud engine is not connected.")
+  if (!fetch) throw new Error(t("session.cloud_engine_is_not_connected"))
   return { fetch, url: `${baseUrl}/api/session/${encodeURIComponent(sessionId)}` }
 }
 
 export async function readCloudChatArchived(baseUrl: string, sessionId: string, signal?: AbortSignal) {
   const { fetch, url } = cloudArchiveRequest(baseUrl, sessionId)
   const response = await fetch(url, { signal })
-  if (!response.ok) throw new Error("Couldn’t check whether the chat is archived.")
+  if (!response.ok) throw new Error(t("session.couldnt_check_whether_the_chat_is_archived"))
   const { data } = archiveSessionSchema.parse(await response.json())
-  if (data.id !== sessionId) throw new Error("Couldn’t verify the chat.")
+  if (data.id !== sessionId) throw new Error(t("session.couldnt_verify_the_chat"))
   return (data.time.archived ?? 0) > 0
 }
 
@@ -72,20 +72,20 @@ export async function writeCloudChatArchived(baseUrl: string, sessionId: string,
     method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ archived }),
   }))
   await response.body?.cancel()
-  if (!response.ok) throw new Error("Couldn’t change the chat’s archive state.")
+  if (!response.ok) throw new Error(t("session.couldnt_change_the_chats_archive_state"))
 }
 
 async function listArchivedChats(baseUrl: string, cursor: string, signal: AbortSignal): Promise<ArchivedPage> {
   const fetch = cloudEngineFetchFor(baseUrl)
-  if (!fetch) throw new Error("Cloud engine is not connected.")
+  if (!fetch) throw new Error(t("session.cloud_engine_is_not_connected"))
   const url = new URL(`${baseUrl}/api/session`)
   url.search = new URLSearchParams(cursor ? { limit: "30", cursor } : { limit: "30", archived: "true", parentID: "null" }).toString()
   const response = await fetch(url.href, { signal })
-  if (!response.ok) throw new Error("Couldn’t load archived chats.")
+  if (!response.ok) throw new Error(t("session.couldnt_load_archived_chats"))
   const page = archivedPageSchema.parse(await response.json())
   return {
     chats: page.data.filter(chat => !chat.parentID).map(chat => ({
-      sessionId: chat.id, title: chat.title?.trim() || "Untitled chat", updatedAt: chat.time?.updated,
+      sessionId: chat.id, title: chat.title?.trim() || t("session.untitled_chat"), updatedAt: chat.time?.updated,
     })),
     nextCursor: page.cursor?.next || null,
   }
@@ -194,7 +194,7 @@ export function CloudChatSection({ client, org, scope, engine = null, activeId, 
   const archived = useInfiniteQuery({
     queryKey: archivedKey, enabled: canReadEngine, gcTime: 0, initialPageParam: "", retry: false,
     queryFn: ({ pageParam, signal }) => {
-      if (!engine) throw new Error("Cloud engine is not connected.")
+      if (!engine) throw new Error(t("session.cloud_engine_is_not_connected"))
       return listArchivedChats(engine.baseUrl, pageParam, signal)
     },
     getNextPageParam: (page, _, __, cursors) => page.nextCursor && !cursors.includes(page.nextCursor) ? page.nextCursor : undefined,
@@ -202,14 +202,14 @@ export function CloudChatSection({ client, org, scope, engine = null, activeId, 
   const activity = useQuery({
     queryKey: [...activityKey, pages], enabled: canReadEngine && pages > 0, gcTime: 0, retry: false,
     queryFn: ({ signal }) => {
-      if (!native) throw new Error("Cloud engine is not connected.")
+      if (!native) throw new Error(t("session.cloud_engine_is_not_connected"))
       return listActivity(native, pages, signal)
     },
   })
   const edit = useMutation({
     mutationKey: editKey,
     mutationFn: async (change: ChatEdit) => {
-      if (!native || !engine) throw new Error("Cloud engine is not connected.")
+      if (!native || !engine) throw new Error(t("session.cloud_engine_is_not_connected"))
       const sessionID = change.chat.sessionId
       if (change.kind === "rename") {
         const saved = unwrap(await native.session.update({ sessionID, title: change.title }))
@@ -229,7 +229,7 @@ export function CloudChatSection({ client, org, scope, engine = null, activeId, 
       void queryClient.invalidateQueries({ queryKey, exact: true })
       void queryClient.invalidateQueries({ queryKey: engineKey })
     },
-    onError: (_, change) => toast.error(change.kind === "rename" ? "Couldn’t rename session. Try again."
+    onError: (_, change) => toast.error(change.kind === "rename" ? t("session.couldnt_rename_session_try_again")
       : t(change.archived ? "session_management.archive_failed" : "session_management.unarchive_failed")),
   })
   const submitEdit = (change: ChatEdit) => {
@@ -296,7 +296,7 @@ export function CloudChatSection({ client, org, scope, engine = null, activeId, 
     hoverWarm.current = { button, timer }
   }
   const displayedTitle = (chat: CloudChat) => edit.isPending && edit.variables.kind === "rename" && edit.variables.chat.sessionId === chat.sessionId
-    ? edit.variables.title : chat.title.trim() || "Untitled chat"
+    ? edit.variables.title : chat.title.trim() || t("session.untitled_chat")
   const rows = uniqueChats(list.data?.pages).map(chat => ({ ...chat, title: displayedTitle(chat), updatedAt: activity.data?.get(chat.sessionId) }))
   const archivedRows = uniqueChats(archived.data?.pages).map(chat => ({ ...chat, title: displayedTitle(chat) }))
   const terms = search.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
@@ -307,7 +307,7 @@ export function CloudChatSection({ client, org, scope, engine = null, activeId, 
   const showSearch = !searchDialog && (loading || rows.length > 0 || list.hasNextPage || Boolean(search))
   const pinned = (chat: CloudChat) => pins.has(cloudRowKey(scope, chat.sessionId))
   const ordered = pins.size ? [...matches.filter(pinned), ...matches.filter(chat => !pinned(chat))] : matches
-  const pagingLabel = searching ? "Search older chats" : "Show older chats"
+  const pagingLabel = searching ? t("common.search_older_chats") : t("session.show_older_chats")
   const refresh = () => {
     void list.refetch()
     if (engine) void queryClient.invalidateQueries({ queryKey: engineKey })
@@ -328,7 +328,7 @@ export function CloudChatSection({ client, org, scope, engine = null, activeId, 
         onTitleChange={title => setRename(previous => previous && { ...previous, title })}
         onSave={() => { if (renameTitle && renameTitle !== rename.chat.title) submitEdit({ kind: "rename", chat: rename.chat, title: renameTitle }) }} /> : null}
       {searchDialog?.open && <SessionSearchDialog open onClose={searchDialog.close}
-        sessions={locked ? [] : rows.map(chat => ({ workspaceId: scope, sessionId: chat.sessionId, title: chat.title, workspaceTitle: "Cloud chats", updatedAt: chat.updatedAt ?? 0 }))}
+        sessions={locked ? [] : rows.map(chat => ({ workspaceId: scope, sessionId: chat.sessionId, title: chat.title, workspaceTitle: t("common.cloud_chats"), updatedAt: chat.updatedAt ?? 0 }))}
         onOpenSession={(_, id) => {
           const chat = rows.find(row => row.sessionId === id)
           if (!locked && chat) { setExpanded(true); warm(id); open(chat) }
@@ -337,80 +337,80 @@ export function CloudChatSection({ client, org, scope, engine = null, activeId, 
       <div className="flex min-w-0 items-center gap-1">
         <SidebarMenuButton
           type="button"
-          aria-label="Cloud chats"
+          aria-label={t("common.cloud_chats")}
           aria-expanded={expanded}
           aria-controls={contentId}
           className="h-8 min-w-0 flex-1 gap-2 pe-1 text-sidebar-foreground/70 pointer-coarse:min-h-11"
           onClick={() => { cancelHoverWarm(); setExpanded(value => !value) }}
         >
-          {expanded && loading ? <SessionDotMatrixLoader label="Loading chats" /> : <Cloud aria-hidden="true" strokeWidth={1.5} className="text-muted-foreground" />}
-          <span className="min-w-0 flex-1 truncate">Cloud chats</span>
+          {expanded && loading ? <SessionDotMatrixLoader label={t("session.loading_chats")} /> : <Cloud aria-hidden="true" strokeWidth={1.5} className="text-muted-foreground" />}
+          <span className="min-w-0 flex-1 truncate">{t("common.cloud_chats")}</span>
           <ChevronRight aria-hidden="true" strokeWidth={1.5} className={expanded ? "rotate-90 text-muted-foreground" : "rtl:rotate-180 text-muted-foreground"} />
         </SidebarMenuButton>
         {expanded && !locked ? <>
-          {!showSearch && <Button type="button" variant="ghost" size="icon-xs" className="rounded-md text-muted-foreground hover:bg-sidebar-accent pointer-coarse:size-10" aria-label="Refresh Cloud chats" title="Refresh Cloud chats" disabled={list.isFetching} onClick={refresh}><RefreshCw aria-hidden="true" strokeWidth={1.5} /></Button>}
-          <Button type="button" variant="ghost" size="icon-sm" className="rounded-md text-muted-foreground hover:bg-sidebar-accent pointer-coarse:size-10" aria-label="New Cloud chat" title="New Cloud chat" disabled={create.isPending} onClick={() => setTitle(value => value ?? "")}><SquarePen aria-hidden="true" strokeWidth={1.5} /></Button>
+          {!showSearch && <Button type="button" variant="ghost" size="icon-xs" className="rounded-md text-muted-foreground hover:bg-sidebar-accent pointer-coarse:size-10" aria-label={t("session.refresh_cloud_chats")} title={t("session.refresh_cloud_chats")} disabled={list.isFetching} onClick={refresh}><RefreshCw aria-hidden="true" strokeWidth={1.5} /></Button>}
+          <Button type="button" variant="ghost" size="icon-sm" className="rounded-md text-muted-foreground hover:bg-sidebar-accent pointer-coarse:size-10" aria-label={t("session.new_cloud_chat")} title={t("session.new_cloud_chat")} disabled={create.isPending} onClick={() => setTitle(value => value ?? "")}><SquarePen aria-hidden="true" strokeWidth={1.5} /></Button>
         </> : null}
       </div>
       <SidebarGroupContent id={contentId} hidden={!expanded}>
         {expanded && locked ? (
           <p role="alert" className="flex gap-2 px-2.5 py-2 text-sm text-muted-foreground">
-            <Lock aria-hidden="true" strokeWidth={1.5} className="mt-0.5 size-4 shrink-0" />Ask an admin for OpenWork Web access.
+            <Lock aria-hidden="true" strokeWidth={1.5} className="mt-0.5 size-4 shrink-0" />{t("session.ask_an_admin_for_openwork_web_access")}
           </p>
         ) : expanded ? <>
-          {title !== null ? <form aria-label="New Cloud chat" className="flex flex-col gap-2 px-1 py-2" onSubmit={event => {
+          {title !== null ? <form aria-label={t("session.new_cloud_chat")} className="flex flex-col gap-2 px-1 py-2" onSubmit={event => {
             event.preventDefault()
             if (!title.trim() || queryClient.isMutating({ mutationKey, exact: true })) return
             const previous = create.isError ? create.variables : undefined
             const intent = previous?.title === title.trim() ? previous : { title: title.trim(), sessionId: `ses_${crypto.randomUUID().replaceAll("-", "")}` }
             create.mutate(intent, { onSuccess: onCreated })
           }}>
-            <Input autoFocus aria-label="Cloud chat name" placeholder="Chat name" value={title} maxLength={120} disabled={create.isPending} onChange={event => setTitle(event.target.value)} />
+            <Input autoFocus aria-label={t("session.cloud_chat_name")} placeholder={t("session.chat_name")} value={title} maxLength={120} disabled={create.isPending} onChange={event => setTitle(event.target.value)} />
             <div className="flex flex-wrap justify-end gap-1">
-              <Button type="button" variant="ghost" size="sm" disabled={create.isPending} onClick={() => { create.reset(); setTitle(null) }}>Cancel</Button>
-              <Button type="submit" size="sm" disabled={create.isPending || !title.trim()}>{create.isPending ? "Opening…" : create.isError ? "Retry" : "Create"}</Button>
+              <Button type="button" variant="ghost" size="sm" disabled={create.isPending} onClick={() => { create.reset(); setTitle(null) }}>{t("common.cancel")}</Button>
+              <Button type="submit" size="sm" disabled={create.isPending || !title.trim()}>{create.isPending ? t("common.opening") : create.isError ? t("common.retry") : t("extensions.add_create")}</Button>
             </div>
           </form> : null}
           {showSearch ? (
-            <div role="search" aria-label="Cloud chats" className="px-1 pb-2 pt-1">
+            <div role="search" aria-label={t("common.cloud_chats")} className="px-1 pb-2 pt-1">
               <InputGroup className="h-10 rounded-md shadow-none">
                 <InputGroupAddon tabIndex={-1} aria-hidden="true" className="ps-2.5"><Search strokeWidth={1.5} /></InputGroupAddon>
                 <InputGroupInput
                   ref={searchInput}
                   type="search"
-                  aria-label="Search chats"
+                  aria-label={t("session.search_chats")}
                   aria-controls={searchId}
-                  placeholder="Search chats"
+                  placeholder={t("session.search_chats")}
                   value={search}
                   onChange={event => setSearch(event.target.value)}
                   className="min-w-0 before:shadow-none [&::-webkit-search-cancel-button]:hidden"
                 />
                 {search ? <InputGroupAddon align="inline-end" tabIndex={-1} className="pe-2">
-                  <InputGroupButton size="icon-xs" aria-label="Clear search" title="Clear search" onClick={() => { setSearch(""); searchInput.current?.focus() }}>
+                  <InputGroupButton size="icon-xs" aria-label={t("agents.permissions_search_clear")} title={t("agents.permissions_search_clear")} onClick={() => { setSearch(""); searchInput.current?.focus() }}>
                     <X aria-hidden="true" strokeWidth={1.5} />
                   </InputGroupButton>
                 </InputGroupAddon> : <InputGroupAddon align="inline-end" tabIndex={-1} className="pe-2">
-                  <InputGroupButton size="icon-xs" aria-label="Refresh Cloud chats" title="Refresh Cloud chats" disabled={list.isFetching} onClick={refresh}>
+                  <InputGroupButton size="icon-xs" aria-label={t("session.refresh_cloud_chats")} title={t("session.refresh_cloud_chats")} disabled={list.isFetching} onClick={refresh}>
                     <RefreshCw aria-hidden="true" strokeWidth={1.5} />
                   </InputGroupButton>
                 </InputGroupAddon>}
               </InputGroup>
             </div>
           ) : null}
-          {error ? <p role="alert" className="px-2.5 py-2 text-sm text-muted-foreground">{error instanceof DenApiError ? error.message : create.isError ? "Couldn’t confirm the new chat. Retry to open it." : "Couldn’t load Cloud chats. Refresh to try again."}</p> : null}
-          {list.isPaused && !list.data ? <p role="status" className="px-2.5 py-2 text-sm text-muted-foreground">You’re offline. Reconnect to load your chats.</p> : null}
+          {error ? <p role="alert" className="px-2.5 py-2 text-sm text-muted-foreground">{error instanceof DenApiError ? error.message : create.isError ? t("session.couldnt_confirm_the_new_chat_retry_to") : t("session.couldnt_load_cloud_chats_refresh_to_try")}</p> : null}
+          {list.isPaused && !list.data ? <p role="status" className="px-2.5 py-2 text-sm text-muted-foreground">{t("session.youre_offline_reconnect_to_load_your_chats")}</p> : null}
           {empty && !error && title === null ? (
             <div className="px-2.5 py-2">
-              <p role="status" className="text-sm text-muted-foreground">No Cloud chats yet.</p>
-              <Button type="button" variant="link" size="sm" className="mt-1 px-0" onClick={() => setTitle("")}>Start a Cloud chat</Button>
+              <p role="status" className="text-sm text-muted-foreground">{t("session.no_cloud_chats_yet")}</p>
+              <Button type="button" variant="link" size="sm" className="mt-1 px-0" onClick={() => setTitle("")}>{t("session.start_a_cloud_chat")}</Button>
             </div>
           ) : null}
-          <SidebarMenu id={searchId} aria-label={loading ? "Loading chats" : "Conversations"} aria-busy={loading || list.isFetchingNextPage}>
+          <SidebarMenu id={searchId} aria-label={loading ? t("session.loading_chats") : t("session.conversations")} aria-busy={loading || list.isFetchingNextPage}>
             {ordered.map(chat => renderRow(chat, false))}
             {list.hasNextPage ? <SidebarMenuItem>
               <SidebarMenuButton type="button" className="h-8 ps-8 text-[13px] text-muted-foreground pointer-coarse:min-h-11" disabled={list.isFetching || list.isPaused} onClick={() => void list.fetchNextPage()}>
                 <span className="min-w-0 flex-1 truncate">{pagingLabel}</span>
-                {list.isFetchingNextPage ? <SessionDotMatrixLoader label="Loading older chats" /> : null}
+                {list.isFetchingNextPage ? <SessionDotMatrixLoader label={t("session.loading_older_chats")} /> : null}
               </SidebarMenuButton>
             </SidebarMenuItem> : null}
           </SidebarMenu>
@@ -426,17 +426,17 @@ export function CloudChatSection({ client, org, scope, engine = null, activeId, 
                   {archivedRows.map(chat => renderRow(chat, true))}
                   {archived.hasNextPage ? <SidebarMenuItem>
                     <SidebarMenuButton type="button" className="h-8 ps-8 text-[13px] text-muted-foreground pointer-coarse:min-h-11" disabled={archived.isFetching || archived.isPaused} onClick={() => void archived.fetchNextPage()}>
-                      Show older archived chats
+                      {t("session.show_older_archived_chats")}
                     </SidebarMenuButton>
                   </SidebarMenuItem> : null}
                 </SidebarMenu>
-                {archived.isError ? <p role="alert" className="px-2.5 py-2 text-sm text-muted-foreground">Couldn’t load archived chats. Refresh to try again.</p> : null}
+                {archived.isError ? <p role="alert" className="px-2.5 py-2 text-sm text-muted-foreground">{t("session.couldnt_load_archived_chats_refresh_to_try")}</p> : null}
               </CollapsibleContent>
             </Collapsible>
           ) : null}
           {searching && !matches.length && !loading && !list.isPaused && !list.isError && !list.isFetchingNextPage ? (
             <p role="status" className="px-2.5 py-2 text-sm text-muted-foreground">
-              {list.hasNextPage ? "No matches in loaded chats." : "No matching chats."}
+              {list.hasNextPage ? t("session.no_matches_in_loaded_chats") : t("session.no_matching_chats")}
             </p>
           ) : null}
         </> : null}

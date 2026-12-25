@@ -9,6 +9,7 @@ import {
   subscribeToTheme,
   type ResolvedThemeMode,
 } from "@/app/theme";
+import { t } from "@/i18n";
 
 export const MERMAID_LIMITS = {
   maxSourceBytes: 50_000,
@@ -127,15 +128,15 @@ function estimateMermaidNodes(source: string) {
 
 export function guardMermaidSource(source: string): MermaidGuardResult {
   if (source.length > MERMAID_LIMITS.maxSourceBytes) {
-    return { ok: false, reason: "size", message: "Diagram source is too large to render safely." };
+    return { ok: false, reason: "size", message: t("chat.diagram_source_is_too_large_to_render") };
   }
   const sourceBytes = new TextEncoder().encode(source).byteLength;
   if (sourceBytes > MERMAID_LIMITS.maxSourceBytes) {
-    return { ok: false, reason: "size", message: "Diagram source is too large to render safely." };
+    return { ok: false, reason: "size", message: t("chat.diagram_source_is_too_large_to_render") };
   }
 
   if (hasUnsafeMermaidSource(source)) {
-    return { ok: false, reason: "unsafe", message: "Diagram source contains unsafe directives or resources." };
+    return { ok: false, reason: "unsafe", message: t("chat.diagram_source_contains_unsafe_directives_or") };
   }
 
   const lines = source.split("\n").length;
@@ -149,7 +150,7 @@ export function guardMermaidSource(source: string): MermaidGuardResult {
     edges > MERMAID_LIMITS.maxEdges ||
     nodes > MERMAID_LIMITS.maxNodes
   ) {
-    return { ok: false, reason: "complexity", message: "Diagram is too complex to render safely." };
+    return { ok: false, reason: "complexity", message: t("chat.diagram_is_too_complex_to_render_safely") };
   }
 
   return { ok: true };
@@ -297,12 +298,12 @@ export async function renderMermaidSource(
 }
 
 function sourceStatus(reason: Exclude<MermaidRenderResult, { status: "rendered" }>["reason"]) {
-  if (reason === "size") return "Diagram source is too large. Showing source.";
-  if (reason === "complexity") return "Diagram is too complex. Showing source.";
-  if (reason === "unsafe") return "Diagram contains unsafe directives or resources. Showing source.";
-  if (reason === "timeout") return "Diagram rendering timed out. Showing source.";
-  if (reason === "unavailable") return "Diagram rendering is unavailable. Showing source.";
-  return "Diagram could not be rendered. Showing source.";
+  if (reason === "size") return t("chat.diagram_source_is_too_large_showing_source");
+  if (reason === "complexity") return t("chat.diagram_is_too_complex_showing_source");
+  if (reason === "unsafe") return t("chat.diagram_contains_unsafe_directives_or");
+  if (reason === "timeout") return t("chat.diagram_rendering_timed_out_showing_source");
+  if (reason === "unavailable") return t("chat.diagram_rendering_is_unavailable_showing");
+  return t("chat.diagram_could_not_be_rendered_showing_source");
 }
 
 type MermaidPublish = (element: HTMLElement, slot: HTMLElement, svg: string | null) => void;
@@ -360,7 +361,7 @@ async function enhanceMermaidElement(
   element.setAttribute("aria-busy", "true");
   if (status instanceof HTMLElement) {
     status.hidden = false;
-    status.textContent = "Rendering diagram…";
+    status.textContent = t("chat.rendering_diagram");
   }
 
   const result = await renderMermaidSource(code.textContent ?? "", theme);

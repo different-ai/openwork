@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { cloudFileInfo } from "@/react-app/kernel/cloud-chat-send";
 import { FOLDER_SCAN_LIMIT, type FolderReview, type FolderSelection } from "../surface/composer/folder-attachments";
 import { resolveAttachmentFileMetadata } from "../sync/attachment-file-part";
+import { t } from "@/i18n";
 
 export type CloudFolderVerdict = {
   folder: FolderSelection;
@@ -14,7 +15,7 @@ export type CloudFolderVerdict = {
   problem: string | null;
 };
 
-const SMALLER = "Choose a smaller folder, or attach fewer files.";
+const SMALLER = () => t("session.choose_a_smaller_folder");
 
 function count(total: number, one: string, many: string) {
   return `${total.toLocaleString("en-US")} ${total === 1 ? one : many}`;
@@ -22,18 +23,18 @@ function count(total: number, one: string, many: string) {
 
 function folderProblem(folder: FolderSelection, bytes: number, attached: readonly ComposerAttachment[]) {
   const name = `“${folder.name}”`;
-  if (!folder.files.length) return `There are no files to add in ${name}.`;
+  if (!folder.files.length) return t("session.there_are_no_files_to_add_in", { name });
   if (folder.more) {
-    return `${name} has more than ${count(FOLDER_SCAN_LIMIT, "file", "files")}. A message can include up to ${CLOUD_CHAT_MAX_FILES} files. ${SMALLER}`;
+    return t("session.has_more_than_a_message_can_include", { name, total: count(FOLDER_SCAN_LIMIT, "file", "files"), cloud_chat_max_files: CLOUD_CHAT_MAX_FILES, smaller: SMALLER() });
   }
   if (attached.length + folder.files.length > CLOUD_CHAT_MAX_FILES) {
-    const already = attached.length ? ` and this message already has ${attached.length}` : "";
-    return `${name} has ${count(folder.files.length, "file", "files")}${already}. A message can include up to ${CLOUD_CHAT_MAX_FILES} files. ${SMALLER}`;
+    const already = attached.length ? ` ${t("session.and_this_message_already_has", { total: attached.length })}` : "";
+    return t("session.has_a_message_can_include_up_to", { name, total: count(folder.files.length, "file", "files"), already, cloud_chat_max_files: CLOUD_CHAT_MAX_FILES, smaller: SMALLER() });
   }
   const attachedBytes = attached.reduce((total, attachment) => total + attachment.file.size, 0);
   if (attachedBytes + bytes > CLOUD_CHAT_MAX_FILE_BYTES) {
-    const already = attachedBytes ? ` and this message already has ${formatAttachmentBytes(attachedBytes)}` : "";
-    return `${name} is ${formatAttachmentBytes(bytes)}${already}. A message can include up to ${formatAttachmentBytes(CLOUD_CHAT_MAX_FILE_BYTES)} of files. ${SMALLER}`;
+    const already = attachedBytes ? ` ${t("session.and_this_message_already_has_2", { attached_bytes: formatAttachmentBytes(attachedBytes) })}` : "";
+    return t("session.is_a_message_can_include_up_to", { name, bytes: formatAttachmentBytes(bytes), already, cloud_chat_max_file_bytes: formatAttachmentBytes(CLOUD_CHAT_MAX_FILE_BYTES), smaller: SMALLER() });
   }
   const taken = new Set(attached.flatMap(({ path }) => path ? [path] : []));
   for (const { file, path } of folder.files) {
@@ -42,9 +43,9 @@ function folderProblem(folder: FolderSelection, bytes: number, attached: readonl
     try {
       sent = cloudFileInfo(filename, mime, path).path ?? path;
     } catch {
-      return `“${path}” can’t be sent because of its name or how deep it sits in the folder. Rename or move it, or attach the other files one by one.`;
+      return t("session.cant_be_sent_because_of_its_name", { path });
     }
-    if (taken.has(sent)) return `“${path}” is already attached to this message. Remove it first, or choose a different folder.`;
+    if (taken.has(sent)) return t("session.is_already_attached_to_this_message_remove", { path });
     taken.add(sent);
   }
   return null;
@@ -58,16 +59,16 @@ export function reviewCloudFolder(folder: FolderSelection, attached: readonly Co
 export function ConfirmCloudFolder({ verdict, close, add }: { verdict: CloudFolderVerdict; close: () => void; add: () => void }) {
   const { folder, bytes, problem } = verdict;
   const leftOut = folder.skipped
-    ? `${count(folder.skipped, "hidden or system item was", "hidden or system items were")} left out.`
+    ? t("session.left_out", { total: t("session.hidden_items_were", { count: folder.skipped }) })
     : null;
   return <Dialog open onOpenChange={open => { if (!open) close(); }}>
     <DialogContent data-cloud-folder-review={problem ? "blocked" : "ready"}>
       <DialogHeader>
-        <DialogTitle>{problem ? `Can’t add “${folder.name}”` : `Add “${folder.name}” to this message?`}</DialogTitle>
+        <DialogTitle>{problem ? t("session.cant_add", { name: folder.name }) : t("session.add_to_this_message", { name: folder.name })}</DialogTitle>
         <DialogDescription>
           {problem
-            ? `${problem} Nothing was attached.`
-            : `${count(folder.files.length, "file", "files")}, ${formatAttachmentBytes(bytes)}. A copy is sent with this message. Later changes on your device won’t sync.`}
+            ? t("session.nothing_was_attached", { problem })
+            : t("session.a_copy_is_sent_with_this_message", { total: count(folder.files.length, "file", "files"), bytes: formatAttachmentBytes(bytes) })}
         </DialogDescription>
       </DialogHeader>
       {problem ? null : <ul className="max-h-48 overflow-auto rounded-lg bg-muted px-3 py-2 text-sm">
@@ -75,9 +76,9 @@ export function ConfirmCloudFolder({ verdict, close, add }: { verdict: CloudFold
       </ul>}
       {leftOut ? <p className="text-sm text-muted-foreground">{leftOut}</p> : null}
       <DialogFooter>
-        {problem ? <Button onClick={close}>OK</Button> : <>
-          <Button variant="outline" onClick={close}>Cancel</Button>
-          <Button onClick={add}>Add folder</Button>
+        {problem ? <Button onClick={close}>{t("session.ok")}</Button> : <>
+          <Button variant="outline" onClick={close}>{t("common.cancel")}</Button>
+          <Button onClick={add}>{t("common.add_folder")}</Button>
         </>}
       </DialogFooter>
     </DialogContent>

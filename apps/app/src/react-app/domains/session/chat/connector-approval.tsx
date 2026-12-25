@@ -3,6 +3,7 @@ import { Fragment } from "react"
 
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { revealHidden, visiblePrivateValueText } from "../computer/private-value-why"
+import { t } from "@/i18n"
 
 export type ApprovalDescription = {
   title: string
@@ -43,11 +44,11 @@ export function connectorApprovalDescription(detail: string, command?: string, r
     } catch {
       query = ""
     }
-    const scope = includeWrites ? "Find read and write actions" : "Search available connector actions"
+    const scope = includeWrites ? t("session.find_read_and_write_actions") : t("session.search_available_connector_actions")
     return {
-      title: query ? `${scope} for “${approvalPreview(query)}”?` : `${scope}?`,
+      title: query ? t("session.for", { scope, approval_preview: approvalPreview(query) }) : `${scope}?`,
       incomplete: clipped || !query.trim() || mismatched(query),
-      details: [{ label: "Search query", value: rawQuery }],
+      details: [{ label: t("session.search_query"), value: rawQuery }],
     }
   }
 
@@ -64,16 +65,16 @@ export function connectorApprovalDescription(detail: string, command?: string, r
   const argumentsPrefix = "Arguments: "
   const args = legacy ? inputs : inputs.startsWith(argumentsPrefix) ? inputs.slice(argumentsPrefix.length) : ""
   return {
-    title: operation && read ? `Read from a connected account: ${approvalPreview(operation)}? The agent receives the result.`
-      : operation && external ? `Run “${approvalPreview(operation)}” in a connected account? It may change data and can’t be undone here.`
-      : "Connector action could not be verified",
+    title: operation && read ? t("session.read_from_a_connected_account_the_agent", { approval_preview: approvalPreview(operation) })
+      : operation && external ? t("session.run_in_a_connected_account_it_may", { approval_preview: approvalPreview(operation) })
+      : t("session.connector_action_could_not_be_verified"),
     external,
     incomplete: clipped || !operation || !approvalObject(args) || mismatched(target)
       || (resources !== undefined && !capability) || (external && !target.startsWith("mcp:")),
     details: [
-      ...(target || heading ? [{ label: capability ? "Connector action reference" : "Requested action", value: target || heading }] : []),
-      ...(inputs ? [{ label: "Request inputs", value: args || inputs }] : []),
-      ...(command ? [{ label: "Command", value: command }] : []),
+      ...(target || heading ? [{ label: capability ? t("session.connector_action_reference") : t("session.requested_action"), value: target || heading }] : []),
+      ...(inputs ? [{ label: t("session.request_inputs"), value: args || inputs }] : []),
+      ...(command ? [{ label: t("extensions.badge_command"), value: command }] : []),
     ],
   }
 }
@@ -83,14 +84,14 @@ export function ApprovalRequestDetails({ details }: { details: ApprovalDescripti
   return (
     <Collapsible>
       <CollapsibleTrigger type="button" className="group inline-flex min-h-11 items-center gap-1 rounded-sm text-start hover:text-dls-text focus-visible:ring-2 focus-visible:ring-ring pointer-fine:min-h-7">
-        <ChevronRight className="size-3.5 shrink-0 group-data-panel-open:rotate-90" aria-hidden="true" />Request details
+        <ChevronRight className="size-3.5 shrink-0 group-data-panel-open:rotate-90" aria-hidden="true" />{t("session.request_details")}
       </CollapsibleTrigger>
       <CollapsibleContent>
-        <dl tabIndex={0} aria-label="Request details" className="my-1 max-h-[30dvh] space-y-2 overflow-y-auto border-l border-dls-border pl-3 pr-1 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+        <dl tabIndex={0} aria-label={t("session.request_details")} className="my-1 max-h-[30dvh] space-y-2 overflow-y-auto border-l border-dls-border pl-3 pr-1 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
           {details.map(({ label, value }) => (
             <div key={label}>
               <dt className="font-medium text-dls-text">{label}</dt>
-              <dd>{value === "" ? <span>Empty text</span> : (
+              <dd>{value === "" ? <span>{t("session.empty_text")}</span> : (
                 <code dir="ltr" className="block whitespace-pre-wrap wrap-anywhere">
                   {value.split("\n").map((line, index) => <Fragment key={index}>{index > 0 ? "\n" : null}{revealHidden(line).parts}</Fragment>)}
                 </code>

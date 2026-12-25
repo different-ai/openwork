@@ -28,6 +28,7 @@ import type { ComposerPill } from "@/react-app/domains/session/surface/composer/
 import { sessionReferenceHref, type SessionReferenceIdentity } from "./session-reference"
 import { useSessionReferencesMaybe } from "./session-reference-context"
 import { cn } from "@/lib/utils"
+import { currentLocale, t } from "@/i18n"
 
 export function ChipIconSvg(props: { icon: ChipIcon; className?: string }) {
   return (
@@ -109,7 +110,7 @@ export function SessionReferenceChip(props: { reference: SessionReferenceIdentit
   return (
     <a
       href={sessionReferenceHref(resolved)}
-      aria-label={`Open ${resolved.archived ? "archived task" : "task"}: ${resolved.title}`}
+      aria-label={(resolved.archived ? t("chat.open_archived_task", { title: resolved.title }) : t("common.open_task", { title: resolved.title }))}
       title={resolved.title}
       data-session-reference=""
       className="inline-flex max-w-full rounded-lg align-middle transition-colors hover:[&>span]:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
@@ -141,7 +142,7 @@ export function PastedTextChip(props: { text: string; renderText?: (text: string
         type="button"
         className="inline rounded-lg align-middle focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
         aria-expanded={open}
-        aria-label={open ? "Hide pasted text" : "Show pasted text"}
+        aria-label={open ? t("chat.hide_pasted_text") : t("chat.show_pasted_text")}
         onClick={() => setOpen((current) => !current)}
       >
         <ComposerBadgeChip badge={pastedTextBadge(total)} open={open} className="mx-0" />
@@ -150,7 +151,7 @@ export function PastedTextChip(props: { text: string; renderText?: (text: string
         <span className="my-1.5 block w-full rounded-lg border border-border bg-background px-3 py-2 text-left" data-pasted-text-preview>
           <span className="flex items-center justify-between gap-3">
             <span className="text-[11px] text-muted-foreground">
-              {total} line{total === 1 ? "" : "s"} · {props.text.length.toLocaleString()} characters
+              {t("chat.lines_characters", { count: total, total: props.text.length.toLocaleString(currentLocale()) })}
             </span>
             <Button
               type="button"
@@ -161,14 +162,14 @@ export function PastedTextChip(props: { text: string; renderText?: (text: string
               }}
             >
               {copied ? <Check /> : <Copy />}
-              {copied ? "Copied" : "Copy"}
+              {copied ? t("composer.computer_setup_copied") : t("config.copy")}
             </Button>
           </span>
           <span className="mt-1 block overflow-hidden whitespace-pre-wrap break-words font-mono text-xs leading-5 text-foreground">
             {props.renderText ? props.renderText(lines.slice(0, PREVIEW_LINES).join("\n")) : lines.slice(0, PREVIEW_LINES).join("\n")}
           </span>
           {more > 0 ? (
-            <span className="mt-1 block text-[11px] text-muted-foreground">{more} more line{more === 1 ? "" : "s"}</span>
+            <span className="mt-1 block text-[11px] text-muted-foreground">{t("chat.more_lines", { count: more })}</span>
           ) : null}
         </span>
       ) : null}
@@ -204,7 +205,7 @@ export function AttachmentFileChip(props: {
           type="button"
           className="flex min-w-0 items-center gap-2 text-left transition-opacity hover:opacity-80"
           onClick={props.onOpen}
-          title={`Open ${props.filename} in Artifacts`}
+          title={t("chat.open_in_artifacts", { filename: props.filename })}
         >
           {content}
         </button>

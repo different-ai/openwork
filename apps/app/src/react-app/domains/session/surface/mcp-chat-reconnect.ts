@@ -4,6 +4,7 @@ import type { UIMessage } from "ai"
 import { z } from "zod"
 import { connectionFromChatToolPart } from "@/components/tools/error-attribution"
 import type { ConnectionActionPayload } from "@openwork/types/connection-action-app"
+import { t } from "@/i18n"
 
 export type ChatConnectionDecisionRequest = {
   requestId: string
@@ -130,7 +131,7 @@ export async function authenticateChatConnection(input: {
   onProgress: (progress: { phase: "opening" } | { phase: "authorization_opened"; authorizeUrl: string }) => void
 }): Promise<"connected"> {
   const assertCurrent = () => {
-    if (!input.isCurrent()) throw new Error("The connection request or account changed.")
+    if (!input.isCurrent()) throw new Error(t("session.the_connection_request_or_account_changed"))
   }
   assertCurrent()
   const connections = await input.listConnections()
@@ -140,18 +141,18 @@ export async function authenticateChatConnection(input: {
     input.onProgress({ phase: "opening" })
     const connected = await input.connectPersonalKey()
     assertCurrent()
-    if (!connected) throw new Error("Credential connection was not confirmed. Check its status before trying again.")
+    if (!connected) throw new Error(t("session.credential_connection_was_not_confirmed_check"))
     return "connected"
   }
   if (!connection || connection.authType !== "oauth" || connection.credentialMode !== "per_member") {
-    throw new Error(`${input.connectionName} is no longer available as your reconnectable account.`)
+    throw new Error(t("session.is_no_longer_available_as_your_reconnectable", { connection_name: input.connectionName }))
   }
   input.onProgress({ phase: "opening" })
   assertCurrent()
   const result = await input.startConnect()
   assertCurrent()
   if (result.status === "connected") return "connected"
-  if (!result.authorizeUrl) throw new Error(`Could not start ${input.connectionName} authorization.`)
+  if (!result.authorizeUrl) throw new Error(t("session.could_not_start_authorization", { connection_name: input.connectionName }))
   assertCurrent()
   await input.openUrl(result.authorizeUrl)
   assertCurrent()
@@ -165,7 +166,7 @@ export async function authenticateChatConnection(input: {
   return "connected"
 }
 
-export const CHAT_CONNECTION_CONTINUE_PROMPT = "I've connected it. Go ahead."
+export const CHAT_CONNECTION_CONTINUE_PROMPT = () => t("session.connection_continue_prompt")
 
 export type ChatMcpReconnectScope = {
   baseUrl: string
@@ -226,5 +227,5 @@ export async function waitForFreshMcpAuthorization(input: {
     await sleep(intervalMs)
   }
 
-  throw new Error(`Authorization for ${input.connectionName} did not finish. Complete it in the browser, then try reconnecting again.`)
+  throw new Error(t("session.authorization_for_did_not_finish_complete_it", { connection_name: input.connectionName }))
 }

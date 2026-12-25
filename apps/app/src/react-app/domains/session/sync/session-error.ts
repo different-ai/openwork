@@ -12,6 +12,7 @@ import { describeOpencodeConfigError } from "@openwork/types/opencode-config-err
 import { GATEWAY_USAGE_LIMIT_ERROR_CODE, GATEWAY_USAGE_LIMIT_MESSAGE } from "@openwork/types/den/gateway-usage-limits";
 import { safeStringify } from "../../../../app/utils";
 import { normalizeErrorText } from "../../../../lib/error-text";
+import { t } from "@/i18n";
 
 export type OpencodeSessionErrorKind = "aborted" | "provider-timeout" | "provider-incomplete" | "provider-unavailable" | "provider-access-denied" | "provider-credentials" | "rate-limited" | "gateway-usage-limit" | "provider-budget-exceeded" | "conversation-too-long" | "output-invalid" | "output-limit" | "attachment-unsupported" | "network-unavailable" | "provider-unreachable" | "provider-connection-dropped" | "model-unavailable" | "workspace-unavailable" | "free-model-limit" | "disk-full" | "database-error" | "gateway-auth-required" | "sandbox-trial-ended" | "gateway-provider-authentication-failed" | "gateway-provider-permission-denied" | "gateway-selection-required" | "session-group-assignment" | "config-invalid" | "generic";
 
@@ -203,7 +204,7 @@ export type OpencodeSessionErrorPresentation = {
 };
 
 export const GATEWAY_AUTH_REQUIRED_ERROR_CODE = "openwork_auth_required";
-export const GATEWAY_AUTH_REQUIRED_TITLE = "Sign in to keep using this model";
+export const GATEWAY_AUTH_REQUIRED_TITLE = () => t("session.gateway_auth_required_title");
 
 export const interruptedTaskRecoveryPrompt = [
   "Continue the interrupted task from the current state.",
@@ -237,11 +238,11 @@ function firstNumberValue(records: unknown[], keys: string[]) {
 }
 
 function defaultErrorMessage(name: string | null, fallback: string) {
-  if (name === "ProviderAuthError") return "Provider authentication failed";
-  if (name === "MessageOutputLengthError") return "The model reached its output limit before finishing";
-  if (name === "StructuredOutputError") return "The model could not produce valid structured output";
-  if (name === "ContextOverflowError") return "The conversation is too large for the model context window";
-  if (name === "MessageAbortedError") return "The message was interrupted";
+  if (name === "ProviderAuthError") return t("session.provider_authentication_failed");
+  if (name === "MessageOutputLengthError") return t("session.the_model_reached_its_output_limit_before");
+  if (name === "StructuredOutputError") return t("session.the_model_could_not_produce_valid_structured");
+  if (name === "ContextOverflowError") return t("session.the_conversation_is_too_large_for_the");
+  if (name === "MessageAbortedError") return t("session.the_message_was_interrupted");
   return fallback;
 }
 
@@ -317,73 +318,73 @@ function sessionErrorKind(
 }
 
 function errorTitle(kind: OpencodeSessionErrorKind, fallback: string) {
-  if (kind === "session-group-assignment") return "Couldn’t assign this conversation to its group";
-  if (kind === "config-invalid") return "OpenCode can’t use a config file";
-  if (kind === "disk-full") return "Storage error reported";
-  if (kind === "database-error") return "OpenWork couldn’t access its saved data";
-  if (kind === "aborted") return "Task interrupted";
-  if (kind === "provider-timeout") return "Provider did not respond in time";
-  if (kind === "provider-incomplete") return "The model response was interrupted";
-  if (kind === "provider-unavailable") return "The model couldn’t respond";
-  if (kind === "provider-access-denied") return "You don’t have access to this model";
-  if (kind === "workspace-unavailable") return "Can’t reach this workspace";
-  if (kind === "provider-credentials") return "Check your model connection";
-  if (kind === "rate-limited") return "This model is receiving too many requests";
-  if (kind === "provider-budget-exceeded") return "Your model provider’s spending budget has been reached";
-  if (kind === "gateway-usage-limit") return "You’ve reached your AI Gateway usage limit";
-  if (kind === "conversation-too-long") return "This conversation is too long for the model";
-  if (kind === "output-invalid") return "The model couldn’t finish a usable response";
-  if (kind === "output-limit") return "The response reached the model’s length limit";
-  if (kind === "attachment-unsupported") return "This model can’t read an attached file";
-  if (kind === "network-unavailable") return "Can’t reach the model service";
-  if (kind === "provider-unreachable") return "Couldn’t reach the model provider";
-  if (kind === "provider-connection-dropped") return "Connection to the model dropped";
-  if (kind === "model-unavailable") return "This model isn’t available";
-  if (kind === "free-model-limit") return "The free starter model is busy right now";
-  if (kind === "gateway-auth-required") return GATEWAY_AUTH_REQUIRED_TITLE;
-  if (kind === "sandbox-trial-ended") return "This sandbox trial has ended";
-  if (kind === "gateway-provider-authentication-failed") return "The provider rejected its credential";
-  if (kind === "gateway-provider-permission-denied") return "The provider denied access";
-  if (kind === "gateway-selection-required") return "Choose a Gateway model group and credential set";
+  if (kind === "session-group-assignment") return t("session.couldnt_assign_this_conversation_to_its_group");
+  if (kind === "config-invalid") return t("session.opencode_cant_use_a_config_file");
+  if (kind === "disk-full") return t("session.storage_error_reported");
+  if (kind === "database-error") return t("session.openwork_couldnt_access_its_saved_data");
+  if (kind === "aborted") return t("session.task_interrupted");
+  if (kind === "provider-timeout") return t("session.provider_did_not_respond_in_time");
+  if (kind === "provider-incomplete") return t("session.the_model_response_was_interrupted");
+  if (kind === "provider-unavailable") return t("session.the_model_couldnt_respond");
+  if (kind === "provider-access-denied") return t("session.you_dont_have_access_to_this_model");
+  if (kind === "workspace-unavailable") return t("session.cant_reach_this_workspace");
+  if (kind === "provider-credentials") return t("session.check_your_model_connection");
+  if (kind === "rate-limited") return t("session.this_model_is_receiving_too_many_requests");
+  if (kind === "provider-budget-exceeded") return t("session.your_model_providers_spending_budget_has_been");
+  if (kind === "gateway-usage-limit") return t("session.youve_reached_your_ai_gateway_usage_limit");
+  if (kind === "conversation-too-long") return t("session.this_conversation_is_too_long_for_the");
+  if (kind === "output-invalid") return t("session.the_model_couldnt_finish_a_usable_response");
+  if (kind === "output-limit") return t("session.the_response_reached_the_models_length_limit");
+  if (kind === "attachment-unsupported") return t("session.this_model_cant_read_an_attached_file");
+  if (kind === "network-unavailable") return t("session.cant_reach_the_model_service");
+  if (kind === "provider-unreachable") return t("session.couldnt_reach_the_model_provider");
+  if (kind === "provider-connection-dropped") return t("session.connection_to_the_model_dropped");
+  if (kind === "model-unavailable") return t("session.this_model_isnt_available");
+  if (kind === "free-model-limit") return t("session.the_free_starter_model_is_busy_right");
+  if (kind === "gateway-auth-required") return GATEWAY_AUTH_REQUIRED_TITLE();
+  if (kind === "sandbox-trial-ended") return t("session.this_sandbox_trial_has_ended");
+  if (kind === "gateway-provider-authentication-failed") return t("session.the_provider_rejected_its_credential");
+  if (kind === "gateway-provider-permission-denied") return t("session.the_provider_denied_access");
+  if (kind === "gateway-selection-required") return t("session.choose_a_gateway_model_group_and_credential");
   return fallback;
 }
 
 function errorDescription(kind: OpencodeSessionErrorKind, gatewayAuth: GatewayAuthRequired | null) {
-  if (kind === "session-group-assignment") return "Message not sent. Retry sending to finish assigning the group.";
-  if (kind === "gateway-selection-required") return "More than one access rule can apply. Open the model picker and select the model with the group and credential set you want, then retry. No credential is selected automatically.";
+  if (kind === "session-group-assignment") return t("session.message_not_sent_retry_sending_to_finish");
+  if (kind === "gateway-selection-required") return t("session.more_than_one_access_rule_can_apply");
   if (kind === "disk-full") {
-    return "A storage limit was reported by the task runtime or a connected service. This does not necessarily mean your computer is full. Check the affected service or workspace before freeing local disk space.";
+    return t("session.a_storage_limit_was_reported_by_the");
   }
   if (kind === "database-error") {
-    return "Try again. If this keeps happening, check the available disk space on the device running this task and restart OpenWork. For a cloud workspace, contact its administrator.";
+    return t("session.try_again_if_this_keeps_happening_check");
   }
   if (kind === "aborted") {
-    return "OpenCode stopped before the task finished. Output and files already produced are kept.";
+    return t("session.opencode_stopped_before_the_task_finished");
   }
   if (kind === "provider-timeout") {
-    return "The provider connection timed out before a response began. Output and files already produced are kept.";
+    return t("session.the_provider_connection_timed_out_before_a");
   }
-  if (kind === "provider-incomplete") return "Some steps may have finished. Check before continuing.";
-  if (kind === "provider-unavailable") return "Try again, or choose another model.";
-  if (kind === "provider-access-denied") return "Choose another model or ask your admin for access.";
-  if (kind === "workspace-unavailable") return "Check the connection, then try again.";
-  if (kind === "provider-credentials") return "Update your connection in model settings.";
-  if (kind === "rate-limited") return "Wait a moment, then try again or choose another model.";
-  if (kind === "provider-budget-exceeded") return "Check your usage or choose a model from another provider. Contact your admin if you need more budget.";
-  if (kind === "gateway-usage-limit") return "Wait for your limit to reset, or ask your admin for more.";
-  if (kind === "conversation-too-long") return "Start a new conversation with a shorter summary, or choose another model.";
-  if (kind === "output-invalid") return "Try again. Check any completed steps before continuing.";
-  if (kind === "output-limit") return "Ask for a shorter response or continue from the last completed section.";
-  if (kind === "attachment-unsupported") return "Remove the attachment or choose a model that supports this file.";
-  if (kind === "network-unavailable") return "Check your connection, then try again.";
-  if (kind === "provider-unreachable") return "Try again, or choose another model.";
-  if (kind === "provider-connection-dropped") return "Try again. Check any completed steps before continuing.";
-  if (kind === "model-unavailable") return "Choose another model to continue.";
+  if (kind === "provider-incomplete") return t("session.some_steps_may_have_finished_check_before");
+  if (kind === "provider-unavailable") return t("session.try_again_or_choose_another_model");
+  if (kind === "provider-access-denied") return t("session.choose_another_model_or_ask_your_admin");
+  if (kind === "workspace-unavailable") return t("session.check_the_connection_then_try_again");
+  if (kind === "provider-credentials") return t("session.update_your_connection_in_model_settings");
+  if (kind === "rate-limited") return t("session.wait_a_moment_then_try_again_or");
+  if (kind === "provider-budget-exceeded") return t("session.check_your_usage_or_choose_a_model");
+  if (kind === "gateway-usage-limit") return t("session.wait_for_your_limit_to_reset_or");
+  if (kind === "conversation-too-long") return t("session.start_a_new_conversation_with_a_shorter");
+  if (kind === "output-invalid") return t("session.try_again_check_any_completed_steps_before");
+  if (kind === "output-limit") return t("session.ask_for_a_shorter_response_or_continue");
+  if (kind === "attachment-unsupported") return t("session.remove_the_attachment_or_choose_a_model");
+  if (kind === "network-unavailable") return t("session.check_your_connection_then_try_again");
+  if (kind === "provider-unreachable") return t("session.try_again_or_choose_another_model");
+  if (kind === "provider-connection-dropped") return t("session.try_again_check_any_completed_steps_before");
+  if (kind === "model-unavailable") return t("session.choose_another_model_to_continue");
   if (kind === "free-model-limit") {
-    return "Too many people are using the free model at once. Wait a few minutes and try again, or connect your own model provider in Settings → AI Providers to keep working.";
+    return t("session.too_many_people_are_using_the_free");
   }
   if (kind === "gateway-auth-required") {
-    return gatewayAuth?.message ?? "Your sign-in for this provider is missing or was revoked. Connect it again, then retry.";
+    return gatewayAuth?.message ?? t("session.your_sign_in_for_this_provider_is");
   }
   return null;
 }
@@ -444,7 +445,7 @@ function detectGatewayProviderAuthFailure(fields: ReturnType<typeof sessionError
       const body = recordValue(parsed, "error");
       if (recordValue(body, "source") !== "openwork_gateway") continue;
       const code = recordValue(body, "code");
-      if (code === "sandbox_trial_ended") return { kind: "sandbox-trial-ended", message: "Ask a platform admin to reopen this sandbox to use this model." };
+      if (code === "sandbox_trial_ended") return { kind: "sandbox-trial-ended", message: t("session.ask_a_platform_admin_to_reopen_this") };
       if (code !== "provider_authentication_failed" && code !== "provider_permission_denied") continue;
       return {
         kind: code === "provider_authentication_failed" ? "gateway-provider-authentication-failed" : "gateway-provider-permission-denied",
@@ -455,8 +456,8 @@ function detectGatewayProviderAuthFailure(fields: ReturnType<typeof sessionError
   return null;
 }
 
-export const UNEXPECTED_STOP_TITLE = "The task stopped before it finished";
-const UNEXPECTED_STOP_DESCRIPTION = "Try again. Check any completed steps before continuing.";
+export const UNEXPECTED_STOP_TITLE = () => t("session.unexpected_stop_title");
+const UNEXPECTED_STOP_DESCRIPTION = () => t("session.unexpected_stop_description");
 
 export function looksLikeRawErrorText(text: string): boolean {
   return text.length > 200
@@ -492,12 +493,12 @@ type SessionErrorAction = { label: string; testId?: string } & (
 export function sessionErrorAction({ kind, gatewayAuthorization }: OpencodeSessionErrorPresentation): SessionErrorAction | null {
   switch (kind) {
     case "gateway-selection-required":
-      return { label: "Choose group and credential set", testId: "session-error-gateway-selection", target: "model" };
+      return { label: t("session.choose_group_and_credential_set"), testId: "session-error-gateway-selection", target: "model" };
     case "gateway-auth-required":
     case "provider-credentials":
     case "free-model-limit":
       return {
-        label: "Connect", testId: "session-error-gateway-connect", target: "connection",
+        label: t("composer.plus_connect"), testId: "session-error-gateway-connect", target: "connection",
         request: gatewayAuthorization ? { target: "gateway", action: "connect", authorization: gatewayAuthorization }
           : { target: "settings", action: "open", section: "providers" },
       };
@@ -513,7 +514,7 @@ export function sessionErrorAction({ kind, gatewayAuthorization }: OpencodeSessi
     case "sandbox-trial-ended":
     case "conversation-too-long":
     case "attachment-unsupported":
-      return { label: "Change model", target: "model" };
+      return { label: t("common.change_model"), target: "model" };
     default:
       return null;
   }
@@ -521,12 +522,12 @@ export function sessionErrorAction({ kind, gatewayAuthorization }: OpencodeSessi
 
 function withAttachmentRecoveryHint(text: string) {
   if (!text.includes("file part media type") || !text.includes("not supported")) return text;
-  return `${text}\nAn attached file in this conversation uses a format the model can't read. Revert the conversation to before the attachment was sent, or start a new session.`;
+  return `${text}\n${t("session.attached_file_format_not_readable")}`;
 }
 
 function withOpenAiTokenRefreshHint(text: string) {
   if (!/Token refresh failed:\s*401/i.test(text)) return text;
-  return "OpenAI couldn’t renew the ChatGPT sign-in for this worker. Retry once. If it happens again, reconnect OpenAI under AI Providers → OpenAI → Sign in with ChatGPT.";
+  return t("session.openai_couldnt_renew_the_chatgpt_sign_in");
 }
 
 function normalizeSessionError(text: string) {
@@ -632,13 +633,13 @@ function providerCredentialCopy(fields: ReturnType<typeof sessionErrorFields>) {
   const signals = evidence.filter((value): value is string => typeof value === "string" && value.length <= 256)
     .map((value) => value.trim().toLowerCase().replace(/[.!]$/, ""));
   if (signals.some((value) => ["token refresh failed: 401", "oauth token refresh failed", "oauth refresh failed"].includes(value))) {
-    return { signIn: true, title: "Your provider sign-in couldn’t be renewed", description: "Sign in to your provider again in model settings." };
+    return { signIn: true, title: t("session.your_provider_sign_in_couldnt_be_renewed"), description: t("session.sign_in_to_your_provider_again_in") };
   }
   if (signals.some((value) => ["api key expired", "api key has expired", "api_key_expired", "expired_api_key"].includes(value))) {
-    return { title: "Your API key has expired", description: "Replace your API key in model settings." };
+    return { title: t("session.your_api_key_has_expired"), description: t("session.replace_your_api_key_in_model_settings") };
   }
   if (signals.some((value) => ["invalid api key", "invalid_api_key", "api key is invalid"].includes(value))) {
-    return { title: "Your API key wasn’t accepted", description: "Check or replace your API key in model settings." };
+    return { title: t("session.your_api_key_wasnt_accepted"), description: t("session.check_or_replace_your_api_key_in") };
   }
   return null;
 }
@@ -658,16 +659,16 @@ export function isProviderCredentialRejection(error: unknown): boolean {
 
 function technicalErrorDetails(error: unknown, fallback: string, fields: ReturnType<typeof sessionErrorFields>) {
   const lines: string[] = [];
-  if (fields.name) lines.push(`Error type: ${fields.name}`);
-  if (fields.message) lines.push(`Message: ${fields.message}`);
-  if (fields.status !== null) lines.push(`Status: ${fields.status}`);
-  if (fields.provider) lines.push(`Provider: ${fields.provider}`);
-  if (fields.code) lines.push(`Code: ${fields.code}`);
-  if (fields.retries !== null) lines.push(`Retries: ${fields.retries}`);
+  if (fields.name) lines.push(t("session.error_type", { name: fields.name }));
+  if (fields.message) lines.push(t("common.message", { message: fields.message }));
+  if (fields.status !== null) lines.push(t("common.status_2", { status: fields.status }));
+  if (fields.provider) lines.push(t("common.provider", { provider: fields.provider }));
+  if (fields.code) lines.push(t("common.code", { code: fields.code }));
+  if (fields.retries !== null) lines.push(t("session.retries", { retries: fields.retries }));
   if (fields.responseBody && fields.responseBody !== fields.message) {
-    lines.push(`Response: ${normalizeErrorText(fields.responseBody, { cap: 500 }).display}`);
+    lines.push(t("session.response", { display: normalizeErrorText(fields.responseBody, { cap: 500 }).display }));
   }
-  if (fields.requestId) lines.push(`Request ID: ${fields.requestId}`);
+  if (fields.requestId) lines.push(t("session.request_id", { request_id: fields.requestId }));
   if (lines.length > 0) {
     return normalizeErrorText(lines.join("\n"), { cap: 1_500 }).display;
   }
@@ -677,7 +678,7 @@ function technicalErrorDetails(error: unknown, fallback: string, fields: ReturnT
 }
 
 export function presentOpencodeSessionError(
-  error: unknown, fallback = "Session failed", failedModel?: { providerID?: string | null; modelID?: string | null },
+  error: unknown, fallback = t("common.session_failed"), failedModel?: { providerID?: string | null; modelID?: string | null },
 ): OpencodeSessionErrorPresentation {
   const wall = autoAccessWallFromError(error);
   if (wall) {
@@ -707,13 +708,13 @@ export function presentOpencodeSessionError(
     : undefined;
   return {
     kind,
-    title: tooLarge ? "This request is too large for the model" : dailyLimit ? "This model’s daily limit has been reached" : openworkModelsLimit ? "Your workspace used its OpenWork Models allowance" : unexpected ? UNEXPECTED_STOP_TITLE : credentialCopy?.title ?? errorTitle(kind, fallbackTitle),
-    description: gatewayProviderAuth?.message ?? gatewayAuth?.message ?? (authorization ? "Select Connect to sign in, then retry." : credentialCopy?.description)
-      ?? (tooLarge ? "Try a shorter message, remove large attachments or choose another model." : null)
-      ?? (dailyLimit ? "Choose another model or wait for the daily limit to reset." : null)
-      ?? (gatewayUsageLimit?.providerLimit ? "Your limit for this provider is used up. Choose a model from another provider, or wait for it to reset." : null)
+    title: tooLarge ? t("session.this_request_is_too_large_for_the") : dailyLimit ? t("session.this_models_daily_limit_has_been_reached") : openworkModelsLimit ? t("session.your_workspace_used_its_openwork_models") : unexpected ? UNEXPECTED_STOP_TITLE() : credentialCopy?.title ?? errorTitle(kind, fallbackTitle),
+    description: gatewayProviderAuth?.message ?? gatewayAuth?.message ?? (authorization ? t("session.select_connect_to_sign_in_then_retry") : credentialCopy?.description)
+      ?? (tooLarge ? t("session.try_a_shorter_message_remove_large_attachments") : null)
+      ?? (dailyLimit ? t("session.choose_another_model_or_wait_for_the") : null)
+      ?? (gatewayUsageLimit?.providerLimit ? t("session.your_limit_for_this_provider_is_used") : null)
       ?? (kind === "config-invalid" ? describeOpencodeConfigError(error) ?? fields.message : null)
-      ?? (unexpected ? UNEXPECTED_STOP_DESCRIPTION : errorDescription(kind, gatewayAuth)),
+      ?? (unexpected ? UNEXPECTED_STOP_DESCRIPTION() : errorDescription(kind, gatewayAuth)),
     technicalDetails: kind === "gateway-selection-required" ? "Error code: gateway_selection_required\nStatus: 409" : gatewayAuth ? "Error code: openwork_auth_required\nStatus: 401" : technicalErrorDetails(error, fallback, fields),
     recoveryPrompt: allowsRecoveryPrompt(kind) ? interruptedTaskRecoveryPrompt : null,
     ...(gatewayAuth ? { connectUrl: null } : {}),
@@ -723,7 +724,7 @@ export function presentOpencodeSessionError(
   };
 }
 
-export function describeOpencodeSessionError(error: unknown, fallback = "Session failed") {
+export function describeOpencodeSessionError(error: unknown, fallback = t("common.session_failed")) {
   const presentation = presentOpencodeSessionError(error, fallback);
   return presentation.description
     ? `${presentation.title}\n${presentation.description}`
