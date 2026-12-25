@@ -266,16 +266,20 @@ export function formatRelativeTime(timestampMs: number) {
     return t("time.just_now");
   }
 
-  if (delta < 60_000) {
-    return t("time.seconds_ago", { count: Math.max(1, Math.round(delta / 1000)) });
+  // Pick the unit from the rounded count, so 59.6 seconds reads "1m ago" and not "60s ago".
+  const seconds = Math.max(1, Math.round(delta / 1000));
+  if (seconds < 60) {
+    return t("time.seconds_ago", { count: seconds });
   }
 
-  if (delta < 60 * 60_000) {
-    return t("time.minutes_ago", { count: Math.max(1, Math.round(delta / 60_000)) });
+  const minutes = Math.max(1, Math.round(delta / 60_000));
+  if (minutes < 60) {
+    return t("time.minutes_ago", { count: minutes });
   }
 
-  if (delta < 24 * 60 * 60_000) {
-    return t("time.hours_ago", { count: Math.max(1, Math.round(delta / (60 * 60_000))) });
+  const hours = Math.max(1, Math.round(delta / (60 * 60_000)));
+  if (hours < 24) {
+    return t("time.hours_ago", { count: hours });
   }
 
   return new Date(timestampMs).toLocaleDateString();
