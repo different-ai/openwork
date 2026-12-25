@@ -6,6 +6,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import test from "node:test"
 import { createSessionRunner } from "@openwork/remote-sessions"
 import { createDesktopAutomationRunner } from "../electron/automation-runner.mjs"
+import { renameWithRetry } from "../electron/rename-with-retry.mjs"
 import { createDesktopSessionAdapter } from "../electron/session-runner-adapter.mjs"
 import { createDesktopSessionJournal, desktopSessionRunnerPartition } from "../electron/session-runner-journal.mjs"
 import { assertV01879JournalShape, assertV01880JournalShape } from "../../../packages/remote-sessions/test/journal-compatibility.ts"
@@ -54,6 +55,22 @@ async function until(check, message) {
     await delay(5)
   }
 }
+
+test("replacing the journal waits for another program to let go of the file on Windows only", async () => {
+  const held = Object.assign(new Error("fixture file in use"), { code: "EPERM" })
+  const heldFor = (times) => {
+    const calls = []
+    return { calls, renameImpl: async (...paths) => { calls.push(paths); if (calls.length <= times) throw held } }
+  }
+  const windows = heldFor(3)
+  await renameWithRetry("temporary", "journal", { platform: "win32", ...windows })
+  assert.deepEqual(windows.calls, Array.from({ length: 4 }, () => ["temporary", "journal"]))
+  const posix = heldFor(3)
+  await assert.rejects(renameWithRetry("temporary", "journal", { platform: "linux", ...posix }), held)
+  assert.equal(posix.calls.length, 1)
+  const missing = Object.assign(new Error("fixture missing"), { code: "ENOENT" })
+  await assert.rejects(renameWithRetry("temporary", "journal", { platform: "win32", renameImpl: async () => { throw missing } }), missing)
+})
 
 test("a claimed Desktop schedule reports runtime and completion status independently", async t => {
   const lifecycle = []
