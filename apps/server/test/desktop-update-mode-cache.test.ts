@@ -13,20 +13,12 @@ import type { ServerConfig } from "../src/types.js";
 
 async function fixture() {
   const temp = await mkdtemp(join(tmpdir(), "desktop-update-mode-"));
-  // The server starts an engine on the OpenCode history it finds; keep it off the developer's own.
-  const previousDatabase = process.env.OPENCODE_DB;
-  process.env.OPENCODE_DB = join(temp, "opencode.db");
   const config: ServerConfig = {
     host: "127.0.0.1", port: 0, token: "test", hostToken: "test-host", configPath: join(temp, "server.json"),
     approval: { mode: "auto", timeoutMs: 1000 }, corsOrigins: [], workspaces: [], authorizedRoots: [],
     readOnly: false, startedAt: Date.now(), tokenSource: "generated", hostTokenSource: "generated", logFormat: "json", logRequests: false,
   };
-  const cleanup = async () => {
-    if (previousDatabase === undefined) delete process.env.OPENCODE_DB;
-    else process.env.OPENCODE_DB = previousDatabase;
-    await rm(temp, { recursive: true, force: true });
-  };
-  return { config, cleanup };
+  return { config, cleanup: () => rm(temp, { recursive: true, force: true }) };
 }
 
 test("policy survives restart and token rotation without granting an unverified session in-app updates", async () => {
