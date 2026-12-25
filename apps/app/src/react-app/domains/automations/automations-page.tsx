@@ -74,10 +74,11 @@ import {
   useAutomationSharingEnabled,
 } from "./use-automations"
 import { automationExecutionThreadRoute, automationExecutionIdentity, automationLocalSessionRoute } from "./automation-cloud-thread"
-import { automationRunConnectionFix, automationRunNotice, formatAutomationSchedule, formatAutomationTime, runStatusLabel } from "./automation-format"
+import { automationRunConnectionFix, formatAutomationSchedule, formatAutomationTime, runStatusLabel } from "./automation-format"
 import type { AutomationModelOption, AutomationProviderCatalog } from "./automation-model-options"
 import { describeAutomationModel } from "./automation-model-options"
 
+import { AutomationReceiptCard } from "./automation-receipt-card"
 import { AutomationRunDetails } from "./automation-run-details"
 import { automationRunMessages, showsAutomationExecutionTranscript } from "@/react-app/kernel/automation-run-messages"
 import { AutomationRunTranscript } from "@/react-app/design-system/automation-run-transcript"
@@ -405,7 +406,6 @@ export function AutomationsPage(props: {
     const pendingForAutomation = props.approvals?.pending.filter((approval) => approval.automationId === task.id)
     const pendingForRun = pendingForAutomation?.filter((approval) => approval.runId === selectedRunId)
     const selectedReceipt = receiptQuery.data?.run.id === selectedRunId && receiptQuery.data.run.automationId === task.id ? receiptQuery.data : undefined
-    const runNotice = selectedReceipt ? automationRunNotice(selectedReceipt.run) : null
     const connectionFix = selectedReceipt ? automationRunConnectionFix(selectedReceipt.run, selectedReceipt.events, readDenSettings().baseUrl) : null
     const receiptIsLoading = receiptQuery.isLoading || (receiptQuery.isFetching && !selectedReceipt)
     const threadMatches = !selectedThreadId || selectedReceipt?.run.executionThread?.id === selectedThreadId
@@ -546,6 +546,24 @@ export function AutomationsPage(props: {
         </Alert>
       ) : null}
     </>
+    const runApprovals = selectedReceipt && selectedRunId && !receiptIsLoading && threadMatches
+      ? props.approvals?.renderForRun({ automationId: task.id, selectedRunId, placement: { runId: selectedRunId, executionTarget: selectedReceipt.run.executionTarget }, onOpenRun: selectRun })
+      : null
+    const runDetails = selectedReceipt ? (
+      <AutomationRunDetails
+        key={selectedRunId}
+        events={selectedReceipt.events.filter(({ type }) => type !== "user")}
+        pending={pendingForRun}
+        result={transcriptMessages.length > 0 && selectedReceipt.run.status === "succeeded" && runResultData(selectedReceipt.run.resultSummary) === null
+          ? null : selectedReceipt.run.resultSummary}
+        transcript={transcriptMessages.length > 0 ? <AutomationRunTranscript
+          scope={JSON.stringify([readDenSettings().baseUrl, organizationId, denAuth.verifiedIdentity?.principalId, selectedReceipt.run.executionThread?.id ?? selectedRunId])}
+          messages={transcriptMessages}
+          running={ACTIVE_RUN_STATUSES.has(selectedReceipt.run.status)}
+          waiting={Boolean(pendingForRun?.length)}
+        /> : undefined}
+      />
+    ) : null
     const receipt = <>
       {!selectedRunId ? null : receiptIsLoading ? (
         <Skeleton className="h-48 rounded-xl" />
@@ -555,12 +573,14 @@ export function AutomationsPage(props: {
         <Alert variant="warning"><AlertCircle /><AlertDescription>{t("automations.this_cloud_thread_no_longer_matches_the")}</AlertDescription></Alert>
       ) : (
         <div className="space-y-4">
+          <AutomationReceiptCard key={selectedRunId} receipt={selectedReceipt} connectionFix={connectionFix} openLink={(url) => platform.openLink(url)}>
+            {runDetails}
+          </AutomationReceiptCard>
           {receiptQuery.isRefetchError && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <p role="status">{t("automations.couldnt_refresh_this_run_showing_the_last")}</p>
             <Button size="xs" variant="ghost" disabled={receiptQuery.isFetching} onClick={() => void receiptQuery.refetch()}>{t("common.try_again")}</Button>
           </div>}
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant={onboardingImprovement ? "outline" : runVariant(selectedReceipt.run.status)}>{runStatusLabel(selectedReceipt.run)}</Badge>
             {selectedReceipt.run.executionThread ? (
               <Badge variant="outline"><ExecutionIcon run={selectedReceipt.run} />{automationExecutionIdentity(selectedReceipt.run.executionThread).label}</Badge>
             ) : selectedReceipt.run.status === "queued" ? (
@@ -580,40 +600,7 @@ export function AutomationsPage(props: {
               </Button>
             ) : null}
           </div>
-          {runNotice ? (
-            <Alert variant={runNotice.variant} data-automation-run-notice={selectedReceipt.run.id} data-variant={runNotice.variant}>
-              <AlertCircle />
-              <AlertTitle>{runNotice.title}</AlertTitle>
-              <AlertDescription>
-                <p>{runNotice.message}</p>
-                {connectionFix ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="mt-2"
-                    data-automation-connection-fix={selectedReceipt.run.id}
-                    onClick={() => platform.openLink(connectionFix.url)}
-                  >{connectionFix.label}</Button>
-                ) : null}
-              </AlertDescription>
-            </Alert>
-          ) : null}
-          <AutomationRunDetails
-            key={selectedRunId}
-            events={selectedReceipt.events}
-            pending={pendingForRun}
-            result={transcriptMessages.length > 0 && selectedReceipt.run.status === "succeeded" && runResultData(selectedReceipt.run.resultSummary) === null
-              ? null : selectedReceipt.run.resultSummary}
-            transcript={transcriptMessages.length > 0 ? <AutomationRunTranscript
-              scope={JSON.stringify([readDenSettings().baseUrl, organizationId, denAuth.verifiedIdentity?.principalId, selectedReceipt.run.executionThread?.id ?? selectedRunId])}
-              messages={transcriptMessages}
-              running={ACTIVE_RUN_STATUSES.has(selectedReceipt.run.status)}
-              waiting={Boolean(pendingForRun?.length)}
-            /> : undefined}
-          >
-            {props.approvals?.renderForRun({ automationId: task.id, selectedRunId, placement: { runId: selectedRunId, executionTarget: selectedReceipt.run.executionTarget }, onOpenRun: selectRun })}
-          </AutomationRunDetails>
+          {runApprovals}
         </div>
       )}
     </>

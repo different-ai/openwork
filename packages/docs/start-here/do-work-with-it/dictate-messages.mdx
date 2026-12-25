@@ -1,0 +1,60 @@
+---
+title: "Dictate messages"
+sidebarTitle: "Dictate messages"
+description: "Speak a message instead of typing it in the OpenWork desktop app, set a dictation shortcut, and see where your speech is transcribed."
+keywords: ["dictation", "dictate", "voice", "microphone", "speech to text", "push to talk", "hold to dictate", "talk to OpenWork"]
+---
+
+Click the microphone in the message box and speak. Your words appear in the message box, where you can edit them before you send.
+
+Dictation works in the desktop app on macOS and Windows.
+
+## Dictate a message
+
+1. Click the microphone (**Dictate message**) next to the send button.
+2. The first time, allow OpenWork to use the microphone. On a Mac, also allow speech recognition.
+3. Speak. Your words go in where your cursor is.
+4. Click **Stop dictation** and check the text, then send it.
+
+On a Mac, you can also press **Enter** or click send while you're still talking. OpenWork finishes the last words, then sends the message once.
+
+<Frame>
+  ![The message box during dictation on a Mac, with the discard button, sound levels, the stop button and send](/images/dictation-recording.png)
+</Frame>
+
+On a Mac, click **Discard dictation** (the X) to throw away what you said and get your earlier draft back. Press **Escape** to stop and keep the words already in the message box.
+
+## Set a shortcut
+
+Open **Settings › Keyboard shortcuts**. Under **Actions**, click **Set key** for either one:
+
+- **Start or stop dictation**: press once to start and again to stop.
+- **Hold to dictate**: hold the key while you talk and let go to stop. The text stays in the message box until you send it.
+
+For **Hold to dictate**, you can use a single key: **Right ⌥** works well on a Mac, and **Right Ctrl** on Windows.
+
+<Note>
+On a self-hosted deployment, **Hold to dictate** shows only if your administrator turned it on.
+</Note>
+
+## Where your speech goes
+
+| Your computer | Where speech becomes text |
+| --- | --- |
+| Mac | On your Mac. OpenWork doesn't save or upload the audio. |
+| Windows | Windows online speech recognition. |
+
+On macOS 26 or later, your Mac may download a speech model for your language the first time. That download needs an internet connection.
+
+The text is sent to your AI model only when you send the message, as if you had typed it.
+
+## If it doesn't work
+
+- **Nothing happens on a Mac.** In **System Settings › Privacy & Security**, check that OpenWork is on under both **Microphone** and **Speech Recognition**.
+- **Nothing happens on Windows.** In **Settings › Privacy & security**, check **Microphone** and **Speech**. Online speech recognition has to be on.
+- **It writes the wrong language.** Dictation follows your computer's preferred language, not the language of the OpenWork app.
+
+## Related
+
+- [Keyboard shortcuts](/start-here/do-work-with-it/keyboard-shortcuts)
+- [Change the app language](/start-here/missing-languages)

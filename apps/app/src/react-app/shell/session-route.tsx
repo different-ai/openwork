@@ -1,3 +1,4 @@
+import { focusPromptSoon } from "../domains/session/surface/composer/prompt-focus";
 import { toggleWorkbenchArchive } from "@/react-app/domains/session/chat/workbench-archive-shortcut";
 /** @jsxImportSource react */
 import { cloudMcpModelContext } from "@/react-app/domains/connections/cloud-mcp-model-context";
@@ -134,6 +135,7 @@ import type { ActivityResource } from "@/react-app/kernel/activity-types";
 import { encodeConnectSkillToken } from "@/react-app/domains/session/surface/composer/connect-skill-token";
 import { TextComposer } from "@/react-app/domains/session/surface/composer/text-composer";
 import { AutomationsPage } from "@/react-app/domains/automations/automations-page";
+import { AUTOMATION_CHAT_CARDS } from "@/react-app/domains/automations/automation-chat-extension";
 import { useDesktopRunSessions } from "@/react-app/domains/automations/use-desktop-run-sessions";
 import { useAutomationsDenContext } from "@/react-app/domains/automations/use-automations";
 import { agentPromptNoteParts } from "@/react-app/domains/agents/agent-prompt-note";
@@ -430,12 +432,6 @@ function providerListModelEntitlementOptions(
 
 function taskCreateUnavailableToastId(workspaceId: string) {
   return `opencode-unavailable:${workspaceId}`;
-}
-
-function focusPromptSoon() {
-  if (typeof window === "undefined") return;
-  const focus = () => window.dispatchEvent(new Event("openwork:focusPrompt"));
-  [0, 80, 240, 600].forEach((delay) => window.setTimeout(focus, delay));
 }
 
 const EVAL_UNAVAILABLE_PROVIDER_ID = "eval-unavailable-provider";
@@ -3215,6 +3211,7 @@ export function SessionRoute() {
   ), [agentsDen.client, agentsDen.ready, cloudCodingEnabled, cloudCodingWeb, personalAgentsScope]);
   const sessionExtensions = useMemo(() => ({
     ...agentExtensions,
+    automationCards: AUTOMATION_CHAT_CARDS,
     connectionAuthentication: cloudCodingSlots.authentication,
     renderChatApprovalDock: approvalsScope ? (completedAt: number, active: boolean, onContinue?: () => void | Promise<void>) => <>
       <ChatApprovalDock scope={approvalsScope} completedAt={completedAt} onAllowed={active ? onContinue : undefined} />

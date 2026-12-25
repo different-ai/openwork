@@ -616,7 +616,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const [renameWorkspaceBusy, setRenameWorkspaceBusy] = useState(false);
   const [autoCompactContext, setAutoCompactContext] = useState(true);
   const [autoCompactContextBusy, setAutoCompactContextBusy] = useState(false);
-  const [autoCompactContextLoaded, setAutoCompactContextLoaded] = useState(false);
+  const [autoCompactContextEditable, setAutoCompactContextEditable] = useState(false);
   const [localProviderBusy, setLocalProviderBusy] = useState(false);
   const [localProviderStatus, setLocalProviderStatus] = useState<string | null>(null);
   const [localProviderError, setLocalProviderError] = useState<string | null>(null);
@@ -1835,30 +1835,27 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     };
   }, [refreshRouteState, discoveryRetry]);
 
+  const compactionWorkspaceId = runtimeWorkspaceId?.trim() || selectedWorkspaceId;
   useEffect(() => {
-    if (!openworkClient || !selectedWorkspaceId) return;
-    const workspaceId = routeStateRef.current.runtimeWorkspaceId?.trim() || selectedWorkspaceId;
+    setAutoCompactContextEditable(false);
+    if (!openworkClient || !compactionWorkspaceId) return;
     let cancelled = false;
     (async () => {
       try {
-        const config = await openworkClient.getConfig(workspaceId);
+        const config = await openworkClient.getConfig(compactionWorkspaceId);
         if (cancelled) return;
-        const compaction = config.opencode?.compaction;
-        const auto = compaction && typeof compaction === "object" && "auto" in compaction
-          ? (compaction as { auto?: boolean }).auto
-          : undefined;
-        setAutoCompactContext(auto !== false);
-        setAutoCompactContextLoaded(true);
+        setAutoCompactContext(config.autoCompactDefault ?? true);
+        setAutoCompactContextEditable(typeof config.autoCompactDefault === "boolean" && !config.autoCompactManaged);
       } catch {
-        if (!cancelled) setAutoCompactContextLoaded(true);
+        if (!cancelled) setAutoCompactContextEditable(false);
       }
     })();
     return () => { cancelled = true; };
-  }, [openworkClient, selectedWorkspaceId]);
+  }, [openworkClient, compactionWorkspaceId]);
 
   const toggleAutoCompactContext = useCallback(async () => {
-    if (autoCompactContextBusy) return;
-    const workspaceId = routeStateRef.current.runtimeWorkspaceId?.trim() || selectedWorkspaceId;
+    if (autoCompactContextBusy || !autoCompactContextEditable) return;
+    const workspaceId = compactionWorkspaceId;
     if (!openworkClient || !workspaceId) return;
     const next = !autoCompactContext;
     setAutoCompactContext(next);
@@ -1872,12 +1869,13 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         name: "opencode.json",
         action: "updated",
       });
-    } catch {
+    } catch (error) {
       setAutoCompactContext(!next);
+      toast.error(describeRouteError(error));
     } finally {
       setAutoCompactContextBusy(false);
     }
-  }, [autoCompactContext, autoCompactContextBusy, openworkClient, reloadCoordinator, selectedWorkspaceId]);
+  }, [autoCompactContext, autoCompactContextBusy, autoCompactContextEditable, openworkClient, reloadCoordinator, compactionWorkspaceId]);
 
   useEffect(() => {
     openworkServerStore.start();
@@ -2584,7 +2582,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
               local.setPrefs((previous) => ({ ...previous, showThinking: !previous.showThinking }));
             }}
             autoCompactContext={autoCompactContext}
-            autoCompactContextBusy={autoCompactContextBusy}
+            autoCompactContextBusy={autoCompactContextBusy || !autoCompactContextEditable}
             onToggleAutoCompactContext={toggleAutoCompactContext}
             analyticsEnabled={local.prefs.analyticsEnabled}
             onToggleAnalytics={() => {

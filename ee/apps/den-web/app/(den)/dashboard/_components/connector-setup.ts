@@ -9,7 +9,7 @@ import type { DiscoveryCheck } from "./connector-discovery-stream";
 import { type ConnectorSignInMethod, connectorSignInMethod, oauthClientSecretRequired, oauthRequestFieldsForTarget } from "./connector-sign-in-method";
 import { libraryQueryKeys } from "./library-data";
 import { credentialModeForAuth, personalApiKeyStatus, usesMemberApiKey } from "./member-api-key";
-import { pollMcpAuthorization } from "./mcp-account-authorization-state";
+import { hasFreshMcpAuthorization, pollMcpAuthorization } from "./mcp-account-authorization-state";
 import { navigateMcpAuthorization, openMcpAuthorizationTab, showMcpAuthorizationFailure, watchMcpAuthorization } from "./mcp-authorization-url";
 import {
   apiKeyAuthSchemeInput,
@@ -140,7 +140,8 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
   const [probeHeaders, setProbeHeaders] = useState<ConnectorRoute["requestHeaders"] | undefined>();
   const routeHeaders = route?.requestHeaders ?? probeHeaders;
   const requestHeaders = useMemo(() => routeHeaders ?? [], [routeHeaders]);
-  const signedIn = Boolean(connection && (connection.authType === "none" || connectorAccountReady(connection)));
+  const signedIn = Boolean(connection && (connection.authType === "none" || (connectorAccountReady(connection)
+    && (connection.authType !== "oauth" || signIn.kind === "idle"))));
   const apiKeyConfigured = connection?.authType === "apikey";
   const usesIndividualKeys = Boolean(connection && usesMemberApiKey(connection));
   const tools = useMcpConnectionTools(connectionId ?? "", signedIn && !usesIndividualKeys);
@@ -329,11 +330,15 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
         ...(reviewed ? reviewedOAuthFields(reviewed) : {}),
       }, active);
       if (!active()) { tab?.close(); return; }
+      const previousConnectedAt = (await usable.refetch({ throwOnError: true })).data
+        ?.find((entry) => entry.id === id)?.connectedAt ?? null;
+      if (!active()) { tab?.close(); return; }
       const result = await startOAuth.mutateAsync(id);
       if (!active()) { tab?.close(); return; }
       if (result.status === "connected") {
         tab?.close();
         await usable.refetch();
+        if (active()) setSignIn({ kind: "idle" });
         return;
       }
       if (!result.authorizeUrl) throw new Error(`${target.name} did not send a sign-in page.`);
@@ -347,7 +352,7 @@ export function useConnectorSetup({ target, initialConnectionId, onConnectionCre
           authorizationWindow: openedTab,
           readConnected: async () => {
             const current = (await usable.refetch()).data?.find((entry) => entry.id === pollId);
-            return Boolean(current && connectorAccountReady(current));
+            return Boolean(current && hasFreshMcpAuthorization(current, previousConnectedAt) && connectorAccountReady(current));
           },
           startedAt,
           timeoutMs: POLL_TIMEOUT_MS,
@@ -598,13 +603,16 @@ export function useMemberSignIn() {
     let tab: Window | null = null;
     try {
       tab = openMcpAuthorizationTab({ connectionId: item.id, connectionName: item.name });
+      const previousConnectedAt = (await usable.refetch({ throwOnError: true })).data
+        ?.find((entry) => entry.id === item.id)?.connectedAt ?? null;
       const result = await startOAuth.mutateAsync(item.id);
-      if (result.status === "connected" || !result.authorizeUrl) {
+      if (result.status === "connected") {
         tab?.close();
         setPendingId(null);
         await refresh();
         return;
       }
+      if (!result.authorizeUrl) throw new Error(`${item.name} did not send a sign-in page.`);
       navigateMcpAuthorization(tab, result.authorizeUrl);
       const openedTab = tab;
       const startedAt = Date.now();
@@ -613,7 +621,7 @@ export function useMemberSignIn() {
           authorizationWindow: openedTab,
           readConnected: async () => {
             const status = (await usable.refetch()).data?.find(entry => entry.id === item.id);
-            return Boolean(status && connectorAccountReady(status));
+            return Boolean(status && hasFreshMcpAuthorization(status, previousConnectedAt) && connectorAccountReady(status));
           },
           startedAt,
           timeoutMs: POLL_TIMEOUT_MS,

@@ -477,6 +477,7 @@ export type DenExternalMcpConnection = {
   connected: boolean;
   connectedAt: string | null;
   connectedForMe: boolean;
+  reauthorizeSupported?: boolean;
   needsReconnect?: boolean;
   issuerReviewRequired?: boolean;
   reconnectActionOwner?: "member" | "organization_admin" | null;
@@ -2193,6 +2194,7 @@ function parseDenExternalMcpConnection(value: unknown): DenExternalMcpConnection
     connected: value.connected === true,
     connectedAt: typeof value.connectedAt === "string" ? value.connectedAt : null,
     connectedForMe: value.connectedForMe === true,
+    reauthorizeSupported: value.reauthorizeSupported === true,
     ...(typeof value.needsReconnect === "boolean" ? { needsReconnect: value.needsReconnect } : {}),
     ...(typeof value.issuerReviewRequired === "boolean" ? { issuerReviewRequired: value.issuerReviewRequired } : {}),
     ...(value.reconnectActionOwner === "member" || value.reconnectActionOwner === "organization_admin" || value.reconnectActionOwner === null

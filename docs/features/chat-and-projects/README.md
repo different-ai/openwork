@@ -2,22 +2,33 @@
 
 `chatAndProjects` is off by default. Enable it for a test organization or deployment through the feature registry. The preview requires a local workspace-capable runtime. Gateway sessions keep their existing navigation.
 
-Existing profiles can preview the change in the sidebar, choose **Not now**, or switch in **Settings → Appearance**. A new desktop install with a newly created, app-managed chat folder starts in Projects when eligible. A folder name alone never identifies that folder. Restored and previously configured profiles keep Classic until they opt in.
+Existing profiles keep Classic until they opt in. **Preview switch** shows the connected folders and their groups. Choose **Keep classic** to dismiss the offer or **Switch to Projects** to try it. You can change this later in **Settings → Appearance**. A new desktop install with a newly created, app-managed chat folder starts in Projects when eligible. A folder name alone never identifies that folder.
 
-**New chat** and the keyboard and palette actions use the dedicated OpenWork Chat workspace. This is a real directory with the usual runtime permissions. A missing or ambiguous location blocks the shortcut. **By folder** opens existing folder histories and lets desktop users connect another folder.
+## Finding your work
 
-**Projects** give a chat an optional home. **Move to project** changes that assignment. Owned side chats follow their main chat's project. Opening a project shows its chats and a scoped composer.
+When you switch from Classic, every workspace appears once in **Projects** with its original folder, name, order, chats and drafts. If you already use Projects, you see the same flat list on update. There is no second switch. Open a project to see its history, including chats outside sections.
 
-**Groups** are personal lists. Use **Groups → +** or **Add to group** to collect chats across projects and folders. A chat can appear in several groups. For example, "This week" can link a launch plan, a workshop chat from Events, and a standalone lunch chat. Opening a linked side chat opens its original pane. Editing or removing the list leaves the chats, project assignments, drafts and permissions intact.
+**New project** works without connecting a folder. A chat-only project keeps its own identity even if a connected project has the same name. On desktop, **Connect a folder** adds a project for that folder. **New chat**, its keyboard shortcut and the command palette still use OpenWork Chat. A missing or ambiguous chat home blocks the shortcut.
 
-Select a group name to expand it. Hover over the name to see its folder, or use **…** to edit the group. Original assignments stay in the folder; extra links and new lists are saved locally for this profile and organization. Archived or unavailable chats are omitted until they return. Switching to Classic hides these lists and preserves them for the next switch back.
+## Sections across projects
 
-[Groups in the sidebar](groups.png) · [Choose chats across projects and folders](group-editor.png)
+A section appears once in **Sections**. When North and South both have a group named Sales, open **Sales** to see chats from both projects. Each chat shows its project and opens in its original location. A linked side chat reopens in its original pane.
 
-The filter beside **Recent chats** opens one menu. **New group** comes first. Checkmarks show the current sort order and scheduled chat visibility.
+- Names match regardless of capitalization or surrounding spaces. **Sales** and **Enterprise Sales** stay separate. A chat appears only once even if several links point to it.
+- New assignments appear automatically. If South renames Sales to Deals, its assigned chats appear under Deals. North keeps Sales. In the section editor, use the menu beside a project to manage only its original group.
+- **Move to project section** changes the original assignment within that project, including in Classic. For chat-only projects, **Move to project** changes the project assignment. Owned side chats follow their main chat.
+- **Add to section** links a chat without moving it. **Sections → +** creates a personal list. Personal lists with a matching name also contribute to the same row. Removing a personal list preserves the original chats and groups. **Undo** restores the list.
+
+Personal lists and direct links are saved on this device for the current profile and organization. Unavailable or archived chats stay hidden until they return. Switching to Classic hides the lists and keeps them for the next switch back.
+
+[Projects and sections](groups.png) · [Manage Sales across projects](group-editor.png)
+
+## Recent chats
+
+The filter beside **Recent chats** opens one menu. **New section** comes first. Checkmarks show the current sort order and scheduled chat visibility.
 
 - **Sort by** last activity, date created or name. Last activity uses the latest work in the main chat or its side chats, even while collapsed. Date created uses the main chat's creation date.
-- **Scheduled** runs can appear alongside other chats, in a collapsible section, or stay hidden from Recent chats. The separate section shows just the run names. Hiding runs keeps group links and pins available and does not pause any automation.
+- **Scheduled** runs can appear alongside other chats, in a collapsible section, or stay hidden from Recent chats. The separate section shows just the run names. Hiding runs keeps section links and pins available and does not pause any automation.
 
 Both choices are saved on this device for the current profile and organization.
 
@@ -25,9 +36,9 @@ Both choices are saved on this device for the current profile and organization.
 
 **Add folder** in the composer reviews files before attaching copies to the message. It does not connect a live folder or change permissions. Copies use the existing attachment storage in the destination workspace. Project membership is not a filesystem boundary.
 
-**Rollback:** use Undo, choose **Use classic sidebar** in Appearance, or turn the flag off. Classic retains its previous Feed or Workspaces selection. The chat workspace and its groups remain accessible. Switching layouts does not move conversations, change their URLs, or rewrite draft keys.
+To switch back, use **Undo**, choose **Use classic sidebar** in Appearance, or turn the flag off. Classic retains its previous Feed or Workspaces selection. The chat workspace and its groups remain accessible. Switching layouts does not move conversations, change their URLs, or rewrite draft keys.
 
-[Preview for existing users](preview.png) · [Independent side chat drafts](projects.png) · [By folder](folder.png) · [Review folder copies](files.png)
+[Preview for existing users](preview.png) · [Independent side chat drafts](projects.png) · [Connected project](folder.png) · [Review folder copies](files.png)
 
 In Recent chats, use the chevron after a title to show or hide indented side chats without opening the parent. Hold Command (macOS) or Control (Windows/Linux) to reveal shortcut keycaps in the same column on every row. The keycap temporarily covers Archive and More. The chevron and working indicators stay visible.
 
@@ -40,4 +51,6 @@ The [main chat and its side chat](recent-selected.png) share the same full-width
 | Working | ![Crowded indicators](working-before.png) | ![Main and side chat indicators](working.png) |
 | Shortcuts | ![Bare numbers beside titles](shortcuts-before.png) | ![Aligned shortcuts with activity visible](shortcuts.png) |
 
-**Verify:** compare flag off and on with the same profile. Test a fresh launch, a restored profile and a same-named user folder. Create a project, find a connected folder, switch between drafts, try a removed group, expand a side chat, then switch back. Check that restricted profiles cannot connect a new directory.
+## Verification
+
+Check the same profile with the flag off and on. Try a fresh launch, a restored Classic profile and a saved Projects profile. Verify that the existing folders appear immediately in Projects and that similarly named projects remain distinct. Open Sales across two projects, add a chat, rename just one source and check both histories. Check a linked side chat, a saved draft and rollback to Classic. Verify that restricted profiles cannot connect another directory.

@@ -112,17 +112,25 @@ test("Cloud graduations stay on without deployment, organization or member contr
   }
 })
 
-test("the public feature read that desktops poll writes no audit row, while other public reads still do", async () => {
+test("public feature and version polls write no audit rows, while other public reads still do", async () => {
   const audited = async () => {
     const rows = await db.$primary.select({ route: PlatformAuditEventTable.route }).from(PlatformAuditEventTable)
-      .where(inArray(PlatformAuditEventTable.route, ["/v1/features", "/v1/auth/bootstrap/status"]))
-    return { features: rows.filter((row) => row.route === "/v1/features").length, bootstrap: rows.filter((row) => row.route === "/v1/auth/bootstrap/status").length }
+      .where(inArray(PlatformAuditEventTable.route, ["/v1/features", "/v1/app-version", "/v1/auth/bootstrap/status"]))
+    return {
+      features: rows.filter((row) => row.route === "/v1/features").length,
+      versions: rows.filter((row) => row.route === "/v1/app-version").length,
+      bootstrap: rows.filter((row) => row.route === "/v1/auth/bootstrap/status").length,
+    }
   }
   const before = await audited()
-  for (let poll = 0; poll < 3; poll++) assert.equal((await den.request(null, "GET", "/v1/features")).status, 200)
+  for (let poll = 0; poll < 3; poll++) {
+    assert.equal((await den.request(null, "GET", "/v1/features")).status, 200)
+    assert.equal((await den.request(null, "GET", "/v1/app-version")).status, 200)
+  }
   assert.equal((await den.request(null, "GET", "/v1/auth/bootstrap/status")).status, 200)
   const afterReads = await audited()
   assert.equal(afterReads.features, 0)
+  assert.equal(afterReads.versions, 0)
   assert.equal(afterReads.bootstrap, before.bootstrap + 1)
 })
 

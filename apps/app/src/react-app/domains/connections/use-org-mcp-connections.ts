@@ -225,9 +225,6 @@ export function useOrgMcpConnections() {
     }
 
     const previous = connectionsRef.current.find((entry) => entry.id === connectionId);
-    const previousConnectedAt = previous?.connectedAt ?? null;
-    const attempt = { startedAt: Date.now(), previousCheckedAt: previous?.readiness?.checkedAt ?? null };
-
     stopPolling();
     const pollScope: OrgMcpPollScope = {
       generation: pollGenerationRef.current,
@@ -274,14 +271,23 @@ export function useOrgMcpConnections() {
     setConnectFailure(null);
     try {
       const client = createDenClient({ baseUrl: settings.baseUrl, token });
-      if (options?.forceFreshAuthorization === true && previous?.connectedForMe) {
-        await disconnectMemberAccount(client, orgId, previous);
+      const baseline = (await client.listMcpConnections(orgId, "usable")).find((entry) => entry.id === connectionId);
+      if (!isActionScopeCurrent(pollScope) || (options?.onReady && !options.onReady.isCurrent())) {
+        if (isActionScopeCurrent(pollScope)) setConnectingId(null);
+        return;
+      }
+      const previousConnectedAt = baseline?.connectedAt ?? null;
+      const attempt = { startedAt: Date.now(), previousCheckedAt: baseline?.readiness?.checkedAt ?? null };
+      const legacyReconnect = options?.forceFreshAuthorization === true
+        && baseline?.credentialMode === "per_member" && baseline.connectedForMe && baseline.reauthorizeSupported !== true;
+      if (legacyReconnect) {
+        await disconnectMemberAccount(client, orgId, baseline);
         if (!isActionScopeCurrent(pollScope)) return;
       }
       const result = await client.startMcpConnectionConnect(orgId, connectionId);
       if (!isActionScopeCurrent(pollScope)) return;
       if (result.status === "connected") {
-        if (!previous?.connectedForMe || options?.forceFreshAuthorization) featureAnalytics.connectionSignInSucceeded({ connector_kind: "custom" });
+        if (!baseline?.connectedForMe) featureAnalytics.connectionSignInSucceeded({ connector_kind: "custom" });
         const refreshed = await refresh(pollScope);
         if (!isActionScopeCurrent(pollScope)) return;
         setConnectingId(null);

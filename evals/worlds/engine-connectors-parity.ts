@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Place, Seed } from "@openwork/env";
-import type { MockAgentToolStep } from "@openwork/labs";
+import type { MockAgentToolStep, MockMcpHandle } from "@openwork/labs";
 import { engineParity } from "./engine-parity.ts";
 import { parityRecord } from "./engine-gateway-parity.ts";
 
@@ -102,7 +102,11 @@ export async function engineConnectorsParity(seed: Seed, context: { place: Place
  * finds it and tries to use it: v1 as two direct calls, v2 inside one Code Mode
  * `execute`. Den answers with the real `needs_connection` status either way.
  */
-export async function engineConnectorNeedsSignIn(seed: Seed, context: { place: Place }) {
+export async function engineConnectorNeedsSignIn(
+  seed: Seed,
+  context: { place: Place },
+  options: { resourceUrl?: (mock: MockMcpHandle) => Promise<string> } = {},
+) {
   await using setup = new AsyncDisposableStack();
   const den = await seed.den({ org: { name: "Connector sign-in" }, mocks: {
     notion: seed.mock({ tools: [
@@ -116,7 +120,8 @@ export async function engineConnectorNeedsSignIn(seed: Seed, context: { place: P
     VITE_DEN_BASE_URL: den.ref.webUrl, VITE_DEN_API_BASE_URL: "/api/den",
   } }));
   await seed.signIn(base.app, den.admin, "Notion member");
-  await seed.orgConnection(den.admin, { name: "Notion", url: den.mocks.notion.mcpUrl, authType: "oauth", credentialMode: "per_member", access: { orgWide: true } });
+  const resourceUrl = await options.resourceUrl?.(den.mocks.notion) ?? den.mocks.notion.mcpUrl;
+  await seed.orgConnection(den.admin, { name: "Notion", url: resourceUrl, authType: "oauth", credentialMode: "per_member", access: { orgWide: true } });
   const org = await seed.api(den.admin, "/v1/org");
   const orgId = parityRecord(parityRecord(org.body).organization).id;
   if (typeof orgId !== "string") throw new Error("Missing connector organization");

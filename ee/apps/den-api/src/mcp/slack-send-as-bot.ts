@@ -135,7 +135,7 @@ export type SlackSendAsBotLimitStore = {
 }
 
 export type SlackSendAsBotDeps = {
-  resolveMember: (input: { organizationId: string; userId: string }) => Promise<WorkbotDirectMessageTarget>
+  resolveMember: (input: { organizationId: string; userId: string; teamId?: string }) => Promise<WorkbotDirectMessageTarget>
   sendDirect: (member: WorkbotSlackMember, message: { text: string; threadTs?: string; rich?: readonly SlackOutgoingMessage[] }) => Promise<WorkbotDirectMessageResult>
   postChannel: (member: WorkbotSlackMember, message: Parameters<typeof postWorkbotChannelMessage>[1]) => Promise<WorkbotChannelPostResult>
   choicesAnswered: (member: WorkbotSlackMember) => Promise<boolean>
@@ -332,7 +332,11 @@ export async function executeSlackSendAsBot(
   const destination = destinationFor(parsed.data)
   if (typeof destination === "string") return refusal("invalid_target", destination)
 
-  const member = await deps.resolveMember({ organizationId: input.organizationId, userId: input.userId })
+  const member = await deps.resolveMember({
+    organizationId: input.organizationId,
+    userId: input.userId,
+    ...(input.approvedChannel ? { teamId: input.approvedChannel.teamId } : {}),
+  })
   if (!member.ok) return sendFailure(member)
 
   if (input.approvedChannel && (destination.target !== "channel"

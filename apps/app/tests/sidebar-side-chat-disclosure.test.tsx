@@ -491,3 +491,57 @@ test("sidebar intent waits for dwell, skips scrolling and selection, and hands a
     container.remove();
   }
 });
+
+test("a matched section opens each chat in its own project and a linked side chat in its original pane", async () => {
+  const { createRoot } = await import("react-dom/client");
+  const { SidebarContext } = await import("../src/react-app/domains/session/sidebar/app-sidebar-provider");
+  const { SidebarProvider } = await import("../src/components/ui/sidebar");
+  const { ChatGroupsSection, useChatSections } = await import("../src/react-app/domains/session/sidebar/chat-groups-section");
+  const { buildParentSideChatIndex } = await import("../src/react-app/domains/session/sidebar/parent-side-chats");
+  const { sessionSelectionKey } = await import("../src/react-app/domains/session/sidebar/session-selection-store");
+  const inventory = ["North", "South"].map(name => ({
+    workspace: { id: name, name, path: "/" + name, workspaceType: "local" as const, preset: "starter" },
+    sessions: [
+      { id: "same", title: name + " quote" },
+      { id: "side", title: "Review", openworkSessionLink: { kind: "side" as const, owned: true, parentID: "same" } },
+    ],
+    status: "ready" as const,
+  }));
+  const groups = Object.fromEntries(inventory.map(({ workspace }) => [workspace.id, {
+    groups: [{ id: "sales", label: "Sales" }], assignments: { same: "sales" },
+  }]));
+  const controls = { scope: "sidebar-test", targets: null, select: noop };
+  const key = "openwork.chat-groups.v1:" + controls.scope;
+  const links = ["same", "side"].map(sessionId => sessionSelectionKey({ workspaceId: "South", sessionId }));
+  const saved = JSON.stringify([{ id: "mine", label: "Sales", links }]);
+  localStorage.setItem(key, saved);
+  const open = mock(noop);
+  const pane = mock(noop);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  function Sections() {
+    const index = useChatSections(controls.scope, inventory, groups, undefined, buildParentSideChatIndex(inventory, { groups }));
+    return <ChatGroupsSection controls={controls} index={index} editor={null} setEditor={noop} renderActions={() => null} />;
+  }
+  try {
+    await act(async () => root.render(<SidebarContext.Provider value={{
+      ...createSidebarContext("macos", open), projects: true, sideChatDisclosure: {
+        childrenOf: () => [], isExpanded: () => false, toggle: noop, openPanes: new Map(), onOpen: pane, onOpenAsMain: noop,
+      },
+    }}><SidebarProvider><Sections /></SidebarProvider></SidebarContext.Provider>));
+    const labels = [...container.querySelectorAll("button")].filter(button => button.textContent === "Sales");
+    expect(labels).toHaveLength(1);
+    await act(async () => labels[0]?.click());
+    const chats = [...container.querySelectorAll("button[title]")].filter(button => button.title.includes(" · "));
+    expect(chats.map(button => button.textContent)).toEqual(["North quoteNorth", "South quoteSouth", "ReviewSouth"]);
+    for (const button of chats) await act(async () => button.click());
+    expect(open.mock.calls).toEqual([["North", "same"], ["South", "same"]]);
+    expect(pane.mock.calls).toEqual([["South", "same", { id: "side", title: "Review" }]]);
+    expect(localStorage.getItem(key)).toBe(saved);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    localStorage.removeItem(key);
+  }
+});

@@ -84,8 +84,8 @@ test("looks up each eligible connection once in a batch and only enriches answer
   const facts = await collectRunStepFacts(steps, lookup)
   assert.deepEqual(lookup.mock.calls.map((call) => call.arguments), [[[connectionId, unresolvedId]]])
   assert.deepEqual([...facts], [
-    [0, { tool: "create_issue", connectionName: "Tracker", outcome: "asked" }],
-    [1, { tool: "list_issues", connectionName: "Tracker", outcome: "done" }],
+    [0, { connectionId, tool: "create_issue", connectionName: "Tracker", outcome: "asked" }],
+    [1, { connectionId, tool: "list_issues", connectionName: "Tracker", outcome: "done" }],
   ])
 })
 
