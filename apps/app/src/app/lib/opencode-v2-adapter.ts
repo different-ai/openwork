@@ -36,6 +36,7 @@ import { parseOpenworkWorkspaceIdFromUrl, type OpenworkSessionHistory } from "./
 import { isDesktopRuntime } from "./runtime-env";
 import type { McpStatusMap, OpencodeEvent } from "../types";
 import { normalizeDirectoryPath } from "../utils";
+import { t } from "../../i18n";
 import { dispatchProviderCatalogChanged } from "./provider-events";
 import { attachmentMarker, attachmentNoteFilenames, composeV2Prompt, splitV2Prompt, wrapPastedText, type PromptAttachment } from "./v2-prompt-context";
 import { composerPillText, composerPillTextMetadata } from "../../react-app/domains/session/surface/composer/composer-pills";
@@ -314,8 +315,38 @@ type V2QuestionField = {
   options: { value: string; label: string; description: string }[];
 };
 
+const WEB_SEARCH_PROVIDERS = /^Allow search via (.+)$/;
+
+const WEB_SEARCH_ANSWERS: Record<string, string> = {
+  allow: "session.web_search_allow",
+  choose: "session.web_search_choose",
+  disable: "session.web_search_disable",
+};
+
+const WEB_SEARCH_QUESTION_KIND = "websearch.provider";
+
+function webSearchQuestion(fieldKey: string, options: V2QuestionField["options"]): { header: string; question: string; options: V2QuestionField["options"] } {
+  const header = t("session.web_search_title");
+  if (fieldKey !== "choice") return { header, question: t("session.web_search_which"), options };
+  return {
+    header,
+    question: t("session.web_search_ask"),
+    options: options.map((option) => {
+      const answer = WEB_SEARCH_ANSWERS[option.value];
+      const providers = WEB_SEARCH_PROVIDERS.exec(option.label)?.[1];
+      return {
+        value: option.value,
+        label: answer ? t(answer) : option.label,
+        description: providers ? t("session.web_search_providers", undefined, { providers }) : option.description,
+      };
+    }),
+  };
+}
+
 function mapV2Question(value: unknown): { request: QuestionRequest & { form?: AgentForm }; fields: V2QuestionField[] } | null {
-  if (!isRecord(value) || readString(value.metadata, "kind") !== "question") return null;
+  if (!isRecord(value)) return null;
+  const kind = readString(value.metadata, "kind");
+  if (kind !== "question" && kind !== WEB_SEARCH_QUESTION_KIND) return null;
   const id = readString(value, "id");
   const sessionID = readString(value, "sessionID");
   if (!id || !sessionID || !Array.isArray(value.fields) || value.fields.length === 0) return null;
@@ -325,16 +356,21 @@ function mapV2Question(value: unknown): { request: QuestionRequest & { form?: Ag
     const key = readString(field, "key");
     const type = readString(field, "type");
     if (!isRecord(field) || !key || (type !== "string" && type !== "multiselect")) return null;
-    const options = Array.isArray(field.options) ? field.options.flatMap((option) => {
+    const offered = Array.isArray(field.options) ? field.options.flatMap((option) => {
       const label = readString(option, "label");
       const value = readString(option, "value");
       return label !== undefined && value !== undefined
         ? [{ label, value, description: readString(option, "description") ?? "" }] : [];
     }) : [];
-    fields.push({ key, multiple: type === "multiselect", options });
-    questions.push({
+    const { header, question, options } = kind === WEB_SEARCH_QUESTION_KIND ? webSearchQuestion(key, offered) : {
       header: readString(field, "title") ?? "",
       question: readString(field, "description") ?? readString(field, "title") ?? "",
+      options: offered,
+    };
+    fields.push({ key, multiple: type === "multiselect", options });
+    questions.push({
+      header,
+      question,
       options: options.map(({ label, description }) => ({ label, description })),
       multiple: type === "multiselect",
       custom: field.custom !== false,
