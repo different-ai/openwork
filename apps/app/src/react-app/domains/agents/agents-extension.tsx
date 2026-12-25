@@ -54,7 +54,7 @@ export function useStandingChatFeature(scope: AgentScope | null, client: DenClie
   const snapshot = useQuery({
     queryKey,
     queryFn: async () => {
-      if (!scope || !client) throw new Error("Organization is not ready");
+      if (!scope || !client) throw new Error(t("common.organization_is_not_ready"));
       const features = await readOrgFeatureSnapshot(client, scope.organizationId);
       saveAgentData(queryKey, features);
       return features;

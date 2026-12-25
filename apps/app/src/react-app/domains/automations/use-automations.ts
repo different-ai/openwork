@@ -8,6 +8,7 @@ import { useDenAuth } from "@/react-app/domains/cloud/den-auth-provider"
 import { useDesktopRestriction } from "@/react-app/domains/cloud/desktop-config-provider"
 import { dispatchAutomationsStateChanged } from "./automation-events"
 import { automationModelOptions, type AutomationProviderCatalog } from "./automation-model-options"
+import { t } from "@/i18n"
 
 export const ACTIVE_RUN_STATUSES = new Set<AutomationRun["status"]>(["queued", "claimed", "running"])
 export const AUTOMATIONS_FAST_POLL_MS = 10_000
@@ -15,11 +16,11 @@ export const AUTOMATIONS_SLOW_POLL_MS = 60_000
 
 export function describeAutomationError(error: unknown) {
   if (error instanceof DenApiError) {
-    if (error.status === 401 || error.status === 403) return "Sign in to the selected Den organization to access Automations."
-    if (error.status === 404) return "This Automation is no longer available."
+    if (error.status === 401 || error.status === 403) return t("automations.sign_in_to_the_selected_den_organization")
+    if (error.status === 404) return t("automations.this_automation_is_no_longer_available")
     return error.message
   }
-  return error instanceof Error ? error.message : "Automations could not be loaded."
+  return error instanceof Error ? error.message : t("automations.automations_could_not_be_loaded")
 }
 
 export type AutomationsDenContext = {

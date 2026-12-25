@@ -68,12 +68,12 @@ export type ElectronUpdaterEnvState = {
   updateEnv: { supported?: boolean; managed?: boolean; pending?: boolean; policySource?: "device" | "den" | null; reason?: string | null } | null;
 };
 
-export const ELECTRON_UPDATER_UNSUPPORTED_REASON = "Electron updater bridge is unavailable.";
+export const ELECTRON_UPDATER_UNSUPPORTED_REASON = () => t("settings.electron_updater_unsupported");
 
 export function unsupportedElectronUpdaterEnvState(): ElectronUpdaterEnvState {
   return {
     appVersion: null,
-    updateEnv: { supported: false, reason: ELECTRON_UPDATER_UNSUPPORTED_REASON },
+    updateEnv: { supported: false, reason: ELECTRON_UPDATER_UNSUPPORTED_REASON() },
   };
 }
 
@@ -197,7 +197,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     appVersion: null,
     updateEnv: isElectronRuntime()
       ? null
-      : { supported: false, reason: ELECTRON_UPDATER_UNSUPPORTED_REASON },
+      : { supported: false, reason: ELECTRON_UPDATER_UNSUPPORTED_REASON() },
   });
   const { appVersion, updateEnv } = envState;
   const updateStatusRef = useRef(updateStatus);
@@ -307,12 +307,12 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
 
   useEffect(() => {
     if (!isElectronRuntime()) {
-      dispatchEnvState({ type: "unsupported", reason: ELECTRON_UPDATER_UNSUPPORTED_REASON });
+      dispatchEnvState({ type: "unsupported", reason: ELECTRON_UPDATER_UNSUPPORTED_REASON() });
       return;
     }
     const bridge = electronUpdaterBridge();
     if (!bridge?.getChannel) {
-      dispatchEnvState({ type: "unsupported", reason: ELECTRON_UPDATER_UNSUPPORTED_REASON });
+      dispatchEnvState({ type: "unsupported", reason: ELECTRON_UPDATER_UNSUPPORTED_REASON() });
       return;
     }
     let cancelled = false;
@@ -375,7 +375,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
       })
       .catch(() => {
         if (!cancelled) {
-          dispatchEnvState({ type: "unsupported", reason: ELECTRON_UPDATER_UNSUPPORTED_REASON });
+          dispatchEnvState({ type: "unsupported", reason: ELECTRON_UPDATER_UNSUPPORTED_REASON() });
         }
       });
     refreshChannel();
@@ -414,7 +414,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
       releaseChannelRequestRef.current === releaseChannelRequestId;
     const bridge = electronUpdaterBridge();
     if (!bridge?.download) {
-      const message = "Electron updater downloads are available only in the Electron desktop app.";
+      const message = t("settings.electron_updater_downloads_are_available_only");
       updateAnalytics.failed(appVersion, "download", attempt, undefined, { target: downloadTarget, reason: "bridge_unavailable", responsible: "openwork" });
       setUpdateStatus({ state: "error", message, failedAction: "download" });
       setError(message);
@@ -493,7 +493,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
           });
           return;
         }
-        const message = result?.reason ?? "Update download failed.";
+        const message = result?.reason ?? t("settings.update_download_failed_2");
         setUpdateStatus({
           state: "error",
           message,
@@ -564,7 +564,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
     const requestedReleaseChannel = channelOverride ?? releaseChannel;
     const bridge = electronUpdaterBridge();
     if (!bridge?.check) {
-      const message = "Electron update checks are available only in the Electron desktop app.";
+      const message = t("settings.electron_update_checks_are_available_only_in");
       updateAnalytics.checkFailed(currentVersion, attempt, undefined, { reason: "bridge_unavailable", responsible: "openwork" });
       setUpdateStatus({ state: "error", message, failedAction: "check" });
       setError(message);
@@ -595,7 +595,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
         if (!currentVersion) {
           reported = true;
           updateAnalytics.checkFailed(currentVersion, attempt, undefined, { reason: "version_unavailable", responsible: "openwork" });
-          throw new Error("Could not determine the installed OpenWork version.");
+          throw new Error(t("updates.installed_version_unknown"));
         }
 
         const selection = await resolveFreshStableDesktopUpdate({
@@ -606,7 +606,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
         if (!selection) {
           reported = true;
           updateAnalytics.checkFailed(currentVersion, attempt, undefined, { reason: "release_inventory_invalid", responsible: "openwork" });
-          throw new Error("Den returned an invalid desktop release inventory.");
+          throw new Error(t("settings.den_returned_an_invalid_desktop_release"));
         }
         if (selection.kind === "blocked") {
           finish("blocked", selection.latestPublishedVersion);
@@ -688,7 +688,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
         } else finish("unsupported");
         setUpdateStatus({
           state: "idle",
-          message: "Auto-updates are available in packaged builds only.",
+          message: t("settings.auto_updates_are_available_in_packaged_builds"),
         });
         return;
       }
@@ -1048,7 +1048,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
       stagedUpdateRevisionRef.current === stagedUpdateRevision;
     const bridge = electronUpdaterBridge();
     if (!bridge?.installAndRestart) {
-      const message = "Electron update install is available only in the Electron desktop app.";
+      const message = t("settings.electron_update_install_is_available_only_in");
       updateAnalytics.failed(appVersion, "install", attempt, undefined, { target: downloadedVersion, reason: "bridge_unavailable", responsible: "openwork" });
       setUpdateStatus({ state: "error", message, failedAction: "install" });
       setError(message);
@@ -1090,7 +1090,7 @@ export function useElectronUpdaterState(options: UseElectronUpdaterStateOptions)
         return;
       }
       if (!result?.ok) {
-        const message = result?.reason ?? "Update install failed.";
+        const message = result?.reason ?? t("settings.update_install_failed_2");
         setError(message);
         if (result?.reason === "update-not-downloaded") {
           downloadedReleaseChannelRef.current = null;

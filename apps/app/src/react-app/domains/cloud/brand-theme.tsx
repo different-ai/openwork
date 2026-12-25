@@ -4,6 +4,7 @@ import { desktopPolicyKeys, type BrandAccentColor } from "@openwork/types/den/de
 
 import { useNotificationStore } from "../../kernel/notification-store";
 import { useOrgRestrictions } from "./desktop-config-provider";
+import { t } from "@/i18n";
 
 const LIGHT_FG_COLORS = new Set<BrandAccentColor>(["yellow", "lime", "mint", "sky"]);
 
@@ -83,8 +84,8 @@ function DesktopPolicyNotificationEffect() {
     addNotification({
       kind: "cloud",
       severity: "info",
-      title: "Organization policies active",
-      body: "Some features and appearance settings are managed by your administrator.",
+      title: t("settings.desktop_policy_active_title"),
+      body: t("cloud.some_features_and_appearance_settings_are"),
       dedupeKey: POLICY_NOTIFICATION_DEDUPE,
     });
   }, [config, addNotification]);

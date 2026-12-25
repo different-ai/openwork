@@ -1,5 +1,6 @@
 import type { DynamicToolUIPart, UIMessage } from "ai"
 import type { AutomationRunEvent, AutomationRunReceipt } from "@openwork/types/automations"
+import { t } from "@/i18n"
 
 export function runResultData(summary: string | null): string | null {
   if (!summary) return null
@@ -38,12 +39,12 @@ function executionPart(event: AutomationRunEvent, active: boolean): DynamicToolU
     toolName,
     toolCallId: `${event.attempt}:${eventText(payload.callId) ?? eventText(payload.partId) ?? event.id}`,
   }
-  if (payload.outcome === "blocked") return { ...base, state: "output-error", input: {}, errorText: "Blocked by your organization." }
-  if (payload.outcome === "asked") return { ...base, state: "output-error", input: {}, errorText: "Asked for your approval." }
+  if (payload.outcome === "blocked") return { ...base, state: "output-error", input: {}, errorText: t("app.blocked_by_your_organization") }
+  if (payload.outcome === "asked") return { ...base, state: "output-error", input: {}, errorText: t("app.asked_for_your_approval") }
   if (payload.outcome === "failed" || payload.status === "error") return { ...base, state: "output-error", input: {}, errorText: "" }
   if (payload.outcome !== "done" && (payload.status === "pending" || payload.status === "running")) {
     if (active) return { ...base, state: "input-available", input: {} }
-    return { ...base, state: "output-error", input: {}, errorText: "This step did not finish." }
+    return { ...base, state: "output-error", input: {}, errorText: t("app.this_step_did_not_finish") }
   }
   return { ...base, state: "output-available", input: {}, output: "" }
 }

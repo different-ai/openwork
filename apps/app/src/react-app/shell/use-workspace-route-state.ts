@@ -92,6 +92,7 @@ import {
   workspaceExtensionsRoute,
   workspaceSessionRoute,
 } from "./workspace-routes";
+import { t } from "@/i18n";
 
 export type UseWorkspaceRouteStateInput = {
   preservePendingConversationRoute?: boolean;
@@ -1295,7 +1296,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
             setModernRouteSessionResolution({
               key: modernRouteSessionLoadKey,
               status: "error",
-              message: "The server returned a different session.",
+              message: t("shell.the_server_returned_a_different_session"),
             });
             return;
           }
@@ -1343,13 +1344,13 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
   const routeNotFoundMessage = (() => {
     if (loading) return null;
     if ((client || cloudEngine) && !connectionPending && !routeError && routeWorkspaceId && !selectedWorkspace) {
-      return "Workspace was not found. Select a new workspace from the sidebar.";
+      return t("shell.workspace_was_not_found_select_a_new");
     }
     if (selectedSessionId && !selectedSessionKnown && activeModernRouteSessionResolution?.status === "not-found") {
-      return "Session was not found. Select a new session from the sidebar.";
+      return t("shell.session_was_not_found_select_a_new");
     }
     if (selectedSessionId && !selectedSessionKnown && activeModernRouteSessionResolution?.status === "error") {
-      return `Session could not be loaded. ${activeModernRouteSessionResolution.message}`;
+      return t("shell.session_could_not_be_loaded", { message: activeModernRouteSessionResolution.message });
     }
     return null;
   })();

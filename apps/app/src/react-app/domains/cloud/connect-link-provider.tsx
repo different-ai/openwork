@@ -61,7 +61,7 @@ export function ConnectLinkProvider({ children }: ConnectLinkProviderProps) {
       setError({ code: result.code, message: result.message });
       setPhase("error");
     }).catch(() => {
-      setError({ code: "invalid_token", message: "Could not verify the connect link." });
+      setError({ code: "invalid_token", message: t("cloud.could_not_verify_the_connect_link") });
       setPhase("error");
     });
   }, []);
@@ -112,7 +112,7 @@ export function ConnectLinkProvider({ children }: ConnectLinkProviderProps) {
       await refreshDenBootstrapConfigFromShell();
       dismiss();
     }).catch(() => {
-      setError({ code: "invalid_token", message: "Could not apply the connect link." });
+      setError({ code: "invalid_token", message: t("cloud.could_not_apply_the_connect_link") });
       setPhase("error");
     });
   }, [dismiss]);

@@ -7,6 +7,7 @@ import { MessageListProvider } from "@/components/chat/message-list-provider"
 import type { ChatToolReconnectResult } from "@/components/tools/error-attribution"
 import { useSessionExtensions } from "@/react-app/kernel/session-extensions"
 import { ClientlessFileActionProvider } from "./clientless-file-action-provider"
+import { t } from "@/i18n"
 
 export function RemoteTranscriptView({
   threadKey,
@@ -33,7 +34,7 @@ export function RemoteTranscriptView({
   const { automationCards } = useSessionExtensions()
   const noop = useCallback(() => {}, [])
   const reconnect = useCallback(async (): Promise<ChatToolReconnectResult> => {
-    throw new Error("Reconnect on the computer that runs this task.")
+    throw new Error(t("common.reconnect_on_the_computer_that_runs_this"))
   }, [])
   const reopen = useCallback(async () => {}, [])
   return (

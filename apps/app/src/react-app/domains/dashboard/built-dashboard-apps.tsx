@@ -22,6 +22,7 @@ import { McpAppTile, type DashboardLaunchEndpoint } from "./mcp-app-tile";
 import { DashboardMasonry } from "./dashboard-masonry";
 import { dashboardTileCacheScopeKey } from "./dashboard-tile-cache";
 import { readBuiltDashboardApps, subscribeBuiltDashboardApps, writeBuiltDashboardApps } from "./built-dashboard-placement";
+import { t } from "@/i18n";
 
 export { readBuiltDashboardApps } from "./built-dashboard-placement";
 
@@ -57,7 +58,7 @@ export function useBuiltDashboardApps() {
     ),
     queryFn: async () => {
       if (!context.client || !context.orgId)
-        throw new Error("Sign in to browse artifacts.");
+        throw new Error(t("dashboard.sign_in_to_browse_artifacts"));
       try {
         return await context.client.listBuiltMcpApps(context.orgId);
       } catch (error) {
@@ -125,23 +126,23 @@ export function BuiltAppPicker({
       onValueChange={setSearch}
     >
       <CommandInput
-        aria-label="Search artifacts"
-        placeholder="Search artifacts by name or tool"
+        aria-label={t("dashboard.search_artifacts")}
+        placeholder={t("dashboard.search_artifacts_by_name_or_tool")}
         className="h-14 border-b! pr-10"
       />
-      <p className="px-4 pt-3 text-xs text-muted-foreground">{search.trim() ? "Matches" : "Artifacts available to you"} <span className="ml-1 tabular-nums">{matching.length}</span></p>
-      <CommandEmpty>No artifacts match your search.</CommandEmpty>
+      <p className="px-4 pt-3 text-xs text-muted-foreground">{search.trim() ? t("dashboard.matches") : t("dashboard.artifacts_available_to_you")} <span className="ml-1 tabular-nums">{matching.length}</span></p>
+      <CommandEmpty>{t("dashboard.no_artifacts_match_your_search")}</CommandEmpty>
       <CommandPanel className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain [scrollbar-width:thin] [&>[data-slot=scroll-area]]:h-auto">
         <CommandList>
           {(app: BuiltMcpAppCatalogEntry) => (
             <CommandItem
               key={app.connectionId}
               value={app}
-              aria-label={`Add ${app.title}`}
+              aria-label={t("dashboard.add", { title: app.title })}
               disabled={built.ids.includes(app.connectionId)}
               onClick={() => {
                 built.setAdded(app.connectionId, true);
-                toast(`Added ${app.title}`, { id: "personal-dashboard-placement", action: { label: "Undo", onClick: () => built.setAdded(app.connectionId, false) } });
+                toast(t("dashboard.added", { title: app.title }), { id: "personal-dashboard-placement", action: { label: t("common.undo"), onClick: () => built.setAdded(app.connectionId, false) } });
                 onAdded();
               }}
             >
@@ -149,16 +150,16 @@ export function BuiltAppPicker({
               <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{app.title}</span><span className="block truncate text-xs text-muted-foreground">{app.pluginName}</span></span>
               <span className="text-xs text-muted-foreground">
                 {built.ids.includes(app.connectionId) ? (
-                  <Check className="size-4" aria-label="Added" />
+                  <Check className="size-4" aria-label={t("extensions.connector_added")} />
                 ) : (
-                  "Add"
+                  t("common.add")
                 )}
               </span>
             </CommandItem>
           )}
         </CommandList>
       </CommandPanel>
-      <div className="flex justify-between gap-3 border-t px-4 py-3 text-xs text-muted-foreground"><span>Only artifacts you can open show here.</span><span aria-hidden="true">↑↓ to move · ↵ to add</span></div>
+      <div className="flex justify-between gap-3 border-t px-4 py-3 text-xs text-muted-foreground"><span>{t("dashboard.only_artifacts_you_can_open_show_here")}</span><span aria-hidden="true">{t("dashboard.to_move_to_add")}</span></div>
     </Command>
   );
 }
@@ -181,20 +182,20 @@ export function BuiltDashboardTiles({
     return (
       <div className="mb-4 flex items-center gap-2">
         <p role="alert" className="text-sm">
-          Shared artifacts could not be loaded.
+          {t("dashboard.shared_artifacts_could_not_be_loaded")}
         </p>
         <Button
           variant="outline"
           size="sm"
           onClick={() => void built.query.refetch()}
         >
-          Try again
+          {t("common.try_again")}
         </Button>
       </div>
     );
   if (!personal.length) return null;
   return (
-    <section className="mb-8" aria-label="Artifacts added by you">
+    <section className="mb-8" aria-label={t("dashboard.artifacts_added_by_you")}>
       <DashboardMasonry>
         {personal.map((app) => (
           <McpAppTile
@@ -216,13 +217,13 @@ export function BuiltDashboardTiles({
                 refreshing={refreshing}
                 onRemove={() => {
                   built.setAdded(app.connectionId, false);
-                  toast(`Removed ${app.title}`, { id: "personal-dashboard-placement", action: { label: "Undo", onClick: () => built.setAdded(app.connectionId, true) } });
+                  toast(t("dashboard.removed", { title: app.title }), { id: "personal-dashboard-placement", action: { label: t("common.undo"), onClick: () => built.setAdded(app.connectionId, true) } });
                 }}
               />
             )}
           />
         ))}
-        {onAdd ? <button type="button" onClick={onAdd} className="flex min-h-64 w-full flex-col items-center justify-center gap-3 rounded-xl border border-dashed text-sm text-muted-foreground hover:bg-muted/30 focus-visible:outline-2 focus-visible:outline-ring"><Plus className="size-5" />Add an artifact{built.apps.length > personal.length ? <span className="text-xs">{built.apps.length - personal.length} more available to you</span> : null}</button> : null}
+        {onAdd ? <button type="button" onClick={onAdd} className="flex min-h-64 w-full flex-col items-center justify-center gap-3 rounded-xl border border-dashed text-sm text-muted-foreground hover:bg-muted/30 focus-visible:outline-2 focus-visible:outline-ring"><Plus className="size-5" />{t("dashboard.add_an_artifact")}{built.apps.length > personal.length ? <span className="text-xs">{t("dashboard.more_available_to_you", { total: built.apps.length - personal.length })}</span> : null}</button> : null}
       </DashboardMasonry>
     </section>
   );
@@ -245,7 +246,7 @@ function BuiltDashboardTileMenu({
   return (
     <>
       <DropdownMenu>
-        <DropdownMenuTrigger render={<Button variant="ghost" size="icon" className="size-7 bg-background/90" aria-label={`Artifact options for ${app.title}`} title={`Artifact options for ${app.title}`} />}>
+        <DropdownMenuTrigger render={<Button variant="ghost" size="icon" className="size-7 bg-background/90" aria-label={t("common.artifact_options_for", { title: app.title })} title={t("common.artifact_options_for", { title: app.title })} />}>
           <MoreHorizontal className="size-4" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
@@ -254,9 +255,9 @@ function BuiltDashboardTileMenu({
               <span className="block">{app.title}</span>
               {badge}
             </DropdownMenuLabel>
-            {onRefresh ? <DropdownMenuItem disabled={refreshing} aria-label={`Refresh ${app.title}`} onClick={onRefresh}><RefreshCw className={`size-4 ${refreshing ? "animate-spin" : ""}`} />Refresh</DropdownMenuItem> : null}
-            <DropdownMenuItem aria-label={`Share ${app.title}`} onClick={() => setSharing(true)}><Share2 className="size-4" />Share</DropdownMenuItem>
-            <DropdownMenuItem aria-label={`Remove ${app.title} from dashboard`} onClick={onRemove}><Minus className="size-4" />Remove from dashboard</DropdownMenuItem>
+            {onRefresh ? <DropdownMenuItem disabled={refreshing} aria-label={t("common.refresh_2", { title: app.title })} onClick={onRefresh}><RefreshCw className={`size-4 ${refreshing ? "animate-spin" : ""}`} />{t("common.refresh")}</DropdownMenuItem> : null}
+            <DropdownMenuItem aria-label={t("common.share_2", { title: app.title })} onClick={() => setSharing(true)}><Share2 className="size-4" />{t("extensions.add_plugin_share")}</DropdownMenuItem>
+            <DropdownMenuItem aria-label={t("common.remove_from_dashboard", { title: app.title })} onClick={onRemove}><Minus className="size-4" />{t("common.remove_from_dashboard_2")}</DropdownMenuItem>
           </DropdownMenuGroup>
         </DropdownMenuContent>
       </DropdownMenu>

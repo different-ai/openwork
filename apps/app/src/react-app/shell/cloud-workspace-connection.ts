@@ -2,6 +2,7 @@ import type { DenSettings } from "@/app/lib/den";
 import type { ResolvedWorkspaceEndpoint } from "@/app/lib/workspace-endpoint";
 import { CLOUD_ENGINE_PATH, cloudEngineBaseUrl, cloudEngineScope } from "@/react-app/kernel/cloud-engine";
 import type { RouteWorkspace } from "./route-workspaces";
+import { t } from "@/i18n";
 
 const ENGINE_MOUNT_SUFFIX = "/opencode2";
 
@@ -19,9 +20,9 @@ export function cloudWorkspaceConnection(settings: DenSettings): CloudWorkspaceC
     server: { baseUrl: engineBaseUrl.slice(0, -ENGINE_MOUNT_SUFFIX.length), token, cloudEngine: true },
     workspace: {
       id: cloudEngineScope(organizationId),
-      name: "Cloud",
-      displayName: "Cloud",
-      displayNameResolved: "Cloud",
+      name: t("settings.group_cloud"),
+      displayName: t("settings.group_cloud"),
+      displayNameResolved: t("settings.group_cloud"),
       path: "",
       preset: "starter",
       workspaceType: "local",

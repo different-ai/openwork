@@ -17,6 +17,7 @@ import { readGatewayUsageScope as readScope, subscribeGatewayUsageScope } from "
 import { usePlatform } from "@/react-app/kernel/platform";
 import { useDenAuth } from "./den-auth-provider";
 import { gatewayUsageQueryPrefix } from "./gateway-usage-state";
+import { currentLocale, t } from "@/i18n";
 
 export function UsageSettingsSection({ title, detail, children, testId }: { title: string; detail?: ReactNode; children: ReactNode; testId?: string }) {
   return (
@@ -39,14 +40,14 @@ export function useGatewayMemberUsage() {
     enabled: authorized,
     queryFn: async ({ signal }) => {
       const organizationId = scope.organizationId;
-      if (!organizationId) throw new Error("Sign in and select an organization to view your usage.");
+      if (!organizationId) throw new Error(t("common.sign_in_and_select_an_organization_to"));
       const client = createDenClient({ baseUrl: scope.baseUrl, apiBaseUrl: scope.apiBaseUrl, token: scope.token });
       const data = await client.getGatewayMemberUsage(organizationId).catch((error: unknown) => {
         if (error instanceof DenApiError && error.status === 404) return null;
         throw error;
       });
       signal.throwIfAborted();
-      if (readScope() !== scope) throw new Error("The signed-in organization changed. Reopen usage.");
+      if (readScope() !== scope) throw new Error(t("cloud.the_signed_in_organization_changed_reopen"));
       return data;
     },
     gcTime: 0,
@@ -73,7 +74,7 @@ function Figure({ label, value, detail }: { label: string; value: string; detail
 
 function priceLine(price: GatewayListedPrice): string {
   const usd = (value: number) => `$${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
-  return `${usd(price.input)} in, ${usd(price.output)} out per 1M tokens`;
+  return t("cloud.in_out_per_1m_tokens", { usd: usd(price.input), usd_b: usd(price.output) });
 }
 
 export function GatewayMemberUsageSections({ memberUsage }: { memberUsage?: ReturnType<typeof useGatewayMemberUsage> } = {}) {
@@ -88,10 +89,10 @@ function MemberUsageSections({ memberUsage }: { memberUsage: ReturnType<typeof u
   const platform = usePlatform();
   const { query, authorized, baseUrl } = memberUsage;
   if (!authorized || query.data === null) return null;
-  const openWeb = <Button size="xs" variant="ghost" className="text-muted-foreground" onClick={() => platform.openLink(denDashboardUrl(baseUrl, "myUsage"))}>Open My Usage on the web</Button>;
+  const openWeb = <Button size="xs" variant="ghost" className="text-muted-foreground" onClick={() => platform.openLink(denDashboardUrl(baseUrl, "myUsage"))}>{t("cloud.open_my_usage_on_the_web")}</Button>;
   if (query.isPending) {
     return (
-      <div role="status" aria-label="Loading your usage" className="flex flex-col gap-3" data-testid="gateway-member-usage-loading">
+      <div role="status" aria-label={t("cloud.loading_your_usage")} className="flex flex-col gap-3" data-testid="gateway-member-usage-loading">
         <Skeleton className="h-4 w-32" />
         <Skeleton className="h-20 w-full rounded-xl" />
       </div>
@@ -99,10 +100,10 @@ function MemberUsageSections({ memberUsage }: { memberUsage: ReturnType<typeof u
   }
   if (!query.data) {
     return (
-      <UsageSettingsSection title="Past 30 days" testId="gateway-member-usage">
+      <UsageSettingsSection title={t("cloud.past_30_days")} testId="gateway-member-usage">
         <div role="alert" className="flex items-center justify-between gap-3 px-3.5 py-3 text-[13px]">
-          <span className="text-muted-foreground">Couldn’t load your usage.</span>
-          <Button size="sm" variant="outline" disabled={query.isFetching} onClick={() => void query.refetch()}>Try again</Button>
+          <span className="text-muted-foreground">{t("cloud.couldnt_load_your_usage")}</span>
+          <Button size="sm" variant="outline" disabled={query.isFetching} onClick={() => void query.refetch()}>{t("common.try_again")}</Button>
         </div>
       </UsageSettingsSection>
     );
@@ -114,41 +115,41 @@ function MemberUsageSections({ memberUsage }: { memberUsage: ReturnType<typeof u
   const measured = comparison.mix.measuredRequests;
   return (
     <>
-      <UsageSettingsSection title="Past 30 days" detail={`UTC, ${usage.from} to ${usage.to}`} testId="gateway-member-usage">
+      <UsageSettingsSection title={t("cloud.past_30_days")} detail={t("cloud.utc_to", { from: usage.from, to: usage.to })} testId="gateway-member-usage">
         <div className="grid grid-cols-2 divide-x divide-border sm:grid-cols-4" data-testid="gateway-member-usage-metrics">
-          <Figure label={metrics.spendCoverage === "partial" ? "Partial spend" : "Recorded spend"} value={metrics.spendMicroUsd === null ? "Unknown" : formatGatewaySpend(metrics.spendMicroUsd)}
-            detail={metrics.unpricedRequests ? `${metrics.unpricedRequests.toLocaleString()} without a price yet` : metrics.spendCoverage === "complete" ? "Approximate" : "Some without a price yet"} />
-          <Figure label="Requests" value={metrics.requests === null ? "—" : metrics.requests.toLocaleString()} />
-          <Figure label="Tokens" value={metrics.tokens.toLocaleString()} />
-          <Figure label="Top model" value={metrics.topModel?.label ?? "None yet"} />
+          <Figure label={metrics.spendCoverage === "partial" ? t("cloud.partial_spend") : t("cloud.recorded_spend")} value={metrics.spendMicroUsd === null ? t("common.unknown") : formatGatewaySpend(metrics.spendMicroUsd)}
+            detail={metrics.unpricedRequests ? t("cloud.without_a_price_yet", { unpriced_requests: metrics.unpricedRequests.toLocaleString(currentLocale()) }) : metrics.spendCoverage === "complete" ? t("cloud.approximate") : t("cloud.some_without_a_price_yet")} />
+          <Figure label={t("cloud.requests")} value={metrics.requests === null ? "—" : metrics.requests.toLocaleString(currentLocale())} />
+          <Figure label={t("cloud.tokens")} value={metrics.tokens.toLocaleString(currentLocale())} />
+          <Figure label={t("cloud.top_model")} value={metrics.topModel?.label ?? t("cloud.none_yet")} />
         </div>
         {totals.map((row) => (
           <Row key={row.id} testId="gateway-member-usage-model">
             <span className="min-w-0 flex-1 truncate text-foreground">{row.label}</span>
-            <span className="hidden text-xs tabular-nums text-muted-foreground sm:inline">{row.tokens.toLocaleString()} tokens</span>
-            <span className="w-20 text-right tabular-nums text-foreground">{row.unpriced && !row.costMicroUsd ? "Unknown" : formatGatewaySpend(row.costMicroUsd)}</span>
+            <span className="hidden text-xs tabular-nums text-muted-foreground sm:inline">{t("cloud.tokens_2", { tokens: row.tokens.toLocaleString(currentLocale()) })}</span>
+            <span className="w-20 text-right tabular-nums text-foreground">{row.unpriced && !row.costMicroUsd ? t("common.unknown") : formatGatewaySpend(row.costMicroUsd)}</span>
           </Row>
         ))}
-        {!totals.length ? <Row><span className="text-muted-foreground">No AI Gateway requests in the past 30 days.</span></Row> : null}
+        {!totals.length ? <Row><span className="text-muted-foreground">{t("cloud.no_ai_gateway_requests_in_the_past")}</span></Row> : null}
       </UsageSettingsSection>
-      <UsageSettingsSection title="Models you can use" testId="gateway-member-usage-catalog"
-        detail={measured ? "Not your spend: what your past 30 days would have cost if all of it ran on each model, at listed prices" : "Listed prices for the models shared with you"}>
+      <UsageSettingsSection title={t("cloud.models_you_can_use")} testId="gateway-member-usage-catalog"
+        detail={measured ? t("cloud.not_your_spend_what_your_past_30") : t("cloud.listed_prices_for_the_models_shared_with")}>
         {comparison.rows.map((row) => (
           <Row key={`${row.model.providerName}:${row.model.seriesId}`} testId="gateway-member-usage-catalog-row">
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="flex items-center gap-2">
                 <span className="truncate text-foreground">{row.model.name}</span>
-                {row.inUse ? <Badge variant="secondary">Used in past 30 days</Badge> : null}
+                {row.inUse ? <Badge variant="secondary">{t("cloud.used_in_past_30_days")}</Badge> : null}
               </span>
               <span className="truncate text-xs text-muted-foreground">{row.model.providerName}{row.model.price ? `: ${priceLine(row.model.price)}` : ""}</span>
             </span>
             <span className="shrink-0 text-right tabular-nums">
-              {row.estimateMicroUsd === null ? <span className="text-xs text-muted-foreground">No listed price</span>
-                : measured ? <span className="flex flex-col"><span className="text-foreground">{formatGatewaySpend(row.estimateMicroUsd)}</span><span className="text-xs text-muted-foreground">if only this model</span></span> : null}
+              {row.estimateMicroUsd === null ? <span className="text-xs text-muted-foreground">{t("cloud.no_listed_price")}</span>
+                : measured ? <span className="flex flex-col"><span className="text-foreground">{formatGatewaySpend(row.estimateMicroUsd)}</span><span className="text-xs text-muted-foreground">{t("cloud.if_only_this_model")}</span></span> : null}
             </span>
           </Row>
         ))}
-        {!comparison.rows.length ? <Row><span className="text-muted-foreground">No AI Gateway models are shared with you yet.</span></Row> : null}
+        {!comparison.rows.length ? <Row><span className="text-muted-foreground">{t("cloud.no_ai_gateway_models_are_shared_with")}</span></Row> : null}
       </UsageSettingsSection>
       <div className="-mt-4 flex justify-start">{openWeb}</div>
     </>

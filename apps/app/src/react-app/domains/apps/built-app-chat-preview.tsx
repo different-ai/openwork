@@ -18,6 +18,7 @@ import {
   isAppBuilderPart,
   latestBuiltAppParts,
 } from "./built-mcp-app-model";
+import { t } from "@/i18n";
 
 const LatestBuiltAppPartsContext = createContext<DynamicToolUIPart[]>([]);
 const CloudArtifactOriginContext = createContext<McpAppOrigin | null>(null);
@@ -48,7 +49,7 @@ export function BuiltAppChatPreview({ part, compact = false }: { part: DynamicTo
       <Button
         variant="ghost"
         size={compact ? "xs" : "sm"}
-        aria-label="Open preview"
+        aria-label={t("apps.open_preview")}
         disabled={!origin}
         onClick={() => {
           if (!origin) return;
@@ -66,7 +67,7 @@ export function BuiltAppChatPreview({ part, compact = false }: { part: DynamicTo
         }}
       >
         {!compact && <PanelRightOpen className="size-4" />}
-        {compact ? "Open" : "Open preview"}
+        {compact ? t("den.open") : t("apps.open_preview")}
       </Button>
     </div>
   );

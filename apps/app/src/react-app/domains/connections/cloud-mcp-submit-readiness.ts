@@ -4,6 +4,7 @@ import type {
   OpenworkCloudMcpProviderModelContext,
 } from "../../../app/lib/openwork-server";
 import type { CloudMcpUserState } from "./cloud-mcp-user-state";
+import { t } from "@/i18n";
 
 export const CLOUD_MCP_SUBMISSION_RETRY_DELAYS_MS = [1_000, 3_000];
 export const CLOUD_MCP_SUBMISSION_ATTEMPT_TIMEOUT_MS = 12_000;
@@ -112,8 +113,8 @@ function genericSubmissionIssue(input?: {
     code: input?.code ?? "cloud_mcp_submission_readiness_failed",
     stage: input?.stage ?? "engine_delivery",
     retryable: input?.retryable ?? true,
-    recommendedAction: input?.recommendedAction ?? "Retry, then open Settings → Connect if the problem continues.",
-    message: input?.message ?? "OpenWork could not verify connected service tools for the selected model.",
+    recommendedAction: input?.recommendedAction ?? t("connections.retry_then_open_settings_connect_if_the"),
+    message: input?.message ?? t("connections.openwork_could_not_verify_connected_service"),
   };
 }
 
@@ -176,9 +177,9 @@ function authResolutionIssue(input?: { timedOut?: boolean }): CloudMcpSubmission
       ? "cloud_mcp_auth_resolution_timeout"
       : "cloud_mcp_auth_resolution_failed",
     message: input?.timedOut
-      ? "OpenWork timed out while restoring connected service access."
-      : "OpenWork could not finish restoring connected service access.",
-    recommendedAction: "Retry or open Settings → Connect.",
+      ? t("connections.openwork_timed_out_while_restoring_connected")
+      : t("connections.openwork_could_not_finish_restoring_connected"),
+    recommendedAction: t("connections.retry_or_open_settings_connect"),
   });
 }
 
@@ -230,7 +231,7 @@ export function assessCloudMcpSubmissionReadiness(input: {
       issue: genericSubmissionIssue({
         code: "cloud_mcp_direct_tools_unverified",
         stage: "tool_registration",
-        message: "OpenWork Cloud did not prove that search_capabilities and execute_capability are available.",
+        message: t("connections.openwork_cloud_did_not_prove_that_search"),
       }),
     };
   }
@@ -246,7 +247,7 @@ export function assessCloudMcpSubmissionReadiness(input: {
       issue: genericSubmissionIssue({
         code: "cloud_mcp_submission_context_mismatch",
         stage: "provider_projection",
-        message: "Connected service tools were checked for a different provider or model.",
+        message: t("connections.connected_service_tools_were_checked_for_a"),
       }),
     };
   }
@@ -257,8 +258,8 @@ export function assessCloudMcpSubmissionReadiness(input: {
       issue: genericSubmissionIssue({
         code: "provider_tool_projection_unverified",
         stage: "provider_projection",
-        message: "OpenWork could not read tool capability information for the selected provider and model.",
-        recommendedAction: "Retry, or check Settings → Advanced → Diagnostics if the problem continues.",
+        message: t("connections.openwork_could_not_read_tool_capability"),
+        recommendedAction: t("connections.retry_or_check_settings_advanced_diagnostics"),
       }),
     };
   }
@@ -274,13 +275,13 @@ export function assessCloudMcpSubmissionReadiness(input: {
         stage: "provider_projection",
         retryable: false,
         message: modelMissing
-          ? "The selected model was not found for this provider."
+          ? t("connections.the_selected_model_was_not_found_for")
           : toolCallingUnavailable
-            ? "The selected model does not support tool calling."
-            : "OpenWork could not confirm that the selected model supports tool calling.",
+            ? t("connections.the_selected_model_does_not_support_tool")
+            : t("connections.openwork_could_not_confirm_that_the_selected"),
         recommendedAction: modelMissing
-          ? "Choose a model available from this provider, or check Settings → Advanced → Diagnostics."
-          : "Choose a model with tool calling, or check Settings → Advanced → Diagnostics.",
+          ? t("connections.choose_a_model_available_from_this_provider")
+          : t("connections.choose_a_model_with_tool_calling_or"),
       }),
     };
   }
@@ -292,8 +293,8 @@ export function assessCloudMcpSubmissionReadiness(input: {
         code: "provider_tool_projection_unverified",
         stage: "provider_projection",
         retryable: false,
-        message: "OpenWork received an unsupported tool capability result for the selected provider and model.",
-        recommendedAction: "Choose a model with tool calling, or check Settings → Advanced → Diagnostics.",
+        message: t("connections.openwork_received_an_unsupported_tool"),
+        recommendedAction: t("connections.choose_a_model_with_tool_calling_or"),
       }),
     };
   }
@@ -309,8 +310,8 @@ export function assessCloudMcpSubmissionReadiness(input: {
         code: "provider_tool_projection_missing",
         stage: "provider_projection",
         retryable: false,
-        message: "The selected model is missing search_capabilities or execute_capability.",
-        recommendedAction: "Choose a compatible model or open Settings → Connect for diagnostics.",
+        message: t("connections.the_selected_model_is_missing_search"),
+        recommendedAction: t("connections.choose_a_compatible_model_or_open_settings"),
       }),
     };
   }
@@ -320,7 +321,7 @@ export function assessCloudMcpSubmissionReadiness(input: {
 function timeoutIssue(): CloudMcpSubmissionIssue {
   return genericSubmissionIssue({
     code: "cloud_mcp_submission_timeout",
-    message: "OpenWork timed out while preparing connected service tools.",
+    message: t("connections.openwork_timed_out_while_preparing_connected"),
   });
 }
 
@@ -346,7 +347,7 @@ function errorAssessment(error: unknown): CloudMcpSubmissionReadinessAssessment 
       ? timeoutIssue()
       : genericSubmissionIssue({
           code: "cloud_mcp_submission_check_failed",
-          message: "OpenWork could not check connected service tools before sending.",
+          message: t("connections.openwork_could_not_check_connected_service"),
         }),
   };
 }

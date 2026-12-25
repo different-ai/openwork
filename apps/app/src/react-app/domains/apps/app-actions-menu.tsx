@@ -8,6 +8,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel
 import { isLiveGeneratedApp } from "./live-generated-app-model";
 import { useAppsClient, dashboardManagementReason } from "./use-apps";
 import type { SavedAppDetail } from "@openwork/types/workflows";
+import { t } from "@/i18n";
 
 export function getAppUpdatePrompt(app?: SavedAppDetail): string | undefined {
   if (!app?.canManage || (!isLiveGeneratedApp(app.view) && (!app.previewNotice || (app.html && app.payload && app.revision)))) return undefined;
@@ -36,8 +37,8 @@ export function AppActionsMenu({ appId, title, canManage: appCanManage, canDelet
   const cache = useQueryClient();
   const deletion = useMutation({
     mutationFn: async () => {
-      if (!canManage || !canDelete) throw new Error(dashboardManagementReason);
-      if (!client || !orgId) throw new Error("Sign in to delete this artifact.");
+      if (!canManage || !canDelete) throw new Error(dashboardManagementReason());
+      if (!client || !orgId) throw new Error(t("common.sign_in_to_delete_this_artifact"));
       await client.deleteApp(orgId, appId);
     },
     onSuccess: async () => {
@@ -54,31 +55,31 @@ export function AppActionsMenu({ appId, title, canManage: appCanManage, canDelet
   if (!hasActions && !showDelete) return null;
   return <>
     <DropdownMenu>
-      <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" className={cn("shrink-0 text-muted-foreground", onOpen && "bg-background/90")} aria-label={`Artifact options for ${title}`} disabled={busy}><Ellipsis className="size-4" /></Button>} />
+      <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" className={cn("shrink-0 text-muted-foreground", onOpen && "bg-background/90")} aria-label={t("common.artifact_options_for", { title })} disabled={busy}><Ellipsis className="size-4" /></Button>} />
       <DropdownMenuContent align="end" className="w-64 min-w-0 max-w-[calc(100vw-2rem)]">
         {hasActions ? <DropdownMenuGroup>
           {badge ? <DropdownMenuLabel><span className="block">{title}</span>{badge}</DropdownMenuLabel> : null}
-          {onOpen ? <DropdownMenuItem onClick={onOpen} aria-label={`Open ${title}`}><ExternalLink />Open artifact</DropdownMenuItem> : null}
-          {onRefresh ? <DropdownMenuItem onClick={onRefresh} disabled={refreshing} aria-label={`Refresh ${title}`}><RefreshCw />Refresh</DropdownMenuItem> : null}
-          {onRun ? <DropdownMenuItem onClick={onRun}><Play />Run again</DropdownMenuItem> : null}
-          {canManage && onEdit ? <DropdownMenuItem onClick={onEdit}><Sparkles />Ask for changes</DropdownMenuItem> : null}
-          {canManage && onUpdate ? <DropdownMenuItem onClick={onUpdate} disabled={busy}><Sparkles />Update artifact</DropdownMenuItem> : null}
-          {canManage && onRemove ? <DropdownMenuItem onClick={onRemove} aria-label={`Remove ${title} from dashboard`}><Minus />Remove from dashboard</DropdownMenuItem> : null}
+          {onOpen ? <DropdownMenuItem onClick={onOpen} aria-label={t("common.open", { title })}><ExternalLink />{t("apps.open_artifact")}</DropdownMenuItem> : null}
+          {onRefresh ? <DropdownMenuItem onClick={onRefresh} disabled={refreshing} aria-label={t("common.refresh_2", { title })}><RefreshCw />{t("common.refresh")}</DropdownMenuItem> : null}
+          {onRun ? <DropdownMenuItem onClick={onRun}><Play />{t("apps.run_again")}</DropdownMenuItem> : null}
+          {canManage && onEdit ? <DropdownMenuItem onClick={onEdit}><Sparkles />{t("apps.ask_for_changes")}</DropdownMenuItem> : null}
+          {canManage && onUpdate ? <DropdownMenuItem onClick={onUpdate} disabled={busy}><Sparkles />{t("common.update_artifact")}</DropdownMenuItem> : null}
+          {canManage && onRemove ? <DropdownMenuItem onClick={onRemove} aria-label={t("common.remove_from_dashboard", { title })}><Minus />{t("common.remove_from_dashboard_2")}</DropdownMenuItem> : null}
         </DropdownMenuGroup> : null}
         {hasActions && showDelete ? <DropdownMenuSeparator /> : null}
-        {showDelete ? <DropdownMenuGroup><DropdownMenuItem variant="destructive" aria-label={`Delete ${title}`} onClick={() => { deletion.reset(); setOpen(true); }}><Trash2 />Delete artifact</DropdownMenuItem></DropdownMenuGroup> : null}
+        {showDelete ? <DropdownMenuGroup><DropdownMenuItem variant="destructive" aria-label={t("apps.delete", { title })} onClick={() => { deletion.reset(); setOpen(true); }}><Trash2 />{t("common.delete_artifact")}</DropdownMenuItem></DropdownMenuGroup> : null}
       </DropdownMenuContent>
     </DropdownMenu>
     <Dialog open={showDelete && open} onOpenChange={(next) => { if (!deletion.isPending) setOpen(next); }}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Delete “{title}”?</DialogTitle>
-          <DialogDescription>This removes the saved artifact from everyone’s dashboards and the artifact list. Past results stay available.</DialogDescription>
+          <DialogTitle>{t("common.delete", { title })}</DialogTitle>
+          <DialogDescription>{t("apps.this_removes_the_saved_artifact_from_everyones")}</DialogDescription>
         </DialogHeader>
         {deletion.error ? <p role="alert" className="text-sm text-destructive">{deletion.error.message}</p> : null}
         <DialogFooter>
-          <Button variant="outline" disabled={deletion.isPending} onClick={() => setOpen(false)}>Cancel</Button>
-          <Button variant="destructive" disabled={deletion.isPending} onClick={() => deletion.mutate()}>{deletion.isPending ? "Deleting…" : "Delete artifact"}</Button>
+          <Button variant="outline" disabled={deletion.isPending} onClick={() => setOpen(false)}>{t("common.cancel")}</Button>
+          <Button variant="destructive" disabled={deletion.isPending} onClick={() => deletion.mutate()}>{deletion.isPending ? t("settings.environment.deleting") : t("common.delete_artifact")}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

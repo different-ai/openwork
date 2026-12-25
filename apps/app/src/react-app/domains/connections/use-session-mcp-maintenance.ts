@@ -34,6 +34,7 @@ import {
   type CloudMcpClient,
 } from "./cloud-mcp-reconciler";
 import { CLOUD_INVENTORY_CHANGED_EVENT } from "./cloud-inventory-cache";
+import { t } from "@/i18n";
 
 export const SESSION_MCP_MAINTENANCE_INTERVAL_MS = 5 * 60 * 1000;
 export const SESSION_MCP_FOCUS_THROTTLE_MS = 2 * 60 * 1000;
@@ -130,8 +131,8 @@ function genericCloudMcpMaintenanceIssue(input?: {
     code: input?.code ?? "cloud_mcp_maintenance_failed",
     stage: "engine_delivery",
     retryable: input?.retryable ?? true,
-    recommendedAction: input?.recommendedAction ?? "Retry, then open Settings → Connect if the problem continues.",
-    message: input?.message ?? "OpenWork could not verify connected service tools for this workspace.",
+    recommendedAction: input?.recommendedAction ?? t("connections.retry_then_open_settings_connect_if_the"),
+    message: input?.message ?? t("connections.openwork_could_not_verify_connected_service_3"),
   };
 }
 
@@ -157,7 +158,7 @@ export function cloudMcpMaintenanceFailure(error: unknown, serverBaseUrl?: strin
         code: error.code,
         message: error.message,
         retryable: false,
-        recommendedAction: "Free up disk space on this computer, then try again.",
+        recommendedAction: t("connections.free_up_disk_space_on_this_computer"),
       }),
     });
   }
@@ -384,7 +385,7 @@ export async function syncCloudControlMcpInBackground(input: {
       return failedCloudMcpBackgroundSync({
         health: result.health,
         code: "cloud_mcp_token_mint_failed",
-        message: "OpenWork could not refresh Cloud authentication for connected service tools.",
+        message: t("connections.openwork_could_not_refresh_cloud"),
       });
     }
   }

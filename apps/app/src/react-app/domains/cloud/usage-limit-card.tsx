@@ -11,6 +11,7 @@ import { usePlatform } from "@/react-app/kernel/platform";
 import { useDenAuth } from "./den-auth-provider";
 import { getOpenWorkModelsActionUrl, useOpenWorkModelsPromoEligibility } from "./openwork-models-promo";
 import { openWorkModelsLimitCopy, usageLimitActions, type OpenWorkModelsLimit, type UsageLimitAction, type UsageLimitActionId, type UsageLimitViewer } from "./usage-limit-state";
+import { currentLocale, t } from "@/i18n";
 
 export function useUsageLimitViewer(): UsageLimitViewer & { workspaceName: string | null; denBaseUrl: string } {
   const auth = useDenAuth();
@@ -62,7 +63,7 @@ export function UsageLimitCard({ testId, kind, title, reset, saved = true, actio
         <h2 className="text-[13px] font-medium leading-5 text-foreground">{title}</h2>
         <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-4 text-muted-foreground">
           {reset ? <span className="inline-flex items-center gap-1"><Clock aria-hidden="true" className="size-3.5" />{reset}</span> : null}
-          {saved ? <span className="inline-flex items-center gap-1"><FileCheck aria-hidden="true" className="size-3.5" />Your message is saved</span> : null}
+          {saved ? <span className="inline-flex items-center gap-1"><FileCheck aria-hidden="true" className="size-3.5" />{t("cloud.your_message_is_saved")}</span> : null}
         </p>
       </div>
       {children}
@@ -72,8 +73,8 @@ export function UsageLimitCard({ testId, kind, title, reset, saved = true, actio
 }
 
 export function UsageLimitRetry({ onRetry }: { onRetry: () => void }) {
-  const label = "Retry task";
-  return <Button size="sm" variant="ghost" aria-label={label} title={label} data-testid="session-error-resume" onClick={onRetry}>Retry</Button>;
+  const label = t("common.retry_task");
+  return <Button size="sm" variant="ghost" aria-label={label} title={label} data-testid="session-error-resume" onClick={onRetry}>{t("common.retry")}</Button>;
 }
 
 export function UsageLimitLocked({ label, reason }: { label: string; reason: string }) {
@@ -115,7 +116,7 @@ export function OpenWorkModelsLimitCard({ limit, sessionId, onRetry }: { limit: 
   const copy = openWorkModelsLimitCopy(limit, viewer.workspaceName);
   return (
     <UsageLimitCard testId="usage-limit-card" kind="models_allowance" title={copy.title} onRetry={onRetry}
-      reset={copy.reset ? <time dateTime={limit.resetAt ?? undefined} title={limit.resetAt ? new Date(limit.resetAt).toLocaleString() : undefined}>{copy.reset}</time> : null}
+      reset={copy.reset ? <time dateTime={limit.resetAt ?? undefined} title={limit.resetAt ? new Date(limit.resetAt).toLocaleString(currentLocale()) : undefined}>{copy.reset}</time> : null}
       actions={<UsageLimitActions actions={usageLimitActions("models_allowance", viewer)} onAction={(id) => navigate(id)} />} />
   );
 }

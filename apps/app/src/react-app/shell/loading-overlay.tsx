@@ -10,6 +10,7 @@ import { useCloudWorkspaceStatus } from "./cloud-workspace-overlay";
 import { shouldSuppressBootOverlayForGateway } from "./cloud-workspace-status";
 import { OwDotTicker } from "./dot-ticker";
 import { useOrgOnboardingOnScreen } from "./org-onboarding-visibility";
+import { t } from "@/i18n";
 
 async function loadRecoveryPolicy(
   refreshDesktopConfig: () => Promise<DenDesktopConfig>,
@@ -82,14 +83,14 @@ export function LoadingOverlay() {
 
   const runRecovery = async (action: (() => Promise<RecoveryActionResult>) | undefined) => {
     if (!action) return;
-    setActionState("Preparing verified recovery…");
+    setActionState(t("shell.preparing_verified_recovery"));
     try {
       const result = await action();
       setActionState(result.ok
-        ? result.message ?? "Recovery is ready."
-        : result.reason ?? "Recovery could not be started. Please retry.");
+        ? result.message ?? t("shell.recovery_is_ready")
+        : result.reason ?? t("shell.recovery_could_not_be_started_please_retry"));
     } catch {
-      setActionState("Recovery could not be started. Please retry.");
+      setActionState(t("shell.recovery_could_not_be_started_please_retry"));
     }
   };
 
@@ -101,9 +102,9 @@ export function LoadingOverlay() {
     return (
       <div role="status" data-testid="desktop-startup-drafting" className="pointer-events-none fixed inset-x-0 bottom-4 z-50 text-center text-xs text-dls-secondary">
         <span className="rounded-md bg-dls-surface px-3 py-2">
-          {detail || "Preparing workspace"} · You can send when it’s ready.
+          {t("shell.you_can_send_when_its_ready", { detail: detail || t("session.preparing_workspace") })}
           <button type="button" className="pointer-events-auto ml-2 text-dls-primary underline" onClick={() => window.location.reload()}>
-            Reload
+            {t("agents.desktop_reload")}
           </button>
         </span>
       </div>
@@ -127,19 +128,19 @@ export function LoadingOverlay() {
         {error ? (
           <div className="flex w-full flex-col gap-3 text-[12px] leading-5">
             <div className="text-base font-medium text-dls-primary">
-              {engineTimedOut ? "OpenWork couldn't start in time" : "OpenWork couldn't start"}
+              {engineTimedOut ? t("shell.openwork_couldnt_start_in_time") : t("shell.openwork_couldnt_start")}
             </div>
             <div className="text-dls-secondary">
               {engineTimedOut
-                ? "Your computer may be busy. Try opening the same workspace again."
-                : "Reload to try again, or return to a version that works on this computer."}
+                ? t("shell.your_computer_may_be_busy_try_opening")
+                : t("shell.reload_to_try_again_or_return_to")}
             </div>
             <button
               type="button"
               className={engineTimedOut ? primary : secondary}
               onClick={() => window.location.reload()}
             >
-              {engineTimedOut ? "Try again" : "Reload"}
+              {engineTimedOut ? t("common.try_again") : t("agents.desktop_reload")}
             </button>
             <button
               type="button"
@@ -147,14 +148,14 @@ export function LoadingOverlay() {
               className={engineTimedOut ? secondary : primary}
               onClick={() => void runRecovery(window.__OPENWORK_ELECTRON__?.recovery?.restorePrevious)}
             >
-              Restore previous version
+              {t("shell.restore_previous_version")}
             </button>
             <button
               type="button"
               className="rounded-md border border-dls-border px-3 py-2 font-medium text-dls-primary"
               onClick={() => setShowPicker((value) => !value)}
             >
-              Pick another version
+              {t("shell.pick_another_version")}
             </button>
             {showPicker ? (
               <div className="flex flex-col gap-2">
@@ -174,7 +175,7 @@ export function LoadingOverlay() {
                             : undefined,
                         )}
                       >
-                        Use {release.version}
+                        {t("shell.use_2", { version: release.version })}
                       </button>
                     )}
                     {release.marking ? <span className="text-dls-secondary">{release.marking}</span> : null}
@@ -184,7 +185,7 @@ export function LoadingOverlay() {
             ) : null}
             {actionState ? <div className="text-dls-secondary">{actionState}</div> : null}
             <details className="text-left text-dls-secondary">
-              <summary className="cursor-pointer">Technical details</summary>
+              <summary className="cursor-pointer">{t("mcp.technical_details")}</summary>
               <div className="mt-2 break-words" data-testid="boot-error-detail">{error}</div>
             </details>
           </div>
@@ -192,14 +193,14 @@ export function LoadingOverlay() {
           <>
             <OwDotTicker size="md" />
             <div className="text-[12px] leading-5 text-dls-secondary">
-              {phase === "starting-engine" && detail ? detail : message || "Preparing workspace"}
+              {phase === "starting-engine" && detail ? detail : message || t("session.preparing_workspace")}
             </div>
             <button
               type="button"
               className="rounded-md border border-dls-border px-3 py-2 text-sm font-medium text-dls-primary"
               onClick={() => window.location.reload()}
             >
-              Reload
+              {t("agents.desktop_reload")}
             </button>
           </>
         )}

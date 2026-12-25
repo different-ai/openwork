@@ -8,6 +8,7 @@ import {
 import type { ComputerDevicesSnapshot, DesktopDeviceIdentity } from "@openwork/types/desktop-ipc"
 
 import { DenApiError, isDenSessionRevokedError } from "@/app/lib/den"
+import { t } from "@/i18n"
 
 type ReportedComputerUse = RemoteDeviceDesktopReport["computerUse"]
 type ReportedComputer = NonNullable<ReportedComputerUse>["computers"][number]
@@ -69,7 +70,7 @@ export function buildDeviceReport(
   const machineKey = computersEnabled && "machineKey" in identity ? identity.machineKey : null
   const base = {
     installId: identity.installId?.trim() || fallbackInstallId?.trim() || "",
-    label: bounded(identity.label, 80) || "Computer",
+    label: bounded(identity.label, 80) || t("composer.computer_type_desktop"),
     platform: identity.platform,
     appVersion: bounded(identity.appVersion, 80) || "unknown",
     osVersion: bounded(identity.osVersion, 80) || null,

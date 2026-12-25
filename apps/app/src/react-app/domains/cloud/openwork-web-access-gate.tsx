@@ -19,6 +19,7 @@ import {
   type OpenWorkWebAccessCheck,
   type OpenWorkWebAccessGateState,
 } from "./openwork-web-access-state";
+import { t } from "@/i18n";
 
 export {
   resolveOpenWorkWebAccessGateState,
@@ -60,9 +61,9 @@ export function OpenWorkWebAccessGateScreen(props: {
   const checking = props.state === "checking";
   const denied = props.state === "denied";
   const notAssigned = props.state === "not_assigned";
-  const organizationName = props.organizationName || "this organization";
+  const organizationName = props.organizationName || t("cloud.this_organization");
 
-  if (checking) return <WebStartupScreen message="Checking workspace access…" />;
+  if (checking) return <WebStartupScreen message={t("cloud.checking_workspace_access")} />;
 
   return (
     <main
@@ -81,17 +82,17 @@ export function OpenWorkWebAccessGateScreen(props: {
             </p>
             <h1 className="mt-2 text-[26px] font-semibold leading-tight tracking-[-0.03em]">
               {notAssigned
-                  ? "Ask an admin for OpenWork Web"
+                  ? t("cloud.ask_an_admin_for_openwork_web")
                   : denied
-                  ? "OpenWork Web access is required"
-                  : "OpenWork Web remains locked"}
+                  ? t("cloud.openwork_web_access_is_required")
+                  : t("cloud.openwork_web_remains_locked")}
             </h1>
             <p className="mt-3 text-sm leading-6 text-muted-foreground">
               {notAssigned
-                  ? `${organizationName} uses OpenWork Web, but it isn't turned on for you. An admin can turn it on for you from Members in Den.`
+                  ? t("cloud.uses_openwork_web_but_it_isnt_turned", { organization_name: organizationName })
                   : denied
-                  ? `${organizationName} does not have an active OpenWork Web subscription or complimentary admin grant.`
-                  : `Den could not confirm OpenWork Web access for ${organizationName}. The workspace stays locked until it can.`}
+                  ? t("cloud.does_not_have_an_active_openwork_web", { organization_name: organizationName })
+                  : t("cloud.den_could_not_confirm_openwork_web_access", { organization_name: organizationName })}
             </p>
           </div>
         </div>
@@ -100,16 +101,16 @@ export function OpenWorkWebAccessGateScreen(props: {
           <div className="mt-7 flex flex-wrap items-center gap-2">
             {denied ? (
               <Button type="button" onClick={props.onManageAccess}>
-                Manage access in Den
+                {t("cloud.manage_access_in_den")}
                 <ArrowUpRight className="size-4" aria-hidden="true" />
               </Button>
             ) : notAssigned ? null : (
-              <Button type="button" onClick={props.onRetry}>Retry</Button>
+              <Button type="button" onClick={props.onRetry}>{t("common.retry")}</Button>
             )}
             {denied || notAssigned ? (
-              <Button type="button" variant={notAssigned ? "default" : "outline"} onClick={props.onRetry}>Check again</Button>
+              <Button type="button" variant={notAssigned ? "default" : "outline"} onClick={props.onRetry}>{t("composer.computer_setup_check_again")}</Button>
             ) : null}
-            <Button type="button" variant="ghost" onClick={props.onSignOut}>Sign out</Button>
+            <Button type="button" variant="ghost" onClick={props.onSignOut}>{t("den.sign_out")}</Button>
           </div>
         ) : null}
       </section>

@@ -11,6 +11,7 @@ import type {
   DenOrgLlmProviderConnection,
 } from "../../../../app/lib/den";
 import type { CloudImportedProvider } from "../../../../app/cloud/import-state";
+import { t } from "@/i18n";
 
 const getStringList = (value: unknown): string[] =>
   Array.isArray(value)
@@ -99,7 +100,7 @@ export function isGatewaySetConnected(provider: GatewayConnectTarget, imported: 
 
 export const GATEWAY_MEMBER_AUTH_REQUIRED_REASON = "member_auth_required";
 
-export const gatewayConnectCopy = (name: string) => `Sign in to ${name} to use it`;
+export const gatewayConnectCopy = (name: string) => t("connections.sign_in_to_to_use_it", { name });
 
 export const resolveGatewayConnectProviders = (
   skippedProviders:
@@ -202,8 +203,8 @@ export function pendingGatewayModelOptions(providers: readonly GatewayConnectPro
     if (!provider.credentialSetId || model.credentialSetId !== provider.credentialSetId) return [];
     return [{
       providerID: provider.providerId, modelID: model.id, title: model.name,
-      description: provider.name, footer: "Sign-in required", source: "cloud",
-      behaviorTitle: "Reasoning", behaviorLabel: "Default", behaviorDescription: "",
+      description: provider.name, footer: t("common.sign_in_required"), source: "cloud",
+      behaviorTitle: t("common.reasoning"), behaviorLabel: t("settings.default_label"), behaviorDescription: "",
       behaviorValue: null, isFree: false,
       gatewayAuthorization: { cloudProviderId: provider.cloudProviderId, credentialSetId: provider.credentialSetId },
     } satisfies ModelOption];
@@ -237,7 +238,7 @@ export function subscribeWindowRefocus(wake: () => void): () => void {
   };
 }
 
-export const GATEWAY_CONNECT_TIMEOUT_MESSAGE = "Sign-in has not been confirmed. Check the browser, then refresh AI Providers. If consent expired or was canceled, retry sign-in.";
+export const GATEWAY_CONNECT_TIMEOUT_MESSAGE = () => t("connections.gateway_connect_timeout");
 
 export async function connectGatewayProvider(input: {
   provider: GatewayConnectTarget;

@@ -26,6 +26,7 @@ import {
   rankSearchableSessions,
   type SearchableSession,
 } from "@/react-app/domains/session/search/session-search";
+import { currentLocale, t } from "@/i18n";
 
 const RECENT_LIMIT = 15;
 const RESULT_LIMIT = 50;
@@ -69,7 +70,7 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
         kind: "recent" as const,
         session,
       }));
-      return recent.length > 0 ? [{ value: "Recent sessions", items: recent }] : [];
+      return recent.length > 0 ? [{ value: t("shell.recent_sessions"), items: recent }] : [];
     }
 
     const titleItems = rankSearchableSessions(sessions, trimmedQuery, RESULT_LIMIT).map((session) => ({
@@ -77,7 +78,7 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
       kind: "title" as const,
       session,
     }));
-    return titleItems.length > 0 ? [{ value: "Sessions", items: titleItems }] : [];
+    return titleItems.length > 0 ? [{ value: t("shell.sessions"), items: titleItems }] : [];
   }, [sessions, trimmedQuery]);
 
   const resultCount = useMemo(
@@ -85,10 +86,10 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
     [groups],
   );
 
-  const emptyText = trimmedQuery ? "No session titles match your search." : "No sessions yet.";
+  const emptyText = trimmedQuery ? t("shell.no_session_titles_match_your_search") : t("shell.no_sessions_yet");
   const statusText = trimmedQuery
-    ? `${resultCount.toLocaleString()} ${resultCount === 1 ? "result" : "results"}`
-    : "Recent sessions";
+    ? t("shell.results", { count: resultCount, result_count: resultCount.toLocaleString(currentLocale()) })
+    : t("shell.recent_sessions");
 
   return (
     <CommandDialog
@@ -98,7 +99,7 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
       }}
     >
       <CommandDialogPopup>
-        <CommandDialogTitle>Search sessions</CommandDialogTitle>
+        <CommandDialogTitle>{t("session.cmd_sessions_title")}</CommandDialogTitle>
         <Command
           items={groups}
           filter={null}
@@ -106,17 +107,17 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
           onValueChange={setQuery}
         >
           <CommandHeader>
-            <CommandInput className="w-full" placeholder="Search session titles…" />
+            <CommandInput className="w-full" placeholder={t("shell.search_session_titles")} />
           </CommandHeader>
           <CommandPanel>
-            <CommandEmpty>{props.loading ? "Loading sessions…" : props.onLoadMore ? "No matches in loaded sessions." : emptyText}</CommandEmpty>
+            <CommandEmpty>{props.loading ? t("shell.loading_sessions") : props.onLoadMore ? t("shell.no_matches_in_loaded_sessions") : emptyText}</CommandEmpty>
             <CommandList>
               {(group: ResultGroup) => (
                 <CommandGroup key={group.value} items={group.items}>
                   <CommandGroupLabel className="flex items-center gap-1.5">
                     {group.value}
                     <span className="font-normal text-muted-foreground/72 tabular-nums">
-                      {group.items.length.toLocaleString()}
+                      {group.items.length.toLocaleString(currentLocale())}
                     </span>
                   </CommandGroupLabel>
                   <CommandCollection>
@@ -151,8 +152,8 @@ export function SessionSearchDialog(props: SessionSearchDialogProps) {
             </CommandList>
           </CommandPanel>
           <CommandFooter>
-            {props.onLoadMore ? <Button type="button" size="xs" variant="ghost" disabled={props.loading} onClick={props.onLoadMore}>Search older chats</Button> : <span>{statusText}</span>}
-            <span>↑↓ to navigate · ↵ to open</span>
+            {props.onLoadMore ? <Button type="button" size="xs" variant="ghost" disabled={props.loading} onClick={props.onLoadMore}>{t("common.search_older_chats")}</Button> : <span>{statusText}</span>}
+            <span>{t("shell.to_navigate_to_open")}</span>
           </CommandFooter>
         </Command>
       </CommandDialogPopup>

@@ -4,6 +4,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { DenReauthNotice } from "../../cloud/den-reauth-notice";
 import { ProviderTile } from "../pages/provider-rows";
 import { shareConsentFacts, shareFailureMessage, shareNeedsReview, shareNeedsVerification, shareOutcomeFacts, shareOutcomeTitle, type SharedProviderArrival } from "./device-provider-share";
+import { t } from "@/i18n";
 
 export type ShareProviderDialogProps = {
   provider: { id: string; name: string } | null;
@@ -80,7 +81,7 @@ export function ShareProviderDialog(props: ShareProviderDialogProps) {
       finish(false);
     } catch (cause) {
       setRemoving(false);
-      setError(cause instanceof Error && cause.message ? cause.message : "Could not remove your key from this device. It is still here.");
+      setError(cause instanceof Error && cause.message ? cause.message : t("settings.could_not_remove_your_key_from_this"));
     }
   };
 
@@ -130,16 +131,16 @@ export function ShareProviderDialog(props: ShareProviderDialogProps) {
           {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
           {arrival.status === "arrived" ? (
             <DialogFooter>
-              <Button variant="outline" data-testid="share-provider-keep-both" disabled={removing} onClick={() => finish()}>Keep both</Button>
+              <Button variant="outline" data-testid="share-provider-keep-both" disabled={removing} onClick={() => finish()}>{t("settings.keep_both")}</Button>
               <Button data-testid="share-provider-use-organization" disabled={removing} aria-busy={removing} onClick={() => void useOrganizationCopy()}>
-                {removing ? "Removing your key…" : `Use ${organization}'s copy`}
+                {removing ? t("settings.removing_your_key") : t("settings.use_s_copy", { organization })}
               </Button>
             </DialogFooter>
           ) : (
             <DialogFooter>
-              <Button variant="outline" disabled={checking} onClick={() => finish()}>Done</Button>
+              <Button variant="outline" disabled={checking} onClick={() => finish()}>{t("mcp.auth.done")}</Button>
               <Button data-testid="share-provider-check-again" disabled={checking} aria-busy={checking} onClick={() => void checkAgain()}>
-                {checking ? "Checking…" : "Check again"}
+                {checking ? t("extensions.mcp_check_pending") : t("composer.computer_setup_check_again")}
               </Button>
             </DialogFooter>
           )}
@@ -153,14 +154,14 @@ export function ShareProviderDialog(props: ShareProviderDialogProps) {
         <DialogContent data-testid="share-provider-dialog" className="max-h-[90dvh] overflow-y-auto" showCloseButton={!pending}>
           <DialogHeader className="flex-row items-center gap-3">
             <ProviderTile providerId={provider.id} name={provider.name} />
-            <DialogTitle className="leading-snug">Share {provider.name} with {organization}?</DialogTitle>
+            <DialogTitle className="leading-snug">{t("settings.share_with_3", { name: provider.name, organization })}</DialogTitle>
           </DialogHeader>
           <FactRows facts={shareConsentFacts({ providerName: provider.name, organizationName: organization, guided: Boolean(props.guided) })} />
           {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
           {verifying ? (
             <DenReauthNotice
-              title={`Confirm it's you to share ${provider.name}`}
-              description="Verify in your browser, then return here. Nothing is shared until you do."
+              title={t("settings.confirm_its_you_to_share", { name: provider.name })}
+              description={t("settings.verify_in_your_browser_then_return_here")}
               onCancel={() => { setVerifying(false); setError(null); }}
               onVerified={async (_client, commit, token) => {
                 commitSession.current = commit;
@@ -170,14 +171,14 @@ export function ShareProviderDialog(props: ShareProviderDialogProps) {
             />
           ) : (
             <DialogFooter>
-              <Button variant="outline" disabled={pending} onClick={close}>Cancel</Button>
+              <Button variant="outline" disabled={pending} onClick={close}>{t("common.cancel")}</Button>
               <Button
                 data-testid="share-provider-confirm"
                 disabled={pending || unconfirmed}
                 aria-busy={pending}
                 onClick={() => { if (props.verificationRequired && !verifiedToken.current) setVerifying(true); else void share(); }}
               >
-                {pending ? "Sharing…" : `Share with ${organization}`}
+                {pending ? t("common.sharing") : t("settings.share_with_4", { organization })}
               </Button>
             </DialogFooter>
           )}

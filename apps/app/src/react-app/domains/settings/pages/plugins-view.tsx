@@ -208,7 +208,7 @@ export function PluginsView(props: PluginsViewProps) {
                           ) : null}
                           {step.url ? (
                             <div className="text-xs text-gray-10">
-                              Open:{" "}
+                              {t("settings.open")}{" "}
                               <span className="font-mono text-gray-11">
                                 {step.url}
                               </span>
@@ -216,7 +216,7 @@ export function PluginsView(props: PluginsViewProps) {
                           ) : null}
                           {step.path ? (
                             <div className="text-xs text-gray-10">
-                              Path:{" "}
+                              {t("settings.path")}{" "}
                               <span className="font-mono text-gray-11">
                                 {step.path}
                               </span>
@@ -251,8 +251,8 @@ export function PluginsView(props: PluginsViewProps) {
                   {!plugin.removable ? (
                     <div className="mt-1 text-xs text-gray-10">
                       {plugin.source === "dir.global"
-                        ? "Discovered from a global plugin folder."
-                        : "Discovered from the workspace plugin folder."}
+                        ? t("settings.discovered_from_a_global_plugin_folder")
+                        : t("settings.discovered_from_the_workspace_plugin_folder")}
                     </div>
                   ) : null}
                 </div>

@@ -30,7 +30,7 @@ export function LanguageSection(props: LanguageSectionProps) {
           <div className="w-64 max-w-full">
             <Select
               value={props.language}
-              items={LANGUAGE_OPTIONS}
+              items={LANGUAGE_OPTIONS.map(({ value, nativeName }) => ({ value, label: nativeName }))}
               onValueChange={(value) => {
                 if (value) props.setLanguage(value);
               }}

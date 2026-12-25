@@ -29,6 +29,7 @@ import {
   type CloudMcpUserState,
 } from "./cloud-mcp-user-state";
 import { markCloudCredentialRefreshed } from "./cloud-credential-revision";
+import { t } from "@/i18n";
 
 export const OPENWORK_CLOUD_EXPECTED_TOOLS = [
   "openwork-cloud_search_capabilities",
@@ -81,7 +82,7 @@ export type CloudMcpMainStatus = "ready" | "connecting" | "disabled" | "degraded
 
 export type CloudMcpDisplaySummary = {
   status: CloudMcpMainStatus;
-  statusLabel: "Ready" | "Connecting" | "Disabled" | "Degraded" | "Signed out";
+  statusLabel: string;
   tone: "ready" | "warning" | "neutral" | "error";
   stageLabel: string;
   recommendedAction: string;
@@ -479,21 +480,21 @@ export function cloudMcpFailureStageLabel(input: {
   userState?: CloudMcpUserState | null;
   health?: OpenworkCloudMcpHealth | null;
 }): string {
-  if (!input.signedIn) return "Sign in required";
-  if (!input.orgSelected) return "Select an organization";
-  if (input.userState) return "Agent access disabled";
+  if (!input.signedIn) return t("connections.sign_in_required");
+  if (!input.orgSelected) return t("common.select_an_organization");
+  if (input.userState) return t("connections.agent_access_disabled");
   const code = normalizeCode(input.health?.firstFailure?.code);
-  if (!code) return input.health?.usableByCurrentModel === null ? "Current model access not checked" : "Agent access ready";
-  if (code === "cloud_mcp_disabled" || code === "cloud_disabled") return "Agent access disabled";
-  if (code === "cloud_desired_missing" || code === "cloud_mcp_missing") return "Couldn’t apply Cloud access to this workspace";
-  if (code.includes("auth") || code.includes("token") || code.includes("unauthorized")) return "Cloud authentication expired";
-  if (code === "cloud_tools_missing") return "Cloud endpoint tools are missing";
-  if (code === "cloud_status_missing" || code === "cloud_registration_failed") return "Cloud tools weren’t registered";
-  if (isProviderProjectionFailure(input.health?.firstFailure)) return "Current model can’t use Cloud tools";
-  if (code.includes("tool_ids") || code.includes("client_registration")) return "OpenWork components need updating";
-  if (code === "extensions_plugin_missing") return "Agent instructions are out of date";
-  if (code.includes("unreachable") || code.includes("connection") || code.includes("status_missing")) return "Cloud connection unavailable";
-  return "Couldn’t apply Cloud access to this workspace";
+  if (!code) return input.health?.usableByCurrentModel === null ? t("connections.current_model_access_not_checked") : t("common.agent_access_ready");
+  if (code === "cloud_mcp_disabled" || code === "cloud_disabled") return t("connections.agent_access_disabled");
+  if (code === "cloud_desired_missing" || code === "cloud_mcp_missing") return t("connections.couldnt_apply_cloud_access_to_this_workspace");
+  if (code.includes("auth") || code.includes("token") || code.includes("unauthorized")) return t("connections.cloud_authentication_expired");
+  if (code === "cloud_tools_missing") return t("connections.cloud_endpoint_tools_are_missing");
+  if (code === "cloud_status_missing" || code === "cloud_registration_failed") return t("connections.cloud_tools_werent_registered");
+  if (isProviderProjectionFailure(input.health?.firstFailure)) return t("connections.current_model_cant_use_cloud_tools");
+  if (code.includes("tool_ids") || code.includes("client_registration")) return t("connections.openwork_components_need_updating");
+  if (code === "extensions_plugin_missing") return t("connections.agent_instructions_are_out_of_date");
+  if (code.includes("unreachable") || code.includes("connection") || code.includes("status_missing")) return t("connections.cloud_connection_unavailable");
+  return t("connections.couldnt_apply_cloud_access_to_this_workspace");
 }
 
 export function cloudMcpRecommendedAction(input: {
@@ -502,26 +503,26 @@ export function cloudMcpRecommendedAction(input: {
   userState?: CloudMcpUserState | null;
   health?: OpenworkCloudMcpHealth | null;
 }): string {
-  if (!input.signedIn) return "Sign in to OpenWork Cloud.";
-  if (!input.orgSelected) return "Choose the organization agents should use.";
-  if (input.userState) return "Enable Agent access or use Repair and test when you want agents to use connected services.";
+  if (!input.signedIn) return t("connections.sign_in_to_openwork_cloud");
+  if (!input.orgSelected) return t("common.choose_the_organization_agents_should_use");
+  if (input.userState) return t("connections.enable_agent_access_or_use_repair_and");
   const code = normalizeCode(input.health?.firstFailure?.code);
   if (!code) {
-    if (input.health?.usableByCurrentModel === null) return "Model access was not checked because no current model is selected.";
-    return "No action needed.";
+    if (input.health?.usableByCurrentModel === null) return t("connections.model_access_was_not_checked_because_no");
+    return t("connect.state_ready_action");
   }
-  if (code === "cloud_mcp_disabled" || code === "cloud_disabled") return "Enable Agent access or use Repair and test when you want agents to use connected services.";
-  if (code === "cloud_desired_missing" || code === "cloud_mcp_missing") return "Use Repair and test to apply agent access for this workspace.";
-  if (code.includes("auth") || code.includes("token") || code.includes("unauthorized")) return "Use Repair and test to refresh Cloud authentication.";
-  if (code.includes("membership")) return "Ask an organization admin to grant access.";
-  if (code.includes("scope")) return "Reconnect OpenWork Cloud with the required permissions.";
-  if (code.includes("policy") || code.includes("forbidden") || code.includes("resource")) return "Check organization policy and resource access.";
-  if (isProviderProjectionFailure(input.health?.firstFailure)) return "Choose a model that can use OpenWork Cloud tools.";
-  if (code.includes("tool_ids") || code.includes("client_registration")) return "Update OpenWork, then retry.";
-  if (code === "extensions_plugin_missing") return "Reload the agent so OpenWork instructions are current.";
-  if (code === "cloud_tools_missing") return "Reconnect OpenWork Cloud so the endpoint exposes search_capabilities and execute_capability.";
-  if (code === "cloud_status_missing" || code === "cloud_registration_failed") return "Use Repair and test to register the Cloud tools.";
-  return input.health?.firstFailure?.recommendedAction || "Use Repair and test, then check Advanced Settings if it still fails.";
+  if (code === "cloud_mcp_disabled" || code === "cloud_disabled") return t("connections.enable_agent_access_or_use_repair_and");
+  if (code === "cloud_desired_missing" || code === "cloud_mcp_missing") return t("connections.use_repair_and_test_to_apply_agent");
+  if (code.includes("auth") || code.includes("token") || code.includes("unauthorized")) return t("connections.use_repair_and_test_to_refresh_cloud");
+  if (code.includes("membership")) return t("connections.ask_an_organization_admin_to_grant_access");
+  if (code.includes("scope")) return t("connections.reconnect_openwork_cloud_with_the_required");
+  if (code.includes("policy") || code.includes("forbidden") || code.includes("resource")) return t("connections.check_organization_policy_and_resource_access");
+  if (isProviderProjectionFailure(input.health?.firstFailure)) return t("connections.choose_a_model_that_can_use_openwork");
+  if (code.includes("tool_ids") || code.includes("client_registration")) return t("connections.update_openwork_then_retry");
+  if (code === "extensions_plugin_missing") return t("connections.reload_the_agent_so_openwork_instructions_are");
+  if (code === "cloud_tools_missing") return t("connections.reconnect_openwork_cloud_so_the_endpoint");
+  if (code === "cloud_status_missing" || code === "cloud_registration_failed") return t("connections.use_repair_and_test_to_register_the");
+  return input.health?.firstFailure?.recommendedAction || t("connections.use_repair_and_test_then_check_advanced");
 }
 
 export function cloudMcpDisplaySummary(input: {
@@ -534,16 +535,16 @@ export function cloudMcpDisplaySummary(input: {
   if (input.connecting) {
     return {
       status: "connecting",
-      statusLabel: "Connecting",
+      statusLabel: t("status.connecting"),
       tone: "warning",
-      stageLabel: "Cloud connection unavailable",
-      recommendedAction: "Checking agent access now.",
+      stageLabel: t("connections.cloud_connection_unavailable"),
+      recommendedAction: t("connections.checking_agent_access_now"),
     };
   }
   if (!input.signedIn) {
     return {
       status: "signed_out",
-      statusLabel: "Signed out",
+      statusLabel: t("den.signed_out"),
       tone: "neutral",
       stageLabel: cloudMcpFailureStageLabel(input),
       recommendedAction: cloudMcpRecommendedAction(input),
@@ -555,7 +556,7 @@ export function cloudMcpDisplaySummary(input: {
   if (disabled) {
     return {
       status: "disabled",
-      statusLabel: "Disabled",
+      statusLabel: t("settings.disabled"),
       tone: "neutral",
       stageLabel: cloudMcpFailureStageLabel(input),
       recommendedAction: cloudMcpRecommendedAction(input),
@@ -564,7 +565,7 @@ export function cloudMcpDisplaySummary(input: {
   if (input.health?.usable) {
     return {
       status: "ready",
-      statusLabel: "Ready",
+      statusLabel: t("connect.row_chip_ready"),
       tone: "ready",
       stageLabel: cloudMcpFailureStageLabel(input),
       recommendedAction: cloudMcpRecommendedAction(input),
@@ -572,7 +573,7 @@ export function cloudMcpDisplaySummary(input: {
   }
   return {
     status: "degraded",
-    statusLabel: "Degraded",
+    statusLabel: t("settings.degraded"),
     tone: "error",
     stageLabel: cloudMcpFailureStageLabel(input),
     recommendedAction: cloudMcpRecommendedAction(input),

@@ -37,6 +37,7 @@ import { useFollowRemoteThread, useRemoteThreadStore } from "../domains/session/
 import { useRemoteHelperScope } from "../domains/session/remote-threads/use-remote-helper-scope"
 import { useCommandPaletteShortcut } from "./use-shell-shortcuts"
 import { useComposerStateStore } from "../domains/session/surface/composer-state-store"
+import { currentLocale, t } from "@/i18n"
 
 const CLOUD_CHATS_PATH = "/cloud-chats"
 const cloudChatsPath = /^\/cloud-chats\/?$/i
@@ -68,7 +69,7 @@ function CloudChatNotice({ children }: { children: ReactNode }) {
 
 function ChatLoading({ label }: { label?: string }) {
   if (label) return <SessionHistoryLoading label={label} />
-  return <div className="mx-auto" role="status" aria-label="Loading Cloud chats"><OwDotTicker size="md" /></div>
+  return <div className="mx-auto" role="status" aria-label={t("shell.loading_cloud_chats")}><OwDotTicker size="md" /></div>
 }
 
 function CloudChatSignIn() {
@@ -79,9 +80,9 @@ function CloudChatSignIn() {
   const signIn = useMutation({
     mutationFn: async () => {
       const input = parseManualAuthInput(code)
-      if (!input) throw new Error("Enter the sign-in code from your OpenWork server.")
+      if (!input) throw new Error(t("shell.enter_the_sign_in_code_from_your"))
       if (input.baseUrl && denOriginComparisonKey(input.baseUrl) !== denOriginComparisonKey(settings.baseUrl)) {
-        throw new Error("This sign-in code belongs to a different OpenWork server.")
+        throw new Error(t("shell.this_sign_in_code_belongs_to_a"))
       }
       const result = await exchangeHandoffAndSignIn(input.grant, {
         baseUrl: settings.baseUrl,
@@ -93,7 +94,7 @@ function CloudChatSignIn() {
   })
   return (
     <CloudChatNotice>
-      <h1 className="text-lg font-semibold">Sign in to Cloud chats</h1>
+      <h1 className="text-lg font-semibold">{t("shell.sign_in_to_cloud_chats")}</h1>
       <Button
         nativeButton={false}
         render={<a href={signInUrl.href} target={manual ? "_blank" : undefined} rel={manual ? "noreferrer" : undefined} />}
@@ -102,16 +103,16 @@ function CloudChatSignIn() {
           markDesktopSignInInitiated()
         }}
       >
-        Sign in to OpenWork
+        {t("common.sign_in_to_openwork")}
       </Button>
       <details className="w-full text-sm">
-        <summary className="cursor-pointer text-muted-foreground">Use a sign-in code</summary>
+        <summary className="cursor-pointer text-muted-foreground">{t("shell.use_a_sign_in_code")}</summary>
         <form className="mt-3 flex flex-col items-start gap-2" onSubmit={(event) => {
           event.preventDefault()
           if (code.trim() && !signIn.isPending) signIn.mutate()
         }}>
-          <Input type="password" aria-label="Sign-in code" value={code} onChange={(event) => setCode(event.target.value)} autoComplete="off" />
-          <Button type="submit" size="sm" disabled={!code.trim() || signIn.isPending}>Sign in with code</Button>
+          <Input type="password" aria-label={t("shell.sign_in_code")} value={code} onChange={(event) => setCode(event.target.value)} autoComplete="off" />
+          <Button type="submit" size="sm" disabled={!code.trim() || signIn.isPending}>{t("shell.sign_in_with_code")}</Button>
           {signIn.error ? <p role="alert" className="text-muted-foreground">{signIn.error.message}</p> : null}
         </form>
       </details>
@@ -130,18 +131,18 @@ function ChooseCloudChatOrganization({ client, signOut }: { client: DenClient; s
   const select = useMutation({ mutationFn: (org: DenOrgSummary) => selectDenActiveOrganization(org, settings) })
   return (
     <CloudChatNotice>
-      <h1 className="text-lg font-semibold">Choose your organization</h1>
+      <h1 className="text-lg font-semibold">{t("common.choose_your_organization")}</h1>
       {organizations.isPending ? <ChatLoading /> : null}
       {organizations.isError ? <>
-        <p role="alert" className="text-sm text-muted-foreground">Couldn’t load your organizations.</p>
-        <Button onClick={() => void organizations.refetch()}>Retry</Button>
+        <p role="alert" className="text-sm text-muted-foreground">{t("shell.couldnt_load_your_organizations")}</p>
+        <Button onClick={() => void organizations.refetch()}>{t("common.retry")}</Button>
       </> : null}
-      {organizations.data?.orgs.length === 0 ? <p className="text-sm text-muted-foreground">Ask an admin to invite you to an OpenWork organization.</p> : null}
+      {organizations.data?.orgs.length === 0 ? <p className="text-sm text-muted-foreground">{t("shell.ask_an_admin_to_invite_you_to")}</p> : null}
       {organizations.data?.orgs.map((org) => (
         <Button key={org.id} variant="outline" onClick={() => select.mutate(org)} disabled={select.isPending}>{org.name || org.slug}</Button>
       ))}
-      {select.isError ? <p role="alert" className="text-sm text-muted-foreground">Couldn’t switch organizations. Try again.</p> : null}
-      <Button variant="ghost" onClick={signOut}>Sign out</Button>
+      {select.isError ? <p role="alert" className="text-sm text-muted-foreground">{t("shell.couldnt_switch_organizations_try_again")}</p> : null}
+      <Button variant="ghost" onClick={signOut}>{t("den.sign_out")}</Button>
     </CloudChatNotice>
   )
 }
@@ -159,8 +160,8 @@ export function CloudChatWeb() {
   if (auth.status === "checking") return <CloudChatNotice><ChatLoading /></CloudChatNotice>
   if (auth.status === "unavailable") return (
     <CloudChatNotice>
-      <h1 className="text-lg font-semibold">Couldn’t verify your OpenWork sign-in</h1>
-      <Button onClick={() => void auth.refresh()}>Retry</Button>
+      <h1 className="text-lg font-semibold">{t("shell.couldnt_verify_your_openwork_sign_in")}</h1>
+      <Button onClick={() => void auth.refresh()}>{t("common.retry")}</Button>
     </CloudChatNotice>
   )
   if (!auth.isSignedIn || !client) return returningFromSignIn
@@ -192,10 +193,10 @@ function CloudChatWebAccess({ org, scope, client, signOut }: { org: string; scop
   if (!flag.resolved || !flag.enabled) return (
     <CloudChatNotice>
       <LockKeyhole className="size-4 text-muted-foreground" aria-hidden="true" />
-      <h1 className="text-lg font-semibold">Cloud chats aren’t available</h1>
-      <p className="text-sm text-muted-foreground">{flag.isError ? "Couldn’t check whether Cloud chats are enabled. Reload to try again." : "Ask an admin to enable Cloud chats for your organization."}</p>
-      {flag.isError ? <Button onClick={() => window.location.reload()}>Retry</Button> : null}
-      <Button variant="ghost" onClick={signOut}>Sign out</Button>
+      <h1 className="text-lg font-semibold">{t("shell.cloud_chats_arent_available")}</h1>
+      <p className="text-sm text-muted-foreground">{flag.isError ? t("shell.couldnt_check_whether_cloud_chats_are_enabled") : t("shell.ask_an_admin_to_enable_cloud_chats")}</p>
+      {flag.isError ? <Button onClick={() => window.location.reload()}>{t("common.retry")}</Button> : null}
+      <Button variant="ghost" onClick={signOut}>{t("den.sign_out")}</Button>
     </CloudChatNotice>
   )
   if (access.isPending) return <CloudChatNotice><ChatLoading /></CloudChatNotice>
@@ -227,19 +228,19 @@ function NewWebChat({ org, scope, client, onOpen }: { org: string; scope: string
     <section aria-labelledby="cloud-new-task-title" className="h-full overflow-y-auto overscroll-contain">
       <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-4 sm:px-6">
         <div className="min-h-4 flex-1 lg:grow-[2]" aria-hidden="true" />
-        <h1 id="cloud-new-task-title" className="px-2 text-center text-xl font-semibold tracking-tight text-foreground">What do you need done?</h1>
+        <h1 id="cloud-new-task-title" className="px-2 text-center text-xl font-semibold tracking-tight text-foreground">{t("common.what_do_you_need_done")}</h1>
         <div className="min-h-5 flex-1 lg:grow-0" aria-hidden="true" />
         <div ref={dock} data-cloud-start-composer="">
           {computer?.registered === true ? (
-            <p className="mb-2 px-2 text-xs text-muted-foreground">Runs a new session on {computer.label} with its default model. Text only.</p>
+            <p className="mb-2 px-2 text-xs text-muted-foreground">{t("shell.runs_a_new_session_on_with_its", { label: computer.label })}</p>
           ) : null}
           <CloudTaskComposer draft={draft} onDraftChange={setDraft} context={null} busy={sending}
-            onRunTask={() => { throw new Error("This chat needs a Cloud connection.") }}
+            onRunTask={() => { throw new Error(t("shell.this_chat_needs_a_cloud_connection")) }}
             cloudThread={{
               draftKey, registered: computer?.registered, running: false, stopping: false, onStop: () => {},
               computerControl: computers.resolved && computers.enabled ? <CloudRunComputerPicker client={client} org={org} scope={scope} selected={computer} busy={sending} onSelect={setComputer} /> : null,
               async send(turn) {
-                if (computer && (!computers.resolved || !computers.enabled)) throw new Error("Couldn’t verify computer access. Try again.")
+                if (computer && (!computers.resolved || !computers.enabled)) throw new Error(t("shell.couldnt_verify_computer_access_try_again"))
                 setSending(true)
                 try { await cloud.start({ ...turn, computerId: computer?.id ?? null, noComputer: computer === null, ...(computer?.registered === true ? { registered: true } : {}) }, computers.resolved && computers.enabled) }
                 finally { setSending(false) }
@@ -259,7 +260,7 @@ async function readCloudChatLink(client: DenClient, address: CloudChatAddress, c
   signal.throwIfAborted()
   if (result.kind === "page") return { kind: "verified", title: result.page.title, credential }
   if (result.kind === "error" && result.code === "cloud_unavailable" && !result.retryable) return { kind: "unavailable" }
-  if (result.kind === "error" && result.retryable && result.code !== "invalid_cloud_read") throw new Error("Couldn’t refresh this chat.")
+  if (result.kind === "error" && result.retryable && result.code !== "invalid_cloud_read") throw new Error(t("shell.couldnt_refresh_this_chat"))
   return { kind: "error" }
 }
 
@@ -274,7 +275,7 @@ async function readCommandStart(client: DenClient, org: string, commandId: strin
     const ref = { commandId }
     const key = remoteThreadKey(ref)
     return {
-      key, ref, target: "desktop", toolCallId: key, title: session.title?.trim() || "Task", prompt: null,
+      key, ref, target: "desktop", toolCallId: key, title: session.title?.trim() || t("shell.untitled_task"), prompt: null,
       sessionId: session.sessionId, workspaceId: session.workspaceId, computerId: session.computerId,
     }
   } catch (error) {
@@ -318,7 +319,7 @@ function CloudChatLayout({ org, scope, client, signOut }: { org: string; scope: 
     retry: false,
   })
   const verifiedTitle = address && currentCloudChat(address) && chat.data?.kind === "verified" && chat.data.credential === credential
-    ? chat.data.title?.trim() || "Cloud chat" : null
+    ? chat.data.title?.trim() || t("common.cloud_chat") : null
   const cloudStart = useMemo<RemoteThreadStart | null>(() => sessionId && threadKey && verifiedTitle ? {
     cloudChat: true, key: threadKey, target: "cloud", sessionId, title: verifiedTitle, ref: { sessionId },
     toolCallId: threadKey, prompt: null, computerId: null, workspaceId: null,
@@ -353,7 +354,7 @@ function CloudChatLayout({ org, scope, client, signOut }: { org: string; scope: 
   const paused = selectedQuery.fetchStatus === "paused"
   const failed = selectedQuery.isError || (!commandRoute && chat.data?.kind === "error") || paused
   const retry = () => void selectedQuery.refetch()
-  const selectedLabel = commandRoute ? "task" : "chat"
+  const selectedLabel = commandRoute ? t("shell.selected_task") : t("shell.selected_chat")
   const slot = useId()
 
   return (
@@ -374,12 +375,12 @@ function CloudChatLayout({ org, scope, client, signOut }: { org: string; scope: 
         <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3 sm:px-4">
           {isMobile || !open ? <><SidebarToggle surface="main" /><HistoryArrows history={history} /></> : null}
           {opened ? <RemoteSessionHeader key={opened} threadKey={opened} navigation={navigation} />
-            : selected === null ? <span className="min-w-0 flex-1 truncate text-sm font-medium">New chat</span>
-              : unavailable || failed ? <h1 className="min-w-0 flex-1 truncate text-sm font-medium">{commandRoute ? "Remote task" : "Cloud chat"}</h1>
-                : <span className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground">{commandRoute ? "Remote task" : "Cloud chat"}</span>}
+            : selected === null ? <span className="min-w-0 flex-1 truncate text-sm font-medium">{t("projects.new_chat")}</span>
+              : unavailable || failed ? <h1 className="min-w-0 flex-1 truncate text-sm font-medium">{commandRoute ? t("shell.remote_task") : t("common.cloud_chat")}</h1>
+                : <span className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground">{commandRoute ? t("shell.remote_task") : t("common.cloud_chat")}</span>}
           <SessionHeaderComputerSlot slot={slot} />
           {selected !== null && (isMobile || !open) ? (
-            <Button variant="ghost" size="icon-sm" className="ms-auto shrink-0 max-lg:size-11" aria-label="New chat" onClick={newChat}>
+            <Button variant="ghost" size="icon-sm" className="ms-auto shrink-0 max-lg:size-11" aria-label={t("projects.new_chat")} onClick={newChat}>
               <SquarePen strokeWidth={1.5} aria-hidden="true" />
             </Button>
           ) : null}
@@ -389,8 +390,8 @@ function CloudChatLayout({ org, scope, client, signOut }: { org: string; scope: 
             : opened ? <>
               {failed ? <div className="shrink-0 border-b border-border px-3 sm:px-6">
                 <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 py-1">
-                  <p role="status" className="text-xs text-muted-foreground">Couldn’t refresh this {selectedLabel}. Last verified at {new Date(selectedQuery.dataUpdatedAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}.</p>
-                  <Button size="sm" variant="ghost" disabled={paused || selectedQuery.isFetching} onClick={retry}>Retry</Button>
+                  <p role="status" className="text-xs text-muted-foreground">{t("shell.couldnt_refresh_this_last_verified_at", { selected_label: selectedLabel, to_locale_time_string: new Date(selectedQuery.dataUpdatedAt).toLocaleTimeString(currentLocale(), { hour: "numeric", minute: "2-digit" }) })}</p>
+                  <Button size="sm" variant="ghost" disabled={paused || selectedQuery.isFetching} onClick={retry}>{t("common.retry")}</Button>
                 </div>
               </div> : null}
               <div className="min-h-0 flex-1"><RemoteSessionSurface key={opened} threadKey={opened} navigation={navigation} /></div>
@@ -398,15 +399,15 @@ function CloudChatLayout({ org, scope, client, signOut }: { org: string; scope: 
             <div className="mx-auto w-full max-w-3xl overflow-y-auto px-3 py-8 sm:px-6">
               {unavailable ? (
                 <div className="flex flex-col items-start gap-3">
-                  <p role="status" className="text-sm text-muted-foreground">This {selectedLabel} isn’t available.</p>
-                  <Button size="sm" variant="outline" onClick={newChat}>Start a new chat</Button>
+                  <p role="status" className="text-sm text-muted-foreground">{t("shell.this_isnt_available", { selected_label: selectedLabel })}</p>
+                  <Button size="sm" variant="outline" onClick={newChat}>{t("shell.start_a_new_chat")}</Button>
                 </div>
               ) : failed ? (
                 <div className="flex flex-col items-start gap-3">
-                  <p role="alert" className="text-sm text-muted-foreground">{paused ? `You’re offline. Reconnect to open this ${selectedLabel}.` : `Couldn’t open this ${selectedLabel}.`}</p>
-                  <Button size="sm" variant="outline" disabled={paused || selectedQuery.isFetching} onClick={retry}>Retry</Button>
+                  <p role="alert" className="text-sm text-muted-foreground">{paused ? t("shell.youre_offline_reconnect_to_open_this", { selected_label: selectedLabel }) : t("shell.couldnt_open_this", { selected_label: selectedLabel })}</p>
+                  <Button size="sm" variant="outline" disabled={paused || selectedQuery.isFetching} onClick={retry}>{t("common.retry")}</Button>
                 </div>
-              ) : <ChatLoading label={`Opening ${selectedLabel}`} />}
+              ) : <ChatLoading label={t("shell.opening", { selected_label: selectedLabel })} />}
             </div>
           )}
         </div>

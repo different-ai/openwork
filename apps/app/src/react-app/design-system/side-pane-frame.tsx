@@ -3,6 +3,7 @@ import type { ComponentProps, ReactNode, Ref } from "react";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { t } from "@/i18n";
 
 export function SidePaneTitlebar({ titlebar, children, onClose }: {
   titlebar: boolean;
@@ -31,8 +32,8 @@ export function SidePaneTitlebar({ titlebar, children, onClose }: {
             size="icon-sm"
             className="ms-auto rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground titlebar-no-drag"
             onClick={onClose}
-            aria-label="Close side panel"
-            title="Close side panel"
+            aria-label={t("common.close_side_panel")}
+            title={t("common.close_side_panel")}
           >
             <PanelRight />
           </Button>

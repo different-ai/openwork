@@ -4,6 +4,7 @@ import { getModelBehaviorControls, getModelBehaviorSelection } from "@/app/lib/m
 import type { ModelOption, ModelRef } from "@/app/types";
 import type { CloudImportedProvider } from "@/app/cloud/import-state";
 import { modelRefKey, nextFavoriteModel } from "../session/models/model-collections-store";
+import { t } from "@/i18n";
 
 export type ModelPickerCatalogState = {
   state: "loading" | "ready" | "error";
@@ -19,10 +20,10 @@ export type RetainedModelSelection = {
 };
 export function retainedModelCopy(reason: RetainedModelSelection["reason"]) {
   switch (reason) {
-    case "policy": return { subtitle: "blocked by your organization", detail: "Your organization decides which providers are allowed here." };
-    case "disabled": return { subtitle: "disabled in AI providers", detail: "Turn this provider back on in AI providers, or choose another model." };
-    case "signed-out": return { subtitle: "sign in to verify access", detail: "Sign in to verify access to your saved model, or choose a connected provider." };
-    case "unavailable": return { subtitle: "no longer available here", detail: "Your saved model isn’t available here anymore." };
+    case "policy": return { subtitle: t("models.blocked_by_your_organization"), detail: t("models.your_organization_decides_which_providers_are") };
+    case "disabled": return { subtitle: t("models.disabled_in_ai_providers"), detail: t("models.turn_this_provider_back_on_in_ai") };
+    case "signed-out": return { subtitle: t("models.sign_in_to_verify_access"), detail: t("models.sign_in_to_verify_access_to_your") };
+    case "unavailable": return { subtitle: t("models.no_longer_available_here"), detail: t("models.your_saved_model_isnt_available_here_anymore") };
   }
 }
 export function nonDefaultModelSummary(model: ModelRef, value: string | null, label: string) {
@@ -70,7 +71,7 @@ export function markExplicitModelChoice() {
 }
 export type ModelSource = "gateway" | "local" | "organization";
 export const MODEL_SOURCE_LABELS: Record<ModelSource, string> = {
-  gateway: "OpenWork Gateway", local: "Local", organization: "Organization",
+  gateway: "OpenWork Gateway", get local() { return t("composer.source_local"); }, get organization() { return t("models.source_organization"); },
 };
 
 export function isFreeAutoModel(model: ModelRef | null | undefined) {
@@ -123,7 +124,7 @@ export function modelTitle(model: ModelRef & { title?: string; description?: str
   const name = model.title?.trim() || model.modelID;
   if (!isOpaqueModelId(name)) return name;
   const provider = model.description?.trim();
-  return provider ? `${provider} model` : "Model";
+  return provider ? t("models.model", { provider }) : t("extensions.badge_model");
 }
 
 export function publicModelTitle(model: ModelRef & { title?: string }): string | undefined {
@@ -150,15 +151,15 @@ export function modelMakerId(model: ModelRef & { title?: string }): string | nul
 }
 
 export function modelStateLabel(model: ModelOption): string | null {
-  if (model.gatewayAuthorization) return "Sign-in required";
-  if (model.organizationPinOrder !== undefined) return "Pinned by your org";
+  if (model.gatewayAuthorization) return t("common.sign_in_required");
+  if (model.organizationPinOrder !== undefined) return t("models.pinned_by_your_org");
   return null;
 }
 
 export function modelSubtitle(model: ModelOption) {
-  if (isAutoRouterModel(model)) return "Picks the best model for each task";
-  if (model.gatewayAuthorization) return [model.description?.trim(), "Sign-in required"].filter(Boolean).join(" · ");
-  return [model.description?.trim(), model.organizationPinOrder !== undefined ? "pinned by your org" : null].filter(Boolean).join(" · ");
+  if (isAutoRouterModel(model)) return t("models.picks_the_best_model_for_each_task");
+  if (model.gatewayAuthorization) return [model.description?.trim(), t("common.sign_in_required")].filter(Boolean).join(" · ");
+  return [model.description?.trim(), model.organizationPinOrder !== undefined ? t("models.pinned_by_your_org_2") : null].filter(Boolean).join(" · ");
 }
 
 export function withImportedModelMetadata(options: readonly ModelOption[], imports: Record<string, CloudImportedProvider>) {

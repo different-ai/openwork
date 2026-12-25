@@ -1,7 +1,8 @@
 import type { DenConnectionReadinessFailure, DenExternalMcpConnection } from "../../../app/lib/den";
+import { t } from "@/i18n";
 
 const PROVIDER_SETTINGS_PAGES: Record<string, string | null> = {
-  "api.slack.com": "Open Slack app settings",
+  get "api.slack.com"() { return t("connections.open_slack_app_settings"); },
 };
 
 export type ProviderSettingsLink = { url: string; label: string };
@@ -16,14 +17,14 @@ export function providerSettingsLink(value: unknown, connectionName: string): Pr
   }
   if (url.protocol !== "https:" || url.username || url.password || url.port) return null;
   if (!Object.hasOwn(PROVIDER_SETTINGS_PAGES, url.hostname)) return null;
-  const label = PROVIDER_SETTINGS_PAGES[url.hostname] ?? `Open ${connectionName.trim() || "service"} settings`;
+  const label = PROVIDER_SETTINGS_PAGES[url.hostname] ?? t("connections.open_settings", { connection_name: connectionName.trim() || "service" });
   return { url: url.toString(), label };
 }
 
 const FALLBACK_REASONS: Partial<Record<DenConnectionReadinessFailure, string>> = {
-  provider_setup_required: "The service needs a setting changed before it can connect. Ask whoever manages the service's app to check its settings.",
-  sign_in_rejected: "The service did not accept the sign-in. Try again.",
-  sign_in_required: "Sign-in did not finish. Try again.",
+  get provider_setup_required() { return t("connections.the_service_needs_a_setting_changed_before"); },
+  get sign_in_rejected() { return t("connections.the_service_did_not_accept_the_sign"); },
+  get sign_in_required() { return t("connections.sign_in_did_not_finish_try_again"); },
 };
 
 export type ConnectionSignInProblem = {
@@ -38,7 +39,7 @@ function problemFrom(connection: ProblemConnection): ConnectionSignInProblem | n
   const readiness = connection.readiness;
   if (!readiness || readiness.status !== "could_not_verify") return null;
   const failure = readiness.failure ?? null;
-  const reason = readiness.reason?.trim() || (failure ? FALLBACK_REASONS[failure] : undefined) || "The last sign-in did not connect. Try again.";
+  const reason = readiness.reason?.trim() || (failure ? FALLBACK_REASONS[failure] : undefined) || t("connections.the_last_sign_in_did_not_connect");
   return {
     failure,
     reason,

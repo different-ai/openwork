@@ -7,6 +7,7 @@ import { useDenAuth } from "./den-auth-provider";
 import { allGatewayUsageBuckets, gatewayUsageResetDelay, gatewayUsageQueryPrefix } from "./gateway-usage-state";
 import { refreshGatewayUsageAfterCompletion } from "./gateway-usage-refresh";
 import type { GatewayUsageStatus } from "@openwork/types/den/gateway-usage-limits";
+import { t } from "@/i18n";
 function subscribeScope(listener: () => void) {
   let previous = readScope();
   return subscribeGatewayUsageScope(() => {
@@ -29,7 +30,7 @@ export function useGatewayUsage(requested: boolean, panelOpen = false, refreshKe
   const authorized = Boolean(auth.isSignedIn && scope.token && scope.organizationId && auth.verifiedIdentity?.organizationId === scope.organizationId);
   const queryKey = [...gatewayUsageQueryPrefix, scope.generation, scope.organizationId, auth.verifiedIdentity?.principalId ?? null];
   const assertCurrent = () => {
-    if (!authorized || readScope() !== scope || !scope.organizationId) throw new Error("The signed-in organization changed. Reopen usage limits.");
+    if (!authorized || readScope() !== scope || !scope.organizationId) throw new Error(t("cloud.the_signed_in_organization_changed_reopen_2"));
     return scope.organizationId;
   };
   const client = createDenClient({ baseUrl: scope.baseUrl, apiBaseUrl: scope.apiBaseUrl, token: scope.token });
@@ -78,7 +79,7 @@ export function useGatewayUsage(requested: boolean, panelOpen = false, refreshKe
     mutationFn: async (input: { bucketId: string; reason: string }) => {
       const organizationId = assertCurrent();
       const bucket = query.data ? allGatewayUsageBuckets(query.data).find((item) => item.id === input.bucketId) : undefined;
-      if (query.isError || !bucket?.canRequestReset || bucket.resetRequestStatus === "pending") throw new Error("Refresh usage limits to check increase eligibility.");
+      if (query.isError || !bucket?.canRequestReset || bucket.resetRequestStatus === "pending") throw new Error(t("cloud.refresh_usage_limits_to_check_increase"));
       const result = await client.requestGatewayUsageReset(organizationId, input);
       assertCurrent();
       return result;

@@ -13,6 +13,7 @@ import { useAppsClient, useAppsIdentity } from "../domains/apps/use-apps"
 import { isOwnedLibraryPlugin } from "../domains/settings/library-sharing"
 import { LibrarySharePage } from "../domains/settings/pages/library-share-page"
 import { useLibraryCloud } from "../domains/settings/use-library-cloud"
+import { t } from "@/i18n"
 
 type SharingSkill = { card: ReadyCreatedSkill; onSaved: () => Promise<void>; scopeKey: string }
 
@@ -34,7 +35,7 @@ function skillPermissionsQuery(context: ReturnType<typeof useAppsClient>, plugin
   return queryOptions({
     queryKey: ["created-skill-share-permissions", ...context.scope, pluginIds],
     queryFn: () => {
-      if (!context.client || !context.orgId) throw new Error("Sign in to share this skill.")
+      if (!context.client || !context.orgId) throw new Error(t("shell.sign_in_to_share_this_skill"))
       return context.client.listMeLibraryItems(context.orgId)
     },
     staleTime: 30_000,
@@ -98,23 +99,23 @@ export function CreatedSkillSharing({ messages, enabled, context, children, dial
 }
 
 function SkillSharingDialog({ context, sharing, onClose }: SkillSharingDialogProps) {
-  if (!context.client || !context.orgId) throw new Error("Sign in to share this skill.")
+  if (!context.client || !context.orgId) throw new Error(t("shell.sign_in_to_share_this_skill"))
   const library = useLibraryCloud({ client: context.client, organizationId: context.orgId, baseUrl: JSON.stringify(context.scope), enabled: true })
   const { card } = sharing
   const permitted = library.ownedPluginIds.has(card.pluginId) && library.pluginById.has(card.pluginId)
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-3xl">
-        <DialogHeader className="sr-only"><DialogTitle>Share {card.name}</DialogTitle></DialogHeader>
+        <DialogHeader className="sr-only"><DialogTitle>{t("common.share", { name: card.name })}</DialogTitle></DialogHeader>
         {library.sharingError ? (
           <div className="flex items-center gap-2">
-            <p role="alert" className="text-sm">Sharing could not be loaded.</p>
-            <Button variant="outline" onClick={() => void library.refresh()}>Try again</Button>
+            <p role="alert" className="text-sm">{t("common.sharing_could_not_be_loaded")}</p>
+            <Button variant="outline" onClick={() => void library.refresh()}>{t("common.try_again")}</Button>
           </div>
         ) : !library.ready || !library.directory ? (
-          <div role="status" aria-label="Checking sharing"><Skeleton className="h-8 w-1/2" /><Skeleton className="mt-4 h-40 w-full" /></div>
+          <div role="status" aria-label={t("common.checking_sharing")}><Skeleton className="h-8 w-1/2" /><Skeleton className="mt-4 h-40 w-full" /></div>
         ) : !permitted ? (
-          <p role="status" className="text-sm">Only this skill's owner can share it. Ask them for access.</p>
+          <p role="status" className="text-sm">{t("shell.only_this_skills_owner_can_share_it")}</p>
         ) : !library.grantsReadyFor(card.pluginId) ? <Skeleton className="h-40 w-full" /> : (
           <LibrarySharePage
             name={card.name}

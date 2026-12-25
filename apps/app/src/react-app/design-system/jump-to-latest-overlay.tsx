@@ -3,6 +3,7 @@ import { ArrowDown } from "lucide-react";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { Button } from "@/components/ui/button";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { t } from "@/i18n";
 
 export function JumpToLatestOverlay({
   visible,
@@ -26,7 +27,7 @@ export function JumpToLatestOverlay({
           onClick={() => onJumpToLatest("smooth")}
         >
           <ArrowDown aria-hidden="true" strokeWidth={1.5} />
-          <span className="sr-only">Jump to latest</span>
+          <span className="sr-only">{t("common.jump_to_latest")}</span>
         </Button>
       </div>
     );
@@ -41,7 +42,7 @@ export function JumpToLatestOverlay({
           className="rounded-full px-3 py-1.5 text-xs text-dls-text transition-colors hover:bg-dls-hover"
           onClick={() => onJumpToLatest("smooth")}
         >
-          Jump to latest
+          {t("common.jump_to_latest")}
         </button>
       </div>
     </div>

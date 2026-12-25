@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { PERSONAL_AGENT_IMAGE_MAX_BYTES, PERSONAL_AGENT_IMAGES_MAX, personalAgentImageSchema, type PersonalAgentImage } from "@openwork/types/den/personal-agents";
 import type { AgentsRuntime } from "./agents-runtime";
+import { t } from "@/i18n";
 
 export type AgentDraftImage = PersonalAgentImage & { url: string };
 export function useAgentImages(runtime: AgentsRuntime, agentId: string) {
@@ -17,9 +18,9 @@ export function useAgentImages(runtime: AgentsRuntime, agentId: string) {
     onRemove: (id: string) => setItems(current => current.filter(image => image.id !== id)),
     onAdd: async (files: File[]) => {
       if (pending.current) return;
-      if (files.length + current.current.length > PERSONAL_AGENT_IMAGES_MAX) { setError("Attach up to 4 images. Remove one and try again."); return; }
+      if (files.length + current.current.length > PERSONAL_AGENT_IMAGES_MAX) { setError(t("agents.attach_up_to_4_images_remove_one_text")); return; }
       if (files.some(file => !["image/png", "image/jpeg", "image/gif", "image/webp"].includes(file.type) || !file.size || file.size > PERSONAL_AGENT_IMAGE_MAX_BYTES)) {
-        setError("Choose PNG, JPEG, GIF or WebP images under 5 MB each."); return;
+        setError(t("agents.choose_png_jpeg_gif_or_webp_images")); return;
       }
       pending.current = true; setBusy(true); setError(undefined);
       try {
@@ -31,7 +32,7 @@ export function useAgentImages(runtime: AgentsRuntime, agentId: string) {
             { name: file.name || "image.png", mediaType: file.type, data: url.slice(url.indexOf(",") + 1) }));
           setItems(current => [...current, { ...image, url }]);
         }
-      } catch { setError("Couldn’t attach the image. Try again."); }
+      } catch { setError(t("agents.couldnt_attach_the_image_try_again")); }
       finally { pending.current = false; setBusy(false); }
     },
   };

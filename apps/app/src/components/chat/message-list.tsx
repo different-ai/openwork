@@ -31,7 +31,7 @@ import type { SessionStatus } from "@opencode-ai/sdk/v2/client"
 import { openDesktopUrl } from "@/app/lib/desktop"
 import { isElectronRuntime } from "@/app/lib/runtime-env"
 import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX } from "@/app/types"
-import { t } from "@/i18n"
+import { currentLocale, t } from "@/i18n"
 import { useOpenTargets } from "@/lib/target-provider"
 import { openTargetFromUrl } from "@/react-app/domains/session/artifacts/open-target"
 import { isSessionInterruption, latestSessionErrorMessage, legacyGatewaySelectionError, presentOpencodeSessionError, sessionErrorAction, sessionErrorPresentationFromUIMessage, sessionErrorRemediationFirst, type OpencodeSessionErrorPresentation } from "@/react-app/domains/session/sync/session-error"
@@ -220,7 +220,7 @@ function MessageTimestamp({ message, className }: { message: UIMessage; classNam
         "select-none whitespace-nowrap text-[11px] tabular-nums text-muted-foreground/70",
         className
       )}
-      title={new Date(created).toLocaleString()}
+      title={new Date(created).toLocaleString(currentLocale())}
     >
       {formatMessageTimestamp(created)}
     </span>
@@ -1319,7 +1319,7 @@ export function reconnectingLastConfirmedLabel(
 ): string | null {
   if (lastConfirmedAt === null) return null
   if (now - lastConfirmedAt < RECONNECTING_LAST_CONFIRMED_AFTER_MS) return null
-  return new Date(lastConfirmedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+  return new Date(lastConfirmedAt).toLocaleTimeString(currentLocale(), { hour: "numeric", minute: "2-digit" })
 }
 
 const ReconnectingMessage = React.memo(({ lastConfirmedAt }: { lastConfirmedAt: number | null }) => {

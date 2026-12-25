@@ -92,14 +92,14 @@ export type ExtensionDetailModalProps = {
 };
 
 const taxonomyDesc: Record<ExtensionTaxonomy, string> = {
-  app: "Runs on this device and gives your agent tools it can use here.",
-  connection: "An account your agent can act in, once it is signed in.",
-  mcp: "Connects as a Model Context Protocol server, giving your agent access to external tools and data.",
-  skill: "A reusable workflow that your agent can execute on demand.",
-  command: "A slash command the composer can run in this workspace.",
-  agent: "A named agent the composer can run a session as.",
-  plugin: "Extends OpenWork with additional capabilities managed by your organization.",
-  model: "AI models your organization lets you use.",
+  get app() { return t("common.runs_on_this_device_and_gives_your"); },
+  get connection() { return t("common.an_account_your_agent_can_act_in"); },
+  get mcp() { return t("common.connects_as_a_model_context_protocol_server"); },
+  get skill() { return t("common.a_reusable_workflow_that_your_agent_can"); },
+  get command() { return t("common.a_slash_command_the_composer_can_run"); },
+  get agent() { return t("common.a_named_agent_the_composer_can_run"); },
+  get plugin() { return t("common.extends_openwork_with_additional_capabilities"); },
+  get model() { return t("common.ai_models_your_organization_lets_you_use"); },
 };
 
 const uiControlClientConfig = `{
@@ -206,10 +206,10 @@ export function ExtensionDetailModal({
   contentPreview,
   onReveal,
   onConnect,
-  connectLabel = "Connect",
+  connectLabel = t("composer.plus_connect"),
   onReconnect,
-  reconnectLabel = "Reconnect",
-  connectingLabel = "Connecting...",
+  reconnectLabel = t("common.reconnect"),
+  connectingLabel = t("workspace_list.connecting"),
   onChat,
   onShare,
   onUninstall,
@@ -221,7 +221,7 @@ export function ExtensionDetailModal({
   showEnablementCard = true,
   size = "default",
   presentation = "dialog",
-  backLabel = "Library",
+  backLabel = t("extensions.title"),
   breadcrumbs,
 }: ExtensionDetailModalProps) {
   "use memo";
@@ -254,12 +254,12 @@ export function ExtensionDetailModal({
       ) : null}
       {preview ? (
         <span className="rounded-md bg-blue-3 px-1.5 py-0.5 text-[10px] font-medium text-blue-11">
-          Preview
+          {t("common.preview")}
         </span>
       ) : null}
       {beta ? (
         <span className="rounded-md bg-amber-3 px-1.5 py-0.5 text-[10px] font-medium text-amber-11">
-          Beta
+          {t("common.beta")}
         </span>
       ) : null}
     </div>
@@ -284,7 +284,7 @@ export function ExtensionDetailModal({
           <>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="min-w-0 break-words text-xl font-semibold tracking-tight text-foreground">{name}</h2>
-              <span className="text-[13px] font-normal text-muted-foreground" data-library-detail-state>{connected ? savedKeyOnly ? t("extensions.detail_key_saved") : t("extensions.detail_ready") : taxonomy === "agent" && disconnectedLabel ? disconnectedLabel : oauth ? "Sign in" : "Set up"}</span>
+              <span className="text-[13px] font-normal text-muted-foreground" data-library-detail-state>{connected ? savedKeyOnly ? t("extensions.detail_key_saved") : t("extensions.detail_ready") : taxonomy === "agent" && disconnectedLabel ? disconnectedLabel : oauth ? t("den.signin_button") : t("extensions.row_chip_set_up")}</span>
             </div>
           </>
         ) : (
@@ -318,11 +318,11 @@ export function ExtensionDetailModal({
   const body = (
     <div className="space-y-5 px-px">
       {presentation === "page" ? <Table><TableBody>
-        {description ? <TableRow><TableCell className="w-24 text-muted-foreground">About</TableCell><TableCell className="whitespace-normal text-[13px]">{description}</TableCell></TableRow> : null}
-        {composerCapability ? <TableRow><TableCell className="text-muted-foreground">Type</TableCell><TableCell>{extensionTaxonomyLabel(taxonomy)}</TableCell></TableRow> : null}
-        {preview || beta ? <TableRow><TableCell className="text-muted-foreground">Release</TableCell><TableCell>{[preview ? "Preview" : null, beta ? "Beta" : null].filter(Boolean).join(", ")}</TableCell></TableRow> : null}
+        {description ? <TableRow><TableCell className="w-24 text-muted-foreground">{t("common.about")}</TableCell><TableCell className="whitespace-normal text-[13px]">{description}</TableCell></TableRow> : null}
+        {composerCapability ? <TableRow><TableCell className="text-muted-foreground">{t("common.type")}</TableCell><TableCell>{extensionTaxonomyLabel(taxonomy)}</TableCell></TableRow> : null}
+        {preview || beta ? <TableRow><TableCell className="text-muted-foreground">{t("common.release")}</TableCell><TableCell>{[preview ? t("common.preview") : null, beta ? t("common.beta") : null].filter(Boolean).join(", ")}</TableCell></TableRow> : null}
       </TableBody></Table> : null}
-      {presentation === "page" && sourceLabel ? <details className="text-[13px] text-muted-foreground"><summary>Technical details</summary><p className="mt-2 break-all font-mono text-xs">{sourceLabel}</p></details> : null}
+      {presentation === "page" && sourceLabel ? <details className="text-[13px] text-muted-foreground"><summary>{t("mcp.technical_details")}</summary><p className="mt-2 break-all font-mono text-xs">{sourceLabel}</p></details> : null}
       {presentation !== "page" ? (
         <div className="text-sm leading-relaxed text-card-foreground">
           {description}
@@ -341,7 +341,7 @@ export function ExtensionDetailModal({
       {setupInstructions ? (
         <Card variant="outline" size="sm">
           <CardHeader>
-            <CardTitle>Setup</CardTitle>
+            <CardTitle>{t("plugins.setup")}</CardTitle>
           </CardHeader>
           <CardContent>
             <div className="text-sm leading-relaxed text-muted-foreground">
@@ -354,13 +354,13 @@ export function ExtensionDetailModal({
       {resourceLabels.length > 0 || contributionLabels.length > 0 ? (
         <Card variant="outline" size="sm">
           <CardHeader>
-            <CardTitle>Extension manifest</CardTitle>
+            <CardTitle>{t("common.extension_manifest")}</CardTitle>
           </CardHeader>
           <CardContent>
             <div className="space-y-3 text-sm">
               {resourceLabels.length > 0 ? (
                 <div>
-                  <div className="mb-1 text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">Resources</div>
+                  <div className="mb-1 text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">{t("common.resources")}</div>
                   <div className="flex flex-wrap gap-1.5">
                     {resourceLabels.map((label) => (
                       <span key={label} className="rounded-full border border-border bg-muted px-2 py-0.5 text-xs text-muted-foreground">{label}</span>
@@ -370,7 +370,7 @@ export function ExtensionDetailModal({
               ) : null}
               {contributionLabels.length > 0 ? (
                 <div>
-                  <div className="mb-1 text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">Contributions</div>
+                  <div className="mb-1 text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">{t("common.contributions")}</div>
                   <div className="flex flex-wrap gap-1.5">
                     {contributionLabels.map((label) => (
                       <span key={label} className="rounded-full border border-border bg-muted px-2 py-0.5 text-xs text-muted-foreground">{label}</span>
@@ -447,12 +447,12 @@ export function ExtensionDetailModal({
       {!composerCapability ? (
         <Card variant="outline" size="sm">
           <CardHeader>
-            <CardTitle>Details</CardTitle>
+            <CardTitle>{t("session.details")}</CardTitle>
           </CardHeader>
           <CardContent>
             <div className="space-y-2">
               <div className="flex items-center justify-between text-sm">
-                <span className="text-muted-foreground">Type</span>
+                <span className="text-muted-foreground">{t("common.type")}</span>
                 <span className="font-medium text-card-foreground">{extensionTaxonomyLabel(taxonomy)}</span>
               </div>
 
@@ -468,20 +468,20 @@ export function ExtensionDetailModal({
 
               {uiControl ? (
                 <div className="flex items-center justify-between text-sm">
-                  <span className="text-muted-foreground">Launch</span>
+                  <span className="text-muted-foreground">{t("common.launch")}</span>
                   <span className="max-w-[300px] truncate font-mono text-xs text-card-foreground">{(launchCommand ?? fallbackUiControlCommand).join(" ")}</span>
                 </div>
               ) : null}
 
               {path && onReveal ? (
                 <div className="flex items-center justify-between text-sm">
-                  <span className="text-muted-foreground">Location</span>
+                  <span className="text-muted-foreground">{t("common.location")}</span>
                   <Button
                     variant="link"
                     size="xs"
                     onClick={onReveal}
                   >
-                    Reveal in Finder
+                    {t("file_actions.reveal_finder")}
                     <ExternalLink data-icon="inline-end" />
                   </Button>
                 </div>
@@ -489,8 +489,8 @@ export function ExtensionDetailModal({
 
               {oauth ? (
                 <div className="flex items-center justify-between text-sm">
-                  <span className="text-muted-foreground">Authentication</span>
-                  <span className="font-medium text-card-foreground">OAuth required</span>
+                  <span className="text-muted-foreground">{t("common.authentication")}</span>
+                  <span className="font-medium text-card-foreground">{t("common.oauth_required")}</span>
                 </div>
               ) : null}
 
@@ -502,38 +502,38 @@ export function ExtensionDetailModal({
               ))}
 
               <div className="flex items-center justify-between text-sm">
-                <span className="text-muted-foreground">Status</span>
+                <span className="text-muted-foreground">{t("common.status")}</span>
                 <span className={cn("font-medium", connected && !savedKeyOnly ? "text-green-11" : "text-muted-foreground")}>
                   {connected
-                    ? connectedLabel ?? (taxonomy === "plugin" ? "Installed" : "Connected")
+                    ? connectedLabel ?? (taxonomy === "plugin" ? t("skills.installed_status") : t("composer.computer_picker_tooltip_connected"))
                     : connecting
                       ? connectingLabel
-                      : disconnectedLabel ?? (taxonomy === "plugin" ? "Not installed" : "Not connected")}
+                      : disconnectedLabel ?? (taxonomy === "plugin" ? t("common.not_installed") : t("common.not_connected"))}
                 </span>
               </div>
 
               <div className="flex items-center justify-between text-sm">
-                <span className="text-muted-foreground">Visibility</span>
-                <span className="font-medium text-card-foreground">{hidden ? "Hidden" : "Shown"}</span>
+                <span className="text-muted-foreground">{t("common.visibility")}</span>
+                <span className="font-medium text-card-foreground">{hidden ? t("common.hidden") : t("common.shown")}</span>
               </div>
 
               {preview ? (
                 <div className="flex items-center justify-between text-sm">
-                  <span className="text-muted-foreground">Release stage</span>
-                  <span className="font-medium text-blue-11">Preview</span>
+                  <span className="text-muted-foreground">{t("common.release_stage")}</span>
+                  <span className="font-medium text-blue-11">{t("common.preview")}</span>
                 </div>
               ) : null}
 
               {beta ? (
                 <div className="flex items-center justify-between text-sm">
-                  <span className="text-muted-foreground">Release stage</span>
-                  <span className="font-medium text-amber-11">Beta</span>
+                  <span className="text-muted-foreground">{t("common.release_stage")}</span>
+                  <span className="font-medium text-amber-11">{t("common.beta")}</span>
                 </div>
               ) : null}
 
               {disabledReason ? (
                 <div className="flex items-center justify-between gap-4 text-sm">
-                  <span className="text-muted-foreground">Availability</span>
+                  <span className="text-muted-foreground">{t("common.availability")}</span>
                   <span className="text-right font-medium text-amber-11">{disabledReason}</span>
                 </div>
               ) : null}
@@ -582,7 +582,7 @@ export function ExtensionDetailModal({
       {showEnablementCard && !composerCapability && !uiControl ? (
         <Card variant="outline" size="sm">
           <CardHeader>
-            <CardTitle>What this enables</CardTitle>
+            <CardTitle>{t("common.what_this_enables")}</CardTitle>
           </CardHeader>
           <CardContent>
             <div className="text-sm leading-relaxed text-muted-foreground">
@@ -608,7 +608,7 @@ export function ExtensionDetailModal({
               onClose();
             }}
           >
-            Show
+            {t("common.show")}
           </Button>
         ) : !hidden && onHide ? (
           <Button
@@ -619,18 +619,18 @@ export function ExtensionDetailModal({
               onClose();
             }}
           >
-            Hide
+            {t("common.hide")}
           </Button>
         ) : null}
       </div>
       <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
         {presentation === "dialog" ? (
           <DialogClose render={<Button variant="outline" />}>
-            Close
+            {t("common.close")}
           </DialogClose>
         ) : (
           <Button variant="outline" onClick={onClose}>
-            Close
+            {t("common.close")}
           </Button>
         )}
         {connected && onReconnect ? (
@@ -754,13 +754,13 @@ function UiControlConnectionDetails(props: UiControlConnectionDetailsProps) {
     <div className="space-y-4">
       <Card variant="outline" size="sm">
         <CardHeader>
-          <CardTitle>How to connect another client</CardTitle>
+          <CardTitle>{t("common.how_to_connect_another_client")}</CardTitle>
         </CardHeader>
         <CardContent>
           <div className="flex flex-col gap-2 text-sm leading-relaxed text-muted-foreground">
-            <div>OpenWork desktop starts a private localhost bridge automatically.</div>
-            <div>Your MCP client starts <span className="font-mono text-card-foreground">openwork-ui-mcp</span> over stdio; the wrapper discovers the bridge and proxies UI tools to it.</div>
-            <div>Do not point clients at the random localhost bridge URL directly.</div>
+            <div>{t("common.openwork_desktop_starts_a_private_localhost")}</div>
+            <div>{t("common.your_mcp_client_starts")} <span className="font-mono text-card-foreground">openwork-ui-mcp</span> {t("common.over_stdio_the_wrapper_discovers_the_bridge")}</div>
+            <div>{t("common.do_not_point_clients_at_the_random")}</div>
           </div>
         </CardContent>
       </Card>
@@ -789,7 +789,7 @@ function UiControlConnectionDetails(props: UiControlConnectionDetailsProps) {
 
       <Card variant="outline" size="sm">
         <CardHeader>
-          <CardTitle>Discovery</CardTitle>
+          <CardTitle>{t("common.discovery")}</CardTitle>
         </CardHeader>
         <CardContent>
           <div className="relative overflow-hidden rounded-xl bg-clip-padding before:pointer-events-none before:absolute before:inset-0 before:rounded-[calc(var(--radius-xl)-1px)] before:border before:border-border">
@@ -797,7 +797,7 @@ function UiControlConnectionDetails(props: UiControlConnectionDetailsProps) {
               <TableBody>
                 <TableRow className="*:border-border hover:bg-transparent [&>:not(:last-child)]:border-r">
                   <TableCell className="bg-muted/50 w-40 py-2 text-xs font-medium">
-                    Production discovery file
+                    {t("common.production_discovery_file")}
                   </TableCell>
                   <TableCell className="py-2 whitespace-normal">
                     <span className="font-mono text-xs break-all">~/Library/Application Support/com.differentai.openwork/openwork-ui-control.json</span>
@@ -805,7 +805,7 @@ function UiControlConnectionDetails(props: UiControlConnectionDetailsProps) {
                 </TableRow>
                 <TableRow className="*:border-border hover:bg-transparent [&>:not(:last-child)]:border-r">
                   <TableCell className="bg-muted/50 py-2 text-xs font-medium">
-                    Dev discovery file
+                    {t("common.dev_discovery_file")}
                   </TableCell>
                   <TableCell className="py-2 whitespace-normal">
                     <span className="font-mono text-xs break-all">~/Library/Application Support/com.differentai.openwork.dev/openwork-ui-control.json</span>
@@ -813,7 +813,7 @@ function UiControlConnectionDetails(props: UiControlConnectionDetailsProps) {
                 </TableRow>
                 <TableRow className="*:border-border hover:bg-transparent [&>:not(:last-child)]:border-r">
                   <TableCell className="bg-muted/50 py-2 text-xs font-medium">
-                    Override
+                    {t("common.override")}
                   </TableCell>
                   <TableCell className="py-2 whitespace-normal">
                     <span className="font-mono text-xs break-all">OPENWORK_UI_CONTROL_DISCOVERY=/path/to/openwork-ui-control.json</span>
@@ -822,7 +822,7 @@ function UiControlConnectionDetails(props: UiControlConnectionDetailsProps) {
                 {props.environment?.OPENWORK_UI_CONTROL_DISCOVERY ? (
                   <TableRow className="*:border-border hover:bg-transparent [&>:not(:last-child)]:border-r">
                     <TableCell className="bg-muted/50 py-2 text-xs font-medium">
-                      Current override
+                      {t("common.current_override")}
                     </TableCell>
                     <TableCell className="py-2 whitespace-normal">
                       <span className="font-mono text-xs break-all">{props.environment.OPENWORK_UI_CONTROL_DISCOVERY}</span>

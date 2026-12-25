@@ -26,6 +26,7 @@ import { useEnterpriseActivationRequired } from "../domains/cloud/enterprise-act
 import { useServer } from "../kernel/server-provider";
 import { updateAnalytics } from "../../app/lib/analytics";
 import { useBootState, type StartupFailureReason } from "./boot-state";
+import { t } from "@/i18n";
 
 let BOOT_STARTED = false;
 
@@ -109,13 +110,13 @@ export function useDesktopRuntimeBoot() {
             markReady();
             return;
           }
-          setPhase("starting-engine", "Starting OpenWork server");
+          setPhase("starting-engine", t("shell.starting_openwork_server"));
           const serverInfo = await openworkServerRestart({ diagnosticsCause: "startup-recovery" }).catch((error) => {
             console.warn("[desktop-boot] openworkServerRestart failed:", error);
             return null;
           });
           if (!isOpenworkServerInfoLike(serverInfo) || !isOpenworkServerReady(serverInfo)) {
-            setError("OpenWork server did not finish starting. Please restart OpenWork.", "server_start_failed");
+            setError(t("shell.openwork_server_did_not_finish_starting_please"), "server_start_failed");
             return;
           }
           publishOpenworkServerInfo(serverInfo);
@@ -147,10 +148,10 @@ export function useDesktopRuntimeBoot() {
         }
 
         if (isElectronRuntime()) {
-          setPhase("starting-engine", "Starting your workspace");
+          setPhase("starting-engine", t("shell.starting_your_workspace"));
           failureReason = "runtime_bootstrap_failed";
           slowStart = window.setTimeout(() => {
-            setPhase("starting-engine", "Still starting your workspace. You can leave this window open.");
+            setPhase("starting-engine", t("shell.still_starting_your_workspace_you_can_leave"));
           }, 15_000);
           const boot = (await runtimeBootstrap().catch((error) => ({
             ok: false,
@@ -166,13 +167,13 @@ export function useDesktopRuntimeBoot() {
 
           if (boot.ok === false) {
             const step = boot.failureReason;
-            setError(boot.error || "Failed to start OpenWork runtime",
+            setError(boot.error || t("shell.failed_to_start_openwork_runtime"),
               step === "workspace_bootstrap_failed" || step === "engine_start_failed" || step === "server_start_failed" ? step : failureReason);
             return;
           }
 
           if (!boot.skipped && !isOpenworkServerReady(boot.openworkServer)) {
-            setError("OpenWork server did not finish starting. Please restart OpenWork.", "server_start_failed");
+            setError(t("shell.openwork_server_did_not_finish_starting_please"), "server_start_failed");
             return;
           }
 
@@ -229,7 +230,7 @@ export function useDesktopRuntimeBoot() {
           return paths;
         };
 
-        setPhase("starting-engine", "Starting your workspace");
+        setPhase("starting-engine", t("shell.starting_your_workspace"));
         failureReason = "engine_start_failed";
         let engineStartResult = await engineStart(workspaceRoot, {
           runtime: "direct",
@@ -250,7 +251,7 @@ export function useDesktopRuntimeBoot() {
               selectedWorkspaceId: workspace.id,
               fallbackWorkspaceId: fallback.id,
             });
-            setPhase("starting-engine", "Starting another workspace");
+            setPhase("starting-engine", t("shell.starting_another_workspace"));
             engineStartResult = await engineStart(fallbackRoot, {
               runtime: "direct",
               workspacePaths: workspacePathsFor(fallbackRoot).filter((path) => path !== workspaceRoot),
@@ -264,7 +265,7 @@ export function useDesktopRuntimeBoot() {
               void workspaceSetRuntimeActive(fallback.id).catch(() => undefined);
             }
           } else {
-            setError("Failed to start the selected workspace.", "engine_start_failed");
+            setError(t("shell.failed_to_start_the_selected_workspace"), "engine_start_failed");
           }
         }
 

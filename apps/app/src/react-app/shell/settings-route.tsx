@@ -434,8 +434,8 @@ export function settingsDeveloperModePaletteItem(
     id: "developer-mode.toggle",
     title: developerMode ? t("settings.disable_developer_mode") : t("settings.enable_developer_mode"),
     detail: t("settings.developer_mode_desc"),
-    meta: developerMode ? "On" : "Off",
-    searchText: "developer dev mode debug diagnostics toggle enable disable",
+    meta: developerMode ? t("common.on_3") : t("common.off"),
+    searchText: t("shell.developer_dev_mode_debug_diagnostics_toggle"),
     action,
   };
 }
@@ -919,7 +919,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const cancelGatewayConnect = useCallback(() => {
     gatewayConnectAbort.current?.abort();
     setConnectingGatewayProviderId(null);
-    toast.info("Stopped waiting. Browser sign-in was not revoked. Refresh AI Providers after finishing, or Connect again to retry.");
+    toast.info(t("shell.stopped_waiting_browser_sign_in_was_not"));
   }, []);
   useEffect(() => {
     const cancel = () => {
@@ -964,7 +964,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         settle: () => providerAuthStore.refreshProviders({ force: true }),
       });
       if (!connected && !signal.aborted && !request) {
-        toast.error(GATEWAY_CONNECT_TIMEOUT_MESSAGE, { action: { label: "Retry sign-in", onClick: () => {
+        toast.error(GATEWAY_CONNECT_TIMEOUT_MESSAGE(), { action: { label: t("shell.retry_sign_in"), onClick: () => {
           if (!signal.aborted) void connect(provider);
         } } });
       }
@@ -1139,7 +1139,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     if (autoClient) void autoClient.desktopFreePreferences().then((value) => {
       if (generation === autoGeneration.current) setAutoPreferences(value);
     }).catch(() => {
-      if (generation === autoGeneration.current) setAutoError("Could not verify OpenWork Free on this device. Reopen settings to retry.");
+      if (generation === autoGeneration.current) setAutoError(t("shell.could_not_verify_openwork_free_on_this"));
     });
     return () => { autoGeneration.current++; };
   }, [autoClient]);
@@ -1154,19 +1154,19 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       if (generation !== autoGeneration.current) return;
       setAutoPreferences(value);
       if (!value) {
-        setAutoError("Could not check OpenWork Free on this device. Reopen settings to check its status.");
+        setAutoError(t("shell.could_not_check_openwork_free"));
         return;
       }
       setDisabledProviders((current) => [...current.filter((id) => id !== "openwork-free"), ...(value.enabled ? [] : ["openwork-free"])]);
       if (value.enabled !== enabled) {
-        setAutoError(`OpenWork Free is still ${value.enabled ? "on" : "off"}. Try again.`);
+        setAutoError(value.enabled ? t("shell.openwork_free_is_still_on") : t("shell.openwork_free_is_still_off"));
         return;
       }
-      if (value.refresh === "deferred") setAutoNotice("Preference saved. The model list will update when the engine is ready.");
+      if (value.refresh === "deferred") setAutoNotice(t("shell.preference_saved_model_list_will_update"));
       try {
         await providerAuthStore.refreshProviders({ force: true });
       } catch {
-        if (generation === autoGeneration.current) setAutoNotice("Preference saved. Reopen settings to refresh the model list.");
+        if (generation === autoGeneration.current) setAutoNotice(t("shell.preference_saved_reopen_settings"));
       }
       return true;
     } finally {
@@ -1189,7 +1189,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       if (autoPreferences && autoPreferences.enabled !== enabled && (!enabled || autoPreferences.canEnable)) {
         if (!await setAutoEnabled(enabled)) return;
       }
-      setConfigActionStatus(enabled ? "OpenWork Models turned on" : "OpenWork Models turned off");
+      setConfigActionStatus(enabled ? t("shell.openwork_models_turned_on") : t("shell.openwork_models_turned_off"));
     } catch {
     } finally {
       setOpenWorkModelsBusy(false);
@@ -1402,10 +1402,10 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   );
   const settingsFindPaletteItem = useMemo<PaletteItem>(() => ({
     id: "settings-find.open",
-    title: SETTINGS_FIND_LABEL,
-    detail: "Search the settings page you have open",
+    title: SETTINGS_FIND_LABEL(),
+    detail: t("shell.search_the_settings_page_you_have_open"),
     meta: "Cmd/Ctrl+F",
-    searchText: "find search text settings page",
+    searchText: t("shell.find_search_text_settings_page"),
     action: () => {
       setCommandPaletteOpen(false);
       useSettingsFindStore.getState().openFind();
@@ -1449,7 +1449,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     const client = selectedWorkspaceEndpoint?.client ?? openworkClient;
     const workspaceId = runtimeWorkspaceId?.trim() ?? "";
     if (!client || !workspaceId) {
-      setLocalProviderError("OpenWork server is not connected for this workspace.");
+      setLocalProviderError(t("shell.openwork_server_is_not_connected_for_this"));
       return;
     }
 
@@ -1483,23 +1483,23 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const installLocalProvider = useCallback(async (input: LocalProviderInstallInput) => {
     const modelId = input.modelId.trim();
     if (!modelId) {
-      setLocalProviderError("Model ID is required.");
+      setLocalProviderError(t("shell.model_id_is_required"));
       return;
     }
     await applyLocalProviderPatch(buildLocalProviderInstallPatch({ ...input, modelId }), {
-      status: `Added ${input.name} with ${modelId}.`,
+      status: t("shell.added_with", { name: input.name, model_id: modelId }),
       ...(input.setDefault ? { defaultModel: { providerID: input.providerId, modelID: modelId } } : {}),
     });
   }, [applyLocalProviderPatch]);
 
   const syncLocalProvider = useCallback(async (input: LocalProviderSyncInput) => {
     if (input.models.length === 0) {
-      setLocalProviderError(`${input.name} has no models to sync.`);
+      setLocalProviderError(t("shell.has_no_models_to_sync", { name: input.name }));
       return;
     }
     const count = input.models.length;
     await applyLocalProviderPatch(buildLocalProviderSyncPatch(input), {
-      status: `Synced ${count} model${count === 1 ? "" : "s"} from ${input.name}.`,
+      status: t("shell.synced_models_from", { count: count, name: input.name }),
     });
   }, [applyLocalProviderPatch]);
 
@@ -1695,7 +1695,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const handleCreatePaletteSession = () => {
     const workspaceId = newChatWorkspace(projects, readActiveWorkspaceId() || selectedWorkspaceId);
     if (workspaceId) openNewSessionDraft({ workspaceId }, navigate);
-    else if (projects.active) toast.error("Chat storage is unavailable. Reconnect and try again.");
+    else if (projects.active) toast.error(t("shell.chat_storage_is_unavailable_reconnect_and_try"));
     else navigate("/session");
   };
 
@@ -2193,7 +2193,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       || !workspaceId
       || !selectedWorkspace
     ) {
-      throw new Error("Agent diagnostics require a connected workspace.");
+      throw new Error(t("shell.agent_diagnostics_require_a_connected"));
     }
     const observations = await collectAgentContextDiagnosticObservations({
       organizationConnections: orgMcpConnections.connections,
@@ -2220,7 +2220,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     setDiscoveryRetry((retry) => retry + 1);
   };
   const notFoundRouteError = permissionsWorkspaceState === "missing" && routeWorkspaceId
-    ? "Workspace was not found. Select a new workspace from the sidebar."
+    ? t("shell.workspace_was_not_found_select_a_new")
     : null;
   useEffect(() => {
     if (notFoundRouteError) {
@@ -2307,7 +2307,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     setRenameWorkspaceBusy(true);
     try {
       if (!openworkClient) {
-        toast.error("OpenWork server is unavailable. Reconnect the server before renaming workspaces.");
+        toast.error(t("shell.openwork_server_is_unavailable_reconnect_the"));
         return;
       }
       await openworkClient.updateWorkspaceDisplayName(renameWorkspaceId, trimmed);
@@ -2315,7 +2315,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       setRenameWorkspaceTitle("");
       await refreshRouteState();
     } catch (error) {
-      toast.error("Workspace rename failed", {
+      toast.error(t("shell.workspace_rename_failed"), {
         description: describeRouteError(error),
       });
     } finally {
@@ -2332,7 +2332,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
 
   const handleForgetWorkspace = useCallback(async (workspaceId: string) => {
     if (typeof window !== "undefined") {
-      const message = t("workspace_list.remove_confirm") || "Remove this workspace from the sidebar?";
+      const message = t("workspace_list.remove_confirm") || t("shell.remove_this_workspace_from_the_sidebar");
       if (!window.confirm(message)) return;
     }
     if (openworkClient) {
@@ -2446,7 +2446,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             onReplaceProviderKey={(provider, account) => {
               if (!account && chatEngine.client && isOpencodeV2Client(chatEngine.client)) {
                 void getReactQueryClient().invalidateQueries({ queryKey: ["provider-accounts"] });
-                toast.info("Couldn’t identify the saved account. Refreshing AI Providers. Choose the account again.");
+                toast.info(t("shell.couldnt_identify_the_saved_account_refreshing"));
                 return;
               }
               handleOpenProviderAuth(provider);
@@ -2777,7 +2777,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
               canInspectRuntimeConfig={Boolean(openworkClient && selectedWorkspaceId)}
               getRuntimeConfigStatus={async () => {
                 if (!openworkClient || !selectedWorkspaceId) {
-                  throw new Error("Select a workspace to inspect runtime config.");
+                  throw new Error(t("shell.select_a_workspace_to_inspect_runtime_config"));
                 }
                 return openworkClient.getRuntimeConfigStatus(selectedWorkspaceId);
               }}
@@ -3038,7 +3038,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         replacing={replacement?.label}
         onSubmitApiKey={(id, key, answers) => {
           if (replacement && (replacement.provider !== id || replacement.workspace !== runtimeWorkspaceId || replacement.baseUrl !== chatEngine.baseUrl)) {
-            throw new Error("The workspace or provider changed. Choose the key again.");
+            throw new Error(t("shell.the_workspace_or_provider_changed_choose_the"));
           }
           return providerAuthStore.submitProviderApiKey(id, key, answers, replacement?.id);
         }}

@@ -1,6 +1,7 @@
 import type { AutomationList } from "@openwork/types/automations";
 
 import { isMissedAutomationRun } from "./automation-format";
+import { t } from "@/i18n";
 
 export type AutomationFailureNotice = {
   runId: string;
@@ -16,7 +17,7 @@ export type MissedRunOffer = { run: "desktop" | "cloud" | null; moveToCloud: boo
 const NAME_LIMIT = 80;
 
 function shortName(name: string): string {
-  const trimmed = name.trim() || "An Automation";
+  const trimmed = name.trim() || t("automations.an_automation");
   return trimmed.length > NAME_LIMIT ? `${trimmed.slice(0, NAME_LIMIT - 1)}…` : trimmed;
 }
 
@@ -40,8 +41,8 @@ export function automationFailureNotices(
         if (item.automation.state === "archived" || item.automation.state === "needs_attention") return [];
         return [{
           ...notice,
-          title: `${name} didn't run`,
-          body: run.error?.message.trim() || "No desktop picked this run up in time.",
+          title: t("automations.didnt_run", { name }),
+          body: run.error?.message.trim() || t("automations.no_desktop_picked_this_run_up_in"),
           missed: {
             desktopRunsAhead: item.automation.state === "active" && item.automation.nextDueAt !== null
               && (item.revision.executionTarget ?? "desktop") === "desktop",
@@ -52,8 +53,8 @@ export function automationFailureNotices(
       const needsConnection = run.error?.code === "connection_action_required";
       return [{
         ...notice,
-        title: needsConnection ? `${name} needs a connection` : `${name} failed`,
-        body: run.error?.message.trim() || "The run stopped before it finished. Open it in Automations to see why.",
+        title: needsConnection ? t("automations.needs_a_connection", { name }) : t("automations.failed", { name }),
+        body: run.error?.message.trim() || t("automations.the_run_stopped_before_it_finished_open"),
       }];
     });
   return { notices, watermark: latest };
@@ -67,9 +68,9 @@ export function missedRunOffer(input: { desktopRunsAhead: boolean; onDesktop: bo
 }
 
 export function missedRunBody(reason: string, offer: MissedRunOffer): string {
-  if (!offer.run) return `${reason} Keep OpenWork open and signed in on your desktop so the next run starts.`;
-  const run = offer.run === "cloud" ? "Run it in the cloud now" : "Run it now";
+  if (!offer.run) return t("automations.keep_openwork_open_and_signed_in_on", { reason });
+  const run = offer.run === "cloud" ? t("automations.run_it_in_the_cloud_now") : t("automations.run_it_now");
   return offer.moveToCloud
-    ? `${reason} ${run}, or move it to the cloud so it runs even when your desktop is offline.`
-    : `${reason} ${run} to catch up.`;
+    ? t("automations.or_move_it_to_the_cloud_so", { reason, run })
+    : t("automations.to_catch_up", { reason, run });
 }

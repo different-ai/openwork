@@ -41,7 +41,7 @@ function saveChoice(key: string, choice: string) {
     window.dispatchEvent(new Event(changed));
     return true;
   } catch {
-    toast.error("Couldn’t save the sidebar preference. Allow local storage and try again.");
+    toast.error(t("shell.couldnt_save_the_sidebar_preference_allow"));
     return false;
   }
 }
@@ -89,13 +89,13 @@ export function useChatProjects(workspaces: readonly WorkspaceWire[], client: Op
     }
     setBusy(true);
     try {
-      if (ambiguous) throw new Error("Multiple chat locations are connected. Check your folders in Classic.");
+      if (ambiguous) throw new Error(t("shell.multiple_chat_locations_are_connected_check"));
       if (!homeId) {
         if (blocked) throw new Error(t("projects.restricted"));
-        if (!client) throw new Error("Reconnect to OpenWork and try again.");
+        if (!client) throw new Error(t("shell.reconnect_to_openwork_and_try_again"));
         const result = await client.createLocalWorkspace({ chatHome: true });
         if (!result.workspaces.some((item) => item.chatHome && item.id === result.activeId)) {
-          throw new Error("Update the OpenWork server before switching to Projects.");
+          throw new Error(t("shell.update_the_openwork_server_before_switching_to"));
         }
         await refresh({ supersede: true });
       }
@@ -105,7 +105,7 @@ export function useChatProjects(workspaces: readonly WorkspaceWire[], client: Op
         action: { label: t("common.undo"), onClick: () => { saveChoice(key, "classic"); } },
       });
     } catch (error) {
-      toast.error(t("projects.setup_failed"), { description: error instanceof Error ? error.message : "Reconnect and try again." });
+      toast.error(t("projects.setup_failed"), { description: error instanceof Error ? error.message : t("shell.reconnect_and_try_again") });
     } finally {
       setBusy(false);
     }

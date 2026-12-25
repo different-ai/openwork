@@ -6,6 +6,7 @@ import { credentialHealthKey, useProviderCredentialHealth, type ProviderCredenti
 import type { DeviceProviderShareRow, OrganizationShareEmptyState, ShareableDeviceProvider, SharedProviderArrival } from "./device-provider-share";
 import { ShareProviderDialog } from "./share-provider-dialog";
 import { useDeviceProviderShare } from "./use-device-provider-share";
+import { t } from "@/i18n";
 
 export type DeviceProviderShareFlow = {
   rows: ReadonlyMap<string, DeviceProviderShareRow>;
@@ -41,7 +42,7 @@ export function useDeviceProviderShareFlow(input: {
   const [selection, setSelection] = useState<{ scope: string; provider: { id: string; name: string } } | null>(null);
   const target = selection?.scope === scope ? selection.provider : null;
   const open = useCallback((provider: { id: string; name: string }) => setSelection({ scope, provider }), [scope]);
-  const organizationName = input.organizationName.trim() || "your organization";
+  const organizationName = input.organizationName.trim() || t("common.your_organization_2");
   const firstShareable = useMemo(() => {
     const provider = providers.find((entry) => share.rows.get(entry.id)?.state === "shareable");
     return provider ? { id: provider.id, name: provider.name } : null;
@@ -63,7 +64,7 @@ export function useDeviceProviderShareFlow(input: {
       verificationRequired={share.options?.verificationRequired === true}
       onShare={shareAndRemember}
       onShared={(provider) => {
-        if (!guided) toast.success(`Shared ${provider.name} with ${organizationName}`);
+        if (!guided) toast.success(t("settings.shared_with", { name: provider.name, organization_name: organizationName }));
         void share.refresh();
       }}
       guided={guided ? {
@@ -78,8 +79,8 @@ export function useDeviceProviderShareFlow(input: {
           void share.refresh();
           if (result.arrival.status === "arrived") {
             toast.success(result.kept
-              ? `Shared ${provider.name} with ${organizationName}`
-              : `Shared ${provider.name} with ${organizationName} and removed your key from this device`);
+              ? t("settings.shared_with", { name: provider.name, organization_name: organizationName })
+              : t("settings.shared_with_and_removed_your_key_from", { name: provider.name, organization_name: organizationName }));
             guided.showOrganizationProviders();
           }
         },

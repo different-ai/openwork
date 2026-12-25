@@ -1,5 +1,6 @@
 import { agentChatFor, isStandingChat, useAgentChatStore } from "./agent-chat-store";
 import type { AgentScope } from "./agents-runtime";
+import { t } from "@/i18n";
 
 type ChatBindings = ReturnType<typeof useAgentChatStore.getState>["chats"];
 
@@ -21,7 +22,7 @@ export function isStandingChatSessionId(sessionId: string) {
 
 export function assertWorkspaceChat(sessionId: string) {
   if (standingChatMode(useAgentChatStore.getState().chats, null, sessionId, "unknown") !== "workspace") {
-    throw new Error("This agent can only be reached from its own chat.");
+    throw new Error(t("agents.this_agent_can_only_be_reached_from"));
   }
 }
 

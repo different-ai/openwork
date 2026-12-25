@@ -1,4 +1,5 @@
 import type { AutomationRunEvent } from "@openwork/types/automations"
+import { t } from "@/i18n"
 
 type RunOutcome = "done" | "failed" | "blocked" | "asked" | "waiting"
 
@@ -6,10 +7,10 @@ const outcomeRank: Record<RunOutcome, number> = { done: 0, failed: 1, blocked: 2
 
 export const runOutcomeWords = {
   done: "",
-  failed: "Did not work",
-  blocked: "Blocked by your organization",
-  asked: "Asked for a yes",
-  waiting: "Waiting for your yes",
+  get failed() { return t("automations.did_not_work"); },
+  get blocked() { return t("common.blocked_by_your_organization"); },
+  get asked() { return t("automations.asked_for_a_yes"); },
+  get waiting() { return t("automations.waiting_for_your_yes"); },
 } satisfies Record<RunOutcome, string>
 
 type RunTool = {
@@ -28,8 +29,8 @@ type RunStep = {
   time: number
 }
 
-const LOOKUP_LABEL = "Looked for tools"
-const CONNECTED_APP_LABEL = "Used a connected app"
+const LOOKUP_LABEL = () => t("automations.looked_for_tools")
+const CONNECTED_APP_LABEL = () => t("automations.used_a_connected_app")
 const lookupName = /(?:^|[_.:/-])(?:search|list|find|discover|lookup)_(?:capabilities|tools)$/i
 const gatewayName = /(?:^|[_.:/-])(?:execute|invoke|call)_capability$/i
 
@@ -59,7 +60,7 @@ function toolOutcome(payload: AutomationRunEvent["payload"], pending: readonly P
 }
 
 function runTool(event: AutomationRunEvent, pending: readonly PendingTool[], includeLocal: boolean): RunTool | null {
-  if (event.type === "capability_search") return { tool: null, connectionName: null, label: LOOKUP_LABEL, outcome: "done" }
+  if (event.type === "capability_search") return { tool: null, connectionName: null, label: LOOKUP_LABEL(), outcome: "done" }
   if (event.type !== "capability_execution") return null
   const { payload } = event
   const tool = nonEmptyText(payload.tool)
@@ -69,8 +70,8 @@ function runTool(event: AutomationRunEvent, pending: readonly PendingTool[], inc
   const lookup = !tool && lookupName.test(normalizedName)
   const gateway = !tool && gatewayName.test(normalizedName)
   if (!includeLocal && !tool && !lookup && !gateway) return null
-  const label = tool ? toolLabel(tool, connectionName) || CONNECTED_APP_LABEL
-    : lookup ? LOOKUP_LABEL : gateway ? CONNECTED_APP_LABEL : name ? toolLabel(name, null) : "Used a tool"
+  const label = tool ? toolLabel(tool, connectionName) || CONNECTED_APP_LABEL()
+    : lookup ? LOOKUP_LABEL() : gateway ? CONNECTED_APP_LABEL() : name ? toolLabel(name, null) : t("automations.used_a_tool")
   return { tool, connectionName, label, outcome: toolOutcome(payload, pending, tool ?? (gateway ? name : null), connectionName) }
 }
 
@@ -103,12 +104,12 @@ export { runMarkdownText, runResultData } from "@/react-app/kernel/automation-ru
 
 export function runUsageLabel({ inputTokens, outputTokens, costMicros }: Record<string, unknown>, compact = false): string | null {
   const parts: string[] = []
-  if (typeof inputTokens === "number") parts.push(`${inputTokens.toLocaleString("en-US")} in`)
-  if (typeof outputTokens === "number") parts.push(`${outputTokens.toLocaleString("en-US")} out`)
+  if (typeof inputTokens === "number") parts.push(t("automations.in", { input_tokens: inputTokens.toLocaleString("en-US") }))
+  if (typeof outputTokens === "number") parts.push(t("automations.out", { output_tokens: outputTokens.toLocaleString("en-US") }))
   if (!parts.length) return null
   if (compact) return parts.join(" · ")
   if (typeof costMicros === "number") parts.push(`$${(costMicros / 1_000_000).toFixed(4)}`)
-  return `Tokens: ${parts.join(" · ")}`
+  return t("automations.tokens_2", { parts: parts.join(" · ") })
 }
 
 export function runSteps(events: readonly AutomationRunEvent[], pending: readonly PendingTool[] = []): RunStep[] {
@@ -119,25 +120,25 @@ export function runSteps(events: readonly AutomationRunEvent[], pending: readonl
       case "user":
       case "assistant": {
         const detail = payload.text
-        return typeof detail === "string" && detail.trim() ? [{ ...base, label: kind === "user" ? "Instructions" : "Reply", detail }] : []
+        return typeof detail === "string" && detail.trim() ? [{ ...base, label: kind === "user" ? t("extensions.add_instructions_label") : t("automations.reply"), detail }] : []
       }
       case "warning":
-        return typeof payload.message === "string" ? [{ ...base, label: "Note", detail: payload.message }] : []
+        return typeof payload.message === "string" ? [{ ...base, label: t("automations.note"), detail: payload.message }] : []
       case "capability_search":
-        return [{ ...base, label: LOOKUP_LABEL }]
+        return [{ ...base, label: LOOKUP_LABEL() }]
       case "capability_execution": {
         const entry = runTool(event, pending, true)
         if (!entry) return []
-        const label = entry.tool && entry.label !== CONNECTED_APP_LABEL
-          ? `Used ${entry.label} in ${entry.connectionName ?? "a connected app"}`
+        const label = entry.tool && entry.label !== CONNECTED_APP_LABEL()
+          ? t("automations.used_in", { label: entry.label, connection_name: entry.connectionName ?? t("agents.permission_ask_connection") })
           : entry.label
         const detail = runOutcomeWords[entry.outcome]
         return [{ ...base, label, ...(detail ? { detail } : {}) }]
       }
       case "terminal":
-        if (payload.status === "succeeded") return [{ ...base, label: "Finished" }]
-        if (payload.status === "failed") return [{ ...base, label: "Failed" }]
-        if (payload.status === "cancelled") return [{ ...base, label: "Cancelled" }]
+        if (payload.status === "succeeded") return [{ ...base, label: t("automations.finished") }]
+        if (payload.status === "failed") return [{ ...base, label: t("connect.diagnostics_status_failed") }]
+        if (payload.status === "cancelled") return [{ ...base, label: t("automations.cancelled") }]
         return []
       case "usage": {
         const label = runUsageLabel(payload)

@@ -87,7 +87,7 @@ import { runResultData, runUsageLabel } from "./automation-run-summary"
 const AUTOMATIONS_PAGE_FAST_POLL_MS = AUTOMATIONS_FAST_POLL_MS
 
 function stateLabel(state: AutomationState) {
-  if (state === "needs_attention") return "Needs attention"
+  if (state === "needs_attention") return t("connect.state_unavailable_label")
   return state.slice(0, 1).toUpperCase() + state.slice(1)
 }
 
@@ -164,12 +164,12 @@ type AutomationApprovals = {
 }
 
 function NeedsYesBadge() {
-  return <Badge variant="outline" data-run-needs-yes>Needs your yes</Badge>
+  return <Badge variant="outline" data-run-needs-yes>{t("automations.needs_your_yes")}</Badge>
 }
 
 function LoadingState() {
   return (
-    <div className="space-y-4 p-6" role="status" aria-label="Loading Automations">
+    <div className="space-y-4 p-6" role="status" aria-label={t("automations.loading_automations")}>
       <Skeleton className="h-14 rounded-2xl" />
       <Skeleton className="h-40 rounded-2xl" />
       <Skeleton className="h-40 rounded-2xl" />
@@ -284,8 +284,8 @@ export function AutomationsPage(props: {
       <div className="mx-auto max-w-xl p-6 pt-16">
         <Alert variant="warning">
           <AlertCircle aria-hidden="true" />
-          <AlertTitle>Select a Den organization</AlertTitle>
-          <AlertDescription>Automations belong to your active Den organization.</AlertDescription>
+          <AlertTitle>{t("automations.select_a_den_organization")}</AlertTitle>
+          <AlertDescription>{t("automations.automations_belong_to_your_active_den")}</AlertDescription>
         </Alert>
       </div>
     )
@@ -296,10 +296,10 @@ export function AutomationsPage(props: {
       <div className="mx-auto flex max-w-xl flex-col items-center gap-4 p-6 pt-16 text-center" role="alert">
         <AlertCircle className="size-8 text-destructive" aria-hidden="true" />
         <div>
-          <h2 className="font-medium">Automations unavailable</h2>
+          <h2 className="font-medium">{t("automations.automations_unavailable")}</h2>
           <p className="mt-2 text-sm text-muted-foreground">{describeError(listQuery.error)}</p>
         </div>
-        <Button variant="outline" onClick={() => void listQuery.refetch()}><RefreshCw />Retry</Button>
+        <Button variant="outline" onClick={() => void listQuery.refetch()}><RefreshCw />{t("common.retry")}</Button>
       </div>
     )
   }
@@ -315,22 +315,22 @@ export function AutomationsPage(props: {
     return (
       <div className="mx-auto max-w-3xl space-y-5 p-6">
         <div className="flex items-center gap-3">
-          <Button variant="ghost" size="icon" aria-label="Back to Automations" onClick={() => openAutomation(null)}>
+          <Button variant="ghost" size="icon" aria-label={t("automations.back_to_automations")} onClick={() => openAutomation(null)}>
             <ArrowLeft />
           </Button>
           <div>
-            <h2 className="text-xl font-semibold">Create Automation</h2>
+            <h2 className="text-xl font-semibold">{t("common.create_automation")}</h2>
             <p className="text-sm text-muted-foreground">
               {createChoices.length > 1
-                ? "The schedule starts as soon as you create it."
-                : createPlacement === "cloud" ? "Runs on your cloud computer. The schedule starts as soon as you create it." : "Runs on your desktop computer. Keep OpenWork open and connected at the scheduled time."}
+                ? t("automations.the_schedule_starts_as_soon_as_you")
+                : createPlacement === "cloud" ? t("automations.runs_on_your_cloud_computer_the_schedule") : t("automations.runs_on_your_desktop_computer_keep_openwork")}
             </p>
           </div>
         </div>
         {placement === "cloud" && workflowId && workflowQuery.error ? (
-          <Alert variant="warning"><AlertCircle /><AlertTitle>Workflow unavailable</AlertTitle><AlertDescription>{describeError(workflowQuery.error)}</AlertDescription></Alert>
+          <Alert variant="warning"><AlertCircle /><AlertTitle>{t("automations.workflow_unavailable")}</AlertTitle><AlertDescription>{describeError(workflowQuery.error)}</AlertDescription></Alert>
         ) : placement === "cloud" && workflowId && workflowQuery.data && !workflowQuery.data.canSchedule ? (
-          <Alert variant="warning"><AlertCircle /><AlertTitle>You can run this Workflow manually, but not schedule it</AlertTitle><AlertDescription>Ask a Workflow manager for scheduling access. You can still create an ordinary Automation below.</AlertDescription></Alert>
+          <Alert variant="warning"><AlertCircle /><AlertTitle>{t("automations.you_can_run_this_workflow_manually_but")}</AlertTitle><AlertDescription>{t("automations.ask_a_workflow_manager_for_scheduling_access")}</AlertDescription></Alert>
         ) : null}
         <AutomationEditor
           key={workflowVersion?.id ?? "agent"}
@@ -341,7 +341,7 @@ export function AutomationsPage(props: {
           onThisComputer={isDesktopRuntime()}
           connectedAccounts={connectedAccounts}
           initial={workflow && workflowVersion
-            ? { ...inputDefaults(modelsFor(createPlacement)), name: `${workflow.title} refresh` }
+            ? { ...inputDefaults(modelsFor(createPlacement)), name: t("automations.refresh", { title: workflow.title }) }
             : prefill ? { ...inputDefaults(modelsFor(createPlacement)), ...prefill } : undefined}
           initialKey={workflowVersion?.id ?? (prefill ? "calendar" : undefined)}
           pinnedWorkflow={workflow && workflowVersion ? { title: workflow.title, configObjectVersionId: workflowVersion.id } : undefined}
@@ -349,7 +349,7 @@ export function AutomationsPage(props: {
           modelOptions={modelsFor(createPlacement)}
           modelOptionsByPlacement={modelsByPlacement}
           providerCatalog={props.providerCatalog}
-          submitLabel="Create and activate"
+          submitLabel={t("automations.create_and_activate")}
           onCancel={() => openAutomation(null)}
           onSave={async (input, chosenPlacement) => {
             setBusyAction("create")
@@ -374,7 +374,7 @@ export function AutomationsPage(props: {
               featureAnalytics.automationCreated(chosenPlacement)
               await refresh()
               openAutomation(detail.automation.id)
-              toast.success("Automation created and active")
+              toast.success(t("common.automation_created_and_active"))
             } catch (error) {
               toast.error(describeError(error))
             } finally {
@@ -393,7 +393,7 @@ export function AutomationsPage(props: {
         <div className="mx-auto max-w-xl space-y-4 p-6 pt-16 text-center">
           <AlertCircle className="mx-auto size-8 text-destructive" />
           <p>{describeError(detailQuery.error)}</p>
-          <Button variant="outline" onClick={() => openAutomation(null)}>Back to Automations</Button>
+          <Button variant="outline" onClick={() => openAutomation(null)}>{t("automations.back_to_automations")}</Button>
         </div>
       )
     }
@@ -428,8 +428,8 @@ export function AutomationsPage(props: {
       return (
         <div className="mx-auto max-w-3xl space-y-5 p-6">
           <div>
-            <h2 className="text-xl font-semibold">Edit Automation</h2>
-            <p className="text-sm text-muted-foreground">Saving creates an immutable revision for future runs.</p>
+            <h2 className="text-xl font-semibold">{t("automations.edit_automation")}</h2>
+            <p className="text-sm text-muted-foreground">{t("automations.saving_creates_an_immutable_revision_for")}</p>
           </div>
           <AutomationEditor
             onOpenProviderSettings={openProviderSettings}
@@ -445,7 +445,7 @@ export function AutomationsPage(props: {
             modelOptions={modelsFor(detailPlacement, detail.revision.workspaceId)}
             modelOptionsByPlacement={modelsByPlacementFor(detail.revision.workspaceId)}
             providerCatalog={props.providerCatalog}
-            submitLabel="Save changes"
+            submitLabel={t("common.save_changes")}
             onCancel={() => {
               setEditing(false)
               setRepairingModel(false)
@@ -462,7 +462,7 @@ export function AutomationsPage(props: {
                 await refresh()
                 setEditing(false)
                 setRepairingModel(false)
-                toast.success("Automation updated")
+                toast.success(t("automations.automation_updated"))
               } catch (error) {
                 toast.error(describeError(error))
               } finally {
@@ -480,24 +480,24 @@ export function AutomationsPage(props: {
     }
     const deactivate = () => void act("deactivate", async () => {
       await client.deactivateAutomation(organizationId, task.id)
-    }, "Automation deactivated. A run already in progress will continue.")
+    }, t("automations.automation_deactivated_a_run_already_in"))
     const activate = () => void act("activate", async () => {
       await client.activateAutomation(organizationId, task.id)
-    }, "Automation activated")
+    }, t("automations.automation_activated"))
     const restore = () => void act("restore", async () => {
       await client.deactivateAutomation(organizationId, task.id)
     }, t("automations.restored"))
     const runNow = () => void act("run", async () => {
       const run = await client.runAutomationNow(organizationId, task.id)
       selectRun(run.id)
-    }, "Automation queued")
+    }, t("automations.automation_queued"))
     const runInCloud = () => void act("run-cloud", async () => {
       const run = await client.runAutomationNow(organizationId, task.id, { executionTarget: "cloud" })
       selectRun(run.id)
-    }, "Automation queued in the cloud")
+    }, t("automations.automation_queued_in_the_cloud"))
     const cancelRun = (runId: string) => void act(`cancel:${runId}`, async () => {
       await client.cancelAutomationRun(organizationId, runId)
-    }, "Run cancellation requested")
+    }, t("automations.run_cancellation_requested"))
     const openRun = (run: AutomationRun) => {
       if (run.executionThread) navigate(automationExecutionThreadRoute(run.executionThread))
       else selectRun(run.id)
@@ -511,11 +511,10 @@ export function AutomationsPage(props: {
         && noDesktopConnected ? (
         <Alert variant="warning" data-automation-runner-offline>
           <AlertCircle />
-          <AlertTitle>No desktop connected</AlertTitle>
+          <AlertTitle>{t("automations.no_desktop_connected")}</AlertTitle>
           <AlertDescription>
             <p>
-              This Automation runs on your desktop, and Den cannot see one right now. Occurrences that
-              come due are recorded as missed unless a signed-in desktop is running by then.
+              {t("automations.this_automation_runs_on_your_desktop_and")}
             </p>
           </AlertDescription>
         </Alert>
@@ -524,12 +523,12 @@ export function AutomationsPage(props: {
       {task.needsAttentionReason ? (
         <Alert variant={onboardingImprovement ? "default" : "warning"} className={onboardingImprovement ? "rounded-xl border-0 bg-muted/60 text-foreground [&>svg]:text-warning" : undefined} data-automation-model-attention={modelNeedsAttention || undefined}>
           {modelNeedsAttention ? <AlertTriangle /> : <AlertCircle />}
-          <AlertTitle>{modelNeedsAttention ? "Model needs attention" : "Action required"}</AlertTitle>
+          <AlertTitle>{modelNeedsAttention ? t("automations.model_needs_attention") : t("automations.action_required")}</AlertTitle>
           <AlertDescription className="space-y-3">
             <p>{task.needsAttentionReason.message}</p>
             {modelNeedsAttention && editable ? (
               <>
-                <p>This Automation is paused. Its instructions, schedule, and run history are unchanged.</p>
+                <p>{t("automations.this_automation_is_paused_its_instructions")}</p>
                 <Button
                   type="button"
                   size="sm"
@@ -539,7 +538,7 @@ export function AutomationsPage(props: {
                     setEditing(true)
                   }}
                 >
-                  Select a supported model
+                  {t("automations.select_a_supported_model")}
                 </Button>
               </>
             ) : null}
@@ -571,23 +570,23 @@ export function AutomationsPage(props: {
       ) : !selectedReceipt ? (
         <Alert variant="warning"><AlertCircle /><AlertDescription>{describeError(receiptQuery.error)}</AlertDescription></Alert>
       ) : !threadMatches ? (
-        <Alert variant="warning"><AlertCircle /><AlertDescription>This Cloud thread no longer matches the selected run.</AlertDescription></Alert>
+        <Alert variant="warning"><AlertCircle /><AlertDescription>{t("automations.this_cloud_thread_no_longer_matches_the")}</AlertDescription></Alert>
       ) : (
         <div className="space-y-4">
           <AutomationReceiptCard key={selectedRunId} receipt={selectedReceipt} connectionFix={connectionFix} openLink={(url) => platform.openLink(url)}>
             {runDetails}
           </AutomationReceiptCard>
           {receiptQuery.isRefetchError && <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <p role="status">Couldn’t refresh this run. Showing the last loaded details.</p>
-            <Button size="xs" variant="ghost" disabled={receiptQuery.isFetching} onClick={() => void receiptQuery.refetch()}>Try again</Button>
+            <p role="status">{t("automations.couldnt_refresh_this_run_showing_the_last")}</p>
+            <Button size="xs" variant="ghost" disabled={receiptQuery.isFetching} onClick={() => void receiptQuery.refetch()}>{t("common.try_again")}</Button>
           </div>}
           <div className="flex flex-wrap items-center gap-2">
             {selectedReceipt.run.executionThread ? (
               <Badge variant="outline"><ExecutionIcon run={selectedReceipt.run} />{automationExecutionIdentity(selectedReceipt.run.executionThread).label}</Badge>
             ) : selectedReceipt.run.status === "queued" ? (
-              <Badge variant="outline">{selectedReceipt.run.executionTarget === "cloud" ? "Waiting for cloud computer" : "Waiting for desktop computer"}</Badge>
+              <Badge variant="outline">{selectedReceipt.run.executionTarget === "cloud" ? t("automations.waiting_for_cloud_computer") : t("automations.waiting_for_desktop_computer")}</Badge>
             ) : (
-              <Badge variant="outline">{selectedReceipt.run.executionTarget === "cloud" ? <Cloud className="mr-1 h-3 w-3" /> : <Monitor className="mr-1 h-3 w-3" />}{selectedReceipt.run.executionTarget === "cloud" ? "Cloud computer" : "Desktop computer"}</Badge>
+              <Badge variant="outline">{selectedReceipt.run.executionTarget === "cloud" ? <Cloud className="mr-1 h-3 w-3" /> : <Monitor className="mr-1 h-3 w-3" />}{selectedReceipt.run.executionTarget === "cloud" ? t("composer.computer_type_cloud") : t("automations.desktop_computer")}</Badge>
             )}
             {localSessionRoute ? (
               <Button
@@ -597,7 +596,7 @@ export function AutomationsPage(props: {
                 data-automation-run-id={selectedReceipt.run.id}
                 onClick={() => navigate(localSessionRoute)}
               >
-                Open local thread
+                {t("automations.open_local_thread")}
               </Button>
             ) : null}
           </div>
@@ -609,17 +608,17 @@ export function AutomationsPage(props: {
       <ConfirmModal
         open={archiveOpen}
         variant="danger"
-        title="Archive Automation?"
-        message="Future runs will stop. Durable run history will remain available in Den."
-        confirmLabel="Archive"
-        cancelLabel="Cancel"
+        title={t("automations.archive_automation_2")}
+        message={t("automations.future_runs_will_stop_durable_run_history")}
+        confirmLabel={t("session_management.archive_side_chat")}
+        cancelLabel={t("common.cancel")}
         onCancel={() => setArchiveOpen(false)}
         onConfirm={() => {
           setArchiveOpen(false)
           void act("archive", async () => {
             await client.archiveAutomation(organizationId, task.id)
             openAutomation(null)
-          }, "Automation archived")
+          }, t("automations.automation_archived"))
         }}
       />
     )
@@ -666,7 +665,7 @@ export function AutomationsPage(props: {
       <div className="mx-auto max-w-5xl space-y-5 p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex min-w-0 items-start gap-3">
-            <Button variant="ghost" size="icon" aria-label="Back to Automations" onClick={() => openAutomation(null)}>
+            <Button variant="ghost" size="icon" aria-label={t("automations.back_to_automations")} onClick={() => openAutomation(null)}>
               <ArrowLeft />
             </Button>
             <div className="min-w-0">
@@ -679,23 +678,23 @@ export function AutomationsPage(props: {
           </div>
           <div className="flex flex-wrap gap-2">
             {share}
-            {editable ? <Button variant="outline" onClick={edit}><Pencil />Edit</Button> : null}
+            {editable ? <Button variant="outline" onClick={edit}><Pencil />{t("common.edit")}</Button> : null}
             {task.state === "active" ? (
-              <Button variant="outline" disabled={busyAction !== null} onClick={deactivate}><Square />Deactivate</Button>
+              <Button variant="outline" disabled={busyAction !== null} onClick={deactivate}><Square />{t("automations.deactivate")}</Button>
             ) : task.state === "inactive" ? (
-              <Button variant="outline" disabled={busyAction !== null} onClick={activate}><Play />Activate</Button>
+              <Button variant="outline" disabled={busyAction !== null} onClick={activate}><Play />{t("automations.activate")}</Button>
             ) : task.state === "archived" && archiveRestoreEnabled ? (
               <Button variant="outline" disabled={busyAction !== null} onClick={restore}>{t("automations.restore")}</Button>
             ) : null}
             {task.state !== "archived" && detailPlacement === "desktop" && cloudRunAvailable ? (
               <Button variant="outline" data-automation-run-in-cloud disabled={busyAction !== null || task.state === "needs_attention"} onClick={runInCloud}>
-                <Cloud />Run in cloud
+                <Cloud />{t("automations.run_in_cloud")}
               </Button>
             ) : null}
             {task.state !== "archived" ? (
               <>
-                <Button disabled={busyAction !== null || task.state === "needs_attention"} onClick={runNow}><Play />Run now</Button>
-                <Button variant="ghost" size="icon" aria-label="Archive Automation" onClick={() => setArchiveOpen(true)}>
+                <Button disabled={busyAction !== null || task.state === "needs_attention"} onClick={runNow}><Play />{t("agents.panel_run_now")}</Button>
+                <Button variant="ghost" size="icon" aria-label={t("automations.archive_automation_3")} onClick={() => setArchiveOpen(true)}>
                   <Archive />
                 </Button>
               </>
@@ -708,8 +707,8 @@ export function AutomationsPage(props: {
           <div className="space-y-5">
             <Card variant="outline">
               <CardHeader>
-                <CardTitle>Instructions</CardTitle>
-                <CardDescription>Revision {detail.revision.version}</CardDescription>
+                <CardTitle>{t("extensions.add_instructions_label")}</CardTitle>
+                <CardDescription>{t("automations.revision_2", { version: detail.revision.version })}</CardDescription>
               </CardHeader>
               <CardContent>
                 <p className="whitespace-pre-wrap text-sm leading-6">{detail.revision.instructions}</p>
@@ -718,26 +717,26 @@ export function AutomationsPage(props: {
 
             <Card variant="outline">
               <CardHeader>
-                <CardTitle>{detail.revision.executionTarget === "cloud" ? "Cloud computer" : "Desktop computer"}</CardTitle>
-                <CardDescription>{detail.revision.executionTarget === "cloud" ? "Runs on your cloud computer, even when your desktop is offline." : "Runs on your desktop computer. Keep OpenWork open and connected at the scheduled time."}</CardDescription>
+                <CardTitle>{detail.revision.executionTarget === "cloud" ? t("composer.computer_type_cloud") : t("automations.desktop_computer")}</CardTitle>
+                <CardDescription>{detail.revision.executionTarget === "cloud" ? t("automations.runs_on_your_cloud_computer_even_when") : t("automations.runs_on_your_desktop_computer_keep_openwork")}</CardDescription>
               </CardHeader>
               <CardContent className="grid gap-3 text-sm sm:grid-cols-2">
-                <div className="min-w-0"><span className="text-muted-foreground">Model</span><p className="break-words">{describeAutomationModel(detail.revision.model, modelsFor(detailPlacement, detail.revision.workspaceId))}</p></div>
-                <div className="min-w-0"><span className="text-muted-foreground">Next run</span><p className="break-words">{task.state === "needs_attention" ? "No future run scheduled" : formatAutomationTime(task.nextDueAt)}</p></div>
-                <div className="min-w-0"><span className="text-muted-foreground">Runtime limit</span><p className="break-words">{Math.round(detail.revision.maximumRuntimeMs / 60_000)} minutes</p></div>
-                <div className="min-w-0"><span className="text-muted-foreground">Integrations</span><p className="break-words">Your available OpenWork Connect tools</p></div>
+                <div className="min-w-0"><span className="text-muted-foreground">{t("extensions.badge_model")}</span><p className="break-words">{describeAutomationModel(detail.revision.model, modelsFor(detailPlacement, detail.revision.workspaceId))}</p></div>
+                <div className="min-w-0"><span className="text-muted-foreground">{t("automations.next_run")}</span><p className="break-words">{task.state === "needs_attention" ? t("automations.no_future_run_scheduled") : formatAutomationTime(task.nextDueAt)}</p></div>
+                <div className="min-w-0"><span className="text-muted-foreground">{t("automations.runtime_limit")}</span><p className="break-words">{t("automations.minutes", { round: Math.round(detail.revision.maximumRuntimeMs / 60_000) })}</p></div>
+                <div className="min-w-0"><span className="text-muted-foreground">{t("automations.integrations")}</span><p className="break-words">{t("automations.your_available_openwork_connect_tools")}</p></div>
               </CardContent>
             </Card>
 
             <Card variant="outline">
               <CardHeader>
-                <CardTitle className="flex items-center gap-2"><History className="size-4" />Run history</CardTitle>
-                <CardDescription>Manual and scheduled runs, newest first.</CardDescription>
+                <CardTitle className="flex items-center gap-2"><History className="size-4" />{t("common.run_history")}</CardTitle>
+                <CardDescription>{t("automations.manual_and_scheduled_runs_newest_first")}</CardDescription>
               </CardHeader>
               <CardContent className="space-y-2">
                 {approvals}
                 {runsQuery.isLoading ? <Skeleton className="h-24 rounded-xl" /> : null}
-                {!runsQuery.isLoading && runs.length === 0 ? <p className="text-sm text-muted-foreground">No runs yet.</p> : null}
+                {!runsQuery.isLoading && runs.length === 0 ? <p className="text-sm text-muted-foreground">{t("automations.no_runs_yet")}</p> : null}
                 {runs.map((run) => {
                   const needsYes = pendingForAutomation?.some((approval) => approval.runId === run.id)
                   const usage = ACTIVE_RUN_STATUSES.has(run.status) ? null : runUsageLabel(run.usage, true)
@@ -768,14 +767,14 @@ export function AutomationsPage(props: {
                             variant="outline"
                             disabled={busyAction !== null}
                             onClick={() => cancelRun(run.id)}
-                          >Cancel</Button>
+                          >{t("common.cancel")}</Button>
                         ) : null}
                         <Button
                           type="button"
                           size="sm"
                           variant="ghost"
                           onClick={() => openRun(run)}
-                        >Open</Button>
+                        >{t("den.open")}</Button>
                       </span>
                     </div>
                   )
@@ -786,8 +785,8 @@ export function AutomationsPage(props: {
 
           <Card variant="outline" className="h-fit">
             <CardHeader>
-              <CardTitle className="flex items-center gap-2"><Monitor className="size-4" />Run</CardTitle>
-              <CardDescription>{selectedRunId ? "What this run did." : "Select a run to see what it did."}</CardDescription>
+              <CardTitle className="flex items-center gap-2"><Monitor className="size-4" />{t("common.run")}</CardTitle>
+              <CardDescription>{selectedRunId ? t("automations.what_this_run_did") : t("automations.select_a_run_to_see_what_it")}</CardDescription>
             </CardHeader>
             <CardContent>
               {receipt}
@@ -801,7 +800,7 @@ export function AutomationsPage(props: {
     )
   }
 
-  const newAutomation = <Button onClick={() => setSearchParams(new URLSearchParams({ create: "1" }))}><Plus />New Automation</Button>
+  const newAutomation = <Button onClick={() => setSearchParams(new URLSearchParams({ create: "1" }))}><Plus />{t("automations.new_automation")}</Button>
   return (
     <div className={onboardingImprovement ? "mx-auto w-full max-w-[980px] space-y-6 px-4 py-6 sm:px-8" : "mx-auto w-full max-w-5xl space-y-5 px-6 py-8 sm:px-8"}>
       {props.headerActionsTarget
@@ -810,7 +809,7 @@ export function AutomationsPage(props: {
       <div className={onboardingImprovement ? "flex items-center justify-between gap-3" : "flex max-w-md items-center gap-2"}>
         <div className={onboardingImprovement ? "relative min-w-0 flex-1 sm:max-w-xs" : "relative flex-1"}>
           <Search className={`pointer-events-none absolute left-3 top-2.5 size-4 text-muted-foreground ${onboardingImprovement ? "z-10" : ""}`} aria-hidden="true" />
-          <Input className="pl-9" type={onboardingImprovement ? "search" : undefined} value={query} aria-label="Search Automations" placeholder="Search Automations" onChange={(event) => setQuery(event.currentTarget.value)} />
+          <Input className="pl-9" type={onboardingImprovement ? "search" : undefined} value={query} aria-label={t("automations.search_automations")} placeholder={t("automations.search_automations")} onChange={(event) => setQuery(event.currentTarget.value)} />
         </div>
         {archiveRestoreEnabled ? (
           <Button variant={showArchived ? "secondary" : onboardingImprovement ? "ghost" : "outline"} aria-pressed={showArchived} onClick={() => setArchivedFilter(!showArchived)}>
@@ -822,20 +821,20 @@ export function AutomationsPage(props: {
         <Empty>
           <EmptyHeader>
             <EmptyMedia variant="icon"><CalendarClock /></EmptyMedia>
-            <EmptyTitle>{query ? "No matching Automations" : showArchived ? t("automations.no_archived") : "No Automations yet"}</EmptyTitle>
+            <EmptyTitle>{query ? t("automations.no_matching_automations") : showArchived ? t("automations.no_archived") : t("automations.no_automations_yet")}</EmptyTitle>
             {query || !showArchived ? (
               <EmptyDescription>
                 {query
-                  ? "Try a different search."
+                  ? t("automations.try_a_different_search")
                   : placementChoices.length > 1
-                    ? "Create a task that runs on your desktops or in the cloud."
+                    ? t("automations.create_a_task_that_runs_on_your")
                     : placement === "cloud"
-                      ? "Create a task that runs on your cloud computer, even when your desktop is offline."
-                      : "Create a task for this desktop computer. For tasks that run while it’s offline, create a cloud automation in OpenWork Web."}
+                      ? t("automations.create_a_task_that_runs_on_your_2")
+                      : t("automations.create_a_task_for_this_desktop_computer")}
               </EmptyDescription>
             ) : null}
           </EmptyHeader>
-          {!query && !showArchived ? <EmptyContent><Button onClick={() => setSearchParams(new URLSearchParams({ create: "1" }))}><Plus />New Automation</Button></EmptyContent> : null}
+          {!query && !showArchived ? <EmptyContent><Button onClick={() => setSearchParams(new URLSearchParams({ create: "1" }))}><Plus />{t("automations.new_automation")}</Button></EmptyContent> : null}
         </Empty>
       ) : onboardingImprovement ? (
         <AutomationListView
@@ -864,7 +863,7 @@ export function AutomationsPage(props: {
                 <div className="min-w-0">
                   <h3 className="flex items-center gap-2 truncate font-medium">
                     {item.automation.state === "needs_attention" ? (
-                      <AlertTriangle className="size-4 shrink-0 text-warning" aria-label="Automation needs attention" />
+                      <AlertTriangle className="size-4 shrink-0 text-warning" aria-label={t("automations.automation_needs_attention")} />
                     ) : null}
                     <span className="truncate">{item.automation.name}</span>
                   </h3>
@@ -875,12 +874,12 @@ export function AutomationsPage(props: {
               {agentName && <p className="mt-3 flex items-center gap-1.5 text-xs text-muted-foreground"><AgentFace name={agentName} /><span className="truncate">{agentName}</span></p>}
               <div className="mt-3 flex items-center gap-1.5 text-xs text-muted-foreground" data-automation-computer={item.revision.executionTarget ?? "desktop"}>
                 {item.revision.executionTarget === "cloud" ? <Cloud className="size-3.5" aria-hidden="true" /> : <Monitor className="size-3.5" aria-hidden="true" />}
-                <span>{item.revision.executionTarget === "cloud" ? "Cloud computer" : "Desktop computer"}</span>
+                <span>{item.revision.executionTarget === "cloud" ? t("composer.computer_type_cloud") : t("automations.desktop_computer")}</span>
               </div>
               <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                 <span>{formatAutomationSchedule(item.revision.schedule)}</span>
                 <span className="flex flex-wrap items-center gap-2">
-                  <span>{item.latestRun ? `Last run: ${runStatusLabel(item.latestRun)}` : `Next: ${formatAutomationTime(item.automation.nextDueAt)}`}</span>
+                  <span>{item.latestRun ? t("automations.last_run_2", { run_status_label: runStatusLabel(item.latestRun) }) : t("automations.next", { next_due_at: formatAutomationTime(item.automation.nextDueAt) })}</span>
                   {pending && pending.length > 0 && <NeedsYesBadge />}
                 </span>
               </div>
