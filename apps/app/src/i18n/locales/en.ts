@@ -1350,6 +1350,7 @@ export default {
   "mcp.auth.authorization_still_required": "Authorization is still required. Try again to restart the flow.",
   "mcp.auth.cancel": "Cancel",
   "mcp.auth.client_registration_required": "Client registration is required before OAuth can continue.",
+  "mcp.auth.configure_registered_client": "This server requires a registered OAuth client. Use the provider’s OAuth client ID when setting up this connection, then try again.",
   "mcp.auth.configured_previously": "The MCP may have been configured globally or in a previous session. You can close this modal and start using the MCP tools right away.",
   "mcp.auth.connect_server": "Connect {server}",
   "mcp.auth.done": "Done",

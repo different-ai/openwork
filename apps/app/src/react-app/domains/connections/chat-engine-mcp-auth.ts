@@ -6,6 +6,12 @@ import { t } from "../../../i18n";
 
 const browserAttempt = z.object({ attemptID: z.string(), url: z.string(), mode: z.enum(["auto", "code"]) });
 const attemptStatus = z.object({ status: z.string(), message: z.string().optional() });
+const registrationUnavailable = z.object({
+  kind: z.literal("integration_authorization"),
+  message: z.string()
+    .startsWith("Dynamic Client Registration rejected")
+    .includes("Dynamic registration is not available for this client."),
+});
 
 export async function authenticateChatMcp(
   client: Client,
@@ -18,8 +24,11 @@ export async function authenticateChatMcp(
 
   const { integrationID, methodID } = await client.mcpOAuthMethod(name, signal);
   const { integration } = client;
-  const result = unwrap(await integration.connectOAuth({ integrationID, methodID }, { signal }));
-  const parsed = browserAttempt.safeParse(result);
+  const result = await integration.connectOAuth({ integrationID, methodID }, { signal });
+  if (result.response.status === 400 && registrationUnavailable.safeParse(result.error).success) {
+    return { status: "needs_client_registration" as const, error: t("mcp.auth.configure_registered_client") };
+  }
+  const parsed = browserAttempt.safeParse(unwrap(result));
   if (!parsed.success) throw new Error(t("mcp.auth.failed_to_start_oauth"));
   const { attemptID, url, mode } = parsed.data;
   const attempt = { integrationID, attemptID };
