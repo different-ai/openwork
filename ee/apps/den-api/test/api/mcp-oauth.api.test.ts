@@ -11,6 +11,9 @@
  */
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
+import { and, eq } from "@openwork-ee/den-db/drizzle"
+import { ConnectedAccountTable, ExternalMcpConnectionTable } from "@openwork-ee/den-db/schema"
+import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { bootDen, field, list, startFakeHttpServer, startFakeMcpServer, startFakeOAuthMcpServer, summary, text, type Member } from "./harness.js"
 
 /** Stands in for a native provider's token and identity endpoints, counting code exchanges. */
@@ -60,10 +63,11 @@ async function connected(connectionId: string): Promise<boolean> {
   return field(list(field(listed.body, "connections")).find((row) => row.id === connectionId), "connected") === true
 }
 
-/** Owner clicks Sign in; the browser follows the provider's authorize redirect back toward Den. */
-async function providerReply(connectionId: string): Promise<URL> {
-  const started = await den.as(owner, orgId)("GET", `/v1/mcp-connections/${connectionId}/connect/start`)
+/** The member clicks Sign in; the browser follows the provider's authorize redirect back toward Den. */
+async function providerReply(connectionId: string, starter: Member = owner): Promise<URL> {
+  const started = await den.as(starter, orgId)("GET", `/v1/mcp-connections/${connectionId}/connect/start`)
   assert.equal(started.status, 200, summary(started))
+  assert.equal(field(started.body, "status"), "needs_auth", summary(started))
   const authorizeUrl = text(field(started.body, "authorizeUrl"), "authorize URL")
   const redirect = await fetch(authorizeUrl, { redirect: "manual" })
   assert.equal(redirect.status, 302)
@@ -115,6 +119,221 @@ test("a sign-in reply with the wrong issuer or a forged state is refused before 
   const replay = await visit(real)
   assert.equal(replay.status, 400)
   assert.equal(replay.tokenRequests, 0)
+})
+
+async function storedGrant(id: string, mode: "per_member" | "shared", member: Member = owner) {
+  const connectionId = normalizeDenTypeId("externalMcpConnection", id)
+  const { db } = await import("../../src/db.js")
+  const [row] = mode === "per_member"
+    ? await db.$primary.select().from(ConnectedAccountTable).where(and(
+        eq(ConnectedAccountTable.organizationId, orgId),
+        eq(ConnectedAccountTable.orgMembershipId, member.memberId),
+        eq(ConnectedAccountTable.providerId, connectionId),
+      ))
+    : await db.$primary.select().from(ExternalMcpConnectionTable).where(eq(ExternalMcpConnectionTable.id, connectionId))
+  assert.ok(row)
+  return { accessToken: row.accessToken, refreshToken: row.refreshToken, tokenType: row.tokenType, expiresAt: row.expiresAt, updatedAt: row.updatedAt }
+}
+
+for (const mode of ["per_member", "shared"] as const) {
+  test(`reconnecting a ${mode} sign-in preserves the stored grant until callback and never inherits its refresh token`, async (t) => {
+    const fake = await startFakeOAuthMcpServer()
+    t.after(() => fake.close())
+    const id = await saveOAuthConnection("Reconnect Notes", fake.mcpUrl, mode)
+
+    assert.equal((await visit(await providerReply(id))).status, 200)
+    const saved = await storedGrant(id, mode)
+    assert.ok(saved.accessToken)
+    assert.ok(saved.refreshToken)
+    fake.expireAccessToken(saved.accessToken)
+    fake.omitRefreshToken()
+
+    const denied = await providerReply(id)
+    assert.deepEqual(await storedGrant(id, mode), saved, "starting reconnect preserves the entire grant, including its save time")
+    denied.searchParams.delete("code")
+    denied.searchParams.set("error", "access_denied")
+    assert.equal((await visit(denied)).status, 400)
+    assert.deepEqual(await storedGrant(id, mode), saved, "abandoning reconnect preserves the grant and save time")
+
+    const callback = await providerReply(id)
+    assert.equal(fake.tokenRequests(), 1, "starting or abandoning reconnect exchanges no token")
+    assert.deepEqual(await storedGrant(id, mode), saved)
+    assert.equal((await visit(callback)).status, 200)
+    assert.equal(fake.tokenRequests(), 2)
+    const replacement = await storedGrant(id, mode)
+    assert.ok(replacement.accessToken)
+    assert.notEqual(replacement.accessToken, saved.accessToken)
+    assert.equal(replacement.refreshToken, null)
+  })
+}
+
+test("a failed reconnect callback after a successful code exchange keeps the old grant", async (t) => {
+  const fake = await startFakeOAuthMcpServer()
+  t.after(() => fake.close())
+  const mode = "per_member"
+  const id = await saveOAuthConnection("Reconnect Callback Notes", fake.mcpUrl, mode)
+  assert.equal((await visit(await providerReply(id))).status, 200)
+  const saved = await storedGrant(id, mode)
+  assert.ok(saved.accessToken)
+  assert.ok(saved.refreshToken)
+
+  const callback = await providerReply(id)
+  const before = fake.requests.length
+  fake.refuseMcp({ status: 403, body: { error: "The new grant has no access to this resource" } })
+  assert.equal((await visit(callback)).status, 400)
+  assert.equal(fake.tokenRequests(), 2, "the failed callback exchanged its authorization code")
+  assert.deepEqual(fake.requests.slice(before).filter(({ path }) => path === "/token" || path === "/mcp").map(({ path }) => path), ["/token", "/mcp"])
+  assert.deepEqual(await storedGrant(id, mode), saved)
+})
+
+test("a starter who loses connection management permission cannot replace a shared grant", async (t) => {
+  const fake = await startFakeOAuthMcpServer()
+  t.after(() => fake.close())
+  const admin = await den.newMember(owner, orgId, "Former Connector Admin", "admin")
+  const id = await saveOAuthConnection("Shared Grant Permissions", fake.mcpUrl, "shared")
+  assert.equal((await visit(await providerReply(id))).status, 200)
+  const saved = await storedGrant(id, "shared")
+  assert.ok(saved.accessToken)
+
+  const callback = await providerReply(id, admin)
+  const demoted = await den.as(owner, orgId)("POST", `/v1/members/${admin.memberId}/role`, { role: "member" })
+  assert.equal(demoted.status, 200, summary(demoted))
+  const signedIn = await den.signIn(admin.email)
+  assert.equal(signedIn.status, 200, summary(signedIn))
+  const demotedStarter = {
+    ...admin,
+    token: text(field(signedIn.body, "token"), "session token"),
+    cookie: text(signedIn.headers.get("set-cookie")?.split(";")[0], "session cookie"),
+  }
+  const refused = await den.as(demotedStarter, orgId)("GET", `/v1/mcp-connections/${id}/connect/start`)
+  assert.equal(refused.status, 403, summary(refused))
+
+  assert.equal((await visit(callback, demotedStarter)).status, 403)
+  assert.equal(fake.tokenRequests(), 1, "the revoked starter cannot exchange a code")
+  assert.deepEqual(await storedGrant(id, "shared"), saved)
+})
+
+test("a member who loses connector access cannot complete a per-member reconnect", async (t) => {
+  const fake = await startFakeOAuthMcpServer()
+  t.after(() => fake.close())
+  const id = await saveOAuthConnection("Member Grant Permissions", fake.mcpUrl, "per_member")
+  assert.equal((await visit(await providerReply(id, sam), sam)).status, 200)
+  const saved = await storedGrant(id, "per_member", sam)
+  assert.ok(saved.accessToken)
+
+  const callback = await providerReply(id, sam)
+  const revoked = await den.as(owner, orgId)("PUT", `/v1/mcp-connections/${id}/access`, {
+    access: { orgWide: false, memberIds: [owner.memberId], teamIds: [] },
+  })
+  assert.equal(revoked.status, 200, summary(revoked))
+  const refused = await den.as(sam, orgId)("GET", `/v1/mcp-connections/${id}/connect/start`)
+  assert.equal(refused.status, 403, summary(refused))
+
+  assert.equal((await visit(callback, sam)).status, 403)
+  assert.equal(fake.tokenRequests(), 1, "the revoked member cannot exchange a code")
+  assert.deepEqual(await storedGrant(id, "per_member", sam), saved)
+})
+
+test("shared readiness preserves the grant's age, refresh preserves connectedAt, and reconnect advances it", async (t) => {
+  const fake = await startFakeOAuthMcpServer()
+  t.after(() => fake.close())
+  const id = await saveOAuthConnection("Shared Credential Dates", fake.mcpUrl, "shared")
+  assert.equal((await visit(await providerReply(id))).status, 200)
+  const { db } = await import("../../src/db.js")
+  const matchId = eq(ExternalMcpConnectionTable.id, normalizeDenTypeId("externalMcpConnection", id))
+  const load = async () => {
+    const [row] = await db.$primary.select().from(ExternalMcpConnectionTable).where(matchId)
+    assert.ok(row)
+    return row
+  }
+  const connected = await load()
+  assert.ok(connected.accessToken)
+  assert.ok(connected.connectedAt)
+  assert.equal(connected.credentialHealth?.status, "ready")
+  const old = new Date(Date.now() - 11 * 60_000)
+  await db.update(ExternalMcpConnectionTable).set({
+    expiresAt: null,
+    readinessCheck: null,
+    updatedAt: old,
+    credentialHealth: { ...connected.credentialHealth, checkedAt: old.toISOString() },
+  }).where(matchId)
+
+  const check = () => den.as(owner, orgId)("POST", `/v1/mcp-connections/${id}/check`)
+  const ready = await check()
+  assert.equal(ready.status, 200, summary(ready))
+  assert.equal(field(ready.body, "readiness", "status"), "ready")
+  const checked = await load()
+  assert.equal(checked.readinessCheck?.checkedAt, field(ready.body, "readiness", "checkedAt"))
+  assert.notEqual(checked.updatedAt.getTime(), old.getTime(), "readiness rewrites the row timestamp")
+  assert.equal(checked.credentialHealth?.checkedAt, old.toISOString(), "readiness doesn't change the token save timestamp")
+  assert.equal(fake.tokenRequests(), 1)
+
+  const appTime = new Date()
+  await db.update(ExternalMcpConnectionTable).set({ updatedAt: appTime }).where(matchId)
+  assert.deepEqual((await load()).updatedAt, appTime, "the row timestamp is recent even on a MySQL server with a different time zone")
+  fake.expireAccessToken(connected.accessToken)
+  const refreshedCheck = await check()
+  assert.equal(refreshedCheck.status, 200, summary(refreshedCheck))
+  const refreshed = await load()
+  assert.equal(fake.tokenRequests(), 2, "the old unknown-expiry token still refreshes after a recent readiness check")
+  assert.ok(refreshed.accessToken)
+  assert.notEqual(refreshed.accessToken, connected.accessToken)
+  assert.deepEqual(refreshed.connectedAt, connected.connectedAt)
+  assert.ok(Date.parse(refreshed.credentialHealth?.checkedAt ?? "") > old.getTime())
+
+  const { DenEnterpriseMcpOAuthPersistence } = await import("../../src/capability-sources/enterprise-mcp-oauth-persistence.js")
+  const persistence = new DenEnterpriseMcpOAuthPersistence(refreshed)
+  const context = { connectionId: refreshed.id, signal: new AbortController().signal, commitExpiresAt: Date.now() + 10_000 }
+  const credential = await persistence.credentials.load(context)
+  assert.ok(credential)
+  await persistence.credentials.save({ context, source: "refresh", tokens: credential.tokens, expectedCredentialRevision: credential.revision })
+  assert.deepEqual((await load()).connectedAt, connected.connectedAt, "the non-exclusive refresh save also preserves connectedAt")
+
+  const future = new Date(Date.now() + 60_000)
+  await db.update(ExternalMcpConnectionTable).set({ connectedAt: future }).where(matchId)
+  assert.equal((await visit(await providerReply(id))).status, 200)
+  const reconnected = await load()
+  assert.equal(fake.tokenRequests(), 3)
+  assert.ok(reconnected.connectedAt)
+  assert.equal(reconnected.connectedAt.getTime(), future.getTime() + 1, "a shared reconnect advances connectedAt even if the wall clock is behind")
+})
+
+test("the ninth pending OAuth sign-in replaces the oldest, and the newest completes", async (t) => {
+  const fake = await startFakeOAuthMcpServer()
+  t.after(() => fake.close())
+  const id = await saveOAuthConnection("Multiple Sign-in Notes", fake.mcpUrl, "shared")
+  const oldest = await providerReply(id)
+  for (let i = 1; i < 8; i += 1) await providerReply(id)
+  const newest = await providerReply(id)
+
+  assert.equal((await visit(oldest)).status, 400)
+  assert.equal(fake.tokenRequests(), 0, "the dropped authorization cannot exchange its code")
+  assert.equal((await visit(newest)).status, 200)
+  assert.equal(fake.tokenRequests(), 1)
+  assert.equal(await connected(id), true)
+})
+
+test("usable connectedAt tracks the creator's own reconnect, not another member's sign-in", async () => {
+  const id = await saveOAuthConnection("Member Connection Dates", issuer.mcpUrl, "per_member")
+  const connectedAt = async (caller: Member, scope: "usable" | "manageable") => {
+    const reply = await den.as(caller, orgId)("GET", `/v1/mcp-connections?scope=${scope}`)
+    assert.equal(reply.status, 200, summary(reply))
+    const row = list(field(reply.body, "connections")).find((candidate) => candidate.id === id)
+    return text(field(row, "connectedAt"), `${scope} connectedAt`)
+  }
+
+  assert.equal((await visit(await providerReply(id))).status, 200)
+  const creatorTime = await connectedAt(owner, "usable")
+  assert.equal(await connectedAt(owner, "manageable"), creatorTime)
+
+  assert.equal((await visit(await providerReply(id, sam), sam)).status, 200)
+  const teammateTime = await connectedAt(sam, "usable")
+  assert.ok(Date.parse(teammateTime) > Date.parse(creatorTime), "the teammate signed in later")
+  assert.equal(await connectedAt(owner, "usable"), creatorTime, "the teammate's sign-in must not look like the creator reconnected")
+  assert.equal(await connectedAt(owner, "manageable"), teammateTime)
+
+  assert.equal((await visit(await providerReply(id))).status, 200)
+  assert.ok(Date.parse(await connectedAt(owner, "usable")) > Date.parse(creatorTime), "the creator's reconnect advances their own timestamp")
 })
 
 test("a sign-in reply is exchanged only for the person who started the connection", async () => {

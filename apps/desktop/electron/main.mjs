@@ -1,6 +1,7 @@
 import { processBlankSlateProfile, resolveBlankSlateLaunch } from "./blank-slate-profile.mjs";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { createResourceMonitor } from "./resource-monitor.mjs";
 import { createDesktopAnalytics, postAnalyticsBatch } from "./desktop-analytics.mjs";
 import { createServer } from "node:http";
 import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
@@ -117,6 +118,7 @@ import { createDesktopFreeSigner } from "./desktop-free-signer.mjs";
 import { readComputersMachineKey } from "./desktop-machine-id.mjs";
 import { applyDesktopFreeBuildSettings, loadDesktopFreeReleaseKey } from "./desktop-free-release.mjs";
 import {
+  captureResourcePressure,
   captureStartupException,
   clearOpenworkSentrySession,
   initOpenworkSentry,
@@ -500,6 +502,16 @@ const desktopAnalytics = ownsProfile ? createDesktopAnalytics({
   version: resolveAppVersion(app),
   allowed: analyticsAllowed,
   summarizeStartup: desktopStartupLog.summarize,
+  resourceMonitor: createResourceMonitor({
+    version: resolveAppVersion(app),
+    totalBytes: os.totalmem(),
+    read: () => app.getAppMetrics(),
+    tabCount: () => browserPanel?.liveTabCount() ?? 0,
+    summary: (fields) => desktopAnalytics?.enqueue("desktop_resource_summary", {
+      app_version: resolveAppVersion(app), platform: process.platform, arch: process.arch, ...fields,
+    }),
+    warn: captureResourcePressure,
+  }),
   fetchBatch: (destination, batch, signal) => postAnalyticsBatch(electronNet.fetch, destination, batch, signal),
 }) : null;
 let startupFailed = false;

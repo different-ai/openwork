@@ -608,7 +608,6 @@ export async function repairExternalMcpIssuerConfiguration(input: {
   expectedIdentityBinding: string
   expectedIssuer: string
   replacementIssuer: string
-  allowCredentialInvalidation: boolean
 }): Promise<RepairExternalMcpOAuthIssuerResult> {
   return db.transaction(async (tx) => {
     const rows = await tx
@@ -649,7 +648,7 @@ export async function repairExternalMcpIssuerConfiguration(input: {
       || connection.pendingCodeVerifier
       || connection.connectedAt,
     )
-    if (!input.allowCredentialInvalidation && (sharedCredentialPresent || accounts.length > 0)) {
+    if (sharedCredentialPresent || accounts.length > 0) {
       if (!connection.oauthIssuerReviewRequiredAt) {
         const updatedAt = new Date(Math.max(Date.now(), connection.updatedAt.getTime() + 1))
         await tx
@@ -1761,82 +1760,6 @@ async function lockExternalMcpIdentity(
   return current && sameExternalMcpIdentity(current, expected) ? current : null
 }
 
-export async function readOrgOAuthClientForExternalMcpIdentity(
-  connection: ExternalMcpConnectionRow,
-): Promise<ExternalMcpIdentityRead<typeof OrgOAuthClientTable.$inferSelect>> {
-  const beforeClientRead = await readExternalMcpConnectionForIdentity(connection)
-  if (!beforeClientRead || !sameExternalMcpIdentity(beforeClientRead, connection)) return { current: false }
-  const rows = await db.$primary
-    .select()
-    .from(OrgOAuthClientTable)
-    .where(and(
-      eq(OrgOAuthClientTable.organizationId, connection.organizationId),
-      eq(OrgOAuthClientTable.providerId, connection.id),
-    ))
-    .limit(1)
-  const afterClientRead = await readExternalMcpConnectionForIdentity(connection)
-  if (!afterClientRead || !sameExternalMcpIdentity(afterClientRead, connection)) return { current: false }
-  const value = rows[0]
-    ? { ...rows[0], extra: normalizeOAuthClientExtra(rows[0].extra) }
-    : null
-  return { current: true, value }
-}
-
-export async function upsertOrgOAuthClientForExternalMcpIdentity(input: {
-  connection: ExternalMcpConnectionRow
-  clientId: string
-  clientSecret?: string | null
-  extra?: Record<string, unknown> | null
-}): Promise<boolean> {
-  return db.transaction(async (tx) => {
-    if (!await lockExternalMcpIdentity(tx, input.connection)) return false
-    const rows = await tx
-      .select()
-      .from(OrgOAuthClientTable)
-      .where(and(
-        eq(OrgOAuthClientTable.organizationId, input.connection.organizationId),
-        eq(OrgOAuthClientTable.providerId, input.connection.id),
-      ))
-      .limit(1)
-      .for("update")
-    const existing = rows[0]
-    if (existing) {
-      await tx
-        .update(OrgOAuthClientTable)
-        .set({
-          clientId: input.clientId,
-          ...(input.clientSecret !== undefined ? { clientSecret: input.clientSecret } : {}),
-          ...(input.extra !== undefined ? { extra: input.extra } : {}),
-        })
-        .where(eq(OrgOAuthClientTable.id, existing.id))
-      return true
-    }
-    await tx.insert(OrgOAuthClientTable).values({
-      id: createDenTypeId("orgOAuthClient"),
-      organizationId: input.connection.organizationId,
-      providerId: input.connection.id,
-      clientId: input.clientId,
-      clientSecret: input.clientSecret ?? null,
-      extra: input.extra ?? null,
-      createdByOrgMembershipId: input.connection.createdByOrgMembershipId,
-    })
-    return true
-  })
-}
-
-export async function deleteOrgOAuthClientForExternalMcpIdentity(
-  connection: ExternalMcpConnectionRow,
-): Promise<boolean> {
-  return db.transaction(async (tx) => {
-    if (!await lockExternalMcpIdentity(tx, connection)) return false
-    await tx.delete(OrgOAuthClientTable).where(and(
-      eq(OrgOAuthClientTable.organizationId, connection.organizationId),
-      eq(OrgOAuthClientTable.providerId, connection.id),
-    ))
-    return true
-  })
-}
-
 export type ExternalMcpConnectedAccountChanges = {
   externalAccountId?: string | null
   scopes?: string[] | null
@@ -1990,7 +1913,6 @@ export async function upsertConnectedAccountForExternalMcpIdentity(input: {
   connection: ExternalMcpConnectionRow
   orgMembershipId: OrgMembershipId
   changes: ExternalMcpConnectedAccountChanges
-  expectedPendingCodeVerifier?: string
 }): Promise<boolean> {
   return db.transaction(async (tx) => {
     if (input.connection.authType === "apikey") {
@@ -2014,12 +1936,6 @@ export async function upsertConnectedAccountForExternalMcpIdentity(input: {
       .limit(1)
       .for("update")
     const existing = rows[0]
-    if (
-      input.expectedPendingCodeVerifier !== undefined
-      && existing?.pendingCodeVerifier !== input.expectedPendingCodeVerifier
-    ) {
-      return false
-    }
     if (existing) {
       await tx
         .update(ConnectedAccountTable)
@@ -2049,146 +1965,11 @@ export async function upsertConnectedAccountForExternalMcpIdentity(input: {
   })
 }
 
-export async function saveExternalMcpPendingCodeVerifierForIdentity(input: {
-  connection: ExternalMcpConnectionRow
-  codeVerifier: string | null
-}): Promise<boolean> {
-  return db.transaction(async (tx) => {
-    if (!await lockExternalMcpIdentity(tx, input.connection)) return false
-    await tx
-      .update(ExternalMcpConnectionTable)
-      .set({ pendingCodeVerifier: input.codeVerifier })
-      .where(and(
-        eq(ExternalMcpConnectionTable.organizationId, input.connection.organizationId),
-        eq(ExternalMcpConnectionTable.id, input.connection.id),
-      ))
-    return true
-  })
-}
-
-export async function saveExternalMcpTokensForIdentity(input: {
-  connection: ExternalMcpConnectionRow
-  accessToken: string
-  refreshToken?: string | null
-  tokenType?: string | null
-  scope?: string | null
-  expiresAt?: Date | null
-  expectedPendingCodeVerifier?: string
-}): Promise<boolean> {
-  return db.transaction(async (tx) => {
-    const current = await lockExternalMcpIdentity(tx, input.connection)
-    if (!current) return false
-    if (
-      input.expectedPendingCodeVerifier !== undefined
-      && current.pendingCodeVerifier !== input.expectedPendingCodeVerifier
-    ) {
-      return false
-    }
-    await tx
-      .update(ExternalMcpConnectionTable)
-      .set({
-        accessToken: input.accessToken,
-        ...(input.refreshToken !== undefined ? { refreshToken: input.refreshToken } : {}),
-        ...(input.tokenType !== undefined ? { tokenType: input.tokenType } : {}),
-        ...(input.scope !== undefined ? { scope: input.scope } : {}),
-        ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
-        pendingCodeVerifier: null,
-        connectedAt: new Date(),
-      })
-      .where(and(
-        eq(ExternalMcpConnectionTable.organizationId, input.connection.organizationId),
-        eq(ExternalMcpConnectionTable.id, input.connection.id),
-      ))
-    return true
-  })
-}
-
-export async function clearExternalMcpTokensForIdentity(
-  connection: ExternalMcpConnectionRow,
-): Promise<boolean> {
-  return db.transaction(async (tx) => {
-    if (!await lockExternalMcpIdentity(tx, connection)) return false
-    await tx
-      .update(ExternalMcpConnectionTable)
-      .set({
-        accessToken: null,
-        refreshToken: null,
-        tokenType: null,
-        scope: null,
-        expiresAt: null,
-        connectedAt: null,
-      })
-      .where(and(
-        eq(ExternalMcpConnectionTable.organizationId, connection.organizationId),
-        eq(ExternalMcpConnectionTable.id, connection.id),
-      ))
-    return true
-  })
-}
-
-export async function saveExternalMcpPendingCodeVerifier(input: {
-  connectionId: ExternalMcpConnectionId
-  codeVerifier: string | null
-}): Promise<void> {
-  await db
-    .update(ExternalMcpConnectionTable)
-    .set({ pendingCodeVerifier: input.codeVerifier })
-    .where(eq(ExternalMcpConnectionTable.id, input.connectionId))
-}
-
 export async function markExternalMcpConnectionConnected(connectionId: ExternalMcpConnectionId): Promise<void> {
   await db
     .update(ExternalMcpConnectionTable)
     .set({ connectedAt: new Date() })
     .where(eq(ExternalMcpConnectionTable.id, connectionId))
-}
-
-export async function clearExternalMcpTokens(input: {
-  organizationId: OrganizationId
-  connectionId: ExternalMcpConnectionId
-}): Promise<boolean> {
-  const existing = await getExternalMcpConnection(input)
-  if (!existing) return false
-  await db
-    .update(ExternalMcpConnectionTable)
-    .set({
-      accessToken: null,
-      refreshToken: null,
-      tokenType: null,
-      scope: null,
-      expiresAt: null,
-      connectedAt: null,
-    })
-    .where(eq(ExternalMcpConnectionTable.id, existing.id))
-  return true
-}
-
-export async function saveExternalMcpTokens(input: {
-  connectionId: ExternalMcpConnectionId
-  accessToken: string
-  refreshToken?: string | null
-  tokenType?: string | null
-  scope?: string | null
-  expiresAt?: Date | null
-}): Promise<void> {
-  await db
-    .update(ExternalMcpConnectionTable)
-    .set({
-      accessToken: input.accessToken,
-      ...(input.refreshToken !== undefined ? { refreshToken: input.refreshToken } : {}),
-      ...(input.tokenType !== undefined ? { tokenType: input.tokenType } : {}),
-      ...(input.scope !== undefined ? { scope: input.scope } : {}),
-      ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
-      pendingCodeVerifier: null,
-      credentialHealth: {
-        version: 1,
-        status: "ready",
-        reason: null,
-        checkedAt: new Date().toISOString(),
-      },
-      connectedAt: new Date(),
-    })
-    .where(eq(ExternalMcpConnectionTable.id, input.connectionId))
 }
 
 export async function disconnectExternalMcpConnection(input: {

@@ -412,7 +412,7 @@ export default {
   "settings.appearance_hint": "Seguir o sistema ou forçar modo claro/escuro.",
   "settings.audit_log_title": "Log de auditoria",
   "settings.auto_compact": "Compactação automática de contexto",
-  "settings.auto_compact_desc": "Controla a compactação automática do OpenCode para este workspace. Recarregue o engine após alterar.",
+  "settings.auto_compact_desc": "Resume mensagens antigas quando o contexto está quase cheio. É o padrão para todos os espaços de trabalho. Recarregue o mecanismo após a alteração.",
   "settings.auto_update_desc": "Baixar atualizações automaticamente (solicita para",
   "settings.auto_update_title": "Atualização automática",
   "settings.background_checks_desc": "O OpenWork sempre verifica ao iniciar. Também verifica uma vez",

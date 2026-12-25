@@ -15,7 +15,7 @@ mock.module("../src/react-app/domains/connections/use-org-mcp-connections", () =
 }));
 
 // The composer's import graph reaches Lexical through a cycle; load it first.
-await import("lexical");
+const lexical = await import("lexical");
 await import("@lexical/react/LexicalComposer.js");
 const { act, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
@@ -159,6 +159,17 @@ async function press(editor: HTMLElement, key: string) {
   await settle();
 }
 
+async function paste(editor: HTMLElement, text: string) {
+  const clipboardData = new DataTransfer();
+  clipboardData.setData("text/plain", text);
+  await act(async () => {
+    editor.focus();
+    lexical.getNearestEditorFromDOMNode(editor)?.update(() => { lexical.$getRoot().selectEnd(); }, { discrete: true });
+    editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  });
+  await settle();
+}
+
 const status = () => document.querySelector<HTMLElement>("[data-composer-suggestions] [role='status']");
 const options = () => [...document.querySelectorAll<HTMLElement>("[data-session-reference-menu] [role='option']")];
 
@@ -226,6 +237,86 @@ test("Enter sends prose after a file name instead of inserting a file chip", asy
   await press(view.editor, "Enter");
   expect(view.sent).toEqual(["@weekly-notes.txt please summarise"]);
   await act(async () => { view.root.unmount(); });
+});
+
+const reportSkill = {
+  name: "Weekly report", trigger: "weekly-report", path: "", origin: "openwork-connect" as const,
+  marketplaceName: "Library", connectCapabilityName: "plugin:reports:weekly",
+};
+
+test("pasting a slash skill before opening the picker sends the same skill with the following instructions", async () => {
+  const view = await mountComposer("", { listSkills: async () => [reportSkill] });
+  try {
+    await paste(view.editor, "/weekly-report summarize the December batch");
+    const expected = "[connect-skill weekly-report|Weekly report|Library|plugin:reports:weekly] summarize the December batch";
+    expect(view.draft()).toBe(expected);
+    expect(view.editor.querySelector("[data-composer-badge]")?.textContent).toBe("Weekly report");
+    await press(view.editor, "Enter");
+    expect(view.sent).toEqual([expected]);
+  } finally {
+    await act(async () => { view.root.unmount(); });
+  }
+});
+
+test("Enter after a paste waits for the local skill and preserves edits to its arguments", async () => {
+  const commands = Promise.withResolvers<Awaited<ReturnType<ComposerProps["listCommands"]>>>();
+  const view = await mountComposer("", { inlineSuggestions: true, listCommands: () => commands.promise });
+  try {
+    await paste(view.editor, "/weekly-report summarize");
+    await view.typeText(view.editor, " yesterday");
+    await press(view.editor, "Enter");
+    expect(view.sent).toEqual([]);
+    await act(async () => { commands.resolve([{ id: "weekly", name: "weekly-report", source: "skill" }]); });
+    await settle();
+    expect(view.sent).toEqual(["[skill weekly-report] summarize yesterday"]);
+  } finally {
+    await act(async () => { view.root.unmount(); });
+  }
+});
+
+test("a delayed skill lookup never sends changes made after pressing Enter", async () => {
+  const skills = Promise.withResolvers<typeof reportSkill[]>();
+  const view = await mountComposer("", { listSkills: () => skills.promise });
+  try {
+    await paste(view.editor, "/weekly-report summarize");
+    await press(view.editor, "Enter");
+    await view.typeText(view.editor, " today");
+    await act(async () => { skills.resolve([reportSkill]); });
+    await settle();
+    expect(view.sent).toEqual([]);
+    expect(view.draft()).toEndWith(" summarize today");
+  } finally {
+    await act(async () => { view.root.unmount(); });
+  }
+});
+
+test("an actual command keeps its arguments even when a skill has the same name", async () => {
+  const view = await mountComposer("", {
+    listCommands: async () => [{ id: "weekly", name: "weekly-report", source: "command" }],
+    listSkills: async () => [reportSkill],
+  });
+  try {
+    await paste(view.editor, "/weekly-report summarize this week");
+    expect(view.editor.querySelector("[data-composer-badge]")).toBeNull();
+    await press(view.editor, "Enter");
+    expect(view.sent).toEqual(["/weekly-report summarize this week"]);
+  } finally {
+    await act(async () => { view.root.unmount(); });
+  }
+});
+
+test("pasting just a skill leaves the same space for typing as picking it", async () => {
+  const view = await mountComposer("", {
+    inlineSuggestions: true,
+    listCommands: async () => [{ id: "weekly", name: "weekly-report", source: "skill" }],
+  });
+  try {
+    await paste(view.editor, "/weekly-report");
+    expect(view.draft()).toBe("[skill weekly-report] ");
+    expect(document.querySelector("[data-composer-suggestions]")).toBeNull();
+  } finally {
+    await act(async () => { view.root.unmount(); });
+  }
 });
 
 test("slash Escape applies to one trigger and Enter sends when the next trigger has no match", async () => {

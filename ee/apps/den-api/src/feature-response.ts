@@ -125,6 +125,7 @@ const retiredClientFeaturesSchema = z.object({
   desktopSystemProxy: retired,
   officeOutlinePreview: retired,
   automationArchiveRestore: retired,
+  automationSimpleReview: retired,
   teamSettingsSidebar: z.literal(false).default(false).meta({
     deprecated: true,
     description: "Fixed false compatibility value for the removed team sidebar; not configurable.",

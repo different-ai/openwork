@@ -65,3 +65,11 @@ test("a provider OpenWork manages keeps OpenWork's definition when the file name
   assert.ok(providers.includes("https://other.acme.test"));
   assert.equal(providers.includes("https://models.acme.test"), false, providers);
 });
+
+test("the engine honors the compaction default and preserves managed settings", () => {
+  const input = { providers: [], skills: [], autoCompact: false };
+  assert.deepEqual(renderOpencodeV2Config(input).compaction, { auto: false });
+  const keep = { tokens: 32000 };
+  assert.deepEqual(renderOpencodeV2Config({ ...input, managedConfig: { compaction: { keep } } }).compaction, { auto: false, keep });
+  assert.deepEqual(renderOpencodeV2Config({ ...input, managedConfig: { compaction: { auto: true, keep } } }).compaction, { auto: true, keep });
+});

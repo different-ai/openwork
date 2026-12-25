@@ -425,6 +425,8 @@ jobs:
         run: pnpm --filter @openwork/desktop typecheck:electron
       - name: Test Electron remote session recovery and transcript reads
         run: pnpm --dir apps/desktop test:session-runner
+      - name: Test phone passkeys in the built-in browser
+        run: node --test apps/desktop/test/browser-phone-passkeys.test.mjs
       - name: Test macOS installer notarization and updater metadata
         run: node --test apps/desktop/scripts/electron-notarize-dmg.test.mjs
       - name: Test the renderer's Electron fetch transport

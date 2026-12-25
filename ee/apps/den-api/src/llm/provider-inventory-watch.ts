@@ -1,3 +1,5 @@
+import { ProviderInventoryError } from "./provider-inventory-error.js"
+
 export const PROVIDER_INVENTORY_POLL_MS = 2_000
 export const PROVIDER_INVENTORY_FALLBACK_INITIAL_MS = 15_000
 export const PROVIDER_INVENTORY_FALLBACK_JITTER_MS = 5_000
@@ -63,7 +65,7 @@ export async function providerInventoryEvents(input: {
     stop()
     stream?.close()
   }
-  const timedOut = new Error("Provider inventory check timed out.")
+  const timedOut = new ProviderInventoryError("timeout")
   const checked = async <T>(check: () => Promise<T>) => {
     signal.throwIfAborted()
     let cancelTimeout: (() => void) | undefined
@@ -86,18 +88,22 @@ export async function providerInventoryEvents(input: {
   input.request.signal.addEventListener("abort", close, { once: true })
   if (input.request.signal.aborted) close()
   const expires = () => !Number.isFinite(input.expiresAt) || input.expiresAt <= time.now()
+  let stage: "marker" | "revision" | "stream" = "marker"
   try {
-    if (expires()) throw new Error("Provider inventory session expired.")
+    signal.throwIfAborted()
+    if (expires()) throw new ProviderInventoryError("session_expired")
     let seenMarker = await readMarker()
+    stage = "revision"
     let readAt = time.now()
     let fallbackBaseMs = PROVIDER_INVENTORY_FALLBACK_INITIAL_MS
     let revision = await checked(input.read)
+    stage = "stream"
     if (seenMarker === null && time.now() - readAt >= PROVIDER_INVENTORY_SLOW_READ_MS) {
       fallbackBaseMs = Math.min(PROVIDER_INVENTORY_MAX_AGE_MS, fallbackBaseMs * 2)
     }
     let fallbackIntervalMs = fallbackPollInterval(fallbackBaseMs)
     signal.throwIfAborted()
-    if (expires()) throw new Error("Provider inventory session expired.")
+    if (expires()) throw new ProviderInventoryError("session_expired")
     let heartbeatAt = time.now()
     let polling = false
     let refreshRequested = false
@@ -182,6 +188,8 @@ export async function providerInventoryEvents(input: {
     }), { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no" } })
   } catch (error) {
     stop()
-    throw error
+    if (input.request.signal.aborted && error === signal.reason) throw new ProviderInventoryError("cancelled")
+    if (error instanceof ProviderInventoryError) throw error
+    throw new ProviderInventoryError(stage, { cause: error })
   }
 }

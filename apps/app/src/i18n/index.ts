@@ -7,15 +7,14 @@ import th from "./locales/th";
 import fr from "./locales/fr";
 import ca from "./locales/ca";
 import es from "./locales/es";
-import es419 from "./locales/es-419";
 import ru from "./locales/ru";
 import it from "./locales/it";
 export const LANGUAGE_PREF_KEY = "openwork.language";
 
-export type Language = "en" | "ja" | "zh" | "vi" | "pt-BR" | "th" | "fr" | "ca" | "es" | "es-419" | "ru" | "it";
+export type Language = "en" | "ja" | "zh" | "vi" | "pt-BR" | "th" | "fr" | "ca" | "es" | "ru" | "it";
 export type Locale = Language;
 
-export const LANGUAGES: Language[] = ["en", "ja", "zh", "vi", "pt-BR", "th", "fr", "ca", "es", "es-419", "ru", "it"];
+export const LANGUAGES: Language[] = ["en", "ja", "zh", "vi", "pt-BR", "th", "fr", "ca", "es", "ru", "it"];
 
 export const LANGUAGE_OPTIONS = [
   { value: "en" as Language, label: "English", nativeName: "English" },
@@ -27,7 +26,6 @@ export const LANGUAGE_OPTIONS = [
   { value: "fr" as Language, label: "French", nativeName: "Français" },
   { value: "ca" as Language, label: "Catalan", nativeName: "Català" },
   { value: "es" as Language, label: "Spanish", nativeName: "Español" },
-  { value: "es-419" satisfies Language, label: "Spanish (Latin America)", nativeName: "Español (Latinoamérica)" },
   { value: "ru" as Language, label: "Russian", nativeName: "Русский" },
   { value: "it" as Language, label: "Italian", nativeName: "Italiano" },
 ] as const;
@@ -52,7 +50,6 @@ const TRANSLATIONS: Record<Language, Record<string, string>> = {
   fr,
   ca,
   es,
-  "es-419": es419,
   ru,
   it,
 };
@@ -105,7 +102,6 @@ const pluralRulesByLanguage: Record<Language, Intl.PluralRules> = {
   fr: new Intl.PluralRules("fr"),
   ca: new Intl.PluralRules("ca"),
   es: new Intl.PluralRules("es"),
-  "es-419": new Intl.PluralRules("es-419"),
   ru: new Intl.PluralRules("ru"),
   it: new Intl.PluralRules("it"),
 };

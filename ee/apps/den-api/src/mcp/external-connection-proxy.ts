@@ -21,7 +21,7 @@ import {
   listExternalMcpResourceTemplates,
   listExternalMcpTools,
   readExternalMcpResource,
-} from "../capability-sources/external-mcp-client-runtime.js"
+} from "../capability-sources/enterprise-mcp-client-adapter.js"
 import { externalMcpDiagnosticForResponse } from "../capability-sources/external-mcp-diagnostics.js"
 import { evaluateToolPolicy } from "../capability-sources/external-mcp-tool-policy.js"
 import { cache } from "../cache.js"

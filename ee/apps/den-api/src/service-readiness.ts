@@ -5,7 +5,7 @@ import { headlessRunnerConfig } from "@openwork-ee/headless-protocol"
 import { gatewayOrigin } from "@openwork-ee/utils/gateway-env"
 import { headlessServiceHealthSchema, workbotServiceHealthSchema } from "@openwork/types/den/service-health"
 import { serviceIdSchema, type DeploymentServiceReadiness, type DeploymentServiceStatus, type OrganizationServiceReadiness, type ServiceId, type ServiceNote, type ServiceReadinessReason, type ServiceReadinessState } from "@openwork/types/den/service-readiness"
-import { parseEmailUrl, type EmailTransport, type EmailTransportCheck } from "@openwork/email"
+import { parseEmailUrl, type EmailTransport, type EmailTransportCheck } from "@openwork/email/transport"
 import { z } from "zod"
 import { isPrivateAddress } from "./capability-sources/url-guard.js"
 

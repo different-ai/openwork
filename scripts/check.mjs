@@ -144,6 +144,11 @@ export const CHECKS = [
     fix: "Keep desktop policy normalization compatible with older Den responses and reject unknown modes.",
   },
   {
+    name: "browser-phone-passkeys",
+    command: ["node", "--test", "apps/desktop/test/browser-phone-passkeys.test.mjs"],
+    fix: "Show a phone passkey code only over the tab that asked, never after its request ended, and never put it in an address.",
+  },
+  {
     name: "desktop-updater",
     command: ["pnpm", "--dir", "apps/desktop", "test:updater"],
     fix: "Restore desktop updater enforcement for managed policy, activation grace and native update boundaries.",

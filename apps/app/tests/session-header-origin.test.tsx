@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { MemoryRouter } from "react-router";
-import { currentLocale, LANGUAGES, setLocale, t } from "../src/i18n";
+import { currentLocale, LANGUAGES, setLocale } from "../src/i18n";
 import type { SessionComputerTarget } from "../src/react-app/domains/session/surface/composer/use-session-computer";
 
 const ownsDom = !GlobalRegistrator.isRegistered;
@@ -74,12 +74,7 @@ test.each(originCases)("the $origin origin and its unchanged tooltip show only w
     await act(async () => {
       trigger.dispatchEvent(new MouseEvent("mouseenter"));
     });
-    const translatedLabel = t("composer.computer_picker_tooltip_status", {
-      where: t(local ? "composer.computer_picker_tooltip_this" : "composer.computer_picker_tooltip_remote"),
-      connection: t(connected ? "composer.computer_picker_tooltip_connected" : "composer.computer_picker_tooltip_not_connected"),
-    });
-    if (locale === "en") expect(translatedLabel).toBe(label);
-    expect(document.querySelector('[data-slot="tooltip-content"]')?.textContent).toBe(translatedLabel);
+    expect(document.querySelector('[data-slot="tooltip-content"]')?.textContent).toBe(label);
     expect(picker()).toBeNull();
 
     await render(true);

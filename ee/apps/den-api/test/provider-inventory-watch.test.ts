@@ -7,6 +7,7 @@ import {
   PROVIDER_INVENTORY_MAX_AGE_MS,
   PROVIDER_INVENTORY_POLL_MS,
   PROVIDER_INVENTORY_SLOW_READ_MS,
+  PROVIDER_INVENTORY_TIMEOUT_MS,
   providerInventoryEvents,
   type InventoryWatchClock,
 } from "../src/llm/provider-inventory-watch.js"
@@ -345,4 +346,61 @@ test("same-process subscribe notifications deliver changes immediately in fallba
   assert.equal(unsubscribed, true)
   assert.equal(closedCallback, true)
   assert.equal(fake.activeTaskCount(), 0)
+})
+
+test("disconnect while waiting for the marker stops opening without reading or subscribing", async () => {
+  const fake = createFakeClock()
+  const controller = new AbortController()
+  let closed = 0
+  const opening = providerInventoryEvents({
+    request: new Request("http://unit.test", { signal: controller.signal }),
+    expiresAt: 60_000,
+    clock: fake.clock,
+    marker: () => new Promise<never>(() => {}),
+    read: () => assert.fail("unexpected revision read"),
+    subscribe: () => assert.fail("unexpected subscription"),
+    onClose: () => { closed++ },
+  })
+  controller.abort()
+  await assert.rejects(opening, { reason: "cancelled" })
+  assert.equal(closed, 1)
+  assert.equal(fake.activeTaskCount(), 0)
+})
+
+for (const reason of ["session_expired", "timeout"]) {
+  test(`initial read fails closed and releases the stream on ${reason}`, async () => {
+    const fake = createFakeClock()
+    let closed = 0
+    const opening = providerInventoryEvents({
+      request: new Request("http://unit.test"),
+      expiresAt: 60_000,
+      clock: fake.clock,
+      read: async () => {
+        if (reason === "timeout") return new Promise<never>(() => {})
+        fake.jump(60_000)
+        return "expired"
+      },
+      subscribe: () => assert.fail("unexpected subscription"),
+      onClose: () => { closed++ },
+    })
+    await fake.advance(0)
+    await fake.advance(PROVIDER_INVENTORY_TIMEOUT_MS)
+    await assert.rejects(opening, { reason })
+    assert.equal(closed, 1)
+    assert.equal(fake.activeTaskCount(), 0)
+  })
+}
+
+test("disconnect after a failed check does not mask the failure", async () => {
+  const controller = new AbortController()
+  const marker = Promise.withResolvers<string>()
+  const opening = providerInventoryEvents({
+    request: new Request("http://unit.test", { signal: controller.signal }),
+    expiresAt: Date.now() + 60_000,
+    marker: () => marker.promise,
+    read: () => assert.fail("unexpected revision read"),
+  })
+  marker.reject(new Error("unavailable"))
+  controller.abort()
+  await assert.rejects(opening, { reason: "marker" })
 })

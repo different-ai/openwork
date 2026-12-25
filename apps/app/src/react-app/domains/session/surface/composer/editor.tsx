@@ -100,7 +100,7 @@ type EditorProps = {
   ariaLabel?: string;
   placeholder: string;
   placeholderShortcut?: string;
-  onChange: (value: string) => void;
+  onChange: (value: string, pastedSlash: boolean) => void;
   onInlineMentionChange?: (trigger: MentionTrigger | null) => void;
   onMentionQueryChange?: (query: string | null) => void;
   onSlashQueryChange?: (trigger: SlashTrigger | null) => void;
@@ -119,7 +119,7 @@ type EditorProps = {
 };
 
 export type LexicalPromptEditorHandle = {
-  focus: () => void;
+  focus: (defaultSelection?: "rootEnd") => void;
   replaceSlashAtSelection: (trigger: SlashTrigger, choice: { kind: "command"; name: string } | { kind: "skill"; name: string; token?: string }) => boolean;
   insertSkillAtSelection: (skillName: string, skillToken?: string) => void;
   insertMentionAtSelection: (kind: ComposerMentionKind, value: string, inline?: boolean) => string | null;
@@ -1409,6 +1409,7 @@ function pastedTextWouldOverflowEditor(text: string, editorElement: HTMLElement 
   }
 }
 
+const PASTED_SLASH_TAG = "composer-pasted-slash";
 const PASTE_LINKS_TAG = "composer-paste-links";
 const PASTE_LINKS_UNDO_TAG = "composer-paste-links-undo";
 
@@ -1528,6 +1529,7 @@ function PasteChipPlugin(props: Pick<EditorProps, "onPasteText" | "onTextPaste" 
         const measurementText = restoredLinkCount ? plainText : text;
         const wouldOverflowComposer = pastedTextWouldOverflowEditor(measurementText, editor.getRootElement());
         const folded = shouldCollapsePastedText(measurementText, wouldOverflowComposer);
+        if (!folded && offset === 0 && text.trimStart().startsWith("/")) $addUpdateTag(PASTED_SLASH_TAG);
         if (restoredLinkCount && beforeSelection && offset !== null && endOffset !== null) {
           const before = editor.getEditorState().clone(beforeSelection);
           event.preventDefault();
@@ -1824,8 +1826,9 @@ function ImperativeHandlePlugin(props: { editorRef: ForwardedRef<LexicalPromptEd
   const [editor] = useLexicalComposerContext();
 
   useImperativeHandle(props.editorRef, () => ({
-    focus() {
-      editor.getRootElement()?.focus();
+    focus(defaultSelection) {
+      if (defaultSelection) editor.focus(undefined, { defaultSelection });
+      else editor.getRootElement()?.focus();
     },
     replaceSlashAtSelection(trigger, choice) {
       let replaced = false;
@@ -2036,8 +2039,8 @@ export const LexicalPromptEditor = forwardRef<LexicalPromptEditorHandle, EditorP
     [],
   );
 
-  const syncPromptFromEditorState = useCallback(
-    (state: Parameters<NonNullable<React.ComponentProps<typeof OnChangePlugin>["onChange"]>>[0]) => {
+  const syncPromptFromEditorState = useCallback<React.ComponentProps<typeof OnChangePlugin>["onChange"]>(
+    (state, _editor, tags) => {
       state.read(() => {
         onInlineMentionChangeRef.current?.(inlineMentionAtSelection()?.trigger ?? null);
         onMentionQueryChangeRef.current?.(mentionAtSelection()?.query ?? null);
@@ -2046,7 +2049,7 @@ export const LexicalPromptEditor = forwardRef<LexicalPromptEditorHandle, EditorP
         const next = serializePromptFromRoot();
         if (next === valueRef.current) return;
         valueRef.current = next;
-        onChangeRef.current(next);
+        onChangeRef.current(next, tags.has(PASTED_SLASH_TAG));
       });
     },
     [],

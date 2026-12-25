@@ -31,6 +31,7 @@ interface ProgressiveMessageListProps<T> {
 
 const GROUP_GAP = 8
 const ESTIMATED_HEIGHT = 240
+const MIN_TRAILING_HEIGHT = 240
 const MAX_CACHED_VIEWPORTS = 12
 const MAX_CACHED_GROUPS = 2048
 const heightCache = new Map<string, Map<string, number>>()
@@ -64,7 +65,27 @@ function VirtualGroups<T>(props: ProgressiveMessageListProps<T>) {
   for (const [key, previous] of props.groupKeyReplacements ?? []) {
     if (!identities.current.has(key)) identities.current.set(key, identities.current.get(previous) ?? previous)
   }
-  const identityKeys = React.useMemo(() => currentKeys.map((key) => identities.current.get(key) ?? key), [currentKeys])
+  const members = React.useRef(new Map<string, string>())
+  const stableIdentities = React.useRef<string[]>([])
+  const identityKeys = React.useMemo(() => {
+    const present = new Set(currentKeys)
+    const used = new Set<string>()
+    const next = new Map<string, string>()
+    const result = groups.map((group, index) => {
+      const key = currentKeys[index]
+      const ids = getMessageIds(group)
+      const earlier = members.current.get(key) ?? ids.map((id) => members.current.get(id)).find((id) => id !== undefined && !present.has(id))
+      const preferred = identities.current.get(key) ?? earlier ?? key
+      const identity = used.has(preferred) ? key : preferred
+      used.add(identity)
+      next.set(key, identity)
+      for (const id of ids) next.set(id, identity)
+      return identity
+    })
+    members.current = next
+    if (!sameKeys(stableIdentities.current, result)) stableIdentities.current = result
+    return stableIdentities.current
+  }, [currentKeys, groups, getMessageIds])
   const getItemKey = React.useCallback((index: number) => identityKeys[index], [identityKeys])
   const anchorIndex = React.useMemo(() => viewport?.anchorMessageId
     ? groups.findIndex((group) => getMessageIds(group).includes(viewport.anchorMessageId!)) : -1,
@@ -121,15 +142,17 @@ function VirtualGroups<T>(props: ProgressiveMessageListProps<T>) {
   const estimatedTotal = React.useMemo(() => currentKeys.reduce((sum, _, index) => sum + estimateSize(index) + GROUP_GAP, 0), [currentKeys, estimateSize])
   const [measuredExtent, setMeasuredExtent] = React.useState<{ keys: readonly string[]; estimates: typeof estimates; size: number } | null>(null)
   const onChange = React.useCallback((instance: ThreadVirtualizer) => {
-    if (!viewport || viewport.historyComplete || viewport.leadingHeight !== undefined) return
+    if (!viewport || viewport.historyComplete || viewport.leadingHeight !== undefined && !viewport.trailingHeight) return
     const size = instance.getTotalSize() - instance.options.paddingStart - instance.options.paddingEnd + (currentKeys.length ? GROUP_GAP : 0)
     setMeasuredExtent((previous) => previous?.keys === currentKeys && previous.estimates === estimates && previous.size === size
       ? previous : { keys: currentKeys, estimates, size })
-  }, [currentKeys, estimates, viewport?.historyComplete, viewport?.leadingHeight, Boolean(viewport)])
+  }, [currentKeys, estimates, viewport?.historyComplete, viewport?.leadingHeight, Boolean(viewport?.trailingHeight), Boolean(viewport)])
   const contentExtent = measuredExtent?.keys === currentKeys && measuredExtent.estimates === estimates ? measuredExtent.size : estimatedTotal
   const leading = viewport && !viewport.historyComplete
     ? viewport.leadingHeight ?? Math.max(0, (viewport.scrollHeight ?? 0) - contentExtent) : 0
-  const trailing = viewport && !viewport.historyComplete ? viewport.trailingHeight ?? 0 : 0
+  const trailing = viewport && !viewport.historyComplete && viewport.trailingHeight
+    ? viewport.scrollHeight === undefined ? viewport.trailingHeight
+      : Math.min(viewport.trailingHeight, Math.max(MIN_TRAILING_HEIGHT, viewport.scrollHeight - leading - contentExtent)) : 0
   const initialHeight = viewport?.scrollRef.current?.clientHeight || 600
   const initialOffset = () => {
     if (viewport?.scrollTop !== undefined) return viewport.scrollTop
@@ -140,7 +163,7 @@ function VirtualGroups<T>(props: ProgressiveMessageListProps<T>) {
   const getScrollElement = React.useCallback(() => viewport?.scrollRef.current ?? null, [viewport?.scrollRef])
   const rangeExtractor = React.useCallback((range: Range) => {
     if (!viewport || viewport.revealAll) return Array.from({ length: range.count }, (_, index) => index)
-    const indexes = new Set(defaultRangeExtractor(range.startIndex === range.endIndex ? { ...range, overscan: 1 } : range))
+    const indexes = new Set(defaultRangeExtractor(range))
     const retained = bridge.current && bridge.current.props.keys !== currentKeys
       ? bridge.current.mountedKeys() : bridge.current?.retainedKeys() ?? []
     for (const key of retained) {
@@ -148,10 +171,11 @@ function VirtualGroups<T>(props: ProgressiveMessageListProps<T>) {
       if (index >= 0) indexes.add(index)
     }
     if (range.count) indexes.add(range.count - 1)
+    if (range.count && bridge.current && !viewport.historyComplete) indexes.add(0)
     if (priorityIndex >= 0) indexes.add(priorityIndex)
     if (anchorIndex >= 0 && (!bridge.current || bridge.current.waitingForAnchor)) indexes.add(anchorIndex)
     return [...indexes].sort((a, b) => a - b)
-  }, [identityKeys, priorityIndex, anchorIndex, viewport?.revealAll, Boolean(viewport), revision])
+  }, [identityKeys, priorityIndex, anchorIndex, viewport?.revealAll, viewport?.historyComplete, Boolean(viewport), revision])
   const measureElement = React.useCallback((node: HTMLDivElement, entry: ResizeObserverEntry | undefined, instance: ThreadVirtualizer) => {
     const index = instance.indexFromElement(node)
     if (!viewport?.scrollRef.current?.clientHeight || !viewport.scrollRef.current.clientWidth || !node.parentElement?.getBoundingClientRect().width) {
@@ -183,7 +207,7 @@ function VirtualGroups<T>(props: ProgressiveMessageListProps<T>) {
     measureElement,
     rangeExtractor,
     onChange,
-    overscan: 2,
+    overscan: 1,
     gap: GROUP_GAP,
     scrollMargin,
     paddingStart: leading > 0 ? leading + GROUP_GAP : 0,
@@ -217,7 +241,7 @@ function VirtualGroups<T>(props: ProgressiveMessageListProps<T>) {
   if (trailing > 0) segments.push({ key: "history-suffix", index: -1, height: trailing, placeholder: true })
   if (!viewport) {
     segments.length = 0
-    currentKeys.forEach((key, index) => segments.push({ key: `group:${key}`, index, height: 0, placeholder: false }))
+    currentKeys.forEach((_, index) => segments.push({ key: `group:${identityKeys[index]}`, index, height: 0, placeholder: false }))
   }
   return <MeasuredGroups ref={bridge} {...props} keys={currentKeys} segments={segments}
     virtualizer={virtualizer} refresh={refresh} anchorIndex={anchorIndex} />
@@ -404,9 +428,10 @@ class MeasuredGroups<T> extends React.Component<MeasuredGroupsProps<T>> {
     if (!this.container) this.schedule()
   }
 
-  getSnapshotBeforeUpdate(): ReadingPosition | null {
+  getSnapshotBeforeUpdate(previous: MeasuredGroupsProps<T>): ReadingPosition | null {
     const container = this.container
-    if (!container || !this.isMeasurable() || sameStructure(this.committed, this.props.segments)) return null
+    if (!container || !this.isMeasurable()
+      || previous.keys === this.props.keys && sameStructure(this.committed, this.props.segments)) return null
     const bounds = container.getBoundingClientRect()
     const focusedApp = container.ownerDocument.activeElement?.closest<HTMLElement>("[data-mcp-app-resource]")
     if (focusedApp && container.contains(focusedApp)) {

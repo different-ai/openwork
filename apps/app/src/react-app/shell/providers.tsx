@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, type ReactNode } from "react";
 
 import { Toaster } from "@/components/ui/sonner";
@@ -19,7 +20,7 @@ import { DesktopConfigProvider } from "@/react-app/domains/cloud/desktop-config-
 import { RestrictionNoticeProvider } from "@/react-app/domains/cloud/restriction-notice-provider";
 import { LocalProvider } from "@/react-app/kernel/local-provider";
 import { KeepAwakeBridge } from "@/react-app/domains/session/status/keep-awake-bridge";
-import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
+import { useDesktopFeature, useResolvedDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
 import { FileListPresentation, OfficeVisualReviewEnabled } from "@/lib/target-provider";
 import { presentFileLists } from "@/react-app/domains/session/artifacts/file-list";
 import { ClientlessFileActionsEnabled } from "@/react-app/design-system/clientless-file-action-provider";
@@ -95,6 +96,25 @@ function MemberAppProviders({ children }: AppProvidersProps) {
 }
 
 function WorkspaceBridges({ children }: AppProvidersProps) {
+  const saveMemory = useDesktopFeature("browserMemorySaver");
+  const throttleIdle = useDesktopFeature("idleBrowserThrottling");
+  useQuery({
+    queryKey: ["desktop", "browser", "throttle-idle", throttleIdle, saveMemory],
+    queryFn: () => window.__OPENWORK_ELECTRON__?.browser?.throttleIdle?.(throttleIdle, saveMemory) ?? false,
+    enabled: isDesktopRuntime(),
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  });
+  const phonePasskeys = useResolvedDesktopFeature("browserPhonePasskeys");
+  useQuery({
+    queryKey: ["desktop", "browser", "phone-passkeys", phonePasskeys],
+    queryFn: ({ signal }) => (signal.aborted ? false : window.__OPENWORK_ELECTRON__?.browser?.setPhonePasskeysEnabled?.(phonePasskeys === true) ?? false),
+    enabled: isDesktopRuntime() && phonePasskeys !== undefined,
+    networkMode: "always",
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  });
+
   return (
     <>
       <RunnerBridge />
