@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { HEADLESS_MAX_PROMPT_CHARS } from "@openwork-ee/headless-protocol"
 import { requestExternalMcpEvents } from "../capability-sources/enterprise-mcp-client-adapter.js"
-import { createExternalMcpLifecycleDeadline } from "../capability-sources/external-mcp-client.js"
+import { createExternalMcpLifecycleDeadline } from "../capability-sources/external-mcp-lifecycle.js"
 import { eventAccess, EventAccessError } from "./context.js"
 import { eventPrompt, eventSchema, MAX_EVENT_BYTES, MAX_POLL_FAILURES, nextPollDelay, POLL_TIMEOUT_MS, polledSchema } from "./protocol.js"
 import { acceptControl, acceptEvent, claimPoll, EventLimitError, finishPoll, stopSubscription, type EventSubscription } from "./repository.js"

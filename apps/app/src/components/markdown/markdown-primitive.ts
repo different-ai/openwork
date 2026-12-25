@@ -46,6 +46,7 @@ type MarkdownProfile = {
   shikiTheme: ShikiThemeConfig;
 };
 
+const VIDEO_HREF = /\.(?:mp4|webm|mov|m4v|ogv)(?:[?#].*)?$/i;
 const MARKDOWN_IMAGE_PREVIEW_MAX_HEIGHT = 160;
 const MARKDOWN_IMAGE_PREVIEW_MAX_WIDTH = 280;
 const CODE_COPY_ICON = `<svg data-openwork-code-copy-icon="" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-3.5 w-3.5" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>`;
@@ -60,6 +61,10 @@ const INLINE_CODE_FILE_EXTENSIONS = new Set([
   "ppt", "pptm", "pptx", "prisma", "py", "rb", "rs", "scss", "sh", "sql", "svelte", "svg", "swift",
   "toml", "ts", "tsv", "tsx", "txt", "log", "vue", "webp", "xls", "xlsx", "xml", "yaml", "yml", "zig",
 ]);
+
+export function markdownFileName(path: string) {
+  return localPathName(path);
+}
 
 function escapeHtml(value: string) {
   return value
@@ -301,9 +306,6 @@ function sanitizeMarkdownHtml(value: string) {
     FORBID_ATTR: ["data-openwork-document-path"],
     ADD_TAGS: ["annotation", "semantics"],
     ADD_ATTR: [
-      "controls",
-      "playsinline",
-      "preload",
       "checked",
       "class",
       "data-openwork-math-error",
@@ -397,18 +399,6 @@ function markdownProfileForPresentation(presentation: MarkdownPresentation): Mar
   };
 }
 
-function renderVideo(href: string, label: string, fallbackHtml: string, decode = true) {
-  if (!/\.(?:mp4|webm|mov|m4v|ogv)(?:[?#].*)?$/i.test(href)) return null;
-  if (/^~[\\/]/.test(href)) return null;
-  if (/^[a-z][a-z0-9+.-]*:/i.test(href) && !/^(?:https?|file):/i.test(href) && !/^[A-Za-z]:[\\/]/.test(href)) return null;
-  const remote = /^https?:/i.test(href);
-  const source = remote ? ` src="${escapeAttribute(safeHref(href))}"` : "";
-  const fileLink = remote
-    ? `href="${escapeAttribute(safeHref(href))}" target="_blank" rel="noopener noreferrer"`
-    : `href="#" data-openwork-inline-code-path="${escapeAttribute(href)}" data-openwork-path-decode="${decode}"`;
-  return `<span data-openwork-video-container=""><span data-openwork-video-loaded="" hidden><span data-openwork-video="" class="mt-3 mb-3 flex w-full max-w-lg flex-col items-start gap-1.5"><video data-openwork-video-path="${escapeAttribute(href)}" data-openwork-path-decode="${decode}"${source} controls playsinline preload="metadata" aria-label="${escapeAttribute(label)}" class="block max-h-80 w-full rounded-lg border border-border/70 bg-black"></video><a ${fileLink} class="text-sm text-indigo-10">${escapeHtml(label)}</a></span></span><span data-openwork-video-fallback="">${fallbackHtml}</span></span>`;
-}
-
 function fileActionsLabel(path: string) {
   return escapeAttribute(t("file_actions.actions_for_file", { name: localPathName(path) }));
 }
@@ -418,11 +408,6 @@ function rendersChatMedia(profile: MarkdownProfile) {
 }
 
 function renderLink(profile: MarkdownProfile, href: string, title: string | null | undefined, text: string) {
-  const html = renderLinkHtml(profile, href, title, text);
-  return (rendersChatMedia(profile) ? renderVideo(href, href, html) : null) ?? html;
-}
-
-function renderLinkHtml(profile: MarkdownProfile, href: string, title: string | null | undefined, text: string) {
   const safe = escapeAttribute(safeHref(href));
   const titleAttr = title ? ` title="${escapeAttribute(title)}"` : "";
 
@@ -460,14 +445,13 @@ function renderLinkHtml(profile: MarkdownProfile, href: string, title: string | 
 }
 
 function renderImage(profile: MarkdownProfile, href: string, title: string | null | undefined, text: string) {
-  if (profile.imagePresentation === "link") return renderLinkHtml(profile, href, title, escapeHtml(text || href));
-  const video = rendersChatMedia(profile) ? renderVideo(href, href, renderLinkHtml(profile, href, title, escapeHtml(text || href))) : null;
-  if (video) return video;
+  if (profile.imagePresentation === "link") return renderLink(profile, href, title, escapeHtml(text || href));
+  if (rendersChatMedia(profile) && VIDEO_HREF.test(href)) return renderLink(profile, href, title, escapeHtml(text || href));
   const safe = escapeAttribute(safeHref(href));
   const titleAttr = title ? ` title="${escapeAttribute(title)}"` : "";
 
   if (profile.imagePresentation === "chat") {
-    const fallback = renderLinkHtml(profile, href, title, escapeHtml(text || href));
+    const fallback = renderLink(profile, href, title, escapeHtml(text || href));
     if (!/^https?:/i.test(href.trim())) {
       if (!parseLocalPathReference(href, { decode: true })) return fallback;
       return `<span data-openwork-image=""><span data-openwork-image-loaded="" hidden><button type="button" data-openwork-image-preview="" class="mt-4 mb-4 inline-block max-w-full cursor-zoom-in align-top text-left transition-opacity hover:opacity-90" aria-label="Expand ${escapeAttribute(text)}"><img data-openwork-image-path="${escapeAttribute(href)}" data-openwork-path-decode="true" alt="${escapeAttribute(text)}"${titleAttr} decoding="async" class="block h-auto w-auto rounded-lg border border-border/70 object-contain" style="max-height: ${MARKDOWN_IMAGE_PREVIEW_MAX_HEIGHT}px; max-width: ${MARKDOWN_IMAGE_PREVIEW_MAX_WIDTH}px"></button></span><span data-openwork-image-fallback="">${fallback}</span></span>`;
@@ -505,6 +489,9 @@ function createMarkedOptions(profile: MarkdownProfile, presentation: MarkdownPre
         return profile.rawHtmlMode === "shiki-only" && !text.includes('data-openwork-shiki="true"') ? "" : stripSessionReferenceAttributes(text);
       },
       paragraph({ tokens }) {
+        const imagesOnly = profile.imagePresentation === "chat" && tokens.some((token) => token.type === "image")
+          && tokens.every((token) => token.type === "image" ? !VIDEO_HREF.test(String(token.href)) : token.type === "br" || !token.raw.trim());
+        if (imagesOnly) return `<p data-openwork-image-row="" class="me-2 inline-block max-w-full align-top">${this.parser.parseInline(tokens)}</p>`;
         return `<p class="mt-3 mb-3 leading-relaxed">${inline(tokens, () => this.parser.parseInline(tokens))}</p>`;
       },
       heading({ tokens, depth }) {
@@ -546,8 +533,7 @@ function createMarkedOptions(profile: MarkdownProfile, presentation: MarkdownPre
             : ` aria-label="Open ${escapeAttribute(path)}"`}`
           : "";
         const pathClassName = path ? " cursor-pointer transition-colors hover:bg-gray-3/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" : "";
-        const html = `<code${pathAttributes} class="${profile.codeSpanClassName}${pathClassName}">${escapeHtml(text)}</code>`;
-        return (path && !profile.inlineCodeMenu && rendersChatMedia(profile) ? renderVideo(path, path, html, false) : null) ?? html;
+        return `<code${pathAttributes} class="${profile.codeSpanClassName}${pathClassName}">${escapeHtml(text)}</code>`;
       },
       del({ raw, tokens }) {
         if (!raw.startsWith("~~")) {

@@ -365,6 +365,8 @@ async function refreshSessionJobs(workspaceId: string, sessionId?: string) {
   await client.invalidateQueries({ queryKey });
 }
 
+export const sessionContextKey = (workspaceId: string, sessionId: string) =>
+  ["react-session-context", workspaceId, sessionId] as const;
 export const snapshotKey = (workspaceId: string, sessionId: string) =>
   ["react-session-snapshot", workspaceId, sessionId] as const;
 export const transcriptKey = (workspaceId: string, sessionId: string) =>
@@ -1478,15 +1480,24 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     return;
   }
 
-  if (event.type === "session.next.compaction.started") {
+  if (event.type === "session.next.compaction.started" || event.type === "session.compaction.started"
+    || event.type === "session.compaction.delta") {
     const sessionId = sessionIdFromProperties(event.properties);
-    if (sessionId) useSessionActivityStore.getState().setCompacting(workspaceId, sessionId, true);
+    const activity = useSessionActivityStore.getState();
+    if (sessionId && !activity.recordsByWorkspaceId[workspaceId]?.[sessionId]?.compacting) {
+      activity.setCompacting(workspaceId, sessionId, true);
+    }
     return;
   }
 
-  if (event.type === "session.next.compaction.ended" || event.type === "session.compacted") {
+  if (event.type === "session.next.compaction.ended" || event.type === "session.compacted"
+    || event.type === "session.compaction.ended" || event.type === "session.compaction.failed") {
     const sessionId = sessionIdFromProperties(event.properties);
-    if (sessionId) useSessionActivityStore.getState().setCompacting(workspaceId, sessionId, false);
+    if (sessionId) {
+      const outcome = event.type === "session.compaction.failed" ? "failed" : "completed";
+      useSessionActivityStore.getState().setCompacting(workspaceId, sessionId, false, outcome);
+      void queryClient.invalidateQueries({ queryKey: sessionContextKey(workspaceId, sessionId) });
+    }
     return;
   }
 

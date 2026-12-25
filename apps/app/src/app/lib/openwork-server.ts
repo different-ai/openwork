@@ -1912,7 +1912,13 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
       });
     },
     getConfig: (workspaceId: string) =>
-      requestJson<{ opencode: Record<string, unknown>; openwork: Record<string, unknown>; updatedAt?: number | null }>(
+      requestJson<{
+        opencode: Record<string, unknown>;
+        openwork: Record<string, unknown>;
+        updatedAt?: number | null;
+        autoCompactDefault?: boolean;
+        autoCompactManaged?: boolean;
+      }>(
         baseUrl,
         `/workspace/${workspaceId}/config`,
         { token, hostToken, timeoutMs: timeouts.config },

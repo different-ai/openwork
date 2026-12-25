@@ -81,7 +81,9 @@ export function ConnectionCard({ part, callbacks, reconnectCallbacks, reconnectS
   const iconUrl = presentation?.iconUrl ?? identity?.iconUrl
   const readOnly = messageList?.readOnly ?? false
   const skipped = reconnectState === "skipped"
-  const connected = connection.state === "connected" || reconnectState === "connected" || identity?.connectedForMe === true
+  const connected = reconnectState === "connected" || (reconnectState === "ready" && !decisionAvailable && (
+    connection.state === "connected" || (connection.state !== "reauth_required" && identity?.connectedForMe === true)
+  ))
   const settled = connected || skipped
   const opening = !settled && reconnectState === "opening"
   const waiting = !settled && reconnectState === "authorization_opened"
@@ -100,7 +102,8 @@ export function ConnectionCard({ part, callbacks, reconnectCallbacks, reconnectS
     : action?.credentialKind === "personal_key" ? (decisionAvailable ? t("chat.for_to_continue", { verb, name }) : t("chat.for", { verb, name }))
     : idleTitle
   const signIn = subject && action?.credentialKind !== "personal_key"
-  const primaryLabel = waiting ? t("chat.open_sign_in_again") : failed ? t("common.try_again") : decisionAvailable ? t("common.authenticate")
+  const decisionLabel = verb === "Reconnect" ? t("automation_card.fix_reconnect", { name }) : t("common.authenticate")
+  const primaryLabel = waiting ? t("chat.open_sign_in_again") : failed ? t("common.try_again") : decisionAvailable ? decisionLabel
     : signIn ? again ? t("common.sign_in_again") : t("den.signin_button") : verb
   const actionable = !readOnly && (!settled || decisionAvailable)
   const showDetails = actionable && Boolean(reconnectError)
@@ -109,14 +112,14 @@ export function ConnectionCard({ part, callbacks, reconnectCallbacks, reconnectS
     <section data-testid="desktop-connection-card" aria-label={t("chat.connection", { name })} aria-live="polite" className="w-full max-w-full self-start text-sm text-foreground">
       <div className="flex min-h-10 min-w-0 flex-wrap items-center gap-3 px-3 py-1">
         <ServiceMark name={name} iconUrl={iconUrl} />
-        <p role={failed ? "alert" : "status"} className="flex min-w-0 flex-1 items-center gap-2 font-medium">
+        <p role={failed ? "alert" : "status"} className="flex min-w-0 flex-1 basis-48 items-center gap-2 font-medium wrap-anywhere">
           {connected ? <Check aria-hidden="true" className="size-4 shrink-0 text-foreground" strokeWidth={1.5} /> : null}
           {blocked ? <Lock aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} /> : null}
           <span className="min-w-0">{title}</span>
           {waiting ? <Loader2 aria-hidden="true" className="size-4 shrink-0 animate-spin text-muted-foreground" strokeWidth={1.5} /> : null}
         </p>
         {actionable ? (
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="ms-auto flex max-w-full flex-wrap items-center justify-end gap-1">
             {showDetails ? (
               <Tooltip>
                 <TooltipTrigger render={(

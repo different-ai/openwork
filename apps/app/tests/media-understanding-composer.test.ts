@@ -1,6 +1,6 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { createDenClient } from "../src/app/lib/den";
-import { createOpenworkServerClient } from "../src/app/lib/openwork-server";
+import { createOpenworkServerClient, OpenworkServerError } from "../src/app/lib/openwork-server";
 import { createClientV2, mapV2UserPart, v2AcknowledgementText } from "../src/app/lib/opencode-v2-adapter";
 import type { ComposerAttachment, ComposerDraft } from "../src/app/types";
 import { draftToParts } from "../src/react-app/domains/session/sync/draft-parts";
@@ -151,13 +151,51 @@ test("a recording-only draft requests a summary rather than sending a blank ques
   expect(analyzeMedia).toHaveBeenCalledWith("ws", expect.objectContaining({ question: expect.stringMatching(/summarize/i) }));
 });
 
-test("a rejected or empty analysis prevents the prepared prompt", async () => {
+test("a recording analysis failure still sends the movie reference and the following map", async () => {
+  const draft = draftWith("walkthrough.mov", "video/quicktime");
+  draft.attachments.push({ ...draftWith("map.png", "image/png").attachments[0], id: "attachment_2", kind: "image" });
+  draft.text += " [attachment attachment_2]";
+  const requests: Request[] = [];
+  spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const req = new Request(input, init);
+    requests.push(req);
+    const url = new URL(req.url);
+    if (url.pathname.endsWith("/inbox")) return Response.json({ ok: true, bytes: 7, path: url.searchParams.get("path") });
+    if (url.pathname.endsWith("/media/analyze")) return Response.json({ code: "recording_analysis_failed", message: "private diagnostic" }, { status: 502 });
+    if (req.method === "GET") return Response.json({ location: {}, data: { id: "ses_1", agent: "build" } });
+    return new Response(null, { status: 204 });
+  });
+  const client = createOpenworkServerClient({ baseUrl: base, token: "worker-fixture" });
+  const parts = await draftToParts(draft, "/workspace", "ses_1", { client, workspaceId: "ws" }, { model: media });
+  expect(parts).toContainEqual(expect.objectContaining({ type: "file", mime: "image/png" }));
+  const sent = await createClientV2(`${base}/workspace/ws/opencode2`, "/workspace", { token: "worker-fixture" }).session.promptAsync({ sessionID: "ses_1", model: selected, parts });
+  expect(sent.error).toBeUndefined();
+  const prompt = await requests.find((req) => req.url.endsWith("/prompt"))!.json() as { text: string };
+  expect(prompt.text).toContain("walkthrough.mov");
+  expect(prompt.text).toContain("map.png");
+  expect(prompt.text).toContain("What happened?");
+  expect(prompt.text).toContain("Automatic analysis failed");
+  expect(prompt.text).not.toContain("private diagnostic");
+  expect(requests.filter((req) => req.url.includes("/inbox?"))).toHaveLength(2);
+});
+
+test("an unexpected error or empty analysis prevents the prepared prompt", async () => {
   const endpoint = { workspaceId: "ws", client: {
     uploadInbox: async () => ({ ok: true, bytes: 7, path: "chat-attachments/ses_1/upload.wav" }),
     analyzeMedia: async (): Promise<{ analysis: string }> => { throw new Error("provider unavailable"); },
   } };
   const prepare = () => draftToParts(draftWith("recording.wav", "audio/wav"), "/workspace", "ses_1", endpoint, { model: media });
   await expect(prepare()).rejects.toThrow('Could not analyze the recording "recording.wav". Your message was not sent.');
+  endpoint.client.analyzeMedia = async () => { throw new OpenworkServerError(403, "media_unavailable", "Not authorized"); };
+  await expect(prepare()).rejects.toThrow("Your message was not sent.");
+  endpoint.client.analyzeMedia = async () => { throw new OpenworkServerError(502, "recording_analysis_failed", "Failed"); };
+  let current = true;
+  await expect(draftToParts(draftWith("recording.wav", "audio/wav"), "/workspace", "ses_1", endpoint, {
+    model: media, assertCurrent: () => {
+      if (!current) throw new Error("Send canceled");
+      current = false;
+    },
+  })).rejects.toThrow("Send canceled");
   endpoint.client.analyzeMedia = async () => ({ analysis: " " });
   await expect(prepare()).rejects.toThrow("Your message was not sent.");
 });

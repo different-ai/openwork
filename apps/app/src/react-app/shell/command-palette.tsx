@@ -673,14 +673,14 @@ export function CommandPalette(props: CommandPaletteProps) {
                       : mode === "agents"
                         ? t("session.palette_placeholder_agents")
                         : mode === "groups"
-                          ? props.assignmentKind === "project" ? t("projects.find") : "Search groups..."
+                          ? props.assignmentKind === "project" ? t("projects.find") : props.assignmentKind === "folder" ? t("chat_groups.search") : "Search groups..."
                           : t("session.palette_placeholder_actions")
                 }
                 onKeyDown={handleBackspace}
               />
             </CommandHeader>
             <CommandPanel>
-              <CommandEmpty>{mode === "root" ? "No matches. Try a different word, or type > for actions only." : mode === "accessible-items" ? "No accessible items found for this session." : mode === "groups" ? "No groups found for this workspace." : t("session.palette_no_matches")}</CommandEmpty>
+              <CommandEmpty>{mode === "root" ? "No matches. Try a different word, or type > for actions only." : mode === "accessible-items" ? "No accessible items found for this session." : mode === "groups" && !props.assignmentKind ? "No groups found for this workspace." : t("session.palette_no_matches")}</CommandEmpty>
               <CommandList>
                 {mode === "root"
                   ? (group: PaletteResultGroup) => (

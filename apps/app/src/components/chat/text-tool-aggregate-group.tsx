@@ -1,16 +1,18 @@
 "use client"
 
-import { Fragment } from "react"
+import { Fragment, useState } from "react"
 
 import { RAIL_LINE, RAIL_ROW, RailMeta, TextSentenceLine, TrailingChevron } from "@/components/chat/activity-rail"
 import { useCurrentToolLifecycleResolver } from "@/components/chat/current-tool-lifecycle-context"
 import { SandboxGroupTag, SandboxToolTag, toolRanInSandbox, useSandboxToolStep } from "@/components/chat/current-tool-lifecycle-context"
 import { ReasoningBlock } from "@/components/chat/reasoning-block"
 import { TextCommandCard, TextDiffCard, TextDiffStats, TextTechnicalDetails } from "@/components/chat/text-activity-details"
+import { ImageStrip, ImageThumbnail } from "@/components/ui/image-strip"
+import { MediaViewer } from "@/components/ui/media-viewer"
 import { t } from "@/i18n"
 import { isBashToolPart, isEditToolPart, isWriteToolPart } from "@/lib/build-in-tools"
 import { textDiffStats, textGroupDiffStats, textGroupSummary, textStepSentence, type TextStepStatus } from "@/lib/text-activity"
-import { getToolAggregateLifecycle, type AggregateThought, type AnyToolPart } from "@/lib/tool-aggregate"
+import { getToolAggregateLifecycle, readImagesOf, type AggregateThought, type AnyToolPart } from "@/lib/tool-aggregate"
 import { isToolPartInFlight } from "@/lib/tool-activity"
 import { cn } from "@/lib/utils"
 import { useWorkbenchDisclosure } from "@/react-app/domains/session/chat/workbench-ui-state"
@@ -65,7 +67,8 @@ function editTexts(part: AnyToolPart): { removed: string | null; added: string |
   return null
 }
 
-function TextStepRow({ row, status, disclosureKey }: {
+function TextStepRow({ row, status, disclosureKey, onOpenImage }: {
+  onOpenImage?: (key: string) => void
   row: TextAggregateRow
   status: TextStepStatus
   disclosureKey: string | undefined
@@ -81,6 +84,7 @@ function TextStepRow({ row, status, disclosureKey }: {
   const failure = status === "failed" && !command ? output : null
   const expandable = Boolean(command || (edit && (edit.added || edit.removed)) || failure)
   const tone = status === "failed" ? "failed" : status === "waiting" ? "waiting" : status === "running" ? "running" : "normal"
+  const images = onOpenImage ? readImagesOf(part) : []
   const line = (
     <>
       <TextSentenceLine verb={stepNote ?? sentence.verb} object={stepNote ? undefined : sentence.object} title={stepNote ? undefined : sentence.title} tone={tone} />
@@ -105,7 +109,10 @@ function TextStepRow({ row, status, disclosureKey }: {
           {line}
         </button>
       ) : (
-        <div className={cn(RAIL_ROW, RAIL_LINE)}>{line}</div>
+        <div className={cn(RAIL_ROW, RAIL_LINE)}>
+          {line}
+          {images.map((image) => <ImageThumbnail key={image.key} image={image} onOpen={() => onOpenImage?.(image.key)} />)}
+        </div>
       )}
       {open && command ? <TextCommandCard command={command} output={output} failed={status === "failed"} /> : null}
       {open && edit ? <TextDiffCard removed={edit.removed} added={edit.added} /> : null}
@@ -139,6 +146,14 @@ export function TextToolAggregateGroup({ parts, messageId, thoughts = [], classN
     return own === "running" || own === "waiting" ? own : "unknown"
   }
 
+  const images = parts.flatMap(readImagesOf)
+  const [viewing, setViewing] = useState<string | null>(null)
+  const viewed = images.findIndex((image) => image.key === viewing)
+  const viewer = images.length > 0 ? (
+    <MediaViewer items={images.map((image) => ({ ...image, kind: "image" }))} index={viewed < 0 ? null : viewed}
+      onIndexChange={(index) => setViewing(index === null ? null : images[index]?.key ?? null)} />
+  ) : null
+
   const rows = buildRows(parts, thoughts)
   const thoughtsAt = (index: number) => thoughts.filter((thought) => thought.afterIndex === index)
   const thoughtRow = (thought: AggregateThought, slot: string) => (
@@ -151,7 +166,8 @@ export function TextToolAggregateGroup({ parts, messageId, thoughts = [], classN
   if (solo) {
     return (
       <div className={className} data-tool-aggregate={latestToolCallId} data-tool-lifecycle={lifecycle}>
-        <TextStepRow row={solo} status={rowStatus(solo.part)} disclosureKey={keyFor(solo.part.toolCallId, "details")} />
+        <TextStepRow row={solo} status={rowStatus(solo.part)} disclosureKey={keyFor(solo.part.toolCallId, "details")} onOpenImage={setViewing} />
+        {viewer}
       </div>
     )
   }
@@ -165,6 +181,7 @@ export function TextToolAggregateGroup({ parts, messageId, thoughts = [], classN
 
   return (
     <div className={className} data-tool-aggregate={latestToolCallId} data-tool-lifecycle={lifecycle}>
+      <div className="flex min-w-0 items-center gap-2">
       <button
         type="button"
         aria-expanded={expanded}
@@ -188,13 +205,16 @@ export function TextToolAggregateGroup({ parts, messageId, thoughts = [], classN
         {failedCount > 0 ? <RailMeta>{t("text_activity.failed_count", { count: failedCount })}</RailMeta> : null}
         <TrailingChevron open={expanded} />
       </button>
+      <ImageStrip images={images} onOpen={(index) => setViewing(images[index]?.key ?? null)} />
+      </div>
+      {viewer}
 
       {expanded ? (
         <div className="mt-2 flex flex-col gap-2">
           {visibleRows.map((row) => (
             <Fragment key={row.part.toolCallId}>
               {thoughtsAt(row.index).map((thought) => thoughtRow(thought, String(row.index)))}
-              <TextStepRow row={row} status={rowStatus(row.part)} disclosureKey={keyFor(row.part.toolCallId, "details")} />
+              <TextStepRow row={row} status={rowStatus(row.part)} disclosureKey={keyFor(row.part.toolCallId, "details")} onOpenImage={setViewing} />
             </Fragment>
           ))}
           {trailingThoughts.map((thought) => thoughtRow(thought, "trailing"))}

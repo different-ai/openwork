@@ -1,0 +1,97 @@
+---
+title: "Use your other computers"
+description: "Run an OpenWork chat on another laptop or a cloud computer, start tasks there from another device, and choose what each computer allows."
+keywords: ["remote session", "remote tasks", "another computer", "devices", "run this chat on", "shared folders", "cloud computer", "Workbot", "phone"]
+---
+
+If you use OpenWork on more than one computer, they can work together. There are two ways, and each has its own setting on the computer that does the work:
+
+| | What happens | Setting on that computer |
+| --- | --- | --- |
+| **Run a chat there** | Your chat stays where it is. Its commands and file work happen on the other computer. | **Run code from my other computers** |
+| **Start a task there** | A separate task runs in OpenWork on the other computer. You follow it from here, from another device or from [Workbot](/workbot/overview). | **What other devices can do on this computer** |
+
+Both reach only your own computers. Nobody else in your organization can use them this way.
+
+## Before you start
+
+- Open OpenWork on both computers and sign in to the same OpenWork account and organization.
+- Keep the other computer on, online and running OpenWork.
+
+## Run a chat on another computer
+
+First, on the computer that will do the work:
+
+1. Open **Settings › Devices**.
+2. Turn on **Let my other computers run code here (in the sandbox)**.
+3. Click **Share a folder** and choose one. It's **Read-only** unless you change it to **Can edit**.
+4. Under **Who can run code here**, turn on the computers you want to allow.
+
+Then, in your chat:
+
+1. Click the computer icon at the top of the chat.
+2. Under **Run this chat on**, choose the computer.
+
+<Frame>
+  ![The Run this chat on menu, listing this computer, other computers and Add a computer](/images/computer-picker.png)
+</Frame>
+
+You can also name the computer in your message, for example "Run the tests on Studio Mac."
+
+If a computer isn't listed, click **Add a computer…**. It shows which of your computers need one more step, and what that step is.
+
+### What it can reach
+
+On a personal computer, the work runs in a sandbox. It sees only the folders you shared, it can't use the internet, and it can't use the apps or programs installed on that computer.
+
+A cloud computer you registered is different. When you choose **Allow access**, your signed-in OpenWork apps can run commands and read, change or delete files anywhere on it.
+
+### Which computers can do this
+
+Any desktop can send work to another computer. To take work, a personal computer needs to be one of these:
+
+- a Mac with Apple silicon
+- a Linux computer with KVM
+
+Windows PCs and Intel Macs can send work but can't take it.
+
+## Start a task on another computer
+
+The first time, OpenWork may ask on each computer: **Let Workbot and your other devices work on this computer?** Nothing reaches the computer until you allow it.
+
+<Frame>
+  ![OpenWork asking whether Workbot and other devices can work on this computer, with Allow all tasks and Allow starting tasks](/images/remote-access-ask.png)
+</Frame>
+
+To choose or change this later, open **Settings › Devices** on that computer. Under **What other devices can do on this computer**, pick one:
+
+- **Nothing**: no other device can start or reach anything there.
+- **Start tasks here**: your other devices, Workbot and agents working for you can start tasks and continue the ones they started.
+- **Also open sessions I started here**: they can also open, continue, stop and answer chats you started on that computer.
+
+Then ask in any chat, for example "On Studio Mac, summarize the notes in my Research folder." If the task has a question or needs permission, you can answer it from the chat where you started it.
+
+To start a task from your phone, ask [Workbot](/workbot/overview) in your phone's browser.
+
+## Turn it off
+
+- **On one computer:** in **Settings › Devices**, turn off **Let my other computers run code here (in the sandbox)** and choose **Nothing** under **What other devices can do on this computer**.
+- **A computer you lost or no longer use:** in OpenWork Cloud, open **My Computers** and disconnect it. It's cut off at once, and only a new sign-in on that computer reconnects it.
+
+## For admins
+
+In OpenWork Cloud, open **Manage › Computers** to see your team's computers. Click **Computer settings** (on some deployments, **Change rules**) to set the most that members can allow:
+
+- **Off**
+- **Start tasks on a computer**
+- **Start tasks and open sessions, if the member turns it on**
+
+Members can allow less than this, but not more. Allowing more never gives anyone access to another member's chats.
+
+On a self-hosted deployment, an administrator can turn off running a chat on another computer.
+
+## Related
+
+- [Workbot](/workbot/overview)
+- [Agent permissions](/cloud/share-with-your-team/agent-permissions)
+- [Automations](/start-here/do-work-with-it/automations)

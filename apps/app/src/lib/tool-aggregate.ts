@@ -1,4 +1,4 @@
-import type { DynamicToolUIPart, ToolUIPart } from "ai"
+import { isToolUIPart, type DynamicToolUIPart, type FileUIPart, type ToolUIPart, type UIMessage } from "ai"
 
 import {
   isApplyPatchToolPart,
@@ -58,6 +58,47 @@ export function isAggregatableToolPart(part: AnyToolPart): boolean {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+export type ReadImage = { key: string; name: string; url: string }
+
+const foldedMessages = new WeakMap<UIMessage, UIMessage>()
+
+function readImage(part: FileUIPart, key: string): ReadImage {
+  const name = part.filename?.split(/[\\/]/).pop()
+  return { key, name: name || "Image", url: part.url }
+}
+
+export function foldReadImages(message: UIMessage): UIMessage {
+  if (message.role !== "assistant" || !message.parts.some((part) => part.type === "file")) return message
+  const known = foldedMessages.get(message)
+  if (known) return known
+  const reads = new Set(message.parts.flatMap((part) => isToolUIPart(part) && isReadToolPart(part) ? [part.toolCallId] : []))
+  const images = new Map<string, ReadImage[]>()
+  const rest = message.parts.filter((part) => {
+    const owner = part.type === "file" ? part.providerMetadata?.openwork?.toolCallId : undefined
+    if (part.type !== "file" || !part.url || !part.mediaType.startsWith("image/") || typeof owner !== "string" || !reads.has(owner)) return true
+    const own = images.get(owner) ?? []
+    own.push(readImage(part, `${owner}:${own.length}`))
+    images.set(owner, own)
+    return false
+  })
+  const folded = images.size === 0 ? message : {
+    ...message,
+    parts: rest.map((part) => {
+      const own = isToolUIPart(part) ? images.get(part.toolCallId) : undefined
+      if (!own || !isToolUIPart(part) || part.state !== "output-available") return part
+      return { ...part, callProviderMetadata: { ...part.callProviderMetadata, openwork: { ...part.callProviderMetadata?.openwork, readImages: own } } }
+    }),
+  }
+  foldedMessages.set(message, folded)
+  return folded
+}
+
+export function readImagesOf(part: AnyToolPart): ReadImage[] {
+  const images = part.callProviderMetadata?.openwork?.readImages
+  return Array.isArray(images) ? images.flatMap((image) => isRecord(image) && typeof image.key === "string" && typeof image.name === "string" && typeof image.url === "string"
+    ? [{ key: image.key, name: image.name, url: image.url }] : []) : []
 }
 
 export function getWorkspacePathResolutions(part: AnyToolPart): { requested: string; resolved: string }[] {

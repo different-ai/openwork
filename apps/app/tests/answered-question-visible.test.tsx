@@ -11,7 +11,8 @@ Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true)
 const { PlatformProvider, createDefaultPlatform } = await import("../src/react-app/kernel/platform")
 const { MessageListProvider } = await import("../src/components/chat/message-list-provider")
 const { DenAuthProvider } = await import("../src/react-app/domains/cloud/den-auth-provider")
-const { MessageList } = await import("../src/components/chat/message-list")
+const { MessageList, ActivityLayoutContext } = await import("../src/components/chat/message-list")
+const { compactActivityLayout } = await import("../src/react-app/domains/session/surface/compact-activity")
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } })
 let mounted: { root: Root; container: HTMLElement } | null = null
 
@@ -56,7 +57,7 @@ function turn(part: DynamicToolUIPart, completed: boolean): UIMessage[] {
   ]
 }
 
-async function render(messages: UIMessage[], streaming = false) {
+async function render(messages: UIMessage[], streaming = false, inlineQuestionFlow = false, layout: typeof compactActivityLayout | null = null) {
   const container = document.createElement("div")
   document.body.append(container)
   const root = createRoot(container)
@@ -66,11 +67,11 @@ async function render(messages: UIMessage[], streaming = false) {
     value: createDefaultPlatform(),
     children: createElement(MessageListProvider, {
       workspaceId: "workspace_fixture", sessionId: "session_fixture",
-      showThinking: true, developerMode: false, displaySuggestions: false, providerConnectedCount: 0,
+      inlineQuestionFlow, showThinking: true, developerMode: false, displaySuggestions: false, providerConnectedCount: 0,
       dispatchAction: () => {}, setPrompt: () => {}, onRevertToUserMessage: () => {},
       onForkAtMessage: () => {}, onEditUserMessage: () => {},
       onMcpReconnect: async () => {}, onMcpReopenAuthorization: async () => {},
-      children: createElement(MessageList, { messages, status: streaming ? "streaming" : "ready", activityStatus: (streaming ? "responding" : "idle") as never }),
+      children: createElement(ActivityLayoutContext.Provider, { value: layout, children: createElement(MessageList, { messages, status: streaming ? "streaming" : "ready", activityStatus: (streaming ? "responding" : "idle") as never }) }),
     }),
   }) }) })))
   return container
@@ -91,4 +92,43 @@ test("a running turn shows the answered question once, in place", async () => {
   const container = await render(turn(question("output-available"), false), true)
   expect(container.querySelector("[data-answered-question]")).toBeNull()
   expect(occurrences(container.textContent ?? "", "You answered")).toBe(1)
+})
+
+const summary = (container: HTMLElement) => [...container.querySelectorAll('[data-testid="question-summary"] > div')]
+  .map((row) => [row.querySelector("dt")?.textContent, row.querySelector("dd")?.textContent])
+
+test("the inline flow keeps every question with its answer or Skipped after the turn folds", async () => {
+  const part = question("output-available")
+  part.callProviderMetadata = { openwork: { questionAnswers: [[""], ["Typecheck", "Unit tests"]] } }
+  const container = await render(turn(part, true), false, true)
+  expect(container.querySelector('[data-testid="completed-work-rail"]')).not.toBeNull()
+  expect(summary(container)).toEqual([["Which branch?", "Skipped"], ["Which checks should run?", "Typecheck, Unit tests"]])
+  expect(container.querySelector('[data-testid="question-summary"] button')).toBeNull()
+})
+
+test("the inline flow keeps a stopped question as not answered after the turn folds", async () => {
+  const stopped: DynamicToolUIPart = { type: "dynamic-tool", toolName: "question", toolCallId: "call_question", state: "output-error", input: { questions }, errorText: "The user dismissed this question" }
+  const container = await render(turn(stopped, true), false, true)
+  expect(summary(container)).toEqual([["Which branch?", "Not answered"], ["Which checks should run?", "Not answered"]])
+})
+
+test("a question left behind by a run that ended reads as not answered, not as still asking", async () => {
+  const container = await render(turn(question("input-available"), true).map((message) => message.id === "reply" ? { ...message, parts: message.parts.slice(0, 1) } : message), false, true)
+  expect(summary(container)).toEqual([["Which branch?", "Not answered"], ["Which checks should run?", "Not answered"]])
+})
+
+test("images the assistant read show as thumbnails on the folded row in both activity layouts", async () => {
+  const reads = ["a.png", "b.png", "c.png", "d.png"].flatMap((name): UIMessage["parts"] => [
+    { type: "dynamic-tool", toolName: "read", toolCallId: name, state: "output-available", input: { filePath: `/w/${name}` }, output: "Image read" },
+    { type: "file", mediaType: "image/png", url: `data:image/png;base64,${name}`, filename: `/w/${name}`, providerMetadata: { openwork: { toolCallId: name } } },
+  ])
+  const messages = turn(question("output-available"), true).map((message) => message.id === "reply" ? { ...message, parts: [...reads, ...message.parts.slice(1)] } : message)
+  for (const layout of [null, compactActivityLayout]) {
+    const container = await render(messages, false, false, layout)
+    expect([...container.querySelectorAll("[data-image-thumbnail]")].map((image) => image.getAttribute("title"))).toEqual(["b.png", "c.png", "d.png"])
+    expect(container.querySelector("[data-image-strip]")?.textContent).toContain("+1")
+    await act(async () => mounted?.root.unmount())
+    container.remove()
+    mounted = null
+  }
 })

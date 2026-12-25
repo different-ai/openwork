@@ -207,7 +207,11 @@ const call = (body: unknown, richEnabled: boolean, deps: SlackSendAsBotDeps) =>
 test("approved posts require the linked workspace and return one receipt for the approved channel", async () => {
   const channelId = "C0123ABCD"
   const teamId = "T0123ABCD"
-  const { deps, direct, channel } = sendDeps({ resolveMember: async () => ({ ...member, teamId }) })
+  const requestedTeams: Array<string | undefined> = []
+  const { deps, direct, channel } = sendDeps({ resolveMember: async (input) => {
+    requestedTeams.push(input.teamId)
+    return { ...member, teamId }
+  } })
   const send = (workspace: string, target: string) => executeSlackSendAsBot({
     organizationId: "org_01k8z5wq0s0000000000000000", userId: "user_1", memberId: "om_01k8z5wq0s0000000000000000",
     hasWriteScope: true, richEnabled: true, approvedChannel: { teamId: workspace, channelId },
@@ -217,6 +221,7 @@ test("approved posts require the linked workspace and return one receipt for the
   assert.equal((await send(teamId, "C09999999")).structuredContent.error, "policy_blocked")
   assert.equal(channel.length, 0)
   const receipt = (await send(teamId, channelId)).structuredContent
+  assert.deepEqual(requestedTeams, ["T09999999", teamId, teamId])
   assert.equal(receipt.channelId, channelId)
   assert.equal(receipt.messageTs, "1.2")
   assert.equal((await send(teamId, channelId)).structuredContent.error, "duplicate_message")

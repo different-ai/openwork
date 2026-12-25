@@ -295,11 +295,11 @@ async function readVideo(
     if (crop && (crop.x + crop.width > width || crop.y + crop.height > height)) {
       throw new MediaDiagnostic("The requested crop extends outside the video.");
     }
-    const outputWidth = size?.width ?? crop?.width ?? width;
-    const outputHeight = size?.height ?? crop?.height ?? height;
-    if (outputWidth > 1920 || outputHeight > 1920 || outputWidth * outputHeight > 1920 * 1080) {
-      throw new MediaDiagnostic("Request smaller output frames for this video.");
-    }
+    const source = crop ?? video.output;
+    const longest = Math.max(source.width, source.height);
+    const scale = longest > 1920 || source.width * source.height > 1920 * 1080 ? 1280 / longest : 1;
+    const outputWidth = size?.width ?? Math.max(1, Math.round(source.width * scale));
+    const outputHeight = size?.height ?? Math.max(1, Math.round(source.height * scale));
     const timestamps: number[] = [];
     for (let i = 0; request.start + i / fps < end; i++) {
       if (i >= MAX_FRAMES) throw new MediaDiagnostic("Request at most 48 frames per read.");

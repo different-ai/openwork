@@ -84,6 +84,22 @@ type SessionParameters = DirectoryParameters & {
   sessionID: string;
 };
 
+const tokens = z.number().int().nonnegative();
+const contextUsageSchema = z.object({
+  sessionID: z.string(),
+  compactionCount: tokens,
+  estimatedTotal: tokens,
+  window: z.object({ measured: tokens, limit: tokens, compactionTrigger: tokens.optional() }),
+  buckets: z.array(z.object({
+    id: z.string(),
+    tokens,
+    items: z.array(z.object({ label: z.string(), tokens })).default([]),
+  }).transform(bucket => ["reasoning", "chat", "shell"].includes(bucket.id)
+    ? { ...bucket, items: [] }
+    : bucket)),
+});
+export type SessionContextUsage = z.infer<typeof contextUsageSchema>;
+
 type ModelBinding = {
   providerID: string;
   modelID?: string;
@@ -1759,6 +1775,11 @@ export function translateV2Event(
   const properties = eventProperties(value);
   const sessionID = readSessionID(properties);
 
+  if (type === "session.compaction.started" || type === "session.compaction.delta"
+    || type === "session.compaction.ended" || type === "session.compaction.failed") {
+    return sessionID ? [{ type, properties: { sessionID } }] : null;
+  }
+
   if (type === SESSION_JOB_UPDATED) {
     const info = readRecord(properties, "info");
     const owner = readString(info, "sessionID");
@@ -3041,6 +3062,20 @@ export function createClientV2(
       : null);
   };
 
+  const sessionContextUsage = async (
+    parameters: SessionParameters,
+    options?: RequestOptions,
+  ): Promise<FieldsResult<SessionContextUsage>> => {
+    const path = `/api/experimental/session/${encodeURIComponent(parameters.sessionID)}/context/usage`;
+    const result = await request("GET", path + (locationQuery ? locationQuery + "&" : "?") + "topItems=3", undefined, options?.signal);
+    if (!result.response.ok) return failedResult(result);
+    const usage = contextUsageSchema.safeParse(responseData(result.payload));
+    if (!usage.success || usage.data.sessionID !== parameters.sessionID) {
+      return failedResult({ ...result, payload: { name: "InvalidV2ContextUsageResponse" } });
+    }
+    return successfulResult(result, usage.data);
+  };
+
   const sessionLastTurn = async (
     parameters: SessionParameters,
     options?: RequestOptions,
@@ -3469,7 +3504,13 @@ export function createClientV2(
       const result = await request("DELETE", `/api/session/${encodeURIComponent(parameters.sessionID)}/revert`, undefined, options?.signal);
       return result.response.ok ? getSession(parameters, options) : failedResult(result);
     },
-    summarize: async (): Promise<FieldsResult<boolean>> => unsupportedResult(baseUrl, "session.summarize"),
+    summarize: async (
+      parameters: SessionParameters,
+      options?: RequestOptions,
+    ): Promise<FieldsResult<boolean>> => {
+      const result = await request("POST", `/api/session/${encodeURIComponent(parameters.sessionID)}/compact${locationQuery}`, {}, options?.signal);
+      return result.response.ok ? successfulResult(result, true) : failedResult(result);
+    },
     shell: async (
       parameters: SessionParameters & { command: string; messageID?: string },
       options?: RequestOptions,
@@ -3927,6 +3968,7 @@ export function createClientV2(
     generateFromSession,
     sessionRunEnd,
     sessionLastTurn,
+    sessionContextUsage,
     addSessionNote,
     clearSessionSideChatOwnership,
     restoreSessionSideChatOwnership,
@@ -3938,7 +3980,7 @@ export function createClientV2(
       settleQuestion(parameters, options),
   });
   return client as typeof client & {
-    session: typeof client.session & Pick<typeof adapter.session, "setModel" | "promptAsync">;
+    session: typeof client.session & Pick<typeof adapter.session, "setModel" | "promptAsync" | "summarize">;
   };
 }
 

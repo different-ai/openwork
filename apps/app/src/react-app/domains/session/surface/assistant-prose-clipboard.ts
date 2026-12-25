@@ -172,29 +172,6 @@ function textFor(node: Content, depth = 0): string {
   return text;
 }
 
-function serializeVideoLink(
-  node: Element,
-  range: Range,
-  literal: boolean,
-  walk: (child: Node, literal?: boolean) => Content[],
-): Content[] {
-  const link = [...node.children].find((child) => child.tagName === "A");
-  if (!link || !range.intersectsNode(link) || isHiddenElement(link)) return fail();
-  const remoteHref = hrefFor(link);
-  if (remoteHref && /^https?:/i.test(remoteHref)) return walk(link, literal);
-  const localAttr = link.getAttribute("data-openwork-inline-code-path");
-  if (!localAttr || localAttr.trim().startsWith("#")) return fail();
-  const decode = link.getAttribute("data-openwork-path-decode") !== "false";
-  const parsed = parseLocalPathReference(localAttr, { decode });
-  if (!parsed) return fail();
-  const labelNodes = [...link.childNodes].flatMap((child) => walk(child, literal));
-  if (!labelNodes.length || !labelNodes.every(isInline)) return fail();
-  const pathNode = element("code", [{ kind: "text", value: localAttr }]);
-  const label = codeText(labelNodes);
-  if (label === localAttr || label === localPathName(parsed.path)) return [pathNode];
-  return [...labelNodes, { kind: "text", value: " (" }, pathNode, { kind: "text", value: ")" }];
-}
-
 export function serializeAssistantProseRange(root: HTMLElement, range: Range): AssistantProseClipboard | null {
   try {
     if (range.collapsed || !root.contains(range.startContainer) || !root.contains(range.endContainer)) return null;
@@ -221,9 +198,8 @@ export function serializeAssistantProseRange(root: HTMLElement, range: Range): A
       if (node.matches('svg[data-github-reference-glyph][aria-hidden="true"]') && node.parentElement?.matches("a[data-openwork-link-href]")) return [];
       if (node.matches("button[data-openwork-table-expand]") && node.parentElement?.matches("div[data-openwork-table]")) return [];
       if (node.matches("button[data-openwork-quote-copy]") && node.parentElement?.matches("blockquote[data-openwork-quote]")) return [];
-      if (node.matches("[data-openwork-video-container] > [hidden]:is([data-openwork-video-loaded], [data-openwork-video-fallback])")) return [];
+      if (node.matches("[data-openwork-media-tiles]")) return [];
       if (node.matches(ATOMIC) || isHiddenElement(node)) return fail();
-      if (node.matches("span[data-openwork-video]")) return serializeVideoLink(node, range, literal, walk);
       if (node.matches("div[data-openwork-code-block]")) {
         const pre = node.querySelector("pre");
         if (!pre || !range.intersectsNode(pre)) return fail();
