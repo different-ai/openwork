@@ -1314,6 +1314,11 @@ export async function startServer(
         throw new Error("Managed engine primary changed during startup");
       }
       managedEngineReady = true;
+      void refreshRoutedV2Providers(engineV2Preview).catch((error: unknown) => {
+        logger.log("warn", "Could not refresh OpenCode v2 providers after managed engine startup.", {
+          "error.message": error instanceof Error ? error.message : String(error),
+        });
+      });
       void warmActiveEngineFolder(config, logger, "startup");
     },
     stop: async () => {

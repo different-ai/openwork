@@ -214,7 +214,11 @@ export async function resolveLocalProviders(
       resolved.push({ id, status: "native", name: catalog.name, apiKey });
     } else wanted.push(id);
   }
-  if (!wanted.length || !config.opencodeBaseUrl) return resolved;
+  if (!wanted.length) return resolved;
+  if (!config.opencodeBaseUrl) {
+    return [...resolved, ...wanted.map((id): LocalProvider => ({ id, status: "skipped", reason: "metadata" }))]
+      .sort((left, right) => left.id.localeCompare(right.id));
+  }
   const url = new URL("/provider", config.opencodeBaseUrl);
   let value: unknown;
   try {
