@@ -1,9 +1,10 @@
 /** @jsxImportSource react */
 import { useChatEngineClient } from "@/react-app/domains/models/use-chat-engine-client";
 import { cloudMcpModelContext } from "@/react-app/domains/connections/cloud-mcp-model-context";
-import { orgDefaultModelForEngine } from "@/react-app/domains/models/org-default-model";
+import { hasExplicitModelChoice, modelTitle, shouldSelectInitialAuto, starterModel } from "@/react-app/domains/models/model-catalog";
+import { newChatDefaultModel, orgDefaultModelForEngine } from "@/react-app/domains/models/org-default-model";
 import { useSessionModelStore } from "@/react-app/domains/session/surface/session-model-store";
-import { useWorkspaceDefaultModel, workspaceModelScope } from "@/react-app/kernel/model-config";
+import { setWorkspaceDefaultModel, useWorkspaceDefaultModel, workspaceModelScope } from "@/react-app/kernel/model-config";
 import { useWorkspaceModelProfile } from "@/react-app/kernel/use-workspace-model-default";
 import { useProviderListQuery } from "@/react-app/infra/provider-list-query";
 import { useAutoAccess } from "@/react-app/domains/cloud/auto-access-ui";
@@ -191,7 +192,6 @@ import {
   isMacPlatform,
   normalizeDirectoryPath,
   resolveModelDisplayName,
-  resolveProviderDisplayName,
   safeStringify,
 } from "@/app/utils";
 import { RenameWorkspaceModal } from "@/react-app/domains/workspace/rename-workspace-modal";
@@ -1340,13 +1340,19 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     cloudProvidersEnabled: cloudSession.isSignedIn,
     importedProviders: providerAuthSnapshot.importedCloudProviders,
   });
+  const openDefaultModelPicker = () => {
+    modelPicker.setQuery("");
+    modelPicker.setRecentProviderIds(new Set());
+    modelPicker.setOpen(true);
+  };
   const modelProfileId = useWorkspaceModelProfile();
-  const workspaceDefault = useWorkspaceDefaultModel(workspaceModelScope({
+  const workspaceDefaultScope = workspaceModelScope({
     profileId: modelProfileId,
     workspaceId: runtimeWorkspaceId ?? "",
     opencodeBaseUrl: chatEngine.baseUrl,
     localRuntime: isDesktopRuntime(),
-  }));
+  });
+  const workspaceDefault = useWorkspaceDefaultModel(workspaceDefaultScope);
   const connectSessionId = navigationWorkspaceId === selectedWorkspaceId ? navigationSessionId : null;
   const connectSessionModel = useSessionModelStore((state) =>
     connectSessionId ? state.bySessionId[connectSessionId]?.model ?? null : null);
@@ -1357,6 +1363,21 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   });
   const orgModel = useMemo(() => orgDefaultModelForEngine(desktopConfig.config.defaultModel, chatEngine.baseUrl),
     [desktopConfig.config.defaultModel, chatEngine.baseUrl]);
+  const savedDefault = newChatDefaultModel({ workspaceDefault, orgDefault: orgModel,
+    appDefault: { model: local.prefs.defaultModel, variant: local.prefs.modelVariant ?? null } });
+  const startsWithStarter = shouldSelectInitialAuto({ available: modelPicker.actionOptions, current: savedDefault.model,
+    empty: true, explicit: hasExplicitModelChoice() });
+  const newChatDefault = startsWithStarter
+    ? { model: starterModel(modelPicker.actionOptions) ?? null, variant: null } : savedDefault;
+  const changeNewChatDefault = (model: ModelRef, behavior?: string | null) => {
+    const { defaultModel, modelVariant } = applyDefaultModelPreference(
+      { defaultModel: newChatDefault.model, modelVariant: newChatDefault.variant }, model, behavior);
+    if (!workspaceDefaultScope) {
+      local.setPrefs((previous) => ({ ...previous, defaultModel, modelVariant }));
+    } else if (!setWorkspaceDefaultModel(workspaceDefaultScope, model, modelVariant)) {
+      toast.error(t("settings.default_model_failed"));
+    }
+  };
   const currentCloudMcpModel = useMemo(() => cloudMcpModelContext({
     sessionModel: connectSessionModel,
     workspaceModel: workspaceDefault?.model,
@@ -1962,19 +1983,18 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     color: workspaceSwatchColor(workspace.id),
   }));
   const selectedWorkspaceColor = workspaceSwatchColor(selectedWorkspaceId);
-  const defaultModelLabel = local.prefs.defaultModel
-    ? (() => {
-        const provider = providers.find((item) => item.id === local.prefs.defaultModel?.providerID);
-        const model = provider?.models?.[local.prefs.defaultModel.modelID];
-        const providerLabel = provider?.name ?? resolveProviderDisplayName(local.prefs.defaultModel.providerID);
-        const modelLabel = model?.name ?? resolveModelDisplayName(local.prefs.defaultModel.modelID);
-        return `${providerLabel} - ${modelLabel}`;
-      })()
-    : t("session.default_model");
-  const defaultModelRef = local.prefs.defaultModel
-    ? `${local.prefs.defaultModel.providerID}/${local.prefs.defaultModel.modelID}`
-    : t("settings.default_label");
-  const defaultModelVariantLabel = local.prefs.modelVariant ?? t("settings.default_label");
+  const defaultModelLabel = (() => {
+    const chosen = newChatDefault.model;
+    if (!chosen) return null;
+    const option = modelPicker.actionOptions.find((item) => item.providerID === chosen.providerID && item.modelID === chosen.modelID);
+    const provider = providers.find((item) => item.id === chosen.providerID);
+    const behavior = newChatDefault.variant
+      ? option?.behaviorOptions?.find((item) => item.value === newChatDefault.variant)?.label : undefined;
+    return [
+      option ? modelTitle(option) : provider?.models?.[chosen.modelID]?.name ?? resolveModelDisplayName(chosen.modelID),
+      behavior,
+    ].filter(Boolean).join(" · ");
+  })();
   const providerStatusLabel = providerConnectedIds.length > 0 ? t("status.connected") : t("status.disconnected_label");
   const providerStatusStyle = providerConnectedIds.length > 0
     ? "bg-green-7/10 text-green-11 border-green-7/20"
@@ -2573,6 +2593,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         return (
           <PreferencesView
             busy={busy}
+            defaultModelLabel={defaultModelLabel}
+            onChangeDefaultModel={openDefaultModelPicker}
             linkOpenDestination={local.prefs.linkOpenDestination}
             onLinkOpenDestinationChange={(linkOpenDestination) => {
               local.setPrefs((previous) => ({ ...previous, linkOpenDestination, askBeforeOpeningLinks: false }));
@@ -2976,15 +2998,11 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             : globalExtensionsRoute(section);
           navigate(target);
         }}
-        onOpenModelPicker={() => {
-          modelPicker.setQuery("");
-          modelPicker.setRecentProviderIds(new Set());
-          window.requestAnimationFrame(() => modelPicker.setOpen(true));
-        }}
+        onOpenModelPicker={() => window.requestAnimationFrame(openDefaultModelPicker)}
         modelOptions={modelPicker.actionOptions}
-        selectedModel={local.prefs.defaultModel ?? undefined}
-        selectedModelBehavior={local.prefs.modelVariant ?? null}
-        onSelectModel={(next, behavior) => local.setPrefs((prev) => applyDefaultModelPreference(prev, next, behavior))}
+        selectedModel={newChatDefault.model ?? undefined}
+        selectedModelBehavior={newChatDefault.variant}
+        onSelectModel={changeNewChatDefault}
         sessions={paletteSessionOptions}
         extraItems={[
           ...(checkDesktopRestriction({ restriction: "allowControlSettings" }) ? [] : [developerModePaletteItem]),
@@ -3104,15 +3122,13 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         query={modelPicker.query}
         setQuery={modelPicker.setQuery}
         target="default"
-        currentBehaviorValue={local.prefs.modelVariant ?? null}
-        current={
-          local.prefs.defaultModel ?? { providerID: "", modelID: "" }
-        }
+        currentBehaviorValue={newChatDefault.variant}
+        current={newChatDefault.model ?? { providerID: "", modelID: "" }}
         onSelect={(next: ModelRef) => {
-          local.setPrefs((prev) => applyDefaultModelPreference(prev, next));
+          changeNewChatDefault(next);
           modelPicker.setOpen(false);
         }}
-        onBehaviorChange={(_model, value) => local.setPrefs((previous) => ({ ...previous, modelVariant: value }))}
+        onBehaviorChange={changeNewChatDefault}
         catalogState={modelPicker.catalogState}
         onRefreshOrganizationModels={async () => { await providerAuthStore.refreshCloudOrgProviders({ force: true }); }}
         onOpenSettings={() => {
