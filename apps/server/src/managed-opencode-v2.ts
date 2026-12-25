@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { appendEngineOutputTail, createEngineStartupLineReader } from "./engine-output.js";
 import { engineSpawnTimeoutMs } from "./engine-spawn-timeout.js";
 import { resolveOpencodeHistoryDatabase } from "./opencode-history.js";
+import { engineWorkingFolders, outsideFolderRules, type OutsideFolders } from "./outside-folder-rules.js";
 import { providerCredentialBrokerSource } from "./opencode-v2-provider-channel.js";
 import { MANAGED_OPENCODE_LOCK_CHECK_MS, managedOpencodeLock } from "./managed-opencode-lock.js";
 
@@ -64,6 +65,7 @@ export interface ManagedOpencodeV2ServerOptions {
   providerSession?: { url: string; token: string };
   privateValues?: { url: string; token: string };
   permissions?: () => Promise<EnginePermissionRule[]>;
+  outsideFolders?: () => Promise<OutsideFolders>;
   skills?: string[];
   agentPermissions?: () => Promise<{ rules: AgentPermissionRule[]; organizationMcp: OrganizationMcpServers; autoCompact?: boolean; managedConfig?: { hash: string; config: Record<string, unknown>; locked?: boolean } }>;
   onManagedConfigApplied?: (hash: string | null) => void;
@@ -226,6 +228,7 @@ export function renderOpencodeV2Config(input: {
   privateValuesPluginDirectory?: string;
   privateValues?: { url: string; token: string };
   cloudSkillFoldersDirectory?: string;
+  outsideFolders?: OutsideFolders;
   managedConfig?: Record<string, unknown>;
   autoCompact?: boolean;
 }): Record<string, unknown> {
@@ -335,6 +338,10 @@ export function renderOpencodeV2Config(input: {
   const permissions: EngineV2PermissionRule[] = [
     ...ENGINE_FEATURES_OPENWORK_REPLACES,
     ...(input.contextTools && input.contextPluginDirectory ? contextWrites.map(action => ({ action, resource: "*", effect: "ask" as const })) : []),
+    ...(input.outsideFolders ? outsideFolderRules({
+      workingFolders: [...input.outsideFolders.workingFolders, ...skillFolders],
+      authorized: input.outsideFolders.authorized,
+    }) : []),
     ...managedPermissions,
     ...agentPermissionEngineV2Rules(input.agentPermissionRules ?? []),
     ...(input.cloudSkillFoldersDirectory ? [
@@ -621,6 +628,11 @@ async function createManagedOpencodeV2ServerInner(
     return { ...managed, agentPermissionRules: rules, organizationMcp, agentPermissionsPluginDirectory };
   }
 
+  async function outsideFoldersConfig(read: NonNullable<ManagedOpencodeV2ServerOptions["outsideFolders"]>): Promise<OutsideFolders> {
+    const { workingFolders, authorized } = await read();
+    return { workingFolders: [...engineWorkingFolders(inherited), ...workingFolders], authorized };
+  }
+
   async function writeConfigNow(): Promise<void> {
     const target = join(configDir, "opencode.json");
     const next = `${JSON.stringify(renderOpencodeV2Config({
@@ -641,6 +653,7 @@ async function createManagedOpencodeV2ServerInner(
       ...(options.privateValues ? { privateValues: options.privateValues } : {}),
       contextTools: options.contextTools,
       ...(options.cloudSkillFoldersDirectory ? { cloudSkillFoldersDirectory: options.cloudSkillFoldersDirectory } : {}),
+      ...(options.outsideFolders ? { outsideFolders: await outsideFoldersConfig(options.outsideFolders) } : {}),
       ...(options.permissions ? { permissions: await options.permissions() } : {}),
       ...(options.agentPermissions ? await agentPermissionsConfig(options.agentPermissions) : {}),
       skills,
