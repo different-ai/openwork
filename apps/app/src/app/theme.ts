@@ -1,4 +1,4 @@
-export type ThemeMode = "light" | "dark" | "system";
+export type ThemeMode = "light" | "dark" | "gray" | "system";
 export type ResolvedThemeMode = "light" | "dark";
 
 const THEME_PREF_KEY = "openwork.react.settings.theme-mode";
@@ -14,8 +14,8 @@ const getMediaQueryList = () =>
     ? null
     : window.matchMedia(mediaQuery);
 
-const isThemeMode = (value: string | null): value is ThemeMode =>
-  value === "light" || value === "dark" || value === "system";
+export const isThemeMode = (value: unknown): value is ThemeMode =>
+  value === "light" || value === "dark" || value === "gray" || value === "system";
 
 const readStoredMode = (): ThemeMode => {
   if (typeof window === "undefined") return "system";
@@ -38,6 +38,7 @@ const readStoredMode = (): ThemeMode => {
 };
 
 const resolveMode = (mode: ThemeMode): ResolvedThemeMode => {
+  if (mode === "gray") return "light";
   if (mode !== "system") return mode;
   return getMediaQueryList()?.matches ? "dark" : "light";
 };
@@ -46,6 +47,8 @@ const applyTheme = (mode: ThemeMode) => {
   if (typeof document === "undefined") return;
   const resolved = resolveMode(mode);
   document.documentElement.dataset.theme = resolved;
+  if (mode === "gray") document.documentElement.dataset.palette = "gray";
+  else delete document.documentElement.dataset.palette;
   document.documentElement.style.colorScheme = resolved;
 };
 

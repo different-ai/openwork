@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import type { ThemeMode } from "@/app/theme";
 import { isDesktopRuntime } from "@/app/utils";
 import { t, type Language } from "@/i18n";
 import { Button } from "@/components/ui/button";
@@ -11,8 +12,9 @@ import { LayoutStack } from "../settings-layout";
 export type AppearanceViewProps = {
   projects?: { available: boolean; active: boolean; busy: boolean; switchLayout: (enable: boolean) => Promise<void> };
   busy: boolean;
-  themeMode: "light" | "dark" | "system";
-  setThemeMode: (value: "light" | "dark" | "system") => void;
+  themeMode: ThemeMode;
+  setThemeMode: (value: ThemeMode) => void;
+  grayThemeEnabled?: boolean;
   language: Language;
   setLanguage: (value: Language) => void;
   hideTitlebar: boolean;

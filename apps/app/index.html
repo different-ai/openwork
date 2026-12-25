@@ -19,10 +19,11 @@
     <script>
       (function () {
         try {
-          var mode = localStorage.getItem("openwork.themePref") || "system";
+          var mode = localStorage.getItem("openwork.react.settings.theme-mode") || localStorage.getItem("openwork.themePref") || "system";
           var prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
           var resolved = mode === "dark" || (mode === "system" && prefersDark) ? "dark" : "light";
           document.documentElement.dataset.theme = resolved;
+          if (mode === "gray") document.documentElement.dataset.palette = "gray";
           document.documentElement.style.colorScheme = resolved;
         } catch (e) {
           document.documentElement.dataset.theme = "light";
