@@ -11,7 +11,7 @@ import type { Agent } from "@opencode-ai/sdk/v2/client";
 
 import type { OpenworkServerClient } from "@/app/lib/openwork-server";
 import { useOpencodeEngineControls } from "./opencode-engine-controls";
-import { t } from "@/i18n";
+import { currentLocale, t } from "@/i18n";
 import {
   Command,
   CommandCollection,
@@ -297,7 +297,7 @@ export function CommandPalette(props: CommandPaletteProps) {
           id: "move-to-group",
           title: assignmentLabel(props.assignmentKind),
           detail: props.currentSessionForGroupMove?.title,
-          meta: props.assignmentKind ? undefined : sessionGroupCount > 0 ? `${sessionGroupCount.toLocaleString()} groups` : "No groups",
+          meta: props.assignmentKind ? undefined : sessionGroupCount > 0 ? `${sessionGroupCount.toLocaleString(currentLocale())} groups` : "No groups",
           searchText: "move to group add task session folder organize",
           group: ACTIONS_GROUP,
           action: () => {
@@ -309,7 +309,7 @@ export function CommandPalette(props: CommandPaletteProps) {
       id: "accessible-items",
       title: "Accessible items",
       detail: accessibleTargetCount > 0
-        ? `Open ${accessibleTargetCount.toLocaleString()} servers and artifacts detected in this session`
+        ? `Open ${accessibleTargetCount.toLocaleString(currentLocale())} servers and artifacts detected in this session`
         : "No servers or artifacts detected in this session yet",
       meta: "Session",
       keywords: ["servers", "artifacts", "files", "urls", "open"],

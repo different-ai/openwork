@@ -6,6 +6,7 @@ import { useWorkspace } from "@/react-app/shell/workspace-provider";
 import { useDashboardTileGeometry } from "../dashboard/use-dashboard-tile-geometry";
 import { useCloudArtifactHost } from "@/react-app/kernel/cloud-artifact-host";
 import { useAppsIdentity } from "./use-apps";
+import { currentLocale } from "@/i18n";
 
 const PREVIEW_ARGUMENTS = {};
 
@@ -38,7 +39,7 @@ export function GeneratedAppPreview({ html, payload, title, revision, presentati
   if (!origin || !workspaceId) {
     return <>
       <p role="status" className="text-sm text-muted-foreground">Connect a workspace to open the preview.</p>
-      {presentation === "dashboard" && geometry ? <p className="mt-3 text-xs text-muted-foreground">Updated {new Date(payload.artifact.generatedAt).toLocaleString()}</p> : null}
+      {presentation === "dashboard" && geometry ? <p className="mt-3 text-xs text-muted-foreground">Updated {new Date(payload.artifact.generatedAt).toLocaleString(currentLocale())}</p> : null}
     </>;
   }
   const frameProps: McpAppSandboxViewProps = {
@@ -69,7 +70,7 @@ function DashboardGeneratedAppPreview({ frameProps, geometry, workspaceId, gener
     {layoutReady ? <McpAppSandboxView {...frameProps} initialHeight={initialHeight ?? 360}
       onHeightChange={(height) => { setHasHeight(true); recordHeight(height); }}
       onReady={() => setReady(true)} onError={() => setReady(true)} /> : null}
-    <p className="mt-3 text-xs text-muted-foreground" data-testid={`dashboard-artifact-status-${artifactViewId}`}>Updated {new Date(generatedAt).toLocaleString()}</p>
+    <p className="mt-3 text-xs text-muted-foreground" data-testid={`dashboard-artifact-status-${artifactViewId}`}>Updated {new Date(generatedAt).toLocaleString(currentLocale())}</p>
     {!ready ? <div className="absolute inset-0 space-y-2 overflow-hidden bg-background pt-3" role="status" aria-label={`Loading ${frameProps.toolName}`}>
       <Skeleton className="h-4 w-2/3" />
       <Skeleton className="h-24 w-full" />

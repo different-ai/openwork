@@ -23,7 +23,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { t } from "@/i18n";
+import { currentLocale, t } from "@/i18n";
 import { ChevronRight, Cloud, Info, Laptop, Lock, MoreHorizontal } from "lucide-react";
 import { useCloudWorkspaceStatus } from "@/react-app/shell/cloud-workspace-overlay";
 import { useAutomationsDenContext, type AutomationsDenContext } from "../../automations/use-automations";
@@ -39,7 +39,7 @@ const providers = [
 ];
 const platforms = [{ value: "linux", label: "Linux" }, { value: "darwin", label: "macOS" }, { value: "win32", label: "Windows" }];
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : "Couldn't save this device. Try again.";
-const dateLabel = (value: string) => new Date(value).toLocaleString();
+const dateLabel = (value: string) => new Date(value).toLocaleString(currentLocale());
 const isOwnRegisteredVm = (device: RemoteDevice) => device.kind === "vm" && device.source === "manual" && device.access === "mine";
 type DeviceAction = { kind: "register" } | { kind: "rename" | "disconnect" | "remove"; device: RemoteDevice };
 
