@@ -4,6 +4,8 @@ import { DictationWaveform, type useNativeDictation } from "@openwork/ui/react";
 import { Button } from "@/components/ui/button";
 import { Progress as ProgressPrimitive } from "@base-ui/react/progress";
 import { ProgressIndicator, ProgressTrack, ProgressValue } from "@/components/ui/progress";
+import { t } from "@/i18n";
+import { localizedDictationMessages } from "./dictation-messages";
 
 export function NativeDictationControl({ dictation, disabled, text }: {
   dictation: ReturnType<typeof useNativeDictation>;
@@ -13,9 +15,9 @@ export function NativeDictationControl({ dictation, disabled, text }: {
   if (dictation.local) return <LocalDictationControl dictation={dictation} disabled={disabled} />;
   const stopping = dictation.state === "listening";
   return <div className="flex items-center gap-1.5">
-    {dictation.active ? <DictationWaveform text={text} className="h-6 w-16 shrink-0 text-dls-secondary [&_rect]:transition-transform [&_rect]:duration-150 [&_rect]:ease-out motion-reduce:[&_rect]:transition-none" /> : null}
+    {dictation.active ? <DictationWaveform messages={localizedDictationMessages} text={text} className="h-6 w-16 shrink-0 text-dls-secondary [&_rect]:transition-transform [&_rect]:duration-150 [&_rect]:ease-out motion-reduce:[&_rect]:transition-none" /> : null}
     <Button type="button" variant="ghost" size="icon" disabled={dictation.busy || (!stopping && disabled)}
-      aria-disabled={!dictation.available || undefined} aria-label={stopping ? "Stop dictation" : "Dictate message"}
+      aria-disabled={!dictation.available || undefined} aria-label={stopping ? t("session.stop_dictation") : t("session.dictate_message")}
       title={dictation.title} aria-busy={dictation.busy || undefined} data-native-dictation
       className="rounded-md text-dls-secondary hover:text-foreground aria-disabled:opacity-50"
       onPointerDown={event => event.preventDefault()} onClick={() => { void dictation.toggle() }}>
@@ -40,14 +42,14 @@ function LocalDictationControl({ dictation, disabled }: {
     }
   }, [recording]);
   const phase = useRef<{ listening: boolean; preparing: boolean; installing: boolean; progress: number | null; status: string }>({
-    listening: false, preparing: false, installing: false, progress: null, status: "Starting dictation",
+    listening: false, preparing: false, installing: false, progress: null, status: t("session.starting_dictation"),
   });
   if (recording) phase.current = {
     listening: dictation.state === "listening",
     preparing: dictation.state === "starting" && !dictation.installingModel,
     installing: dictation.installingModel,
     progress: dictation.modelDownloadProgress,
-    status: dictation.installingModel ? "Downloading speech model" : dictation.state === "starting" ? "Starting dictation" : dictation.state === "stopping" ? "Finishing dictation" : "Listening",
+    status: dictation.installingModel ? t("session.downloading_speech_model") : dictation.state === "starting" ? t("session.starting_dictation") : dictation.state === "stopping" ? t("session.finishing_dictation") : t("session.listening"),
   };
   const { listening, preparing, installing, progress, status } = phase.current;
   const icon = dictation.error ? "error" : recording && dictation.state !== "starting" ? "stop" : "mic";
@@ -57,7 +59,7 @@ function LocalDictationControl({ dictation, disabled }: {
     <div data-dictation-expansion inert={!recording} aria-hidden={!recording}
       className={`overflow-hidden transition-[width,opacity] ease-out motion-reduce:transition-none ${recording ? "w-36 opacity-100 duration-180" : "w-0 opacity-0 duration-120"}`}>
       <div className="flex h-9 w-36 items-center gap-1.5 pr-1.5">
-        <Button type="button" variant="ghost" size="icon" aria-label="Discard dictation" title="Discard dictation"
+        <Button type="button" variant="ghost" size="icon" aria-label={t("session.discard_dictation")} title={t("session.discard_dictation")}
           className={`${feedback} focus-visible:ring-inset`} tabIndex={recording ? 0 : -1}
           onPointerDown={event => event.preventDefault()} onClick={event => {
             restoreFocus.current = document.activeElement === event.currentTarget;
@@ -67,17 +69,17 @@ function LocalDictationControl({ dictation, disabled }: {
         </Button>
         <div className="grid h-9 w-24 shrink-0 place-items-center">
           <div className="contents" aria-hidden="true">
-            <DictationWaveform text="" levels={levels} preparing={preparing && recording}
+            <DictationWaveform messages={localizedDictationMessages} text="" levels={levels} preparing={preparing && recording}
               className={`col-start-1 row-start-1 h-5 w-24 text-dls-secondary transition-[opacity,scale,translate] duration-150 ease-out motion-reduce:hidden ${listening || preparing ? "translate-y-0 opacity-100" : "translate-y-1 opacity-0"}`} />
             <span className={`col-start-1 row-start-1 w-24 text-center text-xs leading-4 text-dls-secondary transition-[opacity,scale,translate] duration-150 ease-out motion-reduce:transition-none motion-reduce:scale-100 motion-reduce:translate-y-0 ${installing ? "opacity-0" : listening || preparing ? "-translate-y-1 opacity-0 motion-reduce:opacity-100" : "translate-y-0 opacity-100"}`}>
               {status}
             </span>
           </div>
           <ProgressPrimitive.Root value={progress === null ? null : Math.round(progress * 100)}
-            aria-label="Downloading speech model" aria-hidden={!installing || !recording} title="Downloading speech model"
+            aria-label={t("session.downloading_speech_model")} aria-hidden={!installing || !recording} title={t("session.downloading_speech_model")}
             className={`col-start-1 row-start-1 grid w-24 gap-1 transition-opacity duration-150 ease-out motion-reduce:transition-none ${installing ? "opacity-100" : "opacity-0"}`}>
             <div className="flex items-center justify-between text-xs leading-4 text-dls-secondary" aria-hidden="true">
-              <span>Download</span><ProgressValue className="text-xs leading-4 text-dls-secondary" />
+              <span>{t("file_actions.download")}</span><ProgressValue className="text-xs leading-4 text-dls-secondary" />
             </div>
             <ProgressTrack className="h-1.5">
               <ProgressIndicator className={`rounded-full transition-[width] duration-150 ease-out data-[indeterminate]:w-1/3 motion-reduce:transition-none motion-reduce:animate-none ${recording && installing && progress === null ? "animate-pulse" : ""}`} />
@@ -87,7 +89,7 @@ function LocalDictationControl({ dictation, disabled }: {
       </div>
     </div>
     <Button ref={button} type="button" variant="ghost" size="icon" data-native-dictation
-      aria-label={recording ? "Stop dictation" : "Dictate message"} title={dictation.busy ? status : dictation.title}
+      aria-label={recording ? t("session.stop_dictation") : t("session.dictate_message")} title={dictation.busy ? status : dictation.title}
       disabled={dictation.busy || (!recording && disabled)} aria-busy={dictation.busy || undefined}
       className={feedback} onPointerDown={event => event.preventDefault()} onClick={() => { void dictation.toggle() }}>
       <span className="grid place-items-center" aria-hidden="true">

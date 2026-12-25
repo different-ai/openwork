@@ -67,6 +67,7 @@ import { ModelRecoveryNote } from "./model-recovery-note";
 import { modelRecoveryChatKey, useModelRecoveryStore } from "../model-recovery-store";
 import { useNativeDictation } from "@openwork/ui/react";
 import { startNativeDictation } from "./start-native-dictation";
+import { localizedDictationMessages } from "./dictation-messages";
 import { useDesktopSpeechDictation } from "./desktop-speech-dictation";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { NativeDictationControl } from "./native-dictation-control";
@@ -346,6 +347,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     selection: () => editorRef.current?.draftSelectionRange() ?? { start: props.draft.length, end: props.draft.length },
     focusInput: () => dictationInput()?.focus(),
     startNative: isDesktopRuntime() ? startNativeDictation : undefined,
+    messages: localizedDictationMessages,
     ...speechDictation,
   });
   const submissionPending = useRef(false);
@@ -456,7 +458,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     });
     if (catalogUnavailable && !current.answeringQuestion && (action === "send" || action === "queue" || action === "steer")) {
       if (firstSubmit) blockFirstSubmit("model");
-      toast.error(catalog.cloudCatalogMessage || "Couldn’t load models. Try again.");
+      toast.error(catalog.cloudCatalogMessage || t("common.couldnt_load_models_try_again"));
       return;
     }
     if (action === "send") void current.onSend();
@@ -2097,9 +2099,9 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                       : showStop
                         ? t("composer.stop")
                         : dictationSubmitting
-                          ? "Finishing dictation"
+                          ? t("session.finishing_dictation")
                           : props.submissionPreparing
-                            ? props.submissionPreparingLabel ?? "Preparing connected service tools…"
+                            ? props.submissionPreparingLabel ?? t("session.preparing_connected_service_tools")
                             : t("composer.run_task")
                   }
                 />

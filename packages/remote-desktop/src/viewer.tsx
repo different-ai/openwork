@@ -39,6 +39,7 @@ import {
 } from "./adapter";
 import { allowViewFrames, captureFrame, forgetViewFrames, frameKey, lastFrame, subscribeFrame, viewFramesDenied } from "./frame-cache";
 import { addressFor, screencastPosition, ScreencastViewer, type ScreencastPage } from "./screencast";
+import { uiText } from "./ui-text";
 
 export type RemoteDesktopViewerEvents = {
   paused(): void;
@@ -118,7 +119,7 @@ export function connectRemoteDesktopViewer(
     target.replaceChildren();
     unsubscribe();
     events.stream?.(null);
-    events.failed("Computer access is unavailable. Sign in again or ask your workspace admin.", true);
+    events.failed(uiText("Computer access is unavailable. Sign in again or ask your workspace admin."), true);
   });
 
   const connect = async (renewing = false) => {
@@ -147,7 +148,7 @@ export function connectRemoteDesktopViewer(
           forgetViewFrames(scopeKey);
           events.stream?.(null);
           events.failed(
-            result.message ?? (result.status === 401 ? "Sign in again to view your computer." : "Computer access is off for your organization. Ask your workspace admin."),
+            result.message ?? (result.status === 401 ? uiText("Sign in again to view your computer.") : uiText("Computer access is off for your organization. Ask your workspace admin.")),
             true,
           );
           return;
@@ -168,7 +169,7 @@ export function connectRemoteDesktopViewer(
           retry = setTimeout(() => void connect(), 3_000);
           return;
         }
-        events.failed(result.message ?? "Your computer is unavailable. Try reconnecting.", false, result.error);
+        events.failed(result.message ?? uiText("Your computer is unavailable. Try reconnecting."), false, result.error);
         return;
       }
 
@@ -178,7 +179,7 @@ export function connectRemoteDesktopViewer(
         return;
       }
       const saveTime = session.checkpointAt ? new Date(session.checkpointAt).toLocaleString() : "";
-      events.workspaceNotice?.(session.workspaceNotice && saveTime ? `${session.workspaceNotice} Last save: ${saveTime}.` : session.workspaceNotice);
+      events.workspaceNotice?.(session.workspaceNotice && saveTime ? uiText("{notice} Last save: {time}.", { notice: session.workspaceNotice, time: saveTime }) : session.workspaceNotice);
       events.agentPaused(session.paused);
       const streamUrl = view === "browser" && !screencastRefused && /\/vnc\/[A-Za-z0-9_-]{43}$/.test(session.url)
         ? session.url.replace(/\/vnc\/([A-Za-z0-9_-]{43})$/, "/screencast/$1")
@@ -250,7 +251,7 @@ export function connectRemoteDesktopViewer(
       });
 
       candidate.addEventListener("securityfailure", () => {
-        if (!disposed && client === null) events.failed("Couldn't connect to your computer. Try reconnecting.");
+        if (!disposed && client === null) events.failed(uiText("Couldn't connect to your computer. Try reconnecting."));
       });
 
       candidate.addEventListener("disconnect", () => {
@@ -258,7 +259,7 @@ export function connectRemoteDesktopViewer(
         if (next === candidate) next = null;
         if (candidate instanceof ScreencastViewer && !candidate.connected) screencastRefused = true;
         if (stalled && !disposed) {
-          events.failed("Couldn't connect to your computer. Try again.");
+          events.failed(uiText("Couldn't connect to your computer. Try again."));
           return;
         }
         const live = client === candidate || (client === null && next === null && !renewing);
@@ -269,13 +270,13 @@ export function connectRemoteDesktopViewer(
         events.reconnecting();
         failures += 1;
         if (failures > 3) {
-          events.failed("Connection lost. Reconnect to continue.");
+          events.failed(uiText("Connection lost. Reconnect to continue."));
           return;
         }
         retry = setTimeout(() => void connect(), Math.min(500 * failures, 3_000));
       });
     } catch {
-      if (!disposed && !(renewing && client)) events.failed("Couldn't connect to your computer. Try reconnecting.");
+      if (!disposed && !(renewing && client)) events.failed(uiText("Couldn't connect to your computer. Try reconnecting."));
     } finally {
       clearTimeout(timeout);
       clearTimeout(slow);
@@ -307,7 +308,7 @@ function shortAddress(href: string) {
 }
 
 function tabTitle(tab: { url: string; title: string }) {
-  if (!tab.url || tab.url === "about:blank" || tab.url.startsWith("chrome://newtab")) return "New Tab";
+  if (!tab.url || tab.url === "about:blank" || tab.url.startsWith("chrome://newtab")) return uiText("New Tab");
   return tab.title && tab.title !== tab.url ? tab.title : shortAddress(tab.url);
 }
 
@@ -318,7 +319,7 @@ function taskHeader(task: Pick<RemoteDesktopTask, "status" | "reason"> | undefin
     return {
       status: "Stopped" as const,
       failed: false,
-      reason: "Your computer was rebuilt, which stopped this task. Ask again to run it on the new computer.",
+      reason: uiText("Your computer was rebuilt, which stopped this task. Ask again to run it on the new computer."),
     };
   }
   return task.status === "failed" ? { status: "Failed" as const, failed: true, ...(task.reason ? { reason: task.reason } : {}) } : null;
@@ -542,7 +543,7 @@ export function RemoteDesktopScreen({
         setConnected(false);
         setLivePage(null);
         setStream(null);
-        setError("Computer access is unavailable. Sign in again or ask your workspace admin.");
+        setError(uiText("Computer access is unavailable. Sign in again or ask your workspace admin."));
       }
     };
     read();
@@ -669,7 +670,7 @@ export function RemoteDesktopScreen({
         if (next === "resume" && result.error === "desktop_replacing") {
           setReplacing(true);
         } else {
-          throw new Error(result.message ?? "Your computer didn't respond. Try again.");
+          throw new Error(result.message ?? uiText("Your computer didn't respond. Try again."));
         }
       }
       if (next === "continue" || next === "rebuild") {
@@ -681,7 +682,7 @@ export function RemoteDesktopScreen({
       setRevision((current) => current + 1);
       return true;
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Your computer didn't respond.");
+      setError(cause instanceof Error ? cause.message : uiText("Your computer didn't respond."));
       return false;
     } finally {
       setChanging(false);
@@ -697,15 +698,15 @@ export function RemoteDesktopScreen({
       else if (adapter.stopTask) await adapter.stopTask();
       setStopped(true);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Couldn't stop the task. Try again.");
+      setError(cause instanceof Error ? cause.message : uiText("Couldn't stop the task. Try again."));
     } finally {
       setStopping(false);
     }
   };
 
   const frontUrl = denied ? "" : (livePage?.url ?? "");
-  const assistant = adapter.assistantName ?? "Agent";
-  const title = task?.title || (view === "browser" ? `${assistant}'s browser` : `${assistant}'s computer`);
+  const assistant = adapter.assistantName ?? uiText("Agent");
+  const title = task?.title || uiText(view === "browser" ? "{name}'s browser" : "{name}'s computer", { name: assistant });
   const header = taskHeader(task, rebuilt);
   const state: RemoteDesktopScreenState = header
     ? header.status === "Completed" ? "completed" : header.status === "Stopped" ? "stopped" : "failed"
@@ -728,7 +729,7 @@ export function RemoteDesktopScreen({
                     : agentPaused
                       ? "waiting"
                       : "working";
-  const status = header?.status ?? STATE_LABELS[state];
+  const status = uiText(header?.status ?? STATE_LABELS[state]);
   const hostname = (() => {
     try { return new URL(frontUrl).hostname; } catch { return ""; }
   })();
@@ -743,7 +744,7 @@ export function RemoteDesktopScreen({
         setShared(true);
       }
     } catch (cause) {
-      if (!(cause instanceof Error && cause.name === "AbortError")) setShareError("Couldn't share this page. Try again.");
+      if (!(cause instanceof Error && cause.name === "AbortError")) setShareError(uiText("Couldn't share this page. Try again."));
     }
   };
 
@@ -790,7 +791,7 @@ export function RemoteDesktopScreen({
   };
 
   const shownPage = browserTabs.shown;
-  const blankPage = shownPage ? tabTitle(shownPage) === "New Tab" : true;
+  const blankPage = shownPage ? tabTitle(shownPage) === uiText("New Tab") : true;
   const chrome: RemoteDesktopScreenChrome = {
     ...slot,
     views: adapter.views,
@@ -838,12 +839,12 @@ export function RemoteDesktopScreen({
   return (
     <section
       className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--rd-surface)]"
-      aria-label={view === "browser" ? "Browser" : "Computer"}
+      aria-label={view === "browser" ? uiText("Browser") : uiText("Computer")}
       data-remote-desktop-view={view}
     >
       {renderChrome ? renderChrome(chrome) : <>
       <header className="grid shrink-0 grid-cols-[1fr_minmax(0,6fr)_1fr] items-center gap-2 border-b border-[var(--rd-hairline)] px-3 py-3 sm:px-4">
-        <button type="button" className={iconButton} aria-label={shared ? "Link copied" : "Share page"} title={shared ? "Link copied" : "Share page"} onClick={() => void share()}>
+        <button type="button" className={iconButton} aria-label={shared ? uiText("Link copied") : uiText("Share page")} title={shared ? uiText("Link copied") : uiText("Share page")} onClick={() => void share()}>
           {shared ? <Check size={16} strokeWidth={1.5} aria-hidden /> : <Share size={16} strokeWidth={1.5} aria-hidden />}
         </button>
         <div className="min-w-0 text-center">
@@ -862,26 +863,26 @@ export function RemoteDesktopScreen({
             <button
               type="button"
               className={`${iconButton} hidden sm:inline-flex`}
-              aria-label={expanded ? "Collapse browser" : "Expand browser"}
-              title={expanded ? "Collapse browser" : "Expand browser"}
+              aria-label={expanded ? uiText("Collapse browser") : uiText("Expand browser")}
+              title={expanded ? uiText("Collapse browser") : uiText("Expand browser")}
               onClick={onExpand}
             >
               {expanded ? <Minimize2 size={16} strokeWidth={1.5} aria-hidden /> : <Maximize2 size={16} strokeWidth={1.5} aria-hidden />}
             </button>
           ) : null}
           {onClose ? (
-            <button type="button" className={iconButton} aria-label="Close browser view" title="Close browser view" onClick={onClose}>
+            <button type="button" className={iconButton} aria-label={uiText("Close browser view")} title={uiText("Close browser view")} onClick={onClose}>
               <X size={16} strokeWidth={1.5} aria-hidden />
             </button>
           ) : null}
         </div>
       </header>
-      {shareError || shared ? <p role="status" className="px-4 py-1 text-[12px] text-[var(--rd-muted)]">{shareError ?? "Link copied"}</p> : null}
+      {shareError || shared ? <p role="status" className="px-4 py-1 text-[12px] text-[var(--rd-muted)]">{shareError ?? uiText("Link copied")}</p> : null}
       </>}
       {workspaceNotice && !denied ? <p role="status" className="px-4 py-2 text-[13px] text-[var(--rd-muted)]">{workspaceNotice}</p> : null}
       {header?.reason ? <p role="status" className="px-4 py-2 text-[13px] text-[var(--rd-muted)]">{header.reason}</p> : null}
       {!renderChrome && allowViewSwitch && adapter.views.length > 1 ? (
-        <div className="flex shrink-0 items-center gap-1 border-b border-[var(--rd-hairline)] px-3 py-1" role="group" aria-label="Computer view">
+        <div className="flex shrink-0 items-center gap-1 border-b border-[var(--rd-hairline)] px-3 py-1" role="group" aria-label={uiText("Computer view")}>
           {adapter.views.map((value) => (
             <button
               key={value}
@@ -891,7 +892,7 @@ export function RemoteDesktopScreen({
               onClick={() => setView(value)}
               className={`${button} ${view === value ? "bg-[var(--rd-chip)]" : ""}`}
             >
-              {value === "browser" ? "Browser" : "Computer"}
+              {value === "browser" ? uiText("Browser") : uiText("Computer")}
             </button>
           ))}
         </div>
@@ -901,13 +902,13 @@ export function RemoteDesktopScreen({
       ) : null}
       <div {...screenProps} className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[var(--rd-surface)]">
         {!denied && !connected && snapshot ? (
-          <img src={snapshot} alt="Last browser frame" className="pointer-events-none absolute inset-0 h-full w-full object-contain object-top" />
+          <img src={snapshot} alt={uiText("Last browser frame")} className="pointer-events-none absolute inset-0 h-full w-full object-contain object-top" />
         ) : null}
         {!connected && !snapshot ? <BrowserLoading toolbar={!renderChrome && view === "browser" && !livePage} /> : null}
         <div
           ref={screen}
           className={`relative h-full w-full ${paused || error || denied ? "invisible" : ""}`}
-          aria-label={`${view === "browser" ? "Browser" : "Computer"} live view`}
+          aria-label={uiText(view === "browser" ? "Browser live view" : "Computer live view")}
           aria-busy={!connected && !error}
           tabIndex={controlOnInput && !control && canTakeControl ? 0 : undefined}
           onPointerDownCapture={controlOnInput ? takeControlFromFrame : undefined}
@@ -918,13 +919,13 @@ export function RemoteDesktopScreen({
           <div className="absolute inset-x-3 bottom-3 flex flex-col items-center justify-center gap-3 rounded-xl bg-[var(--rd-surface)] p-4 text-center shadow-[var(--rd-card-shadow)]">
             {view === "browser" ? <Globe size={24} strokeWidth={1.5} className="text-[var(--rd-muted)]" aria-hidden /> : <Monitor size={24} strokeWidth={1.5} className="text-[var(--rd-muted)]" aria-hidden />}
             <p role={paused || error ? "alert" : "status"} className="text-[14px] text-[var(--rd-text)]">
-              {error ?? (paused ? "The browser is paused. Resume to keep browsing." : replacing ? REPLACING_NOTICE : "Your computer is taking longer than usual to start. Keep waiting, or rebuild it.")}
+              {error ?? (paused ? uiText("The browser is paused. Resume to keep browsing.") : replacing ? uiText(REPLACING_NOTICE) : uiText("Your computer is taking longer than usual to start. Keep waiting, or rebuild it."))}
             </p>
             <div className="flex flex-wrap items-center justify-center gap-1">
               {!paused && !error ? null : (
                 <button type="button" className={button} disabled={changing} onClick={() => (paused ? void runAction("resume") : setRevision((current) => current + 1))}>
                   {paused ? <Play size={14} aria-hidden /> : <RotateCw size={14} aria-hidden />}
-                  {paused ? "Resume" : "Reconnect"}
+                  {paused ? uiText("Resume") : uiText("Reconnect")}
                 </button>
               )}
               {paused || denied || imageUpdateRequired || (replacing && !error) ? null : (
@@ -938,7 +939,7 @@ export function RemoteDesktopScreen({
       {renderChrome ? null : <footer className="flex shrink-0 items-center justify-center gap-2 border-t border-[var(--rd-hairline)] px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3">
         {control || agentPaused ? (
           <button type="button" className={`${footerButton} bg-[var(--rd-ink)] text-[var(--rd-on-ink)]`} disabled={changing || denied} onClick={() => void runAction("continue")}>
-            Hand back
+            {uiText("Hand back")}
           </button>
         ) : (
           <>
@@ -949,7 +950,7 @@ export function RemoteDesktopScreen({
                 disabled={stopping || stopped || task?.status === "completed" || task?.status === "failed"}
                 onClick={() => void stop()}
               >
-                {stopping ? "Stopping…" : "Stop task"}
+                {stopping ? uiText("Stopping…") : uiText("Stop task")}
               </button>
             ) : null}
             <button
@@ -958,7 +959,7 @@ export function RemoteDesktopScreen({
               disabled={changing || !connected || disableViewSwitch}
               onClick={() => setControl(true)}
             >
-              Take control
+              {uiText("Take control")}
             </button>
           </>
         )}
@@ -996,13 +997,13 @@ function BrowserFrame({ page, stream, accessory }: { page: ScreencastPage; strea
       address.current?.focus();
     }
   }, [page.id]);
-  const blank = tabTitle(shown) === "New Tab";
+  const blank = tabTitle(shown) === uiText("New Tab");
   const secure = shown.url.startsWith("https://");
 
   return (
     <div className="shrink-0 bg-[var(--rd-bubble)]">
       <div className="flex items-end gap-1 px-2 pt-1.5 sm:px-4">
-        <div ref={strip} role="tablist" aria-label="Browser tabs" className="flex min-w-0 items-end gap-px overflow-x-auto [scrollbar-width:none]">
+        <div ref={strip} role="tablist" aria-label={uiText("Browser tabs")} className="flex min-w-0 items-end gap-px overflow-x-auto [scrollbar-width:none]">
           {tabs.map((tab, index) => {
             const active = tab === front;
             const title = tabTitle(tab);
@@ -1026,14 +1027,14 @@ function BrowserFrame({ page, stream, accessory }: { page: ScreencastPage; strea
                   onKeyDown={(event) => moveFocus(event, index)}
                   className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-t-lg pl-3 pr-1 text-left disabled:cursor-default focus-visible:outline-none focus-visible:shadow-[var(--rd-focus)]"
                 >
-                  {active && page.loading ? <Loader2 size={14} aria-label="Loading" className="shrink-0 animate-spin" /> : <Globe size={14} aria-hidden className="shrink-0" />}
+                  {active && page.loading ? <Loader2 size={14} aria-label={uiText("Loading")} className="shrink-0 animate-spin" /> : <Globe size={14} aria-hidden className="shrink-0" />}
                   <span className="truncate">{title}</span>
                 </button>
                 {tabsOn && tabs.length > 1 ? (
                   <button
                     type="button"
                     tabIndex={-1}
-                    aria-label={`Close ${title}`}
+                    aria-label={uiText("Close {title}", { title })}
                     onClick={() => close(tab.id)}
                     className={`mr-1.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full text-[var(--rd-muted)] hover:bg-[var(--rd-bubble)] hover:text-[var(--rd-text)] focus-visible:opacity-100 focus-visible:outline-none focus-visible:shadow-[var(--rd-focus)] ${active ? "" : "opacity-0 group-hover:opacity-100"}`}
                   >
@@ -1047,8 +1048,8 @@ function BrowserFrame({ page, stream, accessory }: { page: ScreencastPage; strea
         {control && stream ? (
           <button
             type="button"
-            aria-label="New tab"
-            title="New tab"
+            aria-label={uiText("New tab")}
+            title={uiText("New tab")}
             onClick={() => { openedTab.current = true; stream.newTab(); }}
             className={`${toolbarButton} mb-0.5`}
           >
@@ -1057,13 +1058,13 @@ function BrowserFrame({ page, stream, accessory }: { page: ScreencastPage; strea
         ) : null}
       </div>
       <div className="flex items-center gap-1 border-b border-[var(--rd-hairline)] bg-[var(--rd-surface)] px-2 py-1.5 sm:px-4">
-        <button type="button" aria-label="Back" title={control ? "Back" : "Take control to browse"} disabled={!control || !page.back} onClick={() => stream?.history("back")} className={toolbarButton}>
+        <button type="button" aria-label={uiText("Back")} title={control ? uiText("Back") : uiText("Take control to browse")} disabled={!control || !page.back} onClick={() => stream?.history("back")} className={toolbarButton}>
           <ArrowLeft size={15} aria-hidden />
         </button>
-        <button type="button" aria-label="Forward" title={control ? "Forward" : "Take control to browse"} disabled={!control || !page.forward} onClick={() => stream?.history("forward")} className={toolbarButton}>
+        <button type="button" aria-label={uiText("Forward")} title={control ? uiText("Forward") : uiText("Take control to browse")} disabled={!control || !page.forward} onClick={() => stream?.history("forward")} className={toolbarButton}>
           <ArrowRight size={15} aria-hidden />
         </button>
-        <button type="button" aria-label="Reload" title={control ? "Reload" : "Take control to browse"} disabled={!control} onClick={() => stream?.history("reload")} className={toolbarButton}>
+        <button type="button" aria-label={uiText("Reload")} title={control ? uiText("Reload") : uiText("Take control to browse")} disabled={!control} onClick={() => stream?.history("reload")} className={toolbarButton}>
           <RotateCw size={14} aria-hidden />
         </button>
         <form
@@ -1082,9 +1083,9 @@ function BrowserFrame({ page, stream, accessory }: { page: ScreencastPage; strea
           {control ? (
             <input
               ref={address}
-              aria-label="Address"
+              aria-label={uiText("Address")}
               value={draft ?? (blank ? "" : shortAddress(shown.url))}
-              placeholder="Search Google or type a URL"
+              placeholder={uiText("Search Google or type a URL")}
               spellCheck={false}
               autoComplete="off"
               autoCapitalize="off"
@@ -1107,12 +1108,12 @@ function BrowserFrame({ page, stream, accessory }: { page: ScreencastPage; strea
               className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-[var(--rd-muted)]"
             />
           ) : (
-            <span className="truncate" aria-label="Address" title={shown.url}>{blank ? "" : shortAddress(shown.url)}</span>
+            <span className="truncate" aria-label={uiText("Address")} title={shown.url}>{blank ? "" : shortAddress(shown.url)}</span>
           )}
         </form>
         {accessory}
         {/^https?:\/\//.test(shown.url) ? (
-          <a href={shown.url} target="_blank" rel="noopener noreferrer" aria-label="Open this page in a new tab" title="Open this page in a new tab" className={toolbarButton}>
+          <a href={shown.url} target="_blank" rel="noopener noreferrer" aria-label={uiText("Open this page in a new tab")} title={uiText("Open this page in a new tab")} className={toolbarButton}>
             <ExternalLink size={14} aria-hidden />
           </a>
         ) : null}
@@ -1257,16 +1258,16 @@ export function LiveGlimpse({
   }, [state, key, previewEnabled]);
 
   if (!adapter || !previewEnabled || state === "denied" || (state === "unavailable" && !snapshot)) return null;
-  const assistant = adapter.assistantName ?? "Agent";
-  const label = view === "browser" ? `${assistant} is browsing` : `${assistant} is using its computer`;
+  const assistant = adapter.assistantName ?? uiText("Agent");
+  const label = uiText(view === "browser" ? "{name} is browsing" : "{name} is using its computer", { name: assistant });
   const className = `${pictured || state === "live" || snapshot ? "block" : "hidden"} rd-fade-in rd-glimpse relative mt-2 aspect-[16/10] w-full overflow-hidden rounded-[10px] bg-[#f5f6f7] text-left outline-none focus-visible:shadow-[var(--rd-focus)] enabled:cursor-pointer`;
   const picture = (
     <>
-      {snapshot && state !== "live" ? <img src={snapshot} alt="Last browser frame" className="absolute inset-0 h-full w-full object-contain object-top" /> : null}
+      {snapshot && state !== "live" ? <img src={snapshot} alt={uiText("Last browser frame")} className="absolute inset-0 h-full w-full object-contain object-top" /> : null}
       <div ref={screen} className="pointer-events-none absolute inset-0" aria-hidden />
       <span className="absolute left-2 top-2 inline-flex items-center gap-1.5 rounded-full bg-[var(--rd-surface)]/90 px-2 py-0.5 text-[11px] font-medium text-[var(--rd-text)] shadow-[var(--rd-card-shadow)]">
         <span className={`size-1.5 rounded-full ${state === "live" ? "rd-presence-dot" : "bg-current"}`} aria-hidden />
-        {state === "live" ? label : state === "unavailable" ? "Last view · connection lost" : "Last view · reconnecting"}
+        {state === "live" ? label : state === "unavailable" ? uiText("Last view · connection lost") : uiText("Last view · reconnecting")}
       </span>
     </>
   );
@@ -1275,7 +1276,7 @@ export function LiveGlimpse({
       {picture}
     </div>
   ) : (
-    <button type="button" onClick={onOpen} disabled={!onOpen} aria-label={`${label}. Open the full view`} className={className}>
+    <button type="button" onClick={onOpen} disabled={!onOpen} aria-label={uiText("{label}. Open the full view", { label })} className={className}>
       {picture}
     </button>
   );
@@ -1297,7 +1298,7 @@ export function LastGlimpse({ view, taskId, large = false }: { view: RemoteDeskt
   return (
     <img
       src={snapshot}
-      alt={`Last ${view === "browser" ? "browser" : "computer"} view${taskId ? " from this task" : ""}`}
+      alt={uiText(view === "browser" ? (taskId ? "Last browser view from this task" : "Last browser view") : taskId ? "Last computer view from this task" : "Last computer view")}
       className={`${large ? "aspect-[16/10] w-full rounded-[10px] object-contain" : "h-10 w-16 shrink-0 rounded-[8px] object-cover"} bg-[var(--rd-chip)] object-top`}
       data-remote-desktop-last-frame=""
       {...(adapter.workbotCompat ? { "data-workbot-last-frame": "" } : {})}
@@ -1322,12 +1323,12 @@ export function RemoteBrowserCard({
   onOpen?: () => void;
 }) {
   const working = task.status === "working";
-  const statusText = task.status === "working" ? "Working" : task.status === "failed" ? "Failed" : "Completed";
+  const statusText = task.status === "working" ? uiText("Working") : task.status === "failed" ? uiText("Failed") : uiText("Completed");
   const detail = summary || task.title;
   return (
     <section
       className="w-full max-w-[480px] rounded-xl bg-[var(--rd-surface)] p-2.5 shadow-[0_0_0_1px_var(--rd-ring)]"
-      aria-label={view === "browser" ? "Browser activity" : "Computer activity"}
+      aria-label={view === "browser" ? uiText("Browser activity") : uiText("Computer activity")}
       data-remote-browser-card={task.status}
     >
       <div className="flex min-w-0 items-center gap-3">
@@ -1341,7 +1342,7 @@ export function RemoteBrowserCard({
           {watchable && !working ? <span className="absolute inset-0 grid"><LastGlimpse view={view} taskId={task.id} /></span> : null}
         </span>
         <div className="min-w-0 flex-1">
-          <h3 className="text-[13px] font-medium leading-[18px] text-[var(--rd-text)]">{view === "browser" ? "Browser" : "Computer"}</h3>
+          <h3 className="text-[13px] font-medium leading-[18px] text-[var(--rd-text)]">{view === "browser" ? uiText("Browser") : uiText("Computer")}</h3>
           <p className="truncate text-[12px] leading-4 text-[var(--rd-muted)]" role="status">{statusText} · {detail}</p>
         </div>
         <button
@@ -1350,7 +1351,7 @@ export function RemoteBrowserCard({
           disabled={!watchable || !onOpen}
           className="flex h-8 shrink-0 items-center rounded-full bg-[var(--rd-surface)] px-3 text-[12px] font-medium text-[var(--rd-text)] shadow-[0_0_0_1px_var(--rd-ring)] transition-colors duration-150 hover:bg-[var(--rd-chip)] disabled:opacity-50 focus-visible:outline-none focus-visible:shadow-[var(--rd-focus)]"
         >
-          Open preview
+          {uiText("Open preview")}
         </button>
       </div>
       {task.reason ? <p className="px-0.5 pt-2 text-[12px] leading-4 text-[var(--rd-danger)]">{task.reason}</p> : null}
@@ -1371,7 +1372,7 @@ export function RemoteBrowserCard({
         </div>
       ) : null}
       {watchable && working ? <LiveGlimpse view={view} taskId={task.id} previewOnly /> : null}
-      {!watchable ? <p className="px-0.5 pt-2 text-[12px] leading-4 text-[var(--rd-muted)]">Browser access is off for your organization.</p> : null}
+      {!watchable ? <p className="px-0.5 pt-2 text-[12px] leading-4 text-[var(--rd-muted)]">{uiText("Browser access is off for your organization.")}</p> : null}
     </section>
   );
 }
@@ -1426,19 +1427,19 @@ function RebuildComputer({
     <AlertDialog.Root open={open} onOpenChange={setOpen}>
       <AlertDialog.Trigger className={button} disabled={disabled}>
         <Wrench size={14} aria-hidden />
-        Rebuild computer
+        {uiText("Rebuild computer")}
       </AlertDialog.Trigger>
       <AlertDialog.Portal>
         <AlertDialog.Backdrop className={`${dialogClassName ?? ""} fixed inset-0 z-50 bg-[var(--rd-ink)]/20`} />
         <AlertDialog.Popup className={`${dialogClassName ?? ""} fixed left-1/2 top-1/2 z-50 w-[min(24rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-xl bg-[var(--rd-surface)] p-5 text-[var(--rd-text)] shadow-[var(--rd-panel-shadow)] outline-none`}>
-          <AlertDialog.Title className="text-[15px] font-semibold">Rebuild your computer?</AlertDialog.Title>
+          <AlertDialog.Title className="text-[15px] font-semibold">{uiText("Rebuild your computer?")}</AlertDialog.Title>
           <AlertDialog.Description className="mt-2 text-[13px] text-[var(--rd-muted)]">
-            {assistantName} replaces this computer with a fresh one. Its open apps, browser tabs and files are erased. Your chat and saved files are kept.
+            {uiText("{name} replaces this computer with a fresh one. Its open apps, browser tabs and files are erased. Your chat and saved files are kept.", { name: assistantName })}
           </AlertDialog.Description>
           <div className="mt-4 flex justify-end gap-2">
-            <AlertDialog.Close className={button}>Cancel</AlertDialog.Close>
+            <AlertDialog.Close className={button}>{uiText("Cancel")}</AlertDialog.Close>
             <button type="button" className={button} onClick={() => { setOpen(false); onRebuild(); }}>
-              Rebuild
+              {uiText("Rebuild")}
             </button>
           </div>
         </AlertDialog.Popup>

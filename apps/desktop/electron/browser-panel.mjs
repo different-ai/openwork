@@ -28,6 +28,7 @@ import { createSecretInterception } from "./browser-secret-interception.mjs";
 import { installBrowserPartitionPermissionHandlers } from "./media-permissions.mjs";
 import { createWebMcpBroker } from "./webmcp-host.mjs";
 import { createWebMcpFramePolicy } from "./webmcp-policy.mjs";
+import { nativeText } from "./native-language.mjs";
 import { createBrowserPhonePasskeys } from "./browser-phone-passkeys.mjs";
 import { openPhonePasskeySheet } from "./phone-passkey-sheet.mjs";
 
@@ -119,7 +120,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
   /** What the rules decide for an address; while new rules load, nothing opens. */
   function websiteDecision(url) {
     if (websiteRules === null) {
-      return { effect: "deny", waiting: true, message: "Your organization's agent permissions are still loading. This page opens once they have." };
+      return { effect: "deny", waiting: true, message: nativeText("Your organization's agent permissions are still loading. This page opens once they have.") };
     }
     const decision = decideAgentPermission(websiteRules, "webfetch", [websiteAddress(url)]);
     return decision.rule && decision.effect !== "allow"
@@ -142,11 +143,11 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     const approval = (parent && !parent.isDestroyed()
       ? dialog.showMessageBox(parent, {
         type: "question",
-        buttons: ["Open", "Cancel"],
+        buttons: [nativeText("Open"), nativeText("Cancel")],
         defaultId: 1,
         cancelId: 1,
-        message: `Open ${site.host}?`,
-        detail: `Your organization's agent permissions ask before this site opens (set for ${rule.source}).`,
+        message: nativeText("Open {host}?", { host: site.host }),
+        detail: nativeText("Your organization's agent permissions ask before this site opens (set for {source}).", { source: rule.source }),
       }).then(({ response }) => response === 0)
       : Promise.resolve(false))
       .catch(() => false)
@@ -188,7 +189,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
   function blockedSitePage(url) {
     return {
       code: "blocked_by_organization",
-      message: "Your organization doesn't allow you to view this site.",
+      message: nativeText("Your organization doesn't allow you to view this site."),
       url,
       errorCode: -22,
       errorDescription: "ERR_BLOCKED_BY_ADMINISTRATOR",
@@ -355,8 +356,8 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
             tab.loadError = {
               code: error.code,
               message: error.code === "organization_policy_denied"
-                ? "This page may be incomplete. Your organization's policy blocked a browser request."
-                : "This page may be incomplete. Your organization's policy could not be verified.",
+                ? nativeText("This page may be incomplete. Your organization's policy blocked a browser request.")
+                : nativeText("This page may be incomplete. Your organization's policy could not be verified."),
             };
             sendBrowserState();
           }
@@ -585,7 +586,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       return url;
     }
 
-    return "New tab";
+    return nativeText("New tab");
   }
 
   function browserTabToPanelTab(tabId, tab) {
@@ -699,11 +700,11 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       url,
       point: normalizeMenuPoint(point),
       items: [
-        { type: "item", id: "copy-url", label: "Copy URL", enabled: !!url },
-        { type: "item", id: "open-external", label: "Open in Browser", enabled: !!url && isHttpUrl(url) },
+        { type: "item", id: "copy-url", label: nativeText("Copy URL"), enabled: !!url },
+        { type: "item", id: "open-external", label: nativeText("Open in Browser"), enabled: !!url && isHttpUrl(url) },
         { type: "separator" },
-        { type: "item", id: "close-tab", label: "Close Tab" },
-        { type: "item", id: "close-all-tabs", label: "Close All Tabs" },
+        { type: "item", id: "close-tab", label: nativeText("Close Tab") },
+        { type: "item", id: "close-all-tabs", label: nativeText("Close All Tabs") },
       ],
     };
   }
@@ -749,33 +750,33 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     };
     const separator = () => { if (items.length) items.push({ type: "separator" }); };
     if (params.linkURL) {
-      add("open-new-tab", "Open Link in New Tab", null, isHttpUrl(params.linkURL));
-      add("copy-link", "Copy Link Address", () => writeClipboardText(params.linkURL, "link address"));
+      add("open-new-tab", nativeText("Open Link in New Tab"), null, isHttpUrl(params.linkURL));
+      add("copy-link", nativeText("Copy Link Address"), () => writeClipboardText(params.linkURL, "link address"));
     }
     if (params.mediaType === "image") {
       separator();
-      add("copy-image", "Copy Image", () => contents.copyImageAt(params.x, params.y), params.hasImageContents === true);
-      if (params.srcURL) add("copy-image-address", "Copy Image Address", () => writeClipboardText(params.srcURL, "image address"));
+      add("copy-image", nativeText("Copy Image"), () => contents.copyImageAt(params.x, params.y), params.hasImageContents === true);
+      if (params.srcURL) add("copy-image-address", nativeText("Copy Image Address"), () => writeClipboardText(params.srcURL, "image address"));
     }
     if (params.isEditable || params.selectionText) {
       separator();
       const edit = (id, label, flag) => add(id, label, () => contents[id](), params.editFlags?.[flag] === true);
       if (params.isEditable) {
-        edit("undo", "Undo", "canUndo");
-        edit("redo", "Redo", "canRedo");
+        edit("undo", nativeText("Undo"), "canUndo");
+        edit("redo", nativeText("Redo"), "canRedo");
         separator();
-        edit("cut", "Cut", "canCut");
+        edit("cut", nativeText("Cut"), "canCut");
       }
-      edit("copy", "Copy", "canCopy");
+      edit("copy", nativeText("Copy"), "canCopy");
       if (params.isEditable) {
-        edit("paste", "Paste", "canPaste");
-        edit("selectAll", "Select All", "canSelectAll");
+        edit("paste", nativeText("Paste"), "canPaste");
+        edit("selectAll", nativeText("Select All"), "canSelectAll");
       }
     }
     if (!params.isEditable && !params.selectionText && !params.linkURL && params.mediaType !== "image") {
-      add("back", "Back", () => contents.goBack(), contents.canGoBack());
-      add("forward", "Forward", () => contents.goForward(), contents.canGoForward());
-      add("reload", "Reload", () => contents.reload());
+      add("back", nativeText("Back"), () => contents.goBack(), contents.canGoBack());
+      add("forward", nativeText("Forward"), () => contents.goForward(), contents.canGoForward());
+      add("reload", nativeText("Reload"), () => contents.reload());
     }
     // Chromium supplies view-relative coordinates, already in window DIPs.
     // Convert to app CSS pixels for the shared helper, not through page zoom.
@@ -815,10 +816,10 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     try {
       if (request.source === "link") {
         request.items = [
-          { type: "item", id: "open-builtin", label: "Open in OpenWork" },
-          { type: "item", id: "open-external", label: "Open in external browser" },
+          { type: "item", id: "open-builtin", label: nativeText("Open in OpenWork") },
+          { type: "item", id: "open-external", label: nativeText("Open in external browser") },
           { type: "separator" },
-          { type: "item", id: "copy-url", label: "Copy Link Address" },
+          { type: "item", id: "copy-url", label: nativeText("Copy Link Address") },
         ];
       }
       // The native helper owns zoom conversion and resolves only an ID or null.
@@ -856,8 +857,8 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       } catch (error) {
         if (isCurrent()) {
           await dialog.showMessageBox(window(), {
-            type: "error", message: "Could not open this link",
-            detail: error instanceof Error ? error.message : "Your browser may be unavailable, or your organization may restrict this destination. You can copy the link address instead.",
+            type: "error", message: nativeText("Could not open this link"),
+            detail: error instanceof Error ? error.message : nativeText("Your browser may be unavailable, or your organization may restrict this destination. You can copy the link address instead."),
           });
         }
       }
@@ -1392,10 +1393,10 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       tab.loadError = {
         code: "page_load_failed",
         message: errorCode === -102
-          ? "This site refused the connection. Check that it is running, then reload."
+          ? nativeText("This site refused the connection. Check that it is running, then reload.")
           : errorCode === -106
-            ? "You are offline. Check your connection, then reload."
-            : "This page could not be loaded. Check the address and your connection, then reload.",
+            ? nativeText("You are offline. Check your connection, then reload.")
+            : nativeText("This page could not be loaded. Check the address and your connection, then reload."),
         url: validatedURL,
         errorCode,
         errorDescription,
@@ -2172,8 +2173,8 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     } catch (error) {
       if (shortcutFocus === focus && window() && !window().isDestroyed()) {
         await dialog.showMessageBox(window(), {
-          type: "error", message: "Could not reopen browser tab",
-          detail: error instanceof Error ? error.message : "Try again after checking browser availability and your organization's policy.",
+          type: "error", message: nativeText("Could not reopen browser tab"),
+          detail: error instanceof Error ? error.message : nativeText("Try again after checking browser availability and your organization's policy."),
         });
       }
     } finally {
@@ -2256,9 +2257,9 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     check();
     if (!mainWindow || mainWindow.isDestroyed()) throw new Error("Browser window is unavailable.");
     const { response } = await dialog.showMessageBox(mainWindow, {
-      type: "warning", title: "Suspend browser tab?", message: "Suspend browser tab?",
-      detail: "Form input, scroll position, and page history will be lost. Reload opens the saved URL, not the current document. Only suspend if you are willing to lose this page state.",
-      buttons: ["Cancel", "Suspend"], defaultId: 0, cancelId: 0, noLink: true,
+      type: "warning", title: nativeText("Suspend browser tab?"), message: nativeText("Suspend browser tab?"),
+      detail: nativeText("Form input, scroll position, and page history will be lost. Reload opens the saved URL, not the current document. Only suspend if you are willing to lose this page state."),
+      buttons: [nativeText("Cancel"), nativeText("Suspend")], defaultId: 0, cancelId: 0, noLink: true,
     });
     if (response !== 1) return null;
     check();

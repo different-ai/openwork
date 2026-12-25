@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react"
 import { browserSpeechConstructor, createBrowserDictation, type BrowserSpeechConstructor } from "./browser-dictation"
+import { dictationMessages, type DictationMessages } from "./dictation-messages"
 import { dictationMeterSamples } from "./dictation-waveform"
 
 export type NativeDictationResult = { ok: true } | { ok: false; reason: "unavailable" | "not_focused" | "failed" }
@@ -34,7 +35,9 @@ export function useNativeDictation(options: {
   recognition?: BrowserSpeechConstructor
   recognitionTitle?: string
   local?: boolean
+  messages?: DictationMessages
 }) {
+  const messages = options.messages ?? dictationMessages
   const [platform, setPlatform] = useState<DictationPlatform>("unsupported")
   const [state, setState] = useState<"starting" | "listening" | "stopping" | "idle">("idle")
   const [holdActive, setHoldActive] = useState(false)
@@ -146,7 +149,7 @@ export function useNativeDictation(options: {
     let listened = false
     let failed: string | null = null
     const owner = createBrowserDictation({
-      recognition: new Speech(), text: opts.text, selection: opts.selection(),
+      recognition: new Speech(), text: opts.text, selection: opts.selection(), messages,
       language: opts.recognition ? navigator.language || "en-US" : document.documentElement.lang || navigator.language || "en-US",
       finalizationTimeoutMs: opts.local ? 6000 : undefined,
       resultFrames: opts.local && typeof window.requestAnimationFrame === "function"
@@ -187,7 +190,7 @@ export function useNativeDictation(options: {
         if (!ownsTake()) return
         if (fallback && !listened) failed = message
         else setError(opts.local && !listened && code !== "model-unavailable"
-          ? "Local dictation couldn’t start. Check microphone and Speech Recognition permissions and your system language."
+          ? messages.localStartFailed
           : message)
       },
     })
@@ -250,8 +253,8 @@ export function useNativeDictation(options: {
       const result = await start(controller.signal)
       if (id !== generation.current) return
       setNativeMode(result.ok)
-      if (!result.ok) setError(reason ?? (platform === "windows" ? "Press Windows + H to dictate." : "Enable Dictation in System Settings › Keyboard."))
-    } catch { if (id === generation.current) setError(reason ?? "Couldn’t open system dictation. Use your keyboard’s Dictation shortcut.") }
+      if (!result.ok) setError(reason ?? (platform === "windows" ? messages.pressWindowsShortcut : messages.enableSystemDictation))
+    } catch { if (id === generation.current) setError(reason ?? messages.systemDictationFailed) }
     finally { if (id === generation.current) { request.current = null; clearOwner(); updateState("idle") } }
   }
   return {
@@ -265,10 +268,10 @@ export function useNativeDictation(options: {
       if (session.current && text !== session.current.text()) cancel()
       currentOptions.current.onText(text)
     },
-    title: error ?? (native ? "Dictate message with system dictation" : options.recognition
-      ? state === "listening" ? "Stop dictation" : options.recognitionTitle ?? "Dictate message"
+    title: error ?? (native ? messages.dictateWithSystem : options.recognition
+      ? state === "listening" ? messages.stop : options.recognitionTitle ?? messages.dictate
       : available
-      ? state === "listening" ? "Stop dictation" : "Dictate message · Your browser handles speech recognition"
-      : platform === "windows" ? "Use Windows + H to dictate" : platform === "macos" ? "Use your keyboard’s Dictation shortcut" : "Speech recognition isn’t available in this browser"),
+      ? state === "listening" ? messages.stop : messages.dictateInBrowser
+      : platform === "windows" ? messages.useWindowsShortcut : platform === "macos" ? messages.useKeyboardShortcut : messages.unavailable),
   }
 }

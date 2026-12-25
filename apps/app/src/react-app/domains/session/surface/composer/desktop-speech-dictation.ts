@@ -2,10 +2,11 @@ import { useQuery } from "@tanstack/react-query";
 import type { BrowserSpeechRecognition } from "@openwork/ui/react";
 import { desktopBridge, type SpeechDictationEvent } from "@/app/lib/desktop";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
+import { t } from "@/i18n";
 
 const titles = {
-  local: "Dictate message · Transcribed on this device",
-  online: "Dictate message · Windows online speech recognition transcribes it",
+  get local() { return t("session.dictate_message_transcribed_on_this_device"); },
+  get online() { return t("session.dictate_message_windows_online_speech"); },
 } as const;
 
 export function useDesktopSpeechDictation() {
@@ -34,7 +35,7 @@ export class DesktopSpeechRecognition implements BrowserSpeechRecognition {
 
   start() {
     const subscribe = window.__OPENWORK_ELECTRON__?.dictation?.onEvent;
-    if (!subscribe) throw new Error("Desktop speech dictation is unavailable");
+    if (!subscribe) throw new Error(t("session.desktop_speech_dictation_is_unavailable"));
     this.unsubscribe = subscribe(event => this.receive(event));
     void desktopBridge.__startSpeechDictation(this.id, this.lang)
       .then(result => result.ok ? undefined : this.fail())

@@ -1,4 +1,5 @@
 import { Lexer, type MarkedToken, type Token } from "marked";
+import { uiText } from "./ui-text";
 
 export type ArtifactItem = {
   id: string;
@@ -102,7 +103,7 @@ const LABELS: Record<ArtifactKind, string> = {
 
 /** Human-readable type label shown beneath an artifact card's title. */
 export function artifactLabel(file: Pick<ArtifactItem, "name" | "mediaType">, officeVisualReview?: boolean): string {
-  return LABELS[visualOfficeKind(file, officeVisualReview) ?? artifactKind(file)];
+  return uiText(LABELS[visualOfficeKind(file, officeVisualReview) ?? artifactKind(file)]);
 }
 
 /** Semantic CSS color variable for an artifact kind's icon and placeholder tint. */
@@ -204,7 +205,7 @@ export function documentTitle(filename: string, content?: string): string {
   const basename = filename.trim().split(/[\\/]/).pop() ?? "";
   const stem = basename.replace(/(.+)\.[^.]*$/, "$1").replace(/^\.+/, "");
   const title = documentDisplayText(stem.replace(/[_-]+/g, " "));
-  return boundedDocumentText(title.replace(/^\p{Ll}/u, (letter) => letter.toUpperCase()) || "Document", DOCUMENT_TITLE_LIMIT);
+  return boundedDocumentText(title.replace(/^\p{Ll}/u, (letter) => letter.toUpperCase()) || uiText("Document"), DOCUMENT_TITLE_LIMIT);
 }
 
 function* documentProse(tokens: Token[]): Generator<string> {

@@ -21,6 +21,7 @@ import { artifactKind, extensionOf, openworkAppId, visualOfficeKind, tabType, ty
 import { ArtifactIcon } from "./artifact-card";
 import { ArtifactMarkdown } from "./markdown";
 import { OpenWorkApp } from "./openwork-app";
+import { uiText } from "./ui-text";
 
 const officeReader = () => import("@openwork/workbook");
 
@@ -53,14 +54,14 @@ function useArtifactActions(file: ArtifactItem, title: string): ArtifactViewActi
   const canShare = typeof navigator !== "undefined" && typeof navigator.share === "function";
   const actions: ArtifactViewAction[] = [];
   if (kind === "html" || (TAB_KINDS.has(kind) && Boolean(tabType(file.name)))) {
-    actions.push({ id: "open-tab", label: "Open in new tab", run: () => openInNewTab(host, file, title) });
+    actions.push({ id: "open-tab", label: uiText("Open in new tab"), run: () => openInNewTab(host, file, title) });
   }
-  if (kind !== "app") actions.push({ id: "download", label: "Download", run: () => downloadArtifactFile(host, file) });
-  if (shareUrl) actions.push({ id: "copy-link", label: "Copy link", run: async () => { await navigator.clipboard?.writeText(shareUrl); } });
+  if (kind !== "app") actions.push({ id: "download", label: uiText("Download"), run: () => downloadArtifactFile(host, file) });
+  if (shareUrl) actions.push({ id: "copy-link", label: uiText("Copy link"), run: async () => { await navigator.clipboard?.writeText(shareUrl); } });
   if (canShare && kind !== "app") {
     actions.push({
       id: "share",
-      label: "Share",
+      label: uiText("Share"),
       run: async () => {
         try {
           const blob = await host.fetchFileBlob(file.id);
@@ -111,10 +112,10 @@ export function ArtifactView({
         <ArtifactIcon kind={kind} size={24} workbotCompat={host.workbotCompat} />
         <h2 className="min-w-0 truncate text-[15px] font-semibold leading-5 tracking-[-0.01em] text-[var(--oa-text)]" title={file.name}>{title}</h2>
         <span className="min-w-0 flex-1" aria-live="polite">
-          {justUpdated ? <span className="oa-subtitle-enter inline-block whitespace-nowrap text-[12px] leading-4 text-[var(--oa-muted)]">Updated just now</span> : null}
+          {justUpdated ? <span className="oa-subtitle-enter inline-block whitespace-nowrap text-[12px] leading-4 text-[var(--oa-muted)]">{uiText("Updated just now")}</span> : null}
         </span>
         <ArtifactMenu actions={actions} expanded={expanded} onExpand={onExpand} />
-        <button type="button" onClick={onClose} aria-label="Close" title="Close" className={iconButton}>
+        <button type="button" onClick={onClose} aria-label={uiText("Close")} title={uiText("Close")} className={iconButton}>
           <X size={16} strokeWidth={1.75} aria-hidden />
         </button>
       </header>}
@@ -169,7 +170,7 @@ function ArtifactMenu({ actions, expanded, onExpand }: { actions: readonly Artif
 
   return (
     <Menu.Root open={open} onOpenChange={(next) => { setOpen(next); if (!next) setCopied(false); }}>
-      <Menu.Trigger aria-label="More" title="More" className={iconButton}>
+      <Menu.Trigger aria-label={uiText("More")} title={uiText("More")} className={iconButton}>
         <Ellipsis size={16} strokeWidth={1.75} aria-hidden />
       </Menu.Trigger>
       <Menu.Portal>
@@ -181,7 +182,7 @@ function ArtifactMenu({ actions, expanded, onExpand }: { actions: readonly Artif
               <>
                 <Menu.Item className={itemClass} onClick={onExpand}>
                   {expanded ? <Minimize2 size={16} strokeWidth={1.5} aria-hidden className="text-[var(--oa-muted)]" /> : <Maximize2 size={16} strokeWidth={1.5} aria-hidden className="text-[var(--oa-muted)]" />}
-                  {expanded ? "Show the chat" : "Expand"}
+                  {expanded ? uiText("Show the chat") : uiText("Expand")}
                 </Menu.Item>
                 {actions.length ? <Menu.Separator className="mx-1 my-1 h-px bg-[var(--oa-hairline)]" /> : null}
               </>
@@ -203,7 +204,7 @@ function ArtifactMenu({ actions, expanded, onExpand }: { actions: readonly Artif
                   }}
                 >
                   <Icon size={16} strokeWidth={1.5} aria-hidden className="text-[var(--oa-muted)]" />
-                  {copy && copied ? "Link copied" : action.label}
+                  {copy && copied ? uiText("Link copied") : action.label}
                 </Menu.Item>
               );
             })}
@@ -264,13 +265,13 @@ function NoPreview({ file, reason }: { file: ArtifactItem; reason?: string }) {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
       <ArtifactIcon kind={kind} size={40} workbotCompat={host.workbotCompat} />
-      <p className="text-[13px] leading-5 text-[var(--oa-muted)]">{reason ?? "This kind of file can't be shown here."}</p>
+      <p className="text-[13px] leading-5 text-[var(--oa-muted)]">{reason ?? uiText("This kind of file can't be shown here.")}</p>
       <button
         type="button"
         onClick={() => void downloadArtifactFile(host, file)}
         className="rounded-full bg-[var(--oa-ink)] px-4 py-2 text-[13px] font-medium text-[var(--oa-on-ink)] focus-visible:outline-none focus-visible:shadow-[var(--oa-focus)]"
       >
-        Download
+        {uiText("Download")}
       </button>
     </div>
   );
@@ -299,14 +300,14 @@ function PdfPreview({ file }: { file: ArtifactItem }) {
   const preview = useArtifactPreview(file.id, file.updatedAt);
   const url = useArtifactFileUrl(preview.isSuccess && !preview.data ? file.id : null, file.updatedAt, "application/pdf");
   if (preview.data) return <Pages file={file} preview={preview.data} kind="document" />;
-  if (url.isError) return <NoPreview file={file} reason="This file couldn't load." />;
+  if (url.isError) return <NoPreview file={file} reason={uiText("This file couldn't load.")} />;
   if (!url.data) return <Loading />;
   return <PdfFrame url={url.data} title={file.name} />;
 }
 
 function MediaPreview({ file, kind }: { file: ArtifactItem; kind: "video" | "audio" }) {
   const url = useArtifactFileUrl(file.id, file.updatedAt);
-  if (url.isError) return <NoPreview file={file} reason="This file couldn't load." />;
+  if (url.isError) return <NoPreview file={file} reason={uiText("This file couldn't load.")} />;
   if (!url.data) return <Loading />;
   return (
     <div className="flex min-h-full items-center justify-center p-6">
@@ -333,14 +334,14 @@ function OfficePreview({ file, kind }: { file: ArtifactItem; kind: "slides" | "d
     };
   }, [bytes.data, kind]);
   if (preview.data) return <Pages file={file} preview={preview.data} kind={kind} />;
-  if (failed || bytes.isError) return <NoPreview file={file} reason="This file is too large to show here." />;
+  if (failed || bytes.isError) return <NoPreview file={file} reason={uiText("This file is too large to show here.")} />;
   if (text === null) return <Loading />;
   return kind === "slides" ? <SlidesOutline text={text} /> : <DocumentText text={text} />;
 }
 
 function Pages({ file, preview, kind }: { file: ArtifactItem; preview: ArtifactPreviewManifest; kind: "slides" | "document" }) {
   return (
-    <ol className={`mx-auto flex flex-col gap-5 px-6 py-6 ${kind === "document" ? "max-w-[720px]" : ""}`} aria-label={`${file.name}, ${preview.pages} ${kind === "slides" ? "slides" : "pages"}`}>
+    <ol className={`mx-auto flex flex-col gap-5 px-6 py-6 ${kind === "document" ? "max-w-[720px]" : ""}`} aria-label={uiText(kind === "slides" ? "{name}, {count} slides" : "{name}, {count} pages", { name: file.name, count: preview.pages })}>
       {Array.from({ length: preview.pages }, (_, index) => (
         <li key={index} className="flex flex-col gap-2">
           <PageImage fileId={file.id} page={index + 1} version={file.updatedAt} ratio={`${preview.width} / ${preview.height}`} />
@@ -356,7 +357,7 @@ function PageImage({ fileId, page, version, ratio }: { fileId: string; page: num
   return (
     <div className="overflow-hidden rounded-[10px] bg-[var(--oa-surface)] shadow-[var(--oa-page-shadow)]" style={{ aspectRatio: ratio }}>
       {url.data ? (
-        <img src={url.data} alt={`Page ${page}`} className="oa-fade-in block h-full w-full object-contain" />
+        <img src={url.data} alt={uiText("Page {number}", { number: page })} className="oa-fade-in block h-full w-full object-contain" />
       ) : (
         <span className="block h-full w-full animate-pulse bg-[var(--oa-chip)] motion-reduce:animate-none" />
       )}
@@ -408,7 +409,7 @@ function DocumentText({ text }: { text: string }) {
 function BytesPreview({ file, kind }: { file: ArtifactItem; kind: Exclude<ArtifactKind, "image" | "pdf" | "video" | "audio" | "slides" | "document" | "app" | "other"> }) {
   const host = useArtifactHost();
   const bytes = useArtifactFileBytes(file.id, file.updatedAt);
-  if (bytes.isError) return <NoPreview file={file} reason="This file couldn't load." />;
+  if (bytes.isError) return <NoPreview file={file} reason={uiText("This file couldn't load.")} />;
   if (!bytes.data) return <Loading />;
   if (kind === "sheet") return <SheetPreview file={file} bytes={bytes.data} />;
   const text = new TextDecoder().decode(bytes.data.subarray(0, 2_000_000));
@@ -429,25 +430,25 @@ function MarkdownDocument({ children, empty }: { children: ReactNode; empty: boo
   async function copyText() {
     const text = content.current?.innerText;
     if (!text?.trim()) {
-      setCopyStatus("No text to copy");
+      setCopyStatus(uiText("No text to copy"));
       return;
     }
     try {
       await navigator.clipboard.writeText(text);
-      setCopyStatus("Text copied");
+      setCopyStatus(uiText("Text copied"));
     } catch {
-      setCopyStatus("Couldn't copy text. Select the text to copy it instead.");
+      setCopyStatus(uiText("Couldn't copy text. Select the text to copy it instead."));
     }
   }
 
   return (
     <article className="oa-markdown-document">
-      {empty ? <p className="text-[var(--oa-muted)]">This document is empty.</p> : (
+      {empty ? <p className="text-[var(--oa-muted)]">{uiText("This document is empty.")}</p> : (
         <>
           <div className="oa-markdown-toolbar">
             <button type="button" className="oa-markdown-copy" onClick={() => void copyText()}>
               <Copy size={16} strokeWidth={1.5} aria-hidden />
-              Copy text
+              {uiText("Copy text")}
             </button>
             <span role="status">{copyStatus}</span>
           </div>
@@ -486,12 +487,12 @@ function SheetPreview({ file, bytes }: { file: ArtifactItem; bytes: Uint8Array }
       cancelled = true;
     };
   }, [workbook, visible, sheetIndex]);
-  if (failed) return <NoPreview file={file} reason="This workbook is too large to show here." />;
+  if (failed) return <NoPreview file={file} reason={uiText("This workbook is too large to show here.")} />;
   if (!rows) return <Loading />;
   return (
     <div className="flex min-h-full flex-col">
       {visible.length > 1 ? (
-        <div className="flex shrink-0 gap-1 px-5 pt-4" role="tablist" aria-label="Sheets">
+        <div className="flex shrink-0 gap-1 px-5 pt-4" role="tablist" aria-label={uiText("Sheets")}>
           {visible.map((sheet, index) => (
             <button
               key={sheet.name}

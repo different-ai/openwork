@@ -15,6 +15,10 @@
       "default": "./src/artifact.ts"
     },
     "./office-visual-preview": "./src/office-visual-preview.tsx",
+    "./ui-text": {
+      "types": "./src/ui-text.ts",
+      "default": "./src/ui-text.ts"
+    },
     "./styles.css": "./src/styles.css"
   },
   "sideEffects": [

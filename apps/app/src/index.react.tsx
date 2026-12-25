@@ -11,6 +11,7 @@ import { getOpenWorkDeployment } from "./app/lib/openwork-deployment";
 import { bootstrapTheme } from "./app/theme";
 import { isDesktopRuntime } from "./app/utils";
 import { initLocale } from "./i18n";
+import { installViewerTranslations } from "./i18n/viewer-text";
 import { getReactQueryClient } from "./react-app/infra/query-client";
 import {
   createDefaultPlatform,
@@ -33,6 +34,7 @@ const startup = Promise.resolve().then(async () => {
   startWebErrorMonitoring();
   bootstrapTheme();
   initLocale();
+  installViewerTranslations();
   startDeepLinkBridge();
   await initializeDenBootstrapConfig();
 

@@ -47,3 +47,5 @@ describe("contentMenuTemplate clipboard writes", () => {
     }
   });
 });
+
+await import("./native-language.test.mjs");

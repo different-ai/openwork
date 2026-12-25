@@ -4,6 +4,7 @@ import { createViewerController, DocViewer, SlideView, useViewerState, type Docu
 import "@p10node/office-engine/styles.css";
 import { ChevronLeft, ChevronRight, Maximize, Minimize, Minus, Plus } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ComponentProps, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { uiText } from "./ui-text";
 
 export function officeSource(bytes: ArrayBuffer, filename: string) {
   const extension = /\.(docx|xlsx|pptx|potx)$/i.exec(filename)?.[1].toLowerCase();
@@ -177,35 +178,35 @@ export default function OfficeViewer({ bytes, filename, children, onFailure }: V
 
   const slideHeight = client?.info.pptx && zoom ? client.info.pptx.h * zoom.effective : 0;
   const unit = source?.kind === "pptx" ? "slide" : "page";
-  const expand = fullscreen ? "Exit fullscreen" : "Enter fullscreen";
+  const expand = fullscreen ? uiText("Exit fullscreen") : uiText("Enter fullscreen");
   return (
     <div className="oa-office-viewer" ref={root} onKeyDown={navigate}>
       <div className="oa-office-bar">
         {page && page.count > 0 && (
-          <div role="group" aria-label={`${unit === "slide" ? "Slide" : "Page"} navigation`}>
-            <Button aria-label={`Previous ${unit}`} disabled={page.current <= 1} onClick={() => controller.gotoPage(page.current - 1)}><ChevronLeft /></Button>
+          <div role="group" aria-label={uiText(unit === "slide" ? "Slide navigation" : "Page navigation")}>
+            <Button aria-label={uiText(unit === "slide" ? "Previous slide" : "Previous page")} disabled={page.current <= 1} onClick={() => controller.gotoPage(page.current - 1)}><ChevronLeft /></Button>
             <span aria-live="polite">{page.current} / {page.count}</span>
-            <Button aria-label={`Next ${unit}`} disabled={page.current >= page.count} onClick={() => controller.gotoPage(page.current + 1)}><ChevronRight /></Button>
+            <Button aria-label={uiText(unit === "slide" ? "Next slide" : "Next page")} disabled={page.current >= page.count} onClick={() => controller.gotoPage(page.current + 1)}><ChevronRight /></Button>
           </div>
         )}
         {sheet && (
-          <div role="group" aria-label="Spreadsheet zoom">
-            <Button aria-label="Zoom out" title="Zoom out (−)" disabled={percent <= 50} onClick={() => changeZoom(-1)}><Minus /></Button>
-            <Button aria-label={`Reset zoom, currently ${percent}%`} title="Reset zoom (0)" onClick={() => changeZoom(0)}>{percent}%</Button>
-            <Button aria-label="Zoom in" title="Zoom in (+)" disabled={percent >= 200} onClick={() => changeZoom(1)}><Plus /></Button>
+          <div role="group" aria-label={uiText("Spreadsheet zoom")}>
+            <Button aria-label={uiText("Zoom out")} title={uiText("Zoom out (−)")} disabled={percent <= 50} onClick={() => changeZoom(-1)}><Minus /></Button>
+            <Button aria-label={uiText("Reset zoom, currently {percent}%", { percent })} title={uiText("Reset zoom (0)")} onClick={() => changeZoom(0)}>{percent}%</Button>
+            <Button aria-label={uiText("Zoom in")} title={uiText("Zoom in (+)")} disabled={percent >= 200} onClick={() => changeZoom(1)}><Plus /></Button>
           </div>
         )}
         {children}
         {document.fullscreenEnabled && (
           <Button aria-label={expand} title={expand} onClick={toggleFullscreen}>{fullscreen ? <Minimize /> : <Maximize />}</Button>
         )}
-        {fullscreenError && <span role="status">Fullscreen unavailable</span>}
+        {fullscreenError && <span role="status">{uiText("Fullscreen unavailable")}</span>}
       </div>
       <div
         className="oa-office-canvas"
         style={slideHeight > 0 ? { maxHeight: Math.floor(3 * slideHeight) + 40, marginBlock: "auto" } : undefined}
         role="region"
-        aria-label="Document preview"
+        aria-label={uiText("Document preview")}
         tabIndex={sheet ? undefined : 0}
         {...pointerEvents}
         aria-busy={!client}
@@ -226,11 +227,11 @@ export default function OfficeViewer({ bytes, filename, children, onFailure }: V
         )}
       </div>
       {client && slides > 0 && (
-        <nav className="oa-office-strip" aria-label="Slide thumbnails">
+        <nav className="oa-office-strip" aria-label={uiText("Slide thumbnails")}>
           {Array.from({ length: slides }, (_, offset) => first + offset).map((number) => (
             <Button
               key={number}
-              aria-label={`Go to slide ${number}`}
+              aria-label={uiText("Go to slide {number}", { number })}
               aria-current={page?.current === number ? "page" : undefined}
               onClick={() => controller.gotoPage(number)}
             >
