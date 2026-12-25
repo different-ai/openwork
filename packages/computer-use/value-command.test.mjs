@@ -1,5 +1,6 @@
 // The runner behind `fill_from`: what counts as a command a card can show, and what comes back from one.
 import assert from "node:assert/strict";
+import { parse } from "node:path";
 import { test } from "node:test";
 import { runValueCommand, showValueCommand, validUnlockValue, validValueAsk, validValueCommand, validValueUnlock } from "./value-command.mjs";
 
@@ -68,9 +69,10 @@ test("arguments reach the program as they are: no shell reads them", async () =>
 });
 
 test("the command gets the environment and folder it is given, and no input", async () => {
+  const root = parse(process.cwd()).root;
   const result = await runValueCommand(node("process.stdin.on('data', () => {}).on('end', () => process.stdout.write(process.env.MADE_UP + ':' + process.cwd()))"),
-    { env: { MADE_UP: "from-env" }, cwd: "/" });
-  assert.deepEqual(result, { ok: true, value: "from-env:/" });
+    { env: { MADE_UP: "from-env" }, cwd: root });
+  assert.deepEqual(result, { ok: true, value: `from-env:${root}` });
 });
 
 test("a failed command reports its exit code and the first line of its errors, never its output", async () => {

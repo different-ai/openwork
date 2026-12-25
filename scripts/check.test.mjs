@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { parallelSlots } from "./parallel-slots.mjs";
 import { CHECKS, runChecks, selectChecks, skipReason } from "./check.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -138,6 +139,9 @@ test("a check whose tool is absent is skipped, not failed", () => {
   assert.equal(skipReason(features, { has: () => true }), null);
 });
 
+const gigabytes = (count) => count * 1024 ** 3;
+const roomFor = (slots) => ({ slots, memory: () => gigabytes(8) });
+
 test("timing-sensitive checks finish before the other checks start", async () => {
   const events = [];
   const start = async ({ name }) => {
@@ -147,8 +151,40 @@ test("timing-sensitive checks finish before the other checks start", async () =>
     return name;
   };
   const checks = [{ name: "a" }, { name: "timed", timingSensitive: true }, { name: "b" }];
-  assert.deepEqual(await runChecks(checks, start), ["timed", "a", "b"]);
+  assert.deepEqual(await runChecks(checks, start, roomFor(2)), ["timed", "a", "b"]);
   assert.deepEqual(events, ["start timed", "end timed", "start a", "start b", "end a", "end b"]);
+});
+
+test("no more checks run at once than the computer has room for", async () => {
+  let running = 0;
+  let most = 0;
+  const start = async ({ name }) => {
+    most = Math.max(most, ++running);
+    await new Promise((done) => setImmediate(done));
+    running -= 1;
+    return name;
+  };
+  const checks = Array.from({ length: 7 }, (_, index) => ({ name: `check-${index}` }));
+  assert.deepEqual(await runChecks(checks, start, roomFor(3)), checks.map(({ name }) => name));
+  assert.equal(most, 3);
+  assert.equal(parallelSlots({ cores: 32, memory: gigabytes(6) }), 4);
+  assert.equal(parallelSlots({ cores: 4, memory: gigabytes(14) }), 4);
+  assert.equal(parallelSlots({ cores: 8, memory: gigabytes(1) }), 1);
+});
+
+test("while memory is short, checks run one by one instead of not at all", async () => {
+  let running = 0;
+  let most = 0;
+  const start = async ({ name }) => {
+    most = Math.max(most, ++running);
+    await new Promise((done) => setTimeout(done, 5));
+    running -= 1;
+    return name;
+  };
+  const checks = Array.from({ length: 4 }, (_, index) => ({ name: `check-${index}` }));
+  const limits = { slots: 3, memory: () => gigabytes(1), pollMs: 1 };
+  assert.deepEqual(await runChecks(checks, start, limits), checks.map(({ name }) => name));
+  assert.equal(most, 1);
 });
 
 test("an unknown check name is an error that lists the known ones", () => {

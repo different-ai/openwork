@@ -7,6 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { isPrivateToCaller } from "../../../packages/world/src/private-path.ts";
 import { computerDiagnosticVocabulary, createComputerDiagnostics } from "./computer-diagnostics.mjs";
 import { code, count, createDiagnosticLog, flag, oneOf } from "./diagnostic-log.mjs";
 
@@ -22,7 +23,7 @@ function folder(t) {
 const lines = (file) => readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
 const withoutClock = (records) => records.map(({ at, pid, ...rest }) => rest);
 
-test("a record is written whole, with numbers, booleans and fixed labels only", (t) => {
+test("a record is written whole, with numbers, booleans and fixed labels only", async (t) => {
   const directory = folder(t);
   const log = createDiagnosticLog({
     directory, fileName: "sample.log",
@@ -33,7 +34,7 @@ test("a record is written whole, with numbers, booleans and fixed labels only", 
   assert.deepEqual(lines(log.filePath), [
     { at: "2026-01-02T03:04:05.000Z", pid: process.pid, event: "step.done", ms: 12, ok: true, kind: "open", why: "stale_observation" },
   ]);
-  assert.equal(statSync(log.filePath).mode & 0o777, 0o600, "only this account reads the file");
+  assert.equal(await isPrivateToCaller(log.filePath, 0o600), true, "only this account reads the file");
 
   const refused = [
     ["step.other", {}],

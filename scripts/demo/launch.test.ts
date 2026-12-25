@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
-import { chmod, lstat, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { chmod, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { promisify } from "node:util";
+import { isPrivateToCaller } from "../../packages/world/src/private-path.ts";
 import { launchDemo, manageDemo } from "../../worlds/lib/demo-launcher.ts";
 import type { DemoProvider } from "../../worlds/lib/demo-launcher.ts";
 import { demoPrivateDir, readSeatControl, writeDemoJson } from "../../worlds/lib/demo-output.ts";
@@ -30,6 +33,11 @@ function fakeProvider() {
     async remove(id) { removed.push(id); },
   };
   return { provider, created, removed };
+}
+
+async function shareWithOthers(path: string, mode: number) {
+  if (process.platform !== "win32") return chmod(path, mode);
+  await promisify(execFile)("icacls", [path, "/grant", "*S-1-5-11:R"]);
 }
 
 async function temp() { return mkdtemp(join(tmpdir(), "openwork-demo-test-")); }
@@ -68,10 +76,10 @@ test("private outputs reject loose permissions, checkout descendants and symlink
   try {
     const dir = await demoPrivateDir(join(root, "private"));
     await writeDemoJson(join(dir, "receipt.json"), { viewer: signed });
-    assert.equal((await lstat(join(dir, "receipt.json"))).mode & 0o777, 0o600);
-    await symlink(dir, join(root, "link"));
+    assert.equal(await isPrivateToCaller(join(dir, "receipt.json"), 0o600), true);
+    await symlink(dir, join(root, "link"), "junction");
     await assert.rejects(demoPrivateDir(join(root, "link")), /not a symlink/);
-    await chmod(dir, 0o755);
+    await shareWithOthers(dir, 0o755);
     await assert.rejects(demoPrivateDir(dir), /0700/);
     await writeFile(join(root, ".git"), "gitdir: fixture");
     await assert.rejects(demoPrivateDir(join(root, "inside-checkout")), /Git checkout/);
@@ -104,7 +112,7 @@ test("three seats journal ownership before create, keep bearer links private, re
     await manageDemo(dir, "down", provider);
     assert.deepEqual([...removed].sort(), [...created].sort());
     assert.ok(!(await readFile(join(dir, "demo/control.json"), "utf8")).includes(signed));
-    await chmod(join(dir, "demo/control.json"), 0o644);
+    await shareWithOthers(join(dir, "demo/control.json"), 0o644);
     await assert.rejects(readSeatControl(join(dir, "demo"), "demo"), /permissions/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
