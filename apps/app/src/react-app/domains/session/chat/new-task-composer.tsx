@@ -338,7 +338,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
   };
 
   const listSkills = workspaceClient && workspaceId
-    ? async (): Promise<SkillCard[]> => {
+    ? async (options?: { waitForConnect?: boolean }): Promise<SkillCard[]> => {
         const pushId = ++skillsConnectPushRef.current;
         const scope = readCloudInventoryScope();
         const cachedConnect = (scope ? readCachedConnectCapabilities(scope) : null) ?? EMPTY_CONNECT_CAPABILITY_INVENTORY;
@@ -352,6 +352,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
           scope: skill.scope,
           origin: "local",
         } satisfies SkillCard));
+        if (options?.waitForConnect) return [...localSkills, ...(await connectPromise).skills];
         void connectPromise.then((connect) => {
           if (skillsConnectPushRef.current !== pushId) return;
           setSkills([...localSkills, ...connect.skills]);
@@ -762,6 +763,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
         selectedId: computerTarget.selectedId,
         onSelect: computerTarget.select,
       } : undefined}
+      draftFocusKey={context?.destination && !context.destination.parent ? context.workspaceId ?? undefined : undefined}
       inlineSuggestions={inCloud || context?.inlineSuggestions}
       contextControl={!inCloud && context?.destination?.workspaceId && context.workspaceOptions ? <NewTaskDestinationMenu
         destination={context.destination}

@@ -1,4 +1,4 @@
-import type { RunnerDesktopView, RunnerLiveEvent } from "@openwork-ee/headless-protocol"
+import { waitForRestart, type RunnerDesktopView, type RunnerLiveEvent } from "@openwork-ee/headless-protocol"
 import {
   createWorkbot,
   createWorkbotSessionWrites,
@@ -141,7 +141,7 @@ export function registerWorkbotRoutes(app: Hono<AppEnv>, input: { config: Config
   const { config, den } = input
   const sent = new Map<string, number[]>()
   const connectors = createConnectorCache((accessToken) => den.connectors(accessToken))
-  const runnerFetch = observedRunnerFetch()
+  const runnerFetch = observedRunnerFetch(reportError, waitForRestart(fetch))
   const sessionWrites = createWorkbotSessionWrites()
 
   const runnerFor = (member: Member) => ({ ...config.runner, owner: workbotOwner(member.den.organization.id, member.den.memberId) })

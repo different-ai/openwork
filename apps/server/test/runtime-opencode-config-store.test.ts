@@ -45,3 +45,25 @@ test("runtime config rows with an out-of-range updated_at are readable and heale
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("the default compaction preference survives config normalization, merging and reopening", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "openwork-auto-compact-"));
+  const previous = process.env.OPENWORK_RUNTIME_DB;
+  process.env.OPENWORK_RUNTIME_DB = join(dir, "runtime.sqlite");
+  try {
+    const { writeGlobalRuntimeOpencodeConfig, readEffectiveRuntimeOpencodeConfig, mergeOpencodeConfigs } =
+      await import("../src/runtime-opencode-config-store.js");
+    const config = { configPath: join(dir, "config.json") } as ServerConfig;
+    for (const auto of [false, true]) {
+      await writeGlobalRuntimeOpencodeConfig(config, current => ({ ...current, compaction: { auto } }));
+      const effective = await readEffectiveRuntimeOpencodeConfig({ ...config }, "ws_1");
+      assert.deepEqual(mergeOpencodeConfigs({}, effective).compaction, { auto });
+      assert.deepEqual(mergeOpencodeConfigs({ compaction: { auto: !auto, buffer: "20%" } }, effective).compaction,
+        { auto: !auto, buffer: "20%" });
+    }
+  } finally {
+    if (previous === undefined) delete process.env.OPENWORK_RUNTIME_DB;
+    else process.env.OPENWORK_RUNTIME_DB = previous;
+    await rm(dir, { recursive: true, force: true });
+  }
+});

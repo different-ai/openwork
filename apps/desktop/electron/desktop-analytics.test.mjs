@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { createResourceMonitor } from "./resource-monitor.mjs";
 import { createDesktopAnalytics, postAnalyticsBatch } from "./desktop-analytics.mjs";
 
 function fixture(t) {
@@ -228,4 +229,88 @@ test("keeps a previously consented early failure offline until consent is confir
   const enterprise = f.launch({ allowed: false, summarizeStartup: () => assert.fail("excluded builds must not summarize") });
   enterprise.startupFailed();
   assert.equal(existsSync(f.file), false);
+});
+
+test("resource sampling starts only on approved configuration and stops on opt-out or exit", (t) => {
+  const f = fixture(t);
+  const calls = [];
+  const resourceMonitor = { configure: id => calls.push(id) };
+  assert.equal(f.start(f.launch({ allowed: false, resourceMonitor })), false);
+  assert.ok(calls.every(id => id === null));
+  calls.length = 0;
+  const analytics = f.launch({ resourceMonitor });
+  assert.deepEqual(calls, []);
+  f.start(analytics);
+  analytics.configure(null, "");
+  f.start(analytics);
+  analytics.close();
+  assert.deepEqual(calls, [f.config.distinctId, null, f.config.distinctId, null]);
+});
+
+function resourceFixture(t, version = "1.2.3") {
+  t.mock.timers.enable({ apis: ["Date", "setInterval"] });
+  const warnings = [], summaries = [];
+  let reads = 0;
+  const renderer = { type: "Tab", cpu: { percentCPUUsage: 55 }, memory: { workingSetSize: 4 * 1024 ** 2 }, name: "private page" };
+  const monitor = createResourceMonitor({
+    version, totalBytes: 8 * 1024 ** 3,
+    read: () => { reads++; return [{ type: "Browser", cpu: { percentCPUUsage: 3 } }, renderer]; },
+    tabCount: () => 18,
+    summary: (properties) => summaries.push(properties),
+    warn: (kind, fingerprint, properties) => warnings.push({ kind, fingerprint, properties }),
+  });
+  return { monitor, renderer, warnings, summaries, reads: () => reads, tick: (n) => { for (let i = 0; i < n; i++) t.mock.timers.tick(30_000); } };
+}
+
+test("sampling follows consent, ignores short spikes and resets after opt-out", (t) => {
+  const f = resourceFixture(t);
+  f.tick(10);
+  assert.equal(f.reads(), 0);
+  f.monitor.configure("install");
+  f.tick(6); // First reading establishes the CPU baseline.
+  assert.deepEqual(f.warnings, []);
+  f.monitor.configure(null);
+  const reads = f.reads();
+  f.tick(32);
+  assert.equal(f.reads(), reads);
+  f.monitor.configure("install");
+  f.tick(5);
+  assert.deepEqual(f.warnings, []);
+  assert.deepEqual(f.summaries, []);
+});
+
+test("distinct installations share one fingerprint per resource and release", (t) => {
+  const f = resourceFixture(t);
+  for (const id of ["one", "two"]) {
+    f.monitor.configure(id);
+    f.tick(7);
+    assert.equal(f.warnings.at(-1).kind, "cpu");
+    f.tick(24);
+    assert.equal(f.warnings.at(-1).kind, "memory");
+  }
+  assert.equal(f.warnings.length, 4);
+  assert.deepEqual(f.warnings[0].fingerprint, ["desktop-resource-pressure", "1.2.3", "cpu"]);
+  assert.deepEqual(f.warnings[0].fingerprint, f.warnings[2].fingerprint);
+  assert.notDeepEqual(f.warnings[0].fingerprint, f.warnings[1].fingerprint);
+  assert.equal(f.summaries.length, 2);
+  assert.deepEqual(f.summaries[0], { peak_cpu_pct: 50, peak_renderer_cpu_pct: 50, peak_working_set_mib: 4096, peak_renderers: 1, peak_browser_tabs: 16 });
+  assert.doesNotMatch(JSON.stringify(f.warnings), /private page|one|two/);
+});
+
+test("sleep interrupts sustained pressure and recovery allows another incident after cooldown", (t) => {
+  const f = resourceFixture(t, "2.0");
+  f.monitor.configure("one");
+  f.tick(5);
+  t.mock.timers.setTime(Date.now() + 120_000);
+  f.tick(3);
+  assert.deepEqual(f.warnings, []);
+  f.tick(6);
+  assert.deepEqual(f.warnings[0].fingerprint, ["desktop-resource-pressure", "2.0", "cpu"]);
+  f.renderer.cpu.percentCPUUsage = 0;
+  f.tick(1);
+  f.renderer.cpu.percentCPUUsage = 55;
+  f.tick(7);
+  assert.equal(f.warnings.filter(w => w.kind === "cpu").length, 1);
+  f.tick(120);
+  assert.equal(f.warnings.filter(w => w.kind === "cpu").length, 2);
 });

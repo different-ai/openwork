@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  filterSlashCommands, getSlashCommandQuery, parseSlashCommandInvocation, slashTriggerAtCaret,
+  filterSlashCommands, getSlashCommandQuery, parseSlashCommandInvocation, pastedSkillToken, slashTriggerAtCaret,
   type ComposerSlashCommandOption,
 } from "../src/react-app/domains/session/surface/composer/slash-command";
 
@@ -39,6 +39,19 @@ describe("composer slash suggestions", () => {
   test("only offers skills away from the very start", () => {
     expect(filterSlashCommands([command, slug], { query: "analy", offset: 0 })).toContain(command);
     expect(filterSlashCommands([command, slug], { query: "analy", offset: 7 })).toEqual([slug]);
+  });
+
+  test("pasted names must identify one exact skill, with no fuzzy matches or command collisions", () => {
+    const skill = {
+      name: "Analytics", trigger: slug.name, path: "", origin: "openwork-connect" as const,
+      connectCapabilityName: "reports:analytics",
+    };
+    expect(pastedSkillToken(slug.name, [slug], [])).toBe("[skill analytics-dashboard]");
+    expect(pastedSkillToken("analytics", [slug], [skill])).toBeNull();
+    expect(pastedSkillToken("unknown", [], [skill])).toBeNull();
+    expect(pastedSkillToken(slug.name, [slug], [skill])).toBeNull();
+    expect(pastedSkillToken(slug.name, [], [skill, { ...skill, connectCapabilityName: "metrics:analytics" }])).toBeNull();
+    expect(pastedSkillToken(slug.name, [{ ...slug, source: "mcp" }], [skill])).toBeNull();
   });
 
   test("leaves legacy suggestions and command parsing unchanged", () => {

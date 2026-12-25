@@ -31,7 +31,7 @@ import {
 import { z } from "zod"
 import { db } from "../db.js"
 import { appLogger } from "../observability/logger.js"
-import type { ExternalMcpMemberContext } from "./external-mcp-client.js"
+import type { ExternalMcpMemberContext } from "./external-mcp-lifecycle.js"
 import {
   externalMcpIdentityBinding,
   isSdkRegisteredOAuthClient,
@@ -266,11 +266,13 @@ export class DenEnterpriseMcpOAuthPersistence implements EnterpriseMcpOAuthPersi
       tokenType: string | null
       refreshToken: string | null
       expiresAt: Date | null
+      credentialHealth: ExternalMcpCredentialHealth | null
     } | null | undefined,
     scope: string | undefined,
   ): EnterpriseMcpOAuthCredential | undefined {
     if (!row?.accessToken) return undefined
     const issuer = oauthIssuer(this.connection.oauthConfiguration)
+    const savedAt = row.credentialHealth?.status === "ready" ? Date.parse(row.credentialHealth.checkedAt) : NaN
     return {
       tokens: {
         access_token: row.accessToken,
@@ -280,6 +282,7 @@ export class DenEnterpriseMcpOAuthPersistence implements EnterpriseMcpOAuthPersi
         ...(issuer ? { issuer } : {}),
       },
       expiresAt: row.expiresAt?.getTime(),
+      savedAt: Number.isFinite(savedAt) ? savedAt : row.updatedAt.getTime(),
       revision: `${row.id}:${row.updatedAt.getTime()}`,
     }
   }
@@ -569,13 +572,14 @@ export class DenEnterpriseMcpOAuthPersistence implements EnterpriseMcpOAuthPersi
               .for("update"))[0]
           : undefined
         const existingValue = this.isPerMember ? account?.pendingCodeVerifier : connection.pendingCodeVerifier
+        const idHash = stateHash(input.id)
+        const now = Date.now()
         const transactions = parsePendingAuthorizations(existingValue)
-          .filter((transaction) => transaction.expiresAt > Date.now() && transaction.idHash !== stateHash(input.id))
-        if (transactions.length >= MAX_PENDING_AUTHORIZATIONS) {
-          throw new Error(`At most ${MAX_PENDING_AUTHORIZATIONS} pending OAuth authorizations are allowed per connection identity.`)
-        }
+          .filter((transaction) => transaction.expiresAt > now && transaction.idHash !== idHash)
+          .sort((a, b) => a.expiresAt - b.expiresAt)
+        transactions.splice(0, transactions.length - MAX_PENDING_AUTHORIZATIONS + 1)
         transactions.push({
-          idHash: stateHash(input.id),
+          idHash,
           revision: randomUUID(),
           codeVerifier: input.codeVerifier,
           expiresAt: input.expiresAt,
@@ -586,7 +590,7 @@ export class DenEnterpriseMcpOAuthPersistence implements EnterpriseMcpOAuthPersi
           if (account) {
             await tx
               .update(ConnectedAccountTable)
-              .set({ pendingCodeVerifier })
+              .set({ pendingCodeVerifier, updatedAt: account.updatedAt })
               .where(eq(ConnectedAccountTable.id, account.id))
           } else {
             await tx.insert(ConnectedAccountTable).values({
@@ -600,7 +604,7 @@ export class DenEnterpriseMcpOAuthPersistence implements EnterpriseMcpOAuthPersi
         } else {
           await tx
             .update(ExternalMcpConnectionTable)
-            .set({ pendingCodeVerifier })
+            .set({ pendingCodeVerifier, updatedAt: connection.updatedAt })
             .where(eq(ExternalMcpConnectionTable.id, connection.id))
         }
         assertCommitActive(input.context)
@@ -756,7 +760,7 @@ export class DenEnterpriseMcpOAuthPersistence implements EnterpriseMcpOAuthPersi
               .update(ConnectedAccountTable)
               .set({
                 accessToken: input.tokens.access_token,
-                refreshToken: input.tokens.refresh_token ?? account.refreshToken ?? null,
+                refreshToken: input.tokens.refresh_token ?? (input.source === "refresh" ? account.refreshToken : null),
                 tokenType: input.tokens.token_type ?? null,
                 ...(input.source === "refresh" && input.tokens.scope === undefined
                   ? {}
@@ -788,7 +792,7 @@ export class DenEnterpriseMcpOAuthPersistence implements EnterpriseMcpOAuthPersi
             .update(ExternalMcpConnectionTable)
             .set({
               accessToken: input.tokens.access_token,
-              refreshToken: input.tokens.refresh_token ?? connection.refreshToken ?? null,
+              refreshToken: input.tokens.refresh_token ?? (input.source === "refresh" ? connection.refreshToken : null),
               tokenType: input.tokens.token_type ?? null,
               ...(input.source === "refresh" && input.tokens.scope === undefined
                 ? {}
@@ -797,7 +801,9 @@ export class DenEnterpriseMcpOAuthPersistence implements EnterpriseMcpOAuthPersi
               pendingCodeVerifier,
               credentialHealth: credentialHealth("ready", null),
               updatedAt,
-              connectedAt: new Date(),
+              ...(input.source === "authorization-code" ? {
+                connectedAt: new Date(Math.max(Date.now(), (connection.connectedAt?.getTime() ?? 0) + 1)),
+              } : {}),
             })
             .where(eq(ExternalMcpConnectionTable.id, connection.id))
         }
@@ -882,7 +888,6 @@ export class DenEnterpriseMcpOAuthPersistence implements EnterpriseMcpOAuthPersi
               expiresAt,
               credentialHealth: credentialHealth("ready", null),
               updatedAt: new Date(Math.max(Date.now(), connection.updatedAt.getTime()) + 1),
-              connectedAt: new Date(),
             })
             .where(eq(ExternalMcpConnectionTable.id, connection.id))
         }
@@ -1024,12 +1029,12 @@ export class DenEnterpriseMcpOAuthPersistence implements EnterpriseMcpOAuthPersi
       if (this.isPerMember && account) {
         await tx
           .update(ConnectedAccountTable)
-          .set({ pendingCodeVerifier })
+          .set({ pendingCodeVerifier, updatedAt: account.updatedAt })
           .where(eq(ConnectedAccountTable.id, account.id))
       } else if (!this.isPerMember) {
         await tx
           .update(ExternalMcpConnectionTable)
-          .set({ pendingCodeVerifier })
+          .set({ pendingCodeVerifier, updatedAt: connection.updatedAt })
           .where(eq(ExternalMcpConnectionTable.id, connection.id))
       }
       assertCommitActive(context)

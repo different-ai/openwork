@@ -1,5 +1,5 @@
 import { sql } from "@openwork-ee/den-db/drizzle"
-import { verifyEmailTransport } from "@openwork/email"
+import { verifyEmailTransport } from "@openwork/email/transport"
 import type { DeploymentServiceReadiness, OrganizationServiceReadiness } from "@openwork/types/den/service-readiness"
 import { Agent, fetch as undiciFetch } from "undici"
 import { db } from "./db.js"

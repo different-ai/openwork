@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto"
 import { and, eq, isNotNull } from "@openwork-ee/den-db/drizzle"
 import { AuthAccountTable, MemberTable } from "@openwork-ee/den-db/schema"
-import { resolveEmailTransport } from "@openwork/email"
+import { resolveEmailTransport } from "@openwork/email/transport"
 import { db } from "./db.js"
 import { env } from "./env.js"
 import { isPlatformAdminUserId } from "./middleware/admin.js"

@@ -82,6 +82,18 @@ This preservation applies only if the database has **not yet run the Super Admin
 
 Invites are tied to the invited email address.
 
+## Reset a member's password (self-hosted without email)
+
+If your self-hosted OpenWork can't send email, an administrator can give someone a one-time link to choose a new password. You need to be a deployment operator who is also an owner or admin of the workspace.
+
+1. Confirm who is asking, using a channel you trust.
+2. In **Members**, open the person's actions and click **Copy password reset link**. Check the email address. OpenWork may ask you to sign in again.
+3. Send the link to that person privately. Anyone who has it can choose the new password.
+
+The link works once and expires after 15 minutes. Using it signs the person out everywhere else.
+
+You won't see this action if email or SSO is set up. It also isn't offered for owners, deployment operators, pending invitations or your own account.
+
 ## SSO just-in-time provisioning
 
 When SSO just-in-time provisioning adds someone to an organization on first sign-in, OpenWork assigns the baseline `Member` role. IdP attributes such as `role`, `groups`, or `admin` are not used to grant OpenWork organization roles.

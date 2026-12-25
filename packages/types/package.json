@@ -162,6 +162,30 @@
       "development": "./src/automation-schedule.ts",
       "default": "./src/automation-schedule.ts"
     },
+    "./automation-run-card": {
+      "types": {
+        "openwork-build": "./dist/types/src/automation-run-card.d.ts",
+        "default": "./src/automation-run-card.ts"
+      },
+      "development": "./src/automation-run-card.ts",
+      "default": "./src/automation-run-card.ts"
+    },
+    "./automation-run-text": {
+      "types": {
+        "openwork-build": "./dist/types/src/automation-run-text.d.ts",
+        "default": "./src/automation-run-text.ts"
+      },
+      "development": "./src/automation-run-text.ts",
+      "default": "./src/automation-run-text.ts"
+    },
+    "./automation-run-groups": {
+      "types": {
+        "openwork-build": "./dist/types/src/automation-run-groups.d.ts",
+        "default": "./src/automation-run-groups.ts"
+      },
+      "development": "./src/automation-run-groups.ts",
+      "default": "./src/automation-run-groups.ts"
+    },
     "./workflows": {
       "types": {
         "openwork-build": "./dist/types/src/workflows.d.ts",

@@ -19,6 +19,7 @@ export type RuntimeOpencodeConfig = {
   default_agent?: string;
   plugin?: string[];
   disabled_providers?: string[];
+  compaction?: { auto: boolean };
   mcp?: Record<string, Record<string, unknown>>;
   permission?: {
     external_directory?: Record<string, unknown>;
@@ -52,6 +53,8 @@ function normalizeRuntimeOpencodeConfig(value: unknown): RuntimeOpencodeConfig {
     ...(managedPrompt ? { managedPrompt } : {}),
     ...(plugin ? { plugin } : {}),
     ...(disabledProviders ? { disabled_providers: disabledProviders } : {}),
+    ...(isRecord(value.compaction) && typeof value.compaction.auto === "boolean"
+      ? { compaction: { auto: value.compaction.auto } } : {}),
     ...(mcp ? { mcp } : {}),
     ...(externalDirectory ? { permission: { external_directory: externalDirectory } } : {}),
     ...(provider ? { provider } : {}),
@@ -300,6 +303,7 @@ export function mergeRuntimeOpencodeConfigLayers(
   };
 
   return normalizeRuntimeOpencodeConfig({
+    ...(base.compaction ? { compaction: base.compaction } : {}),
     ...(base.managedPolicy ? { managedPolicy: base.managedPolicy } : {}),
     ...(base.managedPrompt ? { managedPrompt: base.managedPrompt } : {}),
     ...(base.default_agent || overlay.default_agent ? { default_agent: overlay.default_agent ?? base.default_agent } : {}),
@@ -623,6 +627,10 @@ export function mergeOpencodeConfigs(
   const runtimeProvider = runtimeProviderMap(runtime);
   return {
     ...persisted,
+    ...(runtime.compaction ? { compaction: {
+      ...runtime.compaction,
+      ...(isRecord(persisted.compaction) ? persisted.compaction : {}),
+    } } : {}),
     plugin: [
       ...(Array.isArray(persisted.plugin) ? persisted.plugin.filter((item) => typeof item === "string") : []),
       ...runtimePluginList(runtime),
