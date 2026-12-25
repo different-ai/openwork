@@ -206,18 +206,26 @@ Run `openwork help <group>` (for example `openwork help members` or `openwork he
 
 ## Command reference
 
-<Card title="Notifications" icon="bell" href="/cloud/cli/notify">
-  Send a notification to yourself, selected members, or everyone in your organization.
-</Card>
+<CardGroup cols={2}>
+  <Card title="Notifications" icon="bell" href="/cloud/cli/notify">
+    Send a notification to yourself, selected members, or everyone in your organization.
+  </Card>
+  <Card title="Computers" icon="computer" href="/cloud/cli/computers">
+    Set up cloud computers, choose sizes, and grant shared computers to members or agents.
+  </Card>
+  <Card title="Artifacts" icon="table-columns" href="/cloud/cli/artifacts">
+    List artifacts, deploy one from a source file, share it, and run a Workflow from its Plugin.
+  </Card>
+  <Card title="Listeners" icon="bolt" href="/cloud/cli/listeners">
+    Run an agent or a Cloud Automation each time Stripe, GitHub or another service sends a signed event.
+  </Card>
+</CardGroup>
 
 ## Alpha commands
 
 **Alpha.** These commands are in alpha and available on request. Each is off until OpenWork turns it on for your organization. Expect commands, flags and output to change or be removed without notice.
 
 <CardGroup cols={2}>
-  <Card title="Computers" icon="computer" href="/cloud/cli/computers">
-    Stop cloud computers, choose sizes, and grant shared computers to members or agents.
-  </Card>
   <Card title="Agents" icon="bot" href="/cloud/cli/agents">
     Add or remove a single connector on an agent and route Slack channel mentions to an agent.
   </Card>
@@ -226,12 +234,6 @@ Run `openwork help <group>` (for example `openwork help members` or `openwork he
   </Card>
   <Card title="Managed OpenCode config" icon="sliders" href="/cloud/cli/opencode-config">
     Publish an OpenCode config file, assign it to teams or members, and track desktop apply status.
-  </Card>
-  <Card title="Artifacts" icon="table-columns" href="/cloud/cli/artifacts">
-    List artifacts, deploy one from a source file, share it, and run a Workflow from its Plugin.
-  </Card>
-  <Card title="Listeners" icon="bolt" href="/cloud/cli/listeners">
-    Run an agent or a Cloud Automation each time Stripe, GitHub or another service sends a signed event.
   </Card>
   <Card title="Secrets" icon="key" href="/cloud/cli/secrets">
     Store write-only secrets locked to a type, target and boundary, and allow blind use for teams, people and agents.

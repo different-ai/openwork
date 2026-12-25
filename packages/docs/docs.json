@@ -403,18 +403,18 @@
           {
             "group": "Command reference",
             "pages": [
-              "cloud/cli/notify"
+              "cloud/cli/notify",
+              "cloud/cli/computers",
+              "cloud/cli/artifacts",
+              "cloud/cli/listeners"
             ]
           },
           {
             "group": "Alpha commands",
             "pages": [
-              "cloud/cli/computers",
               "cloud/cli/agents",
               "cloud/cli/organization-map",
               "cloud/cli/opencode-config",
-              "cloud/cli/artifacts",
-              "cloud/cli/listeners",
               "cloud/cli/secrets"
             ]
           }

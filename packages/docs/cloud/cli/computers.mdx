@@ -5,9 +5,9 @@ description: "Stop a cloud computer, choose its size, and grant a shared compute
 keywords: ["CLI", "openwork computers", "cloud computers", "computer sizes", "shared computers", "computers grant", "computers stop"]
 ---
 
-<Warning>
-**Alpha.** These commands are in alpha and are available to customers on request. Each one is off until OpenWork turns it on for your organization. Expect commands, flags and output to change or be removed without notice. To try one, ask your OpenWork contact.
-</Warning>
+<Note>
+These commands are available to every organization on OpenWork Cloud. Self-hosted OpenWork does not have them. `computers stop` is in alpha and is off until OpenWork turns it on for your organization. To try it, ask your OpenWork contact.
+</Note>
 
 The `openwork computers` commands manage the cloud computers OpenWork runs for your organization. Run the CLI and sign in as described in the [CLI overview](/cloud/cli).
 
@@ -15,16 +15,7 @@ The `openwork computers` commands manage the cloud computers OpenWork runs for y
 openwork computers list
 ```
 
-`computers list` and `computers create --everyone` work once admin computer setup is on for the organization. The commands below each need an alpha feature of their own.
-
-| Command | What it does | Ask for |
-| --- | --- | --- |
-| [`computers stop`](#stop) | Stops a running cloud computer | Admin computer stop |
-| [`computers sizes`](#sizes) and `create --size` | Lists the sizes and sets one when creating | Computer sizes |
-| [`computers create --name`](#create-name) | Records a computer that belongs to the organization | Shared computer grants |
-| [`computers grant`](#grant), [`revoke`](#revoke), [`grants`](#grants) | Says who may use a shared computer | Shared computer grants |
-
-A command whose feature is off stops with `feature_disabled` and changes nothing.
+Until `computers stop` is turned on for your organization, it stops with `feature_disabled` and changes nothing. On self-hosted OpenWork, every `computers` command stops that way.
 
 ---
 
@@ -95,7 +86,7 @@ openwork computers create --name data-box --team Data
 | `--team <id-or-name>` | Grant the computer to this team once it is created. A team that does not exist stops the command before anything is created. |
 
 <Note>
-Nobody can open a shared computer yet. The alpha stores the computer and its grants so you can decide who it is for. No machine is started.
+Nobody can open a shared computer yet. OpenWork stores the computer and its grants so you can decide who it is for. No machine is started.
 </Note>
 
 ---
