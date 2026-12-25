@@ -10,6 +10,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { runInSlots } from "./parallel-slots.mjs";
 import { contractDatabaseUnavailable } from "./den-contract-database.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -164,7 +165,7 @@ export const CHECKS = [
   },
   {
     name: "product-analytics",
-    command: ["pnpm", "exec", "tsx", "--test", "packages/product-analytics/src/analytics-task-turns.test.ts"],
+    command: ["pnpm", "--dir", "apps/server", "exec", "tsx", "--test", "../../packages/product-analytics/src/analytics-task-turns.test.ts"],
     fix: "Fix the task-turn or tool-outcome analytics regression; never send tool arguments, output or private tool names.",
   },
   {
@@ -295,9 +296,9 @@ function run(check) {
 }
 
 /** Runs the timing-sensitive checks first, so the load of the others cannot fail them. */
-export async function runChecks(checks, start = run) {
-  const first = await Promise.all(checks.filter((check) => check.timingSensitive).map((check) => start(check)));
-  const rest = await Promise.all(checks.filter((check) => !check.timingSensitive).map((check) => start(check)));
+export async function runChecks(checks, start = run, limits = {}) {
+  const first = await runInSlots(checks.filter((check) => check.timingSensitive), start, limits);
+  const rest = await runInSlots(checks.filter((check) => !check.timingSensitive), start, limits);
   return [...first, ...rest];
 }
 

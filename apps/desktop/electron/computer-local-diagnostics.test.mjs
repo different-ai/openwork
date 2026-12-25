@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,7 +20,7 @@ const withoutClock = (records) => records.map(({ at, pid, ...rest }) => rest);
 
 // Stands in for the native helper: answers the permission check, speaks the
 // seven-tool handshake, and writes its events to stderr when the desktop asks.
-const helper = `#!${process.execPath}
+const helper = `#!/usr/bin/env node
 const say = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
 if (process.argv[2] === "--check") {
   say({ protocolVersion: "openwork.computer-use/1", ok: true, supported: true, accessibility: true, screenRecording: true });
@@ -51,6 +52,10 @@ if (process.argv[2] === "--check") {
 }
 `;
 
+const spawnChild = process.platform === "win32"
+  ? (binary, args, options) => spawn(process.execPath, [binary, ...args], options)
+  : spawn;
+
 test("a computer session leaves its connection, calls and helper events in the log", async (t) => {
   const directory = folder(t);
   const binary = join(directory, "ComputerUse");
@@ -59,7 +64,7 @@ test("a computer session leaves its connection, calls and helper events in the l
   const logs = join(directory, "logs");
   const adapter = createLocalComputerAdapter({
     platform: "darwin", osRelease: "24.0.0", resourcesPath: "", appRoot: directory,
-    fileExists: (candidate) => candidate === binary, diagnosticsDirectory: () => logs,
+    fileExists: (candidate) => candidate === binary, diagnosticsDirectory: () => logs, spawnChild,
   });
   process.env.OPENWORK_COMPUTER_USE_BINARY = binary;
   t.after(() => { delete process.env.OPENWORK_COMPUTER_USE_BINARY; });
@@ -100,7 +105,7 @@ test("without a log folder the helper is not asked for events and its stderr is 
   const binary = join(directory, "ComputerUse");
   writeFileSync(binary, helper);
   chmodSync(binary, 0o755);
-  const adapter = createLocalComputerAdapter({ platform: "darwin", osRelease: "24.0.0", resourcesPath: "", appRoot: directory, fileExists: (candidate) => candidate === binary });
+  const adapter = createLocalComputerAdapter({ platform: "darwin", osRelease: "24.0.0", resourcesPath: "", appRoot: directory, fileExists: (candidate) => candidate === binary, spawnChild });
   process.env.OPENWORK_COMPUTER_USE_BINARY = binary;
   t.after(() => { delete process.env.OPENWORK_COMPUTER_USE_BINARY; });
   const connection = await adapter.connect();

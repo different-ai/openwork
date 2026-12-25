@@ -1,10 +1,11 @@
 import os from "node:os"
+import path from "node:path"
 import { env } from "../../src/env.js"
 import { denApiAppVersion } from "../../src/version.js"
 import { PARSED_ENV_MARKER } from "./parsed-env-marker.js"
 
 const latestDesktopReleaseTag = `v${denApiAppVersion.latestAppVersion}`
-const machineTmpdir = os.tmpdir()
+const tmpdirs = [os.tmpdir(), "/tmp"]
 
 function keepingUndefinedAndNonFiniteVisible(value: unknown): unknown {
   if (value === undefined) return "<undefined>"
@@ -19,7 +20,8 @@ function keepingUndefinedAndNonFiniteVisible(value: unknown): unknown {
 
 function withBuildAndMachineValuesNamed(value: string): string {
   if (value === latestDesktopReleaseTag) return "<latest desktop release tag>"
-  return value.startsWith(machineTmpdir) ? `<tmpdir>${value.slice(machineTmpdir.length)}` : value
+  const tmpdir = tmpdirs.find((directory) => value.startsWith(directory))
+  return tmpdir ? `<tmpdir>${value.slice(tmpdir.length).split(path.sep).join("/")}` : value
 }
 
 process.stdout.write(`${PARSED_ENV_MARKER}${JSON.stringify(keepingUndefinedAndNonFiniteVisible(env))}\n`)

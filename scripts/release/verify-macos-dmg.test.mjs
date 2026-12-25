@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { stringifyManifest } from "./publish-electron-assets.mjs";
@@ -17,11 +17,21 @@ function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), "openwork-verify-dmg-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const calls = join(root, "calls");
-  const environment = { ...process.env, PATH: `${root}:${process.env.PATH}`, CALLS: calls };
+  const environment = { ...process.env, PATH: `${root}${delimiter}${process.env.PATH}`, CALLS: calls };
   function fakeCommand(name, body = "") {
     writeFileSync(join(root, name), `#!/bin/sh\nprintf '%s\\n' "$@" >> "$CALLS"\n${body}\n`, { mode: 0o755 });
   }
-  return { root, calls, environment, fakeCommand };
+  function fakeProgram(name) {
+    if (process.platform !== "win32") return fakeCommand(name);
+    const recorder = join(root, "recorder.cjs");
+    writeFileSync(recorder, `if (require("node:path").basename(process.execPath) === ${JSON.stringify(`${name}.exe`)}) {
+      require("node:fs").appendFileSync(process.env.CALLS, process.argv.slice(1).join("\\n") + "\\n");
+      process.exit(0);
+    }`);
+    copyFileSync(process.execPath, join(root, `${name}.exe`));
+    environment.NODE_OPTIONS = `--require ${JSON.stringify(recorder)}`;
+  }
+  return { root, calls, environment, fakeCommand, fakeProgram };
 }
 
 function dmgEntry(path) {
@@ -42,7 +52,7 @@ for (const [name, change, rejection] of [
     const { root, calls, environment, fakeCommand } = fixture(t);
     fakeCommand("xcrun");
     fakeCommand("spctl");
-    const dmgPath = join(root, "installer with spaces.dmg");
+    const dmgPath = `${root}/installer with spaces.dmg`;
     const files = [dmgEntry(dmgPath), { url: "updater.zip", size: 1, sha512: "unrelated" }];
     if (change) {
       change(files);
@@ -74,8 +84,8 @@ test("macOS release verifier propagates Gatekeeper rejection even with matching 
 });
 
 test("stable publish verifies every serialized macOS feed before uploading any manifest", (t) => {
-  const { root, calls, environment, fakeCommand } = fixture(t);
-  fakeCommand("gh");
+  const { root, calls, environment, fakeProgram } = fixture(t);
+  fakeProgram("gh");
   const dist = join(root, "electron-dist");
   const dmgs = join(root, "draft-dmgs");
   mkdirSync(dist);
