@@ -102,14 +102,23 @@
             ]
           },
           {
+            "group": "Work in chat",
+            "pages": [
+              "start-here/do-work-with-it/workflows",
+              "start-here/do-work-with-it/side-chats",
+              "start-here/do-work-with-it/dictate-messages",
+              "start-here/do-work-with-it/keyboard-shortcuts",
+              "start-here/do-work-with-it/cross-chat-memory"
+            ]
+          },
+          {
             "group": "Do work with it",
             "pages": [
               "start-here/do-work-with-it/control-the-browser",
               "start-here/do-work-with-it/use-desktop-apps",
-              "start-here/do-work-with-it/cross-chat-memory",
-              "start-here/do-work-with-it/work-with-excel-workbooks",
-              "start-here/do-work-with-it/workflows",
-              "start-here/do-work-with-it/automations"
+              "start-here/do-work-with-it/use-your-other-computers",
+              "start-here/do-work-with-it/automations",
+              "start-here/do-work-with-it/work-with-excel-workbooks"
             ]
           },
           {
@@ -210,22 +219,34 @@
               "ai-gateway/overview",
               "ai-gateway/openwork-models",
               "ai-gateway/users-and-teams",
+              "ai-gateway/auto-model-routing",
+              "ai-gateway/how-requests-flow",
+              "ai-gateway/compare-litellm-bifrost"
+            ]
+          },
+          {
+            "group": "Use it in other tools",
+            "pages": [
               "ai-gateway/third-party-tools",
               "ai-gateway/cursor",
               "ai-gateway/claude-code",
               "ai-gateway/claude-desktop",
               "ai-gateway/codex",
-              "ai-gateway/codex-desktop",
+              "ai-gateway/codex-desktop"
+            ]
+          },
+          {
+            "group": "Connect a provider",
+            "pages": [
               "ai-gateway/provider-support",
-              "ai-gateway/compare-litellm-bifrost",
-              "ai-gateway/litellm",
-              "ai-gateway/truefoundry",
-              "ai-gateway/truefoundry-too-many-tokens",
-              "ai-gateway/how-requests-flow",
-              "ai-gateway/auto-model-routing",
               "ai-gateway/google-agent-platform",
               "ai-gateway/amazon-bedrock",
-              "ai-gateway/microsoft-foundry"
+              "cloud/security-controls/bedrock-guardrails",
+              "ai-gateway/microsoft-foundry",
+              "ai-gateway/litellm",
+              "ai-gateway/litellm-company-sso",
+              "ai-gateway/truefoundry",
+              "ai-gateway/truefoundry-too-many-tokens"
             ]
           },
           {
