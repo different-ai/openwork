@@ -91,6 +91,21 @@ const SPANISH_TEXT = {
   "While debugging is on, other programs on this computer can inspect and control {name}, including your signed-in account. Turn it on only when you are working with someone you trust to look into a problem. It turns off when you quit {name} or choose Help > Restart without Debugging.": "Mientras la depuración está activada, otros programas de esta computadora pueden inspeccionar y controlar {name}, incluida la cuenta con la que iniciaste sesión. Actívala solo cuando trabajes con alguien de confianza para revisar un problema. Se desactiva al salir de {name} o al elegir Ayuda > Reiniciar sin depuración.",
   "The launcher will use this AppImage in its current location:": "El lanzador usará esta AppImage en su ubicación actual:",
   "If you move or update it later, OpenWork repairs the launcher automatically. You can change or remove this in Settings → Preferences → AppImage desktop integration.": "Si la mueves o la actualizas más adelante, OpenWork repara el lanzador automáticamente. Puedes cambiarlo o quitarlo en Configuración → Preferencias → Integración de AppImage con el escritorio.",
+  "Phone connected": "Teléfono conectado",
+  "Keep your phone near this computer": "Mantén el teléfono cerca de esta computadora",
+  "Continue on your phone": "Continúa en tu teléfono",
+  "Bluetooth is off": "El Bluetooth está desactivado",
+  "Turn on Bluetooth on this computer to use your phone": "Activa el Bluetooth de esta computadora para usar tu teléfono",
+  "OpenWork can't use Bluetooth": "OpenWork no puede usar el Bluetooth",
+  "Allow it in System Settings, Privacy & Security, Bluetooth": "Permítelo en Configuración del Sistema, Privacidad y seguridad, Bluetooth",
+  "Scan with your phone's camera": "Escanea con la cámara de tu teléfono",
+  "Save a passkey for {site} on your phone": "Guarda una llave de acceso para {site} en tu teléfono",
+  "Sign in to {site} with your phone": "Inicia sesión en {site} con tu teléfono",
+  "Requested by {site}": "Solicitado por {site}",
+  "Inside a page from {site}": "Dentro de una página de {site}",
+  "Use your phone": "Usa tu teléfono",
+  "QR code for saving a passkey on your phone": "Código QR para guardar una llave de acceso en tu teléfono",
+  "QR code for signing in with your phone": "Código QR para iniciar sesión con tu teléfono",
 };
 
 const SPANISH_ROLES = {
@@ -131,6 +146,10 @@ function fill(text, params) {
 
 export function setNativeLanguage(next) {
   language = Object.hasOwn(TEXT, next) ? next : "en";
+}
+
+export function nativeLanguage() {
+  return language;
 }
 
 export function nativeText(text, params = {}) {

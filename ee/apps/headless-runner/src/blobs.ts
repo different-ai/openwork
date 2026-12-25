@@ -1,5 +1,6 @@
 import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { dirname, join, resolve, sep } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import { AwsClient } from "aws4fetch"
 
 export type BlobStore = {
@@ -76,6 +77,8 @@ export type S3Options = {
 }
 
 const S3_TIMEOUT_MS = 120_000
+const S3_GET_ATTEMPTS = 3
+const RETRYABLE_GET_STATUS = new Set([408, 429, 500, 502, 503, 504])
 
 export function s3BlobStore(options: S3Options): BlobStore {
   const client = new AwsClient({
@@ -90,13 +93,13 @@ export function s3BlobStore(options: S3Options): BlobStore {
     if (options.forcePathStyle) return `${base.origin}/${encodeURIComponent(options.bucket)}/${path}`
     return `${base.protocol}//${options.bucket}.${base.host}/${path}`
   }
-  const send = async (method: string, key: string, init: { body?: Uint8Array<ArrayBuffer>; contentType?: string; headers?: Record<string, string> } = {}) => {
+  const send = async (method: string, key: string, init: { body?: Uint8Array<ArrayBuffer>; contentType?: string; headers?: Record<string, string>; signal?: AbortSignal } = {}) => {
     const request = await client.sign(urlOf(key), {
       method,
       ...(init.body ? { body: init.body } : {}),
       headers: { ...init.headers, ...(init.contentType ? { "content-type": init.contentType } : {}) },
     })
-    return (options.fetch ?? fetch)(request, { signal: AbortSignal.timeout(S3_TIMEOUT_MS) })
+    return (options.fetch ?? fetch)(request, { signal: init.signal ?? AbortSignal.timeout(S3_TIMEOUT_MS) })
   }
   const fail = async (action: string, response: Response) => {
     const detail = (await response.text().catch(() => "")).slice(0, 300)
@@ -110,7 +113,14 @@ export function s3BlobStore(options: S3Options): BlobStore {
       await response.body?.cancel()
     },
     async get(key) {
-      const response = await send("GET", key)
+      const signal = AbortSignal.timeout(S3_TIMEOUT_MS)
+      let response = await send("GET", key, { signal })
+      for (let attempt = 1; attempt < S3_GET_ATTEMPTS && RETRYABLE_GET_STATUS.has(response.status); attempt++) {
+        await response.body?.cancel()
+        const backoff = 50 * 2 ** (attempt - 1)
+        await delay(backoff * (1 + Math.random()), undefined, { signal })
+        response = await send("GET", key, { signal })
+      }
       if (response.status === 404) {
         await response.body?.cancel()
         return null

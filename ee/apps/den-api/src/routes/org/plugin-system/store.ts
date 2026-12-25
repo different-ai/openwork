@@ -116,7 +116,7 @@ import {
   listExternalMcpConnections,
   replaceExternalMcpConnectionAccessForPluginBinding,
 } from "../../../capability-sources/external-mcp-connections.js"
-import { connectExternalMcp } from "../../../capability-sources/external-mcp-client-runtime.js"
+import { connectExternalMcp } from "../../../capability-sources/enterprise-mcp-client-adapter.js"
 import {
   externalMcpDiagnosticForLog,
   externalMcpDiagnosticForResponse,

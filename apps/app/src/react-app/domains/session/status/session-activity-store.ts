@@ -36,6 +36,7 @@ type SessionActivityRecord = {
   errorActive: boolean;
   errorMessage: string | null;
   compacting: boolean;
+  compactionOutcome?: "completed" | "failed";
   waitingPermissionIds: string[];
   waitingQuestionIds: string[];
   waits: WaitInterval[];
@@ -84,7 +85,7 @@ type SessionActivityStore = {
   replaceWaitingRequests: (workspaceId: string, sessionId: string, kind: "permission" | "question", requestIds: string[]) => void;
   setError: (workspaceId: string, sessionId: string, message?: string) => void;
   clearError: (workspaceId: string, sessionId: string) => void;
-  setCompacting: (workspaceId: string, sessionId: string, compacting: boolean) => void;
+  setCompacting: (workspaceId: string, sessionId: string, compacting: boolean, outcome?: SessionActivityRecord["compactionOutcome"]) => void;
   removeSession: (workspaceId: string, sessionId: string) => void;
 };
 
@@ -210,6 +211,7 @@ function sameActivityRecord(
     && current.errorActive === next.errorActive
     && current.errorMessage === next.errorMessage
     && current.compacting === next.compacting
+    && current.compactionOutcome === next.compactionOutcome
     && sameStrings(current.waitingPermissionIds, next.waitingPermissionIds)
     && sameStrings(current.waitingQuestionIds, next.waitingQuestionIds)
     && current.waits === next.waits
@@ -543,13 +545,14 @@ export const useSessionActivityStore = create<SessionActivityStore>((set, get) =
       errorMessage: null,
     })));
   },
-  setCompacting: (workspaceId, sessionId, compacting) => {
+  setCompacting: (workspaceId, sessionId, compacting, outcome) => {
     const workspace = workspaceId.trim();
     const session = sessionId.trim();
     if (!workspace || !session) return;
     set((state) => updateRecord(state, workspace, session, (record) => ({
       ...record,
       compacting,
+      compactionOutcome: outcome,
       errorActive: compacting ? false : record.errorActive,
       errorMessage: compacting ? null : record.errorMessage,
     })));

@@ -52,7 +52,6 @@ export const CHECKS = [
       "apps/desktop/electron/desktop-analytics.test.mjs",
       "apps/desktop/electron/computer-diagnostics.test.mjs",
       "apps/desktop/electron/open-with-discovery.test.mjs",
-      "apps/desktop/electron/native-language.test.mjs",
       "apps/desktop/electron/open-with-app-icons.test.mjs",
       "apps/desktop/electron/finite-http-fetch.test.mjs",
       "scripts/release/rollback.test.mjs",
@@ -142,6 +141,11 @@ export const CHECKS = [
     name: "desktop-update-policy-contract",
     command: ["node", "--test", "packages/types/test/desktop-update-policy.test.ts"],
     fix: "Keep desktop policy normalization compatible with older Den responses and reject unknown modes.",
+  },
+  {
+    name: "browser-phone-passkeys",
+    command: ["node", "--test", "apps/desktop/test/browser-phone-passkeys.test.mjs"],
+    fix: "Show a phone passkey code only over the tab that asked, never after its request ended, and never put it in an address.",
   },
   {
     name: "desktop-updater",

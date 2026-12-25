@@ -1,6 +1,6 @@
+import { createRequire } from "node:module"
 import { parse } from "acorn"
 import { Cause, Effect, Exit, Fiber, Scope, Semaphore } from "effect"
-import { DiagnosticCategory, ModuleKind, ScriptTarget, flattenDiagnosticMessageText, transpileModule } from "typescript"
 import {
   copyIn,
   copyOut,
@@ -114,19 +114,22 @@ import {
   SandboxURLSearchParams,
 } from "../values.js"
 
+const require = createRequire(import.meta.url)
+
 const parseProgram = (code: string): ProgramNode => {
-  const transpiled = transpileModule(`async function __codemode__() {\n${code}\n}`, {
+  const ts: typeof import("typescript") = require("typescript")
+  const transpiled = ts.transpileModule(`async function __codemode__() {\n${code}\n}`, {
     reportDiagnostics: true,
     compilerOptions: {
-      target: ScriptTarget.ESNext,
-      module: ModuleKind.ESNext,
+      target: ts.ScriptTarget.ESNext,
+      module: ts.ModuleKind.ESNext,
     },
   })
-  const diagnostic = transpiled.diagnostics?.find((item) => item.category === DiagnosticCategory.Error)
+  const diagnostic = transpiled.diagnostics?.find((item) => item.category === ts.DiagnosticCategory.Error)
 
   if (diagnostic) {
     throw new InterpreterRuntimeError(
-      `Failed to parse TypeScript: ${flattenDiagnosticMessageText(diagnostic.messageText, "\n")}`,
+      `Failed to parse TypeScript: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")}`,
       undefined,
       "ParseError",
     )

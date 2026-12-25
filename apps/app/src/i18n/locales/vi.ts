@@ -413,7 +413,7 @@ export default {
   "settings.appearance_hint": "Theo hệ thống hoặc buộc chế độ sáng/tối.",
   "settings.audit_log_title": "Nhật ký kiểm toán",
   "settings.auto_compact": "Thu gọn ngữ cảnh tự động",
-  "settings.auto_compact_desc": "Kiểm soát thu gọn ngữ cảnh tự động của OpenCode cho workspace này. Tải lại engine sau khi thay đổi.",
+  "settings.auto_compact_desc": "Tự động tóm tắt tin nhắn cũ khi ngữ cảnh gần đầy. Đây là mặc định cho mọi không gian làm việc. Tải lại engine sau khi thay đổi.",
   "settings.auto_update_desc": "Tự động tải bản cập nhật (hỏi trước khi",
   "settings.auto_update_title": "Tự động cập nhật",
   "settings.background_checks_desc": "OpenWork luôn kiểm tra khi khởi động. Cũng kiểm tra một lần",

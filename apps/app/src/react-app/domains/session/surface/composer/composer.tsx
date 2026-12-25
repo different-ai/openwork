@@ -5,6 +5,7 @@ import { flushSync } from "react-dom";
 import type { Agent } from "@opencode-ai/sdk/v2/client";
 import type { PickerComputer } from "@openwork/types/computer-picker";
 import { Check, ChevronDown, FileText, RefreshCw, Terminal, Zap } from "lucide-react";
+import { isSelectedPrompt, promptEditorSelector, requestPromptFocus } from "./prompt-focus";
 import { ComposerFrame } from "./composer-frame";
 import { ComposerSendButton } from "./composer-send-button";
 import fuzzysort from "fuzzysort";
@@ -38,6 +39,8 @@ import {
   connectSkillSlashCommandOptions,
   filterSlashCommands,
   getSlashCommandQuery,
+  parseSlashCommandInvocation,
+  pastedSkillToken,
   skillSlashCommandName,
   type ComposerSlashCommandOption,
   type SlashTrigger,
@@ -112,6 +115,7 @@ type ComposerProps = CloudCatalogControls & {
   steering: boolean;
   followUpDefault?: "queue" | "steer";
   answeringQuestion?: boolean;
+  questionPlaceholder?: string;
   submissionPreparing: boolean;
   submissionPreparingLabel?: string;
   queuedCount: number;
@@ -130,6 +134,7 @@ type ComposerProps = CloudCatalogControls & {
   selectedModel: ModelRef;
   modelOptions?: readonly ModelOption[];
   sessionId?: string;
+  draftFocusKey?: string;
   openWorkModelsEntitled?: boolean;
   openWorkModelsSyncing?: boolean;
   onRefreshOrganizationModels?: () => void | Promise<void>;
@@ -153,7 +158,7 @@ type ComposerProps = CloudCatalogControls & {
   onSelectAgent: (agent: string | null) => void;
   listCommands: () => Promise<SlashCommandOption[]>;
   inlineSuggestions?: boolean;
-  listSkills?: () => Promise<SkillCard[]>;
+  listSkills?: (options?: { waitForConnect?: boolean }) => Promise<SkillCard[]>;
   skills?: SkillCard[];
   listMcp?: () => Promise<{ servers: McpServerEntry[]; statuses: McpStatusMap; status: string | null }>;
   mcpServers?: McpServerEntry[];
@@ -190,16 +195,6 @@ type ComposerProps = CloudCatalogControls & {
 const FLUSH_PROMPT_EVENT = "openwork:flushPromptDraft";
 const FOCUS_PROMPT_EVENT = "openwork:focusPrompt";
 
-function hasOpenDialog() {
-  return [...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"]')]
-    .some((element) => element.getClientRects().length > 0 && !element.hasAttribute("data-closed")
-      && element.getAttribute("data-state") !== "closed");
-}
-
-function isTextEntry(element: HTMLElement) {
-  return element.isContentEditable || element.tagName === "TEXTAREA" || element.tagName === "SELECT"
-    || (element instanceof HTMLInputElement && !["button", "checkbox", "radio", "submit", "reset", "range", "color", "file"].includes(element.type));
-}
 let lastFocusedComposerRoot: HTMLElement | null = null;
 const DEFAULT_AGENT_NAME = "openwork";
 
@@ -284,6 +279,8 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const [pluginsLoading, setPluginsLoading] = useState(false);
   const inlineSuggestions = props.inlineSuggestions === true;
   const [legacySlashOpen, setSlashOpen] = useState(false);
+  const [pastedSlash, setPastedSlash] = useState<string | null>(null);
+  const pendingSkill = useRef<Promise<string | null> | null>(null);
   const slashTriggerRef = useRef<SlashTrigger | null>(null);
   const [activeSlashTrigger, setActiveSlashTrigger] = useState<SlashTrigger | null>(null);
   const [slashDismissedAt, setSlashDismissedAt] = useState<number | null>(null);
@@ -353,16 +350,17 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     messages: localizedDictationMessages,
     ...speechDictation,
   });
-  const voiceSubmissionPending = useRef(false);
+  const submissionPending = useRef(false);
   const [dictationSubmitting, setDictationSubmitting] = useState(false);
-  const prepareVoiceSubmission = async () => {
-    if (voiceSubmissionPending.current) return null;
+  const prepareSubmission = async () => {
+    if (submissionPending.current) return null;
     if (dictation.holdActive) return null;
     if (dictation.localRecording && dictation.state === "starting") return null;
-    const scope = latestProps.current.sessionId;
-    voiceSubmissionPending.current = true;
+    const { sessionId: scope, draft } = latestProps.current;
+    submissionPending.current = true;
     if (dictation.localRecording) setDictationSubmitting(true);
     try {
+      if (pendingSkill.current && (await pendingSkill.current) !== draft) return null;
       const text = dictation.localRecording ? await dictation.finish() : dictation.commit();
       const current = latestProps.current;
       if (text === null || current.sessionId !== scope) return null;
@@ -372,7 +370,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       }
       return latestProps.current;
     } finally {
-      voiceSubmissionPending.current = false;
+      submissionPending.current = false;
       if (dictation.localRecording) setDictationSubmitting(false);
     }
   };
@@ -445,7 +443,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     const firstSubmit = Boolean(before.draft.trim() || before.attachments.length);
     if (firstSubmit) attemptFirstSubmit();
     if (dictation.holdActive) return;
-    const current = await prepareVoiceSubmission();
+    const current = await prepareSubmission();
     if (!current) return;
     const action = resolveComposerSubmit({
       hasContent: current.draft.trim().length > 0 || current.attachments.length > 0,
@@ -471,7 +469,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
 
   const showStop = props.busy && !props.editing;
 
-  const slashCommandQuery = inlineSuggestions ? null : getSlashCommandQuery(props.draft);
+  const slashCommandQuery = inlineSuggestions || pastedSlash ? null : getSlashCommandQuery(props.draft);
   const slashOpenNext = slashCommandQuery !== null;
   const slashQuery = slashCommandQuery ?? "";
   const mentionOpenNext = activeMentionQuery !== null;
@@ -513,7 +511,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     setActiveSlashTrigger(next);
     setSlashDismissedAt((offset) => offset === next?.offset ? offset : null);
   }, []);
-  const slashTrigger = inlineSuggestions && !mentionIsLatest && activeSlashTrigger?.offset !== slashDismissedAt ? activeSlashTrigger : null;
+  const slashTrigger = inlineSuggestions && !pastedSlash && !mentionIsLatest && activeSlashTrigger?.offset !== slashDismissedAt ? activeSlashTrigger : null;
   const slashActive = inlineSuggestions ? slashTrigger !== null : legacySlashOpen;
   const dismissSlashMenu = () => {
     if (inlineSuggestions) setSlashDismissedAt(activeSlashTrigger?.offset ?? null);
@@ -624,6 +622,38 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     skillsRequestRef.current = request;
     return request;
   }, []);
+
+  const handleEditorChange = (value: string, pastedAtStart: boolean) => {
+    if (value.trim()) startFirstTask("typed");
+    dictation.edit(value);
+    if (!pastedAtStart && !pendingSkill.current) return;
+    const name = parseSlashCommandInvocation(value)?.name;
+    if (!pastedAtStart && name === pastedSlash) return;
+    pendingSkill.current = null;
+    setPastedSlash(pastedAtStart && name ? name : null);
+    if (!pastedAtStart || !name) return;
+
+    const lookup = loadCommands().then(async (commands) => {
+      if (commands.some((item) => item.name === name && item.source !== "skill")) return null;
+      const skills = await props.listSkills?.({ waitForConnect: true }) ?? props.skills ?? [];
+      return pastedSkillToken(name, commands, skills);
+    }).catch(() => null);
+    const pending = lookup.then((token) => {
+      if (pendingSkill.current !== pending || !rootRef.current) return null;
+      const latest = latestProps.current;
+      pendingSkill.current = null;
+      setPastedSlash(null);
+      if (latest.sessionId !== props.sessionId || latest.draftScopeKey !== props.draftScopeKey ||
+          latest.cloudModelCatalog !== props.cloudModelCatalog || parseSlashCommandInvocation(latest.draft)?.name !== name) return null;
+      if (token) {
+        const slash = `/${name}`;
+        const draft = latest.draft.replace(slash, () => latest.draft.trimStart() === slash ? `${token} ` : token);
+        flushSync(() => latest.onDraftChange(draft));
+      }
+      return latest.draft;
+    });
+    pendingSkill.current = pending;
+  };
 
   useEffect(() => {
     if (!toolMenuOpen) return;
@@ -1294,34 +1324,23 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const focusRequested = useComposerStateStore((state) => (
     Boolean(props.sessionId) && state.pendingFocusSessionId === props.sessionId
   ));
+  const settledDraft = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!focusRequested || props.disabled) return;
-    let frame = 0;
-    const observer = new MutationObserver(() => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(focusWhenClear);
+    const draftKey = props.draftFocusKey;
+    const openingDraft = draftKey !== undefined && settledDraft.current !== draftKey
+      && !window.matchMedia("(pointer: coarse)").matches;
+    if (!openingDraft && (!focusRequested || props.disabled)) return;
+    return requestPromptFocus(() => rootRef.current?.querySelector<HTMLElement>(promptEditorSelector), {
+      restoreSelection: openingDraft && draftRef.current ? () => editorRef.current?.focus("rootEnd") : undefined,
+      isCurrent: () => !focusRequested || useComposerStateStore.getState().pendingFocusSessionId === props.sessionId,
+      onSettled: () => {
+        settledDraft.current = draftKey;
+        if (focusRequested && useComposerStateStore.getState().pendingFocusSessionId === props.sessionId) {
+          useComposerStateStore.setState({ pendingFocusSessionId: null });
+        }
+      },
     });
-    function focusWhenClear() {
-      if (useComposerStateStore.getState().pendingFocusSessionId !== props.sessionId) {
-        observer.disconnect();
-        return;
-      }
-      const root = rootRef.current;
-      const editable = root?.querySelector<HTMLElement>("[contenteditable='true']");
-      if (!root || !editable || hasOpenDialog()) return;
-      observer.disconnect();
-      useComposerStateStore.setState({ pendingFocusSessionId: null });
-      const active = document.activeElement;
-      if (active instanceof HTMLElement && !root.contains(active) && isTextEntry(active)) return;
-      editable.focus({ preventScroll: window.matchMedia("(max-width: 1023px)").matches });
-    }
-    observer.observe(document.body, { childList: true, subtree: true });
-    frame = requestAnimationFrame(focusWhenClear);
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
-  }, [focusRequested, props.disabled, props.sessionId]);
+  }, [focusRequested, props.disabled, props.sessionId, props.draftFocusKey]);
 
   const runComposerAppAction = (event: Event) => {
     const target = appActionFromEvent(event);
@@ -1368,12 +1387,15 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const runComposerDictationHoldRef = useRef(runComposerDictationHold);
   runComposerDictationHoldRef.current = runComposerDictationHold;
   useEffect(() => {
+    let cancelFocus: (() => void) | undefined;
     const handleFocus = () => {
+      cancelFocus?.();
       const root = rootRef.current;
-      if (!root) return;
-      if (lastFocusedComposerRoot?.isConnected && lastFocusedComposerRoot !== root) return;
-      const editable = root.querySelector<HTMLElement>("[contenteditable='true']");
-      editable?.focus({ preventScroll: window.matchMedia("(max-width: 1023px)").matches });
+      if (!root || !isSelectedPrompt(root)) return;
+      cancelFocus = requestPromptFocus(() => root.querySelector<HTMLElement>(promptEditorSelector), {
+        isCurrent: () => isSelectedPrompt(root),
+        transferBetweenPanes: true,
+      });
     };
     const handleFlush = () => {
       const pending = provisionalDraft.current;
@@ -1394,6 +1416,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     window.addEventListener("beforeunload", handleFlush);
     window.addEventListener("pagehide", handleFlush);
     return () => {
+      cancelFocus?.();
       window.removeEventListener(FOCUS_PROMPT_EVENT, handleFocus);
       window.removeEventListener(FLUSH_PROMPT_EVENT, handleFlush);
       window.removeEventListener(APP_ACTION_EVENT, handleAppAction);
@@ -1831,12 +1854,9 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               pastedText={pastedTextTokens}
               attachments={attachmentTokens}
               submitDisabled={props.disabled}
-              placeholder={followUpSuggestion ?? extensionPlaceholder ?? t("composer.placeholder")}
+              placeholder={props.questionPlaceholder ?? followUpSuggestion ?? extensionPlaceholder ?? t("composer.placeholder")}
               placeholderShortcut={followUpSuggestion ? "Tab" : undefined}
-              onChange={(value) => {
-                if (value.trim()) startFirstTask("typed");
-                dictation.edit(value);
-              }}
+              onChange={handleEditorChange}
               onInlineMentionChange={inlineSuggestions || computers?.length ? handleInlineMentionChange : undefined}
               onMentionQueryChange={inlineSuggestions ? undefined : setActiveMentionQuery}
               onSlashQueryChange={inlineSuggestions ? handleSlashTriggerChange : undefined}

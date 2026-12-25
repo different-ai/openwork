@@ -235,52 +235,10 @@ describe("real markdown renderer integration", () => {
     expect(serializeAssistantProseRange(root, runRange)).toBeNull();
   });
 
-  test("real rendered inline videos degrade gracefully to portable links or code paths", async () => {
+  test("video links copy as links or paths, and previews under the reply are left out", async () => {
     const { renderMarkdownHtml } = await import("../src/components/markdown/markdown-primitive");
-
-    const remoteRoot = prose(renderMarkdownHtml("Preview: [demo](https://example.com/clip.mp4)\n\nNext step."));
-    expect(remoteRoot.querySelector("span[data-openwork-video] video")).not.toBeNull();
-    expect(serializeAssistantProseRange(remoteRoot, all(remoteRoot))?.text).toBe("Preview: demo (https://example.com/clip.mp4)\n\nNext step.");
-    function revealPlayer(root: HTMLElement) {
-      root.querySelector("[data-openwork-video-loaded]")?.removeAttribute("hidden");
-      root.querySelector("[data-openwork-video-fallback]")?.setAttribute("hidden", "");
-    }
-    revealPlayer(remoteRoot);
-    expect(serializeAssistantProseRange(remoteRoot, all(remoteRoot))).toEqual({
-      html: '<p>Preview: <a href="https://example.com/clip.mp4">https://example.com/clip.mp4</a></p><p>Next step.</p>',
-      text: "Preview: https://example.com/clip.mp4\n\nNext step.",
-    });
-
-    const localLinkRoot = prose(renderMarkdownHtml("Saved clip: [clip](clips/demo.mp4)"));
-    expect(localLinkRoot.querySelector("span[data-openwork-video] video")).not.toBeNull();
-    revealPlayer(localLinkRoot);
-    expect(serializeAssistantProseRange(localLinkRoot, all(localLinkRoot))).toEqual({
-      html: "<p>Saved clip: <code>clips/demo.mp4</code></p>",
-      text: "Saved clip: clips/demo.mp4",
-    });
-
-    const localCodeRoot = prose(renderMarkdownHtml("File: `clips/walkthrough.webm`"));
-    expect(localCodeRoot.querySelector("span[data-openwork-video] video")).not.toBeNull();
-    expect(serializeAssistantProseRange(localCodeRoot, all(localCodeRoot))).toEqual({
-      html: "<p>File: <code>clips/walkthrough.webm</code></p>",
-      text: "File: clips/walkthrough.webm",
-    });
-
-    const labeledLocal = prose('<p><span data-openwork-video=""><video data-openwork-video-path="clips/demo.mp4"></video><a href="#" data-openwork-inline-code-path="clips/demo.mp4" data-openwork-path-decode="true">Demo clip</a><span data-openwork-video-fallback="" hidden>fallback</span></span></p>');
-    expect(serializeAssistantProseRange(labeledLocal, all(labeledLocal))).toEqual({
-      html: "<p>Demo clip (<code>clips/demo.mp4</code>)</p>",
-      text: "Demo clip (clips/demo.mp4)",
-    });
-
-    for (const invalid of [
-      '<p><span data-openwork-video=""><video src="https://example.com/clip.mp4"></video></span></p>',
-      '<p><span data-openwork-video=""><video></video><a href="javascript:alert(1)">Bad</a></span></p>',
-      '<p><span data-openwork-video=""><video></video><a href="#">No path</a></span></p>',
-      '<p><span data-openwork-video="" hidden><video></video><a href="https://example.com/clip.mp4">Hidden</a></span></p>',
-    ]) {
-      const badRoot = prose(invalid);
-      expect(serializeAssistantProseRange(badRoot, all(badRoot))).toBeNull();
-    }
+    const root = prose(`${renderMarkdownHtml("Preview: [demo](https://example.com/clip.mp4) and [clip](clips/demo.mp4)")}<div data-openwork-media-tiles=""><button>Play</button></div>`);
+    expect(serializeAssistantProseRange(root, all(root))?.text).toBe("Preview: demo (https://example.com/clip.mp4) and clip (clips/demo.mp4)");
   });
 
   test("real rendered tight, loose, nested and multi-paragraph lists serialize cleanly", async () => {

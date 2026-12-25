@@ -412,7 +412,7 @@ export default {
   "settings.appearance_hint": "Sigue la configuración del sistema o fuerza el modo claro u oscuro.",
   "settings.audit_log_title": "Registro de auditoría",
   "settings.auto_compact": "Compactación automática de contexto",
-  "settings.auto_compact_desc": "Controla `compaction.auto` de OpenCode para este espacio de trabajo. Recarga el motor después de cambiarlo.",
+  "settings.auto_compact_desc": "Resume los mensajes antiguos al llenarse el contexto. Es el valor predeterminado para todos los espacios de trabajo. Recarga el motor después de cambiarlo.",
   "settings.auto_update_desc": "Descarga las actualizaciones automáticamente (solicita",
   "settings.auto_update_title": "Actualización automática",
   "settings.background_checks_desc": "OpenWork siempre comprueba el lanzamiento. También comprueba una vez",

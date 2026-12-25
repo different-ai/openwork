@@ -1,6 +1,16 @@
 import assert from "node:assert/strict"
+import { registerHooks } from "node:module"
 import { after, test } from "node:test"
 import { bootDen, field, list, summary, text } from "./harness.js"
+
+const emailImports = new Set<string>()
+const hooks = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "@react-email/render" || specifier === "@react-email/components") emailImports.add(specifier)
+    return nextResolve(specifier, context)
+  },
+})
+after(() => hooks.deregister())
 
 const den = await bootDen({ env: { DEN_DEPLOYMENT: "cloud" } })
 after(() => den.close())
@@ -16,10 +26,12 @@ async function lastEmail() {
 }
 
 test("a cloud phone visitor from an ad gets the download link with that ad's campaign on it", async () => {
+  assert.deepEqual([...emailImports], [], "startup needs no renderer")
   const email = `Reader+${den.stamp}@Example.test`
   const sent = await ask(email, { campaign: { utm_source: "reddit", utm_medium: "paid-social", utm_campaign: "reddit-cowork-alt", utm_content: "a3" } })
   assert.equal(sent.status, 200, summary(sent))
 
+  assert.ok(emailImports.has("@react-email/render"), "the first email loads the renderer")
   const delivered = await lastEmail()
   assert.equal(delivered.to[0], email.toLowerCase())
   assert.ok(

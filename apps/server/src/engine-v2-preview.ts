@@ -1238,6 +1238,7 @@ export function createEngineV2Preview(options: {
       if (activity === "unknown") {
         throw new ApiError(409, "engine_activity_unavailable", "OpenWork could not check whether tasks have finished. The engine was not reloaded.");
       }
+      await active.refreshConfig();
       const response = await active.fetchJson("/api/location/reload", { method: "POST", timeoutMs }).catch(() => undefined);
       if (response?.status !== 204) throw new ApiError(502, "opencode_reload_failed", "OpenCode v2 reload did not complete.");
       workspaceReadiness.clear();
@@ -1319,13 +1320,15 @@ export function createEngineV2Preview(options: {
       env: { ...systemProxyEnv, OPENCODE_MODELS_URL: opencodeModelsUrl },
       skills: [globalSkills.openwork, globalSkills.agentLegacy],
       agentPermissions: async () => {
-        const policy = (await readGlobalRuntimeOpencodeConfig(config)).managedPolicy;
+        const runtime = await readGlobalRuntimeOpencodeConfig(config);
+        const policy = runtime.managedPolicy;
+        const autoCompact = runtime.compaction?.auto;
         const rules = agentPermissionRulesOf(policy);
         const managed = policy?.managedOpencodeConfig;
         const managedConfig = managed ? { managedConfig: { hash: managed.hash, config: managed.config, locked: managed.locked === true } } : {};
-        if (rules.length === 0) return { rules, organizationMcp: {}, ...managedConfig };
+        if (rules.length === 0) return { rules, organizationMcp: {}, autoCompact, ...managedConfig };
         const workspaceIds = (await listRuntimeOpencodeConfigRows(config)).map((row) => row.workspaceId);
-        return { rules, organizationMcp: await registeredOrganizationMcpServers(config, workspaceIds), ...managedConfig };
+        return { rules, organizationMcp: await registeredOrganizationMcpServers(config, workspaceIds), autoCompact, ...managedConfig };
       },
       onManagedConfigApplied: (hash) => managedDesktopPolicy(config).managedOpencodeConfigApplied(hash),
       onManagedConfigRestored: (hash) => managedDesktopPolicy(config).managedOpencodeConfigRestored(hash),

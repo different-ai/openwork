@@ -6,7 +6,7 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { QuestionInfo } from "@opencode-ai/sdk/v2/client";
 import type { RemoteSessionAnswerInput, RemoteSessionPending } from "@openwork/types/automations";
-import { clearQuestionDrafts, QuestionPanel } from "../src/react-app/domains/session/modals/question-modal";
+import { clearQuestionDrafts, QuestionPanel, typedQuestionAnswers } from "../src/react-app/domains/session/modals/question-modal";
 import { RemoteThreadAnswerCard } from "../src/react-app/domains/session/remote-threads/remote-thread-answer-card";
 
 const questions: QuestionInfo[] = [{
@@ -516,6 +516,74 @@ describe("several questions in a row", () => {
       await doubleClick(button(container, "Archive sessions"));
       await settle(200);
       expect(replies).toEqual([[["Archive sessions"]]]);
+    });
+  });
+
+  test("activating a single choice advances, Back preserves later picks and only Send submits", async () => {
+    const replies: string[][][] = [];
+    let advances = 0;
+    await render(<QuestionPanel variant="thread" inlineFlow={{ onUsed: () => advances++ }} questions={twoQuestions} busy={false} onReply={(a) => replies.push(a)} />, async ({ container }) => {
+      await click(button(container, "main"));
+      await click(button(container, "Typecheck"));
+      await click(button(container, "Unit tests"));
+      await click(button(container, "Back"));
+      expect(button(container, "main").getAttribute("aria-checked")).toBe("true");
+      await click(button(container, "dev"));
+      expect(advances).toBe(2);
+      expect(replies).toEqual([]);
+      await click(button(container, "Send"));
+      expect(replies).toEqual([[["dev"], ["Typecheck", "Unit tests"]]]);
+    });
+  });
+
+  test("the last single choice waits for Send even with automatic progression", async () => {
+    const replies: string[][][] = [];
+    await render(<QuestionPanel variant="thread" inlineFlow={{ onUsed: () => {} }} questions={[twoQuestions[0], twoQuestions[0]]} busy={false} onReply={(a) => replies.push(a)} />, async ({ container }) => {
+      await click(button(container, "dev"));
+      await click(button(container, "main"));
+      expect(replies).toEqual([]);
+      await click(button(container, "Send"));
+      expect(replies).toEqual([[["dev"], ["main"]]]);
+    });
+  });
+
+  const inlinePanel = (onReply: (answers: string[][]) => unknown, onDismiss = () => {}) => (
+    <QuestionPanel variant="thread" requestId="que_inline" inlineFlow={{ onUsed: () => {} }} questions={twoQuestions} busy={false} onReply={onReply} onDismiss={onDismiss} />
+  );
+
+  test("Skip passes over one question and the rest is still answered", async () => {
+    const replies: string[][][] = [];
+    let dismissed = 0;
+    await render(inlinePanel((a) => replies.push(a), () => { dismissed += 1; }), async ({ container }) => {
+      await click(button(container, "Skip"));
+      expect(container.textContent).toContain("Question 2 of 2");
+      await click(button(container, "Typecheck"));
+      await click(button(container, "Send"));
+      expect(replies).toEqual([[[], ["Typecheck"]]]);
+      expect(dismissed).toBe(0);
+    });
+  });
+
+  test("an unfinished question resumes where it was after leaving the chat, and a typed message answers the one on screen", async () => {
+    await render(inlinePanel(() => {}), async ({ container, remount }) => {
+      expect(typedQuestionAnswers("que_inline", twoQuestions, "release")).toEqual([["release"], []]);
+      await click(button(container, "main"));
+      await remount(inlinePanel(() => {}));
+      expect(container.textContent).toContain("Question 2 of 2");
+      expect(typedQuestionAnswers("que_inline", twoQuestions, "just lint")).toEqual([["main"], ["just lint"]]);
+      await click(button(container, "Back"));
+      expect(button(container, "main").getAttribute("aria-checked")).toBe("true");
+    });
+    expect(typedQuestionAnswers("que_other", [{ ...twoQuestions[0]!, custom: false }], "x")).toBeNull();
+  });
+
+  test("a failed reply keeps the answers for the next try", async () => {
+    await render(inlinePanel(() => Promise.reject(new Error("offline"))), async ({ container }) => {
+      await click(button(container, "main"));
+      await click(button(container, "Typecheck"));
+      await click(button(container, "Send"));
+      await settle(0);
+      expect(typedQuestionAnswers("que_inline", twoQuestions, "retry")).toEqual([["main"], ["retry"]]);
     });
   });
 

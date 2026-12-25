@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { inspect } from "node:util";
 
-import { app, BrowserWindow, WebContentsView, clipboard, dialog, nativeImage, session, shell } from "electron";
+import { app, BrowserWindow, WebContentsView, clipboard, dialog, nativeImage, session, shell, webContents as electronWebContents } from "electron";
 import {
   AGENT_VIEWPORTS,
   DEFAULT_AGENT_VIEWPORT as DEFAULT_PAGE_SIZE,
@@ -29,6 +29,8 @@ import { installBrowserPartitionPermissionHandlers } from "./media-permissions.m
 import { createWebMcpBroker } from "./webmcp-host.mjs";
 import { createWebMcpFramePolicy } from "./webmcp-policy.mjs";
 import { nativeText } from "./native-language.mjs";
+import { createBrowserPhonePasskeys } from "./browser-phone-passkeys.mjs";
+import { openPhonePasskeySheet } from "./phone-passkey-sheet.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BROWSER_SESSION_PARTITION = "persist:openwork-browser";
@@ -52,6 +54,7 @@ const BROWSER_SECURITY_PREFERENCES = Object.freeze({
 });
 
 export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, readWebsiteRules, websiteRulesWereInForce = false, onWebsiteRulesInForce, showNativeContextMenu, closeNativeContextMenu,
+  idleDelayMs = 15_000, memoryDelayMs = 10 * 60_000,
   approveFiles = async () => false, approveCredential = undefined,
   // Secret handles: the app's one store, whether the feature is on (read at each use), and the
   // in-chat question asked before a secret is entered. Without a store nothing here changes.
@@ -274,8 +277,10 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       const contents = tab.view.webContents;
       if (contents.isDestroyed() || waiting.some(([waitingTab]) => waitingTab === tab) || showsErrorPage(tab)) continue;
       const url = contents.getURL();
-      if (newlyRestricted(previousRules, previousApprovals, url)) {
-        closeRestrictedPage(tab, url);
+      // A blank popup can contain a live document belonging to its opener.
+      const policyUrl = url === "about:blank" ? contents.mainFrame.origin : url;
+      if (newlyRestricted(previousRules, previousApprovals, policyUrl)) {
+        closeRestrictedPage(tab, policyUrl);
         continue;
       }
       let frames;
@@ -296,7 +301,11 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       const tab = [...browserTabs.values()].find((candidate) => candidate.view.webContents === contents);
       if (!tab) return;
       tab.downloads.add(item);
-      item.once("done", () => tab.downloads.delete(item));
+      updateTabActivity(tab);
+      item.once("done", () => {
+        tab.downloads.delete(item);
+        updateTabActivity(tab);
+      });
     });
     browserSessionHooksInstalled = true;
     // The session request boundary covers normal navigation, redirects, frames,
@@ -304,6 +313,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     browserSession.webRequest.onBeforeRequest({ urls: ["<all_urls>"] }, (details, callback) => {
       if (["about:", "data:", "blob:"].some((scheme) => details.url.startsWith(scheme))) { callback({ cancel: false }); return; }
       const tab = [...browserTabs.values()].find((item) => item.view.webContents.id === details.webContentsId);
+      if (tab?.lookupUrl && (details.resourceType === "webSocket" || !["GET", "HEAD"].includes(details.method))) tab.lookupUrl = null;
       const owner = registry.ownerOf(tab?.tabId);
       const documentGeneration = tab?.documentGeneration;
       const guard = details.resourceType === "mainFrame" ? taskHost.navigationGuard(tab?.tabId) : null;
@@ -379,6 +389,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
   }
   const browserTabs = new Map();
   const suspendedTabs = new Map();
+  const restoringLookups = new Map();
   const registry = createBrowserTabRegistry();
   // URL-only, memory-only history. Closed pages never retain task/approval/CDP
   // handles, and a conversation can only reopen its own most recent entry.
@@ -404,6 +415,8 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
   // Active proxy for the built-in browser session: { rules, username, password }.
   let browserProxy = null;
   let browserControlEnabled = true;
+  let throttleIdle = false;
+  let saveMemory = false;
   let menuRequest = null;
   let menuShowSerial = 0;
   let linkChoiceRequest = null;
@@ -486,16 +499,20 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
   async function openBrowserUrlForAutomation(rawUrl, provider = "auto", { ownerSessionId = null } = {}) {
     const requestedProvider = String(provider || "auto").trim().toLowerCase();
     const url = normalizeBrowserUrl(rawUrl);
-    const result = await taskHost.request({ sessionId: ownerSessionId, operation: "open", args: { url, provider: requestedProvider } });
+    const result = await taskHost.request({ sessionId: ownerSessionId, operation: "open", args: { url, provider: requestedProvider, disposition: "keep" } });
     if (!result.ok) throw new BrowserTaskError(result.code, result.error);
     // Electron supplies the exact target without a marker navigation or focus.
-    const targetId = getBrowserTab(result.tabId).view.webContents.getOrCreateDevToolsTargetId();
+    const tab = getBrowserTab(result.tabId);
+    const targetId = tab.view.webContents.getOrCreateDevToolsTargetId();
+    tab.lookupUrl = null;
+    tab.externalCdpControl = true;
+    wakeTab(tab);
     return {
       provider: "builtin",
       browser_url: cdpBrowserUrl(),
       target_id: targetId,
       tab_id: result.tabId,
-      url: pageText(getBrowserTab(result.tabId).view.webContents.getURL()),
+      url: pageText(tab.view.webContents.getURL()),
       owner_session_id: registry.ownerOf(result.tabId),
       visible: registry.surfacingFor(result.tabId) === "foreground",
     };
@@ -517,6 +534,11 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     signal?.addEventListener("abort", stop, { once: true });
     try {
       await beforeLoad?.(tab);
+      if (tab.agentTab === "working") {
+        const target = new URL(url);
+        if (!target.search && !target.hash && !target.username && !target.password
+          && !/(?:auth|login|sign[-_]?in|checkout|payment|token|password|verify|reset)/i.test(target.pathname)) tab.lookupUrl = url;
+      }
       signal?.throwIfAborted();
       if (getBrowserTab(tab.tabId) !== tab || tab.view.webContents.isDestroyed() || registry.ownerOf(tab.tabId) !== ownerSessionId) throw new BrowserTaskError("tab_closed", "The browser tab closed or changed owner before navigation.");
       await tab.view.webContents.loadURL(url); signal?.throwIfAborted();
@@ -910,6 +932,42 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     return !!tab && browserViewVisible && registry.onScreenTabId() === tabId
       && viewHost()?.contentView.children.includes(tab.view) === true && tab.view.getVisible();
   }
+  // Passkeys from a phone (browserPhonePasskeys, off by default). Only the
+  // person sees the QR code, in a sheet over the tab that asked, and only while
+  // that tab is on screen. Nothing is sent to the app or to agents.
+  const phonePasskeys = createBrowserPhonePasskeys({
+    getSession: () => ensureBrowserSession(),
+    tabForFrame: (frame) => {
+      let contents = null;
+      try { contents = electronWebContents.fromFrame(/** @type {import("electron").WebFrameMain} */ (frame)); } catch { return null; }
+      if (!contents) return null;
+      return [...browserTabs.values()].find((tab) => !tab.suspending && tab.view.webContents === contents) ?? null;
+    },
+    ownerOf: (tabId) => (registry.has(tabId) ? registry.ownerOf(tabId) : undefined),
+    isTabOnScreen: (tabId) => {
+      const parent = viewHost();
+      return !!parent && !parent.isDestroyed() && parent.isVisible() && !parent.isMinimized() && browserTabVisible(tabId);
+    },
+    // Only on a Mac so far: Windows shows its own passkey window, and Linux can
+    // offer a code without Bluetooth. A debugging port would let any program on
+    // this computer read the code, so there is no code while one is open.
+    isAvailable: () => process.platform === "darwin" && !(remoteDebugPort > 0)
+      && !app.commandLine.hasSwitch("remote-debugging-port") && !app.commandLine.hasSwitch("remote-debugging-pipe"),
+    // Only the person can finish this, so an agent working here stops and waits.
+    onRequested: (tabId) => {
+      if (getBrowserTab(tabId)?.agentTurn || taskHost.stateFor(tabId).controller) {
+        taskHost.pause(tabId, "Finish signing in with your phone, then send your next message");
+      }
+    },
+    onShown: () => sendToRenderer("openwork:browser:state", { ...browserStatePayload(), phonePasskeyShown: true }),
+    // The page can move between the main window and its own; the code follows it.
+    sheetHost: () => viewHost(),
+    openSheet: (view, actions) => {
+      const parent = viewHost();
+      if (!parent || parent.isDestroyed()) return { update() {}, close() {} };
+      return openPhonePasskeySheet(BrowserWindow, parent, view, actions);
+    },
+  });
   const webMcpBroker = createWebMcpBroker({
     // Site tools and their results are page text: what the broker returns or reports is redacted.
     ...(secrets ? { redact: (value) => secrets.redact(value) } : {}),
@@ -967,15 +1025,43 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     else cdp.detach();
   }
 
+  // Only tabs created for this turn can be recycled. Taking control or
+  // navigating from the toolbar hands the page back to the person.
+  function availableForAgent(tab) {
+    const contents = tab.view.webContents;
+    return tab.automationProtected && !tab.operation && !tab.suspending && !tab.downloads.size
+      && !tab.mediaPlaying && !contents.isDestroyed() && !contents.isCurrentlyAudible();
+  }
+
+  function finishBrowserTurn(tab) {
+    const temporary = tab.agentTab === "temporary";
+    tab.agentTab = null;
+    if (temporary && availableForAgent(tab)) closeBrowserTab(tab.tabId);
+    else releaseAgentViewport(tab);
+  }
+
   const taskHost = createBrowserTaskHost({
     getTab: getBrowserTab,
     tabsFor: (sessionId) => registry.tabsFor(sessionId).map((item) => getBrowserTab(item.tabId)).filter(Boolean),
     ownerOf: (tabId) => registry.ownerOf(tabId),
     activeFor: (sessionId) => registry.activeTabIdFor(sessionId),
+    sleepingTabsFor: (sessionId) => registry.tabsFor(sessionId)
+      .map(({ tabId }) => suspendedTabs.get(tabId))
+      .filter((saved) => saved?.automatic && !browserTabs.has(saved.id)),
+    pendingLookup: (sessionId, url) => registry.tabsFor(sessionId)
+      .find(({ tabId }) => restoringLookups.has(tabId) && suspendedTabs.get(tabId)?.url === url)?.tabId,
+    resumeLookup,
     isVisible: browserTabVisible,
     enabled: () => browserControlEnabled,
     allowed: browserTaskAllowed,
     openTab: openBrowserTab,
+    closeTemporaryTab: (tab) => tab.agentTab === "temporary" && availableForAgent(tab)
+      && getBrowserTab(tab.tabId) === tab && closeBrowserTab(tab.tabId) === tab.tabId,
+    onTabCreated: (tab, disposition) => {
+      if (disposition !== "keep") tab.agentTab = disposition === "temporary" ? "temporary" : "working";
+    },
+    canReuse: (tab, disposition) => tab.agentTab === (disposition === "temporary" ? "temporary" : "working")
+      && !tab.releaseViewportWhenIdle && availableForAgent(tab),
     navigate: (tab, url) => tab.view.webContents.loadURL(url),
     // Pages get files through the intercepted chooser, never the system picker. Run only
     // after the person approved these exact paths: each must be its own real path (no link
@@ -1004,8 +1090,13 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       const tab = getBrowserTab(tabId);
       if (!tab) return;
       tab.browserTask = activity;
+      if (activity.status === "paused" || ["act", "site_tool"].includes(activity.operation)) tab.lookupUrl = null;
+      if (activity.status === "running") wakeTab(tab);
       // A takeover hands the page back at the panel's own width.
-      if (activity.status === "paused") releaseAgentViewport(tab);
+      if (activity.status === "paused") {
+        tab.agentTab = null;
+        releaseAgentViewport(tab);
+      }
       sendBrowserState();
     },
     siteTools: (args) => webMcpBroker.listTools(args),
@@ -1016,9 +1107,12 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       return lockAgentViewport(tab);
     },
     onTaskEnd: (tab) => {
-      if (!tab.releaseViewportWhenIdle || getBrowserTab(tab.tabId) !== tab) return;
-      tab.releaseViewportWhenIdle = false;
-      releaseAgentViewport(tab);
+      if (getBrowserTab(tab.tabId) !== tab) return;
+      if (tab.releaseViewportWhenIdle) {
+        tab.releaseViewportWhenIdle = false;
+        finishBrowserTurn(tab);
+      }
+      updateTabActivity(tab);
     },
     inputScale: (tab) => tab.agentViewport && !tab.background ? tab.viewportScale : 1,
     capture: (tab, viewport) => captureAgentViewport(tab, viewport),
@@ -1090,6 +1184,13 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       rendererGone: false,
       // A person can keep a fixed page size even when no task needs the page to paint.
       agentTurn: false,
+      externalCdpControl: false,
+      throttled: false,
+      idleTimer: null,
+      memoryTimer: null,
+      lookupUrl: null,
+      restoringLookup: false,
+      agentTab: null,
       releaseViewportWhenIdle: false,
       // AGENT_VIEWPORTS key while the agent controls the tab, the size it was
       // locked at, and the scale its emulation currently draws at inside the
@@ -1145,14 +1246,21 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     // page view, and Chromium dereferences that missing view when a viewport
     // emulation arrives, crashing the whole app. Stop emulating until a reload
     // brings a new document, then emulate it as on first load.
+    view.webContents.on("did-frame-navigate", (_event, _url, _code, _status, isMainFrame, processId, routingId) => {
+      if (!isMainFrame) phonePasskeys.frameNavigated(processId, routingId);
+    });
     view.webContents.on("render-process-gone", () => {
+      phonePasskeys.documentGone(tabId);
       tab.rendererGone = true;
+      clearIdleTimer(tab);
+      cancelMemoryTimer(tab);
       if (!tab.domReady) return;
       tab.domReady = false;
       view.webContents.once("dom-ready", onDomReady);
     });
-    view.webContents.on("media-started-playing", () => { tab.mediaPlaying = true; });
-    view.webContents.on("media-paused", () => { tab.mediaPlaying = false; });
+    view.webContents.on("media-started-playing", () => { tab.mediaPlaying = true; updateTabActivity(tab); });
+    view.webContents.on("media-paused", () => { tab.mediaPlaying = false; updateTabActivity(tab); });
+    view.webContents.on("audio-state-changed", () => updateTabActivity(tab));
     view.webContents.on("will-prevent-unload", (event) => {
       // A page new agent permissions restrict cannot keep itself open.
       if (tab.websiteRecheck || tab.closingRestrictedPage) {
@@ -1174,13 +1282,16 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       runDetachedTask("initialize browser tab", () => view.webContents.loadURL("about:blank"));
     }
     view.webContents.setWindowOpenHandler(({ url: targetUrl, disposition }) => {
+      tab.lookupUrl = null;
       if (!isHttpUrl(targetUrl)) {
-        // Let Chromium resolve a generated file with the opener's blob token.
-        const origin = URL.parse(targetUrl)?.origin;
-        if (!targetUrl.startsWith("blob:") || !origin || !isHttpUrl(origin)
-          || origin !== view.webContents.mainFrame.origin) return { action: "deny" };
-        const decision = websiteDecision(targetUrl);
-        if (decision.effect === "deny" || (decision.effect === "ask" && !websiteApproved(targetUrl))) return { action: "deny" };
+        // A site may open a blank tab during a click, then navigate it after an async step.
+        const openerOrigin = view.webContents.mainFrame.origin;
+        const inheritedBlank = targetUrl === "about:blank";
+        const ownBlob = targetUrl.startsWith("blob:") && URL.parse(targetUrl)?.origin === openerOrigin;
+        if (!isHttpUrl(openerOrigin) || (!inheritedBlank && !ownBlob)) return { action: "deny" };
+        const address = inheritedBlank ? openerOrigin : targetUrl;
+        const decision = websiteDecision(address);
+        if (decision.effect === "deny" || (decision.effect === "ask" && !websiteApproved(address))) return { action: "deny" };
       }
       // The shared all-request policy hook checks popup requests too. Never
       // fall back to an external browser when that policy denies a request.
@@ -1189,7 +1300,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
         // a different one leaves the synchronous window.open handshake waiting.
         const popup = createBrowserTab("about:blank", { select: disposition !== "background-tab", initializeBlank: false, ownerSessionId: registry.ownerOf(tabId), contentsOptions: options });
         taskHost.inheritNavigation(tabId, popup);
-        if (disposition === "background-tab") runDetachedTask("load background browser popup", () => popup.view.webContents.loadURL(targetUrl));
+        if (disposition === "background-tab" && targetUrl !== "about:blank") runDetachedTask("load background browser popup", () => popup.view.webContents.loadURL(targetUrl));
         return popup.view.webContents;
       } };
     });
@@ -1198,7 +1309,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
         invalidateWebMcpTab(tab);
         sendBrowserState();
       }
-      if (!isMainFrame || isInPlace) return;
+      if (!isMainFrame || isInPlace || tab.restoringLookup) return;
       const target = String(targetUrl ?? "");
       // data: loads are internal plumbing (CDP target-marker pages), not
       // user-visible navigations — don't surface the panel for them.
@@ -1241,10 +1352,12 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       }
       sendToRenderer("openwork:browser:panel-opened", { ownerSessionId: registry.ownerOf(tabId) });
     });
-    view.webContents.on("did-navigate", (_event, url) => {
+    view.webContents.on("did-navigate", (_event, url, status) => {
       // Only a main-frame commit replaces the document. Aborts and downloads
       // retain its warning; old resource failures cannot affect the new document.
+      if (status !== 200 || tab.lookupUrl !== url || tab.documentGeneration > 0) tab.lookupUrl = null;
       tab.documentGeneration += 1;
+      phonePasskeys.documentGone(tabId);
       // The old document's placeholders cover the requests it left in flight, then expire.
       secrets?.documentChanged(tabId);
       tab.requests = new Set();
@@ -1299,8 +1412,12 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       tab.favicon = Array.isArray(favicons) ? favicons[0] ?? null : null;
       sendBrowserState();
     });
-    view.webContents.on("did-start-loading", () => sendBrowserState());
+    view.webContents.on("did-start-loading", () => {
+      wakeTab(tab);
+      sendBrowserState();
+    });
     view.webContents.on("did-stop-loading", () => {
+      updateTabActivity(tab);
       sendBrowserState();
       scheduleWebMcpToolCountRefresh(tabId);
     });
@@ -1308,7 +1425,14 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       if (isFocusedBrowserTab(tab)) setShortcutFocus(tabId);
       resetViewportEmulation(view);
     });
+    view.webContents.on("before-mouse-event", (_event, mouse) => {
+      if (mouse.type !== "mouseDown") return;
+      tab.lookupUrl = null;
+      phonePasskeys.personActed(tabId);
+    });
     view.webContents.on("before-input-event", (event, input) => {
+      tab.lookupUrl = null;
+      if (input.type === "keyDown") phonePasskeys.personActed(tabId);
       if (input.type === "keyDown" && input.key === "Escape" && !input.alt && !input.control && !input.meta && !input.shift
         && requestPresentationExit(tab)) {
         event.preventDefault();
@@ -1387,6 +1511,90 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     }
   }
 
+  function clearIdleTimer(tab) {
+    if (!tab.idleTimer) return;
+    clearTimeout(tab.idleTimer);
+    tab.idleTimer = null;
+  }
+
+  function cancelMemoryTimer(tab) {
+    if (tab.memoryTimer) clearTimeout(tab.memoryTimer);
+    tab.memoryTimer = null;
+  }
+
+  function wakeTab(tab, showing = false) {
+    cancelMemoryTimer(tab);
+    clearIdleTimer(tab);
+    if (!tab.throttled || tab.view.webContents.isDestroyed()) return;
+    tab.throttled = false;
+    tab.view.webContents.setBackgroundThrottling(false);
+    if (!showing && !browserTabVisible(tab.tabId) && (tab.agentTurn || registry.surfacingFor(tab.tabId) === "background")) {
+      enterBackgroundMode(tab);
+    }
+  }
+
+  function idleTab(tab) {
+    const contents = tab.view.webContents;
+    return !tab.externalCdpControl && !tab.operation && !tab.suspending
+      && !browserTabVisible(tab.tabId) && !taskHost.stateFor(tab.tabId).controller
+      && !contents.isLoading() && !tab.downloads.size && !tab.mediaPlaying && !contents.isCurrentlyAudible();
+  }
+
+  function canUnloadLookup(tab) {
+    const contents = tab.view.webContents;
+    return saveMemory && tab.lookupUrl && !tab.agentTurn && !tab.agentTab && !tab.pageSize
+      && !tab.loadError && tab.domReady && !tab.rendererGone && getBrowserTab(tab.tabId) === tab
+      && !contents.isDestroyed() && !contents.isDevToolsOpened()
+      && !contents.navigationHistory.canGoBack() && !contents.navigationHistory.canGoForward()
+      && contents.getURL() === tab.lookupUrl && pageText(tab.lookupUrl) === tab.lookupUrl
+      && taskHost.stateFor(tab.tabId).status === "idle" && idleTab(tab);
+  }
+
+  function scheduleMemorySaver(tab) {
+    if (!canUnloadLookup(tab)) return cancelMemoryTimer(tab);
+    if (tab.memoryTimer) return;
+    const timer = setTimeout(async () => {
+      try {
+        if (!canUnloadLookup(tab)) return;
+        if (tab.inFlight.size || tab.view.webContents.isBeingCaptured()) {
+          tab.memoryTimer = null;
+          scheduleMemorySaver(tab);
+          return;
+        }
+        const clean = await tab.view.webContents.executeJavaScriptInIsolatedWorld(1001, [{
+          code: `document.contentType === "text/html" && !document.querySelector('iframe, frame, object, embed, input, textarea, select, [contenteditable], [role="textbox"], [role="dialog"], video, audio') &&
+            !document.scrollingElement?.scrollTop && !document.scrollingElement?.scrollLeft &&
+            !window.opener && document.designMode === "off"`,
+        }]);
+        if (clean !== true || tab.memoryTimer !== timer || !canUnloadLookup(tab) || tab.inFlight.size || tab.view.webContents.isBeingCaptured()) return;
+        await suspendPage(tab, true);
+      } catch {
+        tab.lookupUrl = null;
+      } finally {
+        if (tab.memoryTimer === timer) tab.memoryTimer = null;
+      }
+    }, memoryDelayMs);
+    tab.memoryTimer = timer;
+  }
+
+  function updateTabActivity(tab) {
+    const contents = tab.view.webContents;
+    if (getBrowserTab(tab.tabId) !== tab || contents.isDestroyed() || tab.rendererGone) return;
+    if ((!throttleIdle && !saveMemory) || !idleTab(tab)) return wakeTab(tab);
+    if (!throttleIdle && (tab.throttled || tab.idleTimer)) wakeTab(tab);
+    scheduleMemorySaver(tab);
+    if (!throttleIdle) return;
+    if (tab.throttled || tab.idleTimer) return;
+    tab.idleTimer = setTimeout(() => {
+      tab.idleTimer = null;
+      if (getBrowserTab(tab.tabId) !== tab || contents.isDestroyed() || tab.rendererGone || !throttleIdle || !idleTab(tab)) return;
+      tab.throttled = true;
+      contents.setBackgroundThrottling(true);
+      exitBackgroundMode(tab);
+      releaseEmptyBackgroundWindow();
+    }, idleDelayMs);
+  }
+
   function backgroundBrowserWindow() {
     if (!backgroundWindow || backgroundWindow.isDestroyed()) {
       backgroundWindow = new BrowserWindow({
@@ -1418,7 +1626,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     // A task's blank consent tab has no document to paint or observe. Attaching
     // its uninitialized widget to a hidden host can crash Electron on Linux.
     // Keep it detached until its approved first navigation has completed.
-    if (!tab || tab.background || tab.view.webContents.isDestroyed()) return;
+    if (!tab || tab.background || tab.throttled || tab.view.webContents.isDestroyed()) return;
     detachBrowserView(tab.view);
     if (tab.deferBackground) return;
     tab.background = true;
@@ -1513,7 +1721,10 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
    * the panel's size rather than failing the agent's operation.
    */
   function lockAgentViewport(tab, { forAgent = true } = {}) {
-    if (forAgent) tab.agentTurn = true;
+    if (forAgent) {
+      tab.agentTurn = true;
+      wakeTab(tab);
+    }
     const key = tab.pageSize?.key ?? DEFAULT_PAGE_SIZE;
     const resized = tab.agentViewport !== key;
     const bounds = browserTabVisible(tab.tabId) ? lastBrowserBounds : null;
@@ -1557,6 +1768,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
    */
   function releaseAgentViewport(tab, { keepPersonSize = true } = {}) {
     tab.agentTurn = false;
+    updateTabActivity(tab);
     if (tab.background && registry.surfacingFor(tab.tabId) === "foreground") {
       exitBackgroundMode(tab);
       releaseEmptyBackgroundWindow();
@@ -1789,6 +2001,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       if (tab.agentTurn || registry.surfacingFor(tab.tabId) === "background") enterBackgroundMode(tab);
       else if (tab.background) exitBackgroundMode(tab);
       else detachBrowserView(tab.view);
+      updateTabActivity(tab);
     }
     releaseEmptyBackgroundWindow();
   }
@@ -1814,7 +2027,13 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       sendToRenderer("openwork:browser:bounds-invalidated");
     }
     const tab = getBrowserTab();
-    if (!tab) { placeOffscreenBrowserViews(); return; }
+    if (!tab) {
+      placeOffscreenBrowserViews();
+      const id = registry.onScreenTabId();
+      if (suspendedTabs.get(id)?.automatic) runDetachedTask("restore idle browser tab", () => resumeLookup(id));
+      return;
+    }
+    wakeTab(tab, true);
     exitBackgroundMode(tab);
     tab.view.setVisible(!showsErrorPage(tab));
     placeOffscreenBrowserViews(tab.view);
@@ -1850,6 +2069,8 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     const tab = getBrowserTab(tabId);
     if (!registry.has(tabId)) return null;
     taskHost.invalidate(tabId, { closed: true, reason });
+    phonePasskeys.tabClosed(tabId);
+    if (tab) { clearIdleTimer(tab); cancelMemoryTimer(tab); }
     // A closed, destroyed or suspended tab sends nothing more for a secret.
     secrets?.tabClosed(tabId);
     if (tab && secretInterception) runDetachedTask("end secret interception for a closed tab", () => secretInterception.release(tab));
@@ -1988,7 +2209,17 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     return true;
   }
 
+  // A phone passkey code waits while its window is hidden or minimized.
+  function followWindowVisibility(host) {
+    const refresh = () => phonePasskeys.refresh();
+    host.on("show", refresh);
+    host.on("hide", refresh);
+    host.on("minimize", refresh);
+    host.on("restore", refresh);
+  }
+
   function registerWindowShortcuts(host) {
+    followWindowVisibility(host);
     host.webContents.on("before-input-event", (event, input) => {
       if (host !== window()) return;
       if (input.type === "keyDown" && (input.key === "Tab" || input.key === "Escape")) shortcutFocus = null;
@@ -2032,7 +2263,12 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     });
     if (response !== 1) return null;
     check();
-    suspendedTabs.set(tabId, { ...browserTabToPanelTab(tabId, tab), status: "suspended", canGoBack: false, canGoForward: false });
+    return suspendPage(tab, false);
+  }
+
+  function suspendPage(tab, automatic) {
+    const { tabId } = tab;
+    suspendedTabs.set(tabId, { ...browserTabToPanelTab(tabId, tab), automatic, status: "suspended", canGoBack: false, canGoForward: false });
     tab.suspending = true;
     sendBrowserState();
     return new Promise((resolve, reject) => {
@@ -2052,6 +2288,16 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     });
   }
 
+  function resumeLookup(id) {
+    const pending = restoringLookups.get(id);
+    if (pending) return pending;
+    const live = browserTabs.get(id);
+    if (live) return Promise.resolve(live);
+    const restore = restoreBrowserTab(id).then(({ tab }) => tab).finally(() => restoringLookups.delete(id));
+    restoringLookups.set(id, restore);
+    return restore;
+  }
+
   // Known live contents can identify their target without replacing the document
   // with a marker. Task protection is held by the page until explicit release.
   async function restoreBrowserTab(tabId, protect = false) {
@@ -2060,10 +2306,16 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     if (live?.suspending || live?.operation) throw new Error("Browser tab is busy.");
     if (!live && !saved) throw new Error("Unknown browser tab.");
     const tab = live ?? createBrowserTab("about:blank", {
-      initializeBlank: false, ownerSessionId: registry.ownerOf(tabId), restoreTabId: tabId, automationProtected: protect,
+      initializeBlank: false, ownerSessionId: registry.ownerOf(tabId), restoreTabId: tabId, automationProtected: protect || saved.automationProtected,
+      select: !saved?.automatic,
     });
+    if (!live && saved.automatic) {
+      tab.lookupUrl = saved.url;
+      tab.restoringLookup = true;
+    }
     const wasProtected = tab.automationProtected;
     tab.operation = true;
+    wakeTab(tab);
     if (protect) tab.automationProtected = true;
     sendBrowserState();
     try {
@@ -2101,16 +2353,22 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
         }
       }
       if (browserTabs.get(tabId) !== tab) throw new Error("Browser tab was closed.");
+      if (protect) { tab.lookupUrl = null; tab.externalCdpControl = true; }
       suspendedTabs.delete(tabId);
       return { tab, handle };
     } catch (error) {
       if (browserTabs.get(tabId) === tab) {
-        if (!live) closeBrowserTab(tabId, true);
+        if (!live) {
+          saved.automatic = false;
+          closeBrowserTab(tabId, true);
+        }
         else tab.automationProtected = wasProtected;
       }
       throw error;
     } finally {
+      tab.restoringLookup = false;
       tab.operation = false;
+      updateTabActivity(tab);
       sendBrowserState();
     }
   }
@@ -2148,6 +2406,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
 
   function sendBrowserState() {
     sendToRenderer("openwork:browser:state", browserStatePayload());
+    phonePasskeys.refresh();
   }
 
   /**
@@ -2180,13 +2439,15 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     hideContextMenu();
     browserViewVisible = false;
     invalidateBrowserBounds();
+    // A phone passkey code is shown only over its visible tab.
+    phonePasskeys.refresh();
   }
 
   // A new thread's first message makes it a conversation. Its pages go with it
   // and stay on screen, so nothing leaves the window or reloads on the way.
   function claimDraftTabs(sessionId) {
     const onScreen = registry.visibleSessionId() === DRAFT_OWNER_KEY;
-    registry.reassignOwner(DRAFT_OWNER_KEY, sessionId);
+    phonePasskeys.ownerRenamed(registry.reassignOwner(DRAFT_OWNER_KEY, sessionId), sessionId);
     if (onScreen) registry.setVisibleSession(sessionId);
     closedTabs = closedTabs.map((entry) => (entry.ownerSessionId === DRAFT_OWNER_KEY ? { ...entry, ownerSessionId: sessionId } : entry));
     if (shortcutFocus?.ownerSessionId === DRAFT_OWNER_KEY) shortcutFocus = null;
@@ -2203,6 +2464,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
   /** The renderer just opened the browser's own window; the page moves in once it reports bounds. */
   function adoptPopOutWindow(child) {
     popOutWindow = child;
+    followWindowVisibility(child);
     // Follow the window's edge during a drag; the renderer's measurement catches up.
     child.on("resize", () => {
       const tab = getBrowserTab();
@@ -2255,6 +2517,8 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       if (!contents || event.sender !== contents || event.senderFrame !== contents.mainFrame) throw new Error("Use the browser toolbar to navigate.");
       const tabId = registry.onScreenTabId();
       if (tabId && registry.ownerOf(tabId) !== registry.visibleSessionId()) throw new Error("Select this conversation first.");
+      const tab = getBrowserTab(tabId);
+      if (tab) { tab.agentTab = null; tab.lookupUrl = null; }
       taskHost.manualNavigation(tabId);
     }
     function isMainRenderer(event) {
@@ -2321,9 +2585,11 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       }
     });
     ipcMain.handle("openwork:browser:bounds", (event, bounds, target) => {
-      if (!isMainRenderer(event) || !acceptBrowserBounds(bounds, target)) return false;
-      attachActiveBrowserView();
-      return true;
+      if (!isMainRenderer(event)) return false;
+      const accepted = acceptBrowserBounds(bounds, target);
+      if (accepted) attachActiveBrowserView();
+      phonePasskeys.refresh();
+      return accepted;
     });
     ipcMain.handle("openwork:browser:state", () => ({
       ...browserStatePayload(),
@@ -2349,14 +2615,19 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       requireTabOwner(tabId, sessionId);
       const tab = browserTabs.get(tabId);
       if (tab?.operation || tab?.suspending) throw new Error("Browser tab is busy.");
-      if (tab) tab.automationProtected = false;
+      if (tab) {
+        tab.automationProtected = false;
+        tab.externalCdpControl = false;
+        updateTabActivity(tab);
+      }
       sendBrowserState();
       return { tabId, released: true };
     });
     ipcMain.handle("openwork:browser:closeSessionTabs", (_event, sessionId) => closeSessionBrowserTabs(sessionId));
     ipcMain.handle("openwork:browser:selectTab", async (_event, tabId) => {
       const id = String(tabId ?? "");
-      if (!browserTabs.has(id) && suspendedTabs.has(id)) await restoreBrowserTab(id);
+      if (suspendedTabs.get(id)?.automatic) await resumeLookup(id);
+      else if (!browserTabs.has(id) && suspendedTabs.has(id)) await restoreBrowserTab(id);
       const tab = selectBrowserTab(id);
       resetViewportEmulation(tab.view);
       return tab.tabId;
@@ -2395,11 +2666,22 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       }
       return false;
     });
+    ipcMain.handle("openwork:browser:throttleIdle", (event, enabled, memorySaver) => {
+      if (!isMainRenderer(event)) return false;
+      throttleIdle = enabled === true;
+      saveMemory = memorySaver === true;
+      for (const tab of browserTabs.values()) updateTabActivity(tab);
+      return throttleIdle;
+    });
     ipcMain.handle("openwork:browser:setControlEnabled", (event, enabled) => {
       if (event.sender !== window()?.webContents || event.senderFrame !== window()?.webContents.mainFrame) return false;
       browserControlEnabled = enabled === true;
       if (!browserControlEnabled) for (const tab of browserTabs.values()) taskHost.pause(tab.tabId, "Browser control disabled");
       return browserControlEnabled;
+    });
+    ipcMain.handle("openwork:browser:setPhonePasskeysEnabled", (event, enabled) => {
+      if (!isMainRenderer(event)) return false;
+      return phonePasskeys.setEnabled(enabled === true);
     });
     ipcMain.handle("openwork:browser:setTabPageSize", async (event, tabId, key) => {
       const tab = typeof tabId === "string" ? browserTabs.get(tabId) : null;
@@ -2431,7 +2713,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
         // Session status can settle before the last load or screenshot.
         // Keep the view painting until that request returns the tab.
         if (taskHost.stateFor(item.tabId).controller) tab.releaseViewportWhenIdle = true;
-        else releaseAgentViewport(tab);
+        else finishBrowserTurn(tab);
       }
       return true;
     });
@@ -2517,6 +2799,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
   }
 
   return {
+    liveTabCount: () => browserTabs.size,
     adoptPopOutWindow,
     closeFocusedBrowserTab,
     registerWindowShortcuts,

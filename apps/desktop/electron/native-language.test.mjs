@@ -4,7 +4,7 @@ import { afterEach, describe, it } from "node:test";
 import { editingMenuTemplate } from "./context-menu.mjs";
 import { nativeRole, nativeText, setNativeLanguage } from "./native-language.mjs";
 
-const SOURCES = ["app-menu", "browser-panel", "context-menu", "linux-desktop-integration", "main", "remote-debug-port"];
+const SOURCES = ["app-menu", "browser-panel", "context-menu", "linux-desktop-integration", "main", "phone-passkey-sheet", "remote-debug-port"];
 
 describe("native language", () => {
   afterEach(() => setNativeLanguage("en"));

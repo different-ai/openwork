@@ -1,3 +1,4 @@
+import { waitForRestart } from "@openwork-ee/headless-protocol"
 import { z } from "zod"
 import {
   ArtifactMigrationInProgress,
@@ -14,7 +15,7 @@ const queryResult = z.object({ rows: z.array(z.record(z.string(), z.union([z.str
 const writeResult = z.object({ changes: z.array(z.int().nonnegative()), sizeBytes: z.int().nonnegative() })
 
 export function createCelldStorageBackend(input: { kind?: "celld" | "workerd"; url: string; token: string; schema: McpAppStorageSchema; fetch?: typeof fetch }): McpAppStorageBackend {
-  const fetchRequest = input.fetch ?? fetch
+  const fetchRequest = waitForRestart(input.fetch ?? fetch)
   const base = input.url.replace(/\/+$/u, "")
 
   function pathFor(ref: StorageDatabaseRef) {

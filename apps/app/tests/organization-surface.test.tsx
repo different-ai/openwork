@@ -90,7 +90,7 @@ for (const scenario of ["disabled", "outage", "unrelated flag", "membership chan
     const projectionForSession = () => {
       const data = projection(scenario !== "disabled")
       if (changed && scenario === "membership change") data.currentMember.id = "another-membership"
-      return { ...data, features: { ...data.features, automationSimpleReview: changed } }
+      return { ...data, features: { ...data.features, unrelatedSetting: changed } }
     }
     Reflect.set(window, "__OPENWORK_ELECTRON__", {
       invokeDesktop: async (command: string) => command === "__fetch"

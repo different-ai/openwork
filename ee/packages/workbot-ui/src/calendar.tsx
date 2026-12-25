@@ -34,6 +34,9 @@ import {
 import { Dialog } from "@base-ui/react/dialog";
 import { AppMark } from "./files";
 import { useMeetingsQuery, useRunsInRangeQuery } from "@openwork/calendar/react";
+import { automationRunCardModel, type AutomationRunIssue } from "@openwork/types/automation-run-card";
+import { groupAutomationRunsByDay } from "@openwork/types/automation-run-groups";
+import { automationOutcomeLine, hideRawIds } from "@openwork/types/automation-run-text";
 import type { AutomationList, AutomationModel, AutomationRun, AutomationSchedule } from "@openwork/types/automations";
 import { ChevronLeft, ChevronRight, Cloud, Lock, Monitor, Plus, X } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -43,6 +46,7 @@ import { ModelPicker, ModelSummary } from "./model-picker";
 import { workbotHost, useRetainedSurface } from "./host";
 import { CalendarAgenda, QuietMonthDaySummary, QuietTimeGrid, useElementWidth, WorkbotStatusButton, WorkbotWeekPanel } from "./calendar-quiet";
 import { calendarKey, useAutomationModels, useAutomationRuns, useCalendarAction, useCalendarSources, useRunReceipt, useWorkbotAutomations, type AutomationChanges } from "./calendar-data";
+import { WorkbotRunCard } from "./run-card";
 
 type ListItem = AutomationList["items"][number];
 type Selection = { kind: "automation"; automationId: string; itemKey: string | null } | { kind: "meeting"; key: string } | null;
@@ -173,22 +177,59 @@ function RunIcon({ run }: { run: AutomationRun }) {
   return <Dash size={13} />;
 }
 
-function PastRun({ run, zone }: { run: AutomationRun; zone: string }) {
+function runIssueAction(issue: AutomationRunIssue) {
+  if (issue.kind !== "connection") return null;
+  const href = workbotHost().connectionsHref;
+  if (!href) return null;
+  let destination: URL;
+  try {
+    destination = new URL(href);
+  } catch {
+    return null;
+  }
+  if ((destination.protocol !== "https:" && destination.protocol !== "http:") || destination.username || destination.password) return null;
+  const name = hideRawIds(issue.connectionName ?? "").trim() || "your app";
+  return {
+    label: `${issue.needsConnection ? "Connect" : "Reconnect"} ${name}`,
+    run: () => { window.open(destination.href, "_blank", "noopener,noreferrer"); },
+  };
+}
+
+function PastRun({ run, zone, earlier = [] }: { run: AutomationRun; zone: string; earlier?: AutomationRun[] }) {
   const [open, setOpen] = useState(false);
   const receipt = useRunReceipt(open ? run.id : null);
   const detail = receipt.data?.run.resultSummary ?? receipt.data?.run.error?.message ?? null;
+  const outcome = describeRunOutcome(run);
   return (
     <li className="flex flex-col" data-calendar-past-run={run.id}>
       <div className="flex min-h-8.5 shrink-0 items-start gap-2.5 py-2">
         <span className="mt-0.5 shrink-0"><RunIcon run={run} /></span>
         <span className="w-22.5 shrink-0 text-[13px] leading-4 text-[var(--wb-text)]">{shortDate(runPlacement(run), zone)}</span>
-        <span data-calendar-run-outcome data-calendar-run-status={run.status} className="min-w-0 flex-1 break-words text-[12px] leading-4 text-[var(--wb-muted)]">{describeRunOutcome(run)}</span>
+        <span data-calendar-run-outcome data-calendar-run-status={run.status} className="min-w-0 flex-1 break-words text-[12px] leading-4 text-[var(--wb-muted)]">{automationOutcomeLine(outcome) ?? describeRunOutcome({ ...run, error: null })}</span>
         <button type="button" onClick={() => setOpen((value) => !value)} aria-expanded={open} className="shrink-0 rounded text-[12px] font-medium leading-4 text-[var(--wb-text)] hover:underline focus-visible:outline-none focus-visible:shadow-[var(--wb-focus)]">{open ? "Close" : "Open"}</button>
       </div>
-      {open ? (
+      {open ? (receipt.data ? (
+        <WorkbotRunCard
+          model={automationRunCardModel({ name: receipt.data.automation.name, run: receipt.data.run, events: receipt.data.events })}
+          timeZone={zone}
+          instructions={receipt.data.revision.instructions}
+          issueAction={runIssueAction}
+        />
+      ) : (
         <p className="mb-2 ml-[23px] whitespace-pre-wrap rounded-md bg-[#F4F6F7] px-2.5 py-2 text-[12px] leading-4 text-[#11181C]">
           {receipt.isLoading ? "Loading…" : detail ?? "No result was recorded for this run."}
         </p>
+      )) : null}
+      {earlier.length > 0 ? (
+        <details className="group">
+          <summary className="flex w-fit cursor-pointer list-none items-center gap-1 rounded py-1 text-[12px] text-[var(--wb-muted)] hover:text-[var(--wb-text)] focus-visible:outline-none focus-visible:shadow-[var(--wb-focus)]">
+            <ChevronRight size={16} aria-hidden className="shrink-0 group-open:rotate-90" />
+            {earlier.length} earlier {earlier.length === 1 ? "run" : "runs"} that day
+          </summary>
+          <ul className="pl-4">
+            {earlier.map((entry) => <PastRun key={entry.id} run={entry} zone={zone} />)}
+          </ul>
+        </details>
       ) : null}
     </li>
   );
@@ -339,6 +380,14 @@ function PanelClose({ onClose }: { onClose?: () => void }) {
 function AutomationPanel({ item, block, zone, onToast, onClose }: { item: ListItem; block: AutomationCalendarItem | null; zone: string; onToast: (text: string) => void; onClose?: () => void }) {
   const { automation, revision } = item;
   const runs = useAutomationRuns(automation.id);
+  const pastRuns = runs.data?.items ?? [];
+  const runGroups = groupAutomationRunsByDay(pastRuns.map((run) => ({
+    run,
+    runId: run.id,
+    automationId: run.automationId,
+    at: runPlacement(run),
+    settled: run.status === "succeeded" || run.status === "failed" || run.status === "cancelled" || run.status === "skipped",
+  })), zone).reverse().slice(0, 5);
   const action = useCalendarAction();
   const [editing, setEditing] = useState(false);
   const { models: panelModels } = useAutomationModels({ includeCloudDefault: (revision.executionTarget ?? "desktop") === "cloud" });
@@ -380,7 +429,7 @@ function AutomationPanel({ item, block, zone, onToast, onClose }: { item: ListIt
         {runs.isLoading ? <div className="h-8.5 animate-pulse rounded bg-[#F1F3F5]" /> : null}
         {runs.data && runs.data.items.length === 0 ? <p className="text-[12px] leading-4 text-[#687076]">No runs yet.</p> : null}
         <ul className="flex flex-col overflow-y-auto" data-calendar-past-runs>
-          {runs.data?.items.slice(0, 5).map((entry) => <PastRun key={entry.id} run={entry} zone={zone} />)}
+          {runGroups.map(({ latest, earlier }) => <PastRun key={latest.runId} run={latest.run} zone={zone} earlier={earlier.map(({ run }) => run)} />)}
         </ul>
       </div>
       <div className="flex-1" />
