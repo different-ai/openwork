@@ -14,6 +14,8 @@ import * as notify from "./commands/notify.ts"
 import * as secrets from "./commands/secrets.ts"
 import * as connectors from "./commands/connectors.ts"
 import * as invitations from "./commands/invitations.ts"
+import { join } from "./commands/join.ts"
+import { target } from "./commands/target.ts"
 import * as limits from "./commands/limits.ts"
 import * as members from "./commands/members.ts"
 import * as modelPreferences from "./commands/model-preferences.ts"
@@ -22,6 +24,7 @@ import * as org from "./commands/org.ts"
 import * as permission from "./commands/permission.ts"
 import * as sandboxLink from "./commands/sandbox-link.ts"
 import * as teams from "./commands/teams.ts"
+import { terminal } from "./commands/terminal.ts"
 import * as workbot from "./commands/workbot.ts"
 import type { Context, Flags } from "./context.ts"
 import { AUDIENCE_USAGE } from "./directory.ts"
@@ -145,6 +148,9 @@ const COMMANDS: Record<string, Record<string, Command>> = {
   },
   computers: {
     list: { usage: "computers list", summary: "List the organization's computers", run: computers.list },
+    target: { usage: "computers target <folder> --name <label> --from <computer-name-or-id> [--write]", summary: "Make this folder available to chats on your other computer in a sandbox", run: target },
+    join: { usage: "computers join --name <label>", summary: "Share a terminal on this computer while this command is open", run: join },
+    terminal: { usage: "computers terminal <id>", summary: "Open a terminal on your own computer that is sharing", run: terminal },
     create: { usage: `computers create ${AUDIENCE_USAGE} [--size <small|medium|large>] | computers create --name <name> [--size <small|medium|large>] [--team <id-or-name>]`, summary: "Set up a cloud computer for everyone, teams or people who have none, or with --name create a shared computer that belongs to the organization", run: computers.create },
     sizes: { usage: "computers sizes", summary: "List the cloud computer sizes and which ones this deployment has set up", run: computers.sizes },
     grant: { usage: "computers grant <id-or-name> <email> | computers grant <id-or-name> --agent <id-or-name> | computers grant <id-or-name> --team <id-or-name>", summary: "Grant a shared computer to one member, one agent or one team", run: computers.grant },

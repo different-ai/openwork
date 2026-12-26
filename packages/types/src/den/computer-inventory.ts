@@ -106,6 +106,7 @@ export const organizationComputerRulesSchema = z.object({
   sessions: remoteSessionAccessModeSchema,
   runCode: z.boolean(),
   requireSandboxOnPersonal: z.boolean(),
+  nativeTerminals: z.boolean().optional().describe("Whether people can share native terminals on their own computers. Off when omitted."),
 }).meta({ ref: "OrganizationComputerRules" })
 export type OrganizationComputerRules = z.infer<typeof organizationComputerRulesSchema>
 
@@ -175,7 +176,8 @@ export type OrganizationComputerRulesResponse = z.infer<typeof organizationCompu
 export const organizationComputerRulesUpdateSchema = z.strictObject({
   runCode: z.boolean().nullable().optional().describe("Use null to follow the remote-tasks setting again."),
   requireSandboxOnPersonal: z.boolean().optional(),
-}).refine((value) => value.runCode !== undefined || value.requireSandboxOnPersonal !== undefined, "Change at least one rule.")
+  nativeTerminals: z.boolean().optional(),
+}).refine((value) => value.runCode !== undefined || value.requireSandboxOnPersonal !== undefined || value.nativeTerminals !== undefined, "Change at least one rule.")
   .meta({ ref: "UpdateOrganizationComputerRulesRequest" })
 export type OrganizationComputerRulesUpdate = z.infer<typeof organizationComputerRulesUpdateSchema>
 
@@ -189,8 +191,16 @@ export function readOrganizationComputerRules(metadata: unknown): OrganizationCo
   } catch {
     stored = null
   }
-  const fields = z.object({ runCode: z.unknown(), requireSandboxOnPersonal: z.unknown() }).partial().safeParse(stored).data
+  const fields = z.object({ runCode: z.unknown(), requireSandboxOnPersonal: z.unknown(), nativeTerminals: z.unknown() }).partial().safeParse(stored).data
   const runCode = typeof fields?.runCode === "boolean" ? fields.runCode : undefined
   const requireSandboxOnPersonal = typeof fields?.requireSandboxOnPersonal === "boolean" ? fields.requireSandboxOnPersonal : true
-  return { rules: { sessions, runCode: runCode ?? (sessions !== "off"), requireSandboxOnPersonal }, runCodeChosen: runCode !== undefined }
+  return {
+    rules: {
+      sessions,
+      runCode: runCode ?? (sessions !== "off"),
+      requireSandboxOnPersonal,
+      ...(fields?.nativeTerminals === true ? { nativeTerminals: true } : {}),
+    },
+    runCodeChosen: runCode !== undefined,
+  }
 }

@@ -1,0 +1,102 @@
+name: Computer terminal portability
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/computer-terminals.yml
+      - .nvmrc
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - packages/cli/package.json
+      - packages/cli/bin/**
+      - packages/cli/scripts/pack-*
+      - packages/cli/src/**
+      - packages/cli/test/terminal-portability.test.ts
+      - apps/server/package.json
+      - apps/server/src/computers/incoming-*.ts
+      - apps/server/src/computers/target-host.ts
+      - apps/server/src/computers/runner-den.ts
+      - apps/server/src/computers/sharing-settings.ts
+      - apps/server/src/sandbox-*.ts
+      - apps/server/src/packaged-sandbox-*
+      - apps/desktop/scripts/prepare-runtime-node-modules.mjs
+      - packages/sandbox/**
+      - packages/sandbox-microsandbox/**
+      - packages/computers/**
+      - packages/types/src/computer-sharing.ts
+      - packages/types/src/den/computers.ts
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  chat-target:
+    name: Chat target archive (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 11.4.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.3.10
+      - name: Prepare the sandbox runtime
+        run: |
+          pnpm --filter "openwork-server..." --filter "@openwork/cli" install --frozen-lockfile --ignore-scripts
+          pnpm --filter "@openwork/sandbox-microsandbox..." --filter "@openwork/types" --filter "@openwork/computers" build
+      - name: Verify the standalone archive outside the checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          node packages/cli/scripts/pack-target.mjs "chat target.tar.gz"
+          dest=$(mktemp -d)
+          tar -xzf "chat target.tar.gz" -C "$dest"
+          cd "$dest"
+          node bin/openwork.mjs help computers
+          node --input-type=module -e 'import {runTarget} from "./target-host.mjs"; import {createMicrosandboxProvider} from "@openwork/sandbox-microsandbox"; import {setDefaultBackend} from "microsandbox"; setDefaultBackend("local"); if (typeof runTarget !== "function" || typeof createMicrosandboxProvider !== "function") process.exit(1)'
+  native-pty:
+    name: Native PTY (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 11.4.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Install CLI dependencies
+        run: pnpm --filter "@openwork/cli" install --frozen-lockfile --ignore-scripts
+      - name: Pack and extract the standalone runner
+        run: |
+          node packages/cli/scripts/pack-runner.mjs runner.tar.gz
+          mkdir standalone
+          tar -xzf runner.tar.gz -C standalone
+          node standalone/bin/openwork.mjs --help
+      - name: Exercise the packaged native terminal host
+        env:
+          OPENWORK_REQUIRE_NATIVE_PTY: "1"
+          OPENWORK_TEST_RUNNER_DIR: standalone
+        run: node --test packages/cli/test/terminal-portability.test.ts

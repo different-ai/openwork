@@ -101,7 +101,8 @@ Every allowed sender gets the same folders. The sandbox runs Linux (Alpine) with
 ### Windows and Linux
 
 - **Sending** work works from any desktop: macOS, Windows and Linux use the same code path and need no sandbox.
-- **Taking** work needs the sandbox: an Apple silicon Mac, or Linux (x64 or arm64) with KVM. An Intel Mac, Windows, and Linux without KVM show the sentence and never advertise that they can take work.
+- **Taking work in Desktop** needs an Apple silicon Mac or Linux (x64 or arm64) with KVM.
+- **Taking work without Desktop** uses the [headless chat target](../../../packages/cli/README.md#use-this-computer-from-an-existing-chat). It also supports Windows x64 with Windows Hypervisor Platform and the Windows sandbox preview enabled. The owner shares one project as `/workspace` with one desktop. After confirmation, select the target in the chat header.
 
 ## Rules, revoke and activity
 
@@ -238,7 +239,7 @@ For work sent to a personal computer, Den keeps the call (the command, or the pa
 
 Every allowed sender gets the same folders.
 - Internet access or the host's installed programs inside the sandbox.
-- Windows, Intel Macs and Linux without KVM as targets.
+- Windows Desktop as a receiving app, Intel Macs and Linux without KVM as targets.
 - Choosing a computer from the chat header in agent chats or Workbot. Those chats run in the cloud and have no per-chat computer; name the computer instead.
 - Turning off the sandbox requirement for personal computers.
 - A per-chat sandbox switch. The sandbox setting applies to every chat on this computer.

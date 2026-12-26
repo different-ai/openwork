@@ -35,12 +35,18 @@ function collectFiles(root: string, dir: string, out: PackedEntry[]): void {
   }
 }
 
-export function buildCliTarGz(cliRoot: string): Buffer {
+export function buildCliTarGz(cliRoot: string, nativeModules: { name: string; root: string }[] = []): Buffer {
   const files: PackedEntry[] = [{ rel: "package.json", full: join(cliRoot, "package.json"), mode: 0o644 }];
   collectFiles(cliRoot, join(cliRoot, "bin"), files);
   collectFiles(cliRoot, join(cliRoot, "src"), files);
+  for (const { name, root } of nativeModules) {
+    const entries: PackedEntry[] = [];
+    collectFiles(root, root, entries);
+    for (const entry of entries) files.push({ ...entry, rel: `node_modules/${name}/${entry.rel}` });
+  }
   const chunks: Buffer[] = [];
   for (const file of files) {
+    if (Buffer.byteLength(file.rel) > 100) throw new Error(`Archive path too long: ${file.rel}`);
     const content = readFileSync(file.full);
     chunks.push(tarHeader(file.rel, content.length, file.mode));
     chunks.push(content);

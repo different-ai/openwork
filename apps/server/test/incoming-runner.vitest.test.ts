@@ -16,6 +16,28 @@ const allow: ComputerSharingSettings = { enabled: true, folders: [{ path: "/draf
 const shell: ComputerToolCall = { tool: "shell", input: { cwd: "/drafts", command: "pwd" } };
 const direct = () => new AbortController().signal;
 
+test("a foreground chat target maps only the confirmed project, never a requested host path or CLI storage", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "target-mount-")));
+  const directory = join(root, "project");
+  await mkdir(directory);
+  const provider = createFakeProvider({ onRun: spec => ({ stdout: spec.cwd, stderr: "", exitCode: 0 }) });
+  const factory = vi.fn(async () => provider);
+  const target = { directory, excluded: [join(root, "profiles")] };
+  const sandbox = createIncomingSandbox(computersFixture(root), { target, admit: async () => true, provider: factory });
+  const run = (path: string) => sandbox.run({ tool: "shell", input: { cwd: path, command: "pwd" } }, [{ path, access: "read" }], direct());
+  try {
+    await expect(run(directory)).rejects.toThrow(IncomingSandboxUnavailable);
+    expect(factory).not.toHaveBeenCalled();
+    await run("/workspace");
+    expect(factory).toHaveBeenCalledExactlyOnceWith([{ hostPath: directory, guestPath: "/workspace", access: "ro" }]);
+    target.excluded.push(join(directory, "credentials.json"));
+    await expect(run("/workspace")).rejects.toThrow(IncomingSandboxUnavailable);
+  } finally {
+    await sandbox.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("runs the six tools in order in one sandbox, with exactly the local mounts, then stops polling when sharing turns off", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "incoming-runner-")));
   const rw = join(root, "drafts");
