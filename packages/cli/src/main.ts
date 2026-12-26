@@ -15,6 +15,7 @@ import * as secrets from "./commands/secrets.ts"
 import * as connectors from "./commands/connectors.ts"
 import * as invitations from "./commands/invitations.ts"
 import { join } from "./commands/join.ts"
+import { target } from "./commands/target.ts"
 import * as limits from "./commands/limits.ts"
 import * as members from "./commands/members.ts"
 import * as modelPreferences from "./commands/model-preferences.ts"
@@ -147,6 +148,7 @@ const COMMANDS: Record<string, Record<string, Command>> = {
   },
   computers: {
     list: { usage: "computers list", summary: "List the organization's computers", run: computers.list },
+    target: { usage: "computers target <folder> --name <label> --from <computer-name-or-id> [--write]", summary: "Make this folder available to chats on your other computer in a sandbox", run: target },
     join: { usage: "computers join --name <label>", summary: "Share a terminal on this computer while this command is open", run: join },
     terminal: { usage: "computers terminal <id>", summary: "Open a terminal on your own computer that is sharing", run: terminal },
     create: { usage: `computers create ${AUDIENCE_USAGE} [--size <small|medium|large>] | computers create --name <name> [--size <small|medium|large>] [--team <id-or-name>]`, summary: "Set up a cloud computer for everyone, teams or people who have none, or with --name create a shared computer that belongs to the organization", run: computers.create },

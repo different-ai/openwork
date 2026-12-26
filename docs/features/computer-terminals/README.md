@@ -1,5 +1,7 @@
 # Computer terminals
 
+To **run a chat on another computer**, follow [chat target setup](../../../packages/cli/README.md#use-this-computer-from-an-existing-chat) on a headless machine or use [Desktop sharing and the chat picker](../computers/README.md#choosing-a-computer-from-the-chat-header). The chat target uses sandboxed file and shell tools. The foreground CLI host requires the preview flag and code execution permission, independently of native terminal authorization.
+
 Computer terminals let you open a native shell on one of your own OpenWork Computers and reattach to it from another device. The target's owner starts sharing on the target, and the viewer needs both the same OpenWork member account in the same organization and the current access code.
 
 **The shell runs as the OS user who started sharing.** Commands can read or change files and use the network with that user's permissions. The starting directory is not an access boundary. Keep sharing under a regular user account and enter the access code only in the terminal viewer's private prompt.

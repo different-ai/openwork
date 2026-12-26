@@ -7,7 +7,7 @@ import cliPackage from "../../package.json" with { type: "json" }
 import { ApiError, authHeaders } from "../api.ts"
 import { storePath, type Session } from "../config.ts"
 import { CliError, type Io } from "../io.ts"
-import { field, optionalText } from "../json.ts"
+import { field, items, optionalText } from "../json.ts"
 
 const REQUEST_TIMEOUT_MS = 10_000
 const TOKEN_RENEWAL_MARGIN_MS = 60_000
@@ -58,9 +58,8 @@ function invalidResponse(status = 200): ApiError {
   return new ApiError(status, { error: "unexpected_response", message: "Den returned an invalid computer terminal response." })
 }
 
-export async function registerTerminalHost(io: Io, session: Session, label: string): Promise<{
-  request: (body: unknown, signal: AbortSignal) => Promise<unknown>
-}> {
+export async function registerComputerHost(io: Io, session: Session, label: string, mode: "terminal" | "target",
+  consent?: { from: string; confirm: (name: string, id: string) => Promise<boolean> }) {
   const url = terminalBaseUrl(session.baseUrl)
   if (session.auth.kind !== "token" || !session.auth.value.trim()) {
     throw new CliError("not_signed_in", "Run `openwork auth login` before sharing a terminal.")
@@ -119,7 +118,11 @@ export async function registerTerminalHost(io: Io, session: Session, label: stri
     if (!orgId || (expectedOrgId && orgId !== expectedOrgId)) throw invalidResponse()
     const features = field(context, "features")
     if (field(features, "computers") !== true || field(features, "computerTerminals") !== true) {
+      if (mode === "target") throw new CliError("target_disabled", "Chat targets are not enabled for this organization.")
       throw new ApiError(404, { error: "computer_terminals_disabled", message: "Computer terminals are not enabled for this organization." })
+    }
+    if (mode === "target" && platform === "win32" && field(features, "windowsLocalSandbox") !== true) {
+      throw new CliError("sandbox_disabled", "Your organization must enable the Windows sandbox for this computer.")
     }
     return orgId
   }
@@ -127,11 +130,24 @@ export async function registerTerminalHost(io: Io, session: Session, label: stri
   const headers = authHeaders(session)
   const orgId = await enabledOrganization(headers, session.orgId)
   headers["x-openwork-org-id"] = orgId
+  let sourceId: string | undefined
+  if (mode === "target") {
+    if (!consent) throw new CliError("consent_required", "Choose the computer that can use this target.")
+    const devices = items(await send("/v1/remote-devices", headers), "devices").filter(device => field(device, "kind") === "desktop")
+    const exact = devices.filter(device => field(device, "id") === consent.from)
+    const matches = exact.length ? exact : devices.filter(device => field(device, "label") === consent.from)
+    const name = optionalText(matches[0], "label")
+    sourceId = optionalText(matches[0], "id") ?? undefined
+    if (matches.length !== 1 || !name || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(name) || !sourceId || !/^rdv_[0-9a-z]{26}$/.test(sourceId)) {
+      throw new CliError("unknown_source", "Choose one of your desktops by its exact name, or use its computer ID if the name is shared.")
+    }
+    if (!await consent.confirm(name, sourceId)) throw new CliError("aborted", "Computer sharing was not started.")
+  }
   const installId = terminalInstallId(io)
   const appVersion = cliPackage.version
   const registration = {
     runnerId: installId, protocolVersion: 1, supportedExecutionTargets: ["desktop"],
-    capabilities: [], appVersion, platform, concurrency: 1,
+    capabilities: mode === "target" ? ["computer_shell_v1"] : [], appVersion, platform, concurrency: 1,
   }
   const report = { installId, label, platform, appVersion, osVersion: release(), arch: process.arch }
 
@@ -156,22 +172,35 @@ export async function registerTerminalHost(io: Io, session: Session, label: stri
 
   let runner = await mint()
   let presence = await reportPresence()
+  async function refresh(signal: AbortSignal) {
+    if (Date.now() >= runner.renewAt) {
+      await enabledOrganization(headers, orgId, signal)
+      runner = await mint(signal)
+    }
+    if (Date.now() >= presence.refreshAt) {
+      const refreshed = await reportPresence(signal)
+      if (refreshed.computerId !== presence.computerId) throw invalidResponse()
+      presence = refreshed
+    }
+    return { baseUrl, token: runner.token }
+  }
   return {
-    async request(body, signal) {
-      if (field(body, "stop") !== true) {
-        if (Date.now() >= runner.renewAt) {
-          await enabledOrganization(headers, orgId, signal)
-          runner = await mint(signal)
-        }
-        if (Date.now() >= presence.refreshAt) {
-          const refreshed = await reportPresence(signal)
-          if (refreshed.computerId !== presence.computerId) throw invalidResponse()
-          presence = refreshed
-        }
-      }
+    sourceId,
+    refresh,
+    async verify(signal: AbortSignal) {
+      await enabledOrganization(headers, orgId, signal)
+      return send("/v1/me/desktop-config", { ...headers, "X-OpenWork-Sandbox-Only": "1" }, { signal })
+    },
+    async request(body: unknown, signal: AbortSignal) {
+      if (field(body, "stop") !== true) await refresh(signal)
       const response = await send("/v1/computer-terminals/host", { authorization: `Bearer ${runner.token}` }, { method: "POST", body, signal })
       if (field(response, "computerId") !== presence.computerId) throw invalidResponse()
       return response
     },
   }
+}
+
+export async function registerTerminalHost(io: Io, session: Session, label: string) {
+  const { request } = await registerComputerHost(io, session, label, "terminal")
+  return { request }
 }

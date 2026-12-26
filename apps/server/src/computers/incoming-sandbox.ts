@@ -25,11 +25,12 @@ function mountAccess(access: ComputerSharingSettings["folders"][number]["access"
   }
 }
 
-export function createIncomingSandbox(config: ServerConfig, deps: {
+export function createIncomingSandbox(config: Pick<ServerConfig, "configPath">, deps: {
+  target?: { directory: string; excluded: string[] };
   admit(): Promise<boolean>;
   provider?: (mounts: readonly MicrosandboxMount[]) => Promise<SandboxProvider>;
 }) {
-  const scope = createHash("sha256").update(`incoming-computer\n${runtimeDbPath(config)}`).digest("hex");
+  const scope = createHash("sha256").update(`${deps.target ? "foreground-target" : "incoming-computer"}\n${runtimeDbPath(config)}`).digest("hex");
   const name = sandboxName(scope, "incoming", "computer-sharing");
   let entry: Entry | undefined;
   let active: AbortController | undefined;
@@ -57,8 +58,12 @@ export function createIncomingSandbox(config: ServerConfig, deps: {
     try {
       signal.throwIfAborted();
       if (!await deps.admit()) throw new IncomingSandboxUnavailable("This computer isn't allowed to start its sandbox.");
-      const mounts = await resolveSandboxMounts(folders.map(({ path, access }) => ({ hostPath: path, guestPath: path, access: mountAccess(access) })), protectedMountPaths(config));
-      if ((!mounts.length && !workspaceKey) || mounts.some(mount => mount.hostPath !== mount.guestPath)) {
+      const target = deps.target;
+      if (target && (workspaceKey || folders.length !== 1 || folders[0].path !== "/workspace")) throw new IncomingSandboxUnavailable("Invalid target folder.");
+      const mounts = await resolveSandboxMounts(folders.map(({ path, access }) => ({
+        hostPath: target?.directory ?? path, guestPath: path, access: mountAccess(access),
+      })), [...protectedMountPaths(config), ...(target?.excluded ?? [])]);
+      if ((!mounts.length && !workspaceKey) || mounts.some(mount => mount.hostPath !== (target?.directory ?? mount.guestPath))) {
         throw new IncomingSandboxUnavailable("The shared folders changed; choose them again in Settings > Devices.");
       }
       if (workspaceKey) {
@@ -84,7 +89,7 @@ export function createIncomingSandbox(config: ServerConfig, deps: {
         let provider: SandboxProvider;
         if (deps.provider) provider = await deps.provider(mounts);
         else {
-          await checkSandboxPlatform();
+          await checkSandboxPlatform(target ? "local" : "sharing");
           step = "download";
           const image = await prepareSandboxGuestImage(await loadSandboxImageSdk());
           const adapter = "@openwork/sandbox-microsandbox";

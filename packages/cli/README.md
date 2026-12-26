@@ -273,6 +273,28 @@ stops, so a change never reaches more people than you asked for.
   granting and revoking need the **Set up cloud computers** permission, and
   listing needs **View team computers**.
 
+## Use this computer from an existing chat
+
+On the computer where the project lives, extract the **chat target** archive, sign in to your Den and name the desktop that can use it. An interactive SSH session works on a machine without a display.
+
+```sh
+node bin/openwork.mjs auth login --base-url https://den.example.org
+node bin/openwork.mjs computers target ./website --name "Build box" --from "MacBook"
+```
+
+Check the source name, ID and folder before confirming. Use a computer ID instead of a name when two desktops have the same name. The project mounts at `/workspace` in a Linux microVM, read-only by default. Add `--write` to let that desktop edit the project. The sandbox has no network access. This grants no native terminal access.
+
+On MacBook, click the computer in the chat header → **Run this chat on** → **Build box**. Ask the chat to run a check and review its approval. Choose **This computer** to go back. The chat history stays in place; files do not sync between machines. Press Ctrl+C on Build box to stop.
+
+The preview needs `computers`, `computerTerminals`, `runCode` and a sandbox allowed by organization policy. Native terminals may stay disabled. Hosts need Apple silicon, Linux with KVM (x64 or arm64), or Windows x64 with Windows Hypervisor Platform and `windowsLocalSandbox` enabled. The first run needs the pinned Linux image in the local cache or access to its registry.
+
+Build the target archive on its intended OS and CPU with the repo's Node, pnpm and Bun versions, after `pnpm install --frozen-lockfile`:
+
+```sh
+pnpm --dir apps/server build
+node packages/cli/scripts/pack-target.mjs
+```
+
 ## Sharing a terminal on your computer
 
 Computer terminals require the `computers` and `computerTerminals` features

@@ -20,7 +20,7 @@ async function loadSpawn(): Promise<TerminalPtySpawn> {
 
 const defaults = { registerTerminalHost, runTerminalHost, loadSpawn }
 
-async function sharingSession(context: Context) {
+export async function sharingSession(context: Context) {
   const { io } = context
   if (io.env.OPENWORK_API_KEY?.trim()) {
     throw new CliError("member_sign_in_required", "Unset OPENWORK_API_KEY and sign in with `openwork auth login` before sharing a terminal.")

@@ -8,7 +8,7 @@ import cliPackage from "../package.json" with { type: "json" }
 import { ApiError } from "../src/api.ts"
 import type { Session } from "../src/config.ts"
 import { processIo, type Io } from "../src/io.ts"
-import { registerTerminalHost } from "../src/terminal/register.ts"
+import { registerComputerHost, registerTerminalHost } from "../src/terminal/register.ts"
 
 const ORG = "org_test"
 const COMPUTER = "device_test"
@@ -16,7 +16,7 @@ const SESSION: Session = {
   baseUrl: "https://den.test/api/den/", auth: { kind: "token", value: "member-test-token" },
   orgId: null, requestedOrg: null, source: "profile", profile: "default",
 }
-const ORG_CONTEXT = { organization: { id: ORG }, features: { computers: true, computerTerminals: true } }
+const ORG_CONTEXT = { organization: { id: ORG }, features: { computers: true, computerTerminals: true, windowsLocalSandbox: true } }
 const HOST_BODY = { code: "a".repeat(32), ack: 0, output: { seq: 1, data: "test shell output" } }
 const HOST_REPLY = { computerId: COMPUTER, commands: [], attached: false }
 const PRESENCE = { device: { id: COMPUTER }, reportAfterSeconds: 300 }
@@ -58,6 +58,37 @@ function mockDen(t: TestContext, reply?: (call: RequestLog) => Response | Promis
 function httpStatus(status: number) {
   return (error: unknown) => error instanceof ApiError && error.status === status
 }
+
+test("a chat target registers sandbox commands, rechecks the rollout, and never starts a native shell", async t => {
+  let enabled = true
+  const source = { id: `rdv_${"1".repeat(26)}`, kind: "desktop", label: "My Mac" }
+  const { io, calls } = mockDen(t, call => {
+    if (call.url.pathname.endsWith("/remote-devices")) return Response.json({ devices: [source] })
+    if (call.url.pathname.endsWith("/org") && !enabled) return Response.json({ ...ORG_CONTEXT, features: { computers: true } })
+    if (call.url.pathname.endsWith("/desktop-config")) return Response.json({})
+  })
+  const host = await registerComputerHost(io, SESSION, "Studio", "target", { from: "My Mac", confirm: async () => true })
+  assert.equal(host.sourceId, source.id)
+  const signal = new AbortController().signal
+  assert.equal((await host.refresh(signal)).token, "runner-1")
+  assert.deepEqual(await host.verify(signal), {})
+  assert.deepEqual(calls.find(call => call.method === "POST")?.body, {
+    runnerId: readFileSync(join(io.env.OPENWORK_CONFIG_DIR!, "terminal-install-id"), "utf8").trim(),
+    protocolVersion: 1, supportedExecutionTargets: ["desktop"], capabilities: ["computer_shell_v1"],
+    appVersion: cliPackage.version, platform: process.platform, concurrency: 1,
+  })
+  enabled = false
+  await assert.rejects(host.verify(signal), { code: "target_disabled" })
+  assert.ok(!calls.some(call => call.url.pathname.includes("computer-terminals")))
+})
+
+test("ambiguous or declined desktop authorization never enrolls a chat target", async t => {
+  const devices = ["1", "2"].map(i => ({ id: `rdv_${i.repeat(26)}`, kind: "desktop", label: "Laptop" }))
+  const { io, calls } = mockDen(t, call => call.url.pathname.endsWith("/remote-devices") ? Response.json({ devices }) : undefined)
+  await assert.rejects(registerComputerHost(io, SESSION, "Studio", "target", { from: "Laptop", confirm: async () => assert.fail() }), /exact name/)
+  await assert.rejects(registerComputerHost(io, SESSION, "Studio", "target", { from: devices[0]!.id, confirm: async () => false }), /not started/)
+  assert.ok(calls.every(call => call.method === "GET"))
+})
 
 test("checks scoped features, registers the same installation for runner auth and presence, and sends the code only to the host route", async t => {
   const { io, calls, configDir } = mockDen(t)
