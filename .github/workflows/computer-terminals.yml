@@ -1,0 +1,53 @@
+name: Computer terminal portability
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/computer-terminals.yml
+      - .nvmrc
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - packages/cli/package.json
+      - packages/cli/bin/**
+      - packages/cli/scripts/pack-*
+      - packages/cli/src/**
+      - packages/cli/test/terminal-portability.test.ts
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-pty:
+    name: Native PTY (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 11.4.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Install CLI dependencies
+        run: pnpm --filter "@openwork/cli" install --frozen-lockfile --ignore-scripts
+      - name: Pack and extract the standalone runner
+        run: |
+          node packages/cli/scripts/pack-runner.mjs runner.tar.gz
+          mkdir standalone
+          tar -xzf runner.tar.gz -C standalone
+          node standalone/bin/openwork.mjs --help
+      - name: Exercise the packaged native terminal host
+        env:
+          OPENWORK_REQUIRE_NATIVE_PTY: "1"
+          OPENWORK_TEST_RUNNER_DIR: standalone
+        run: node --test packages/cli/test/terminal-portability.test.ts

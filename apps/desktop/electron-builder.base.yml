@@ -33,6 +33,12 @@ extraResources:
     to: openwork-sentry.json
   - from: ../app/dist
     to: app-dist
+  # Share the exact host and PTY implementation with the CLI.
+  - from: ../../packages/cli/src/terminal
+    to: computer-terminal
+    filter:
+      - host.mjs
+      - pty.mjs
   - from: server/dist/opencode-plugins
     to: opencode-plugins
     filter:
@@ -52,8 +58,10 @@ asarUnpack:
   - "**/*.node"
   # External tar cannot read an archive through Electron's virtual ASAR paths.
   - server/dist/opencode-plugin-deps-*.tgz
+  # node-pty also launches a platform helper beside its native binding.
   - node_modules/.pnpm/@lydell+node-pty*/**
   - node_modules/node-pty/**
+  - "**/@lydell/node-pty-*/**"
   # Rust opens/spawns these paths directly, outside Electron's ASAR filesystem.
   # Keep msb beside its matching firmware library and N-API binding.
   - "**/@superradcompany/microsandbox-*/**"

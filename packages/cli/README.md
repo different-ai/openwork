@@ -273,6 +273,57 @@ stops, so a change never reaches more people than you asked for.
   granting and revoking need the **Set up cloud computers** permission, and
   listing needs **View team computers**.
 
+## Sharing a terminal on your computer
+
+Computer terminals require the `computers` and `computerTerminals` features
+and an organization policy that allows native terminals. Use a member sign-in
+to the same organization on both devices and a real, interactive terminal.
+Organization API keys and `--json` output aren't supported.
+
+On the target, install the [native runner archive](#build-the-native-runner-archive),
+then sign in and start sharing:
+
+```bash
+openwork auth login --profile self-hosted --base-url https://openwork.example.com
+openwork computers join --profile self-hosted --name "Build box"
+```
+
+Confirm on that computer. The foreground command displays the computer ID and
+private access code. A connected shell runs with the permissions of the OS
+account that started sharing. On the viewing device, sign in to the same Den
+and organization as the same member, then use the target's ID:
+
+```bash
+openwork computers terminal COMPUTER_ID --profile self-hosted
+```
+
+Enter the code at the private prompt. `Ctrl+]` detaches and leaves the shell
+running; run the same viewer command to reattach while the target is still
+sharing. `Ctrl+C` on the target ends the shell and revokes the code.
+
+See the [Computer terminals guide](../../docs/features/computer-terminals/README.md)
+for Den setup, access rules and recovery.
+
+### Build the native runner archive
+
+`computers join` needs a native pseudo-terminal (PTY) dependency. The standard
+CLI archive can run `computers terminal` but does not include the PTY needed to
+host a terminal.
+
+On a machine with the target operating system and CPU architecture, use
+Node.js 24.24.0 or newer in the 24.x series, pnpm, and `tar`. From the repository
+root:
+
+```bash
+pnpm install
+node packages/cli/scripts/pack-runner.mjs openwork-runner.tar.gz
+```
+
+Extract the archive into its own directory and use `node bin/openwork.mjs`
+from that directory in place of `openwork` in the commands above. To install
+the `openwork` command instead, set `OPENWORK_CLI_TARBALL_URL` to the URL of the
+matching archive when running the CLI installer.
+
 ## Workbot access and model defaults
 
 Set up your organization's Gateway providers and credentials in OpenWork first.

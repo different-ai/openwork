@@ -20,7 +20,7 @@ import {
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { globalOpencodeConfigDir, workspaceOpencodeConfigCandidates } from "@openwork/paths";
 
 import { configureFakeMediaForTests, installMediaPermissionHandlers } from "./media-permissions.mjs";
@@ -92,7 +92,8 @@ import { createDesktopTransferRegistry } from "./binary-transfer.mjs";
 import {
   createLinuxDesktopIntegration,
 } from "./linux-desktop-integration.mjs";
-import { automationRunnerDisabledReason, createComputerDescriber, createDesktopAutomationRunner, normalizeRunnerBaseUrl } from "./automation-runner.mjs";
+import { automationRunnerDisabledReason, COMPUTER_DISCONNECTED_ERROR, createComputerDescriber, createDesktopAutomationRunner, normalizeRunnerBaseUrl } from "./automation-runner.mjs";
+import { createComputerTerminalHost, loadComputerTerminalHost, registerComputerTerminalIpc } from "./computer-terminal-host.mjs";
 import { createComputerRequestAnswers } from "./session-runner-computer-requests.mjs";
 import { applyDesktopEngineForcePolicy } from "./engine-force-policy.mjs";
 import {
@@ -188,6 +189,11 @@ const {
   shell,
   systemPreferences,
 } = require("electron");
+const desktopStartUrl = process.env.OPENWORK_ELECTRON_START_URL?.trim() || process.env.ELECTRON_START_URL?.trim();
+const desktopIndexPath = app.isPackaged
+  ? path.join(process.resourcesPath, "app-dist", "index.html")
+  : path.resolve(__dirname, "../../app/dist/index.html");
+const desktopDocument = URL.parse(desktopStartUrl || pathToFileURL(desktopIndexPath).href);
 const startNativeDictation = createNativeDictation({
   platform: process.platform, menu: Menu, processId: process.pid, systemRoot: process.env.SystemRoot,
 });
@@ -1824,6 +1830,13 @@ const describeThisComputer = createComputerDescriber({
 });
 /** The id the renderer last registered this install's runner with; Den names this desktop's device by it. */
 let registeredRunnerId = null;
+const computerTerminalHost = createComputerTerminalHost({
+  readBootstrap: () => workspaceStore.readDesktopBootstrapConfigSync(),
+  loadHost: () => loadComputerTerminalHost(app.isPackaged ? process.resourcesPath : undefined),
+  fetcher: electronNet.fetch,
+  spawn: pty.spawn,
+  cwd: () => app.getPath("home"),
+});
 const automationRunnerDisabledBy = automationRunnerDisabledReason(process.env);
 if (automationRunnerDisabledBy) {
   console.info(`[automation-runner] disabled by ${automationRunnerDisabledBy}; renderer runner configuration will be ignored`);
@@ -1853,6 +1866,7 @@ const desktopAutomationRunner = createDesktopAutomationRunner({
   },
   // `reason` tells a disconnected computer (wait for a new sign-in) from a credential to replace now.
   onCredentialRejected: (rejection) => {
+    if (rejection.reason === COMPUTER_DISCONNECTED_ERROR) void computerTerminalHost.clearCredential();
     if (!mainWindow || mainWindow.isDestroyed()) return;
     mainWindow.webContents.send(AUTOMATION_RUNNER_CREDENTIAL_REJECTED_EVENT, rejection);
   },
@@ -1934,6 +1948,7 @@ let prepareUpdaterForQuit = async (_canArm = () => true) => {};
 const quitSequencer = createQuitSequencer({
   stop: async () => {
     // No secret outlives the app, nor the wait for the rest to shut down.
+    const terminalStopped = computerTerminalHost.clearCredential();
     browserSecrets.clear();
     keepAwake.releaseAll();
     showShutdownScreen();
@@ -1944,6 +1959,7 @@ const quitSequencer = createQuitSequencer({
       }).then(() => disposeRuntimeBeforeQuit()),
       uiControlServer.stop(),
       computerControl.reset(true),
+      terminalStopped,
     ]);
   },
   quit: () => {
@@ -2698,6 +2714,9 @@ const desktopCommandHandlers = {
   "automationRunnerConfigure": async (event, ...args) => {
       const runnerId = typeof args[0]?.runnerId === "string" ? args[0].runnerId.trim() : "";
       registeredRunnerId = runnerId || null;
+      if (!quitInProgress() && isComputerTerminalSender(event)) {
+        computerTerminalHost.configure(args[0] ? { ...args[0], runnerId } : null);
+      }
       return desktopAutomationRunner.configure(args[0] ?? null);
   },
   "openworkServerRestart": async (event, ...args) => {
@@ -3239,11 +3258,13 @@ async function createMainWindowInner() {
 
   // Windows only: never start a staged update while the session is ending.
   mainWindow.on("session-end", () => {
+    void computerTerminalHost.clearCredential();
     desktopAnalytics?.close();
     holdInstallForSessionEnd();
   });
 
   mainWindow.on("closed", () => {
+    void computerTerminalHost.clearCredential();
     browserPanel.destroy();
     windowInView.dispose();
     if (mainWindowInView === windowInView) mainWindowInView = null;
@@ -3264,6 +3285,7 @@ async function createMainWindowInner() {
   });
   mainWindow.webContents.on("render-process-gone", (_event, details) => {
     if (quitInProgress()) return;
+    void computerTerminalHost.clearCredential();
     desktopAnalytics?.rendererGone(details.reason);
     recoverRendererCrash(details);
   });
@@ -3343,6 +3365,7 @@ async function createMainWindowInner() {
   let mainNavigationRevision = 0;
   mainWindow.webContents.on("did-start-navigation", (_event, url, isInPlace, isMainFrame) => {
     if (!isMainFrame || isInPlace) return;
+    void computerTerminalHost.clearCredential();
     const revision = ++mainNavigationRevision;
     if (browserPanel.isMainWindowAllowedNavigation(url)) return;
     // Capture the originating contents: the window may be replaced before
@@ -3354,13 +3377,10 @@ async function createMainWindowInner() {
     routeBlockedNavigationOnce(url);
   });
 
-  const startUrl = process.env.OPENWORK_ELECTRON_START_URL?.trim() || process.env.ELECTRON_START_URL?.trim();
-  if (startUrl) {
-    await mainWindow.loadURL(startUrl);
+  if (desktopStartUrl) {
+    await mainWindow.loadURL(desktopStartUrl);
   } else {
-    const packagedIndexPath = path.join(process.resourcesPath, "app-dist", "index.html");
-    const devIndexPath = path.resolve(__dirname, "../../app/dist/index.html");
-    await mainWindow.loadFile(app.isPackaged ? packagedIndexPath : devIndexPath);
+    await mainWindow.loadFile(desktopIndexPath);
   }
 
   return mainWindow;
@@ -3492,6 +3512,15 @@ ipcMain.handle("openwork:remote-session-access:set", async (event, mode) => {
   assertSessionAccessSender(event);
   if (mode !== "off" && mode !== "created" && mode !== "all") throw new Error("Choose what other devices can do on this computer.");
   return desktopAutomationRunner.setSessionAccess(mode);
+});
+
+const isComputerTerminalSender = registerComputerTerminalIpc({
+  ipcMain, dialog,
+  host: computerTerminalHost,
+  getWindow: () => mainWindow,
+  document: desktopDocument,
+  assertActivation: assertDesktopActivation,
+  isQuitting: quitInProgress,
 });
 
 // ── Terminal IPC ────────────────────────────────────────────────────────

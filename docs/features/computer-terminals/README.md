@@ -1,0 +1,92 @@
+# Computer terminals
+
+Computer terminals let you open a native shell on one of your own OpenWork Computers and reattach to it from another device. The target's owner starts sharing on the target, and the viewer needs both the same OpenWork member account in the same organization and the current access code.
+
+**The shell runs as the OS user who started sharing.** Commands can read or change files and use the network with that user's permissions. The starting directory is not an access boundary. Keep sharing under a regular user account and enter the access code only in the terminal viewer's private prompt.
+
+## Enable on self-hosted Den
+
+1. Use a Den build and desktop app or CLI that include Computer terminals. Both devices need to reach the same Den API over HTTPS. Use loopback HTTP only for local development. No inbound connection to the target is needed.
+2. In `/admin` → **Features**, enable `computerTerminals` for the organization and make sure `computers` is also enabled. Computer terminals are off by default. For a deployment-wide operator override, set `DEN_FEATURE_COMPUTER_TERMINALS=true` on Den API and restart it (Helm: `config.features.computerTerminals: true`). Both flags must be effective for the member using the terminal.
+3. In Den, open **Manage → Computers** and follow **Computer settings** or **Change rules**. Allow running code from other computers, and explicitly allow native terminals. This requires **Edit organization settings** (`organization.update`). Arriving agent tools on personal computers still require their sandbox, shared folders and approvals.
+
+For API administration, read the current rules with `GET /v1/org/computer-rules`, then send the following JSON to `PATCH /v1/org/computer-rules` in the same organization:
+
+```json
+{
+  "nativeTerminals": true,
+  "runCode": true
+}
+```
+
+`requireSandboxOnPersonal` stays required for arriving agent work; the API refuses `false`. To revoke terminal access for the organization, set `nativeTerminals` to `false`. Turning off `runCode` also blocks terminals. If you changed `runCode` from inherited to explicit, `runCode: null` restores inheritance from the remote-tasks setting. Turning the feature flag off blocks all terminal routes even when the saved policy allows them.
+
+A single Den API process can keep live relay state in memory. For multiple Den API replicas, point every replica at the same Redis using `DATABASE_REDIS_URL`. If the configured Redis is unavailable, the relay fails closed.
+
+Den relays the stream over HTTPS and can see its contents. The access code is sent in authenticated request bodies. Keep terminal request and response bodies out of proxy and observability logs, and treat any Redis persistence and backups as sensitive.
+
+## Start, attach and stop
+
+- **Desktop target:** Sign in on the target and open **Settings → Devices**. Start sharing in **Computer terminals** and confirm on that computer. The app shows the access code. Leave the app running; use the stop-sharing control to revoke the code and end the terminal. Signing out, switching accounts or quitting the host app also ends sharing.
+- **CLI target:** Use the [native runner archive](../../../packages/cli/README.md#build-the-native-runner-archive) for the target OS and CPU architecture; the standard CLI archive does not include the pseudo-terminal (PTY) dependency needed to host. Sign in to your self-hosted instance and run `join` in an interactive terminal. Confirm the prompt and keep the command running in the foreground. `Ctrl+C` stops sharing. If you extracted the archive without installing, use `node bin/openwork.mjs` in place of `openwork` below.
+
+  ```sh
+  openwork auth login --profile self-hosted --base-url https://openwork.example.com
+  openwork computers join --profile self-hosted --name "Build box"
+  ```
+
+- **Viewer:** Sign in as the same member of the same organization. In the desktop's **Settings → Devices**, select a sharing computer and enter its code. In the CLI, pass the computer ID and enter the code when prompted:
+
+  ```sh
+  openwork computers terminal COMPUTER_ID --profile self-hosted
+  ```
+
+  `COMPUTER_ID` is the target's device ID. The host's CLI displays it, and `GET /v1/computer-terminals` returns it as `id` for the signed-in member's actively sharing targets. The label given to `join` is for display.
+
+Use `Ctrl+]` in the CLI or detach in the desktop viewer to leave the shell running. Reopen the same sharing computer with the same code to return to that process and its recent output. To end the shell itself, exit it or close the terminal from the desktop viewer. To revoke access, stop sharing on the host. Starting a new share issues a new code.
+
+### What you should see
+
+| Before enabling terminals | After the owner starts sharing |
+| --- | --- |
+| ![Devices without a terminal section](before.png) | ![Devices lists Studio Mac with an Open terminal button](devices.png) |
+
+In the example below, `echo $$` prints the same shell process ID before and after detaching. When the host stops sharing, the viewer shows the last output and lets you close the window.
+
+![Reconnected shell and the same viewer after revocation](session.png)
+
+## Lifecycle and limits
+
+- There is one terminal per sharing target. Only the owner can list or open it; admin privileges and team grants do not give access. Shared computers and OpenWork-managed cloud computers are not eligible targets. Agents and MCP tools have no terminal access through this feature. The CLI flow requires an interactive terminal and a member sign-in.
+- The target polls Den over outbound authenticated HTTPS. Polling is faster while a viewer is attached; the attached status lapses after five seconds without viewer activity. Detaching leaves the shell alive as long as the host is still sharing.
+- The host tears down the terminal on a definitive refusal or after 12 seconds without a successful exchange. A share drops from the active list after 15 seconds without a successful host exchange. A healthy stop revokes it immediately; if the stop can't reach Den, the remaining lease expires on its own.
+- Den keeps a hash of the access code and bounded buffers for live input and recent output. There is no durable OpenWork transcript or recovery after the host shell ends. A shell and the programs you run can still make lasting changes, including writing their own history.
+
+## Recover a connection
+
+| Symptom | What to check |
+| --- | --- |
+| Terminal route returns 404 | Check both feature flags for the selected organization and member, as well as any deployment override. |
+| Computer is missing or attach returns 403 or 410 | Confirm the host is awake and sharing, both clients are signed in as the same owner in the same organization, the computer isn't disconnected, and the organization policy permits native terminals. Use the current code from the target. |
+| The CLI can't start a native terminal | Use the native runner archive for the OS and architecture that run Node. The standard CLI archive can view terminals but cannot host them. |
+| The host stops after losing Den | Restore the network, TLS or Redis connection as needed, then start sharing again on the target. The previous code and shell can't be recovered. |
+| Viewer loses contact after sending input | Reattach while the share is live and check the shell before sending the input again. The previous write may have reached the shell. |
+
+## Verification
+
+Run the focused relay/PTY integration test and CLI tests from the repository root:
+
+```sh
+pnpm --filter @openwork-ee/den-api exec node --conditions=development --import tsx --test test/computer-terminals-integration.test.ts
+pnpm --filter @openwork/cli test
+```
+
+The relay integration test skips its native PTY case if the desktop's binding is unavailable. The [portability workflow](../../../.github/workflows/computer-terminals.yml) requires the native PTY on Linux, macOS and Windows.
+
+For an operator smoke test, use an isolated self-hosted Den:
+
+1. Check that authenticated terminal routes return 404 with the flag off and reject access with the organization policy disabled.
+2. Enable the flags and policy. Start sharing, attach from another device, set a shell variable, detach, and check that the variable survives reattachment.
+3. Check that a different member cannot see the target in their list or attach to it even with its code.
+4. Stop sharing and confirm the same code is refused. Start a fresh share, cut the host's connection to Den, and confirm that the share disappears after the lease expires.
+5. On a multi-replica setup, check that host and viewer can exchange data through different replicas.

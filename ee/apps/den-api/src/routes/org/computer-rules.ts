@@ -17,7 +17,7 @@ const sandboxRequired = "OpenWork can't run arriving work outside the sandbox on
 const responses = {
   200: jsonResponse("The computer rules.", organizationComputerRulesResponseSchema),
   401: jsonResponse("Sign in required.", unauthorizedSchema),
-  404: jsonResponse("The organization was not found, or Computers is off.", notFoundSchema),
+  404: jsonResponse("The organization was not found, or the requested feature is off.", notFoundSchema),
 }
 
 export function registerOrgComputerRulesRoutes<T extends { Variables: OrgRouteVariables }>(app: Hono<T>) {
@@ -36,7 +36,7 @@ export function registerOrgComputerRulesRoutes<T extends { Variables: OrgRouteVa
   app.patch(path, describeRules({
     tags: ["Organizations"], operationId: "updateOrganizationComputerRules", "x-mcp": false,
     summary: "Update the organization's computer rules",
-    description: "Changes whether work from another computer may run code. Set runCode to null to follow the remote-tasks setting again. Does not change remote tasks or sessions. The sandbox requirement for personal computers cannot be turned off. Requires Edit organization settings.",
+    description: "Changes whether work from another computer may run code. Set runCode to null to follow the remote-tasks setting again. With Computer terminals enabled, set nativeTerminals to allow people to share terminals on their own computers when running code is allowed. The sandbox requirement for agent work on personal computers cannot be turned off. Requires Edit organization settings.",
     responses: {
       ...responses,
       400: jsonResponse("The request was invalid.", invalidRequestSchema),
@@ -47,12 +47,18 @@ export function registerOrgComputerRulesRoutes<T extends { Variables: OrgRouteVa
     c.header("Cache-Control", "no-store")
     const update = c.req.valid("json")
     if (update.requireSandboxOnPersonal === false) return c.json({ error: "sandbox_required", message: sandboxRequired }, 409)
-    const { organization } = c.get("organizationContext")
+    const { organization, features } = c.get("organizationContext")
+    if (update.nativeTerminals !== undefined && !features.computerTerminals) {
+      return c.json({ error: "feature_disabled", feature: "computerTerminals", message: "Computer terminals are not enabled." }, 404)
+    }
     const metadata = await updateOrganizationMetadata(organization.id, (current) => {
       const { rules, runCodeChosen } = readOrganizationComputerRules(current)
       const runCode = update.runCode === undefined ? (runCodeChosen ? rules.runCode : undefined) : update.runCode ?? undefined
+      const nativeTerminals = update.nativeTerminals ?? rules.nativeTerminals
       return { ...current, [ORGANIZATION_COMPUTER_RULES_KEY]: {
-        ...(runCode === undefined ? {} : { runCode }), requireSandboxOnPersonal: update.requireSandboxOnPersonal ?? rules.requireSandboxOnPersonal,
+        ...(runCode === undefined ? {} : { runCode }),
+        requireSandboxOnPersonal: update.requireSandboxOnPersonal ?? rules.requireSandboxOnPersonal,
+        ...(nativeTerminals ? { nativeTerminals: true } : {}),
       } }
     })
     return c.json(readOrganizationComputerRules(metadata))
