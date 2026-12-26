@@ -13,9 +13,19 @@ on:
       - packages/cli/scripts/pack-*
       - packages/cli/src/**
       - packages/cli/test/terminal-portability.test.ts
+      - apps/server/package.json
+      - apps/server/src/computers/incoming-*.ts
       - apps/server/src/computers/target-host.ts
-      - apps/server/src/computers/incoming-sandbox.ts
+      - apps/server/src/computers/runner-den.ts
+      - apps/server/src/computers/sharing-settings.ts
+      - apps/server/src/sandbox-*.ts
+      - apps/server/src/packaged-sandbox-*
       - apps/desktop/scripts/prepare-runtime-node-modules.mjs
+      - packages/sandbox/**
+      - packages/sandbox-microsandbox/**
+      - packages/computers/**
+      - packages/types/src/computer-sharing.ts
+      - packages/types/src/den/computers.ts
   workflow_dispatch:
 
 permissions:
@@ -52,9 +62,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node packages/cli/scripts/pack-target.mjs target.tar.gz
+          node packages/cli/scripts/pack-target.mjs "chat target.tar.gz"
           dest=$(mktemp -d)
-          tar -xzf target.tar.gz -C "$dest"
+          tar -xzf "chat target.tar.gz" -C "$dest"
           cd "$dest"
           node bin/openwork.mjs help computers
           node --input-type=module -e 'import {runTarget} from "./target-host.mjs"; import {createMicrosandboxProvider} from "@openwork/sandbox-microsandbox"; import {setDefaultBackend} from "microsandbox"; setDefaultBackend("local"); if (typeof runTarget !== "function" || typeof createMicrosandboxProvider !== "function") process.exit(1)'
