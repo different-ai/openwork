@@ -1540,9 +1540,23 @@ async function agentSessionLink(workspaceId: string, context: OpenCodeContext): 
   return isRecord(result) && result.canStartLinked === true ? { kind: "sub", parentID: sessionId } : undefined;
 }
 
+async function callerSessionModel(workspace: OpenWorkWorkspace, context: OpenCodeContext): Promise<OpenworkSessionModel | undefined> {
+  const sessionId = context.sessionID?.trim();
+  if (!sessionId) return undefined;
+  try {
+    return sessionModelOf(await readWorkspaceSession(workspace, sessionId)) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function createOpenWorkSessions(rawArgs: unknown, context: OpenCodeContext): Promise<object> {
   const parsed = sessionCreateArgsSchema.safeParse(rawArgs);
-  if (!parsed.success) return sessionArgumentError(parsed.error, rawArgs);
+  if (!parsed.success) {
+    const failure = sessionArgumentError(parsed.error, rawArgs);
+    const flat = isRecord(rawArgs) && rawArgs.sessions === undefined && (rawArgs.title !== undefined || rawArgs.prompt !== undefined);
+    return flat ? { ...failure, error: `${failure.error} Put each new session in sessions: { "sessions": [{ "title": "…", "prompt": "…" }] }.` } : failure;
+  }
   const args = parsed.data;
   const workspace = await resolveContextWorkspace(args.workspaceId, context);
   const link = await agentSessionLink(workspace.id, context);
@@ -1561,7 +1575,9 @@ async function createOpenWorkSessions(rawArgs: unknown, context: OpenCodeContext
       if (result.workspaceId !== workspace.id) throw new Error("Model catalog workspace mismatch; no sessions created.");
       catalog = result.models;
     }
-    const defaultModel = args.model ? resolveOpenworkModel(args.model, catalog) : undefined;
+    const defaultModel = args.model
+      ? resolveOpenworkModel(args.model, catalog)
+      : args.sessions.every((session) => session.model) ? undefined : await callerSessionModel(workspace, context);
     models = args.sessions.map((session) => session.model ? resolveOpenworkModel(session.model, catalog) : defaultModel);
   } catch (error) {
     return { ok: false, error: unknownErrorMessage(error) };
