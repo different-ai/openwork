@@ -18,21 +18,26 @@ const EXTENSION = "io.modelcontextprotocol/events";
 const chat = { sessionId: "ses_1", directory: "/work" };
 type Poll = { events?: unknown[]; cursor?: string; truncated?: boolean; nextPollMs?: number };
 
+const issueSchema = { type: "object", properties: { repo: { type: "string", "x-mcp-header": "Repo" } } };
+
 /** An MCP server that offers one pollable and one webhook-only event, answers polls from a script, and records requests. */
-function fakeServer(script: Poll[], extension = true) {
-  const requests: Array<{ method: string; params: Record<string, unknown>; routing: [string | null, string | null] }> = [];
+function fakeServer(script: Poll[], extension = true, extraEvents: unknown[] = []) {
+  const requests: Array<{ method: string; params: Record<string, unknown>; routing: [string | null, string | null]; paramHeaders: Record<string, string> }> = [];
   const fetcher = async (_url: string, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body));
     const headers = new Headers(init?.headers);
-    requests.push({ method: body.method, params: body.params ?? {}, routing: [headers.get("mcp-method"), headers.get("mcp-name")] });
+    requests.push({ method: body.method, params: body.params ?? {}, routing: [headers.get("mcp-method"), headers.get("mcp-name")],
+      paramHeaders: Object.fromEntries([...headers].filter(([key]) => key.startsWith("mcp-param-"))) });
     if (body.method === "initialize") {
       return Response.json({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-06-18", capabilities: extension ? { extensions: { [EXTENSION]: {} } } : {} } });
     }
     if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
     if (body.method === "events/list") {
       return Response.json({ jsonrpc: "2.0", id: body.id, result: { events: [
-        { name: "issue.created", description: "A new issue.", delivery: ["webhook", "poll"], inputSchema: { type: "object" } },
+        { name: "issue.created", description: "A new issue.", delivery: ["webhook", "poll"], inputSchema: issueSchema },
         { name: "deploy.finished", delivery: ["webhook"], inputSchema: { type: "object" } },
+        { name: "build.failed", delivery: ["poll"], inputSchema: { type: "object", properties: { run: { type: "number", "x-mcp-header": "Run" } } } },
+        ...extraEvents,
       ] } });
     }
     const next = script.shift();
@@ -91,7 +96,7 @@ describe("events from MCP servers", () => {
   test("names the servers that offer events and only the events it can poll", async () => {
     const { fetcher } = fakeServer([]);
     expect(await listMcpEventServers(config, { fetcher })).toEqual(["tracker"]);
-    expect(await listMcpServerEvents(config, "tracker", { fetcher })).toEqual([{ name: "issue.created", description: "A new issue.", inputSchema: { type: "object" } }]);
+    expect(await listMcpServerEvents(config, "tracker", { fetcher })).toEqual([{ name: "issue.created", description: "A new issue.", inputSchema: issueSchema }]);
     await expect(listMcpServerEvents(config, "other", { fetcher })).rejects.toBeInstanceOf(McpEventError);
 
     resetMcpServerEventsCacheForTests();
@@ -124,7 +129,29 @@ describe("events from MCP servers", () => {
     expect(delivered[2]?.text).toStartWith("An MCP event watch missed some events.");
     expect(server.polls().map((request) => request.params.cursor)).toEqual([null, "c1", "c2"]);
     expect(server.polls()[1]).toMatchObject({ params: { name: "issue.created", arguments: { repo: "app" } }, routing: ["events/poll", "issue.created"] });
+    expect(server.polls().map((request) => request.paramHeaders)).toEqual(Array(3).fill({ "mcp-param-repo": "app" }));
     expect(running.list(chat)).toMatchObject([{ id: watch.id, delivered: 2 }]);
+  });
+
+  test("skips events whose x-mcp-header declarations break the transport rules, and mirrors nested values", async () => {
+    const pollable = (name: string, inputSchema: unknown) => ({ name, delivery: ["poll"], inputSchema });
+    const server = fakeServer([{ cursor: "c1" }], true, [
+      pollable("on.root", { type: "object", "x-mcp-header": "Root" }),
+      pollable("in.items", { type: "object", properties: { tags: { type: "array", items: { type: "string", "x-mcp-header": "Tag" } } } }),
+      pollable("in.anyof", { type: "object", anyOf: [{ properties: { a: { type: "string", "x-mcp-header": "A" } } }] }),
+      pollable("duplicate", { type: "object", properties: { a: { type: "string", "x-mcp-header": "Same" }, b: { type: "string", "x-mcp-header": "same" } } }),
+      pollable("bad.name", { type: "object", properties: { a: { type: "string", "x-mcp-header": "Has Space" } } }),
+      pollable("label.added", { type: "object", properties: { filter: { type: "object", properties: {
+        label: { type: "integer", "x-mcp-header": "Label" }, open: { type: "boolean", "x-mcp-header": "Open" }, owner: { type: "string", "x-mcp-header": "Owner" },
+      } } } }),
+    ]);
+    expect((await listMcpServerEvents(config, "tracker", { fetcher: server.fetcher })).map((event) => event.name)).toEqual(["issue.created", "label.added"]);
+
+    const running = start(server.fetcher);
+    await running.watch(chat, { server: "tracker", name: "label.added", arguments: { filter: { label: 7, open: false, owner: "Zoë" } }, instruction: "x" });
+    expect(server.polls()[0]?.paramHeaders).toEqual({
+      "mcp-param-label": "7", "mcp-param-open": "false", "mcp-param-owner": `=?base64?${Buffer.from("Zoë").toString("base64")}?=`,
+    });
   });
 
   test("a watch ends with a notice after an hour or when its server is blocked", async () => {
