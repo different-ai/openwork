@@ -4,6 +4,8 @@ import { sandboxName, sandboxErrorCode, shellQuote, type SandboxCreateProgress, 
 import type { MicrosandboxMount } from "@openwork/sandbox-microsandbox";
 import type { ComputerToolCall } from "@openwork/types/den/computers";
 import type { ServerConfig } from "./types.js";
+import installed from "./mods/installed.js";
+import { openWorkspaceSandbox, workspaceSandboxProviders, type WorkspaceSandboxProvider } from "./workspace-sandbox-provider.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
 import { runtimeDbPath } from "./runtime-db.js";
 import { sandboxResources } from "./sandbox-resources.js";
@@ -16,7 +18,7 @@ import { loadSandboxImageSdk, packagedSandboxResources, prepareSandboxGuestImage
 import { checkSandboxPlatform, sandboxFailure, sandboxPreparationDurations, sandboxPreparationTimeout, sandboxStatus, type SandboxStatusResponse, type SandboxStepId } from "./sandbox-preparation.js";
 
 const OPERATION_TIMEOUT = { timeoutMs: 120_000 };
-type Entry = { provider: SandboxProvider; handle: SandboxHandle; fingerprint: string; scope: string; generation: number; invalidated?: boolean };
+type Entry = { provider: SandboxProvider; handle: SandboxHandle; workspaceId: string; fingerprint: string; scope: string; generation: number; invalidated?: boolean };
 export type LocalSandboxRuntimeDeps = {
   access?: () => Promise<{ enabled: boolean; scope: string; hostDenied?: boolean; hostPolicyVerified?: boolean; useRequired?: boolean }>;
   settings?: () => Promise<SandboxSettings>;
@@ -27,6 +29,7 @@ export type LocalSandboxRuntimeDeps = {
 };
 
 export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandboxRuntimeDeps = {}) {
+  const providers = workspaceSandboxProviders(installed.get("sandbox.provider", config.sandboxProviders));
   const entries = new Map<string, Entry>();
   const mountEpochs = new Map<string, { generation: number; fingerprint?: string }>();
   const createNames = new Map<string, string>();
@@ -98,19 +101,21 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
     if (!epoch) { epoch = { generation: 0 }; mountEpochs.set(directory, epoch); }
     return epoch;
   }
-  async function admission(computer = false) {
+  async function admission(computer = false, binding?: WorkspaceSandboxProvider) {
     const [permission, local] = await Promise.all([access(), settings()]);
     const mode: SandboxStatusResponse["mode"] = closed ? "off"
       : local.forceSandbox || permission.hostDenied || permission.hostPolicyVerified === false ? "force"
       : permission.enabled && (local.useSandbox || permission.useRequired) ? "use" : "off";
     const egress: "all" | "none" = computer && mode === "off" ? "all" : "none";
-    const scope = createHash("sha256").update(`${installScope}\n${permission.scope}${egress === "all" ? "\nlocal-computer" : ""}`).digest("hex");
+    const namespace = binding ? `\nprovider:${binding.providerId}:${binding.revision}:${binding.workspaceId}` : "";
+    const scope = createHash("sha256").update(`${installScope}\n${permission.scope}${egress === "all" ? "\nlocal-computer" : ""}${namespace}`).digest("hex");
     return { mode, scope, enabled: permission.enabled, egress };
   }
   const disabled = () => new Error("Sandbox tools are disabled or OpenWork couldn't verify that they are available. Nothing ran on this computer.");
 
   async function prepareNow(directory: string, workspaceId: string, reason: string, computer = false) {
     if (closed) return;
+    const binding = providers.get(workspaceId);
     const previous = statuses.get(directory);
     let mode = previous?.mode ?? "off";
     let status: SandboxStatusResponse | undefined;
@@ -163,13 +168,13 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
     };
     let cleanup: Entry | undefined;
     try {
-      const authority = await bounded("authority", admission(computer));
+      const authority = await bounded("authority", admission(computer, binding));
       mode = authority.mode;
       setMode(directory, mode);
       if (closed) return;
       if (mode === "off" && reason !== "tool") { await bounded("stop", stop(directory)); return; }
       if (!authority.enabled) { await bounded("stop", stop(directory)); throw disabled(); }
-      if (!deps.provider && !platformChecked) {
+      if (!binding && !deps.provider && !platformChecked) {
         await bounded("platform", checkSandboxPlatform("local"));
         platformChecked = true;
       }
@@ -185,7 +190,7 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
       const nameKey = `${directory}\n${authority.scope}`;
       const key = createNames.get(nameKey) ?? sandboxName(authority.scope, "tools", workspaceId);
       let entry = entries.get(directory);
-      if (entry && (entry.invalidated || entry.scope !== authority.scope || entry.generation !== generation || entry.fingerprint !== fingerprint)) {
+      if (entry && (entry.invalidated || entry.workspaceId !== workspaceId || entry.scope !== authority.scope || entry.generation !== generation || entry.fingerprint !== fingerprint)) {
         if (entry.generation !== generation || entry.fingerprint !== fingerprint) folderNotices.add(directory);
         publish();
         begin("start");
@@ -223,7 +228,13 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
       if (!entry) {
         begin("download");
         let provider: SandboxProvider;
-        if (deps.provider) provider = await bounded("provider", deps.provider(mounts));
+        if (binding) {
+          if (workspace(directory).id !== workspaceId) throw disabled();
+          provider = await bounded("provider", openWorkspaceSandbox(binding, { workspaceId, mounts, egress: authority.egress, signal: abort }, key));
+          const current = await bounded("providerAccess", admission(computer, binding));
+          if (closed || !current.enabled || current.scope !== authority.scope || workspace(directory).id !== workspaceId
+            || epoch.generation !== generation || fingerprint !== sandboxMountFingerprint(await bounded("providerMounts", mountsFor(directory)))) throw disabled();
+        } else if (deps.provider) provider = await bounded("provider", deps.provider(mounts));
         else {
           const sdk = await bounded("sdk", loadSandboxImageSdk());
           const resources = packagedSandboxResources();
@@ -251,7 +262,7 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
         }
         const existing = await bounded("find", provider.find({ idempotencyKey: key }));
         if (existing) {
-          const tombstone = { provider, handle: existing, scope: authority.scope, fingerprint, generation, invalidated: true };
+          const tombstone = { provider, handle: existing, workspaceId, scope: authority.scope, fingerprint, generation, invalidated: true };
           entries.set(directory, tombstone);
           await bounded("destroyExisting", destroy(tombstone));
           entries.delete(directory);
@@ -288,7 +299,7 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
           }
           throw error;
         }
-        entry = { provider, handle, scope: authority.scope, fingerprint, generation };
+        entry = { provider, handle, workspaceId, scope: authority.scope, fingerprint, generation };
         entries.set(directory, entry);
       } else estimate(true);
       cleanup = entry;
@@ -308,7 +319,7 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
         throw new SandboxFolderError(mounts[index]?.guestPath ?? directory);
       }
       if (reason === "tool" || reason === "prompt" || preparing.has(directory)) {
-        const verified = await bounded("finalAuthority", admission(computer));
+        const verified = await bounded("finalAuthority", admission(computer, binding));
         if (!verified.enabled || verified.scope !== authority.scope) throw disabled();
         if (verified.mode !== mode) { mode = verified.mode; setMode(directory, mode); }
       }
@@ -327,7 +338,7 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
         cleanup.invalidated = true;
         if (!timedOut) await bounded("cleanup", destroy(cleanup)).catch(() => undefined);
       }
-      throw error instanceof Error && /Nothing ran on this computer\.$/.test(error.message) ? error : sandboxFailure(error, step);
+      throw !binding && error instanceof Error && /Nothing ran on this computer\.$/.test(error.message) ? error : sandboxFailure(error, step);
     } finally {
       deps.onTiming?.(reason, operations);
       if (status) {
@@ -378,13 +389,14 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
 
   async function executeTool(directory: string, name: string, input: unknown, call?: SandboxToolCall, computer = false) {
     directory = resolve(directory);
-    const project = workspace(directory);
+    const workspaceId = workspace(directory).id;
+    const binding = providers.get(workspaceId);
     const tool = SANDBOX_TOOL_NAMES.find(tool => tool === name);
     if (!tool) throw new Error("Unknown sandbox tool.");
     sandboxToolSchemas[tool].parse(input);
     if (closed) throw disabled();
-    const prepare = () => prepareNow(directory, project.id, "tool", computer);
-    const pending = computer ? undefined : schedule(directory, project.id, "tool");
+    const prepare = () => prepareNow(directory, workspaceId, "tool", computer);
+    const pending = computer ? undefined : schedule(directory, workspaceId, "tool");
     let dispatched = false;
     let expired = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -400,7 +412,17 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
         if (expired) throw sandboxPreparationTimeout();
         entry = await prepare();
       }
-      if (closed || !entry) throw disabled();
+      if (closed || !entry || entry.workspaceId !== workspaceId || workspace(directory).id !== workspaceId) throw disabled();
+      if (binding) {
+        const fingerprint = sandboxMountFingerprint(await mountsFor(directory));
+        const current = await admission(computer, binding);
+        if (closed || !current.enabled || current.scope !== entry.scope || entry.generation !== epoch.generation
+          || entry.fingerprint !== fingerprint || workspace(directory).id !== workspaceId) {
+          entry.invalidated = true;
+          await stop(directory);
+          throw disabled();
+        }
+      }
       if (expired) throw sandboxPreparationTimeout();
       if (call?.signal?.aborted) throw new Error("The sandbox command was canceled. Nothing ran.");
       clearTimeout(timer);
@@ -413,7 +435,7 @@ export function createLocalSandboxRuntime(config: ServerConfig, deps: LocalSandb
     });
     try { return await Promise.race([command, budget]); }
     catch (error) {
-      if (dispatched && sandboxErrorCode(error)) {
+      if (dispatched && (binding || sandboxErrorCode(error))) {
         const outcome = call?.signal.aborted
           ? "OpenWork stopped waiting for the sandbox, but the operation may have partly run or already finished."
           : "OpenWork doesn't know how the sandbox operation ended. It may have finished.";
