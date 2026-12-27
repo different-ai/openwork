@@ -13,6 +13,45 @@ export type ExtensionBindings<T> = Readonly<{
   describe: () => ExtensionDescription
 }>
 
+export type SourceExtension<Points extends object> = Readonly<{
+  id: string
+  version: 1
+  contributes: { readonly [K in keyof Points]?: readonly Points[K][] }
+}>
+
+export function createExtensionKit<Points extends object>(points: { readonly [K in keyof Points]: ExtensionPoint["kind"] }) {
+  const names = new Set(Object.keys(points))
+  for (const [id, kind] of Object.entries<ExtensionPoint["kind"]>(points)) {
+    if (!validName(id) || !kinds.includes(kind)) throw new Error("Invalid extension kit")
+  }
+  function defineExtension(source: SourceExtension<Points>): SourceExtension<Points> {
+    const { id, version, contributes } = source
+    if (!validName(id) || version !== 1 || !contributes || Array.isArray(contributes) || typeof contributes !== "object") {
+      throw new Error("Invalid source extension")
+    }
+    const snapshot = { ...contributes }
+    for (const name of Object.keys(snapshot)) {
+      const items: unknown = Reflect.get(snapshot, name)
+      if (!names.has(name) || !Array.isArray(items)) throw new Error(`Invalid contribution to ${name}`)
+      Object.defineProperty(snapshot, name, { value: Object.freeze([...items]) })
+    }
+    return Object.freeze({ id, version, contributes: Object.freeze(snapshot) })
+  }
+  function compose(sources: readonly SourceExtension<Points>[]) {
+    const entries = sources.map(defineExtension)
+    const ids = new Set(entries.map(entry => entry.id))
+    if (ids.size !== entries.length) throw new Error("Duplicate source extension")
+    function get<K extends keyof Points>(name: K, extra: readonly Points[K][] = []): readonly Points[K][] {
+      if (typeof name !== "string" || !names.has(name)) throw new Error("Unknown extension point")
+      const result: Points[K][] = []
+      for (const { contributes } of entries) result.push(...(contributes[name] ?? []))
+      return Object.freeze([...result, ...extra])
+    }
+    return Object.freeze({ get, ids: Object.freeze([...ids]) })
+  }
+  return Object.freeze({ defineExtension, compose })
+}
+
 function validName(name: string) {
   return typeof name === "string" && name.length <= 160 && /^[a-z][\w-]*(?:\.[a-z][\w-]*)*$/.test(name)
 }

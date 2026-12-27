@@ -1,3 +1,8 @@
 import type { DesktopViewBinding } from "./desktop-views";
+import installed from "./mods/installed";
 
-export const desktopViews: readonly DesktopViewBinding[] = [];
+export const desktopViews: readonly DesktopViewBinding[] = installed.get("desktop.view");
+export const desktopSpeech = installed.get("desktop.dictation");
+const selected = desktopSpeech.filter(binding => binding.selected);
+if (selected.length > 1) throw new Error("Select only one dictation service");
+export const selectedSpeech = selected[0]?.key;

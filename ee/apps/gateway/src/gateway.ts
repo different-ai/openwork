@@ -2,6 +2,7 @@ import { GATEWAY_EARLY_BUDGET_HEADER, PROVIDER_BUDGET_ERROR_CODE, PROVIDER_BUDGE
 import { applyFederatedAttribution } from "./credentials/federated-attribution.js"
 import { requestOutcome } from "./request-outcome.js"
 import { createGatewayAdmission, type GatewayAdmissionPolicy } from "./admission.js"
+import installed from "./mods/installed.js"
 import { isDeepStrictEqual } from "node:util"
 import { normalizeBedrockGuardrailResponse } from "@openwork-ee/gateway-protocols"
 import { applyBedrockGuardrail, hasBedrockGuardrail, hasClientBedrockGuardrail } from "@openwork-ee/gateway-upstreams"
@@ -889,7 +890,7 @@ function restOfPath(pathname: string, inferenceProviderId: string) {
 }
 
 export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRouteDependencies) {
-  const resolveTranslator = createGatewayTranslatorRegistry(input.translatorBindings)
+  const resolveTranslator = createGatewayTranslatorRegistry(installed.get("gateway.translator", input.translatorBindings))
   const learnedOutputLimits = createLearnedOutputLimits()
   const dependencies: GatewayDependencies = {
     modelProgramGrants: input.modelProgramGrants ?? env.modelProgramGrants,
@@ -926,7 +927,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     responseHeartbeatMs: input.responseHeartbeatMs,
     relayKeepaliveMs: input.relayKeepaliveMs,
   }
-  const admission = createGatewayAdmission(input.admissionPolicies)
+  const admission = createGatewayAdmission(installed.get("gateway.admission", input.admissionPolicies))
 
   async function handleGatewayRequest(c: Context<GatewayEnv>, target?: ModelRouteTarget) {
     const identity = c.get("inference")

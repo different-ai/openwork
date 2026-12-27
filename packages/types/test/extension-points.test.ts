@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import {
-  createExtensionBindings, createExtensionPolicy, dispatchExtensionAction,
+  createExtensionBindings, createExtensionKit, createExtensionPolicy, dispatchExtensionAction,
   type ExtensionPolicy, type PolicyDecision,
 } from "../src/extension-points.ts"
 
@@ -9,6 +9,24 @@ const slot = { id: "model.translator", version: 1, kind: "provider" } as const
 const point = { id: "files.send", version: 1, kind: "policy" } as const
 const facts = { count: 2 }
 type Rule = ExtensionPolicy<typeof facts>
+
+test("source kits preserve operator restrictions alongside host rules and reject misplaced code", async () => {
+  const { defineExtension, compose } = createExtensionKit<{ "files.send": Rule; label: string }>({
+    "files.send": "policy", label: "view",
+  })
+  const rules: Rule[] = [{ version: 1, id: "stop", evaluate: () => "deny" }]
+  const source = defineExtension({ version: 1, id: "quiet", contributes: { "files.send": rules } })
+  rules.length = 0
+  const kit = compose([source, { version: 1, id: "titles", contributes: { label: ["title"] } }])
+  assert.deepEqual(kit.ids, ["quiet", "titles"])
+  assert.deepEqual(kit.get("label"), ["title"])
+  const checks = kit.get("files.send", [{ id: "local", version: 1, evaluate: () => "pass" }])
+  assert.equal(await createExtensionPolicy(point, checks).decide(facts), "deny")
+  assert.deepEqual(compose([]).get("files.send"), [])
+  assert.throws(() => compose([source, source]), /Duplicate/)
+  assert.throws(() => compose([JSON.parse('{"id":"bad","version":1,"contributes":{"other":[]}}')]), /Invalid contribution/)
+  assert.throws(() => compose([JSON.parse('{"id":"bad","version":2,"contributes":{}}')]), /Invalid source/)
+})
 
 test("each host owns its keys; changing registration data does not retarget an active host", () => {
   const entry = { version: 1 as const, key: "a", value: () => "first" }

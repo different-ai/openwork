@@ -9,6 +9,7 @@ import type { ServerConfig } from "../types.js";
 import { bindingApprovalId, computerBindings, type ComputerBinding } from "./bindings.js";
 import { computersConnecting, computersUnavailable, type createComputersDen } from "./den.js";
 import { computerExecutor, createComputerExecutor } from "./executors/index.js";
+import installed from "../mods/installed.js";
 import { translateComputerInput } from "./input.js";
 import { sandboxWorkspace } from "../sandbox-paths.js";
 import { COMPUTER_INTERACTION_THROTTLE_MS } from "./interactions.js";
@@ -57,7 +58,8 @@ function describe(computer: ListedComputer) {
 export function createComputerService(
   config: ServerConfig,
   den: ComputerDen,
-  executor = config.computerExecutors ? createComputerExecutor(config.computerExecutors) : computerExecutor,
+  executor = installed.ids.length || config.computerExecutors
+    ? createComputerExecutor(installed.get("computer.executor", config.computerExecutors)) : computerExecutor,
   local?: LocalComputerOptions,
 ) {
   const bindings = computerBindings(config);

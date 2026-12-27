@@ -4,6 +4,7 @@ import { createV2SessionHomes, nativeSession, nativeSessionDirectory, readPendin
 import { createNativeCloudMcpResolver, createRoutedCloudMcpRegistrar } from "./cloud-mcp-v2.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
 import { createServerPermissions, type ServerPermissionPolicies } from "./permission-policies.js";
+import installed from "./mods/installed.js";
 import { privateValueEventReportSchema, privateValueFillReportSchema } from "@openwork/types/den/private-value-fills";
 import { openworkCloudV1RegistrationConfig } from "./cloud-coding-worker-proof.js";
 import { createFileSendApprovals, markFileSendApproved, type FileSendApprovals } from "./file-send-approval.js";
@@ -794,7 +795,10 @@ export async function startServer(
   completeManagedEngineStartup: () => Promise<void>;
   setEngineForcePolicy: EngineV2Preview["setForcePolicy"];
 }> {
-  const permissions = createServerPermissions(config, options.permissionPolicies);
+  const permissions = createServerPermissions(config, installed.ids.length ? {
+    "attachments.add": installed.get("attachments.add", options.permissionPolicies?.["attachments.add"]),
+    "workspace.request": installed.get("workspace.request", options.permissionPolicies?.["workspace.request"]),
+  } : options.permissionPolicies);
   let managedEngineReady = options.deferManagedEngineStartup !== true;
   let stopped = false;
   let taskRecovery: Awaited<ReturnType<typeof createTaskRecovery>> | undefined;

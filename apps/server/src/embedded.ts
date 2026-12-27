@@ -36,8 +36,13 @@ import { migrateOpenworkCloudMcpRuntimeConfig } from "./cloud-mcp-health.js";
 import { migrateWorkspaceRuntimeConfigToEngineGlobal } from "./runtime-opencode-config-store.js";
 import { resolveOpencodeModelsUrl } from "./opencode-models-url.js";
 import type { LocalManagedMcpVaultKeyProvider, ServerConfig } from "./types.js";
+import type { ServerPermissionPolicies } from "./permission-policies.js";
 
 export type EmbeddedServerOptions = CliArgs & {
+  extensionActions?: ServerConfig["extensionActions"];
+  extensionActionAccess?: ServerConfig["extensionActionAccess"];
+  computerExecutors?: ServerConfig["computerExecutors"];
+  permissionPolicies?: ServerPermissionPolicies;
   desktopWorkspaceMcpApps?: boolean;
   manageOpencode?: boolean;
   opencodeBin?: string;
@@ -65,6 +70,9 @@ export type EmbeddedServerHandle = {
 
 export async function startEmbeddedServer(options: EmbeddedServerOptions): Promise<EmbeddedServerHandle> {
   const config = await resolveServerConfig(options);
+  config.extensionActions = options.extensionActions;
+  config.extensionActionAccess = options.extensionActionAccess;
+  config.computerExecutors = options.computerExecutors;
   config.localManagedMcpVaultKey = options.localManagedMcpVaultKey;
   config.desktopWorkspaceMcpApps = options.desktopWorkspaceMcpApps;
   config.driveFileApproval = options.driveFileApproval;
@@ -184,7 +192,9 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
 
   const manageEngine = !config.opencodeBaseUrl && options.manageOpencode === true
     && shouldStartManagedEngine(config.workspaces);
-  server = await duringStartup(() => startServer(config, { deferManagedEngineStartup: manageEngine }));
+  server = await duringStartup(() => startServer(config, {
+    deferManagedEngineStartup: manageEngine, permissionPolicies: options.permissionPolicies,
+  }));
   config.port = server.port;
   const serverUrl = `http://${config.host === "0.0.0.0" ? "127.0.0.1" : config.host}:${server.port}`;
 

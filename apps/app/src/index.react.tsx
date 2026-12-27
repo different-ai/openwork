@@ -13,7 +13,8 @@ import { isDesktopRuntime } from "./app/utils";
 import { initLocale } from "./i18n";
 import { getReactQueryClient } from "./react-app/infra/query-client";
 import { DesktopViewProvider } from "./react-app/kernel/desktop-views";
-import { desktopViews } from "./react-app/kernel/desktop-customizations";
+import { desktopViews, desktopSpeech, selectedSpeech } from "./react-app/kernel/desktop-customizations";
+import { DesktopSpeechProvider } from "./react-app/domains/session/surface/composer/desktop-speech-dictation";
 import {
   createDefaultPlatform,
   PlatformProvider,
@@ -50,7 +51,9 @@ const startup = Promise.resolve().then(async () => {
         <PlatformProvider value={platform}>
           <Router>
             <DesktopViewProvider bindings={desktopViews}>
-              <AppRoot />
+              <DesktopSpeechProvider bindings={desktopSpeech} selected={selectedSpeech}>
+                <AppRoot />
+              </DesktopSpeechProvider>
             </DesktopViewProvider>
           </Router>
         </PlatformProvider>

@@ -22,6 +22,7 @@ import { runtimeStorageDir } from "../runtime-db.js";
 import { createExperimentalExtensionActions } from "../extensions/index.js";
 import { takeApprovedDriveUpload } from "../extensions/approved-drive-upload.js";
 import { createActionAdmission } from "../extensions/action-admission.js";
+import installed from "../mods/installed.js";
 import { callDriveFileAction } from "../extensions/drive-files.js";
 import { takeFileSendApproved } from "../file-send-approval.js";
 import type { TokenService } from "../tokens.js";
@@ -383,8 +384,11 @@ export function registerCoreRoutes(options: RegisterCoreRoutesOptions): void {
     return jsonResponse({ ok: true, schemaVersion: 1, ...(await getConnectSnapshot(config, connectSnapshotBaseOptions)) });
   });
 
-  const actions = createExperimentalExtensionActions(config.extensionActions);
-  const admitAction = createActionAdmission(config.extensionActionAccess, actions.has);
+  const actions = createExperimentalExtensionActions(installed.get("server.extensionAction", config.extensionActions));
+  const admitAction = createActionAdmission({
+    policies: installed.get("extensions.call", config.extensionActionAccess?.policies),
+    confirm: config.extensionActionAccess?.confirm,
+  }, actions.has);
   addRoute(routes, "GET", "/experimental/extensions/actions", "client", async (ctx) => {
     const extensionId = ctx.url.searchParams.get("extensionId") ?? "";
     return jsonResponse({

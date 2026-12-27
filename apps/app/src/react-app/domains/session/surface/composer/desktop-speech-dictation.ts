@@ -4,24 +4,13 @@ import { useQuery } from "@tanstack/react-query";
 import { createContext, createElement, useContext, useMemo, type ReactNode } from "react";
 import { desktopBridge, type SpeechDictationEvent } from "@/app/lib/desktop";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
+import type { DesktopSpeechService, SpeechEvent } from "@/react-app/kernel/desktop-speech";
+export type { DesktopSpeechService } from "@/react-app/kernel/desktop-speech";
 
 const titles = {
   local: "Dictate message · Transcribed on this device",
   online: "Dictate message · Windows online speech recognition transcribes it",
 } as const;
-
-type WithoutId<T> = T extends SpeechDictationEvent ? Omit<T, "id"> : never;
-type SpeechEvent = WithoutId<SpeechDictationEvent>;
-
-export type DesktopSpeechService = Readonly<{
-  title: string;
-  local: boolean;
-  start: (request: Readonly<{
-    language: string;
-    signal: AbortSignal;
-    emit: (event: SpeechEvent) => void;
-  }>) => { stop(): void | Promise<void> };
-}>;
 
 const Selection = createContext<{
   recognition?: new () => BrowserSpeechRecognition;
