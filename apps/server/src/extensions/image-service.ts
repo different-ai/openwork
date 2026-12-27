@@ -48,8 +48,7 @@ export function selectedImageProvider(providers: readonly ImageProvider[], meter
 const unzip = promisify(inflate);
 const invalid = () => new ApiError(502, "image_invalid", "The provider did not return a supported PNG.");
 
-// Bound both the compressed and decoded image before handing it to a viewer.
-async function checkedPng(input: Uint8Array) {
+async function validateBoundedPng(input: Uint8Array) {
   if (!(input instanceof Uint8Array) || input.byteLength > 16 * 1024 ** 2 || input.byteLength < 57) throw invalid();
   const bytes = Buffer.from(input);
   if (bytes.readBigUInt64BE() !== 0x89504e470d0a1a0an || bytes.readUInt32BE(8) !== 13
@@ -135,7 +134,7 @@ async function render(
       if (limit.aborted) throw new ApiError(504, "image_timeout", "Image generation timed out.");
       throw new ApiError(502, "image_generation_failed", "Image generation failed. Check the outcome before retrying.");
     }
-    const bytes = await checkedPng(result);
+    const bytes = await validateBoundedPng(result);
     outcome = "generated";
     return { bytes, requestId };
   } finally {
