@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as preview from "../src/engine-v2-preview.js";
-import type { ServerPermissionPolicies } from "../src/permission-policies.js";
+import type { ConfirmServerRequest, ServerPermissionPolicies, ServerRequestFacts } from "../src/permission-policies.js";
 import { serve } from "../src/serve-node.js";
 import { startServer } from "../src/server.js";
 import { TokenService } from "../src/tokens.js";
@@ -24,7 +24,7 @@ const file = { type: "file", filename: "private.txt", mime: "text/plain", url: "
 const image = { type: "image", data: "private-image", mimeType: "image/png" };
 const caller = { workspaceId: "ws_fixture", actor: "remote", scope: "collaborator" };
 
-async function fixture(permissionPolicies?: ServerPermissionPolicies) {
+async function fixture(permissionPolicies?: ServerPermissionPolicies, confirmServerRequest?: ConfirmServerRequest) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "permission-policies-")));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
   const directory = join(root, "project");
@@ -64,20 +64,82 @@ async function fixture(permissionPolicies?: ServerPermissionPolicies) {
   const connection = spyOn(preview, "createEngineV2Preview").mockImplementation(options => ({
     ...create(options), connection: () => ({ url, username: "opencode", password: "fixture-engine" }),
   }));
-  const app = await startServer(config, { deferManagedEngineStartup: true, permissionPolicies }).finally(() => connection.mockRestore());
+  const app = await startServer(config, { deferManagedEngineStartup: true, permissionPolicies, confirmServerRequest }).finally(() => connection.mockRestore());
   cleanup.push(app.stop);
   function send(path: string, body?: BodyInit, method = "POST", token = config.token) {
     const headers = new Headers({ authorization: `Bearer ${token}`, "x-openwork-client-id": "private-client" });
     if (typeof body === "string") headers.set("content-type", "application/json");
     return fetch(`http://127.0.0.1:${app.port}${path}`, { method, headers, body });
   }
-  return { send, calls, config, directory, inboxPath: join(directory, ".opencode/openwork/inbox/private.txt") };
+  const host = (path: string, method = "GET", body?: string) => fetch(`http://127.0.0.1:${app.port}${path}`, {
+    headers: { "x-openwork-host-token": config.hostToken, "content-type": "application/json" }, method, body,
+  });
+  return { send, host, calls, config, directory, inboxPath: join(directory, ".opencode/openwork/inbox/private.txt") };
 }
 
 async function blocked(response: Response, code = "permission_denied", status = 403) {
   expect(response.status).toBe(status);
   expect(await response.json()).toMatchObject({ code });
 }
+
+test("one server rule covers API, workspace, host, anonymous and engine routes without exposing inputs", async () => {
+  const seen: ServerRequestFacts[] = [];
+  const { send, host, calls } = await fixture({
+    "server.request": [{ id: "closed", version: 1, evaluate(facts) { seen.push(facts); return "deny"; } }],
+  });
+  await blocked(await send("/capabilities", undefined, "GET", "invalid"), "unauthorized", 401);
+  // The fixture defers startup. Both probes must report that state, even when all routes are denied.
+  expect((await send("/health", undefined, "GET")).status).toBe(503);
+  expect((await send("/w/ws_fixture/health", undefined, "GET")).status).toBe(503);
+  expect(seen).toHaveLength(0);
+  await blocked(await send("/experimental/extensions/call?private=1", JSON.stringify({ approved: true })));
+  await blocked(await send("/w/ws_fixture/workspace/ws_fixture/inbox?path=private", "private"));
+  await blocked(await host("/env/private"));
+  await blocked(await send("/anonymous-inference/v1/chat/completions", "{}"));
+  for (const path of [v1, legacy, v2]) await blocked(await send(path, JSON.stringify({ text: "private" })));
+  expect(seen.map(item => [item.surface, item.route, item.actor, item.scope])).toEqual([
+    ["server", "/experimental/extensions/call", "remote", "collaborator"],
+    ["workspace", "/workspace/:id/inbox", "remote", "collaborator"],
+    ["server", "/env/:key", "host", "owner"],
+    ["server", "/anonymous-inference/v1/chat/completions", "unresolved", null],
+    ["opencode", "/session/:id/message", "remote", "collaborator"],
+    ["opencode", "/session/:id/prompt_async", "remote", "collaborator"],
+    ["opencode2", "/session/:id/prompt", "remote", "collaborator"],
+  ]);
+  expect(seen.every(Object.isFrozen)).toBe(true);
+  expect(JSON.stringify(seen)).not.toContain("private");
+  expect(calls).toEqual([]);
+});
+
+test("a trusted answer is per request, cannot override another rule and rechecks both policy and token", async () => {
+  let allow = false;
+  let open = true;
+  let files = true;
+  let confirmations = 0;
+  let onAnswer = async () => {};
+  const { send, host, calls } = await fixture({
+    "attachments.add": [{ version: 1, id: "files", evaluate: () => files ? "pass" : "deny" }],
+    "server.request": [{ version: 1, id: "guard", evaluate: facts =>
+      facts.actor === "host" ? "pass" : open ? "ask" : "deny" }],
+    "workspace.request": [{ version: 1, id: "narrow", evaluate: facts => facts.surface === "opencode2" ? "deny" : "pass" }],
+  }, async () => { confirmations++; await onAnswer(); return allow; });
+  await blocked(await send(v1, JSON.stringify({ approved: true })));
+  allow = true;
+  expect((await send(v1, "{}")).status).toBe(200);
+  await blocked(await send(v2, "{}"));
+  await blocked(await send("/anonymous-inference/v1/chat/completions", "{}"), "permission_required");
+  expect(confirmations).toBe(2);
+  onAnswer = async () => { files = false; };
+  await blocked(await send(v1, JSON.stringify({ parts: [image] })));
+  onAnswer = async () => { open = false; };
+  await blocked(await send(v1, "{}"));
+  open = true;
+  const issued = await (await host("/tokens", "POST", JSON.stringify({ scope: "collaborator" }))).json();
+  onAnswer = async () => { expect((await host(`/tokens/${issued.id}`, "DELETE")).status).toBe(200); };
+  await blocked(await send(legacy, "{}", "POST", issued.token));
+  expect(confirmations).toBe(5);
+  expect(calls.filter(call => call.path.endsWith("/message"))).toHaveLength(1);
+});
 
 test("one attachment decision covers direct uploads and structured v1, v2 and legacy proxy bodies", async () => {
   const decisions: unknown[] = [];

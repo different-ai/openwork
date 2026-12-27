@@ -7,10 +7,51 @@ Review it as application code before building or starting a development server.
 
 | Host | Source folder | Accepted contributions |
 | --- | --- | --- |
-| Server | `apps/server/src/mods` | `server.extensionAction`, `extensions.call`, `attachments.add`, `workspace.request`, `computer.executor` |
+| Server | `apps/server/src/mods` | `server.extensionAction`, `extensions.call`, `attachments.add`, `workspace.request`, `server.request`, `computer.executor` |
 | Desktop | `apps/app/src/react-app/kernel/mods` | `desktop.view`, `desktop.dictation` |
 | Gateway | `ee/apps/gateway/src/mods` | `gateway.admission`, `gateway.translator` |
 | Den API | `ee/apps/den-api/src/mods` | `tool.permission` |
+
+## Restrict requests across the server
+
+`server.request` covers registered HTTP handlers and the three engine
+proxy paths. For example, to restrict new requests to weekday work hours:
+
+```ts
+import { defineExtension } from "./kit.js";
+const clock = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Los_Angeles", weekday: "short", hour: "numeric", hourCycle: "h23",
+});
+export default defineExtension({
+  id: "working-hours", version: 1,
+  contributes: {
+    "server.request": [{
+      version: 1, id: "schedule",
+      evaluate({ actor }) {
+        if (actor === "host") return "pass";
+        const parts = Object.fromEntries(clock.formatToParts().map(p => [p.type, p.value]));
+        const hour = Number(parts.hour);
+        return ["Mon", "Tue", "Wed", "Thu", "Fri"].includes(parts.weekday)
+          && hour >= 9 && hour < 17 ? "pass" : "deny";
+      },
+    }],
+  },
+});
+```
+
+The host supplies `method`, route template, `surface`, `auth`, `actor`,
+`scope` and known `workspaceId`. Unknown engine paths become `/*`. Routes
+that authenticate inside their handler report `unresolved` and null scope.
+The sample exempts host-token requests, not owner bearer tokens. A pass
+cannot grant a permission. An `ask` requires a trusted `confirmServerRequest`
+callback on the embedded host and an identified actor. It covers one
+request to the route, never approval of a specific file or payment. Both
+policy and bearer scope are checked again after the answer.
+
+Health probes, static UI and OPTIONS stay available. This gates new server
+requests, including callbacks and anonymous inference. It cannot stop
+already running work, a direct call to a different service, or a local UI.
+Keep an operator path to disable the rule and restart the server.
 
 ## A server action with a restriction
 
