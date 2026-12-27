@@ -565,7 +565,7 @@ export function registerExternalConnectionProxyRoutes<T extends { Variables: Req
     const requestedId = c.req.param("connectionId")
     if (isMcpAppServerId(requestedId)) {
       if (personalAgentRunId(principal.scopes) !== undefined) return c.json(personalAgentPolicyRefusal(PERSONAL_AGENT_UNAPPROVABLE_WRITE), 403)
-      return handleMcpAppServerRequest({ app: app as unknown as Hono, context: c, principal, appId: requestedId, externalToolPolicy })
+      return handleMcpAppServerRequest({ app, context: c, principal, appId: requestedId, externalToolPolicy })
     }
 
     const organizationId = normalizeDenTypeId("organization", principal.organizationId)

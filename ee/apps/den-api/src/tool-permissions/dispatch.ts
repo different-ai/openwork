@@ -16,7 +16,6 @@ import type { RecordPermissionDecision } from "../personal-agents/record-permiss
 import { agentApprovalContext, claimAgentConnectorToolApproval, claimOrRequestToolApproval, type AgentConnectorApprovalKey, type ToolApprovalKey } from "./approvals.js"
 import { evaluateToolPermission, loadApplicableToolPermissionRules } from "./evaluate.js"
 
-/** The agent ID comes from a live execution. Tool annotations are provider hints, not authorization. */
 export type ToolPermissionFacts = {
   organizationId: string
   connectionId: string
@@ -26,7 +25,6 @@ export type ToolPermissionFacts = {
   destructive: boolean
 }
 
-/** Construct once at server registration. A policy can restrict a call, never grant it. */
 export function createToolPermissionPolicy(policies: readonly ExtensionPolicy<ToolPermissionFacts>[], options?: { timeoutMs?: number }) {
   return createExtensionPolicy<ToolPermissionFacts>({ id: "tool.permission", kind: "policy", version: 1 }, policies, options)
 }
@@ -52,7 +50,6 @@ export type ToolPermissionRefusal =
   | { error: "needs_approval"; message: string; retryable: false; sameArgumentsRetryable: false; approvalUrl?: string }
 
 function extensionDecision(policy: ToolPermissionPolicy, { connection, tool, signal }: ToolPermissionDispatchInput, agentId: string | null) {
-  // Both the connection row and provider tool can carry private data. Project only identifiers and hints.
   return policy.decide({
     organizationId: connection.organizationId,
     connectionId: connection.id,
@@ -70,7 +67,6 @@ function extensionRefusal() {
 async function ordinaryToolPermissionRefusal(input: ToolPermissionDispatchInput): Promise<ToolPermissionRefusal | null> {
   const { connection, tool, scopes, policy } = input
   if (env.features.deployment !== "cloud") {
-    // Ordinary tool approvals are only available on Cloud.
     if (!policy || await extensionDecision(policy, input, null) === "pass") return null
     return extensionRefusal()
   }
@@ -157,7 +153,6 @@ async function agentToolPermissionRefusal(input: ToolPermissionDispatchInput, ex
     connectionId: connection.id, toolName: tool.name }
   const chosen = wildcard === "ask" && rules.some(({ kind, toolName, rule }) => kind === "agent" && toolName !== "*" && rule !== "block")
   if (state === "off" && !chosen) {
-    // Only a human approval for this specific connector tool can authorize it here, including for "ask".
     if (await organizationFeatureEnabled(organizationId, "personalAgents", { userId: context.userId ?? undefined })
       && await claimAgentConnectorToolApproval(key)) return null
     return personalAgentPolicyRefusal(`${connection.name} is off for this agent. Ask for access to use it.`)

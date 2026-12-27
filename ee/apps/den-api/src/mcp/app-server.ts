@@ -28,7 +28,7 @@ import {
   parseMcpAppResourceUri,
   type McpAppToolBinding,
 } from "@openwork/types/mcp-app"
-import type { Context, Hono } from "hono"
+import type { Context } from "hono"
 import { resolvePublicOrigin } from "../capability-sources/generic-oauth.js"
 import { cache } from "../cache.js"
 import { db } from "../db.js"
@@ -310,7 +310,6 @@ async function resolveMcpAppServer(input: {
       invoke: () => callMcpAppTool(capabilityContext, binding, args),
     }),
     canKeep: (binding) => mcpAppToolKeepable(capabilityContext, binding),
-    // A held read may have run under a different policy. Recheck at dispatch instead of reusing it.
     launchReads: input.externalToolPolicy ? undefined : launchReadHandoff(JSON.stringify([
       organizationId, member.orgMembershipId, [...member.teamIds].sort(), mcpPrincipalCredentialId(principal),
       [...principal.scopes].sort(), definition.app.appId, definition.app.revisionId,
@@ -405,7 +404,7 @@ export async function callMcpAppInProcess(input: {
 
 async function handleMcpAppServerRequestUntimed(input: {
   externalToolPolicy?: ToolPermissionPolicy
-  app: Hono
+  app: InternalApp
   context: Context
   principal: McpPrincipal
   appId: string
