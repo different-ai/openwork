@@ -124,6 +124,7 @@ import { registerAgentSkillTools } from "./skill-created-app.js"
 import { ensurePersonalAgentMember, listSponsoredAgentSkills, SKILLS_CONNECTION_ID, upsertAgentConfigObjectSkillGrant } from "../personal-agents/agent-member.js"
 import { PERSONAL_AGENT_UNAPPROVABLE_WRITE, personalAgentExecutionContext, personalAgentPolicyRefusal, personalAgentRunDispatchRefusal } from "../personal-agents/permissions-dispatch.js"
 import { agentApprovalContext, approvedAgentConnectorTools } from "../tool-permissions/approvals.js"
+import type { ToolPermissionPolicy } from "../tool-permissions/dispatch.js"
 import { listTeamsForMember } from "../member-teams.js"
 import { personalAgentExecution, personalAgentRunId } from "./workbot-turn-limits.js"
 import { GET_SKILL_TOOL_NAME, LIST_SKILLS_TOOL_NAME, registerAgentSkillCatalogTools, standardSkillMarkdown, type RemoteSkillSource } from "./skill-tools.js"
@@ -533,7 +534,10 @@ export async function dispatchCloudAgentMcpRequest(
   }
 }
 
-export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables & Record<string, unknown> }>(app: Hono<T>) {
+export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables & Record<string, unknown> }>(
+  app: Hono<T>,
+  externalToolPolicy?: ToolPermissionPolicy,
+) {
   const handlers = createScopedAgentMcpHttpHandlers(
     (error) => agentMcpLogger.warn("Agent MCP transport error", { error }),
   )
@@ -638,6 +642,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
     })
     const cloudCodingCaller = organizationFeatures.cloudCoding && memberIdentity ? await resolveCloudCodingCaller(principal, c.req.raw.headers) : null
     const capabilityContext = createCapabilityRegistryContext({
+      externalToolPolicy,
       app: app as unknown as Hono,
       env: c.env,
       catalog,

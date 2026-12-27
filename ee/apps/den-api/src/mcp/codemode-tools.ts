@@ -11,6 +11,7 @@ import { createExternalMcpLifecycleDeadline, EXTERNAL_MCP_TOOL_LIFECYCLE_TIMEOUT
 import { isToolDisabled } from "../capability-sources/external-mcp-tool-policy.js"
 import { isNativeCapabilityPath } from "../capability-sources/provider-registry.js"
 import { personalAgentCredentialMember } from "../personal-agents/shared-logins.js"
+import type { ToolPermissionPolicy } from "../tool-permissions/dispatch.js"
 import type { McpPrincipal } from "./auth.js"
 import type { InternalApp, McpToolOperation } from "./catalog.js"
 import {
@@ -292,6 +293,7 @@ export function connectionsRequiredBy<Connection extends { id: string }>(connect
 }
 
 export async function buildExternalMcpToolTree(input: {
+  externalToolPolicy?: ToolPermissionPolicy
   organizationId: string
   member: McpMemberIdentity | null
   scopes: ReadonlySet<string>
@@ -353,6 +355,7 @@ export async function buildExternalMcpToolTree(input: {
       description: tool.description ?? tool.title ?? tool.name,
       input: tool.inputSchema,
       run: (args) => Effect.promise(() => executeExternalCapability({
+        externalToolPolicy: input.externalToolPolicy,
         organizationId: input.organizationId,
         member: memberIdentity,
         scopes: input.scopes,
