@@ -1,7 +1,7 @@
-import type { PointerEventHandler } from "react";
 import { ArrowUp, LoaderCircle, Square } from "lucide-react";
+import { DesktopView, type DesktopViewInputs } from "@/react-app/kernel/desktop-views";
 
-export type ComposerSendButtonMode = "send" | "stop" | "stopping" | "preparing";
+export type ComposerSendButtonMode = DesktopViewInputs["composer.send"]["mode"];
 
 export function ComposerSendButton({
   mode,
@@ -10,17 +10,10 @@ export function ComposerSendButton({
   ready,
   onClick,
   onPointerDown,
-}: {
-  mode: ComposerSendButtonMode;
-  label: string;
-  disabled: boolean;
-  ready: boolean;
-  onClick?: () => void;
-  onPointerDown?: PointerEventHandler<HTMLButtonElement>;
-}) {
+}: DesktopViewInputs["composer.send"]) {
   const busy = mode === "stopping" || mode === "preparing";
   const iconMotion = "col-start-1 row-start-1 transition-[opacity,scale] duration-150 ease-out motion-reduce:transition-none motion-reduce:scale-100";
-  return (
+  const original = (
     <button
       type="button"
       onPointerDown={onPointerDown}
@@ -48,5 +41,14 @@ export function ComposerSendButton({
       </span>
       <span className="sr-only">{label}</span>
     </button>
+  );
+  return (
+    <DesktopView name="composer.send" props={{
+      mode, label, disabled, ready,
+      onClick: disabled ? undefined : onClick,
+      onPointerDown: disabled ? undefined : onPointerDown,
+    }}>
+      {original}
+    </DesktopView>
   );
 }

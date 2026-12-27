@@ -7,6 +7,7 @@ import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { isMacPlatform } from "@/app/utils";
 import { t } from "@/i18n";
+import { DesktopView } from "@/react-app/kernel/desktop-views";
 import { NotificationBell } from "./notification-center";
 import { useShellConfig } from "./shell-config";
 import { useViewHistory, type HistoryControls } from "./view-history";
@@ -20,7 +21,7 @@ export function SidebarBrand({ name }: { name: string }) {
 
 export function SidebarNewSession({ onCreate, disabled, label = t("session.new_task") }: { onCreate: () => void; disabled?: boolean; label?: string }) {
   const mac = isMacPlatform();
-  return <SidebarMenuItem>
+  const original = (
     <SidebarMenuButton type="button" data-sidebar-new-chat className="text-sidebar-foreground/70"
       aria-label={label} tooltip={disabled ? undefined : label} disabled={disabled} onClick={onCreate}
       aria-keyshortcuts={mac ? "Meta+N" : "Control+N"}>
@@ -30,6 +31,11 @@ export function SidebarNewSession({ onCreate, disabled, label = t("session.new_t
         {mac ? "⌘N" : "Ctrl+N"}
       </kbd>
     </SidebarMenuButton>
+  );
+  return <SidebarMenuItem>
+    <DesktopView name="sidebar.newSession" props={{ label, disabled: Boolean(disabled), onCreate: disabled ? undefined : onCreate }}>
+      {original}
+    </DesktopView>
   </SidebarMenuItem>;
 }
 

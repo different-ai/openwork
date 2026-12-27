@@ -12,6 +12,8 @@ import { bootstrapTheme } from "./app/theme";
 import { isDesktopRuntime } from "./app/utils";
 import { initLocale } from "./i18n";
 import { getReactQueryClient } from "./react-app/infra/query-client";
+import { DesktopViewProvider } from "./react-app/kernel/desktop-views";
+import { desktopViews } from "./react-app/kernel/desktop-customizations";
 import {
   createDefaultPlatform,
   PlatformProvider,
@@ -47,7 +49,9 @@ const startup = Promise.resolve().then(async () => {
       <TooltipProvider>
         <PlatformProvider value={platform}>
           <Router>
-            <AppRoot />
+            <DesktopViewProvider bindings={desktopViews}>
+              <AppRoot />
+            </DesktopViewProvider>
           </Router>
         </PlatformProvider>
       </TooltipProvider>

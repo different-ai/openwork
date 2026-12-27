@@ -25,6 +25,7 @@ import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { composerHighlightSegments } from "./composer-search";
 import { composerConnectorLogoUrls } from "@/react-app/design-system/connector-logos";
+import { DesktopView } from "@/react-app/kernel/desktop-views";
 import { loadComposerPlusMenuRecents, recordComposerPlusMenuRecent } from "./composer-plus-menu-recents";
 import {
   buildPlusMenuModel,
@@ -210,6 +211,21 @@ function itemTitle(item: PlusMenuItem): string | undefined {
 }
 
 export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
+  const disabled = Boolean(props.disabled) || !props.attachmentsEnabled;
+  return (
+    <DesktopView name="composer.attach" props={{
+      label: t("composer.plus_attach"),
+      disabled,
+      disabledReason: props.attachmentsDisabledReason,
+      onAttach: disabled ? undefined : props.onAttach,
+      onAttachFolder: disabled ? undefined : props.onAttachFolder,
+    }}>
+      <DefaultComposerPlusMenu {...props} />
+    </DesktopView>
+  );
+}
+
+function DefaultComposerPlusMenu(props: ComposerPlusMenuProps) {
   const [view, setView] = useState<PlusMenuView>({ kind: "root" });
   const [query, setQuery] = useState("");
   const [recentIds, setRecentIds] = useState<string[]>([]);
