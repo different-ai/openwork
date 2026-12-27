@@ -12,10 +12,17 @@ Review it as application code before building or starting a development server.
 
 | Host | Source folder | Accepted contributions |
 | --- | --- | --- |
-| Server | `apps/server/src/mods` | `server.extensionAction`, `extensions.call`, `attachments.add`, `workspace.request`, `server.request`, `server.approval`, `computer.executor` |
+| Server | `apps/server/src/mods` | `server.extensionAction`, `extensions.call`, `attachments.add`, `workspace.request`, `server.request`, `server.approval`, `computer.executor`, `sandbox.provider`, `session.harness`, `models.image` |
 | Desktop | `apps/app/src/react-app/kernel/mods` | `desktop.view`, `desktop.dictation` |
-| Gateway | `ee/apps/gateway/src/mods` | `gateway.admission`, `gateway.translator` |
+| Gateway | `ee/apps/gateway/src/mods` | `gateway.admission`, `gateway.translator`, `gateway.price`, `gateway.chatCodec`, `gateway.transcription` |
 | Den API | `ee/apps/den-api/src/mods` | `tool.permission` |
+
+Use `pnpm extensions points` for the types and examples in this checkout.
+For a [workspace sandbox](extension-sandboxes.md), supply the guest provider
+for one project. The server still decides access and when to replace a guest.
+For a [session harness](session-harness.md), supply a backend on a dedicated
+server. See the [Gateway guide](../ee/apps/gateway/README.md) for provider
+pricing, custom payloads and short audio clips.
 
 ## Restrict requests across the server
 

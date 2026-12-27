@@ -46,6 +46,7 @@ export type EmbeddedServerOptions = CliArgs & {
   extensionActions?: ServerConfig["extensionActions"];
   extensionActionAccess?: ServerConfig["extensionActionAccess"];
   computerExecutors?: ServerConfig["computerExecutors"];
+  sandboxProviders?: ServerConfig["sandboxProviders"];
   permissionPolicies?: ServerPermissionPolicies;
   confirmServerRequest?: ConfirmServerRequest;
   desktopWorkspaceMcpApps?: boolean;
@@ -81,6 +82,7 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
   config.extensionActions = options.extensionActions;
   config.extensionActionAccess = options.extensionActionAccess;
   config.computerExecutors = options.computerExecutors;
+  config.sandboxProviders = options.sandboxProviders;
   config.localManagedMcpVaultKey = options.localManagedMcpVaultKey;
   config.desktopWorkspaceMcpApps = options.desktopWorkspaceMcpApps;
   config.driveFileApproval = options.driveFileApproval;

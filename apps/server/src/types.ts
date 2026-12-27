@@ -98,6 +98,7 @@ export interface ServerConfig {
   extensionActions?: readonly import("./extensions/index.js").ExtensionActionContribution[];
   desktopWorkspaceMcpApps?: boolean;
   computerExecutors?: readonly import("./computers/executors/index.js").ComputerExecutorProvider[];
+  sandboxProviders?: readonly import("./workspace-sandbox-provider.js").WorkspaceSandboxProvider[];
   host: string;
   port: number;
   token: string;

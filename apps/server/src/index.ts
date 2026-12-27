@@ -11,3 +11,4 @@ export type { ConfirmServerRequest, ServerPermissionPolicies, ServerRequestFacts
 export type { ImageMeter, ImageProvider } from "./extensions/image-service.js";
 export type { SessionHarness } from "./session-harness.js";
 export { createImageBudget, openImageBudget } from "./extensions/image-budget.js";
+export type { WorkspaceSandboxProvider, WorkspaceSandboxRequest } from "./workspace-sandbox-provider.js";

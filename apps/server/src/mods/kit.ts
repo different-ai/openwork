@@ -5,6 +5,7 @@ import type { ExtensionActionContribution } from "../extensions/index.js";
 import type { ImageProvider } from "../extensions/image-service.js";
 import type { ServerPermissionPolicies } from "../permission-policies.js";
 import type { SessionHarness } from "../session-harness.js";
+import type { WorkspaceSandboxProvider } from "../workspace-sandbox-provider.js";
 export { defineProcessAction } from "../extensions/process-action.js";
 
 type Points = {
@@ -13,6 +14,7 @@ type Points = {
   "extensions.call": ExtensionPolicy<ActionFacts>;
   "computer.executor": ComputerExecutorProvider;
   "session.harness": SessionHarness;
+  "sandbox.provider": WorkspaceSandboxProvider;
 } & { [K in keyof ServerPermissionPolicies]-?: NonNullable<ServerPermissionPolicies[K]>[number] };
 
 export const { defineExtension, compose } = createExtensionKit<Points>({
@@ -25,4 +27,5 @@ export const { defineExtension, compose } = createExtensionKit<Points>({
   "workspace.request": "policy",
   "computer.executor": "provider",
   "session.harness": "service",
+  "sandbox.provider": "provider",
 });
