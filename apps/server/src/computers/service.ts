@@ -8,7 +8,7 @@ import type { SandboxToolName, SandboxToolResult } from "../sandbox-tool-host.js
 import type { ServerConfig } from "../types.js";
 import { bindingApprovalId, computerBindings, type ComputerBinding } from "./bindings.js";
 import { computersConnecting, computersUnavailable, type createComputersDen } from "./den.js";
-import { computerExecutor } from "./executors/index.js";
+import { computerExecutor, createComputerExecutor } from "./executors/index.js";
 import { translateComputerInput } from "./input.js";
 import { sandboxWorkspace } from "../sandbox-paths.js";
 import { COMPUTER_INTERACTION_THROTTLE_MS } from "./interactions.js";
@@ -54,7 +54,12 @@ function describe(computer: ListedComputer) {
   return `${computer.label} (${COMPUTER_STATE_LABELS[computer.state]}${lastSeen})`;
 }
 
-export function createComputerService(config: ServerConfig, den: ComputerDen, executor = computerExecutor, local?: LocalComputerOptions) {
+export function createComputerService(
+  config: ServerConfig,
+  den: ComputerDen,
+  executor = config.computerExecutors ? createComputerExecutor(config.computerExecutors) : computerExecutor,
+  local?: LocalComputerOptions,
+) {
   const bindings = computerBindings(config);
   const latestTouch = new Map<string, number>();
   async function touch(id: string): Promise<void> {
@@ -255,9 +260,9 @@ export function createComputerService(config: ServerConfig, den: ComputerDen, ex
         if (decision.outcome === "refuse") throw new Error(decision.message);
         if (!connection || computer.kind !== "registered_vm" || computer.id !== binding.id) throw new Error(computerUnreachable(binding.label));
         assertApprovedBinding(await bindings.get(directory, rootId));
-        if (binding.provider && connection.provider !== binding.provider) throw new Error(computerBindingChanged);
+        if (computer.provider !== connection.provider || (binding.provider && connection.provider !== binding.provider)) throw new Error(computerBindingChanged);
         if (!isExecutableVmProvider(connection.provider)) throw new Error(computerCannotTakeWork(computer.label));
-        result = await executor(connection.provider).run({ id: binding.id, label: computer.label, connection, scope: decision.scope, call, signal }, {});
+        result = await executor(connection.provider, binding).run({ id: binding.id, label: computer.label, connection, scope: decision.scope, call, signal }, {});
       }
       await touch(binding.id);
       return result;

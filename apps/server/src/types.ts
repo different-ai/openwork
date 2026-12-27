@@ -93,6 +93,7 @@ export interface ServerConfig {
   extensionActionAccess?: import("./extensions/action-admission.js").ActionAccess;
   extensionActions?: readonly import("./extensions/index.js").ExtensionActionContribution[];
   desktopWorkspaceMcpApps?: boolean;
+  computerExecutors?: readonly import("./computers/executors/index.js").ComputerExecutorProvider[];
   host: string;
   port: number;
   token: string;
