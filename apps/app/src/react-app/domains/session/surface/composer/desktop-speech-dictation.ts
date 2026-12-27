@@ -13,11 +13,6 @@ const titles = {
 type WithoutId<T> = T extends SpeechDictationEvent ? Omit<T, "id"> : never;
 type SpeechEvent = WithoutId<SpeechDictationEvent>;
 
-/**
- * One take per start. Emit ready, then full transcript snapshots (not deltas).
- * Stop requests final results followed by end. Release resources on signal
- * abort, including after normal completion or an error.
- */
 export type DesktopSpeechService = Readonly<{
   title: string;
   local: boolean;
@@ -35,7 +30,6 @@ const Selection = createContext<{
 } | null>(null);
 const unavailable = { recognitionTitle: "Selected dictation service is unavailable", local: false } as const;
 
-/** Trusted source bindings scoped to this tree. Omit selected for system defaults. */
 export function DesktopSpeechProvider({ bindings, selected, children }: {
   bindings: readonly ExtensionBinding<DesktopSpeechService>[];
   selected?: string;

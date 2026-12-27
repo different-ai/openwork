@@ -9,7 +9,6 @@ export type DictationPlatform = "macos" | "windows" | "mobile" | "unsupported"
 type DictationTakeOwner = { kind: "toggle" } | { kind: "hold"; holdId: number }
 type SpeechOptions = {
   recognition?: BrowserSpeechConstructor
-  /** An explicit service selection must never launch another recognizer. */
   recognitionOnly?: boolean
 }
 function managedSpeech(options: SpeechOptions) {
