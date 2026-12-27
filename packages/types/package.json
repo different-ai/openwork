@@ -4,6 +4,16 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./extension-points": {
+      "types": {
+        "openwork-build": "./dist/types/src/extension-points.d.ts",
+        "default": "./src/extension-points.ts"
+      },
+      "development": "./src/extension-points.ts",
+      "bun": "./src/extension-points.ts",
+      "browser": "./src/extension-points.ts",
+      "default": "./dist/extension-points.js"
+    },
     "./connector-brand": {
       "types": {
         "openwork-build": "./dist/types/src/connector-brand.d.ts",
