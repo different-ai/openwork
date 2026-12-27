@@ -14,6 +14,7 @@ import type { GatewayCredential, GatewayProvider } from "../src/provider-credent
 import type { GatewayRequestLogRow } from "../src/request-log.js"
 import type { InferenceAuthVariables } from "../src/middleware/inference-auth.js"
 import type { OrganizationVariables } from "../src/middleware/org-context.js"
+import type { GatewayPriceBinding } from "../src/price-bindings.js"
 
 // env.ts validates at import; nothing here touches a database.
 process.env.DATABASE_URL ??= "mysql://fixture:fixture@127.0.0.1:1/fixture"
@@ -44,7 +45,7 @@ function accessRow(cost: Record<string, number> | null): GatewayAccessRow {
   const setId = createDenTypeId("gatewayCredentialSet")
   return {
     grant: { id: createDenTypeId("inferenceProviderAccess"), gateway_provider_id: providerId, model_group_id: groupId, credential_set_id: setId, audience_key: "organization", org_membership_id: null, team_id: null, created_at: now },
-    group: { id: groupId, gateway_provider_id: providerId, name: "Default", description: null, status: "active", created_at: now, updated_at: now },
+    group: { id: groupId, gateway_provider_id: providerId, name: "Default", description: null, profile: null, status: "active", created_at: now, updated_at: now },
     credentialSet: { id: setId, gateway_provider_id: providerId, created_by_org_membership_id: null, name: "Organization key", credential_mode: "org", oauth_client_id: null, oauth_client_secret: null, oauth_tenant_id: null, aws_sso: null, status: "active", created_at: now, updated_at: now },
     model: {
       id: createDenTypeId("inferenceProviderModel"), gateway_provider_id: providerId, model_id: "acme-large", name: "Acme Large", created_at: now,
@@ -58,6 +59,8 @@ const credential: GatewayCredential = { id: createDenTypeId("inferenceProviderCr
 type Harness = { sent: Request[]; logs: GatewayRequestLogRow[]; priced: (boolean | undefined)[] }
 
 type UsageFixture = {
+  priceBindings?: readonly GatewayPriceBinding[]
+  currentCost?: Record<string, number>
   providerId?: string
   selectedModel?: string
   responseModel?: string | null
@@ -108,7 +111,11 @@ function app(settings: Record<string, unknown>, cost: Record<string, number> | n
       return usage.rejectUnpriced && !isGatewayUsageAccountable(input, null) ? gatewayAccountingUnavailableResponse() : null
     },
     loadGatewayProvider: async () => ({ ...provider(settings), provider_id: usage.providerId ?? "openwork-custom" }),
-    loadGatewayAccess: async () => [row],
+    priceBindings: usage.priceBindings,
+    loadGatewayAccess: async (_, consistency) => {
+      if (consistency !== "primary" || !usage.currentCost || !row.model) return [row]
+      return [{ ...row, model: { ...row.model, model_config: { ...row.model.model_config, cost: usage.currentCost } } }]
+    },
     loadProviderCredential: async () => credential,
     // A models.dev entry under the reserved id must not give custom rows an address.
     catalog: createProviderCatalog({ "openwork-custom": { npm: "@ai-sdk/openai-compatible", api: "https://models-dev.example/v1", env: [] } }),
@@ -183,6 +190,69 @@ test("custom model usage without a cost is recorded unpriced", async () => {
   assert.deepEqual(harness.priced, [false])
   assert.equal(log?.cost_micro_usd, null)
   assert.equal(log?.input_tokens, 1000)
+})
+
+const price: GatewayPriceBinding = {
+  version: 1, revision: "rates-1", providerId: "openwork-custom", organizationId, inferenceProviderId: providerId,
+  modelId: "acme-large", usdPerMillion: { input: 3, output: 10 },
+}
+const address = { upstreamBaseUrl: "https://api.acme.example/v1" }
+
+test("a scoped rate is snapshotted for admission and final JSON and streaming estimates", async () => {
+  for (const stream of [false, true]) {
+    for (const providerId of ["openwork-custom", "litellm"] as const) {
+      const binding = structuredClone({ ...price, providerId })
+      const { send, harness } = app(address, null, { stream, providerId, priceBindings: [binding], rejectUnpriced: true })
+      binding.usdPerMillion.output = 99
+      const response = await send()
+      assert.equal(response.status, 200)
+      await response.text()
+      const log = await settled(harness)
+      assert.deepEqual(harness.priced, [true])
+      assert.equal(log?.cost_micro_usd, 8000)
+      assert.equal(log?.metadata?.cost_source, "catalog_estimate")
+      assert.equal(log?.metadata?.operator_price_revision, "rates-1")
+      assert.equal(harness.sent.length, 1)
+    }
+  }
+})
+
+test("different scopes and partial prices remain unpriced, and a newly saved price invalidates admission", async () => {
+  for (const overrides of [
+    { inferenceProviderId: createDenTypeId("inferenceProvider") }, { organizationId: createDenTypeId("organization") },
+    { modelId: "another-model" }, { providerId: "litellm" as const },
+  ]) {
+    const { send, harness } = app(address, null, { priceBindings: [{ ...price, ...overrides }], rejectUnpriced: true })
+    assert.equal((await send()).status, 503)
+    assert.deepEqual(harness.priced, [false])
+    assert.equal(harness.sent.length, 0)
+  }
+  const partial = app(address, { input: 1 }, { priceBindings: [price], rejectUnpriced: true })
+  assert.equal((await partial.send()).status, 503)
+  assert.equal(partial.harness.sent.length, 0)
+  const changed = app(address, null, { priceBindings: [price], currentCost: { input: 5, output: 9 } })
+  assert.equal((await changed.send()).status, 403)
+  assert.equal(changed.harness.sent.length, 0)
+})
+
+test("operator rates never replace a saved price, a reported cost or missing usage", async () => {
+  const saved = app(address, { input: 2, output: 8 }, { priceBindings: [price] })
+  const reported = app(address, null, { priceBindings: [price], reportedCost: 0.02 })
+  const missing = app(address, null, { priceBindings: [price], missingTokens: true })
+  for (const [client, expected] of [[saved, 6000], [reported, 20000], [missing, null]] as const) {
+    await (await client.send()).text()
+    const log = await settled(client.harness)
+    assert.equal(log?.cost_micro_usd, expected)
+    assert.equal(log?.metadata?.operator_price_revision, undefined)
+  }
+})
+
+test("duplicate, unsafe or incomplete operator rates fail registration", () => {
+  assert.throws(() => app(address, null, { priceBindings: [price, price] }), /Duplicate/)
+  for (const input of [-1, 0, Infinity, NaN, Number.MAX_SAFE_INTEGER]) {
+    assert.throws(() => app(address, null, { priceBindings: [{ ...price, usdPerMillion: { input, output: 1 } }] }), /gateway.price/)
+  }
+  assert.throws(() => app(address, null, { priceBindings: [JSON.parse(JSON.stringify({ ...price, usdPerMillion: { input: 1 } }))] }), /gateway.price/)
 })
 
 test("usage stays attributed to the selected priced model when the provider returns a snapshot", async () => {
