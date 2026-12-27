@@ -114,8 +114,18 @@ async function render(
   let reservation;
   if (priceMicroUsd) {
     if (!meter) throw unavailable();
-    try { reservation = await meter.reserve(Object.freeze({ requestId, provider: key, model, workspaceId, priceMicroUsd }), signal); }
-    catch { throw unavailable(); }
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+    const charge = Object.freeze({ requestId, provider: key, model, workspaceId, priceMicroUsd });
+    const pending = Promise.resolve().then(() => {
+      deadline.throwIfAborted();
+      return meter.reserve(charge, deadline);
+    });
+    try { reservation = await bounded(deadline, () => pending); }
+    catch {
+      void pending.then(late => late?.finish("not_dispatched")).catch(() => undefined);
+      if (signal.aborted) throw cancelled();
+      throw unavailable();
+    }
     if (reservation === null) throw new ApiError(403, "image_budget_denied", "The image budget did not allow this request.");
     if (typeof reservation?.finish !== "function") throw unavailable();
   }
@@ -138,7 +148,11 @@ async function render(
     outcome = "generated";
     return { bytes, requestId };
   } finally {
-    try { await reservation?.finish(outcome); } catch { throw unavailable(); }
+    const hold = reservation;
+    if (hold) {
+      try { await bounded(AbortSignal.timeout(10_000), () => hold.finish(outcome)); }
+      catch { throw unavailable(); }
+    }
   }
 }
 

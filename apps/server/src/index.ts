@@ -6,4 +6,5 @@ export { registerExtensionActionMcp, type ExtensionActionMcpOptions } from "./ex
 export { defineExtension } from "./mods/kit.js";
 export type { ExtensionActionContribution } from "./extensions/index.js";
 export type { ImageMeter, ImageProvider } from "./extensions/image-service.js";
+export { createImageBudget, openImageBudget } from "./extensions/image-budget.js";
 export type { ServerPermissionPolicies } from "./permission-policies.js";

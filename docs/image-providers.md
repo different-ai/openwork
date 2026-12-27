@@ -59,3 +59,44 @@ signal. It cannot set the price in its reply.
 The built-in direct API uses external billing (`priceMicroUsd: null`).
 The meter is an integration point for a host ledger. This example does
 not write to the hosted Gateway ledger or change a desktop quote.
+
+## A local hard limit
+
+The server entry point exports a SQLite meter. Use a local, operator-only
+directory outside all writable workspaces. Create the ledger once with
+an absolute path and a fixed total allowance for each workspace:
+
+```ts
+await createImageBudget(path, { [workspaceId]: 100_000 })
+```
+
+At each startup, open that same file. Unknown workspaces receive no funds.
+
+```ts
+const ledger = await openImageBudget(path)
+const server = await startEmbeddedServer({
+  ...options, imageProviders: [provider], imageMeter: ledger.meter,
+})
+```
+
+The example allows five images at USD 0.02 each. Balances do not reset
+at midnight or on restart. `ledger.balance(workspaceId)` returns the limit,
+charged, held and available amounts in micro-USD. Only the meter goes to the
+server. Keep the ledger handle with the operator. On shutdown, wait for
+active requests, stop the server, then call `ledger.close()`.
+
+The host waits up to ten seconds each for reservation and settlement.
+Cancellation while reserving releases a late hold. `reserved` and
+`unknown` both consume the full fee. A crash can leave either state.
+
+1. Stop **all** writers to this ledger and open it offline.
+2. Inspect `ledger.pending(workspaceId)`. Check the provider's records
+   using each request ID. Leave unverified requests on hold.
+3. Call `ledger.reconcileOffline(requestId, "generated")` for a charge
+   or `ledger.reconcileOffline(requestId, "not_dispatched")` for a confirmed
+   non-charge. Repeating the same resolution is safe. A conflicting one fails.
+4. Close the ledger before restarting.
+
+Use one local filesystem with SQLite locking. Back up the ledger with
+the server. If the file is missing, restore it before accepting requests.
+Creating a fresh ledger creates a new allowance.
