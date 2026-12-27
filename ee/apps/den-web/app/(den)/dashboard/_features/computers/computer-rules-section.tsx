@@ -17,7 +17,7 @@ import { RemoteAccessSetting } from "./remote-access-setting";
 
 const RUN_CODE_LABEL = "Agents on other computers can run code on members' computers";
 const NATIVE_TERMINALS_LABEL = "Allow native terminals";
-const SANDBOX_REASON = "OpenWork can't run arriving work outside the sandbox on personal computers yet, so this can't be turned off.";
+const SANDBOX_REASON = "Folder sharing always uses the sandbox on personal computers.";
 
 type RuleProps = {
   canEdit: boolean;
@@ -99,7 +99,7 @@ function NativeTerminalRule({ canEdit, query, save }: RuleProps) {
     <SettingRow flush label={NATIVE_TERMINALS_LABEL} labelId={labelId} aside={permissionReason ? <LockedRuleIcon /> : undefined}
       stateLine={<span id={detailsId}>
         {permissionReason ? <span className="block">{permissionReason}</span> : null}
-        Members must start sharing on their own computer and use a private access code to connect. The terminal runs outside the sandbox and can run commands and access files with the member&apos;s local permissions.
+        Members start sharing on their own computer. A terminal viewer needs a private access code. Members can also authorize one of their other computers to run approved chat commands. Both run outside the sandbox with the member&apos;s local permissions.
         {blocked ? <span className="block">Terminal access is blocked while the remote code rule is off.</span> : null}
       </span>}>
       {current === undefined ? query.isError ? <span className={`text-xs ${secondaryText}`}>Unavailable</span> : <DenSkeleton className="h-5 w-16" /> : (
@@ -134,8 +134,8 @@ export function ComputerRulesSection({ orgId, canEdit, focused = false }: { orgI
       <RemoteAccessSetting orgId={orgId} hideSectionHeading focused={focused} />
       <RunCodeRule {...ruleProps} focused={focused} />
       {showNativeTerminals ? <NativeTerminalRule {...ruleProps} /> : null}
-      {focused ? <p className={`flex items-center gap-2 pt-3 text-xs ${secondaryText}`}><LockedRuleIcon />Remote tasks on personal computers always run in a sandbox.</p> : <div className={`border-b ${hairline}`}>
-        <SettingRow flush label={showNativeTerminals ? "Work sent by agents runs in the sandbox on personal computers" : "Work arriving on personal computers runs in the sandbox"}
+      {focused ? <p className={`flex items-center gap-2 pt-3 text-xs ${secondaryText}`}><LockedRuleIcon />{showNativeTerminals ? SANDBOX_REASON : "Remote tasks on personal computers always run in a sandbox."}</p> : <div className={`border-b ${hairline}`}>
+        <SettingRow flush label={showNativeTerminals ? "Sandbox for shared folders on personal computers" : "Work arriving on personal computers runs in the sandbox"}
           labelId={sandboxId} stateLine={showNativeTerminals ? undefined : SANDBOX_REASON}>
           <span className={`text-xs ${secondaryText}`}>Required</span><LockedRuleIcon />
         </SettingRow>

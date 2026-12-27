@@ -2,34 +2,38 @@
 import { lazy, Suspense, use, useCallback, useId, useMemo, useRef, useState, type FormEvent } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { ChevronRight, Lock } from "lucide-react"
-import { createDenClient, DenApiError, readDenSettings } from "@/app/lib/den"
+import { pickerComputerIdSuffix } from "@openwork/computers/picker"
+import { CLOUD_CHAT_SOURCE_ID } from "@openwork/types/den/computers"
+import { createDenClient, DenApiError, readDenSettings, type DenClient } from "@/app/lib/den"
+import type { ComputerTerminalBridge, ComputerTerminalShare } from "@/app/lib/desktop"
 import { formatRelativeTime } from "@/app/utils"
 import { Button } from "@/components/ui/button"
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import {
+  Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
+} from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
+import { t } from "@/i18n"
 import { useOrgFeatureInvalidation } from "@/react-app/infra/org-feature-polling"
 import { ORG_FEATURES_QUERY_PREFIX, useCurrentOrgFeatures } from "@/react-app/infra/org-feature-query"
 import { DenAuthContext } from "@/react-app/kernel/den-auth-context"
 import { computerTerminalsEnabled, terminalApi } from "./computer-terminal-api"
+import { isThisComputer, useThisDeviceId } from "./this-device-store"
+import { useRemoteDevicesQuery } from "./use-remote-devices"
 
 const ComputerTerminalViewer = lazy(() => import("./computer-terminal-viewer").then(module => ({ default: module.ComputerTerminalViewer })))
 const rowClass = "flex min-h-12 flex-wrap items-center justify-between gap-x-3 gap-y-1 py-1.5"
 const accessCodePattern = /^[0-9a-f]{32}$/
+const sourceIdPattern = /^rdv_[0-7][0-9a-hjkmnp-tv-z]{25}$/
 const platformLabels = new Map([["darwin", "macOS"], ["linux", "Linux"], ["win32", "Windows"], ["unknown", "Unknown platform"]])
 const refreshMs = 5_000
 
 type TerminalComputer = Awaited<ReturnType<typeof terminalApi.list>>["computers"][number]
-type TerminalShare = { code: string; computerId: string }
-type TerminalBridge = {
-  start(): Promise<TerminalShare>
-  stop(): Promise<void>
-  status(): Promise<TerminalShare | null>
-}
 type TerminalScope = { scope: readonly unknown[]; organizationId: string | null }
 
-function isTerminalBridge(value: unknown): value is TerminalBridge {
+function isTerminalBridge(value: unknown): value is ComputerTerminalBridge {
   return typeof value === "object" && value !== null
     && "start" in value && typeof value.start === "function"
     && "stop" in value && typeof value.stop === "function"
@@ -49,14 +53,13 @@ function VerifiedTerminals({ scope, organizationId }: { scope: readonly unknown[
   const ready = Boolean(client) && activeOrgId === organizationId
   useOrgFeatureInvalidation(ORG_FEATURES_QUERY_PREFIX)
   const features = useCurrentOrgFeatures({ client, organizationId }, { enabled: ready, poll: true })
-  if (!ready || !features.isSuccess || !features.data.computerTerminals || !computerTerminalsEnabled()) return null
-  return <TerminalSection scope={scope} />
+  if (!client || !ready || !features.isSuccess || !features.data.computerTerminals || !computerTerminalsEnabled()) return null
+  return <TerminalSection scope={scope} client={client} organizationId={organizationId} />
 }
 
-function TerminalSection({ scope }: { scope: readonly unknown[] }) {
+function TerminalSection({ scope, client, organizationId }: { scope: readonly unknown[]; client: DenClient; organizationId: string }) {
   const titleId = useId()
-  const electron = window.__OPENWORK_ELECTRON__
-  const bridge = electron && "computerTerminal" in electron && isTerminalBridge(electron.computerTerminal) ? electron.computerTerminal : null
+  const bridge = window.__OPENWORK_ELECTRON__?.computerTerminal
   const list = useQuery({
     queryKey: ["den", "computer-terminals", ...scope],
     queryFn: ({ signal }) => terminalApi.list(signal),
@@ -81,7 +84,7 @@ function TerminalSection({ scope }: { scope: readonly unknown[] }) {
 
   return <section aria-labelledby={titleId} className="flex flex-col gap-4">
     <h3 id={titleId} className="text-base font-medium text-foreground">Computer terminals</h3>
-    {bridge ? <DesktopTerminalSharing bridge={bridge} allowed={list.isSuccess} onChange={() => {
+    {isTerminalBridge(bridge) ? <DesktopTerminalSharing bridge={bridge} client={client} organizationId={organizationId} allowed={list.isSuccess} onChange={() => {
       if (list.isSuccess) void list.refetch()
     }} /> : null}
     <div className="grid gap-2">
@@ -120,11 +123,38 @@ function TerminalSection({ scope }: { scope: readonly unknown[] }) {
   </section>
 }
 
-function DesktopTerminalSharing({ bridge, allowed, onChange }: { bridge: TerminalBridge; allowed: boolean; onChange: () => void }) {
-  const [share, setShare] = useState<TerminalShare | null>()
+function DesktopTerminalSharing({ bridge, client, organizationId, allowed, onChange }: {
+  bridge: ComputerTerminalBridge; client: DenClient; organizationId: string; allowed: boolean; onChange: () => void;
+}) {
+  const [share, setShare] = useState<ComputerTerminalShare | null>()
   const [statusFailed, setStatusFailed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState("")
+  const [sourcePickerOpen, setSourcePickerOpen] = useState(false)
+  const [selectedSourceId, setSelectedSourceId] = useState<string | null>(null)
+  const sourceId = useId()
+  const nativeStatusId = useId()
+  const setupButton = useRef<HTMLButtonElement>(null)
+  const stopButton = useRef<HTMLButtonElement>(null)
+  const thisDeviceId = useThisDeviceId(organizationId)
+  const activeSourceId = share?.chatSourceId
+  const canStart = share === null && allowed && !statusFailed && !busy
+  const canStop = Boolean(share) || statusFailed
+  const devices = useRemoteDevicesQuery({
+    client, organizationId, queryRoot: ["den", "automations", organizationId],
+    ready: allowed && ((sourcePickerOpen && share === null) || Boolean(activeSourceId)),
+  })
+  const sources = (devices.data ?? []).filter(device => device.kind === "desktop" && device.provider === "openwork_desktop"
+    && device.access === "mine" && device.disconnectedAt === null
+    && sourceIdPattern.test(device.id) && device.id !== CLOUD_CHAT_SOURCE_ID && device.label.trim()
+    && (thisDeviceId !== null || device.computerId !== null) && !isThisComputer(device, organizationId, thisDeviceId))
+  const options = sources.map(({ id, label }) => {
+    const namesakes = sources.filter(device => device.label.trim().toLowerCase() === label.trim().toLowerCase())
+    const suffix = namesakes.length > 1 ? pickerComputerIdSuffix(id, namesakes) : null
+    return { value: id, label: suffix ? t("settings.devices.native_shell_source_suffix", { computer: label, suffix }) : label }
+  })
+  const selectedSource = devices.isSuccess ? options.find(option => option.value === selectedSourceId) : undefined
+  const activeSource = options.find(option => option.value === activeSourceId)
   const changing = useRef(false)
   const revision = useRef(0)
   const watchSharing = useCallback((node: HTMLDivElement | null) => {
@@ -154,45 +184,113 @@ function DesktopTerminalSharing({ bridge, allowed, onChange }: { bridge: Termina
     }
   }, [bridge])
 
-  async function change(action: "start" | "stop") {
-    if (changing.current || (action === "start" && (!allowed || !computerTerminalsEnabled()))) return
+  async function change(action: "start" | "stop", chatSourceId?: string) {
+    if (changing.current || (action === "start" && (!canStart || !computerTerminalsEnabled()))) return
     changing.current = true
     const startedAt = ++revision.current
     setBusy(true)
     setActionError("")
     try {
-      let next: TerminalShare | null = null
-      if (action === "start") next = await bridge.start()
+      let next: ComputerTerminalShare | null = null
+      if (action === "start") next = chatSourceId ? await bridge.start(chatSourceId) : await bridge.start()
       else await bridge.stop()
       if (startedAt !== revision.current) return
       setShare(next)
       setStatusFailed(false)
+      if (chatSourceId && next?.chatSourceId !== chatSourceId) {
+        setActionError(t("settings.devices.native_shell_not_confirmed"))
+      }
+      setSourcePickerOpen(false)
+      setSelectedSourceId(null)
       onChange()
     } catch (error) {
       if (startedAt !== revision.current) return
       if (action === "start" && error instanceof Error && error.message.endsWith("Terminal sharing was cancelled.")) return
       if (action === "stop") setStatusFailed(true)
-      setActionError(`Couldn’t ${action} terminal sharing. Try again.`)
+      setActionError(chatSourceId ? t("settings.devices.native_shell_start_failed") : `Couldn’t ${action} terminal sharing. Try again.`)
     } finally {
       changing.current = false
       setBusy(false)
     }
   }
 
-  const canStop = Boolean(share) || statusFailed
-  return <div ref={watchSharing}>
-    {share === undefined && !statusFailed ? <Skeleton aria-label="Checking terminal sharing on this computer" className="h-12 w-full" /> :
-      <div className={`${rowClass} border-b border-border`}>
-        <div>
-          <div className="text-sm font-medium">Share from this computer</div>
-          <p role="status" className="text-xs text-muted-foreground">{statusFailed ? "Couldn’t verify sharing" : share ? "Sharing is on" : "Sharing is off"}</p>
+  const nativeStatus = statusFailed ? t("settings.devices.native_shell_unverified")
+    : activeSource ? t("settings.devices.native_shell_from", { computer: activeSource.label })
+    : activeSourceId ? t("settings.devices.native_shell_on")
+    : share ? t("settings.devices.native_shell_interactive_only") : t("settings.devices.native_shell_off")
+  const error = actionError ? <p role="alert" className="mt-2 text-sm text-destructive">{actionError}</p> : null
+  return <Dialog open={sourcePickerOpen} onOpenChange={(open, details) => {
+    if (changing.current || (open && !canStart)) {
+      details.cancel()
+      return
+    }
+    setSelectedSourceId(null)
+    setActionError("")
+    setSourcePickerOpen(open)
+  }}>
+    <div ref={watchSharing}>
+      {share === undefined && !statusFailed ? <Skeleton aria-label="Checking terminal sharing on this computer" className="h-24 w-full" /> : <>
+        <div className={`${rowClass} border-b border-border`}>
+          <div>
+            <div className="text-sm font-medium">Interactive terminal on this computer</div>
+            <p role="status" className="text-xs text-muted-foreground">{statusFailed ? "Couldn’t verify sharing" : share ? "Sharing is on" : "Sharing is off"}</p>
+          </div>
+          {canStop ? <Button ref={stopButton} size="sm" variant="outline" disabled={busy} aria-busy={busy}
+            aria-describedby={activeSourceId ? nativeStatusId : undefined} onClick={() => void change("stop")}>Stop sharing</Button>
+            : <Button size="sm" variant="outline" disabled={!canStart} aria-busy={busy} onClick={() => void change("start")}>Start sharing</Button>}
         </div>
-        {canStop ? <Button size="sm" variant="outline" disabled={busy} aria-busy={busy} onClick={() => void change("stop")}>Stop sharing</Button>
-          : <Button size="sm" variant="outline" disabled={busy || !allowed} aria-busy={busy} onClick={() => void change("start")}>Start sharing</Button>}
-      </div>}
-    {share && allowed && !statusFailed && !busy ? <SharedAccessCode code={share.code} /> : null}
-    {actionError ? <p role="alert" className="mt-2 text-sm text-destructive">{actionError}</p> : null}
-  </div>
+        <div className={`${rowClass} border-b border-border`}>
+          <div className="min-w-0">
+            <div className="text-sm font-medium">{t("settings.devices.native_shell_label")}</div>
+            <p id={nativeStatusId} role="status" className="break-words text-xs text-muted-foreground">{nativeStatus}</p>
+          </div>
+          {!activeSourceId ? <DialogTrigger disabled={!canStart} render={<Button ref={setupButton} size="sm" variant="outline" aria-describedby={nativeStatusId} />}>
+            {t("settings.devices.native_shell_setup")}
+          </DialogTrigger> : null}
+        </div>
+      </>}
+      {share && allowed && !statusFailed && !busy ? <SharedAccessCode code={share.code} /> : null}
+      {!sourcePickerOpen ? error : null}
+    </div>
+    <DialogContent showCloseButton={false} className="max-h-[calc(100dvh-2rem)] overflow-y-auto" finalFocus={() => stopButton.current ?? setupButton.current ?? true}>
+      <DialogHeader>
+        <DialogTitle>{t("settings.devices.native_shell_allow")}</DialogTitle>
+        <DialogDescription>{t("settings.devices.native_shell_risk")}</DialogDescription>
+        <p className="text-sm text-muted-foreground">{t("settings.devices.native_shell_interactive_notice")}</p>
+      </DialogHeader>
+      <div className="grid gap-2">
+        <Label htmlFor={sourceId}>{t("settings.devices.native_shell_source")}</Label>
+        {devices.isPending && allowed ? <Skeleton aria-label={t("settings.devices.native_shell_sources_checking")} className="h-9 w-full" /> : null}
+        {devices.isError && allowed ? <div className={rowClass}>
+          <p role="status" className="text-sm text-muted-foreground">{t("settings.devices.native_shell_sources_failed")}</p>
+          <Button size="sm" variant="outline" disabled={devices.isFetching} onClick={() => void devices.refetch()}>{t("settings.devices.try_again")}</Button>
+        </div> : null}
+        {devices.isSuccess && allowed ? options.length > 0 ? (
+          <Select items={options} value={selectedSource?.value ?? null} onValueChange={setSelectedSourceId} disabled={!canStart}>
+            <SelectTrigger id={sourceId} className="w-full min-w-0">
+              <SelectValue className="min-w-0" placeholder={t("settings.devices.native_shell_source_placeholder")}>
+                {selectedSource ? <span className="truncate">{selectedSource.label}</span> : undefined}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent className="max-w-(--available-width) bg-popover before:hidden">
+              {options.map(({ value, label }) => <SelectItem key={value} value={value} label={label} className="*:[span]:min-w-0 *:[span]:shrink">
+                <span className="truncate" title={label}>{label}</span>
+              </SelectItem>)}
+            </SelectContent>
+          </Select>
+        ) : <p role="status" className="text-sm text-muted-foreground">{t("settings.devices.native_shell_sources_empty")}</p> : null}
+        {!allowed || statusFailed || share ? <p role="status" className="text-sm text-muted-foreground">{t("settings.devices.native_shell_blocked")}</p> : null}
+        {error}
+      </div>
+      <DialogFooter>
+        <DialogClose disabled={busy} render={<Button variant="outline" />}>{t("common.cancel")}</DialogClose>
+        <Button disabled={!canStart || !selectedSource} aria-busy={busy}
+          onClick={() => { if (selectedSource) void change("start", selectedSource.value) }}>
+          {t("settings.devices.native_shell_allow")}
+        </Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
 }
 
 function SharedAccessCode({ code }: { code: string }) {

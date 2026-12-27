@@ -1,5 +1,6 @@
 // Run on the target OS / architecture. The installer extracts this archive as
 // the app directory, so a headless host doesn't need npm or a native toolchain.
+// The archive includes all of src, including the terminal host's sibling modules.
 import { writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { dirname, resolve } from "node:path"

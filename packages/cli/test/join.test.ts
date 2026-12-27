@@ -3,12 +3,15 @@ import { test } from "node:test"
 import { join } from "../src/commands/join.ts"
 import type { Context } from "../src/context.ts"
 import { CliError } from "../src/io.ts"
+import { field } from "../src/json.ts"
+import { runTerminalHost } from "../src/terminal/host.mjs"
+import { registerTerminalHost } from "../src/terminal/register.ts"
 import { BETA, harness } from "./harness.ts"
 
 test("computers help lists the share and connect commands", async () => {
   const cli = harness()
   assert.equal(await cli.run("help", "computers"), 0)
-  assert.match(cli.out[0] ?? "", /openwork computers join --name <label>/)
+  assert.match(cli.out[0] ?? "", /openwork computers join --name <label> \[--from <computer-name-or-id>\]/)
   assert.match(cli.out[0] ?? "", /openwork computers terminal <id>/)
 })
 
@@ -16,7 +19,7 @@ test("join requires a terminal even with --force", async () => {
   for (const cli of [harness(), harness({ interactive: true })]) {
     cli.io.confirm = async () => assert.fail("must not prompt")
     const flags = cli.io.interactive ? ["--json"] : []
-    assert.equal(await cli.run("computers", "join", "--name", "Workshop", "--force", ...flags), 1)
+    assert.equal(await cli.run("computers", "join", "--name", "Workshop", "--from", "Laptop", "--force", ...flags), 1)
     assert.equal(JSON.parse(cli.err[0] ?? "{}").error, "interactive_required")
     assert.deepEqual(cli.out, [])
     assert.deepEqual(cli.calls, [])
@@ -31,6 +34,30 @@ test("join rejects a missing label and never starts sharing on --dry-run", async
   assert.equal(await cli.run("computers", "join", "--name", "Workshop", "--dry-run"), 1)
   assert.match(cli.err.at(-1) ?? "", /Leave out --dry-run/)
   assert.deepEqual(cli.calls, [])
+})
+
+test("join refuses malformed and repeated options before sign-in or consent", async () => {
+  const cli = harness({ interactive: true, env: { OPENWORK_API_TOKEN: "test-session" } })
+  cli.io.confirm = async () => assert.fail("must not prompt")
+  for (const args of [
+    ["--from"],
+    ["--from", "--org", "beta"],
+    ["--from="],
+    ["--from", "   "],
+    ["--from", "Laptop\n"],
+    ["--from", "x".repeat(81)],
+    ["--from=Laptop", "--from", "Other Laptop"],
+    ["--name=Second"],
+    ["--from=Laptop", "--org="],
+    ["--from=Laptop", "--profile="],
+    ["--", "--from", "Laptop"],
+    ["--write"],
+  ]) {
+    assert.equal(await cli.run("computers", "join", "--name", "Workshop", ...args), 1)
+    assert.match(cli.err.at(-1) ?? "", /openwork --help/)
+  }
+  assert.deepEqual(cli.calls, [])
+  assert.deepEqual(cli.out, [])
 })
 
 test("join cannot bypass the local user's confirmation with --force", async () => {
@@ -52,7 +79,7 @@ test("join cannot bypass the local user's confirmation with --force", async () =
 
 test("join does not send credentials for an API key or a plaintext remote API address", async () => {
   const withKey = harness({ interactive: true, env: { OPENWORK_API_KEY: "test-key" } })
-  assert.equal(await withKey.run("computers", "join", "--name", "Workshop", "--org", "beta"), 1)
+  assert.equal(await withKey.run("computers", "join", "--name", "Workshop", "--from", "Laptop", "--org", "beta"), 1)
   assert.match(withKey.err.at(-1) ?? "", /Unset OPENWORK_API_KEY/)
   assert.deepEqual(withKey.calls, [])
 
@@ -128,18 +155,20 @@ test("join uses the chosen sign-in, prints the code after readiness, and stops o
       steps.push("native terminal")
       return spawn
     },
-    registerTerminalHost: async (io, session, label) => {
+    registerTerminalHost: async (io, session, label, consent) => {
       steps.push("registered")
       assert.equal(io, cli.io)
       assert.equal(session.orgId, BETA.id)
       assert.deepEqual(session.auth, { kind: "token", value: "session-1" })
       assert.equal(label, "Workshop")
+      assert.equal(consent, undefined)
       return { request }
     },
     runTerminalHost: async (host) => {
       assert.equal(host.request, request)
       assert.equal(host.spawn, spawn)
       assert.equal(host.cwd, process.cwd())
+      assert.ok(!Object.hasOwn(host, "chatSourceId"))
       assert.doesNotMatch(cli.out.join("\n"), /Access code:/)
       host.onReady({ code, computerId: "device_1" })
       assert.match(cli.out.at(-1) ?? "", /openwork computers terminal device_1/)
@@ -157,6 +186,72 @@ test("join uses the chosen sign-in, prints the code after readiness, and stops o
   assert.deepEqual(process.listeners("SIGINT"), previousListeners)
   assert.equal(cli.out.at(-1), "Terminal sharing stopped.")
   assert.deepEqual(cli.err, [])
+})
+
+test("join asks separately for the resolved source before starting the native chat grant", async () => {
+  const sourceId = `rdv_${"1".repeat(26)}`
+  const computerId = `rdv_${"2".repeat(26)}`
+  const cli = harness({
+    interactive: true,
+    env: { OPENWORK_API_TOKEN: "test-session" },
+    routes(call) {
+      if (call.path === "/v1/org") return { body: { organization: BETA, features: { computers: true, computerTerminals: true } } }
+      if (call.path === "/v1/remote-devices") {
+        assert.equal(call.headers.get("x-openwork-org-id"), BETA.id)
+        assert.equal(call.headers.get("authorization"), "Bearer test-session")
+        return { body: { devices: [{
+          id: sourceId, label: "Laptop", kind: "desktop", provider: "openwork_desktop", access: "mine", disconnectedAt: null,
+        }] } }
+      }
+      if (call.path === "/v1/session-runners/token") return { body: { token: "runner", expiresAt: Date.now() + 60_000 } }
+      if (call.path === "/v1/remote-devices/this-computer") return { body: { device: { id: computerId }, reportAfterSeconds: 300 } }
+      if (call.path === "/v1/computer-terminals/host") return { body: { computerId, commands: [], attached: false, chatJob: null } }
+    },
+  })
+  const context = joinContext(cli)
+  context.flags.from = "  Laptop  "
+  context.flags.force = true
+  const previousListeners = process.listeners("SIGINT")
+  const deps = {
+    loadSpawn: async () => () => assert.fail("an interactive shell was not requested"),
+    registerTerminalHost,
+    runTerminalHost: async host => {
+      assert.equal(host.chatSourceId, sourceId)
+      await runTerminalHost({ ...host, onReady(info) {
+        host.onReady(info)
+        const stop = process.listeners("SIGINT").at(-1)
+        assert.ok(stop && !previousListeners.includes(stop))
+        stop("SIGINT")
+      } })
+    },
+  } satisfies Dependencies
+
+  let approve = false
+  let nativePrompts = 0
+  cli.io.confirm = async question => {
+    if (question === "Share this computer's terminal?") return true
+    nativePrompts++
+    assert.match(question, /"Laptop".*native shell commands/)
+    assert.match(cli.out.at(-1) ?? "", new RegExp(`"Laptop" \\(${sourceId}\\).*"Workshop".*outside the sandbox.*local account's permissions`))
+    assert.ok(cli.calls.every(call => call.method === "GET"), "approval comes before registration")
+    return approve
+  }
+
+  await assert.rejects(join(context, deps), { code: "aborted" })
+  assert.equal(nativePrompts, 1)
+  assert.ok(cli.calls.every(call => call.method === "GET"))
+  assert.doesNotMatch(cli.out.join("\n"), /Access code:/)
+
+  approve = true
+  await join(context, deps)
+  assert.equal(nativePrompts, 2)
+  const [ready, stop] = cli.sent("POST", "/v1/computer-terminals/host")
+  assert.equal(ready?.headers.get("authorization"), "Bearer runner")
+  assert.equal(field(field(ready?.body, "chat"), "sourceId"), sourceId)
+  assert.equal(field(stop?.body, "stop"), true)
+  assert.match(cli.out.join("\n"), /Native shell entry.*chat computer picker/)
+  assert.equal(cli.out.at(-1), "Terminal sharing stopped.")
+  assert.deepEqual(process.listeners("SIGINT"), previousListeners)
 })
 
 test("join does not relay error bodies or leave signal handlers after a refusal", async () => {

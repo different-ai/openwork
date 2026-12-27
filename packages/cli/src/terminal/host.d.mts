@@ -1,9 +1,12 @@
+import type { ChatCommandResult } from "./chat.mjs"
+
 export type TerminalHostRequest = {
   code: string
   ack: number
   output?: { seq: number; data: string }
   stop?: boolean
   renew?: boolean
+  chat?: { sourceId: string; grantId: string; result?: ChatCommandResult }
 }
 
 export type TerminalHostReady = { code: string; computerId: string }
@@ -29,5 +32,7 @@ export function runTerminalHost(options: {
   spawn: TerminalPtySpawn
   cwd: string
   signal: AbortSignal
+  /** Explicitly grant chat command access to this source computer. */
+  chatSourceId?: string
   onReady(terminal: TerminalHostReady): void
 }): Promise<void>

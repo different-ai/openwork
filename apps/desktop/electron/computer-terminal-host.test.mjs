@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -10,7 +11,23 @@ import { createComputerTerminalHost, loadComputerTerminalHost, registerComputerT
 const portal = "https://portal.example.test";
 const baseUrl = `${portal}/api/den`;
 const hostRoute = `${baseUrl}/v1/computer-terminals/host`;
-const computerId = "fixture-computer";
+const sourcesRoute = `${baseUrl}/v1/computer-sources/computers`;
+const computerId = "rdv_00000000000000000000000001";
+const sourceId = "rdv_00000000000000000000000002";
+const otherSourceId = "rdv_00000000000000000000000003";
+
+function desktop(id, fields = {}) {
+  return {
+    id, kind: "member_machine", provider: "openwork_desktop", label: "Source laptop", ownerMemberId: "member",
+    availability: "online", state: "online", lastSeenAt: null, access: null,
+    reach: { outcome: "refuse", code: "nothing_shared", layer: "computer", changeableBy: "computer_owner", message: "No folders shared." },
+    ...fields,
+  };
+}
+
+function inventory(computers = [desktop(sourceId)]) {
+  return Response.json({ self: desktop(computerId, { label: "Host" }), computers });
+}
 
 function runner({ audience = baseUrl, organization = "org", member = "member", signature = "fixture", expires = Date.now() + 60_000 } = {}) {
   const runnerId = "fixture-runner";
@@ -19,11 +36,13 @@ function runner({ audience = baseUrl, organization = "org", member = "member", s
   return { baseUrl: audience, token, runnerId };
 }
 
-function relay({ body }) {
+function relay({ url, body }) {
+  if (url === sourcesRoute) return inventory();
   return Response.json({
     computerId,
     attached: !body.stop,
     commands: body.ack === 0 && !body.stop ? [{ type: "open", seq: 1 }] : [],
+    ...(body.chat && { chatJob: null }),
   });
 }
 
@@ -104,7 +123,8 @@ test("only the trusted app document can share, and only after native confirmatio
   assert.equal(requests.length, 0);
 
   answer = 1;
-  const ready = await ipc.call("start", ipc.event, { baseUrl: "https://wrong.example.test", token: "wrong" });
+  await assert.rejects(ipc.call("start", ipc.event, { baseUrl: "https://wrong.example.test", token: "wrong" }), /Choose one of your other/);
+  const ready = await ipc.call("start");
   assert.match(ready.code, /^[0-9a-f]{32}$/);
   assert.deepEqual(Object.keys(ready).sort(), ["code", "computerId"]);
   assert.deepEqual(ipc.call("status"), ready);
@@ -118,11 +138,103 @@ test("only the trusted app document can share, and only after native confirmatio
   assert.equal(requests[0].init.redirect, "manual");
   assert.deepEqual(requests[0].body, { code: ready.code, ack: 0 });
 
+  await assert.rejects(ipc.call("start", ipc.event, sourceId), /Stop sharing before changing chat access/);
   const stopped = ipc.call("stop");
   assert.equal(ipc.call("status"), null);
   await stopped;
   assert.deepEqual(killed, [spawned[0].child]);
   assert.deepEqual(requests.at(-1).body, { code: ready.code, ack: 1, stop: true });
+});
+
+test("chat access requires a second native consent naming the verified source", async (t) => {
+  const { host, requests, spawned, killed, loads } = setup({
+    reply: (request) => request.url === sourcesRoute ? inventory([desktop(sourceId), desktop(otherSourceId)]) : relay(request),
+  });
+  t.after(() => host.stop());
+  const credential = runner();
+  host.configure(credential);
+  let allowChat = false;
+  const prompts = [];
+  const ipc = desktopIpc(host, (window, options) => {
+    assert.equal(window, ipc.window);
+    assert.ok(requests.every(({ url }) => url === sourcesRoute), "no host write before either approval");
+    assert.equal(host.status(), null);
+    prompts.push(options);
+    return Promise.resolve({ response: options.buttons[1] === "Share Terminal" || allowChat ? 1 : 0 });
+  });
+  await assert.rejects(ipc.call("start", ipc.event, sourceId), /Terminal sharing was cancelled/);
+  assert.equal(loads(), 0);
+  assert.equal(spawned.length, 0);
+  assert.equal(prompts.length, 2);
+  assert.deepEqual(prompts[1].buttons, ["Cancel", "Allow Chat Commands"]);
+  assert.equal(prompts[1].defaultId, 0);
+  assert.equal(prompts[1].cancelId, 0);
+  assert.ok(prompts[1].message.includes(`Source laptop (${sourceId})`));
+  assert.match(prompts[1].detail, /outside the sandbox/);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].init.headers.Authorization, `Bearer ${credential.token}`);
+  assert.equal(requests[0].init.credentials, "omit");
+  assert.equal(requests[0].init.redirect, "error");
+  assert.equal(requests[0].body, null);
+
+  allowChat = true;
+  const ready = await ipc.call("start", ipc.event, sourceId);
+  assert.deepEqual(ready, { code: requests[2].body.code, computerId, chatSourceId: sourceId });
+  assert.deepEqual(ipc.call("status"), ready);
+  assert.equal(requests[2].url, hostRoute);
+  assert.deepEqual(requests[2].body.chat, { sourceId, grantId: requests[2].body.chat.grantId });
+  assert.match(requests[2].body.chat.grantId, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(await ipc.call("start", ipc.event, sourceId), ready);
+  await assert.rejects(ipc.call("start", ipc.event, otherSourceId), /Stop sharing before changing chat access/);
+  await assert.rejects(ipc.call("start"), /Stop sharing before changing chat access/);
+  assert.equal(prompts.length, 4);
+  assert.equal(loads(), 1);
+
+  const stopped = ipc.call("stop");
+  assert.equal(ipc.call("status"), null);
+  await stopped;
+  assert.deepEqual(killed, [spawned[0].child]);
+  assert.deepEqual(requests.at(-1).body, { code: ready.code, ack: 1, stop: true });
+});
+
+test("unverified sources fail before a prompt or terminal write", async (t) => {
+  const cases = [
+    ["reserved cloud source", "rdv_00000000000000000000000000", inventory(), 0],
+    ["malformed source", `${sourceId}\n`, inventory(), 0],
+    ["self", computerId, inventory([desktop(computerId)]), 1],
+    ["unknown", sourceId, inventory([desktop(otherSourceId)]), 1],
+    ["another owner", sourceId, inventory([desktop(sourceId, { ownerMemberId: "another-member" })]), 1],
+    ["registered VM", sourceId, inventory([desktop(sourceId, { kind: "registered_vm", provider: "daytona" })]), 1],
+    ["unsafe display name", sourceId, inventory([desktop(sourceId, { label: "Source laptop\nOther text" })]), 1],
+    ["missing host identity", sourceId, Response.json({ self: null, computers: [desktop(sourceId)] }), 1],
+    ["redirect", sourceId, Response.redirect("https://other.example.test"), 1],
+  ];
+  for (const [label, id, response, reads] of cases) {
+    await t.test(label, async () => {
+      const { host, requests, loads } = setup({ reply: () => response });
+      host.configure(runner());
+      await assert.rejects(host.start(() => assert.fail("unverified source reached confirmation"), id),
+        /Choose one of your other|couldn’t verify the selected computer/);
+      assert.equal(requests.length, reads);
+      assert.ok(requests.every(({ url, body }) => url === sourcesRoute && body === null));
+      assert.equal(host.status(), null);
+      assert.equal(loads(), 0);
+    });
+  }
+});
+
+test("a source refused by the relay after consent does not fall back to PTY-only sharing", async (t) => {
+  const { host, requests, spawned } = setup({
+    reply: (request) => request.url === sourcesRoute ? inventory() : new Response(null, { status: 403 }),
+  });
+  t.after(() => host.stop());
+  host.configure(runner());
+  const ipc = desktopIpc(host, () => Promise.resolve({ response: 1 }));
+  await assert.rejects(ipc.call("start", ipc.event, sourceId), /does not allow terminal sharing/);
+  assert.deepEqual(requests.map(({ url }) => url), [sourcesRoute, hostRoute]);
+  assert.equal(requests[1].body.chat.sourceId, sourceId);
+  assert.equal(host.status(), null);
+  assert.equal(spawned.length, 0);
 });
 
 test("sign-out closes a pending native prompt and discards its late approval", async (t) => {
@@ -148,6 +260,29 @@ test("sign-out closes a pending native prompt and discards its late approval", a
   await assert.rejects(ipc.call("start"), /Connect this computer/);
 });
 
+test("sign-out while the chat consent is open prevents a late grant", async (t) => {
+  const { host, requests, loads } = setup();
+  t.after(() => host.stop());
+  host.configure(runner());
+  const prompt = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  const ipc = desktopIpc(host, (_window, options) => {
+    if (options.buttons[1] === "Share Terminal") return Promise.resolve({ response: 1 });
+    prompt.resolve(options);
+    return answer.promise;
+  });
+  const starting = ipc.call("start", ipc.event, sourceId);
+  const options = await prompt.promise;
+  ipc.call("session-changed");
+  assert.equal(options.signal.aborted, true);
+  answer.resolve({ response: 1 });
+  await assert.rejects(starting, /cancelled/);
+  await host.stop();
+  assert.equal(ipc.call("status"), null);
+  assert.equal(loads(), 0);
+  assert.deepEqual(requests.map(({ url }) => url), [sourcesRoute]);
+});
+
 test("same-account runner rotation keeps the host; an account switch revokes with the old credential", async (t) => {
   const refreshed = Promise.withResolvers();
   const renewal = runner({ signature: "renewal" });
@@ -155,13 +290,13 @@ test("same-account runner rotation keeps the host; an account switch revokes wit
   const nextRenewal = runner({ member: "other-member", signature: "renewal" });
   const { host, requests, spawned, killed } = setup({
     reply(request) {
-      if (!request.body.stop && request.init.headers.Authorization === `Bearer ${renewal.token}`) refreshed.resolve();
+      if (request.url === hostRoute && !request.body.stop && request.init.headers.Authorization === `Bearer ${renewal.token}`) refreshed.resolve();
       return relay(request);
     },
   });
   t.after(() => host.stop());
   host.configure(runner());
-  const ready = await host.start(async () => true);
+  const ready = await host.start(async () => true, sourceId);
   host.configure(renewal);
   await refreshed.promise;
   assert.deepEqual(host.status(), ready);
@@ -242,11 +377,39 @@ test("packaged desktop loads the shared modules from actual electron-builder res
     defaultSrc: desktopRoot, globalOutDir: resourcesPath, macroExpander: (value) => value, customBuildOptions: {},
   });
   await copyFiles(matchers.filter(({ to }) => to === join(resourcesPath, "computer-terminal")), null, false);
-  assert.deepEqual((await readdir(join(resourcesPath, "computer-terminal"))).sort(), ["host.mjs", "pty.mjs"]);
-  const { host, spawned } = setup({ resourcesPath });
+  assert.deepEqual((await readdir(join(resourcesPath, "computer-terminal"))).sort(), ["chat.mjs", "host.mjs", "pty.mjs"]);
+  const result = Promise.withResolvers();
+  const id = randomUUID();
+  const { host, spawned } = setup({
+    resourcesPath,
+    reply(request) {
+      const response = relay(request);
+      if (!request.body?.chat) return response;
+      return response.json().then((payload) => {
+        const { sourceId, grantId, result: reported } = request.body.chat;
+        if (reported) {
+          result.resolve(reported);
+          return Response.json(payload);
+        }
+        return Response.json({
+          ...payload,
+          chatJob: { id, sourceId, grantId, command: "echo packaged-chat", timeoutMs: 5_000, expiresAt },
+        });
+      });
+    },
+  });
+  const expiresAt = Date.now() + 5_000;
   t.after(() => host.stop());
   host.configure(runner());
-  await host.start(async () => true);
+  await host.start(async () => true, sourceId);
+  const reported = await Promise.race([result.promise, new Promise((_, reject) => {
+    const timer = setTimeout(() => reject(new Error("The packaged terminal didn't report the chat command result.")), 5_000);
+    t.after(() => clearTimeout(timer));
+  })]);
+  assert.equal(reported.id, id);
+  assert.equal(reported.exitCode, 0);
+  assert.equal(reported.truncated, false);
+  assert.equal(reported.output.trim(), "packaged-chat");
   await host.stop();
   assert.equal(spawned.length, 1);
 

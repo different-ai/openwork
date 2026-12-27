@@ -2,6 +2,7 @@ import { z } from "zod";
 import { computerAuthorizeResponseSchema, computerExecutionSchema, computerListResponseSchema, computerSourceListResponseSchema, type ComputerAction, type ComputerToolCall } from "@openwork/types/den/computers";
 import type { CloudProviderDenSession } from "../cloud-provider-sync.js";
 import { externalFetch } from "../server-fetch.js";
+import { createNativeChatDen } from "./native-chat-den.js";
 import type { RunnerCredential } from "./runner-credential.js";
 
 const failureSchema = z.object({ code: z.string().optional(), error: z.union([z.string(), z.object({ code: z.string().optional() })]).optional() });
@@ -85,6 +86,7 @@ export function createComputersDen(getSession: () => CloudProviderDenSession | n
     return { status: "unavailable" } satisfies { status: "unavailable" };
   };
   return {
+    ...createNativeChatDen(runnerCredential, fetch),
     listComputers,
     status(): Promise<Status> {
       const key = keyOf(identity());

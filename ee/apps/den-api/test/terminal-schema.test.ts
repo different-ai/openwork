@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
+import { randomUUID } from "node:crypto"
 import test from "node:test"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
-import { terminalClientSchema, terminalHostSchema } from "../src/computers/terminal-schema.js"
+import { terminalChatSchema, terminalClientSchema, terminalHostSchema } from "../src/computers/terminal-schema.js"
 
 const code = "0123456789abcdef".repeat(2)
 const host = { code, ack: 0 }
@@ -86,4 +87,44 @@ test("client rejects unexpected actions and missing, invalid, or unrelated paylo
   })) {
     assert.equal(terminalClientSchema.safeParse({ ...client, ...fields }).success, false, label)
   }
+})
+
+test("chat requests are job- and grant-bound, with limits on command, cwd and timeout", () => {
+  const job = { computerId: client.computerId, grantId: randomUUID(), id: randomUUID() }
+  const run = { ...job, action: "run", command: "🙂".repeat(4_096), workdir: "/".repeat(1_024), timeoutMs: 120_000 }
+  assert.deepEqual(terminalChatSchema.parse(run), run)
+  assert.deepEqual(terminalChatSchema.parse({ ...job, action: "poll" }), { ...job, action: "poll" })
+  assert.deepEqual(terminalChatSchema.parse({ ...job, action: "cancel" }), { ...job, action: "cancel" })
+  for (const input of [
+    { ...run, command: `${run.command}x` },
+    { ...run, command: " \n" },
+    { ...run, command: "printf\0x" },
+    { ...run, workdir: `${run.workdir}x` },
+    { ...run, workdir: "" },
+    { ...run, workdir: "  " },
+    { ...run, workdir: "/fixture\0x" },
+    { ...run, workdir: "/fixture\nx" },
+    { ...run, timeoutMs: 120_001 },
+    { ...run, timeoutMs: 0 },
+    { ...run, sourceId: createDenTypeId("remoteDevice") },
+    { ...run, code },
+    { ...job, action: "cancel", command: "printf x" },
+    { ...job, action: "poll", grantId: undefined },
+    { ...job, action: "poll", id: "improper" },
+  ]) {
+    assert.equal(terminalChatSchema.safeParse(input).success, false)
+  }
+})
+
+test("host chat results enforce the 32,000-byte UTF-8 cap independently of PTY output", () => {
+  const chat = {
+    sourceId: createDenTypeId("remoteDevice"), grantId: randomUUID(),
+    result: { id: randomUUID(), output: "🙂".repeat(8_000), truncated: true, exitCode: 124 },
+  }
+  const combined = { ...host, output: { seq: 1, data: "🙂".repeat(8_192) }, chat }
+  assert.deepEqual(terminalHostSchema.parse(combined), combined)
+  assert.equal(terminalHostSchema.safeParse({ ...host, chat: { ...chat, result: { ...chat.result, output: `${chat.result.output}x` } } }).success, false)
+  assert.equal(terminalHostSchema.safeParse({ ...host, chat: { ...chat, result: { ...chat.result, exitCode: null } } }).success, false)
+  assert.equal(terminalHostSchema.safeParse({ ...host, chat: { ...chat, sourceId: createDenTypeId("member") } }).success, false)
+  assert.equal(terminalClientSchema.safeParse({ ...client, chat }).success, false)
 })

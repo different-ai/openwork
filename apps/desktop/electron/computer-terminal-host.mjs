@@ -1,12 +1,21 @@
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { CLOUD_CHAT_SOURCE_ID, computerSourceListResponseSchema } from "@openwork/types/den/computers";
 import { normalizeRunnerBaseUrl, runnerTokenAudience } from "./automation-runner.mjs";
 
 /** @typedef {typeof import("../../../packages/cli/src/terminal/host.mjs").runTerminalHost} RunTerminalHost */
 /** @typedef {import("../../../packages/cli/src/terminal/host.mjs").TerminalHostRequest} HostRequest */
-/** @typedef {import("../../../packages/cli/src/terminal/host.mjs").TerminalHostReady} HostReady */
+/** @typedef {import("../../../packages/cli/src/terminal/host.mjs").TerminalHostReady & { chatSourceId?: string }} HostReady */
+/** @typedef {{ id: string, label: string }} ChatSource */
 /** @typedef {{ baseUrl: string, token: string, owner: string }} RunnerCredential */
 /** @typedef {{ baseUrl?: string, apiBaseUrl?: string, enterpriseActivation?: { denBaseUrl?: string, denApiBaseUrl?: string } }} Bootstrap */
+
+const chatSourceIdPattern = /^rdv_[0-9a-z]{26}$/;
+
+/** @param {unknown} value @returns {value is string} */
+function isChatSourceId(value) {
+  return typeof value === "string" && value.length === 30 && chatSourceIdPattern.test(value) && value !== CLOUD_CHAT_SOURCE_ID;
+}
 
 /** @param {string | undefined} resourcesPath @returns {Promise<RunTerminalHost>} */
 export async function loadComputerTerminalHost(resourcesPath) {
@@ -61,6 +70,42 @@ async function isTrustedRelay(baseUrl, bootstrap, fetcher, signal) {
   }
   void response.body?.cancel().catch(() => undefined);
   return false;
+}
+
+/** @param {string} label */
+function sourceDisplayName(label = "") {
+  return label.length <= 120
+    && !/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/u.test(label) ? label.trim() : "";
+}
+
+/** @param {typeof fetch} fetcher @param {RunnerCredential} credential @param {string} sourceId @param {AbortSignal} signal @returns {Promise<ChatSource | null>} */
+async function findChatSource(fetcher, { baseUrl, token }, sourceId, signal) {
+  // Read the source and its display name from Den under this host's runner
+  // identity. The terminal relay rechecks ownership and disconnection on use.
+  const response = await fetcher(`${baseUrl}/v1/computer-sources/computers`, {
+    headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
+    credentials: "omit",
+    redirect: "error",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(3_500)]),
+  });
+  if (!response.ok || response.redirected) {
+    void response.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  const inventory = computerSourceListResponseSchema.safeParse(await response.json());
+  if (!inventory.success) return null;
+  const { self, computers } = inventory.data;
+  if (self?.kind !== "member_machine" || self.provider !== "openwork_desktop"
+    || !isChatSourceId(self.id) || sourceId === self.id || !self.ownerMemberId) return null;
+
+  const ownedDesktops = computers.filter((computer) => computer.kind === "member_machine"
+    && computer.provider === "openwork_desktop" && computer.ownerMemberId === self.ownerMemberId);
+  const matches = ownedDesktops.filter(({ id }) => id === sourceId);
+  const label = sourceDisplayName(matches[0]?.label);
+  if (matches.length !== 1 || !label) return null;
+  const ambiguous = ownedDesktops.some((computer) =>
+    computer.id !== sourceId && computer.id !== self.id && sourceDisplayName(computer.label).toLowerCase() === label.toLowerCase());
+  return { id: sourceId, label: ambiguous ? `${label} (${sourceId})` : label };
 }
 
 /** @param {typeof fetch} fetcher @param {RunnerCredential} credential @param {HostRequest} body @param {AbortSignal} signal */
@@ -124,10 +169,21 @@ export function createComputerTerminalHost({ readBootstrap, loadHost, fetcher, s
       credential = null;
       return stop();
     },
-    /** @param {(origin: string, signal: AbortSignal) => Promise<boolean>} confirm @returns {Promise<HostReady>} */
-    async start(confirm) {
+    /**
+     * @param {(origin: string, signal: AbortSignal, source: ChatSource | null) => Promise<boolean>} confirm
+     * @param {unknown} chatSourceId
+     * @returns {Promise<HostReady>}
+     */
+    async start(confirm, chatSourceId = undefined) {
+      const sourceId = isChatSourceId(chatSourceId) ? chatSourceId : undefined;
+      if (chatSourceId !== undefined && sourceId === undefined) {
+        throw new Error("Choose one of your other OpenWork computers for chat access.");
+      }
       const existing = status();
-      if (existing) return existing;
+      if (existing) {
+        if (existing.chatSourceId === sourceId) return existing;
+        throw new Error("Stop sharing before changing chat access.");
+      }
       if (sharing) throw new Error("Terminal sharing is already starting or stopping.");
       if (!credential) throw new Error("Connect this computer to OpenWork before sharing its terminal.");
 
@@ -136,7 +192,8 @@ export function createComputerTerminalHost({ readBootstrap, loadHost, fetcher, s
       const active = { controller, credential, info: null, done: Promise.resolve() };
       sharing = active;
       return new Promise((resolve, reject) => {
-        signal.addEventListener("abort", () => reject(new Error("Terminal sharing was cancelled.")), { once: true });
+        const cancelled = () => reject(new Error("Terminal sharing was cancelled."));
+        signal.addEventListener("abort", cancelled, { once: true });
         active.done = (async () => {
           const { baseUrl } = active.credential;
           if (!await isTrustedRelay(baseUrl, readBootstrap(), fetcher, signal).catch(() => false)) {
@@ -144,8 +201,14 @@ export function createComputerTerminalHost({ readBootstrap, loadHost, fetcher, s
             return;
           }
           signal.throwIfAborted();
-          if (!await confirm(new URL(baseUrl).origin, signal)) {
-            reject(new Error("Terminal sharing was cancelled."));
+          const source = sourceId ? await findChatSource(fetcher, active.credential, sourceId, signal).catch(() => null) : null;
+          signal.throwIfAborted();
+          if (sourceId && !source) {
+            reject(new Error("OpenWork couldn’t verify the selected computer. Choose one of your other computers and try again."));
+            return;
+          }
+          if (!await confirm(new URL(baseUrl).origin, signal, source)) {
+            cancelled();
             return;
           }
           signal.throwIfAborted();
@@ -158,11 +221,11 @@ export function createComputerTerminalHost({ readBootstrap, loadHost, fetcher, s
               if (body.stop !== true) signal.throwIfAborted();
               return exchange(fetcher, active.credential, body, requestSignal);
             },
-            spawn, cwd: cwd(), signal,
+            spawn, cwd: cwd(), signal, chatSourceId: source?.id,
             onReady({ code, computerId }) {
               if (signal.aborted) return;
-              active.info = { code, computerId };
-              resolve({ code, computerId });
+              active.info = source ? { code, computerId, chatSourceId: source.id } : { code, computerId };
+              resolve({ ...active.info });
             },
           });
         })().catch((error) => {
@@ -171,6 +234,7 @@ export function createComputerTerminalHost({ readBootstrap, loadHost, fetcher, s
             : "Terminal sharing could not start. Check your OpenWork connection and try again.";
           reject(new Error(message));
         }).finally(() => {
+          signal.removeEventListener("abort", cancelled);
           sharing = null;
           reject(new Error("Terminal sharing ended before it was ready."));
         });
@@ -207,12 +271,13 @@ export function registerComputerTerminalIpc({ ipcMain, dialog, host, getWindow, 
     if (!isTrustedSender(event)) throw new Error("Terminal sharing requires the main OpenWork window.");
   }
 
-  ipcMain.handle("openwork:computer-terminal:start", (event) => {
+  ipcMain.handle("openwork:computer-terminal:start", (event, chatSourceId) => {
     assertTrustedSender(event);
     assertActivation();
     const window = getWindow();
-    return host.start(async (origin, signal) => {
-      if (isQuitting() || !isTrustedSender(event) || !window.isFocused()) return false;
+    return host.start(async (origin, signal, source) => {
+      const stillTrusted = () => !signal.aborted && !isQuitting() && isTrustedSender(event);
+      if (!stillTrusted() || !window.isFocused()) return false;
       const { response } = await dialog.showMessageBox(window, {
         type: "warning",
         message: "Share this computer’s terminal?",
@@ -223,8 +288,20 @@ export function registerComputerTerminalIpc({ ipcMain, dialog, host, getWindow, 
         noLink: true,
         signal,
       });
-      return response === 1 && !isQuitting() && isTrustedSender(event);
-    });
+      if (response !== 1 || !stillTrusted()) return false;
+      if (!source) return true;
+      const chat = await dialog.showMessageBox(window, {
+        type: "warning",
+        message: `Let chats on ${source.label} run commands here?`,
+        detail: "Commands approved on that computer can access or change files and use the network as you, outside the sandbox. Stop sharing in Settings > Devices to revoke chat access.",
+        buttons: ["Cancel", "Allow Chat Commands"],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+        signal,
+      });
+      return chat.response === 1 && stillTrusted();
+    }, chatSourceId);
   });
   ipcMain.handle("openwork:computer-terminal:stop", (event) => {
     assertTrustedSender(event);

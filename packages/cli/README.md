@@ -298,7 +298,8 @@ node packages/cli/scripts/pack-target.mjs
 ## Sharing a terminal on your computer
 
 Computer terminals require the `computers` and `computerTerminals` features
-and an organization policy that allows native terminals. Use a member sign-in
+and organization policies that allow native terminals (`nativeTerminals`) and
+running code from other computers (`runCode`). Use a member sign-in
 to the same organization on both devices and a real, interactive terminal.
 Organization API keys and `--json` output aren't supported.
 
@@ -322,6 +323,25 @@ openwork computers terminal COMPUTER_ID --profile self-hosted
 Enter the code at the private prompt. `Ctrl+]` detaches and leaves the shell
 running; run the same viewer command to reattach while the target is still
 sharing. `Ctrl+C` on the target ends the shell and revokes the code.
+
+### Run native commands from an existing chat
+
+To use a Mac Studio's installed programs from a MacBook, sign in to Desktop
+on the MacBook and run this on the Studio in the desired starting directory:
+
+```sh
+openwork computers join --profile self-hosted --name "Studio Mac" --from "MacBook"
+```
+
+Confirm terminal sharing, then check the source desktop's name and ID before
+allowing chat commands. Use its exact ID with `--from` if two computers have
+the same name. In the existing MacBook chat, open **Run this chat on**,
+choose **Studio Mac · Native shell**, and approve the command. Choose the
+MacBook again to switch back. `Ctrl+C` on the Studio ends sharing.
+
+Each command runs outside the sandbox as the host user, with access to their
+files, programs and network. The host starts a fresh shell for each command.
+Use `computers target` instead to share just a folder inside a Linux sandbox.
 
 See the [Computer terminals guide](../../docs/features/computer-terminals/README.md)
 for Den setup, access rules and recovery.

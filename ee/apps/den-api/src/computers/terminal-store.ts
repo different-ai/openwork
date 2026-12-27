@@ -3,6 +3,7 @@ import { decryptDatabaseBytes, encryptDatabaseBytes } from "@openwork-ee/den-db"
 import Redis from "ioredis"
 import { z } from "zod"
 import { isLive, TERMINAL_LEASE_MS, type RelayState } from "./terminal-relay.js"
+import { storedChatSchema } from "./terminal-schema.js"
 
 type Change<T> = (state: RelayState | null) => { state: RelayState | null; response: T }
 
@@ -91,6 +92,7 @@ const storedLease = z.tuple([z.string(), z.object({
   })),
   outputSeq: cursor,
   output: z.array(z.object({ seq: cursor, data: z.string() })),
+  chat: storedChatSchema.optional(),
 })])
 
 function createRedisStore(redis: TerminalRedis): TerminalStore {

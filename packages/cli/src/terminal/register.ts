@@ -12,6 +12,9 @@ import { field, items, optionalText } from "../json.ts"
 const REQUEST_TIMEOUT_MS = 10_000
 const TOKEN_RENEWAL_MARGIN_MS = 60_000
 const INSTALL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const DEVICE_ID = /^rdv_[0-7][0-9a-hjkmnp-tv-z]{25}$/u
+
+type SourceConsent = { from: string; confirm: (name: string, id: string) => Promise<boolean> }
 
 function readInstallId(path: string): string {
   const id = readFileSync(path, "utf8").trim()
@@ -59,7 +62,7 @@ function invalidResponse(status = 200): ApiError {
 }
 
 export async function registerComputerHost(io: Io, session: Session, label: string, mode: "terminal" | "target",
-  consent?: { from: string; confirm: (name: string, id: string) => Promise<boolean> }) {
+  consent?: SourceConsent) {
   const url = terminalBaseUrl(session.baseUrl)
   if (session.auth.kind !== "token" || !session.auth.value.trim()) {
     throw new CliError("not_signed_in", "Run `openwork auth login` before sharing a terminal.")
@@ -130,16 +133,19 @@ export async function registerComputerHost(io: Io, session: Session, label: stri
   const headers = authHeaders(session)
   const orgId = await enabledOrganization(headers, session.orgId)
   headers["x-openwork-org-id"] = orgId
+  if (mode === "target" && !consent) throw new CliError("consent_required", "Choose the computer that can use this target.")
   let sourceId: string | undefined
-  if (mode === "target") {
-    if (!consent) throw new CliError("consent_required", "Choose the computer that can use this target.")
-    const devices = items(await send("/v1/remote-devices", headers), "devices").filter(device => field(device, "kind") === "desktop")
+  if (consent) {
+    const devices = items(await send("/v1/remote-devices", headers), "devices")
     const exact = devices.filter(device => field(device, "id") === consent.from)
-    const matches = exact.length ? exact : devices.filter(device => field(device, "label") === consent.from)
+    const candidates = exact.length ? exact : devices.filter(device => field(device, "label") === consent.from)
+    const matches = candidates.filter(device => field(device, "kind") === "desktop" && field(device, "provider") === "openwork_desktop"
+      && field(device, "access") === "mine" && field(device, "disconnectedAt") === null)
     const name = optionalText(matches[0], "label")
     sourceId = optionalText(matches[0], "id") ?? undefined
-    if (matches.length !== 1 || !name || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(name) || !sourceId || !/^rdv_[0-9a-z]{26}$/.test(sourceId)) {
-      throw new CliError("unknown_source", "Choose one of your desktops by its exact name, or use its computer ID if the name is shared.")
+    if (matches.length !== 1 || !name?.trim() || name.length > 80 || /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/u.test(name)
+      || !sourceId || sourceId.length !== 30 || !DEVICE_ID.test(sourceId)) {
+      throw new CliError("unknown_source", "Choose a connected desktop you own by its exact name, or use its computer ID if the name is shared.")
     }
     if (!await consent.confirm(name, sourceId)) throw new CliError("aborted", "Computer sharing was not started.")
   }
@@ -172,6 +178,9 @@ export async function registerComputerHost(io: Io, session: Session, label: stri
 
   let runner = await mint()
   let presence = await reportPresence()
+  if (mode === "terminal" && sourceId === presence.computerId) {
+    throw new CliError("invalid_source", "Choose another desktop as the source. This computer cannot run its own chats through terminal sharing.")
+  }
   async function refresh(signal: AbortSignal) {
     if (Date.now() >= runner.renewAt) {
       await enabledOrganization(headers, orgId, signal)
@@ -192,6 +201,10 @@ export async function registerComputerHost(io: Io, session: Session, label: stri
       return send("/v1/me/desktop-config", { ...headers, "X-OpenWork-Sandbox-Only": "1" }, { signal })
     },
     async request(body: unknown, signal: AbortSignal) {
+      const chat = field(body, "chat")
+      if (chat !== undefined && (mode !== "terminal" || !sourceId || field(chat, "sourceId") !== sourceId)) {
+        throw new ApiError(403, { message: "Native shell access was not approved for this source desktop." })
+      }
       if (field(body, "stop") !== true) await refresh(signal)
       const response = await send("/v1/computer-terminals/host", { authorization: `Bearer ${runner.token}` }, { method: "POST", body, signal })
       if (field(response, "computerId") !== presence.computerId) throw invalidResponse()
@@ -200,7 +213,9 @@ export async function registerComputerHost(io: Io, session: Session, label: stri
   }
 }
 
-export async function registerTerminalHost(io: Io, session: Session, label: string) {
-  const { request } = await registerComputerHost(io, session, label, "terminal")
-  return { request }
+export async function registerTerminalHost(
+  io: Io, session: Session, label: string, consent?: SourceConsent,
+): Promise<{ sourceId?: string; request(body: unknown, signal: AbortSignal): Promise<unknown> }> {
+  const { request, sourceId } = await registerComputerHost(io, session, label, "terminal", consent)
+  return { request, sourceId }
 }

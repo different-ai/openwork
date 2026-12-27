@@ -59,9 +59,13 @@ function httpStatus(status: number) {
   return (error: unknown) => error instanceof ApiError && error.status === status
 }
 
+function desktop(suffix: string, label: string) {
+  return { id: `rdv_${suffix.repeat(26)}`, label, kind: "desktop", provider: "openwork_desktop", access: "mine", disconnectedAt: null }
+}
+
 test("a chat target registers sandbox commands, rechecks the rollout, and never starts a native shell", async t => {
   let enabled = true
-  const source = { id: `rdv_${"1".repeat(26)}`, kind: "desktop", label: "My Mac" }
+  const source = desktop("1", "My Mac")
   const { io, calls } = mockDen(t, call => {
     if (call.url.pathname.endsWith("/remote-devices")) return Response.json({ devices: [source] })
     if (call.url.pathname.endsWith("/org") && !enabled) return Response.json({ ...ORG_CONTEXT, features: { computers: true } })
@@ -83,16 +87,65 @@ test("a chat target registers sandbox commands, rechecks the rollout, and never 
 })
 
 test("ambiguous or declined desktop authorization never enrolls a chat target", async t => {
-  const devices = ["1", "2"].map(i => ({ id: `rdv_${i.repeat(26)}`, kind: "desktop", label: "Laptop" }))
+  const devices = [desktop("1", "Laptop"), desktop("2", "Laptop")]
   const { io, calls } = mockDen(t, call => call.url.pathname.endsWith("/remote-devices") ? Response.json({ devices }) : undefined)
   await assert.rejects(registerComputerHost(io, SESSION, "Studio", "target", { from: "Laptop", confirm: async () => assert.fail() }), /exact name/)
   await assert.rejects(registerComputerHost(io, SESSION, "Studio", "target", { from: devices[0]!.id, confirm: async () => false }), /not started/)
   assert.ok(calls.every(call => call.method === "GET"))
 })
 
+test("native chat registration resolves exact IDs but refuses ambiguous, shared, disconnected and invalid sources", async t => {
+  const source = desktop("1", "Laptop")
+  const other = desktop("2", "Laptop")
+  const shared = { ...desktop("3", "Shared"), access: "shared" }
+  const invalidLabel = desktop("7", "Bad\u001bLabel")
+  const devices = [
+    source, other, shared, desktop("4", shared.id),
+    { ...desktop("5", "VM"), kind: "vm" },
+    { ...desktop("6", "Disconnected"), disconnectedAt: "2026-01-01T00:00:00.000Z" },
+    invalidLabel, desktop("8", "Invalid ID"),
+  ]
+  const { io, calls, configDir } = mockDen(t, call => call.url.pathname.endsWith("/remote-devices") ? Response.json({ devices }) : undefined)
+  for (const from of ["Laptop", "Shared", shared.id, "VM", "Disconnected", invalidLabel.id, "Invalid ID", "Unknown"]) {
+    await assert.rejects(registerTerminalHost(io, SESSION, "Studio", { from, confirm: async () => assert.fail() }), { code: "unknown_source" })
+  }
+  assert.ok(calls.every(call => call.method === "GET"))
+  assert.deepEqual(readdirSync(configDir), [])
+  const host = await registerTerminalHost(io, SESSION, "Studio", {
+    from: source.id,
+    confirm: async (name, id) => {
+      assert.equal(name, source.label)
+      assert.equal(id, source.id)
+      return true
+    },
+  })
+  assert.equal(host.sourceId, source.id)
+  assert.deepEqual(calls.find(call => call.url.pathname.endsWith("/token"))?.body,
+    { runnerId: readFileSync(join(configDir, "terminal-install-id"), "utf8").trim(), protocolVersion: 1, supportedExecutionTargets: ["desktop"],
+      capabilities: [], appVersion: cliPackage.version, platform: process.platform, concurrency: 1 })
+  const signal = new AbortController().signal
+  const chat = { sourceId: source.id, grantId: "01234567-89ab-4def-8abc-0123456789ab" }
+  await assert.rejects(host.request({ ...HOST_BODY, chat: { ...chat, sourceId: other.id } }, signal), httpStatus(403))
+  assert.ok(!calls.some(call => call.url.pathname.endsWith("/host")))
+  await host.request({ ...HOST_BODY, chat }, signal)
+  assert.deepEqual(calls.at(-1)?.body, { ...HOST_BODY, chat })
+})
+
+test("native chat registration refuses the hosting computer as the source", async t => {
+  const thisComputer = desktop("1", "Studio")
+  const { io, calls } = mockDen(t, call => {
+    if (call.url.pathname.endsWith("/remote-devices")) return Response.json({ devices: [thisComputer] })
+    if (call.url.pathname.endsWith("/this-computer")) return Response.json({ ...PRESENCE, device: { id: thisComputer.id } })
+  })
+  await assert.rejects(registerTerminalHost(io, SESSION, "Studio", { from: "Studio", confirm: async () => true }), { code: "invalid_source" })
+  assert.ok(!calls.some(call => call.url.pathname.endsWith("/host")))
+})
+
 test("checks scoped features, registers the same installation for runner auth and presence, and sends the code only to the host route", async t => {
   const { io, calls, configDir } = mockDen(t)
-  const { request } = await registerTerminalHost(io, SESSION, "  Workshop  ")
+  const { request, sourceId } = await registerTerminalHost(io, SESSION, "  Workshop  ")
+  assert.equal(sourceId, undefined)
+  await assert.rejects(request({ ...HOST_BODY, chat: { sourceId: desktop("1", "Laptop").id } }, new AbortController().signal), httpStatus(403))
   assert.deepEqual(await request(HOST_BODY, new AbortController().signal), HOST_REPLY)
 
   assert.deepEqual(calls.map(call => [call.method, call.url.pathname, call.url.search]), [

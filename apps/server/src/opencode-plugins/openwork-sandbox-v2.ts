@@ -9,9 +9,13 @@ import {
 import { providerSchemaProblems } from "./provider-safe-tool-schema.js";
 import { reviewHostResult } from "./presentation-review-v2.js";
 
-import { computerBindingSchema, computerRouting, computerStatusSchema, type ComputerRouting } from "./computer-routing-v2.js";
+import {
+  computerBindingSchema, computerInstruction, computerRouting, computerStatusSchema,
+  nativeBlocksTool, type ComputerRouting,
+} from "./computer-routing-v2.js";
 import { computerOutcomeUnknown } from "../computers/messages.js";
-import { computerPermissionsSchema } from "../computers/permissions.js";
+import { isNativeChatBinding } from "../computers/native-chat.js";
+import { computerPermissionsSchema, nativeChatSandboxConflict } from "../computers/permissions.js";
 
 const modeSchema = z.enum(["off", "tools", "only"]);
 export type SandboxToolMode = z.infer<typeof modeSchema>;
@@ -73,7 +77,7 @@ export type SandboxPluginContext = {
   tool: {
     transform(callback: (editor: { list(): readonly CatalogEntry[]; remove(id: string): void; add(tool: HostNativeTool): void }) => void): Promise<Registration>;
     reload(): Promise<void>;
-    hook?(name: "execute.before", callback: (event: { readonly tool: string }) => Promise<void>): Promise<Registration>;
+    hook?(name: "execute.before", callback: (event: { readonly tool: string; readonly sessionID?: string }) => Promise<void>): Promise<Registration>;
   };
   mcp?: {
     transform(callback: (editor: { list(): Iterable<readonly [string, unknown]>; set(name: string, config: Record<string, unknown>): void }) => void): Promise<Registration>;
@@ -126,6 +130,7 @@ export async function setupSandboxTools(context: SandboxPluginContext, dependenc
   if (mode === "only" && !hooksAvailable) throw new Error("OpenWork couldn’t enforce your sandbox setting. Restart OpenWork and try again.");
   let mcpMode = mode;
   const guard = await context.tool.hook?.("execute.before", async event => {
+    if (event.sessionID && nativeBlocksTool(event.tool)) await computers?.assertNotNative(event.sessionID);
     if (SANDBOX_TOOL_NAMES.some(name => event.tool === name) || (event.tool === "runs_on" && computerStatus === "enabled")) return;
     if (dependencies.assertHostExecution) return dependencies.assertHostExecution();
     if (modeSchema.parse(await dependencies.status()) === "only") {
@@ -161,14 +166,12 @@ export async function setupSandboxTools(context: SandboxPluginContext, dependenc
         editor.add({ ...original, ...(computerOutput ? { output: {} } : {}), name: original.name, description, input: original.input, async execute(input, call) {
           if (dependencies.assertHostExecution) await dependencies.assertHostExecution();
           else if (await dependencies.status() === "only") throw new Error("This tool can’t run with your current sandbox setting. Nothing ran.");
-          if (catalogMode === "off") {
-            const result = await computers?.execute(original.id, input, call, computerStatus);
-            if (result) return computerOutput ? { ...result, output: {} } : result;
-          }
+          const result = await computers?.execute(original.id, input, call, computerStatus, readMode, catalogMode);
+          if (result) return computerOutput ? { ...result, output: {} } : result;
           const started = Date.now();
-          const result = await execute(input, call);
-          if (!dependencies.officeVisualReviewEnabled || !context.location?.directory || call.signal.aborted) return result;
-          return reviewHostResult(original.id, input, result, context.location.directory, started, dependencies.officeVisualReviewEnabled);
+          const hostResult = await execute(input, call);
+          if (!dependencies.officeVisualReviewEnabled || !context.location?.directory || call.signal.aborted) return hostResult;
+          return reviewHostResult(original.id, input, hostResult, context.location.directory, started, dependencies.officeVisualReviewEnabled);
         } });
       }
     }
@@ -184,7 +187,9 @@ export async function setupSandboxTools(context: SandboxPluginContext, dependenc
         async execute(input, call) {
           call.signal.throwIfAborted();
           if (closed) throw new Error("The sandbox has closed. Reopen OpenWork and try again.");
-          if (await readMode() === "only") assertProjectIsolation();
+          const current = await readMode();
+          if (current === "only") assertProjectIsolation();
+          await computers?.assertNotNative(call.sessionID, current === "off" ? undefined : nativeChatSandboxConflict);
           call.signal.throwIfAborted();
           const parsed = sandboxToolSchemas[name].parse(input);
           return resultSchema.parse(await dependencies.execute(name, parsed, call));
@@ -229,17 +234,23 @@ export async function setupSandboxTools(context: SandboxPluginContext, dependenc
       if (process.platform === "win32" && name === "context" && current !== "off") {
         event.system.push({ type: "text", text: "For Linux sandbox tools, use /workspace for the project. Other authorized Windows folders use /mnt/<lowercase drive>/<path>, for example /mnt/d/Reference for D:\\Reference. Only granted folders are mounted." });
       }
+      const binding = event.sessionID && computers ? await computers.bindingFor(event.sessionID).catch(() => null) : null;
+      const native = isNativeChatBinding(binding);
+      if (name === "context" && binding && (native || (current === "off" && computerStatus === "enabled"))) {
+        event.system.push({ type: "text", text: computerInstruction(binding, current, computerStatus) });
+      }
       if (current !== "only") {
-        if (name === "context" && current === "off" && computerStatus === "enabled" && event.sessionID) {
-          const instruction = await computers?.instruction(event.sessionID);
-          if (instruction) event.system.push({ type: "text", text: instruction });
+        if (native) {
+          for (const id of Object.keys(event.tools)) {
+            if (nativeBlocksTool(id) || (id === "shell" && (current !== "off" || computerStatus !== "enabled"))) delete event.tools[id];
+          }
         }
         return;
       }
       assertProjectIsolation();
       removeHostCatalog(event);
-      for (const id of Object.keys(event.tools)) if (!SANDBOX_TOOL_NAMES.some(name => id === name)) delete event.tools[id];
-      for (const definition of definitions) event.tools[definition.name] = {
+      for (const id of Object.keys(event.tools)) if (native || !SANDBOX_TOOL_NAMES.some(name => id === name)) delete event.tools[id];
+      if (!native) for (const definition of definitions) event.tools[definition.name] = {
         description: sandboxToolDescriptions[definition.name], input: definition.input,
       };
       if (computerStatus === "enabled" && computers) {

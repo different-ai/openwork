@@ -1,4 +1,8 @@
 import { createHash, timingSafeEqual } from "node:crypto"
+import { exchangeChat, hostChatExchange, RelayError } from "./terminal-chat.js"
+import type { ChatJob, ChatRequest, HostChat, StoredChat } from "./terminal-schema.js"
+
+export { RelayError } from "./terminal-chat.js"
 
 export const TERMINAL_LEASE_MS = 15_000
 const ATTACHMENT_MS = 5_000
@@ -23,6 +27,7 @@ export type HostRequest = {
   output?: OutputChunk
   stop?: boolean
   renew?: boolean
+  chat?: HostChat
 }
 
 export type ClientRequest = {
@@ -44,16 +49,16 @@ export type RelayState = {
   commands: Command[]
   outputSeq: number
   output: OutputChunk[]
+  chat?: StoredChat
 }
 
-export class RelayError extends Error {
-  constructor(readonly status: 403 | 409 | 410 | 429, message: string) {
-    super(message)
-    this.name = "RelayError"
-  }
+type HostResponse = {
+  commands: Command[]
+  attached: boolean
+  chatJob?: ChatJob | null
 }
 
-export function isLive(state: RelayState | null, now: number): boolean {
+export function isLive(state: RelayState | null, now: number): state is RelayState {
   return state !== null && state.expiresAt > now
 }
 
@@ -82,15 +87,17 @@ function appendOutput(output: OutputChunk[], { seq, data }: OutputChunk) {
 
 export function hostExchange(state: RelayState | null, request: HostRequest, now: number): {
   state: RelayState | null
-  response: { commands: Command[]; attached: boolean }
+  response: HostResponse
 } {
   const live = isLive(state, now) ? state : null
   if (live) requireCode(live, request.code)
-  if (request.stop) return { state: null, response: { commands: [], attached: false } }
+  const idle = { commands: [], attached: false }
+  if (request.stop) return { state: null, response: request.chat ? { ...idle, chatJob: null } : idle }
 
   const expiresAt = now + TERMINAL_LEASE_MS
   if (!live) {
     if (request.renew || request.ack !== 0 || request.output) throw new RelayError(410, "The terminal share has expired.")
+    const { chat, chatJob } = hostChatExchange(undefined, request.chat, now)
     return {
       state: {
         codeHash: hashCode(request.code).toString("hex"),
@@ -101,8 +108,9 @@ export function hostExchange(state: RelayState | null, request: HostRequest, now
         commands: [],
         outputSeq: 0,
         output: [],
+        ...(chat && { chat }),
       },
-      response: { commands: [], attached: false },
+      response: request.chat ? { ...idle, chatJob } : idle,
     }
   }
 
@@ -116,10 +124,18 @@ export function hostExchange(state: RelayState | null, request: HostRequest, now
     output = appendOutput(output, request.output)
   }
 
+  const { chat, chatJob } = hostChatExchange(live.chat, request.chat, now)
+  const attached = live.attachedUntil !== null && live.attachedUntil > now
   return {
-    state: { ...live, expiresAt, commands, deliveredThrough: live.commandSeq, outputSeq, output },
-    response: { commands, attached: live.attachedUntil !== null && live.attachedUntil > now },
+    state: { ...live, expiresAt, commands, deliveredThrough: live.commandSeq, outputSeq, output, ...(chat && { chat }) },
+    response: request.chat ? { commands, attached, chatJob } : { commands, attached },
   }
+}
+
+export function chatExchange(state: RelayState | null, sourceId: string, request: ChatRequest, now: number) {
+  if (!isLive(state, now)) throw new RelayError(410, "This computer is no longer sharing a terminal.")
+  const { chat, ...result } = exchangeChat(state.chat, sourceId, request, now)
+  return { state: { ...state, chat }, ...result }
 }
 
 function queueCommand(state: RelayState, request: ClientRequest): Command[] {

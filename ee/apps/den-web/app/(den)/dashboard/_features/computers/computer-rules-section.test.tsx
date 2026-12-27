@@ -113,8 +113,8 @@ test("native terminals need both flags and their switch is read-only without set
   assert.ok(switchButton?.disabled);
   const details = document.getElementById(switchButton.getAttribute("aria-describedby") ?? "");
   assert.match(details?.textContent ?? "", /Edit organization settings/);
-  assert.match(details?.textContent ?? "", /private access code.*outside the sandbox.*local permissions/);
-  assert.match(container.textContent ?? "", /Work sent by agents runs in the sandbox on personal computersRequired/);
+  assert.match(details?.textContent ?? "", /private access code.*approved chat commands.*outside the sandbox.*local permissions/);
+  assert.match(container.textContent ?? "", /Sandbox for shared folders on personal computersRequired/);
   await act(async () => switchButton.click());
   assert.deepEqual(writes, []);
 });
@@ -134,7 +134,7 @@ test("the native terminal opt-in is independent of the run code rule and can be 
   await act(async () => terminal?.click());
   await until(() => terminal?.getAttribute("aria-checked") === "false");
   assert.deepEqual(writes, [{ nativeTerminals: true }, { runCode: true }, { nativeTerminals: false }]);
-  assert.match(container.textContent ?? "", /Work sent by agents runs in the sandbox on personal computersRequired/);
+  assert.match(container.textContent ?? "", /Sandbox for shared folders on personal computersRequired/);
 });
 
 test("the terminal switch stays off if the feature was disabled before the save", async (t) => {

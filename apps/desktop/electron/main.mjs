@@ -2646,8 +2646,9 @@ const desktopCommandHandlers = {
   },
   "clearDesktopBootstrapConfig": async (event) => {
       assertDesktopBootstrapSender(event);
-      return setDesktopBootstrapFromIpc.runExclusive(() => {
+      return setDesktopBootstrapFromIpc.runExclusive(async () => {
         setDesktopBootstrapFromIpc.clearPreApprovals();
+        await computerTerminalHost.clearCredential();
         return workspaceStore.clearDesktopBootstrapConfig();
       });
   },
@@ -2691,6 +2692,7 @@ const desktopCommandHandlers = {
   "nukeOpenworkAndOpencodeConfigAndExit": async (event, ...args) => {
       setDesktopBootstrapFromIpc.clearPreApprovals();
       desktopAnalytics?.configure(null, "");
+      await computerTerminalHost.clearCredential();
       return executeNukeFreshStart({
         app,
         session,
@@ -2841,8 +2843,9 @@ const desktopCommandHandlers = {
       );
   },
   "resetOpenworkState": async (event, ...args) => {
-      return setDesktopBootstrapFromIpc.runExclusive(() => {
+      return setDesktopBootstrapFromIpc.runExclusive(async () => {
         setDesktopBootstrapFromIpc.clearPreApprovals();
+        await computerTerminalHost.clearCredential();
         return workspaceStore.resetOpenworkState();
       });
   },

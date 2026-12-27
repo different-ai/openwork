@@ -19,6 +19,7 @@ async function loadSpawn(): Promise<TerminalPtySpawn> {
 }
 
 const defaults = { registerTerminalHost, runTerminalHost, loadSpawn }
+const INVALID_NAME_CHARACTER = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/u
 
 export async function sharingSession(context: Context) {
   const { io } = context
@@ -54,9 +55,19 @@ export async function sharingSession(context: Context) {
 
 export async function join(context: Context, dependencies = defaults): Promise<void> {
   const { io, flags } = context
-  const label = flags.name?.trim()
-  if (context.args.length || !label || label.length > 80 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(label)) {
-    throw new CliError("usage", "Use `openwork computers join --name <label>` with a single-line label of 1–80 characters.")
+  const name = flags.name ?? ""
+  const label = name.trim()
+  if (context.args.length || !label || label.length > 80 || INVALID_NAME_CHARACTER.test(name)) {
+    throw new CliError("usage", "Use `openwork computers join --name <label> [--from <computer-name-or-id>]` with a single-line label of 1–80 characters.")
+  }
+  const from = flags.from?.trim()
+  if (flags.from !== undefined && (!from || from.length > 80 || INVALID_NAME_CHARACTER.test(flags.from))) {
+    throw new CliError("usage", "Use --from with the exact name or computer ID of a desktop you own.")
+  }
+  for (const [option, value] of [["--profile", flags.profile], ["--org", flags.org]] as const) {
+    if (value !== undefined && (!value.trim() || INVALID_NAME_CHARACTER.test(value))) {
+      throw new CliError("usage", `Provide a single-line value for ${option}.`)
+    }
   }
   if (!io.interactive || context.json) {
     throw new CliError("interactive_required", "Share this computer from an interactive terminal without --json.")
@@ -70,7 +81,17 @@ export async function join(context: Context, dependencies = defaults): Promise<v
   }
 
   const spawn = await dependencies.loadSpawn()
-  const { request } = await dependencies.registerTerminalHost(io, session, label)
+  const { request, sourceId } = await dependencies.registerTerminalHost(io, session, label, from === undefined ? undefined : {
+    from,
+    confirm(sourceName, id) {
+      const source = JSON.stringify(sourceName)
+      io.out(`Chats on ${source} (${id}) in your OpenWork account and organization can run approved shell commands on ${JSON.stringify(label)} outside the sandbox. `
+        + "Commands can read or change files and use the network with your local account's permissions while sharing is active.")
+      return io.confirm(`Also allow chats on ${source} to run native shell commands here?`)
+    },
+  })
+  if (from !== undefined && !sourceId) throw new CliError("unknown_source", "No source desktop was approved for native shell access.")
+  const chatSourceId = from === undefined ? undefined : sourceId
   const controller = new AbortController()
   const stop = () => controller.abort()
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const
@@ -81,6 +102,7 @@ export async function join(context: Context, dependencies = defaults): Promise<v
       spawn,
       cwd: process.cwd(),
       signal: controller.signal,
+      ...(chatSourceId === undefined ? {} : { chatSourceId }),
       onReady: ({ code, computerId }) => {
         if (controller.signal.aborted) return
         if (!/^[a-z0-9][a-z0-9_-]*$/i.test(computerId)) throw new CliError("invalid_computer_id", "OpenWork returned an invalid computer ID.")
@@ -89,6 +111,7 @@ export async function join(context: Context, dependencies = defaults): Promise<v
           `Computer ID: ${computerId}`,
           `Access code: ${code}`,
           `On a device signed in to the same account and organization, run \`openwork computers terminal ${computerId}\`.`,
+          ...(chatSourceId ? ["On the approved source desktop, choose this computer’s Native shell entry in the chat computer picker."] : []),
           "Keep the code private. Press Ctrl+C to stop sharing.",
         ].join("\n"))
       },

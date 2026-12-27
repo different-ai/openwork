@@ -3,6 +3,9 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test"
 import { act } from "react"
 import type { Root } from "react-dom/client"
+import { CLOUD_CHAT_SOURCE_ID } from "@openwork/types/den/computers"
+import { remoteDeviceSchema, type RemoteDevice } from "@openwork/types/den/remote-devices"
+import type { ComputerTerminalShare } from "../src/app/lib/desktop"
 
 const ownsDom = typeof window === "undefined"
 if (ownsDom) GlobalRegistrator.register({ url: "https://app.example.test/" })
@@ -12,6 +15,7 @@ const { QueryClientProvider } = await import("@tanstack/react-query")
 const { readDenBootstrapConfig, setDenBootstrapConfig, writeDenSettings } = await import("../src/app/lib/den")
 const { ComputerSharingSection } = await import("../src/react-app/domains/devices/computer-sharing-section")
 const { computerTerminalsEnabled } = await import("../src/react-app/domains/devices/computer-terminal-api")
+const { useThisDeviceStore } = await import("../src/react-app/domains/devices/this-device-store")
 const { getReactQueryClient } = await import("../src/react-app/infra/query-client")
 const { orgFeaturesQueryKey } = await import("../src/react-app/infra/org-feature-query")
 const { DenAuthContext, publishVerifiedDenIdentity } = await import("../src/react-app/kernel/den-auth-context")
@@ -23,6 +27,14 @@ const identity = { principalId: principal.id, organizationId: orgId }
 const computer = { id: "build-box", label: "Build box", platform: "linux" }
 const desktop = { id: "test-desktop", label: "Test desktop", platform: "darwin" }
 const code = "0123456789abcdef0123456789abcdef"
+const stamp = "2026-12-26T12:00:00.000Z"
+const source = remoteDeviceSchema.parse({
+  id: "rdv_01j00000000000000000000001", kind: "desktop", provider: "openwork_desktop", source: "desktop_app", platform: "darwin",
+  label: "Travel Mac", access: "mine", availability: "online", state: "ready", statusDetail: null, lastSeenAt: stamp,
+  createdAt: stamp, appVersion: null, computerId: "travel-runner", workbotChat: null, canRename: true, canRemove: true,
+})
+const sibling = { ...source, id: "rdv_01j00000000000000000000002", computerId: "second-runner" }
+const self = { ...source, id: "rdv_01j00000000000000000000003", label: "This Mac", computerId: "this-runner" }
 const previousAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT")
 const previousDesktop = window.__OPENWORK_ELECTRON__
 
@@ -32,7 +44,9 @@ let features: { computers: boolean; computerTerminals: boolean }
 let listStatus: number
 let listRequests: number
 let exchanges: unknown[]
-let localShare: { code: string; computerId: string } | null
+let localShare: ComputerTerminalShare | null
+let devices: RemoteDevice[]
+let devicesStatus: number
 let previousBootstrap: ReturnType<typeof readDenBootstrapConfig> | undefined
 
 async function serveDen(input: RequestInfo | URL, init?: RequestInit) {
@@ -51,6 +65,9 @@ async function serveDen(input: RequestInfo | URL, init?: RequestInit) {
     exchanges.push(JSON.parse(String(init?.body)))
     return Response.json({ output: [], attached: true })
   }
+  if (path.endsWith("/v1/remote-devices")) {
+    return devicesStatus === 200 ? Response.json({ devices }) : Response.json({ error: "unavailable" }, { status: devicesStatus })
+  }
   throw new Error(`Unexpected request: ${path}`)
 }
 
@@ -58,7 +75,7 @@ async function emulateDesktop() {
   previousBootstrap = readDenBootstrapConfig()
   await setDenBootstrapConfig({ baseUrl, apiBaseUrl: baseUrl, requireSignin: true }, { dispatchSettingsChanged: false })
   const bridge = {
-    start: mock(async () => localShare = { code, computerId: desktop.id }),
+    start: mock(async (chatSourceId?: string) => localShare = { code, computerId: desktop.id, ...(chatSourceId ? { chatSourceId } : {}) }),
     stop: mock(async () => { localShare = null }),
     status: mock(async () => localShare),
   }
@@ -104,6 +121,24 @@ function button(name: string, container: ParentNode = document) {
   return match
 }
 
+function element(selector: string, container: ParentNode = document) {
+  const match = container.querySelector<HTMLElement>(selector)
+  if (!match) throw new Error(`Missing ${selector}`)
+  return match
+}
+
+async function selectOption(text: string, dialog: HTMLElement) {
+  await act(async () => element('[role="combobox"]', dialog).click())
+  const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+  const option = options.find(row => row.textContent === text)
+  if (!option) throw new Error(`Missing option: ${text}`)
+  await act(async () => {
+    option.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" }))
+    option.click()
+  })
+  return options.map(row => row.textContent)
+}
+
 beforeEach(() => {
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true)
   Reflect.deleteProperty(window, "__OPENWORK_ELECTRON__")
@@ -112,6 +147,8 @@ beforeEach(() => {
   listRequests = 0
   exchanges = []
   localShare = null
+  devices = []
+  devicesStatus = 200
   spyOn(globalThis, "fetch").mockImplementation(serveDen)
   writeDenSettings({ baseUrl, authToken: "test-session", activeOrgId: orgId }, { persistBootstrap: false })
   publishVerifiedDenIdentity(identity)
@@ -123,6 +160,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
+  useThisDeviceStore.setState({ deviceIds: {} })
   publishVerifiedDenIdentity(null)
   getReactQueryClient().removeQueries({ queryKey: orgFeaturesQueryKey(orgId), exact: true })
   window.localStorage.clear()
@@ -171,7 +209,10 @@ test("shares from desktop without a local sandbox, masks the code, and stops on 
   await act(async () => button("Start sharing").click())
   await until(() => shows(desktop.label))
   expect(bridge.start).toHaveBeenCalledTimes(1)
+  expect(bridge.start.mock.calls).toEqual([[]])
   expect(host.textContent).toContain("Sharing is on")
+  expect(host.textContent).toContain("Off. Stop sharing to set up native shell.")
+  expect(button("Set up native shell").disabled).toBe(true)
   expect(host.textContent).not.toContain(code)
   expect(copy).not.toHaveBeenCalled()
 
@@ -196,6 +237,7 @@ test("keeps terminal sharing disabled when organization policy refuses access", 
   await renderDevices()
   await until(() => shows("Allow native terminals") && shows("Sharing is off"))
   expect(button("Start sharing").disabled).toBe(true)
+  expect(button("Set up native shell").disabled).toBe(true)
   expect(host.textContent).not.toContain("Build box")
   expect(bridge.start).not.toHaveBeenCalled()
 })
@@ -209,6 +251,74 @@ test("dismissing the native confirmation leaves sharing off", async () => {
   expect(host.textContent).toContain("Sharing is off")
   expect(host.textContent).not.toContain("Couldn’t start terminal sharing")
   expect(host.textContent).not.toContain("Access code")
+})
+
+test("native shell opt-in selects one owned desktop by ID, presents the risk, and revokes on Stop sharing", async () => {
+  devices = [self, source, sibling,
+    { ...source, id: "rdv_01j00000000000000000000004", label: "Shared Mac", access: "shared" },
+    { ...source, id: "rdv_01j00000000000000000000005", label: "Disconnected", disconnectedAt: stamp },
+    { ...source, id: "rdv_01j00000000000000000000006", label: "Cloud sandbox", kind: "vm", provider: "daytona" },
+    { ...source, id: CLOUD_CHAT_SOURCE_ID, label: "Cloud chats" },
+  ]
+  useThisDeviceStore.getState().setDeviceId(orgId, self.id)
+  const bridge = await emulateDesktop()
+  await renderDevices()
+  await until(() => shows("Build box") && !button("Set up native shell").disabled)
+  expect(bridge.start).not.toHaveBeenCalled()
+
+  await act(async () => button("Set up native shell").click())
+  const dialog = element('[role="dialog"]')
+  await until(() => dialog.querySelector('[role="combobox"]') !== null)
+  const selector = element('[role="combobox"]', dialog)
+  const confirm = button("Allow native shell", dialog)
+  expect(element("label", dialog).getAttribute("for")).toBe(selector.id)
+  expect(element('[data-slot="select-value"]', selector).textContent).toBe("Choose one of your computers")
+  expect(dialog.textContent).toContain("Commands you approve in chats on the selected computer run here")
+  expect(dialog.textContent).toContain("outside the sandbox")
+  expect(dialog.textContent).toContain("read, change or delete files and use the network")
+  expect(dialog.textContent).toContain("an interactive terminal protected by an access code")
+  expect(confirm.disabled).toBe(true)
+  await act(async () => confirm.click())
+  expect(bridge.start).not.toHaveBeenCalled()
+
+  const label = "Travel Mac (ID ends in 0002)"
+  expect(await selectOption(label, dialog)).toEqual(["Travel Mac (ID ends in 0001)", label])
+  expect(element('[data-slot="select-value"]', selector).textContent).toBe(label)
+  expect(bridge.start).not.toHaveBeenCalled()
+  await act(async () => confirm.click())
+  await until(() => shows(`Allowed from ${label}`))
+  expect(bridge.start.mock.calls).toEqual([[sibling.id]])
+  expect(host.textContent).not.toContain(code)
+
+  await act(async () => button("Stop sharing").click())
+  await until(() => shows("Sharing is off") && !button("Set up native shell").disabled)
+  expect(bridge.stop).toHaveBeenCalledTimes(1)
+  expect(host.textContent).not.toContain("Allowed from")
+  await act(async () => button("Set up native shell").click())
+  await until(() => element('[role="dialog"]').querySelector('[role="combobox"]') !== null)
+  expect(element('[role="combobox"] [data-slot="select-value"]').textContent).toBe("Choose one of your computers")
+  expect(button("Allow native shell").disabled).toBe(true)
+})
+
+test("native shell cannot be enabled when the source list is unavailable or the choice is cancelled", async () => {
+  devices = [source]
+  devicesStatus = 503
+  const bridge = await emulateDesktop()
+  await renderDevices()
+  await until(() => shows("Build box") && !button("Set up native shell").disabled)
+  await act(async () => button("Set up native shell").click())
+  const dialog = element('[role="dialog"]')
+  await until(() => Boolean(dialog.textContent?.includes("Couldn’t check your computers.")))
+  expect(button("Allow native shell", dialog).disabled).toBe(true)
+
+  devicesStatus = 200
+  await act(async () => button("Try again", dialog).click())
+  await until(() => dialog.querySelector('[role="combobox"]') !== null)
+  expect(button("Allow native shell", dialog).disabled).toBe(true)
+  await selectOption(source.label, dialog)
+  await act(async () => button("Cancel", dialog).click())
+  expect(bridge.start).not.toHaveBeenCalled()
+  expect(shows("Sharing is off")).toBe(true)
 })
 
 test("requires a private access code before opening the selected computer’s terminal", async () => {

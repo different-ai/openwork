@@ -13,6 +13,7 @@ on:
       - packages/cli/scripts/pack-*
       - packages/cli/src/**
       - packages/cli/test/terminal-portability.test.ts
+      - packages/cli/test/native-runner-archive.test.ts
       - apps/server/package.json
       - apps/server/src/computers/incoming-*.ts
       - apps/server/src/computers/target-host.ts
@@ -95,8 +96,8 @@ jobs:
           mkdir standalone
           tar -xzf runner.tar.gz -C standalone
           node standalone/bin/openwork.mjs --help
-      - name: Exercise the packaged native terminal host
+      - name: Exercise the packaged PTY and native chat shell
         env:
           OPENWORK_REQUIRE_NATIVE_PTY: "1"
           OPENWORK_TEST_RUNNER_DIR: standalone
-        run: node --test packages/cli/test/terminal-portability.test.ts
+        run: node --test packages/cli/test/terminal-portability.test.ts packages/cli/test/native-runner-archive.test.ts

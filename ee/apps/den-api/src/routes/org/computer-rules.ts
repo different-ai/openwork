@@ -13,7 +13,7 @@ import type { OrgRouteVariables } from "./shared.js"
 
 const path = "/v1/org/computer-rules"
 const describeRules = (options: DescribeRouteOptions & { "x-mcp": false }) => describeRoute(options)
-const sandboxRequired = "OpenWork can't run arriving work outside the sandbox on personal computers yet, so this rule can't be turned off."
+const sandboxRequired = "Folder sharing on personal computers requires the sandbox, so this rule can't be turned off."
 const responses = {
   200: jsonResponse("The computer rules.", organizationComputerRulesResponseSchema),
   401: jsonResponse("Sign in required.", unauthorizedSchema),

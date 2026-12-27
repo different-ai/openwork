@@ -1,10 +1,13 @@
 import assert from "node:assert/strict"
+import { randomUUID } from "node:crypto"
 import { EventEmitter, once } from "node:events"
+import { existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
-import { resolve } from "node:path"
+import { join, resolve } from "node:path"
 import { test } from "node:test"
 import { pathToFileURL } from "node:url"
+import type { ChatCommandResult } from "../src/terminal/chat.mjs"
 
 type Command =
   | { seq: number; type: "open" }
@@ -89,4 +92,87 @@ test("native PTY reads input, resizes, and exits when sharing stops", { timeout:
   assert.equal(child.rows, size.rows)
   assert.ok(stopSent, "the host did not send a stop exchange")
   if (!exited) await once(exit, "exit", { signal: t.signal })
+})
+
+test("the packaged host runs and stops chat commands in the OS shell", { timeout: 20_000 }, async (t) => {
+  const { runTerminalHost }: typeof import("../src/terminal/host.mjs") = await import(new URL("src/terminal/host.mjs", base).href)
+  using dir = mkdtempDisposableSync(join(tmpdir(), "terminal chat "))
+  const workdir = "working & directory"
+  const target = join(dir.path, workdir)
+  mkdirSync(target)
+  const program = join(dir.path, "native & program.cjs")
+  writeFileSync(program, `
+    const fs = require('node:fs')
+    if (process.argv[2] === 'long') {
+      fs.writeFileSync('pid', String(process.pid))
+      setTimeout(() => {}, 60_000)
+    } else {
+      fs.writeFileSync('probe', process.argv[2])
+      process.stderr.write('NATIVE_STDERR')
+    }
+  `)
+
+  const windows = process.platform === "win32"
+  const quote = (arg: string) => windows ? `"${arg}"` : `'${arg.replaceAll("'", "'\\''")}'`
+  const shellCommand = [process.execPath, program].map(quote).join(" ")
+  const shellOutput = windows ? "echo NATIVE_CHAIN" : "printf 'NATIVE_CHAIN\\n'"
+  const commands = [
+    `${shellCommand} ${quote("quoted & argument")} && ${shellOutput}`,
+    `${windows ? "" : "exec "}${shellCommand} long`,
+  ]
+  const sourceId = `rdv_${"1".repeat(26)}`
+  const computerId = `rdv_${"2".repeat(26)}`
+  const ids = [randomUUID(), randomUUID()]
+  const results: ChatCommandResult[] = []
+  const stop = new AbortController()
+  const pidFile = join(target, "pid")
+  const reply = { computerId, commands: [], attached: false }
+  let deadline = 0
+  let pid = 0
+  let stopped = false
+  let killedBeforeStop = false
+  let ptyOpened = false
+
+  await runTerminalHost({
+    cwd: dir.path,
+    signal: AbortSignal.any([stop.signal, t.signal]),
+    chatSourceId: sourceId,
+    onReady() {},
+    spawn() { ptyOpened = true; throw new Error("Unexpected PTY") },
+    async request({ chat, stop: stopping }) {
+      if (stopping) {
+        stopped = true
+        try {
+          if (pid) process.kill(pid, 0)
+        } catch (error) {
+          killedBeforeStop = error instanceof Error && "code" in error && error.code === "ESRCH"
+        }
+        return reply
+      }
+      if (chat?.result) {
+        results.push(chat.result)
+        deadline = 0
+      }
+      if (existsSync(pidFile)) pid = Number(readFileSync(pidFile, "utf8"))
+      if (pid > 0) stop.abort()
+      if (!chat || pid > 0 || results.length > 1) return { ...reply, chatJob: null }
+      const timeoutMs = 10_000
+      deadline ||= Date.now() + timeoutMs
+      return {
+        ...reply,
+        chatJob: { sourceId, grantId: chat.grantId, id: ids[results.length], command: commands[results.length], workdir, timeoutMs, expiresAt: deadline },
+      }
+    },
+  })
+
+  assert.equal(ptyOpened, false)
+  assert.equal(readFileSync(join(target, "probe"), "utf8"), "quoted & argument")
+  assert.equal(results.length, 1)
+  assert.equal(results[0]?.id, ids[0])
+  assert.equal(results[0]?.exitCode, 0)
+  assert.match(results[0]?.output ?? "", /NATIVE_STDERR/)
+  assert.match(results[0]?.output ?? "", /NATIVE_CHAIN/)
+  assert.ok(stopped)
+  assert.ok(pid > 0, "the second command never started")
+  assert.ok(killedBeforeStop, "the command was still running when the host sent stop")
 })

@@ -275,7 +275,8 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
   },
   ...(process.isMainFrame ? {
     computerTerminal: {
-      start() { return ipcRenderer.invoke("openwork:computer-terminal:start"); },
+      /** @param {string} [chatSourceId] */
+      start(chatSourceId) { return ipcRenderer.invoke("openwork:computer-terminal:start", chatSourceId); },
       stop() { return ipcRenderer.invoke("openwork:computer-terminal:stop"); },
       status() { return ipcRenderer.invoke("openwork:computer-terminal:status"); },
     },

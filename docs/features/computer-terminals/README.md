@@ -1,16 +1,14 @@
 # Computer terminals
 
-To **run a chat on another computer**, follow [chat target setup](../../../packages/cli/README.md#use-this-computer-from-an-existing-chat) on a headless machine or use [Desktop sharing and the chat picker](../computers/README.md#choosing-a-computer-from-the-chat-header). The chat target uses sandboxed file and shell tools. The foreground CLI host requires the preview flag and code execution permission, independently of native terminal authorization.
+Computer terminals let you open a native shell on one of your own OpenWork Computers and reattach to it from another device. The target's owner starts sharing on the target, and the viewer needs both the same OpenWork member account in the same organization and the current access code. The owner can separately [let a chat run native shell commands](#let-a-chat-run-native-shell-commands) from one of their other computers. For sandboxed file and shell tools instead, use [chat target setup](../../../packages/cli/README.md#use-this-computer-from-an-existing-chat) or [Desktop sharing](../computers/README.md#sharing-a-personal-computer).
 
-Computer terminals let you open a native shell on one of your own OpenWork Computers and reattach to it from another device. The target's owner starts sharing on the target, and the viewer needs both the same OpenWork member account in the same organization and the current access code.
-
-**The shell runs as the OS user who started sharing.** Commands can read or change files and use the network with that user's permissions. The starting directory is not an access boundary. Keep sharing under a regular user account and enter the access code only in the terminal viewer's private prompt.
+**Both the interactive shell and approved chat commands run as the OS user who started sharing.** Commands can read or change files and use the network with that user's permissions. The starting directory is not an access boundary. Keep sharing under a regular user account and enter the access code only in the terminal viewer's private prompt.
 
 ## Enable on self-hosted Den
 
 1. Use a Den build and desktop app or CLI that include Computer terminals. Both devices need to reach the same Den API over HTTPS. Use loopback HTTP only for local development. No inbound connection to the target is needed.
 2. In `/admin` → **Features**, enable `computerTerminals` for the organization and make sure `computers` is also enabled. Computer terminals are off by default. For a deployment-wide operator override, set `DEN_FEATURE_COMPUTER_TERMINALS=true` on Den API and restart it (Helm: `config.features.computerTerminals: true`). Both flags must be effective for the member using the terminal.
-3. In Den, open **Manage → Computers** and follow **Computer settings** or **Change rules**. Allow running code from other computers, and explicitly allow native terminals. This requires **Edit organization settings** (`organization.update`). Arriving agent tools on personal computers still require their sandbox, shared folders and approvals.
+3. In Den, open **Manage → Computers** and follow **Computer settings** or **Change rules**. Allow running code from other computers, and explicitly allow native terminals. This requires **Edit organization settings** (`organization.update`). Both policies also apply to the separate native shell grant for chats. Regular sandboxed routing still requires its own sharing settings, folders and approvals.
 
 For API administration, read the current rules with `GET /v1/org/computer-rules`, then send the following JSON to `PATCH /v1/org/computer-rules` in the same organization:
 
@@ -21,7 +19,7 @@ For API administration, read the current rules with `GET /v1/org/computer-rules`
 }
 ```
 
-`requireSandboxOnPersonal` stays required for arriving agent work; the API refuses `false`. To revoke terminal access for the organization, set `nativeTerminals` to `false`. Turning off `runCode` also blocks terminals. If you changed `runCode` from inherited to explicit, `runCode: null` restores inheritance from the remote-tasks setting. Turning the feature flag off blocks all terminal routes even when the saved policy allows them.
+`requireSandboxOnPersonal` stays required for regular computer routing; the API refuses `false`. The separate native shell grant does not change that setting. To revoke terminal access for the organization, set `nativeTerminals` to `false`. Turning off `runCode` also blocks terminals. If you changed `runCode` from inherited to explicit, `runCode: null` restores inheritance from the remote-tasks setting. Turning the feature flag off blocks all terminal routes even when the saved policy allows them.
 
 A single Den API process can keep live relay state in memory. For multiple Den API replicas, point every replica at the same Redis using `DATABASE_REDIS_URL`. If the configured Redis is unavailable, the relay fails closed.
 
@@ -47,7 +45,24 @@ Den relays the stream over HTTPS and can see its contents. The access code is se
 
 Use `Ctrl+]` in the CLI or detach in the desktop viewer to leave the shell running. Reopen the same sharing computer with the same code to return to that process and its recent output. To end the shell itself, exit it or close the terminal from the desktop viewer. To revoke access, stop sharing on the host. Starting a new share issues a new code.
 
-### What you should see
+## Let a chat run native shell commands
+
+1. On the host, go to **Settings → Devices → Computer terminals** and opt in to agent access for one named source computer you own. Or, on the host, use the native runner with a member sign-in in the same organization and confirm the grant:
+
+   ```sh
+   openwork computers join --name 'Studio Mac' --from MacBook
+   ```
+
+   `MacBook` is the source computer, not the host. Keep Desktop running or leave `join` running in the foreground. Stop sharing on the host (Ctrl+C for `join`) to revoke the grant. Sharing an interactive terminal, knowing its code, or having sandbox access does not grant agent access.
+2. On MacBook, the chat owner chooses **Studio Mac · Native shell** in the chat's computer picker, separately from any sandbox row. Review and approve each command before it runs.
+
+3. For example, ask "Which macOS version and Blender version are installed?" On a Mac with Blender in Applications, the proposed command could be `sw_vers && /Applications/Blender.app/Contents/MacOS/Blender --version`. Check the computer and command on the approval card. To switch back, pick the laptop in the same chat.
+
+Each command runs in a fresh, non-interactive shell (`/bin/sh` on macOS and Linux, `cmd.exe` on Windows). It starts in the host's working directory unless the command specifies another one. Use full paths for programs that aren't on the host process's `PATH`. It does not inherit the interactive terminal's shell state or forward the laptop's environment. Use approved shell commands for file operations; the chat's separate file tools are unavailable on a native target.
+
+Commands run in the foreground for up to 120 seconds. The result includes the exit status and up to 32,000 bytes of combined output. For an interactive session, use the terminal viewer. Native commands are unavailable when OpenWork Sandbox is on or required by policy. After the host stops and restarts sharing, select its new grant in the picker.
+
+## What you should see
 
 | Before enabling terminals | After the owner starts sharing |
 | --- | --- |
@@ -59,7 +74,7 @@ In the example below, `echo $$` prints the same shell process ID before and afte
 
 ## Lifecycle and limits
 
-- There is one terminal per sharing target. Only the owner can list or open it; admin privileges and team grants do not give access. Shared computers and OpenWork-managed cloud computers are not eligible targets. Agents and MCP tools have no terminal access through this feature. The CLI flow requires an interactive terminal and a member sign-in.
+- There is one interactive terminal per sharing target. Only the owner can list or open it; admin privileges and team grants do not give access. Shared computers and OpenWork-managed cloud computers are not eligible targets. The optional agent grant is separate and does not give agents or MCP tools access to the interactive terminal. The CLI flow requires an interactive terminal and a member sign-in.
 - The target polls Den over outbound authenticated HTTPS. Polling is faster while a viewer is attached; the attached status lapses after five seconds without viewer activity. Detaching leaves the shell alive as long as the host is still sharing.
 - The host tears down the terminal on a definitive refusal or after 12 seconds without a successful exchange. A share drops from the active list after 15 seconds without a successful host exchange. A healthy stop revokes it immediately; if the stop can't reach Den, the remaining lease expires on its own.
 - Den keeps a hash of the access code and bounded buffers for live input and recent output. There is no durable OpenWork transcript or recovery after the host shell ends. A shell and the programs you run can still make lasting changes, including writing their own history.
