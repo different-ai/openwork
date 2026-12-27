@@ -39,6 +39,8 @@ import type { LocalManagedMcpVaultKeyProvider, ServerConfig } from "./types.js";
 import type { ConfirmServerRequest, ServerPermissionPolicies } from "./permission-policies.js";
 
 export type EmbeddedServerOptions = CliArgs & {
+  imageProviders?: ServerConfig["imageProviders"];
+  imageMeter?: ServerConfig["imageMeter"];
   extensionActions?: ServerConfig["extensionActions"];
   extensionActionAccess?: ServerConfig["extensionActionAccess"];
   computerExecutors?: ServerConfig["computerExecutors"];
@@ -71,6 +73,8 @@ export type EmbeddedServerHandle = {
 
 export async function startEmbeddedServer(options: EmbeddedServerOptions): Promise<EmbeddedServerHandle> {
   const config = await resolveServerConfig(options);
+  config.imageProviders = options.imageProviders;
+  config.imageMeter = options.imageMeter;
   config.extensionActions = options.extensionActions;
   config.extensionActionAccess = options.extensionActionAccess;
   config.computerExecutors = options.computerExecutors;

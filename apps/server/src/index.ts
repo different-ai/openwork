@@ -6,3 +6,4 @@ export { registerExtensionActionMcp, type ExtensionActionMcpOptions } from "./ex
 export { defineExtension } from "./mods/kit.js";
 export type { ExtensionActionContribution } from "./extensions/index.js";
 export type { ConfirmServerRequest, ServerPermissionPolicies, ServerRequestFacts } from "./permission-policies.js";
+export type { ImageMeter, ImageProvider } from "./extensions/image-service.js";

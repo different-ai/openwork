@@ -384,7 +384,9 @@ export function registerCoreRoutes(options: RegisterCoreRoutesOptions): void {
     return jsonResponse({ ok: true, schemaVersion: 1, ...(await getConnectSnapshot(config, connectSnapshotBaseOptions)) });
   });
 
-  const actions = createExperimentalExtensionActions(installed.get("server.extensionAction", config.extensionActions));
+  const actions = createExperimentalExtensionActions(
+    installed.get("server.extensionAction", config.extensionActions), installed.get("models.image", config.imageProviders), config.imageMeter,
+  );
   const admitAction = createActionAdmission({
     policies: installed.get("extensions.call", config.extensionActionAccess?.policies),
     confirm: config.extensionActionAccess?.confirm,
@@ -410,8 +412,10 @@ export function registerCoreRoutes(options: RegisterCoreRoutesOptions): void {
       const snapshot = await getConnectSnapshot(config, { ...connectSnapshotBaseOptions, ...connectSnapshotOptionsFromBody(body) });
       return jsonResponse(googleWorkspaceCloudRequired(snapshot.cloudHealth));
     }
-    return jsonResponse(await admitAction(ctx, body, () =>
-      actions.call(config, env, body, undefined, ctx.request.signal, approvedDriveFile, approvedInChat)));
+    return jsonResponse(await admitAction(ctx, body, recheck =>
+      actions.call(config, env, body, undefined, ctx.request.signal, approvedDriveFile, approvedInChat, {
+        actor: ctx.actor, tokens: ctx.tokens, approvals: ctx.approvals, recheck,
+      })));
   });
 
   addRoute(routes, "POST", "/experimental/drive-files/call", "client", async (ctx) => {

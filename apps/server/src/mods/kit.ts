@@ -2,16 +2,19 @@ import { createExtensionKit, type ExtensionPolicy } from "@openwork/types/extens
 import type { ComputerExecutorProvider } from "../computers/executors/index.js";
 import type { ActionFacts } from "../extensions/action-admission.js";
 import type { ExtensionActionContribution } from "../extensions/index.js";
+import type { ImageProvider } from "../extensions/image-service.js";
 import type { ServerPermissionPolicies } from "../permission-policies.js";
 
 type Points = {
   "server.extensionAction": ExtensionActionContribution;
+  "models.image": ImageProvider;
   "extensions.call": ExtensionPolicy<ActionFacts>;
   "computer.executor": ComputerExecutorProvider;
 } & { [K in keyof ServerPermissionPolicies]-?: NonNullable<ServerPermissionPolicies[K]>[number] };
 
 export const { defineExtension, compose } = createExtensionKit<Points>({
   "server.extensionAction": "action",
+  "models.image": "provider",
   "extensions.call": "policy",
   "server.request": "policy",
   "attachments.add": "policy",
