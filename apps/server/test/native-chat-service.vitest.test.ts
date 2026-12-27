@@ -101,7 +101,7 @@ test("an explicit native selection binds the active grant and sends shell only a
   expect(f.den.runNative).not.toHaveBeenCalled();
   approved.resolve();
   expect(await result).toMatchObject({
-    content: [{ type: "text", text: nativeResult.output }],
+    content: [{ type: "text", text: nativeResult.output }, { type: "text", text: "Exit code: 7. Output truncated." }],
     metadata: { sandbox: false, truncated: nativeResult.truncated, exitCode: nativeResult.exitCode },
   });
   expect(f.den.runNative).toHaveBeenCalledExactlyOnceWith(target.id, target.grantId, {

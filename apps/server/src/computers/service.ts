@@ -108,7 +108,11 @@ export function createComputerService(config: ServerConfig, den: ComputerDen, ex
     if (!den.runNative) throw new Error(nativeShellUnavailable);
     const { output, truncated, exitCode } = await den.runNative(deviceId, nativeGrantId, call, signal);
     await touch(binding.id);
-    return { content: [{ type: "text" as const, text: output }], metadata: { sandbox: false as const, truncated, exitCode } };
+    const content = [{ type: "text" as const, text: output }];
+    if (exitCode !== 0 || truncated) {
+      content.push({ type: "text", text: `Exit code: ${exitCode}.${truncated ? " Output truncated." : ""}` });
+    }
+    return { content, metadata: { sandbox: false as const, truncated, exitCode } };
   }
   function listedSelection(computer: ListedComputer): ListedSelection {
     const { id, label, kind, provider, reach } = computer;
