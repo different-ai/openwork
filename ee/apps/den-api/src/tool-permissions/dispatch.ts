@@ -15,6 +15,7 @@ import { personalAgentToolIsReadOnly, personalAgentToolTitle } from "../personal
 import type { RecordPermissionDecision } from "../personal-agents/record-permissions.js"
 import { agentApprovalContext, claimAgentConnectorToolApproval, claimOrRequestToolApproval, type AgentConnectorApprovalKey, type ToolApprovalKey } from "./approvals.js"
 import { evaluateToolPermission, loadApplicableToolPermissionRules } from "./evaluate.js"
+import { operatorToolPolicies } from "./extensions.js"
 
 export type ToolPermissionFacts = {
   organizationId: string
@@ -30,6 +31,8 @@ export function createToolPermissionPolicy(policies: readonly ExtensionPolicy<To
 }
 
 export type ToolPermissionPolicy = ReturnType<typeof createToolPermissionPolicy>
+const operatorPolicy = operatorToolPolicies.length ? createToolPermissionPolicy(operatorToolPolicies) : undefined
+export const hasOperatorToolPolicy = Boolean(operatorPolicy)
 
 export type ToolPermissionDispatchInput = {
   scopes: ReadonlySet<string>
@@ -49,15 +52,25 @@ export type ToolPermissionRefusal =
   | { error: "policy_blocked"; message: string; retryable: false; sameArgumentsRetryable: false }
   | { error: "needs_approval"; message: string; retryable: false; sameArgumentsRetryable: false; approvalUrl?: string }
 
-function extensionDecision(policy: ToolPermissionPolicy, { connection, tool, signal }: ToolPermissionDispatchInput, agentId: string | null) {
-  return policy.decide({
+async function extensionDecision({ connection, tool, signal, policy, parentToolName }: ToolPermissionDispatchInput, agentId: string | null) {
+  const facts = {
     organizationId: connection.organizationId,
     connectionId: connection.id,
     toolName: tool.name,
     agentId,
     readOnly: personalAgentToolIsReadOnly(tool.annotations),
     destructive: tool.annotations?.destructiveHint === true,
-  }, signal)
+  }
+  let ask = false
+  for (const rules of [operatorPolicy, policy]) {
+    if (!rules) continue
+    for (const toolName of parentToolName ? [parentToolName, tool.name] : [tool.name]) {
+      const decision = await rules.decide({ ...facts, toolName }, signal)
+      if (decision === "ask") ask = true
+      else if (decision !== "pass") return "deny"
+    }
+  }
+  return ask ? "ask" : "pass"
 }
 
 function extensionRefusal() {
@@ -65,9 +78,9 @@ function extensionRefusal() {
 }
 
 async function ordinaryToolPermissionRefusal(input: ToolPermissionDispatchInput): Promise<ToolPermissionRefusal | null> {
-  const { connection, tool, scopes, policy } = input
+  const { connection, tool, scopes } = input
   if (env.features.deployment !== "cloud") {
-    if (!policy || await extensionDecision(policy, input, null) === "pass") return null
+    if ((!operatorPolicy && !input.policy) || await extensionDecision(input, null) === "pass") return null
     return extensionRefusal()
   }
   const organizationId = normalizeDenTypeId("organization", connection.organizationId)
@@ -77,7 +90,7 @@ async function ordinaryToolPermissionRefusal(input: ToolPermissionDispatchInput)
   const access = evaluateToolPermission(rules.map(({ rule }) => rule), { kind: "ordinary" })
   const title = personalAgentToolTitle(tool)
   if (access === "block") return personalAgentPolicyRefusal(`${title} is blocked by your organization's tool permissions.`)
-  const extension = policy ? await extensionDecision(policy, input, null) : "pass"
+  const extension = operatorPolicy || input.policy ? await extensionDecision(input, null) : "pass"
   if (extension === "deny") return extensionRefusal()
   if (access === "allow" && extension === "pass") return null
   if (!memberId) return { error: "forbidden", message: "This tool needs an active organization member to approve it." }
@@ -147,7 +160,7 @@ async function agentToolPermissionRefusal(input: ToolPermissionDispatchInput, ex
     kind: "agent", readOnly: personalAgentToolIsReadOnly(tool.annotations),
   })
   if (state === "blocked" || access === "block") return personalAgentPolicyRefusal(`${tool.name} ${AGENT_TOOL_WITHHELD_MESSAGE}`)
-  const extension = input.policy ? await extensionDecision(input.policy, input, context.agentId) : "pass"
+  const extension = operatorPolicy || input.policy ? await extensionDecision(input, context.agentId) : "pass"
   if (extension === "deny") return extensionRefusal()
   const key: AgentConnectorApprovalKey = { organizationId, memberId, context: agentApprovalContext(context, execution),
     connectionId: connection.id, toolName: tool.name }
