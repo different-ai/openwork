@@ -60,7 +60,7 @@ Use `Ctrl+]` in the CLI or detach in the desktop viewer to leave the shell runni
 
 Each command runs in a fresh, non-interactive shell (`/bin/sh` on macOS and Linux, `cmd.exe` on Windows). It starts in the host's working directory unless the command specifies another one. Use full paths for programs that aren't on the host process's `PATH`. It does not inherit the interactive terminal's shell state or forward the laptop's environment. Use approved shell commands for file operations; the chat's separate file tools are unavailable on a native target.
 
-Commands run in the foreground for up to 120 seconds. The result includes the exit status and up to 32,000 bytes of combined output. For an interactive session, use the terminal viewer. Native commands are unavailable when OpenWork Sandbox is on or required by policy. After the host stops and restarts sharing, select its new grant in the picker.
+Commands run in the foreground for up to 120 seconds. The result includes the exit status and up to 32,000 bytes of combined output. For an interactive session, use the terminal viewer. Native commands are unavailable when OpenWork Sandbox is on or required by policy. After 256 distinct command requests, including cancellations, restart sharing on the host and select it again in the picker.
 
 ## What you should see
 
@@ -77,7 +77,7 @@ In the example below, `echo $$` prints the same shell process ID before and afte
 - There is one interactive terminal per sharing target. Only the owner can list or open it; admin privileges and team grants do not give access. Shared computers and OpenWork-managed cloud computers are not eligible targets. The optional agent grant is separate and does not give agents or MCP tools access to the interactive terminal. The CLI flow requires an interactive terminal and a member sign-in.
 - The target polls Den over outbound authenticated HTTPS. Polling is faster while a viewer is attached; the attached status lapses after five seconds without viewer activity. Detaching leaves the shell alive as long as the host is still sharing.
 - The host tears down the terminal on a definitive refusal or after 12 seconds without a successful exchange. A share drops from the active list after 15 seconds without a successful host exchange. A healthy stop revokes it immediately; if the stop can't reach Den, the remaining lease expires on its own.
-- Den keeps a hash of the access code and bounded buffers for live input and recent output. There is no durable OpenWork transcript or recovery after the host shell ends. A shell and the programs you run can still make lasting changes, including writing their own history.
+- Den keeps a hash of the access code and bounded buffers for live input and recent output. OpenWork does not save the interactive viewer's transcript after the host shell ends. Native shell commands and results in a chat are part of that conversation. Programs can make lasting changes, including writing their own history.
 
 ## Recover a connection
 
@@ -95,6 +95,8 @@ Run the focused relay/PTY integration test and CLI tests from the repository roo
 
 ```sh
 pnpm --filter @openwork-ee/den-api exec node --conditions=development --import tsx --test test/computer-terminals-integration.test.ts
+pnpm --filter @openwork-ee/den-api exec node --conditions=development --import tsx --test test/native-chat-integration.test.ts
+pnpm evals:e2e native-computer-chat --local --engine v2 --surface electron
 pnpm --filter @openwork/cli test
 ```
 

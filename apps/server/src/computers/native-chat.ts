@@ -49,6 +49,10 @@ const nativeShellInput = z.strictObject({
   timeout: timeoutMsSchema.default(maxTimeoutMs),
   background: z.literal(false).optional(),
 });
+export const nativeShellToolInput = z.toJSONSchema(z.strictObject({
+  ...nativeShellFields,
+  timeout: timeoutMsSchema.optional().describe("Foreground time limit in milliseconds. Defaults to 120000."),
+}));
 
 export function prepareNativeShell(readOnly: boolean | undefined, name: string, input: unknown): NativeRunInput {
   if (readOnly) throw new Error(nativeShellReadOnly);

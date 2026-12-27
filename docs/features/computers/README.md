@@ -269,7 +269,7 @@ Cloud: set `DAYTONA_API_KEY` or `FREESTYLE_API_KEY` for the local server and reg
 
 ## Turning it off on self-hosted deployments
 
-To turn Computers off on a self-hosted deployment, set `DEN_FEATURE_COMPUTERS=false` (the Helm setting is `config.features.computers: false`) or turn it off in `/admin` when no operator lock is set. Both Den pages return to their previous screens and the settings sections disappear. Member, source and runner routes return 404. Within about half a minute, `runs_on` and routing disappear on the next prompt, bound chats run locally again, and a computer that was taking work stops asking for it. The desktop stops sending the machine key and stops advertising that it can take work. Stored choices, rules, shared folders and machine keys stay.
+To turn Computers off on a self-hosted deployment, set `DEN_FEATURE_COMPUTERS=false` (the Helm setting is `config.features.computers: false`) or turn it off in `/admin` when no operator lock is set. Both Den pages return to their previous screens and the settings sections disappear. Member, source and runner routes return 404. Within about half a minute, `runs_on` disappears on the next prompt and a computer that was taking work stops asking for it. A chat set to Native shell refuses commands until you explicitly choose another computer or restore access. The desktop stops sending the machine key and stops advertising that it can take work. Stored choices, rules, shared folders and machine keys stay.
 
 On OpenWork Cloud, admins can still turn off running code from other computers in Organization settings, and owners can still revoke access to their own computers.
 

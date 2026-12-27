@@ -195,6 +195,8 @@ test("a native binding scopes tools per chat, including child and late-registere
     };
     await f.inference.get("context")?.(event);
     expect(Object.keys(event.tools)).toEqual(["shell", "runs_on", "subagent"]);
+    expect(event.tools.shell).toMatchObject({ input: { properties: { timeout: { minimum: 1, maximum: 120_000 } } } });
+    expect(event.tools.shell).not.toHaveProperty("input.properties.background");
     expect(event.system).toEqual([expect.objectContaining({ text: expect.stringContaining("Use the `shell` tool for commands and file operations") })]);
     expect(event.system).toEqual([expect.objectContaining({ text: expect.stringContaining("Windows cmd.exe") })]);
     for (const id of blocked) await expect(f.invoke(id, "child")).rejects.toThrow("Use the shell tool");

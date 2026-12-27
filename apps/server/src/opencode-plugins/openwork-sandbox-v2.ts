@@ -14,7 +14,7 @@ import {
   nativeBlocksTool, type ComputerRouting,
 } from "./computer-routing-v2.js";
 import { computerOutcomeUnknown } from "../computers/messages.js";
-import { isNativeChatBinding } from "../computers/native-chat.js";
+import { isNativeChatBinding, nativeShellToolInput } from "../computers/native-chat.js";
 import { computerPermissionsSchema, nativeChatSandboxConflict } from "../computers/permissions.js";
 
 const modeSchema = z.enum(["off", "tools", "only"]);
@@ -244,6 +244,10 @@ export async function setupSandboxTools(context: SandboxPluginContext, dependenc
           for (const id of Object.keys(event.tools)) {
             if (nativeBlocksTool(id) || (id === "shell" && (current !== "off" || computerStatus !== "enabled"))) delete event.tools[id];
           }
+          if (event.tools.shell) event.tools.shell = {
+            description: "Run a foreground command on the selected computer with its installed programs, files and network. Workdir is a path on that computer. Each command needs approval.",
+            input: nativeShellToolInput,
+          };
         }
         return;
       }
