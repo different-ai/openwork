@@ -54,6 +54,22 @@ test("guest files support UTF-8 read/write and exact non-overlapping edit", asyn
   assert.equal(operations.filter(name => name === "run" || name === "exec").length, 0);
 });
 
+test("writing into a missing guest folder creates it once, and other failures are not retried", async () => {
+  const { provider, handle, commands } = await hostFixture();
+  const files = provider.blocks?.files;
+  assert.ok(files);
+  let writes = 0;
+  const host = createSandboxToolHost({ cwd: "/workspace", acquire: async () => handle, provider: { ...provider, blocks: { ...provider.blocks, files: {
+    ...files,
+    stat: async (...args) => args[1] === "/workspace/it's new" ? undefined : { kind: "directory", size: 0 },
+    write: async (...args) => { writes += 1; if (commands.length === 0) throw new Error("no such directory"); return files.write(...args); },
+  } } } });
+  await assert.rejects(host.execute("write", { path: "/workspace/a", content: "x" }), /no such directory/);
+  assert.deepEqual([writes, commands.length], [1, 0]);
+  assert.match(output(await host.execute("write", { path: "/workspace/it's new/a.py", content: "x" })), /written/);
+  assert.deepEqual([writes, commands.map(({ command }) => command)], [3, [`mkdir -p -- '/workspace/it'"'"'s new'`]]);
+});
+
 test("oversized, binary and invalid UTF-8 guest files are refused before editing", async () => {
   const { host, provider, handle } = await hostFixture();
   assert.ok(provider.blocks?.files);

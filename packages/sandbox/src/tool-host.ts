@@ -2,7 +2,7 @@ import type { SandboxHandle, SandboxProvider } from "./index.js";
 import { z } from "zod";
 import { directoryCommand } from "./tool-directory.js";
 import { searchCommand } from "./tool-search.js";
-import { backgroundHelp, backgroundProbe, backgroundShellCommand } from "./shell.js";
+import { backgroundHelp, backgroundProbe, backgroundShellCommand, shellQuote } from "./shell.js";
 
 export const SANDBOX_TOOL_NAMES: readonly ["shell", "read", "write", "edit", "glob", "grep"] = ["shell", "read", "write", "edit", "glob", "grep"];
 export type SandboxToolName = typeof SANDBOX_TOOL_NAMES[number];
@@ -47,7 +47,7 @@ export const computerToolSchemas = sandboxToolSchemas;
 export const sandboxToolDescriptions: Record<SandboxToolName, string> = {
   shell: `Run a POSIX sh command inside the Linux sandbox, never the host. cwd is an absolute guest path and defaults to the sandbox working directory. Output is bounded; timeout does not prove a process was killed. ${backgroundHelp}`,
   read: "Read a UTF-8 guest file (maximum 128 KB) or list a guest directory, with 1-based offset and limit. Use an absolute guest path in path or filePath.",
-  write: "Write UTF-8 content to an absolute guest path in path or filePath. Does not create parent directories or write host files.",
+  write: "Write UTF-8 content to an absolute guest path in path or filePath. Creates missing parent directories. Does not write host files.",
   edit: "Exactly replace oldString in a UTF-8 guest file at path or filePath. Rejects ambiguous matches unless replaceAll is true. Not atomic against changes by other guest processes.",
   glob: "Find guest files matching a relative glob below path (default: sandbox working directory). Set hidden to include hidden files. Returns up to limit matches (default 100).",
   grep: "Search UTF-8 guest files below path (default: sandbox working directory). Uses extended regular expressions unless literal is true. Set caseSensitive to false to ignore case; include is a basename glob. Returns up to limit matches (default 100).",
@@ -140,6 +140,13 @@ export function createSandboxToolHost(dependencies: SandboxToolHostDependencies)
         call.signal.throwIfAborted();
         await files.write(handle, guestPath, bytes, opts);
       };
+      const makeParent = async (guestPath: string) => {
+        const parent = guestPath.slice(0, guestPath.lastIndexOf("/"));
+        if (!run || !parent || await statPath(parent)) return false;
+        const made = await run(handle, { command: `mkdir -p -- ${shellQuote(parent)}`, shell: "sh", cwd: "/", ...opts });
+        if (made.exitCode !== 0) throw new SandboxToolError(`Could not create the folder ${parent} on this computer. Nothing was written.`);
+        return true;
+      };
       let result: SandboxToolResult;
       if (name === "shell") {
         const args = sandboxToolSchemas.shell.parse(parsed);
@@ -168,7 +175,11 @@ export function createSandboxToolHost(dependencies: SandboxToolHostDependencies)
         result = bounded(lines.slice(start, end).map((line, index) => `${start + index + 1}: ${line}`).join("\n") + (end < lines.length ? "\n[More guest lines available; use offset]" : ""));
       } else if (name === "write") {
         const args = sandboxToolSchemas.write.parse(parsed);
-        await write(selectedPath(args), args.content);
+        const guestPath = selectedPath(args);
+        try { await write(guestPath, args.content); } catch (error) {
+          if (call.signal.aborted || !await makeParent(guestPath)) throw error;
+          await write(guestPath, args.content);
+        }
         result = bounded("Guest file written.");
       } else if (name === "edit") {
         const args = sandboxToolSchemas.edit.parse(parsed);
