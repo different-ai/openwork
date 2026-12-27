@@ -21,7 +21,7 @@ export type ActionAccess = Readonly<{
 export function createActionAdmission(access: ActionAccess | undefined, registered: (extensionId: string, action: string) => boolean) {
   const policy = createExtensionPolicy<ActionFacts>({ id: "extensions.call", kind: "policy", version: 1 }, access?.policies);
   const confirm = access?.confirm;
-  return async (ctx: RequestContext, input: Record<string, unknown>, execute: () => Promise<unknown>) => {
+  return async (ctx: RequestContext, input: Record<string, unknown>, execute: (recheck: () => Promise<boolean>) => Promise<unknown>) => {
     const scope = ctx.actor?.scope;
     const hash = ctx.actor?.tokenHash;
     if (!scope || scope === "viewer" || !hash) throw new ApiError(403, "forbidden", "Extension access is required.");
@@ -31,14 +31,22 @@ export function createActionAdmission(access: ActionAccess | undefined, register
     if (!registered(extensionId, action)) {
       throw new ApiError(404, "extension_action_not_found", "OpenWork extension action not found");
     }
+    const request = { extensionId, action, scope };
+    let confirmed = false;
     const result = await dispatchExtensionAction<ActionFacts, unknown>({
       decide: policy.decide,
-      confirm: confirm && ((facts, signal) => confirm(facts, structuredClone(input), signal)),
+      confirm: confirm && (async (facts, signal) => {
+        confirmed = await confirm(facts, structuredClone(input), signal) === true;
+        return confirmed;
+      }),
     }, {
-      facts: { extensionId, action, scope },
+      facts: request,
       signal: ctx.request.signal,
       authorized: () => ctx.tokens.hasActiveScope(hash, scope),
-      execute,
+      execute: signal => execute(async () => {
+        const decision = await policy.decide(request, signal);
+        return decision === "pass" || (decision === "ask" && confirmed);
+      }),
     });
     if (result.status === "completed") return result.result;
     if (result.status === "cancelled") throw new ApiError(499, "request_aborted", "Request was canceled");

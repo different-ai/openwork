@@ -1,14 +1,14 @@
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, resolve, sep } from "node:path";
+import { resolve, sep } from "node:path";
 
 import { ApiError } from "../errors.js";
 import type { EnvService } from "../env-file.js";
 import { externalFetch } from "../server-fetch.js";
+import { readJson } from "../free-auto/http.js";
+import { generateImageArtifact, imageReady, type ImageAccess, type ImageMeter, type ImageProvider, type ImageService } from "./image-service.js";
 import type { ServerConfig, WorkspaceInfo } from "../types.js";
 
 export const OPENAI_IMAGE_GENERATION_EXTENSION_ID = "openai-image-generation";
 const OPENAI_IMAGE_MODEL = "gpt-image-2";
-const OPENAI_IMAGE_API_TIMEOUT_MS = 60_000;
 
 export const OPENAI_IMAGE_GENERATION_EXTENSION_ACTIONS = [
   {
@@ -62,135 +62,77 @@ async function resolveOpenAiImageApiKey(env: EnvService): Promise<string> {
     "";
 }
 
-export async function openAiImageGenerationStatus(env: EnvService) {
-  try {
-    const apiKey = await resolveOpenAiImageApiKey(env);
-    return {
-      configured: Boolean(apiKey),
-      connected: Boolean(apiKey),
-      model: OPENAI_IMAGE_MODEL,
-      error: null,
-    };
-  } catch (error) {
-    return {
-      configured: false,
-      connected: false,
-      model: OPENAI_IMAGE_MODEL,
-      error: error instanceof Error ? error.message : String(error),
-    };
-  }
-}
-
 function workspaceForContext(config: ServerConfig, context: Record<string, unknown>): WorkspaceInfo {
+  const id = readStringField(context, "workspaceId");
   const candidates = [readStringField(context, "directory"), readStringField(context, "worktree")]
     .filter((value) => value.length > 0)
     .map((value) => resolve(value));
 
-  for (const candidate of candidates) {
-    const match = config.workspaces.find((workspace) => {
-      const workspaceRoot = resolve(workspace.path);
-      return candidate === workspaceRoot || candidate.startsWith(`${workspaceRoot}${sep}`);
-    });
-    if (match) return { ...match, path: resolve(match.path) };
-  }
-
-  const workspace = config.workspaces[0];
-  if (!workspace) throw new ApiError(404, "workspace_not_found", "Workspace not found for OpenAI image generation");
+  const matches = config.workspaces.filter(workspace => {
+    const root = resolve(workspace.path);
+    return (!id || workspace.id === id) && candidates.every(path => path === root || path.startsWith(`${root}${sep}`));
+  });
+  const workspace = matches[0];
+  if (!workspace || matches.length !== 1) throw new ApiError(400, "workspace_required", "Select one workspace for the image.");
   return { ...workspace, path: resolve(workspace.path) };
 }
 
-function resolveSafeChildPath(root: string, child: string): string {
-  const rootResolved = resolve(root);
-  const candidate = resolve(rootResolved, child);
-  if (candidate === rootResolved || !candidate.startsWith(`${rootResolved}${sep}`)) {
-    throw new ApiError(400, "invalid_path", "Path traversal is not allowed");
-  }
-  return candidate;
-}
-
-async function fetchOpenAiImage(input: { apiKey: string; prompt: string }) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), OPENAI_IMAGE_API_TIMEOUT_MS);
-  let response: Response;
-  try {
-    response = await externalFetch("https://api.openai.com/v1/images/generations", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${input.apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ model: OPENAI_IMAGE_MODEL, prompt: input.prompt }),
-      signal: controller.signal,
-    });
-  } catch (error) {
-    if (error instanceof Error && error.name === "AbortError") {
-      throw new Error("OpenAI image generation timed out. Check your connection and try again.");
-    }
-    throw error;
-  } finally {
-    clearTimeout(timeout);
-  }
-
-  const payload: unknown = await response.json().catch(() => null);
-  if (!response.ok) {
-    const errorPayload = isRecord(payload) && isRecord(payload.error) ? payload.error : null;
-    const message = typeof errorPayload?.message === "string"
-      ? errorPayload.message
-      : isRecord(payload) && typeof payload.message === "string"
-        ? payload.message
-        : "OpenAI image generation failed.";
-    throw new ApiError(response.status, "openai_image_generation_failed", message);
-  }
-  return payload;
-}
-
-function imageDataFromPayload(payload: unknown): Buffer {
-  const data = isRecord(payload) && Array.isArray(payload.data) ? payload.data : [];
-  const first = data.find(isRecord);
-  const b64 = typeof first?.b64_json === "string" ? first.b64_json.trim() : "";
-  if (!b64) throw new ApiError(502, "openai_image_invalid_response", "OpenAI did not return image data.");
-  return Buffer.from(b64, "base64");
-}
-
-async function generateOpenAiImageArtifact(config: ServerConfig, env: EnvService, args: Record<string, unknown>, context: Record<string, unknown>) {
-  const prompt = readStringField(args, "prompt");
-  if (!prompt) throw new ApiError(400, "invalid_payload", "prompt is required");
-
-  const apiKey = await resolveOpenAiImageApiKey(env);
-  if (!apiKey) {
-    throw new ApiError(400, "openai_api_key_missing", "OpenAI API key missing. Save OPENAI_API_KEY in OpenWork Environment Variables or configure the OpenAI Image Gen extension.");
-  }
-
-  const workspace = workspaceForContext(config, context);
-  const fileName = `${slugifyImageArtifactName(readStringField(args, "filename") || prompt)}.png`;
-  const relativePath = `artifacts/${fileName}`;
-  const outputPath = resolveSafeChildPath(workspace.path, relativePath);
-  const payload = await fetchOpenAiImage({ apiKey, prompt });
-  const bytes = imageDataFromPayload(payload);
-
-  await mkdir(dirname(outputPath), { recursive: true });
-  await writeFile(outputPath, bytes);
-
+function openAi(env: EnvService): ImageService {
   return {
-    path: relativePath,
-    bytes: bytes.byteLength,
-    model: OPENAI_IMAGE_MODEL,
-    workspaceId: workspace.id,
+    version: 1, key: "openai", model: OPENAI_IMAGE_MODEL, priceMicroUsd: null,
+    ready: async () => Boolean(await resolveOpenAiImageApiKey(env)),
+    async generate({ prompt, signal }) {
+      const apiKey = await resolveOpenAiImageApiKey(env);
+      if (!apiKey) throw new Error("Image generation is not configured.");
+      const response = await externalFetch("https://api.openai.com/v1/images/generations", {
+        method: "POST", redirect: "error", signal,
+        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ model: OPENAI_IMAGE_MODEL, prompt }),
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new Error("Image request failed.");
+      }
+      const payload = await readJson(response.body, 24 * 1024 ** 2, signal);
+      const data = isRecord(payload) && Array.isArray(payload.data) ? payload.data : [];
+      const first = data.find(isRecord);
+      if (typeof first?.b64_json !== "string") throw new Error("Missing image data.");
+      return Buffer.from(first.b64_json, "base64");
+    },
   };
 }
 
-export async function callOpenAiImageGenerationExtensionAction(config: ServerConfig, env: EnvService, action: string, args: Record<string, unknown>, context: Record<string, unknown>) {
+export function imageDescriptors(selected?: ImageProvider) {
+  if (!selected) return OPENAI_IMAGE_GENERATION_EXTENSION_ACTIONS;
+  return OPENAI_IMAGE_GENERATION_EXTENSION_ACTIONS.map(item => item.action === "status"
+    ? { ...item, title: "Image generation status", description: `Check whether ${selected.model} is available.` }
+    : { ...item, description: `Generate one PNG with ${selected.model} at ${selected.priceMicroUsd} micro-USD.` });
+}
+
+export async function callImageAction(
+  config: ServerConfig, env: EnvService,
+  { action, args, context, signal }: { action: string; args: Record<string, unknown>; context: Record<string, unknown>; signal: AbortSignal },
+  selected?: ImageProvider, meter?: ImageMeter, access?: ImageAccess,
+) {
+  const provider = selected ?? openAi(env);
   if (action === "status") {
+    const ready = await imageReady(provider, signal);
     return {
       ok: true,
       extensionId: OPENAI_IMAGE_GENERATION_EXTENSION_ID,
       action,
-      result: await openAiImageGenerationStatus(env),
+      result: {
+        configured: ready, connected: ready, model: provider.model, error: null,
+        ...(selected ? { provider: selected.key, priceMicroUsd: selected.priceMicroUsd } : {}),
+      },
       context,
     };
   }
   if (action === "image_generate") {
-    const result = await generateOpenAiImageArtifact(config, env, args, context);
+    const prompt = readStringField(args, "prompt");
+    if (!prompt || Buffer.byteLength(prompt) > 32 * 1024) throw new ApiError(400, "invalid_payload", "Provide a prompt up to 32 KiB.");
+    const filename = slugifyImageArtifactName(readStringField(args, "filename") || prompt);
+    const result = await generateImageArtifact(config, workspaceForContext(config, context), provider, meter, { prompt, filename, signal }, access);
     return {
       ok: true,
       extensionId: OPENAI_IMAGE_GENERATION_EXTENSION_ID,

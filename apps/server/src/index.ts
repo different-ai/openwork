@@ -5,4 +5,5 @@ export type { ServeResult } from "./serve-node.js";
 export { registerExtensionActionMcp, type ExtensionActionMcpOptions } from "./extensions/action-mcp.js";
 export { defineExtension } from "./mods/kit.js";
 export type { ExtensionActionContribution } from "./extensions/index.js";
+export type { ImageMeter, ImageProvider } from "./extensions/image-service.js";
 export type { ServerPermissionPolicies } from "./permission-policies.js";

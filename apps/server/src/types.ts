@@ -90,6 +90,8 @@ export type DesktopFreeHost = Partial<DesktopFreeSigner> & {
 };
 
 export interface ServerConfig {
+  imageProviders?: readonly import("./extensions/image-service.js").ImageProvider[];
+  imageMeter?: import("./extensions/image-service.js").ImageMeter;
   extensionActionAccess?: import("./extensions/action-admission.js").ActionAccess;
   extensionActions?: readonly import("./extensions/index.js").ExtensionActionContribution[];
   desktopWorkspaceMcpApps?: boolean;

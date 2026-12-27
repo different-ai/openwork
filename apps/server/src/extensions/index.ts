@@ -8,10 +8,8 @@ import { ApiError } from "../errors.js";
 import type { ServerConfig } from "../types.js";
 import type { PreparedDriveUploadFile } from "./approved-drive-upload.js";
 import { DRIVE_UPLOAD_PERMISSION, SLACK_UPLOAD_PERMISSION } from "./cloud-upload-constants.js";
-import {
-  callOpenAiImageGenerationExtensionAction,
-  OPENAI_IMAGE_GENERATION_EXTENSION_ACTIONS,
-} from "./openai-image-generation.js";
+import { callImageAction, imageDescriptors } from "./openai-image-generation.js";
+import { selectedImageProvider, type ImageAccess, type ImageMeter, type ImageProvider } from "./image-service.js";
 import {
   callOpenWorkCloudUploadAction,
   OPENWORK_CLOUD_UPLOAD_ACTIONS,
@@ -43,6 +41,7 @@ type BuiltinHost = {
   env: EnvService;
   approvedDriveFile?: PreparedDriveUploadFile;
   approvedInChat: boolean;
+  imageAccess?: ImageAccess;
 };
 
 type RegisteredAction = {
@@ -82,20 +81,12 @@ function assertActive(signal: AbortSignal) {
   if (signal.aborted) throw new ApiError(499, "request_aborted", "Request was canceled");
 }
 
-const invokeImage: RegisteredAction["invoke"] = ({ action, args, context }, { config, env }) =>
-  callOpenAiImageGenerationExtensionAction(config, env, action, args, context);
-
 const invokeUpload: RegisteredAction["invoke"] = ({ action, args, context, signal }, host) =>
   callOpenWorkCloudUploadAction(host.config, action, args, context, {
     signal,
     ...(action === DRIVE_UPLOAD_PERMISSION ? { approvedDriveFile: host.approvedDriveFile } : {}),
     ...(action === SLACK_UPLOAD_PERMISSION && host.approvedInChat ? { approvedInChat: host.approvedInChat } : {}),
   });
-
-const builtinActions = [
-  ...OPENAI_IMAGE_GENERATION_EXTENSION_ACTIONS.map(item => bindAction(1, item, invokeImage)),
-  ...OPENWORK_CLOUD_UPLOAD_ACTIONS.map(item => bindAction(1, item, invokeUpload)),
-];
 
 function bindContribution(contribution: ExtensionActionContribution) {
   const { version, handle } = contribution;
@@ -115,8 +106,18 @@ function bindContribution(contribution: ExtensionActionContribution) {
   });
 }
 
-export function createExperimentalExtensionActions(contributions: readonly ExtensionActionContribution[] = []) {
-  const entries = [...builtinActions, ...contributions.map(bindContribution)];
+export function createExperimentalExtensionActions(
+  contributions: readonly ExtensionActionContribution[] = [], providers: readonly ImageProvider[] = [], meter?: ImageMeter,
+) {
+  const image = selectedImageProvider(providers, meter);
+  const accounting = meter && { reserve: meter.reserve };
+  const invokeImage: RegisteredAction["invoke"] = (input, host) =>
+    callImageAction(host.config, host.env, input, image, accounting, host.imageAccess);
+  const entries = [
+    ...imageDescriptors(image).map(item => bindAction(1, item, invokeImage)),
+    ...OPENWORK_CLOUD_UPLOAD_ACTIONS.map(item => bindAction(1, item, invokeUpload)),
+    ...contributions.map(bindContribution),
+  ];
   const bindings = createExtensionBindings<RegisteredAction>(
     { id: "server.extensionAction", version: 1, kind: "action" },
     entries,
@@ -135,6 +136,7 @@ export function createExperimentalExtensionActions(contributions: readonly Exten
   async function call(
     config: ServerConfig, env: EnvService, input: unknown, connectSnapshot?: ConnectSnapshot,
     signal = new AbortController().signal, approvedDriveFile?: PreparedDriveUploadFile, approvedInChat = false,
+    imageAccess?: ImageAccess,
   ) {
     if (!isRecord(input)) {
       throw new ApiError(400, "invalid_payload", "Expected extension action call payload");
@@ -156,7 +158,7 @@ export function createExperimentalExtensionActions(contributions: readonly Exten
     const context = isRecord(input.context) ? input.context : {};
     const result = await registered.invoke(
       { extensionId, action, args, context, signal },
-      { config, env, approvedDriveFile, approvedInChat },
+      { config, env, approvedDriveFile, approvedInChat, imageAccess },
     );
     if (result) return result;
     throw new ApiError(501, "extension_action_not_implemented",
