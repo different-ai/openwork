@@ -114,6 +114,27 @@ describe("reading the person's OpenCode config", () => {
     ]);
   });
 
+  test("a connection turned off in the OpenCode v2 config stays off", async () => {
+    const dir = await configDir({
+      "opencode.json": JSON.stringify({
+        mcp: {
+          servers: {
+            files: { type: "local", command: ["files-mcp"], disabled: true },
+            notes: { type: "local", command: ["notes-mcp"], disabled: false },
+            tracker: { type: "remote", url: "https://mcp.example.com/mcp", disabled: true },
+          },
+        },
+      }),
+    });
+    const source = await readOpencodeConnections(opencodeUserConfigPaths(dir));
+
+    expect(source.connections.map((item) => [item.name, item.config.enabled])).toEqual([
+      ["files", false],
+      ["notes", true],
+      ["tracker", false],
+    ]);
+  });
+
   test("a connection that is itself named servers is still one connection", async () => {
     const dir = await configDir({ "opencode.json": JSON.stringify({ mcp: { servers: { type: "local", command: ["servers-mcp"] } } }) });
     const source = await readOpencodeConnections(opencodeUserConfigPaths(dir));
