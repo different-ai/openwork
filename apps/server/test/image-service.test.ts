@@ -8,7 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
-import { defineExtension, registerExtensionActionMcp, startEmbeddedServer, type ImageMeter, type ImageProvider } from "../src/index.js";
+import { createImageBudget, openImageBudget, defineExtension, registerExtensionActionMcp, startEmbeddedServer, type ImageMeter, type ImageProvider } from "../src/index.js";
 import { createExperimentalExtensionActions } from "../src/extensions/index.js";
 import { EnvService } from "../src/env-file.js";
 import { readHostResponse } from "../src/host-response.js";
@@ -172,6 +172,65 @@ test("provider selection rejects ambiguity, missing metering and invalid quotes"
     assert.throws(() => createExperimentalExtensionActions([], [{ ...provider, priceMicroUsd }]), /meter|models.image/);
   }
   assert.throws(() => createExperimentalExtensionActions([], [provider, { ...provider, key: "other" }]), /only one/);
+});
+
+test("overlapping HTTP calls cannot exceed the workspace cap, including a failed local save", async t => {
+  const entered = Promise.withResolvers<void>();
+  const proceed = Promise.withResolvers<void>();
+  let calls = 0;
+  const { app, generate, dir, root } = await fixture(t, {
+    ...provider, priceMicroUsd: 20_000, async generate() {
+      calls++;
+      entered.resolve();
+      await proceed.promise;
+      return png;
+    },
+  }, { reserve: (charge, signal) => ledger.meter.reserve(charge, signal) });
+  const path = join(root, "ledger.db");
+  const id = app.config.workspaces[0].id;
+  await createImageBudget(path, { [id]: 20_000 });
+  const ledger = await openImageBudget(path);
+  const pending = generate("first");
+  await entered.promise;
+  assert.equal(ledger.balance(id)?.heldMicroUsd, 20_000);
+  assert.equal((await generate("second")).status, 403);
+  await rm(join(dir, "artifacts", "first.png"));
+  proceed.resolve();
+  assert.equal((await pending).status, 409);
+  assert.equal((await generate("third")).status, 403);
+  assert.equal(calls, 1);
+  assert.deepEqual(await readdir(join(dir, "artifacts")), []);
+  ledger.close();
+  const restarted = await openImageBudget(path);
+  t.after(restarted.close);
+  assert.deepEqual(restarted.balance(id), { limitMicroUsd: 20_000, heldMicroUsd: 0, chargedMicroUsd: 20_000, availableMicroUsd: 0 });
+  assert.equal((await readFile(path)).includes("a tree"), false);
+});
+
+test("cancel while reserving releases a late hold once without invoking the provider", async t => {
+  const events: string[] = [];
+  const ready = Promise.withResolvers<void>();
+  const done = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const meter: ImageMeter = {
+    async reserve() {
+      ready.resolve();
+      await release.promise;
+      return { async finish(outcome) { events.push(outcome); done.resolve(); } };
+    },
+  };
+  const image = { ...provider, priceMicroUsd: 1, async generate() { events.push("dispatch"); return png; } };
+  const { app, dir } = await fixture(t, image, meter);
+  const controller = new AbortController();
+  const { call } = createExperimentalExtensionActions([], [image], meter);
+  const pending = call(app.config, new EnvService(), { ...target, args: { prompt: "test" } }, undefined, controller.signal);
+  await ready.promise;
+  controller.abort();
+  await assert.rejects(pending, { code: "request_aborted" });
+  assert.deepEqual(await readdir(join(dir, "artifacts")), []);
+  release.resolve();
+  await done.promise;
+  assert.deepEqual(events, ["not_dispatched"]);
 });
 
 test("the built-in adapter goes through the same image checks and keeps its credential inside the host", async t => {

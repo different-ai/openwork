@@ -8,3 +8,4 @@ export type { ExtensionActionContribution } from "./extensions/index.js";
 export type { ConfirmServerRequest, ServerPermissionPolicies, ServerRequestFacts } from "./permission-policies.js";
 export type { ImageMeter, ImageProvider } from "./extensions/image-service.js";
 export type { SessionHarness } from "./session-harness.js";
+export { createImageBudget, openImageBudget } from "./extensions/image-budget.js";
