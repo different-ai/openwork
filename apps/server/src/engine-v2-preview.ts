@@ -1447,6 +1447,7 @@ export function createEngineV2Preview(options: {
   }
 
   async function setEnabled(nextEnabled: boolean): Promise<EngineV2PreviewStatus> {
+    if (nextEnabled && config.sessionTransport) throw new Error("Remove the selected session harness and restart before enabling OpenCode v2.");
     if (!nextEnabled) await requireV1Allowed();
     if (nextEnabled && enabled && running) return status();
     if (nextEnabled) {
@@ -1469,6 +1470,7 @@ export function createEngineV2Preview(options: {
   }
 
   async function setChatRouting(nextChatRouting: boolean, origin: EngineOrigin = "manual", forceOwned = origin === "forced"): Promise<EngineV2PreviewStatus> {
+    if (nextChatRouting && config.sessionTransport) throw new Error("Remove the selected session harness and restart before switching engines.");
     if (!nextChatRouting) await requireV1Allowed();
     else await selectHistoryDatabase();
     const previous = { enabled, chatRouting, engineOrigin, engineChangedAt, engineForced, autoUpgradeRetry };

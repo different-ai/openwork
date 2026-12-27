@@ -4,12 +4,14 @@ import type { ActionFacts } from "../extensions/action-admission.js";
 import type { ExtensionActionContribution } from "../extensions/index.js";
 import type { ImageProvider } from "../extensions/image-service.js";
 import type { ServerPermissionPolicies } from "../permission-policies.js";
+import type { SessionHarness } from "../session-harness.js";
 
 type Points = {
   "server.extensionAction": ExtensionActionContribution;
   "models.image": ImageProvider;
   "extensions.call": ExtensionPolicy<ActionFacts>;
   "computer.executor": ComputerExecutorProvider;
+  "session.harness": SessionHarness;
 } & { [K in keyof ServerPermissionPolicies]-?: NonNullable<ServerPermissionPolicies[K]>[number] };
 
 export const { defineExtension, compose } = createExtensionKit<Points>({
@@ -20,4 +22,5 @@ export const { defineExtension, compose } = createExtensionKit<Points>({
   "attachments.add": "policy",
   "workspace.request": "policy",
   "computer.executor": "provider",
+  "session.harness": "service",
 });

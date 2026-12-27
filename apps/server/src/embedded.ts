@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { stopTaskRecovery } from "./task-recovery.js";
+import { configuredHarnesses } from "./session-harness.js";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,6 +42,7 @@ import type { ConfirmServerRequest, ServerPermissionPolicies } from "./permissio
 export type EmbeddedServerOptions = CliArgs & {
   imageProviders?: ServerConfig["imageProviders"];
   imageMeter?: ServerConfig["imageMeter"];
+  sessionHarnesses?: ServerConfig["sessionHarnesses"];
   extensionActions?: ServerConfig["extensionActions"];
   extensionActionAccess?: ServerConfig["extensionActionAccess"];
   computerExecutors?: ServerConfig["computerExecutors"];
@@ -75,6 +77,7 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
   const config = await resolveServerConfig(options);
   config.imageProviders = options.imageProviders;
   config.imageMeter = options.imageMeter;
+  config.sessionHarnesses = options.sessionHarnesses;
   config.extensionActions = options.extensionActions;
   config.extensionActionAccess = options.extensionActionAccess;
   config.computerExecutors = options.computerExecutors;
@@ -195,7 +198,7 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
     await migrateWorkspaceRuntimeConfigToEngineGlobal(config);
   }
 
-  const manageEngine = !config.opencodeBaseUrl && options.manageOpencode === true
+  const manageEngine = !configuredHarnesses(options.sessionHarnesses).length && !config.opencodeBaseUrl && options.manageOpencode === true
     && shouldStartManagedEngine(config.workspaces);
   server = await duringStartup(() => startServer(config, {
     deferManagedEngineStartup: manageEngine, permissionPolicies: options.permissionPolicies,
