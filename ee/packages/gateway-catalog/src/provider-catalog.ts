@@ -4,6 +4,23 @@ import { MICROSOFT_FOUNDRY_PROVIDER_ID, withMicrosoftFoundryProvider } from "@op
 import { withTrueFoundryProvider } from "@openwork-ee/gateway-catalog/truefoundry"
 import { GATEWAY_CUSTOM_PROVIDER_ID, GATEWAY_CUSTOM_PROVIDER_NPM } from "@openwork/types/den/gateway-custom-providers"
 
+/** Capability metadata only. A deployment keeps its own identity, routing and pricing. */
+export const GATEWAY_MODEL_FACT_KEYS = Object.freeze([
+  "attachment", "reasoning", "reasoning_options", "tool_call", "structured_output", "temperature", "modalities", "limit",
+] as const)
+
+type GatewayModelFacts = Partial<Record<(typeof GATEWAY_MODEL_FACT_KEYS)[number], unknown>>
+
+export function pickModelFacts(config: Readonly<Record<string, unknown>>): GatewayModelFacts {
+  const facts: GatewayModelFacts = {}
+  for (const key of GATEWAY_MODEL_FACT_KEYS) {
+    if (!Object.hasOwn(config, key)) continue
+    const value = config[key]
+    if (value !== undefined) facts[key] = value
+  }
+  return facts
+}
+
 export type CatalogProvider = {
   npm: string | null
   api: string | null

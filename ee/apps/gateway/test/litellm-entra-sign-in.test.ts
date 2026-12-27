@@ -5,7 +5,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Hono } from "hono"
-import { isInferenceCredentialKindSupported, liteLlmEntraScope } from "@openwork-ee/gateway-catalog"
+import { describeMemberAuth, isInferenceCredentialKindSupported, liteLlmEntraScope } from "@openwork-ee/gateway-catalog"
 import { isMicrosoftAccessTokenForApp, microsoftRefreshScopes, microsoftSignInScopes, readMicrosoftTokens } from "@openwork-ee/gateway-upstreams"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { createOauthRefresher, providerHoldsRefreshableKind, sameOauthVersion, type OauthCredentialRow, type OauthRefreshStore, type RefreshMemberToken } from "../src/credentials/oauth-refresh.js"
@@ -608,4 +608,34 @@ test("upstream LiteLLM 403 model denial and 401 JWT rejection return actionable 
   const rejectedText = await rejectedRes.text()
   assert.match(rejectedText, /LiteLLM JWT issuer, audience, and v2 access token settings/)
   assert.doesNotMatch(rejectedText, /entra-member-access-fixture|Litellm/)
+})
+
+test("member sign-in, supported credential kind and refresh agree across saved provider configurations", () => {
+  const cases: Array<[string, unknown, string | null, string | null]> = [
+    ["google-vertex", {}, "google", "oauth_google"],
+    ["google-vertex-anthropic", {}, "google", "oauth_google"],
+    ["amazon-bedrock", {}, "aws_sso", "aws_sso"],
+    ["amazon-bedrock-mantle", {}, "aws_sso", "aws_sso"],
+    ["microsoft-foundry", {}, "microsoft", "oauth_azure"],
+    ["litellm", liteLlmSettings("personal"), null, null],
+    ["litellm", liteLlmSettings("issued"), null, null],
+    ["litellm", liteLlmSettings("entra"), "microsoft", "oauth_azure"],
+    ["litellm", liteLlmSettings("entra", "org"), null, null],
+    ["litellm", liteLlmSettings("entra", "member", " "), null, null],
+    ["litellm", { litellm: { mode: "member", keySource: "oidc", oidcIssuer: "https://example.invalid", oidcScope: "models" } }, "oidc", "oauth_oidc"],
+    ["litellm", { litellm: { mode: "member", keySource: "oidc", oidcScope: "models" } }, null, null],
+    ["litellm", null, null, null],
+    ["unknown", liteLlmSettings("entra"), null, null],
+  ]
+  for (const [provider_id, settings, method, credentialKind] of cases) {
+    const provider = { provider_id, settings }
+    assert.deepEqual(describeMemberAuth(provider), method ? { method, credentialKind } : null, provider_id)
+    for (const kind of ["oauth_google", "oauth_azure", "oauth_oidc", "aws_sso"] as const) {
+      assert.equal(providerHoldsRefreshableKind(provider, kind), kind === credentialKind, provider_id)
+      assert.equal(isInferenceCredentialKindSupported(kind, provider_id, settings), kind === credentialKind, provider_id)
+    }
+  }
+  assert.equal(isInferenceCredentialKindSupported("api_key_map", "google-vertex"), false)
+  assert.equal(isInferenceCredentialKindSupported("aws_assume_role", "amazon-bedrock-mantle"), true)
+  assert.equal(isInferenceCredentialKindSupported("gcp_service_account", "amazon-bedrock"), false)
 })
