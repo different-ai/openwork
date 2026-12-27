@@ -7,6 +7,17 @@ import { dictationMeterSamples } from "./dictation-waveform"
 export type NativeDictationResult = { ok: true } | { ok: false; reason: "unavailable" | "not_focused" | "failed" }
 export type DictationPlatform = "macos" | "windows" | "mobile" | "unsupported"
 type DictationTakeOwner = { kind: "toggle" } | { kind: "hold"; holdId: number }
+type SpeechOptions = {
+  recognition?: BrowserSpeechConstructor
+  /** An explicit service selection must never launch another recognizer. */
+  recognitionOnly?: boolean
+}
+function managedSpeech(options: SpeechOptions) {
+  return options.recognition ?? (options.recognitionOnly ? undefined : browserSpeechConstructor())
+}
+function selectedSpeech(options: SpeechOptions) {
+  return options.recognitionOnly ? options.recognition ?? null : undefined
+}
 function createMeter() {
   let levels: number[] = []
   const listeners = new Set<() => void>()
@@ -23,7 +34,7 @@ export function dictationPlatform(userAgent: string, touchPoints = 0): Dictation
   if (/Windows/i.test(userAgent)) return "windows"
   return "unsupported"
 }
-export function useNativeDictation(options: {
+export function useNativeDictation(options: SpeechOptions & {
   enabled: boolean
   scope?: string
   text: string
@@ -31,7 +42,6 @@ export function useNativeDictation(options: {
   selection(): { start: number; end: number }
   focusInput(): void
   startNative?: (signal: AbortSignal) => Promise<NativeDictationResult>
-  recognition?: BrowserSpeechConstructor
   recognitionTitle?: string
   local?: boolean
 }) {
@@ -66,9 +76,9 @@ export function useNativeDictation(options: {
   }
   const currentOptions = useRef(options)
   currentOptions.current = options
-  const Constructor = options.recognition ?? browserSpeechConstructor()
-  const managedAvailable = Boolean(Constructor)
-  const nativeCapable = Boolean(options.startNative && (platform === "macos" || platform === "windows"))
+  const selection = selectedSpeech(options)
+  const managedAvailable = Boolean(managedSpeech(options))
+  const nativeCapable = Boolean(!options.recognitionOnly && options.startNative && (platform === "macos" || platform === "windows"))
   const native = !options.recognition && nativeCapable
   const available = native || managedAvailable
   useEffect(() => { setPlatform(dictationPlatform(navigator.userAgent, navigator.maxTouchPoints)) }, [])
@@ -83,7 +93,7 @@ export function useNativeDictation(options: {
       request.current?.abort(); request.current = null
       session.current?.cancel(); session.current = null
     }
-  }, [options.enabled, options.scope])
+  }, [options.enabled, options.scope, selection])
   function commit() {
     generation.current++
     resetTakeDraft()
@@ -116,6 +126,7 @@ export function useNativeDictation(options: {
     const scope = currentOptions.current.scope
     const text = await session.current?.finish()
     return id === generation.current && scope === currentOptions.current.scope && currentOptions.current.enabled
+      && selection === selectedSpeech(currentOptions.current)
       ? text ?? null : null
   }
   useEffect(() => {
@@ -139,6 +150,7 @@ export function useNativeDictation(options: {
     const id = ++generation.current
     const scope = opts.scope
     const ownsTake = () => id === generation.current && scope === currentOptions.current.scope && currentOptions.current.enabled
+      && selection === selectedSpeech(currentOptions.current)
     publishedDrafts.current.clear()
     acknowledgedDraft.current = opts.text
     takeScope.current = scope
@@ -196,7 +208,7 @@ export function useNativeDictation(options: {
   }
   function startHold(holdId: number): boolean {
     const opts = currentOptions.current
-    const Speech = opts.recognition ?? browserSpeechConstructor()
+    const Speech = managedSpeech(opts)
     if (!opts.enabled || !Speech || session.current || request.current || stateRef.current !== "idle") return false
     ownerRef.current = { kind: "hold", holdId }
     setHoldActive(true)
@@ -233,7 +245,7 @@ export function useNativeDictation(options: {
       setHoldActive(false)
       return launchNative()
     }
-    const Speech = options.recognition ?? browserSpeechConstructor()
+    const Speech = managedSpeech(options)
     if (!Speech) return
     ownerRef.current = { kind: "toggle" }
     setHoldActive(false)
@@ -265,7 +277,7 @@ export function useNativeDictation(options: {
       if (session.current && text !== session.current.text()) cancel()
       currentOptions.current.onText(text)
     },
-    title: error ?? (native ? "Dictate message with system dictation" : options.recognition
+    title: error ?? (native ? "Dictate message with system dictation" : options.recognition || options.recognitionOnly
       ? state === "listening" ? "Stop dictation" : options.recognitionTitle ?? "Dictate message"
       : available
       ? state === "listening" ? "Stop dictation" : "Dictate message · Your browser handles speech recognition"
