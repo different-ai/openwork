@@ -4,6 +4,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { discover } from "./extension-points.mjs";
 
 export const repository = fileURLToPath(new URL("../", import.meta.url));
 export const folders = {
@@ -139,6 +140,10 @@ export function catalog(root = repository) {
   };
 }
 
+export function points(filters = {}, root = repository) {
+  return discover(filters, folders, files(root), catalog(root));
+}
+
 export function inspect({ id, revision }, root = repository) {
   const io = files(root);
   if (revision !== undefined) return sources(io, id, revision, hosts);
@@ -244,12 +249,13 @@ export function apply(request, review, root = repository) {
 }
 
 function main([command, id, target, review]) {
+  if (command === "points") return points({ host: id === "all" ? undefined : id, query: target, kind: review });
   if (command === "list") return catalog();
   if (command === "read") return inspect({ id, revision: target ? Number(target) : undefined });
   const request = target === "enable" || target === "disable" ? { id, enabled: target === "enable" }
     : target === "source" ? { id, source: JSON.parse(readFileSync(0, "utf8")) } : { id, revision: Number(target) };
   if (command === "apply") return apply(request, review);
-  if (command !== "preview") throw new Error("Use list, read, preview or apply");
+  if (command !== "preview") throw new Error("Use points, list, read, preview or apply");
   const plan = preview(request);
   for (const { file, patch } of plan.diffs) process.stdout.write(`${file}\n${patch}\n`);
   if (target === "enable") process.stdout.write(serialize(plan.source));
