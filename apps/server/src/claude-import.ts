@@ -349,7 +349,7 @@ export function readClaudeCodeTranscript(text: string): ImportedConversation {
   if (rows.some((row) => row.isSidechain === true)) notes.add("Sub-agent work is summarised by its result, not imported step by step.");
 
   const results = new Map<string, JsonRecord>();
-  for (const row of branch) {
+  for (const row of linked) {
     if (row.type !== "user" || !isRecord(row.message) || !Array.isArray(row.message.content)) continue;
     for (const block of row.message.content) {
       const key = isRecord(block) ? str(block.tool_use_id) : undefined;

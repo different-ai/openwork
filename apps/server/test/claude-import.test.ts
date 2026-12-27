@@ -148,6 +148,31 @@ describe("Claude Code transcripts", () => {
       .toEqual(["Build the page", "assistant", "Now add tests", "assistant"]);
   });
 
+  test("keeps every result when Claude ran tools in parallel", () => {
+    const call = (uuid: string, parentUuid: string, id: string) =>
+      ({ type: "assistant", uuid, parentUuid, sessionId: "s", message: { role: "assistant", content: [{ type: "tool_use", id, name: "Read", input: {} }] } });
+    const result = (uuid: string, parentUuid: string, id: string, extra: Record<string, unknown>) =>
+      ({ type: "user", uuid, parentUuid, sessionId: "s", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, ...extra }] } });
+    const rows = [
+      { type: "user", uuid: "a", parentUuid: null, sessionId: "s", message: { role: "user", content: "Compare the files" } },
+      call("b", "a", "first"),
+      call("c", "b", "second"),
+      call("d", "c", "third"),
+      result("e", "b", "first", { content: "first file" }),
+      result("f", "c", "second", { content: "not found", is_error: true }),
+      result("g", "d", "third", { content: "third file" }),
+      { type: "assistant", uuid: "h", parentUuid: "g", sessionId: "s", message: { role: "assistant", content: [{ type: "text", text: "Compared." }] } },
+    ];
+    const conversation = readClaudeCodeTranscript(rows.map((row) => JSON.stringify(row)).join("\n"));
+    const calls = conversation.messages.flatMap((message) =>
+      message.role === "assistant" ? message.blocks.flatMap((block) => (block.type === "tool" ? [block.call] : [])) : []);
+    expect(calls.map((item) => [item.id, item.output, item.failed])).toEqual([
+      ["first", "first file", false],
+      ["second", "not found", true],
+      ["third", "third file", false],
+    ]);
+  });
+
   test("keeps prompts sent while Claude was working", () => {
     const queued = (uuid: string, parentUuid: string, attachment: Record<string, unknown>) =>
       ({ type: "attachment", uuid, parentUuid, sessionId: "s", attachment: { type: "queued_command", ...attachment } });
