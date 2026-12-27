@@ -80,7 +80,6 @@ const loadTrueFoundryEnforcementFromPrimary: LoadTrueFoundryEnforcement = async 
 export type ContentEncodingConsistentFetch = typeof fetch
 
 export type GatewayDependencies = {
-  /** Trusted operator policies, snapshotted when this router is registered. */
   admissionPolicies?: readonly GatewayAdmissionPolicy[]
   modelProgramGrants: ReadonlySet<string>
   modelProgramPublicKey?: string
