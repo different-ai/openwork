@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { classifyLiteLlmAuthError, type LiteLlmAuthErrorReason } from "@openwork-ee/gateway-catalog"
+import { classifyLiteLlmAuthError, pickModelFacts, type LiteLlmAuthErrorReason } from "@openwork-ee/gateway-catalog"
 import { createInferenceEgressFetch, validateInferenceUrl } from "@openwork-ee/gateway-upstreams"
 import type { ModelsDevProvider } from "./models-dev.js"
 import { matchTrueFoundryModel as matchCatalogModel } from "./truefoundry-models.js"
@@ -272,13 +272,11 @@ export function liteLlmCatalogModels(modelIds: string[], info: Map<string, JsonR
   })
 }
 
-const STATIC_MODEL_FACTS = ["attachment", "reasoning", "reasoning_options", "tool_call", "structured_output", "temperature", "modalities", "limit"] as const
-
 export function liteLlmStaticModels(modelIds: readonly string[], catalog: readonly ModelsDevProvider[] = []): LiteLlmModel[] {
   const ids = modelIds.map((id) => id.trim()).filter((id) => id && !id.includes("*"))
   return dedupeLiteLlmModelIds(ids).modelIds.map((id) => {
     const match = catalog.length ? matchCatalogModel(id, catalog) : null
-    const facts = match ? Object.fromEntries(STATIC_MODEL_FACTS.flatMap((key) => match.model.config[key] === undefined ? [] : [[key, match.model.config[key]]])) : {}
+    const facts = match ? pickModelFacts(match.model.config) : {}
     return { id, name: id, config: { ...facts, ...liteLlmModelConfig(id, undefined) } }
   })
 }

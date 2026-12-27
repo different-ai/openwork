@@ -2,7 +2,7 @@ import { VERTEX_OAUTH_SCOPE } from "@openwork/types/den/inference"
 import { and, eq, isNull, sql } from "@openwork-ee/den-db/drizzle"
 import { GatewayProviderCredentialTable, GatewayProviderTable, MemberTable } from "@openwork-ee/den-db"
 import { AwsSsoError, refreshAwsSsoToken, type FetchLike, createInferenceEgressFetch, classifyMicrosoftTokenError, classifyOidcTokenError, fetchOidcDiscovery, isMicrosoftAccessTokenForApp, isOidcAccessTokenFromIssuer, microsoftRefreshScopes, microsoftTokenUrl, OidcDiscoveryError, readMicrosoftTokens, readOidcTokens } from "@openwork-ee/gateway-upstreams"
-import { liteLlmEntraScope, liteLlmOidcSettings } from "@openwork-ee/gateway-catalog"
+import { describeMemberAuth, liteLlmEntraScope, liteLlmOidcSettings } from "@openwork-ee/gateway-catalog"
 import { parseGatewayProviderSecret, type GatewayProviderCredentialKind } from "@openwork/types/den/gateway"
 import { loadGatewayAccess, sameGatewaySelection, selectGatewayGrant } from "../provider-access.js"
 import type { GatewayCredentialLookup } from "../provider-credentials.js"
@@ -59,16 +59,8 @@ export type RefreshMemberToken = (input: {
   clock?: () => Date
 }) => Promise<OauthRefreshOutcome>
 
-const providerIdsByKind: Record<RefreshableCredentialKind, readonly string[]> = {
-  oauth_google: ["google-vertex", "google-vertex-anthropic"],
-  oauth_azure: ["microsoft-foundry"],
-  oauth_oidc: [],
-  aws_sso: ["amazon-bedrock", "amazon-bedrock-mantle"],
-}
-
 export function providerHoldsRefreshableKind(provider: { provider_id: string; settings: unknown }, kind: RefreshableCredentialKind) {
-  return providerIdsByKind[kind].includes(provider.provider_id) || (kind === "oauth_azure" && liteLlmEntraScope(provider) !== null)
-    || (kind === "oauth_oidc" && liteLlmOidcSettings(provider) !== null)
+  return describeMemberAuth(provider)?.credentialKind === kind
 }
 
 export function isAdminRepairableKind(kind: GatewayProviderCredentialKind) {

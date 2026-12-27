@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util"
+import { GATEWAY_MODEL_FACT_KEYS, pickModelFacts } from "@openwork-ee/gateway-catalog/provider-catalog"
 import { hasUncheckedTrueFoundryPrivateRoutePricing, isTrueFoundryAzure, publicTrueFoundryModelConfig, readTrueFoundryPrivateRates, readTrueFoundryPublicIdentity, splitTrueFoundryModelId } from "@openwork-ee/gateway-catalog/truefoundry"
 import { hasModelsDevPrice, type ModelsDevModel, type ModelsDevProvider } from "./models-dev.js"
 
@@ -26,9 +27,6 @@ const ACCOUNT_HINTS: ReadonlyArray<[RegExp, readonly string[]]> = [
   [/cohere/, ["cohere"]],
   [/perplexity|sonar/, ["perplexity"]],
 ]
-
-const COPIED_FACTS = ["attachment", "reasoning", "reasoning_options", "tool_call", "structured_output", "temperature", "modalities", "limit"] as const
-const PRICE_FACTS = ["cost"] as const
 
 export type TrueFoundryModelMatch = { providerId: string; modelId: string }
 
@@ -132,8 +130,9 @@ export function matchLegacyTrueFoundryCost(id: string, providers: readonly Model
 
 export function trueFoundryModelConfig(id: string, match: ReturnType<typeof matchTrueFoundryModel>, includeCost = true): JsonRecord {
   if (!match) return { id, name: id, tool_call: true, modalities: { input: ["text"], output: ["text"] } }
-  const facts = Object.fromEntries([...COPIED_FACTS, ...(includeCost && hasModelsDevPrice(match.model.config.cost) ? PRICE_FACTS : [])].flatMap((key) => match.model.config[key] === undefined ? [] : [[key, match.model.config[key]]]))
-  return { tool_call: true, modalities: { input: ["text"], output: ["text"] }, ...facts, id, name: match.model.name }
+  const facts = pickModelFacts(match.model.config)
+  const price = includeCost && hasModelsDevPrice(match.model.config.cost) ? { cost: match.model.config.cost } : {}
+  return { tool_call: true, modalities: { input: ["text"], output: ["text"] }, ...facts, ...price, id, name: match.model.name }
 }
 
 export function matchTrueFoundryFirstPartyDirect(id: string, providers: readonly ModelsDevProvider[]): ReturnType<typeof matchTrueFoundryModel> {
@@ -274,9 +273,9 @@ export function trueFoundryVirtualModelConfig(id: string, targets: readonly True
   const matches = targets.map(({ target, integration, aliases, priorPrivateSource }) => ({
     target, aliases, integration, priorPrivateSource, ...matchTrueFoundryConcreteModel(target, providers, integration),
   }))
-  const configs = matches.flatMap(({ capabilities }) => capabilities ? [capabilities.model.config] : [])
+  const configs = matches.flatMap(({ capabilities }) => capabilities ? [pickModelFacts(capabilities.model.config)] : [])
   const first = configs.length === matches.length ? configs[0] : undefined
-  const common = Object.fromEntries(COPIED_FACTS.flatMap((key) => {
+  const common = Object.fromEntries(GATEWAY_MODEL_FACT_KEYS.flatMap((key) => {
     const value = first?.[key]
     return value !== undefined && configs.every((config) => isDeepStrictEqual(config[key], value)) ? [[key, value]] : []
   }))

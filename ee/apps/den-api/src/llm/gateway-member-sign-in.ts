@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util"
 import { GatewayCredentialSetTable, GatewayProviderCredentialTable, GatewayProviderTable } from "@openwork-ee/den-db/schema"
-import { liteLlmEntraScope, liteLlmOidcSettings } from "@openwork-ee/gateway-catalog"
-import { GATEWAY_MEMBER_SIGN_IN_CREDENTIAL_KINDS, gatewayAwsSsoSettingsSchema, gatewayMemberSignInMethod, microsoftTenantIdSchema, type GatewayAwsSsoSettings, type GatewayMemberSignInMethod, type InferenceProviderSecret } from "@openwork/types/den/inference"
+import { describeMemberAuth, liteLlmEntraScope, liteLlmOidcSettings } from "@openwork-ee/gateway-catalog"
+import { GATEWAY_MEMBER_SIGN_IN_CREDENTIAL_KINDS, gatewayAwsSsoSettingsSchema, microsoftTenantIdSchema, type GatewayAwsSsoSettings, type GatewayMemberSignInMethod, type InferenceProviderSecret } from "@openwork/types/den/inference"
 import { googleOAuthClientBinding } from "./inference-provider-google-oauth.js"
 
 type CredentialSet = Pick<typeof GatewayCredentialSetTable.$inferSelect, "id" | "oauth_client_id" | "oauth_client_secret" | "oauth_tenant_id" | "aws_sso">
@@ -24,7 +24,7 @@ export function sameMemberSignInScope(a: MemberSignInScope | null, b: MemberSign
 }
 
 export function providerMemberSignInMethod(provider: SignInProvider): GatewayMemberSignInMethod | null {
-  return gatewayMemberSignInMethod(provider.provider_id, { liteLlmEntraSignIn: liteLlmEntraScope(provider) !== null, liteLlmOidcSignIn: liteLlmOidcSettings(provider) !== null })
+  return describeMemberAuth(provider)?.method ?? null
 }
 
 export function memberSignInCredentialKind(method: GatewayMemberSignInMethod) {
