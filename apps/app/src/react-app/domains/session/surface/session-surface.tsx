@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { memoWithLatestHandlers } from "@/react-app/infra/latest-functions";
 import { openMemberApiKeyDialog } from "../../connections/member-api-key-dialog";
 import { childOrigin, rememberChildOrigin, prepareChildReturn, consumeChildReturn, registerChildDraftPersistence } from "@/lib/child-navigation";
 import { remoteSessionRouteId } from "@/lib/remote-session-route";
@@ -629,7 +630,9 @@ function uncopiedChatReason(error: unknown): string | undefined {
   return error instanceof Error && "code" in error && error.code === "engine_chat_not_copied" ? error.message : undefined;
 }
 
-export function SessionSurface(props: SessionSurfaceProps) {
+export const SessionSurface = memoWithLatestHandlers(SessionSurfaceContent);
+
+function SessionSurfaceContent(props: SessionSurfaceProps) {
   const extensions = useSessionExtensions();
   return extensions.renderStandingChat?.(props.sessionId) ?? <WorkspaceSessionSurface {...props} />;
 }

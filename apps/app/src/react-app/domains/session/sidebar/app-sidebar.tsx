@@ -6,6 +6,7 @@ import * as React from "react";
 import { useLocation, useNavigate } from "react-router";
 import { usePendingConversationStore, withPendingGroupAssignments, type PendingConversation } from "../chat/pending-conversation-store";
 import { workspaceSessionRoute } from "../../../shell/workspace-routes";
+import { memoWithLatestHandlers } from "@/react-app/infra/latest-functions";
 import { createSessionPrefetchIntent, useSessionPrefetchIntent } from "../surface/session-history";
 import { hasPendingComposerAutoSend, subscribeComposerAutoSend } from "../surface/composer-auto-send";
 import { getQueuedDrainState, subscribeQueuedDrain } from "../surface/queued-drain-machine";
@@ -654,7 +655,9 @@ export type AppSidebarProps = {
   status: Omit<AccountStatusMenuProps, "onOpenAccountSettings">;
 };
 
-export function AppSidebar(props: AppSidebarProps) {
+export const AppSidebar = memoWithLatestHandlers(AppSidebarContent);
+
+function AppSidebarContent(props: AppSidebarProps) {
   const { open, isMobile } = useSidebar();
   const extensions = useSessionExtensions();
   const expandedWorkspaceIdList = useUiStateStore((state) => state.expandedWorkspaceIds);

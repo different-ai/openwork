@@ -77,6 +77,7 @@ import type { MenuAction } from "@/components/ui/action-menu-model";
 import { COMPACT_MENU_CONTENT_CLASS } from "../sidebar/compact-menu-style";
 import { buildSessionMenuActions, captureSessionActionTarget, chatGroupMenu, newAssignmentLabel, type SessionActionTarget } from "../sidebar/session-menu-actions";
 import type { SessionArchiveToggle } from "../sidebar/use-session-archive";
+import { useLatestHandlers } from "@/react-app/infra/latest-functions";
 import { SessionSurface, type SessionSurfaceProps } from "../surface/session-surface";
 import { useSessionFindStore } from "../surface/find-store";
 import {
@@ -442,7 +443,9 @@ function controlStringArg(args: unknown, key: string) {
   return typeof value === "string" ? value.trim() : "";
 }
 
-export function SessionPage(props: SessionPageProps) {
+export function SessionPage(pageProps: SessionPageProps) {
+  const sidebar = useLatestHandlers(pageProps.sidebar);
+  const props = { ...pageProps, sidebar };
   const extensions = useSessionExtensions();
   const hiddenSidebarSessionIds = extensions.hiddenSidebarSessionIds;
   const desktopRuns = props.sidebar.desktopRuns;
@@ -1935,6 +1938,22 @@ export function SessionPage(props: SessionPageProps) {
             </div>}
           </header>;
 
+  const sidebarStatus = useLatestHandlers({
+    clientConnected: props.clientConnected,
+    openworkServerStatus: props.openworkServerStatus,
+    developerMode: props.developerMode,
+    showConnectionStatus: Boolean(props.selectedWorkspaceId),
+    providerConnectedIds: props.providerConnectedIds,
+    mcpConnectedCount: props.mcpConnectedCount,
+    showSettingsButton: props.statusBar?.showSettingsButton,
+    reloadBusy: props.statusBar?.reloadBusy,
+    reloadError: props.statusBar?.reloadError,
+    openWorkConnectState: props.statusBar?.openWorkConnectState,
+    onOpenDiagnostics: props.statusBar?.onOpenDiagnostics,
+    onSendFeedback: props.onSendFeedback,
+    directSignIn: nativeSignIn,
+  });
+
   return (
     <ComputerHeaderProvider slot="primary" connection={props.clientConnected ? "connected" : "disconnected"}>
     <SessionReferenceProvider
@@ -2028,21 +2047,7 @@ export function SessionPage(props: SessionPageProps) {
             />
           ) : undefined}
           extensionsActive={props.extensionsActive}
-          status={{
-            clientConnected: props.clientConnected,
-            openworkServerStatus: props.openworkServerStatus,
-            developerMode: props.developerMode,
-            showConnectionStatus: Boolean(props.selectedWorkspaceId),
-            providerConnectedIds: props.providerConnectedIds,
-            mcpConnectedCount: props.mcpConnectedCount,
-            showSettingsButton: props.statusBar?.showSettingsButton,
-            reloadBusy: props.statusBar?.reloadBusy,
-            reloadError: props.statusBar?.reloadError,
-            openWorkConnectState: props.statusBar?.openWorkConnectState,
-            onOpenDiagnostics: props.statusBar?.onOpenDiagnostics,
-            onSendFeedback: props.onSendFeedback,
-            directSignIn: nativeSignIn,
-          }}
+          status={sidebarStatus}
         />
         <SidebarInset
           className="min-h-0 min-w-0 overflow-hidden bg-sidebar mac:bg-transparent"

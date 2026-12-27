@@ -29,6 +29,7 @@ import {
   isDocumentOutputPath,
   markdownFileName,
   renderHighlightedMarkdownHtml,
+  readHighlightedMarkdownHtml,
   renderMarkdownHtml,
   setCopyButtonState,
   setCodeWrapButtonState,
@@ -197,9 +198,10 @@ function MarkdownBlockInner({
   useEffect(() => {
     if (!streaming) streamingRenderer.reset();
   }, [streaming, streamingRenderer]);
+  const readyHtml = useMemo(() => streaming ? undefined : readHighlightedMarkdownHtml(text, presentation), [streaming, text, presentation]);
   const syncHtml = useMemo(
-    () => (streamedBlocks ? "" : renderMarkdownHtml(text, presentation, resolveReference)),
-    [streamedBlocks, text, presentation, resolveReference],
+    () => (streamedBlocks || readyHtml !== undefined ? "" : renderMarkdownHtml(text, presentation, resolveReference)),
+    [streamedBlocks, readyHtml, text, presentation, resolveReference],
   );
   const [highlightedHtml, setHighlightedHtml] = useState<{ text: string; html: string; resolveReference: typeof resolveReference } | null>(null);
 
@@ -248,10 +250,11 @@ function MarkdownBlockInner({
   }, []);
 
   const candidate = useMemo<RenderedMarkdown>(() => {
+    if (readyHtml !== undefined) return { kind: "document", html: readyHtml, source: text };
     if (!streaming && highlightedHtml?.text === text && highlightedHtml.resolveReference === resolveReference) return { kind: "document", html: highlightedHtml.html, source: text };
     if (streamedBlocks) return { kind: "blocks", blocks: streamedBlocks, source: text };
     return { kind: "document", html: syncHtml, source: text };
-  }, [highlightedHtml, streamedBlocks, streaming, syncHtml, text, resolveReference]);
+  }, [highlightedHtml, readyHtml, streamedBlocks, streaming, syncHtml, text, resolveReference]);
   const rendered = useSelectionStableValue(rootRef, candidate);
   const renderedSource = onRenderedMarkdown ? rendered.source : null;
   const documentSource = officeVisualReview && finalAssistantReply && !streaming && !untrusted && rendered.kind === "document" ? rendered : null;
@@ -367,7 +370,7 @@ function MarkdownBlockInner({
     : rendered.blocks.every((block) => !block.__html);
 
   useEffect(() => {
-    if (streaming || !hasFencedCodeBlock(text)) {
+    if (streaming || readyHtml !== undefined || !hasFencedCodeBlock(text)) {
       setHighlightedHtml(null);
       return;
     }
@@ -385,7 +388,7 @@ function MarkdownBlockInner({
       cancelled = true;
       stopObserving();
     };
-  }, [isEmpty, rendered.kind, streaming, text, presentation, resolveReference]);
+  }, [isEmpty, readyHtml, rendered.kind, streaming, text, presentation, resolveReference]);
 
   const mermaidDiagrams = useMermaidEnhancer(rootRef, rendered, !streaming);
 

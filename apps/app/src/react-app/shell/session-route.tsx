@@ -48,6 +48,7 @@ import { createClientV2, isOpencodeV2BaseUrl, isOpencodeV2Client, v2Acknowledgem
 import { abortSessionSafe, forkSession, listCommands, revertSession, shellInSession, unrevertSession } from "@/app/lib/opencode-session";
 import { composeNativeSessionHistory } from "@/app/lib/opencode-session-native";
 import { prefetchOpeningSessionHistory, sessionHistoryIdentity, sessionHistoryRuntimeOwner, useSessionHistoryRuntimeOwners } from "@/react-app/domains/session/surface/session-history";
+import { useWarmRecentConversations } from "@/react-app/domains/session/surface/use-warm-recent-conversations";
 import { sendSessionCommand, sessionWorkHeld } from "@/app/lib/opencode-interruption";
 import { useSessionManagementStore as sessionManagementStore } from "@/react-app/domains/session/sidebar/session-management-store";
 import { getDisplaySessionTitle } from "@/app/lib/session-title";
@@ -372,7 +373,7 @@ import {
   workspaceSettingsRoute,
 } from "./workspace-routes";
 import { WorkspaceProvider } from "./workspace-provider";
-import type { OpenTarget } from "@/react-app/domains/session/artifacts/open-target";
+import { sameOpenTargets, type OpenTarget } from "@/react-app/domains/session/artifacts/open-target";
 import { SettingsSurface } from "./settings-route";
 import { readWorkspaceDefaultModel, setWorkspaceDefaultModel, useWorkspaceDefaultModel, workspaceModelScope, writeStoredDefaultModel } from "@/react-app/kernel/model-config";
 import { useWorkspaceDefaultModelSync } from "@/react-app/kernel/workspace-default-model-sync";
@@ -884,6 +885,9 @@ export function SessionRoute() {
   const [renameWorkspaceTitle, setRenameWorkspaceTitle] = useState("");
   const [renameWorkspaceBusy, setRenameWorkspaceBusy] = useState(false);
   const [paletteAccessibleTargets, setPaletteAccessibleTargets] = useState<OpenTarget[]>([]);
+  const updatePaletteAccessibleTargets = useCallback((next: OpenTarget[]) => {
+    setPaletteAccessibleTargets((current) => sameOpenTargets(current, next) ? current : next);
+  }, []);
   const [providers, setProviders] = useState<ProviderListItem[]>([]);
   const [providerDefaults, setProviderDefaults] = useState<Record<string, string>>({});
   const [providerConnectedIds, setProviderConnectedIds] = useState<string[]>([]);
@@ -900,7 +904,7 @@ export function SessionRoute() {
   }, []);
 
   useEffect(() => {
-    setPaletteAccessibleTargets([]);
+    updatePaletteAccessibleTargets([]);
     if (selectedSessionId && !window.matchMedia("(pointer: coarse)").matches) {
       useComposerStateStore.setState({ pendingFocusSessionId: selectedSessionId });
     }
@@ -1280,7 +1284,7 @@ export function SessionRoute() {
   }, [selectedSessionId, selectedWorkspaceId, workspaceSessionGroups]);
 
   const workspaceConnectionStateById: Record<string, WorkspaceConnectionState> = workspaceConnectionOverrides;
-  useSessionHistoryRuntimeOwners(workspaces.flatMap((workspace) => {
+  const conversationRuntimes = workspaces.flatMap((workspace) => {
     if (connectionPending) return [];
     const connection = workspaceConnectionStateById[workspace.id];
     const runtime = resolveWorkbenchPaneEndpoint({
@@ -1291,10 +1295,16 @@ export function SessionRoute() {
       connectionError: connection?.status === "error" ? connection.message : errorsByWorkspaceId[workspace.id]?.trim(),
     });
     if (runtime.status === "unavailable") return [];
-    return [{ owner: sessionHistoryRuntimeOwner({ draftScope: sessionDraftScope,
-      opencodeBaseUrl: runtime.endpoint.opencodeBaseUrl, runtimeWorkspaceId: runtime.endpoint.workspaceId }),
-      authToken: runtime.endpoint.token }];
-  }));
+    return [{ opencodeBaseUrl: runtime.endpoint.opencodeBaseUrl, runtimeWorkspaceId: runtime.endpoint.workspaceId,
+      token: runtime.endpoint.token, sessions: sessionsByWorkspaceId[workspace.id] ?? NO_ROUTE_SESSIONS }];
+  });
+  useSessionHistoryRuntimeOwners(conversationRuntimes.map(({ opencodeBaseUrl, runtimeWorkspaceId, token }) => ({
+    owner: sessionHistoryRuntimeOwner({ draftScope: sessionDraftScope, opencodeBaseUrl, runtimeWorkspaceId }), authToken: token,
+  })));
+  const preloadRecentChats = useDesktopFeature("preloadRecentChats");
+  useWarmRecentConversations({
+    enabled: preloadRecentChats && !loading && !cloudEngine, draftScope: sessionDraftScope, runtimes: conversationRuntimes,
+  });
 
   const mcpConnectedCount = useMcpConnectedCount(opencodeClient, selectedWorkspaceRoot,
     (statuses) => noteActivationConnectionStatuses(opencodeBaseUrl, statuses));
@@ -4846,7 +4856,7 @@ export function SessionRoute() {
         : automationsRouteActive ? setAutomationsHeaderActionsTarget
         : undefined}
       extensionsActive={extensionsMainOpen}
-      onAccessibleTargetsChange={setPaletteAccessibleTargets}
+      onAccessibleTargetsChange={updatePaletteAccessibleTargets}
     />
     </CloudEngineCatalogContext.Provider>
     </CloudFileRenderer.Provider>
