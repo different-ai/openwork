@@ -64,6 +64,16 @@ Commands run in the foreground for up to 120 seconds. The result includes the ex
 
 ## What you should see
 
+In this Desktop test, the owner chose **Build box** in an existing chat. The host ran `uname -s && cat build.txt | tee receipt.txt` only after approval. The chat showed `Darwin` and the host's unique build ID. Switching back to **Travel MacBook** let the owner write a different local receipt. The test used a real CLI and Desktop on one Mac, with separate working directories and a disposable self-hosted Den.
+
+| Pick the host | Check the command |
+| --- | --- |
+| ![Build box appears as Native shell](native-picker.png) | ![Approval names Build box and shows the pipeline](native-approval.png) |
+
+![Release checks back on Travel MacBook, with both results](native-return.png)
+
+### Interactive terminal
+
 | Before enabling terminals | After the owner starts sharing |
 | --- | --- |
 | ![Devices without a terminal section](before.png) | ![Devices lists Studio Mac with an Open terminal button](devices.png) |

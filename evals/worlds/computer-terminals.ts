@@ -73,6 +73,10 @@ function startCli(spawn: SpawnPty, resources: AsyncDisposableStack, home: string
 type CliTerminal = ReturnType<typeof startCli>;
 
 export async function computerTerminalsWorld(seed: Seed) {
+  return terminalWorkshop(seed, false);
+}
+
+export async function terminalWorkshop(seed: Seed, web: boolean) {
   if (process.platform !== "darwin" && process.platform !== "linux") {
     throw new SkipError("a macOS or Linux host for the shell continuity witness");
   }
@@ -84,7 +88,7 @@ export async function computerTerminalsWorld(seed: Seed) {
   }
   const { spawn } = requireDesktop("node-pty") as { spawn: SpawnPty };
   const den = await seed.den({
-    web: false,
+    web,
     env: { DEN_DEPLOYMENT: "self_hosted", DEN_FEATURE_COMPUTERS: "true", DEN_FEATURE_COMPUTER_TERMINALS: undefined },
     org: { name: "Terminal Workshop", members: { teammate: { name: "Workshop teammate" } } },
   });
@@ -128,7 +132,11 @@ export async function computerTerminalsWorld(seed: Seed) {
       return code;
     }
     return {
-      platform: process.platform,
+      den, hostHome, platform: process.platform,
+      async nameDesktop(id: string, label: string) {
+        const result = await request(admin, `/v1/remote-devices/${id}`, "PATCH", { label });
+        if (!result.response.ok) throw new Error(`Could not name the source desktop: HTTP ${result.response.status}`);
+      },
       async terminalList(who: "owner" | "teammate" = "owner") {
         const { response, body } = await request(who === "owner" ? admin : teammate, route);
         const failure = errorSchema.safeParse(body);
@@ -157,6 +165,7 @@ export async function computerTerminalsWorld(seed: Seed) {
         return { status: response.status, rules: rules.data?.rules };
       },
       share: () => startCli(spawn, resources, hostHome, ["join", "--name", terminalTarget]),
+      shareForChat: (source: string) => startCli(spawn, resources, hostHome, ["join", "--name", terminalTarget, "--from", source]),
       viewer: (computerId: string) => startCli(spawn, resources, viewerHome, ["terminal", computerId]),
       codeShown: (host: CliTerminal) => host.match(accessCode) !== undefined,
       enterCode: (viewer: CliTerminal, host: CliTerminal) => viewer.type(`${issuedCode(host)}\r`),
