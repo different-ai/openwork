@@ -1,6 +1,7 @@
 import { GATEWAY_EARLY_BUDGET_HEADER, PROVIDER_BUDGET_ERROR_CODE, PROVIDER_BUDGET_ERROR_MESSAGE, vertexScopeSetting } from "@openwork/types/den/inference"
 import { applyFederatedAttribution } from "./credentials/federated-attribution.js"
 import { requestOutcome } from "./request-outcome.js"
+import { createGatewayAdmission, type GatewayAdmissionPolicy } from "./admission.js"
 import { isDeepStrictEqual } from "node:util"
 import { normalizeBedrockGuardrailResponse } from "@openwork-ee/gateway-protocols"
 import { applyBedrockGuardrail, hasBedrockGuardrail, hasClientBedrockGuardrail } from "@openwork-ee/gateway-upstreams"
@@ -79,6 +80,8 @@ const loadTrueFoundryEnforcementFromPrimary: LoadTrueFoundryEnforcement = async 
 export type ContentEncodingConsistentFetch = typeof fetch
 
 export type GatewayDependencies = {
+  /** Trusted operator policies, snapshotted when this router is registered. */
+  admissionPolicies?: readonly GatewayAdmissionPolicy[]
   modelProgramGrants: ReadonlySet<string>
   modelProgramPublicKey?: string
   bedrockGuardrailsEnabled: (organizationId: string) => Promise<boolean>
@@ -921,6 +924,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     responseHeartbeatMs: input.responseHeartbeatMs,
     relayKeepaliveMs: input.relayKeepaliveMs,
   }
+  const admission = createGatewayAdmission(input.admissionPolicies)
 
   async function handleGatewayRequest(c: Context<GatewayEnv>, target?: ModelRouteTarget) {
     const identity = c.get("inference")
@@ -1158,6 +1162,31 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       )
     }
 
+    const checkAdmission = admission && (async (signal: AbortSignal, retry: boolean) => {
+      const refusal = await admission({
+        organizationId: identity.organizationId,
+        orgMembershipId: identity.orgMembershipId,
+        gatewayProviderId: provider.id,
+        providerId: provider.provider_id,
+        modelId: selection.upstreamModel,
+        accessGrantId: selection.row.grant.id,
+        protocol: resolved.protocol,
+        stream: prepared.stream,
+        retry,
+      }, signal)
+      if (retry) signal.throwIfAborted()
+      else if (signal.aborted) return cancelBeforeDispatch()
+      if (!refusal) return null
+      if (!retry) startRecorder({ protocol: resolved.protocol, url: prepared.url, requestedModel: prepared.requestedModel, stream: prepared.stream })
+      const response = gatewayError(403, refusal.code, refusal.message, { source: "openwork_gateway" })
+      response.headers.set("x-openwork-error-code", refusal.code)
+      return reject(response, refusal.code, refusal.message)
+    })
+    if (checkAdmission) {
+      const refusal = await checkAdmission(request.signal, false)
+      if (refusal) return refusal
+    }
+
     const credential = await resolveUpstreamCredential({
       provider,
       vertexAiScope,
@@ -1316,19 +1345,24 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     if (usageRejection) return reject(usageRejection, usageRejection.headers.get("x-openwork-error-code") ?? "openwork_gateway_accounting_unavailable", "Gateway usage admission rejected")
     if (request.signal.aborted) return cancelBeforeDispatch()
 
-    if (entraMode) {
-      const currentProvider = await dependencies.loadGatewayProvider({ inferenceProviderId, organizationId: identity.organizationId, consistency: "primary" })
-      if (!currentProvider || !isDeepStrictEqual(provider, currentProvider)) {
-        return reject(gatewayError(503, "provider_configuration_changed", "The inference provider changed before dispatch. Retry the same selection."), "credential_changed", "Gateway provider changed")
+    const recheckAccess = async () => {
+      if (entraMode) {
+        const currentProvider = await dependencies.loadGatewayProvider({ inferenceProviderId, organizationId: identity.organizationId, consistency: "primary" })
+        if (!currentProvider || !isDeepStrictEqual(provider, currentProvider)) {
+          return reject(gatewayError(503, "provider_configuration_changed", "The inference provider changed before dispatch. Retry the same selection."), "credential_changed", "Gateway provider changed")
+        }
       }
+      const currentSelection = selectGatewayGrant(await dependencies.loadGatewayAccess(scope, profile ? "primary" : consistency), prepared.requestedModel, selection.row.grant.id)
+      if (currentSelection.kind !== "selected" || !sameGatewaySelection(selection, currentSelection.selection)) {
+        return reject(gatewayError(403, "gateway_selection_revoked", "The selected Gateway access is no longer available."), "gateway_selection_revoked", "Gateway selection revoked")
+      }
+      if (!await credential.isCurrent()) {
+        return reject(gatewayError(503, "provider_credential_retry", "The selected credential changed before dispatch. Retry the same selection."), "credential_changed", "Gateway credential changed")
+      }
+      return null
     }
-    const currentSelection = selectGatewayGrant(await dependencies.loadGatewayAccess(scope, profile ? "primary" : consistency), prepared.requestedModel, selection.row.grant.id)
-    if (currentSelection.kind !== "selected" || !sameGatewaySelection(selection, currentSelection.selection)) {
-      return reject(gatewayError(403, "gateway_selection_revoked", "The selected Gateway access is no longer available."), "gateway_selection_revoked", "Gateway selection revoked")
-    }
-    if (!await credential.isCurrent()) {
-      return reject(gatewayError(503, "provider_credential_retry", "The selected credential changed before dispatch. Retry the same selection."), "credential_changed", "Gateway credential changed")
-    }
+    const accessError = await recheckAccess()
+    if (accessError) return accessError
 
     const lifetime = upstreamLifetime(request.signal, env.upstreamTimeoutMs)
     let committedEarly = false
@@ -1351,6 +1385,13 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
           }
           const rejection = rejectedOutputCap(upstream.status, new TextDecoder().decode(refusal), requestedCap)
           if (rejection && relaxOutputCap(prepared.json, resolved.protocol, rejection.limit)) {
+            if (checkAdmission) {
+              const denied = await checkAdmission(lifetime.signal, true) ?? await recheckAccess()
+              if (denied) {
+                lifetime.dispose()
+                return denied
+              }
+            }
             if (rejection.limit !== null && outputLimitKey) learnedOutputLimits.learn(outputLimitKey, rejection.limit, dependencies.now().getTime())
             gatewayLog.info("provider refused the output cap, retrying", {
               request_id: openworkRequestId,
