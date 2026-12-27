@@ -1,29 +1,20 @@
 import { createGatewayModelAlias } from "@openwork-ee/gateway-catalog"
 import { AUTO_ROUTER_THINKING_LEVELS, type AutoRouterThinkingLevel } from "@openwork/types/den/auto-router"
 import { claudeCodeModelName, matchCursorModel, parseClaudeCodeModelName } from "@openwork/types/den/gateway-cursor"
-import { forwardedHeaders, maxOutputTokens, translateResponse, type AutoTarget } from "./auto-router/handler.js"
+import { forwardedHeaders, maxOutputTokens, translateResponse } from "./auto-router/handler.js"
 import { isJsonObject, type JsonObject, chatToolCallIds, chatErrorToMessages, chatStreamToMessages, chatToMessages, estimateMessagesTokens, messagesReasoningEffort, messagesToChat } from "@openwork-ee/gateway-protocols"
-import type { ReasoningStore } from "@openwork-ee/gateway-protocols"
-import { cursorModels, type CursorModel } from "./cursor.js"
+import { cursorModels, type CursorDependencies, type CursorModel } from "./cursor.js"
 import type { GatewayContext } from "./middleware/gateway-auth.js"
 import type { ProtocolFamily } from "@openwork-ee/gateway-upstreams"
-import type { GatewayMemberAccessRow } from "./provider-access.js"
-import type { ProviderCatalog } from "@openwork-ee/gateway-catalog"
 import { hasNoTransformCacheControl, isEventStreamContentType, isIdentityContentEncoding, isJsonContentType, readBoundedBody, responseTransformationRejection, rewrittenResponseHeaders } from "./relay.js"
-import { resolveSmartRouter, type SmartToolDependencies, type SmartToolRouter } from "./smart-tools.js"
+import { resolveSmartRouter, type SmartToolRouter } from "./smart-tools.js"
 
 export const claudeCodePathPrefix = "/api/v1/claude-code"
 export const claudeCodeModelsPath = `${claudeCodePathPrefix}/v1/models`
 export const claudeCodeMessagesPath = `${claudeCodePathPrefix}/v1/messages`
 export const claudeCodeCountTokensPath = `${claudeCodePathPrefix}/v1/messages/count_tokens`
 
-export type ClaudeCodeDependencies = {
-  loadMemberGatewayAccess: (identity: GatewayContext) => Promise<GatewayMemberAccessRow[]>
-  catalog: ProviderCatalog
-  reasoningStore: ReasoningStore
-  forward: (target: AutoTarget) => Promise<Response>
-  smart?: SmartToolDependencies
-}
+export type ClaudeCodeDependencies = CursorDependencies
 
 const MESSAGES_FAMILIES: ReadonlySet<ProtocolFamily> = new Set(["anthropic", "google_vertex_anthropic", "microsoft_foundry"])
 
@@ -153,7 +144,7 @@ export async function handleClaudeCodeMessages(input: {
     const answer = await dependencies.smart.route({ request, body: messagesToChat(body), routerId: smart.routerId })
     return asMessages(answer, typeof body.model === "string" ? body.model : "smart")
   }
-  const models = cursorModels(await dependencies.loadMemberGatewayAccess(identity), dependencies.catalog)
+  const models = cursorModels(await dependencies.loadMemberGatewayAccess(identity), dependencies.catalog, dependencies.resolveTranslator)
   const resolved = resolveModel(body.model, models, smart.kind === "unavailable" ? smart.error : undefined)
   if ("error" in resolved) return asMessagesError(resolved.error)
   const { model } = resolved
@@ -165,6 +156,7 @@ export async function handleClaudeCodeMessages(input: {
   if (MESSAGES_FAMILIES.has(model.family)) {
     const response = await dependencies.forward({
       inferenceProviderId: model.row.provider.id,
+      family: model.family,
       request: new Request(request.url, {
         method: "POST",
         headers: forwardedHeaders(request, messagesHeaders(request)),
@@ -192,6 +184,7 @@ export async function handleClaudeCodeMessages(input: {
   })
   const response = await dependencies.forward({
     inferenceProviderId: model.row.provider.id,
+    family: model.family,
     request: new Request(request.url, {
       method: "POST",
       headers: forwardedHeaders(request, translated.headers),

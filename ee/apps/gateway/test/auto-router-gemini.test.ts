@@ -3,14 +3,14 @@ import { test } from "node:test"
 import { createProviderCatalog } from "@openwork-ee/gateway-catalog"
 import { createMemoryReasoningStore, type JsonObject } from "@openwork-ee/gateway-protocols"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
-import { handleAutoRequest, type AutoTarget } from "../src/auto-router/handler.js"
+import { createGatewayTranslatorRegistry, handleAutoRequest, type AutoTarget, type ResolveGatewayTranslator } from "../src/auto-router/handler.js"
 
+const providerId = createDenTypeId("inferenceProvider")
 const user = { role: "user", content: "Explain the result." }
 const assistant = { role: "assistant", content: "The first step is" }
 const call = { role: "assistant", content: "Checking.", tool_calls: [{ id: "a", type: "function", function: { name: "read", arguments: "{}" } }] }
 
-function route(messages: JsonObject[], forward: (target: AutoTarget) => Promise<Response>, stream = false) {
-  const providerId = createDenTypeId("inferenceProvider")
+function route(messages: JsonObject[], forward: (target: AutoTarget) => Promise<Response>, stream = false, resolveTranslator?: ResolveGatewayTranslator) {
   const groupId = createDenTypeId("gatewayModelGroup")
   const setId = createDenTypeId("gatewayCredentialSet")
   const model = "gemini-4-neon"
@@ -25,12 +25,13 @@ function route(messages: JsonObject[], forward: (target: AutoTarget) => Promise<
     },
     dependencies: {
       routingConfigured: true,
+      resolveTranslator,
       catalog: createProviderCatalog({ "google-vertex": { id: "google-vertex", name: "Vertex", npm: "@ai-sdk/google-vertex", env: [] } }),
       loadConfig: async () => ({ id: "smart", name: "Smart", models: [{ id: "one", providerId, modelId: model, tasks: ["Writing"] }] }),
       loadMemberGatewayAccess: async () => [{
         provider: { id: providerId, provider_id: "google-vertex", name: "Vertex", litellmKeySource: null },
         grant: { id: createDenTypeId("inferenceProviderAccess"), gateway_provider_id: providerId, model_group_id: groupId, credential_set_id: setId, audience_key: "organization", org_membership_id: null, team_id: null, created_at: now },
-        group: { id: groupId, gateway_provider_id: providerId, name: "Models", description: null, status: "active", created_at: now, updated_at: now },
+        group: { id: groupId, gateway_provider_id: providerId, name: "Models", description: null, profile: null, status: "active", created_at: now, updated_at: now },
         credentialSet: { id: setId, gateway_provider_id: providerId, created_by_org_membership_id: null, name: "Vertex", credential_mode: "org", oauth_client_id: null, oauth_client_secret: null, oauth_tenant_id: null, aws_sso: null, status: "active", created_at: now, updated_at: now },
         model: { id: createDenTypeId("inferenceProviderModel"), gateway_provider_id: providerId, model_id: model, name: model, created_at: now, model_config: { id: model, name: model, reasoning_options: [{ type: "effort", values: ["medium"] }] } },
       }],
@@ -40,6 +41,32 @@ function route(messages: JsonObject[], forward: (target: AutoTarget) => Promise<
     },
   })
 }
+
+test("Smart uses the saved Vertex provider's translator and keeps its authorized alias and continuation", async () => {
+  const resolveTranslator = createGatewayTranslatorRegistry([{
+    version: 1,
+    inferenceProviderId: providerId,
+    family: "google_vertex",
+    extend: (original) => ({
+      ...original,
+      toUpstream(input) {
+        return original.toUpstream({ ...input, body: { ...input.body, temperature: 0.35 } })
+      },
+    }),
+  }])
+  const response = await route([user, assistant], async (target) => {
+    assert.equal(target.inferenceProviderId, providerId)
+    assert.equal(target.protocol, "google_generate_content")
+    assert.match(target.model, /^gwm_/)
+    assert.equal(target.rest, `models/${target.model}:generateContent`)
+    const { generationConfig, contents } = await target.request.json()
+    assert.equal(generationConfig.temperature, 0.35)
+    assert.match(contents.at(-1).parts[0].text, /continue/i)
+    return Response.json({ candidates: [{ content: { role: "model", parts: [{ text: "done" }] } }] })
+  }, false, resolveTranslator)
+  assert.equal(response.status, 200)
+  assert.equal((await response.json()).choices[0].message.content, "done")
+})
 
 for (const stream of [false, true]) {
   test(`Smart keeps partial assistant text and ends Vertex requests with a continuation (stream=${stream})`, async () => {

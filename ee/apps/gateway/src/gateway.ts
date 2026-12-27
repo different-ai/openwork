@@ -45,11 +45,11 @@ import type { ParsedUsage, UsageParser, ReasoningStore } from "@openwork-ee/gate
 import { autoRouterIdFromModel } from "@openwork/types/den/auto-router"
 import type { FundedModelGuard } from "./funded-model-access.js"
 import { loadAutoRouterConfigFromDb, loadMemberAutoRoutersFromDb, type LoadAutoRouterConfig, type LoadMemberAutoRouters } from "./auto-router/config.js"
-import { handleAutoRequest, type AutoRouterDependencies } from "./auto-router/handler.js"
+import { createGatewayTranslatorRegistry, handleAutoRequest, type AutoRouterDependencies, type GatewayTranslatorBindingV1 } from "./auto-router/handler.js"
 import { smartToolRouters, type SmartToolDependencies } from "./smart-tools.js"
 import { createJevClient, type AskJev } from "./auto-router/jev.js"
 import { createDbReasoningStore } from "./auto-router/reasoning-store.js"
-import { cursorApiPaths, cursorModels, cursorModelsPath, cursorPathPrefix, handleCursorChat, listCursorModels, type CursorApi } from "./cursor.js"
+import { cursorApiPaths, cursorModels, cursorModelsPath, cursorPathPrefix, handleCursorChat, listCursorModels, type CursorApi, type CursorDependencies } from "./cursor.js"
 import { codexModelsPath, codexPathPrefix, codexResponsesPath, handleCodexResponses, listCodexModels } from "./codex.js"
 import { claudeCodeCountTokens, claudeCodeCountTokensPath, claudeCodeError, claudeCodeMessagesPath, claudeCodeModelsPath, claudeCodePathPrefix, handleClaudeCodeMessages, listClaudeCodeModels } from "./claude-code.js"
 
@@ -101,6 +101,7 @@ export type GatewayDependencies = {
   mintGcpAccessToken: MintGcpAccessToken
   mintAwsRoleCredentials: MintAwsRoleCredentials
   catalog: ProviderCatalog
+  translatorBindings?: readonly GatewayTranslatorBindingV1[]
   now: () => Date
   loadAutoRouterConfig: LoadAutoRouterConfig
   loadMemberAutoRouters: LoadMemberAutoRouters
@@ -815,6 +816,7 @@ export const gatewayModelEndpoints = {
 
 type ModelRouteTarget = {
   inferenceProviderId: string
+  family?: ProtocolFamily
   request: Request
   model: string
   rest: string
@@ -887,6 +889,7 @@ function restOfPath(pathname: string, inferenceProviderId: string) {
 }
 
 export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRouteDependencies) {
+  const resolveTranslator = createGatewayTranslatorRegistry(input.translatorBindings)
   const learnedOutputLimits = createLearnedOutputLimits()
   const dependencies: GatewayDependencies = {
     modelProgramGrants: input.modelProgramGrants ?? env.modelProgramGrants,
@@ -1057,7 +1060,11 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       )
     }
 
-    if (target && resolved.protocol !== target.protocol) {
+    if (target?.family && target.family !== resolved.family) {
+      startRecorder({ protocol: resolved.protocol, url: resolved.url, requestedModel: target.model, stream: false })
+      return reject(gatewayError(503, "provider_configuration_changed", "The inference provider changed. Retry the same selection."), "provider_configuration_changed", "Gateway provider family changed before dispatch")
+    }
+    if (target && (resolved.protocol === "passthrough" || resolved.protocol !== target.protocol)) {
       startRecorder({ protocol: resolved.protocol, url: resolved.url, requestedModel: target.model, stream: false })
       return reject(
         gatewayError(400, "unsupported_model_endpoint", `This model's provider does not accept ${method} ${c.req.path}. Call it through ${gatewayPathPrefix}/${provider.id}/ with its native API.`, { provider_id: provider.id }),
@@ -1080,6 +1087,10 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     if ("error" in prepared) {
       startRecorder({ protocol: resolved.protocol, url: resolved.url, requestedModel: prepared.requestedModel, stream: prepared.stream })
       return reject(prepared.error, prepared.errorCode, "Unsupported or invalid gateway request")
+    }
+    if (target?.family && prepared.requestedModel !== target.model) {
+      startRecorder({ protocol: resolved.protocol, url: resolved.url, requestedModel: target.model, stream: prepared.stream })
+      return reject(gatewayError(400, "conflicting_model_selection", "The request must use the selected Gateway model."), "conflicting_model_selection", "Gateway model selection changed during translation")
     }
     if (process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID) {
       const { permitsRestrictedUpstream } = await import("@openwork/types/den/managed-models-policy")
@@ -1612,6 +1623,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       loadConfig: dependencies.loadAutoRouterConfig,
       loadMemberGatewayAccess: dependencies.loadMemberGatewayAccess,
       catalog: dependencies.catalog,
+      resolveTranslator,
       askJev: dependencies.askJev,
       reasoningStore: dependencies.autoRouterReasoning,
       routingConfigured: dependencies.autoRouterRoutingConfigured,
@@ -1627,9 +1639,28 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
   function smartTools(c: Context<GatewayEnv>, identity: GatewayContext): SmartToolDependencies {
     return {
       routingConfigured: dependencies.autoRouterRoutingConfigured,
+      resolveTranslator,
       loadMemberAutoRouters: dependencies.loadMemberAutoRouters,
       route: ({ request, body, routerId }) => handleAutoRequest({ request, body, routerId, identity, dependencies: autoDependencies(c, identity) }),
     }
+  }
+
+  function toolDependencies(c: Context<GatewayEnv>, identity: GatewayContext): CursorDependencies {
+    return {
+      loadMemberGatewayAccess: dependencies.loadMemberGatewayAccess,
+      catalog: dependencies.catalog,
+      resolveTranslator,
+      reasoningStore: dependencies.autoRouterReasoning,
+      forward: (target) => handleGatewayRequest(c, target),
+      smart: smartTools(c, identity),
+    }
+  }
+
+  async function toolModels(c: Context<GatewayEnv>, identity: GatewayContext) {
+    const rows = await dependencies.loadMemberGatewayAccess(identity)
+    const models = cursorModels(rows, dependencies.catalog, resolveTranslator)
+    const routers = await smartToolRouters(identity, rows, dependencies.catalog, smartTools(c, identity))
+    return { models, routers }
   }
 
   api.get(gatewayModelsPath, async (c, next) => {
@@ -1644,8 +1675,8 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     const identity = c.get("inference")
     if (identity.kind !== "gateway") return gatewayError(401, "invalid_api_key", "An OpenWork Gateway key is required.")
     c.header("cache-control", "no-store")
-    const rows = await dependencies.loadMemberGatewayAccess(identity)
-    return c.json(listCursorModels(cursorModels(rows, dependencies.catalog), await smartToolRouters(identity, rows, dependencies.catalog, smartTools(c, identity))))
+    const { models, routers } = await toolModels(c, identity)
+    return c.json(listCursorModels(models, routers))
   })
   const cursorChat = async (c: Context<GatewayEnv>, api: CursorApi) => {
     const identity = c.get("inference")
@@ -1667,13 +1698,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       body,
       api,
       identity,
-      dependencies: {
-        loadMemberGatewayAccess: dependencies.loadMemberGatewayAccess,
-        catalog: dependencies.catalog,
-        reasoningStore: dependencies.autoRouterReasoning,
-        forward: (target) => handleGatewayRequest(c, target),
-        smart: smartTools(c, identity),
-      },
+      dependencies: toolDependencies(c, identity),
     }))
   }
   for (const [path, cursorApi] of Object.entries(cursorApiPaths)) api.post(path, (c) => cursorChat(c, cursorApi))
@@ -1682,8 +1707,8 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     const identity = c.get("inference")
     if (identity.kind !== "gateway") return claudeCodeError(401, "authentication_error", "An OpenWork Gateway key is required.")
     c.header("cache-control", "no-store")
-    const rows = await dependencies.loadMemberGatewayAccess(identity)
-    return c.json(listClaudeCodeModels(cursorModels(rows, dependencies.catalog), await smartToolRouters(identity, rows, dependencies.catalog, smartTools(c, identity))))
+    const { models, routers } = await toolModels(c, identity)
+    return c.json(listClaudeCodeModels(models, routers))
   })
   const claudeCodeBody = async (c: Context<GatewayEnv>): Promise<JsonObject | Response> => {
     try {
@@ -1713,13 +1738,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       request: c.req.raw,
       body,
       identity,
-      dependencies: {
-        loadMemberGatewayAccess: dependencies.loadMemberGatewayAccess,
-        catalog: dependencies.catalog,
-        reasoningStore: dependencies.autoRouterReasoning,
-        forward: (target) => handleGatewayRequest(c, target),
-        smart: smartTools(c, identity),
-      },
+      dependencies: toolDependencies(c, identity),
     }))
   })
   api.all(`${claudeCodePathPrefix}/*`, (c) => claudeCodeError(404, "not_found_error", `Unsupported Claude Code route: ${c.req.method} ${c.req.path}.`))
@@ -1727,8 +1746,8 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     const identity = c.get("inference")
     if (identity.kind !== "gateway") return gatewayError(401, "invalid_api_key", "An OpenWork Gateway key is required.")
     c.header("cache-control", "no-store")
-    const rows = await dependencies.loadMemberGatewayAccess(identity)
-    return c.json(listCodexModels(cursorModels(rows, dependencies.catalog), await smartToolRouters(identity, rows, dependencies.catalog, smartTools(c, identity))))
+    const { models, routers } = await toolModels(c, identity)
+    return c.json(listCodexModels(models, routers))
   })
   api.post(codexResponsesPath, async (c) => {
     const identity = c.get("inference")
@@ -1749,13 +1768,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       request: c.req.raw,
       body,
       identity,
-      dependencies: {
-        loadMemberGatewayAccess: dependencies.loadMemberGatewayAccess,
-        catalog: dependencies.catalog,
-        reasoningStore: dependencies.autoRouterReasoning,
-        forward: (target) => handleGatewayRequest(c, target),
-        smart: smartTools(c, identity),
-      },
+      dependencies: toolDependencies(c, identity),
     }))
   })
   api.all(`${codexPathPrefix}/*`, (c) => gatewayError(404, "not_found", `Unsupported Codex route: ${c.req.method} ${c.req.path}.`))

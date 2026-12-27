@@ -2,7 +2,7 @@ import { createGatewayModelAlias } from "@openwork-ee/gateway-catalog"
 import { AUTO_ROUTER_THINKING_LEVELS, autoRouterThinkingLevels, type AutoRouterThinkingLevel } from "@openwork/types/den/auto-router"
 import { cursorModelName, matchCursorModel, parseCursorModelName } from "@openwork/types/den/gateway-cursor"
 import {
-  accessPriority, forwardedHeaders, maxOutputTokens, translateResponse, translatorFor, type AutoTarget,
+  accessPriority, defaultGatewayTranslator, forwardedHeaders, maxOutputTokens, translateResponse, type AutoTarget, type ResolveGatewayTranslator,
 } from "./auto-router/handler.js"
 import { isJsonObject, type JsonObject, chatToolCallIds, type AutoTranslator, chatStreamToResponses, chatToResponses, responsesReasoningEffort, responsesToChat, type ResponsesToolNames } from "@openwork-ee/gateway-protocols"
 import type { ReasoningStore } from "@openwork-ee/gateway-protocols"
@@ -24,6 +24,7 @@ export type CursorApi = "chat" | "responses"
 export type CursorDependencies = {
   loadMemberGatewayAccess: (identity: GatewayContext) => Promise<GatewayMemberAccessRow[]>
   catalog: ProviderCatalog
+  resolveTranslator?: ResolveGatewayTranslator
   reasoningStore: ReasoningStore
   forward: (target: AutoTarget) => Promise<Response>
   smart?: SmartToolDependencies
@@ -38,7 +39,11 @@ export type CursorModel = {
   thinkingLevels: AutoRouterThinkingLevel[]
 }
 
-export function cursorModels(rows: GatewayMemberAccessRow[], catalog: ProviderCatalog): CursorModel[] {
+export function cursorModels(
+  rows: GatewayMemberAccessRow[],
+  catalog: ProviderCatalog,
+  resolveTranslator: ResolveGatewayTranslator = defaultGatewayTranslator,
+): CursorModel[] {
   const best = new Map<string, GatewayMemberAccessRow>()
   for (const row of rows) {
     if (row.group.profile != null || !row.model || row.model.gateway_provider_id !== row.provider.id) continue
@@ -51,7 +56,7 @@ export function cursorModels(rows: GatewayMemberAccessRow[], catalog: ProviderCa
     if (!row.model) continue
     const catalogProvider = catalog.getCatalogProvider(row.provider.provider_id)
     const family = classifyProtocolFamily(catalogProvider)
-    const translator = family ? translatorFor(family, catalogProvider?.npm ?? null) : null
+    const translator = family ? resolveTranslator(row.provider.id, family, catalogProvider?.npm ?? null) : null
     if (!family || !translator) continue
     models.push({
       modelId: row.model.id,
@@ -180,6 +185,7 @@ export async function sendTranslatedChat(input: {
   })
   const response = await dependencies.forward({
     inferenceProviderId: row.provider.id,
+    family: model.family,
     request: new Request(request.url, {
       method: "POST",
       headers: forwardedHeaders(request, translated.headers),
@@ -217,7 +223,7 @@ export async function handleCursorChat(input: {
   if (!parsed) {
     return cursorError(400, "invalid_cursor_model", "model must be an OpenWork model name for Cursor, such as openwork/claude-opus-5.5-k3f9. Copy it from Set up Cursor in your OpenWork Library.")
   }
-  const models = cursorModels(await dependencies.loadMemberGatewayAccess(identity), dependencies.catalog)
+  const models = cursorModels(await dependencies.loadMemberGatewayAccess(identity), dependencies.catalog, dependencies.resolveTranslator)
   const match = matchCursorModel(parsed, models)
   if (match.kind === "ambiguous") {
     return cursorError(400, "ambiguous_cursor_model", `More than one of your models matches ${String(requested)}. Copy the name again from Set up Cursor in your OpenWork Library.`)
