@@ -17,6 +17,7 @@ export type ModelPrice = {
 type ResolvedModel = { kind: "target"; id: string; price: ModelPrice | null } | { kind: "echo" } | { kind: "unverified" }
 
 export type PricingCatalog = {
+  operatorRevision?: string
   kind?: "virtual_route"
   getModelPrice(providerId: string, modelId: string, responseModel?: string | null, resolvedModel?: string | null): ModelPrice | null
   resolveUpstreamModel?(model: string): ResolvedModel
@@ -239,7 +240,7 @@ export function estimateCostMicroUsd(input: CostEstimateInput, catalog: PricingC
   if (!basePrice) return null
   if (input.inputTokens === null || input.outputTokens === null
     || Object.values(input).some((value) => typeof value === "number" && (!Number.isFinite(value) || value < 0))) return null
-  if (basePrice.source === "provider_manifest" && [input.inputTokens, input.outputTokens, input.cacheReadTokens, input.cacheWriteTokens, input.reasoningTokens]
+  if ((basePrice.source === "provider_manifest" || catalog.operatorRevision) && [input.inputTokens, input.outputTokens, input.cacheReadTokens, input.cacheWriteTokens, input.reasoningTokens]
     .some((count) => count !== null && (!Number.isSafeInteger(count) || count > TRUEFOUNDRY_MAX_TOKEN_COUNTER))) return null
   const disjointCache = input.protocol === "anthropic_messages" || input.protocol === "bedrock_converse"
     || (!input.protocol && (input.providerId === "anthropic" || input.providerId === "amazon-bedrock" || input.providerId === "google-vertex-anthropic" || input.providerId === "microsoft-foundry"))

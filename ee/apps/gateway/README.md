@@ -89,6 +89,41 @@ registration. A family mismatch or a factory that throws or returns an incomplet
 translator makes that provider unavailable for translation. Omit the binding and
 restart to restore the built-in translator.
 
+### Rates for an unpriced custom or LiteLLM model
+
+An operator can supply a missing rate in `src/mods` or inject `priceBindings`
+at router registration. This example uses illustrative rates in USD per
+million tokens. Use IDs from the authorized organization and saved provider.
+
+```ts
+import { defineExtension } from "./kit.js"
+
+export default defineExtension({
+  id: "local-prices",
+  version: 1,
+  contributes: {
+    "gateway.price": [{
+      version: 1, revision: "rates-1",
+      organizationId, inferenceProviderId,
+      providerId: "openwork-custom", modelId: "private-chat",
+      usdPerMillion: { input: 3, output: 10 },
+    }],
+  },
+})
+```
+
+The match includes all four IDs. Input and output must be positive.
+Optional `cache_read` and `cache_write` fall back to the input rate.
+The binding only fills an absent `cost` field. Repair partial saved rates
+in the catalog. A rate cannot add a model or grant access. The request
+uses the same price for preflight and the final estimate. When that
+estimate is used, request metadata records `operator_price_revision`.
+Reported costs take precedence. Missing usage stays unknown.
+
+This does not change provider invoices, the desktop quote, managed models
+or TrueFoundry pricing. Remove the binding and restart to return to the saved
+catalog. An unpriced call may then be refused under usage limits.
+
 ## Bedrock guardrails
 
 Bedrock guardrails are standard on Cloud and on by default on self-hosted deployments.

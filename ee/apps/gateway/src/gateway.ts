@@ -13,7 +13,8 @@ import { isDenTypeId } from "@openwork-ee/utils/typeid"
 import { validateInferenceUrl, createGcpServiceAccountTokenMinter, createAwsSsoRoleCredentialMinter, isAllowedRequestHeader, parseBedrockModelPath, parseGoogleModelPath, stripApiVersionPrefix, isAwsFamily, materializeAuth, resolveUpstream, type ResolvedUpstream } from "@openwork-ee/gateway-upstreams"
 import { BEDROCK_MANTLE_DEFAULT_API_PATH, classifyLiteLlmAuthError, parseGatewayModelAlias, isLiteLlmProviderId, liteLlmEntraScope, liteLlmKeySource, liteLlmOidcSettings, liteLlmSpendTrackingEnabled, isTrueFoundryProviderId, trueFoundryTracksUsageCosts, trueFoundryBudgetAuthority, type LiteLlmAuthErrorReason, type LiteLlmKeySource } from "@openwork-ee/gateway-catalog"
 import { isGatewayCustomProviderId } from "@openwork/types/den/gateway-custom-providers"
-import { fixedModelPricing, readModelPrice, trueFoundryRequestPricing, type PricingCatalog } from "./pricing.js"
+import { trueFoundryRequestPricing, type PricingCatalog } from "./pricing.js"
+import { createGatewayPrices, type GatewayPriceBinding } from "./price-bindings.js"
 import { GATEWAY_REQUEST_MODEL_HEADER, GATEWAY_GRANT_HEADER, gatewayModelProfileError, gatewayModelProfileSchema, type GatewayRequestOutcome, type GatewayRequestProtocol } from "@openwork/types/den/gateway"
 import { HEADLESS_SESSION_HEADER, parseHeadlessSessionHeader } from "@openwork/types/den/workbot-usage"
 import type { Context, Hono } from "hono"
@@ -82,6 +83,7 @@ export type ContentEncodingConsistentFetch = typeof fetch
 
 export type GatewayDependencies = {
   admissionPolicies?: readonly GatewayAdmissionPolicy[]
+  priceBindings?: readonly GatewayPriceBinding[]
   modelProgramGrants: ReadonlySet<string>
   modelProgramPublicKey?: string
   bedrockGuardrailsEnabled: (organizationId: string) => Promise<boolean>
@@ -891,6 +893,7 @@ function restOfPath(pathname: string, inferenceProviderId: string) {
 
 export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRouteDependencies) {
   const resolveTranslator = createGatewayTranslatorRegistry(installed.get("gateway.translator", input.translatorBindings))
+  const resolvePrice = createGatewayPrices(installed.get("gateway.price", input.priceBindings))
   const learnedOutputLimits = createLearnedOutputLimits()
   const dependencies: GatewayDependencies = {
     modelProgramGrants: input.modelProgramGrants ?? env.modelProgramGrants,
@@ -1119,7 +1122,10 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     } else if (isLiteLlmProviderId(provider.provider_id) || isGatewayCustomProviderId(provider.provider_id)) {
       spendTracking = !isLiteLlmProviderId(provider.provider_id) || liteLlmSpendTrackingEnabled(selection.row.credentialSet.credential_mode)
       if (selection.upstreamModel) {
-        requestPricing = fixedModelPricing(provider.provider_id, selection.upstreamModel, readModelPrice(selection.row.model?.model_config))
+        requestPricing = resolvePrice({
+          organizationId: identity.organizationId, inferenceProviderId: provider.id,
+          providerId: provider.provider_id, modelId: selection.upstreamModel,
+        }, selection.row.model?.model_config)
       }
     }
     const profile = selection.row.group.profile
@@ -1357,14 +1363,16 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     if (request.signal.aborted) return cancelBeforeDispatch()
 
     const recheckAccess = async () => {
-      if (entraMode) {
+      if (entraMode || requestPricing?.operatorRevision) {
         const currentProvider = await dependencies.loadGatewayProvider({ inferenceProviderId, organizationId: identity.organizationId, consistency: "primary" })
         if (!currentProvider || !isDeepStrictEqual(provider, currentProvider)) {
           return reject(gatewayError(503, "provider_configuration_changed", "The inference provider changed before dispatch. Retry the same selection."), "credential_changed", "Gateway provider changed")
         }
       }
-      const currentSelection = selectGatewayGrant(await dependencies.loadGatewayAccess(scope, profile ? "primary" : consistency), prepared.requestedModel, selection.row.grant.id)
-      if (currentSelection.kind !== "selected" || !sameGatewaySelection(selection, currentSelection.selection)) {
+      const fresh = profile || requestPricing?.operatorRevision ? "primary" : consistency
+      const currentSelection = selectGatewayGrant(await dependencies.loadGatewayAccess(scope, fresh), prepared.requestedModel, selection.row.grant.id)
+      if (currentSelection.kind !== "selected" || !sameGatewaySelection(selection, currentSelection.selection)
+        || (requestPricing?.operatorRevision && !isDeepStrictEqual(selection.row.model?.model_config, currentSelection.selection.row.model?.model_config))) {
         return reject(gatewayError(403, "gateway_selection_revoked", "The selected Gateway access is no longer available."), "gateway_selection_revoked", "Gateway selection revoked")
       }
       if (!await credential.isCurrent()) {
@@ -1396,8 +1404,8 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
           }
           const rejection = rejectedOutputCap(upstream.status, new TextDecoder().decode(refusal), requestedCap)
           if (rejection && relaxOutputCap(prepared.json, resolved.protocol, rejection.limit)) {
-            if (checkAdmission) {
-              const denied = await checkAdmission(lifetime.signal, true) ?? await recheckAccess()
+            if (checkAdmission || requestPricing?.operatorRevision) {
+              const denied = await checkAdmission?.(lifetime.signal, true) ?? await recheckAccess()
               if (denied) {
                 lifetime.dispose()
                 return denied

@@ -371,6 +371,7 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
           ...(verifiedResolvedModel ? { resolved_model: verifiedResolvedModel } : {}),
           ...(resolvedModelUnverified ? { resolved_model_unverified: true } : {}),
           ...(!tracking ? { spend_tracking: "disabled" } : {}),
+          ...(cost !== null && reported === null && pricing.operatorRevision ? { operator_price_revision: pricing.operatorRevision } : {}),
           cost_source: costSource,
           cost_complete: outcome === "ok" && !resolvedModelUnverified && cost !== null && usage?.complete !== false &&
             (reported !== null || typeof usage?.inputTokens === "number" && typeof usage?.outputTokens === "number"),
