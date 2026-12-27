@@ -57,7 +57,6 @@ function run(
   });
 }
 
-/** A trusted executable receives one JSON value over stdin. Callers supply data only. */
 export function defineProcessAction(options: ProcessAction): ExtensionActionContribution {
   const { executable, cwd, timeoutMs = 5000, concurrency = 1, extensionId, action, title, description } = options;
   const argv = [...(options.argv ?? [])];
