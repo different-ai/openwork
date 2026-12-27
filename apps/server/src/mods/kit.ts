@@ -5,6 +5,7 @@ import type { ExtensionActionContribution } from "../extensions/index.js";
 import type { ImageProvider } from "../extensions/image-service.js";
 import type { ServerPermissionPolicies } from "../permission-policies.js";
 import type { SessionHarness } from "../session-harness.js";
+export { defineProcessAction } from "../extensions/process-action.js";
 
 type Points = {
   "server.extensionAction": ExtensionActionContribution;
