@@ -1,3 +1,4 @@
+import { useLatestFunctions } from "@/react-app/infra/latest-functions";
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import type { WorkspaceWire } from "@openwork/types/workspace";
 import { markFeatureUsed, readDenSettings } from "@/app/lib/den";
@@ -110,5 +111,5 @@ export function useChatProjects(workspaces: readonly WorkspaceWire[], client: Op
       setBusy(false);
     }
   }
-  return { available: available && (!blocked || active), active, homeId, chatGroups, recent, busy, offer: available && !blocked && !active && !choice, switchLayout };
+  return useLatestFunctions({ available: available && (!blocked || active), active, homeId, chatGroups, recent, busy, offer: available && !blocked && !active && !choice, switchLayout });
 }

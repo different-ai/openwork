@@ -1,3 +1,4 @@
+import { whenIdle } from "@/react-app/infra/when-idle";
 import type { UIMessage } from "ai";
 import { create } from "zustand";
 import type { FilePart, Part, PermissionRequest, PermissionV2Request, QuestionRequest, Session, SessionStatus, Todo } from "@opencode-ai/sdk/v2/client";
@@ -1893,9 +1894,7 @@ function startSync(input: SyncOptions, entry: SyncEntry) {
       }
       if (isOpencodeV2BaseUrl(input.baseUrl)) {
         void refreshSessionJobs(input.workspaceId);
-        for (const sessionId of new Set([...entry.trackedSessionRefs.keys(), ...entry.retainedSessionTimers.keys()])) {
-          reconcileSessionMessages(entry, sessionId);
-        }
+        void reconcileTrackedMessages(entry, signal);
       }
       if (entry.input.visibleSessionId) void reconcileCloudChildren(entry, entry.input.visibleSessionId, signal);
       void reconcileSessionRunStatuses(entry, input, signal, "connect-reconcile");
@@ -2101,6 +2100,22 @@ async function reconcileSessionMessages(entry: SyncEntry, sessionId: string, mes
   };
   read.finished = fetch();
   return read.finished;
+}
+
+async function reconcileTrackedMessages(entry: SyncEntry, signal: AbortSignal) {
+  const tracked = new Set([...entry.trackedSessionRefs.keys(), ...entry.retainedSessionTimers.keys()]);
+  const waiting: string[] = [];
+  for (const sessionId of tracked) {
+    const loaded = getReactQueryClient().getQueryData(transcriptKey(entry.input.workspaceId, sessionId)) !== undefined;
+    if (loaded || sessionId === entry.input.visibleSessionId) void reconcileSessionMessages(entry, sessionId);
+    else waiting.push(sessionId);
+  }
+  await Promise.allSettled([waiting, waiting].map(async (queue) => {
+    for (let sessionId = queue.shift(); sessionId !== undefined; sessionId = queue.shift()) {
+      await whenIdle(signal);
+      await reconcileSessionMessages(entry, sessionId);
+    }
+  }));
 }
 
 async function listLegacyQuestions(entry: SyncEntry, signal: AbortSignal) {

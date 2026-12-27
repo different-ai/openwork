@@ -46,6 +46,7 @@ export { default as organizationSetting } from "@openwork/features/flags/organiz
 export { default as parentSideChats } from "@openwork/features/flags/parent-side-chats"
 export { default as personalAgents } from "@openwork/features/flags/personal-agents"
 export { default as pluginAgents } from "@openwork/features/flags/plugin-agents"
+export { default as preloadRecentChats } from "@openwork/features/flags/preload-recent-chats"
 export { default as privateValues } from "@openwork/features/flags/private-values"
 export { default as providerAudience } from "@openwork/features/flags/provider-audience"
 export { default as remoteDesktopDeviceLogin } from "@openwork/features/flags/remote-desktop-device-login"
