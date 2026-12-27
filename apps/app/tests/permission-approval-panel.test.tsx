@@ -43,7 +43,7 @@ describe("truthful upload approval choices", () => {
 
 describe("computer-routed approvals", () => {
   test.each([
-    ["shell", "uname -s", "Approve shell?", "Run a shell command on Studio Mac?"],
+    ["shell", "uname -s", "Run a shell command?", "Run a shell command on Studio Mac?"],
     ["read", "/shared/brief.md", "Read files?", "Read files on Studio Mac?"],
     ["edit", "/shared/draft.md", "Modify files?", "Modify files on Studio Mac?"],
   ])("only the %s title changes when a computer is named", (action, scope, localTitle, remoteTitle) => {
