@@ -13,6 +13,7 @@ type Points = {
 export const { defineExtension, compose } = createExtensionKit<Points>({
   "server.extensionAction": "action",
   "extensions.call": "policy",
+  "server.request": "policy",
   "attachments.add": "policy",
   "workspace.request": "policy",
   "computer.executor": "provider",

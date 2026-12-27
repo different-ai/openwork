@@ -3,7 +3,7 @@ import { invalidateOpenWorkConnectSkillCatalogCache } from "./connect-skill-cata
 import { createV2SessionHomes, nativeSession, nativeSessionDirectory, readPendingSession } from "./opencode-v2-session-home.js";
 import { createNativeCloudMcpResolver, createRoutedCloudMcpRegistrar } from "./cloud-mcp-v2.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
-import { createServerPermissions, type ServerPermissionPolicies } from "./permission-policies.js";
+import { createServerPermissions, type ConfirmServerRequest, type ServerPermissionPolicies } from "./permission-policies.js";
 import installed from "./mods/installed.js";
 import { privateValueEventReportSchema, privateValueFillReportSchema } from "@openwork/types/den/private-value-fills";
 import { openworkCloudV1RegistrationConfig } from "./cloud-coding-worker-proof.js";
@@ -790,22 +790,23 @@ const STARTUP_PROVIDER_AUTH_RETRY_DELAYS_MS = [2_000, 10_000, 30_000, 120_000];
 
 export async function startServer(
   config: ServerConfig,
-  options: { deferManagedEngineStartup?: boolean; permissionPolicies?: ServerPermissionPolicies } = {},
+  options: { deferManagedEngineStartup?: boolean; permissionPolicies?: ServerPermissionPolicies; confirmServerRequest?: ConfirmServerRequest } = {},
 ): Promise<ServeResult & {
   completeManagedEngineStartup: () => Promise<void>;
   setEngineForcePolicy: EngineV2Preview["setForcePolicy"];
 }> {
-  const permissions = createServerPermissions(config, installed.ids.length ? {
+  const tokens = new TokenService(config);
+  const permissions = createServerPermissions(config, tokens, installed.ids.length ? {
+    "server.request": installed.get("server.request", options.permissionPolicies?.["server.request"]),
     "attachments.add": installed.get("attachments.add", options.permissionPolicies?.["attachments.add"]),
     "workspace.request": installed.get("workspace.request", options.permissionPolicies?.["workspace.request"]),
-  } : options.permissionPolicies);
+  } : options.permissionPolicies, options.confirmServerRequest);
   let managedEngineReady = options.deferManagedEngineStartup !== true;
   let stopped = false;
   let taskRecovery: Awaited<ReturnType<typeof createTaskRecovery>> | undefined;
   const approvals = new ApprovalService(config.approval);
   const uiControl = new UiControlMailbox();
   const reloadEvents = new ReloadEventStore();
-  const tokens = new TokenService(config);
   const env = new EnvService();
   envServicesByConfig.set(config, env);
   const logger = createServerLogger(config);
@@ -1176,7 +1177,7 @@ export async function startServer(
                 ? await requireClient(request, config, tokens)
                 : undefined;
         await managedDesktopPolicy(config).assertRequest(request, url.pathname);
-        if (permissions) await permissions.workspace(route, actor, request.signal);
+        if (permissions) await permissions.route(route, actor, request.signal);
         const response = await route.handler({
           request,
           url,

@@ -36,13 +36,14 @@ import { migrateOpenworkCloudMcpRuntimeConfig } from "./cloud-mcp-health.js";
 import { migrateWorkspaceRuntimeConfigToEngineGlobal } from "./runtime-opencode-config-store.js";
 import { resolveOpencodeModelsUrl } from "./opencode-models-url.js";
 import type { LocalManagedMcpVaultKeyProvider, ServerConfig } from "./types.js";
-import type { ServerPermissionPolicies } from "./permission-policies.js";
+import type { ConfirmServerRequest, ServerPermissionPolicies } from "./permission-policies.js";
 
 export type EmbeddedServerOptions = CliArgs & {
   extensionActions?: ServerConfig["extensionActions"];
   extensionActionAccess?: ServerConfig["extensionActionAccess"];
   computerExecutors?: ServerConfig["computerExecutors"];
   permissionPolicies?: ServerPermissionPolicies;
+  confirmServerRequest?: ConfirmServerRequest;
   desktopWorkspaceMcpApps?: boolean;
   manageOpencode?: boolean;
   opencodeBin?: string;
@@ -194,6 +195,7 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
     && shouldStartManagedEngine(config.workspaces);
   server = await duringStartup(() => startServer(config, {
     deferManagedEngineStartup: manageEngine, permissionPolicies: options.permissionPolicies,
+    confirmServerRequest: options.confirmServerRequest,
   }));
   config.port = server.port;
   const serverUrl = `http://${config.host === "0.0.0.0" ? "127.0.0.1" : config.host}:${server.port}`;

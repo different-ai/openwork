@@ -1,6 +1,7 @@
-import { createExtensionPolicy, type ExtensionPolicy, type PolicyDecision } from "@openwork/types/extension-points";
+import { createExtensionPolicy, dispatchExtensionAction, type ExtensionPolicy, type PolicyDecision } from "@openwork/types/extension-points";
 import { ApiError } from "./errors.js";
-import type { MatchedRoute, RequestContext } from "./routes/registry.js";
+import type { AuthMode, MatchedRoute, RequestContext } from "./routes/registry.js";
+import type { TokenService } from "./tokens.js";
 import type { Actor, ServerConfig, TokenScope } from "./types.js";
 
 type PermissionFacts = {
@@ -15,7 +16,20 @@ type RequestFacts = PermissionFacts & {
   route: string;
 };
 
+export type ServerRequestFacts = Readonly<{
+  surface: RequestFacts["surface"] | "server";
+  method: string;
+  route: string;
+  auth: AuthMode;
+  workspaceId: string | null;
+  actor: Actor["type"] | "unresolved";
+  scope: TokenScope | null;
+}>;
+
+export type ConfirmServerRequest = (facts: ServerRequestFacts, signal: AbortSignal) => Promise<boolean>;
+
 export type ServerPermissionPolicies = {
+  "server.request"?: readonly ExtensionPolicy<ServerRequestFacts>[];
   "attachments.add"?: readonly ExtensionPolicy<PermissionFacts>[];
   "workspace.request"?: readonly ExtensionPolicy<RequestFacts>[];
 };
@@ -55,8 +69,13 @@ function proxyRoute(path: string): string {
   return operation ? `/session/:id/${operation[1]}` : "/*";
 }
 
-export function createServerPermissions(config: ServerConfig, policies?: ServerPermissionPolicies) {
+export function createServerPermissions(
+  config: ServerConfig, tokens: TokenService, policies?: ServerPermissionPolicies, confirm?: ConfirmServerRequest,
+) {
   if (!policies) return;
+  const server = createExtensionPolicy<ServerRequestFacts>(
+    { id: "server.request", version: 1, kind: "policy" }, policies["server.request"],
+  );
   const attachments = createExtensionPolicy<PermissionFacts>(
     { id: "attachments.add", version: 1, kind: "policy" }, policies["attachments.add"],
   );
@@ -65,7 +84,8 @@ export function createServerPermissions(config: ServerConfig, policies?: ServerP
   );
   const checkAttachments = attachments.describe().keys.length > 0;
   const checkRequests = requests.describe().keys.length > 0;
-  if (!checkAttachments && !checkRequests) return;
+  const checkServer = server.describe().keys.length > 0;
+  if (!checkServer && !checkAttachments && !checkRequests) return;
 
   function configuredId(id?: string) {
     const key = id?.trim();
@@ -74,6 +94,30 @@ export function createServerPermissions(config: ServerConfig, policies?: ServerP
 
   function facts(actor: Actor | undefined, id?: string): PermissionFacts {
     return { workspaceId: id ?? null, actor: actor?.type ?? "remote", scope: actor?.scope ?? "viewer" };
+  }
+
+  async function admit(
+    route: Pick<ServerRequestFacts, "method" | "surface" | "route" | "auth" | "workspaceId">,
+    actor: Actor | undefined, signal: AbortSignal, recheck: () => Promise<void>,
+  ) {
+    const scope = actor?.scope;
+    const hash = actor?.tokenHash;
+    const result = await dispatchExtensionAction<ServerRequestFacts, void>({
+      decide: server.decide, confirm: actor && confirm ? async (facts, signal) => {
+        try {
+          if (await confirm(facts, signal) !== true || signal.aborted) return false;
+          await recheck();
+          return true;
+        } catch { return false; }
+      } : undefined,
+    }, {
+      facts: { ...route, actor: actor?.type ?? "unresolved", scope: scope ?? null },
+      signal,
+      authorized: () => actor?.type !== "remote" || (!!hash && !!scope && tokens.hasActiveScope(hash, scope)),
+      execute: () => {},
+    });
+    if (result.status === "cancelled") throw new ApiError(499, "request_aborted", "Request was canceled");
+    if (result.status !== "completed") requirePass(result.status === "confirmation-required" ? "ask" : "deny");
   }
 
   async function assertAttachment(caller: PermissionFacts, signal: AbortSignal) {
@@ -85,24 +129,38 @@ export function createServerPermissions(config: ServerConfig, policies?: ServerP
       ? (ctx: RequestContext) => assertAttachment(facts(ctx.actor, configuredId(ctx.params.id)), ctx.request.signal)
       : undefined,
 
-    async workspace(route: MatchedRoute, actor: Actor | undefined, signal: AbortSignal) {
-      if (!checkRequests) return;
+    async route(route: MatchedRoute, actor: Actor | undefined, signal: AbortSignal) {
       const template = route.template;
-      if (!/^\/workspaces?(?:\/|$)/.test(template)) return;
-      requirePass(await requests.decide({
-        ...facts(actor, configuredId(route.params.id)), surface: "workspace", method: route.method, route: template,
-      }, signal));
+      if (template === "/health" || template === "/w/:id/health") return;
+      const workspace = /^\/workspaces?(?:\/|$)/.test(template);
+      const id = configuredId(workspace ? route.params.id : route.params.workspaceId);
+      async function checkWorkspace() {
+        if (!workspace || !checkRequests) return;
+        requirePass(await requests.decide({
+          ...facts(actor, id), surface: "workspace", method: route.method, route: template,
+        }, signal));
+      }
+      if (workspace && checkRequests) await checkWorkspace();
+      if (checkServer) await admit({
+        method: route.method, surface: workspace ? "workspace" : "server", route: template,
+        auth: route.auth, workspaceId: id ?? null,
+      }, actor, signal, checkWorkspace);
     },
 
     async proxy(request: Request, actor: Actor, workspaceId: string | undefined, path: string, body: unknown) {
       const caller = facts(actor, workspaceId);
-      if (checkRequests) {
+      const attachment = checkAttachments && hasInlineAttachment(body);
+      if (attachment) await assertAttachment(caller, request.signal);
+      if (checkRequests || checkServer) {
         const method = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].includes(request.method) ? request.method : "OTHER";
-        requirePass(await requests.decide({
-          ...caller, surface: path.startsWith("/opencode2") ? "opencode2" : "opencode", method, route: proxyRoute(path),
-        }, request.signal));
+        const surface = path.startsWith("/opencode2") ? "opencode2" : "opencode";
+        const route = proxyRoute(path);
+        if (checkRequests) requirePass(await requests.decide({ ...caller, method, surface, route }, request.signal));
+        if (checkServer) await admit({ ...caller, method, surface, route, auth: "client" }, actor, request.signal, async () => {
+          if (attachment) await assertAttachment(caller, request.signal);
+          if (checkRequests) requirePass(await requests.decide({ ...caller, method, surface, route }, request.signal));
+        });
       }
-      if (checkAttachments && hasInlineAttachment(body)) await assertAttachment(caller, request.signal);
     },
   };
 }
