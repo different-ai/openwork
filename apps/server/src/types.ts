@@ -91,6 +91,7 @@ export type DesktopFreeHost = Partial<DesktopFreeSigner> & {
 
 export interface ServerConfig {
   extensionActionAccess?: import("./extensions/action-admission.js").ActionAccess;
+  extensionActions?: readonly import("./extensions/index.js").ExtensionActionContribution[];
   desktopWorkspaceMcpApps?: boolean;
   host: string;
   port: number;

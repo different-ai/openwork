@@ -19,7 +19,7 @@ import { syncManagedProviderAuth, type ManagedProviderAuthResult } from "../mana
 import { ApiError } from "../errors.js";
 import { readDiskSpace } from "../disk-space.js";
 import { runtimeStorageDir } from "../runtime-db.js";
-import { callExperimentalExtensionAction, listExperimentalExtensionActions } from "../extensions/index.js";
+import { createExperimentalExtensionActions } from "../extensions/index.js";
 import { takeApprovedDriveUpload } from "../extensions/approved-drive-upload.js";
 import { createActionAdmission } from "../extensions/action-admission.js";
 import { callDriveFileAction } from "../extensions/drive-files.js";
@@ -383,14 +383,14 @@ export function registerCoreRoutes(options: RegisterCoreRoutesOptions): void {
     return jsonResponse({ ok: true, schemaVersion: 1, ...(await getConnectSnapshot(config, connectSnapshotBaseOptions)) });
   });
 
-  const admitAction = createActionAdmission(config.extensionActionAccess, (id, action) =>
-    listExperimentalExtensionActions(id).some((entry) => entry.action === action));
+  const actions = createExperimentalExtensionActions(config.extensionActions);
+  const admitAction = createActionAdmission(config.extensionActionAccess, actions.has);
   addRoute(routes, "GET", "/experimental/extensions/actions", "client", async (ctx) => {
     const extensionId = ctx.url.searchParams.get("extensionId") ?? "";
     return jsonResponse({
       ok: true,
       schemaVersion: 1,
-      actions: listExperimentalExtensionActions(extensionId),
+      actions: actions.list(extensionId),
     });
   });
 
@@ -407,7 +407,7 @@ export function registerCoreRoutes(options: RegisterCoreRoutesOptions): void {
       return jsonResponse(googleWorkspaceCloudRequired(snapshot.cloudHealth));
     }
     return jsonResponse(await admitAction(ctx, body, () =>
-      callExperimentalExtensionAction(config, env, body, undefined, ctx.request.signal, approvedDriveFile, approvedInChat)));
+      actions.call(config, env, body, undefined, ctx.request.signal, approvedDriveFile, approvedInChat)));
   });
 
   addRoute(routes, "POST", "/experimental/drive-files/call", "client", async (ctx) => {

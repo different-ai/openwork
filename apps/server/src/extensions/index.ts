@@ -1,76 +1,172 @@
-import { ApiError } from "../errors.js";
-import type { PreparedDriveUploadFile } from "./approved-drive-upload.js";
-import type { EnvService } from "../env-file.js";
+import { createExtensionBindings, type ExtensionBinding } from "@openwork/types/extension-points";
 import {
   googleWorkspaceCloudRequired,
   type ConnectSnapshot,
 } from "../connect-state.js";
+import type { EnvService } from "../env-file.js";
+import { ApiError } from "../errors.js";
 import type { ServerConfig } from "../types.js";
-import { SLACK_UPLOAD_PERMISSION } from "./cloud-upload-constants.js";
+import type { PreparedDriveUploadFile } from "./approved-drive-upload.js";
+import { DRIVE_UPLOAD_PERMISSION, SLACK_UPLOAD_PERMISSION } from "./cloud-upload-constants.js";
 import {
   callOpenAiImageGenerationExtensionAction,
   OPENAI_IMAGE_GENERATION_EXTENSION_ACTIONS,
-  OPENAI_IMAGE_GENERATION_EXTENSION_ID,
 } from "./openai-image-generation.js";
 import {
   callOpenWorkCloudUploadAction,
   OPENWORK_CLOUD_UPLOAD_ACTIONS,
-  OPENWORK_CLOUD_UPLOADS_EXTENSION_ID,
 } from "./cloud-uploads.js";
 
-const OPENWORK_EXPERIMENTAL_EXTENSION_ACTIONS = [
-  ...OPENAI_IMAGE_GENERATION_EXTENSION_ACTIONS,
-  ...OPENWORK_CLOUD_UPLOAD_ACTIONS,
-];
+type ActionDescriptor = {
+  extensionId: string;
+  action: string;
+  title: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+};
+
+type ActionInput = Readonly<{
+  extensionId: string;
+  action: string;
+  args: Record<string, unknown>;
+  context: Record<string, unknown>;
+  signal: AbortSignal;
+}>;
+
+export type ExtensionActionContribution = Readonly<ActionDescriptor & {
+  version: 1;
+  handle: (input: ActionInput) => Record<string, unknown> | Promise<Record<string, unknown>>;
+}>;
+
+type BuiltinHost = {
+  config: ServerConfig;
+  env: EnvService;
+  approvedDriveFile?: PreparedDriveUploadFile;
+  approvedInChat: boolean;
+};
+
+type RegisteredAction = {
+  descriptor: ActionDescriptor;
+  invoke: (input: ActionInput, host: BuiltinHost) => Promise<unknown>;
+};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function readStringField(value: unknown, key: string): string {
-  if (!isRecord(value)) return "";
+function readStringField(value: Record<string, unknown>, key: string): string {
   const field = value[key];
   return typeof field === "string" ? field.trim() : "";
 }
 
-export function listExperimentalExtensionActions(extensionId: string) {
-  const filter = extensionId.trim();
-  return filter
-    ? OPENWORK_EXPERIMENTAL_EXTENSION_ACTIONS.filter((action) => action.extensionId === filter)
-    : OPENWORK_EXPERIMENTAL_EXTENSION_ACTIONS;
+function actionKey(extensionId: string, action: string) {
+  return JSON.stringify([extensionId, action]);
 }
 
-export async function callExperimentalExtensionAction(config: ServerConfig, env: EnvService, input: unknown, connectSnapshot?: ConnectSnapshot, signal?: AbortSignal, approvedDriveFile?: PreparedDriveUploadFile, approvedInChat = false) {
-  if (!isRecord(input)) {
-    throw new ApiError(400, "invalid_payload", "Expected extension action call payload");
+function bindAction(
+  version: 1,
+  { extensionId, action, title, description, inputSchema }: ActionDescriptor,
+  invoke: RegisteredAction["invoke"],
+): ExtensionBinding<RegisteredAction> {
+  if ([extensionId, action, title, description].some(field => typeof field !== "string" || !field.trim())
+    || extensionId !== extensionId.trim() || action !== action.trim()
+    || !isRecord(inputSchema) || inputSchema.type !== "object") {
+    throw new Error("Invalid extension action descriptor");
   }
-  const extensionId = readStringField(input, "extensionId");
-  const action = readStringField(input, "action");
-  const args = isRecord(input.args) ? input.args : {};
-  const context = isRecord(input.context) ? input.context : {};
-  if (!extensionId || !action) {
-    throw new ApiError(400, "invalid_payload", "extensionId and action are required");
-  }
-  if (extensionId === "google-workspace") {
-    return googleWorkspaceCloudRequired(connectSnapshot?.cloudHealth ?? null);
-  }
-  const registered = OPENWORK_EXPERIMENTAL_EXTENSION_ACTIONS.find((item) => item.extensionId === extensionId && item.action === action);
-  if (!registered) {
-    throw new ApiError(404, "extension_action_not_found", "OpenWork extension action not found");
-  }
-
-  if (extensionId === OPENAI_IMAGE_GENERATION_EXTENSION_ID) {
-    const result = await callOpenAiImageGenerationExtensionAction(config, env, action, args, context);
-    if (result) return result;
-  }
-
-  if (extensionId === OPENWORK_CLOUD_UPLOADS_EXTENSION_ID) {
-    const result = await callOpenWorkCloudUploadAction(config, action, args, context, {
-      signal, ...(action === "drive_upload_file" ? { approvedDriveFile } : {}),
-      ...(action === SLACK_UPLOAD_PERMISSION && approvedInChat ? { approvedInChat } : {}),
-    });
-    if (result) return result;
-  }
-
-  throw new ApiError(501, "extension_action_not_implemented", `${registered.title} is registered but not implemented on openwork-server yet.`, { extensionId, action, args });
+  if (extensionId === "google-workspace") throw new Error("Local Google Workspace actions are retired");
+  const descriptor = structuredClone({ extensionId, action, title, description, inputSchema });
+  return { version, key: actionKey(extensionId, action), value: { descriptor, invoke } };
 }
+
+function assertActive(signal: AbortSignal) {
+  if (signal.aborted) throw new ApiError(499, "request_aborted", "Request was canceled");
+}
+
+const invokeImage: RegisteredAction["invoke"] = ({ action, args, context }, { config, env }) =>
+  callOpenAiImageGenerationExtensionAction(config, env, action, args, context);
+
+const invokeUpload: RegisteredAction["invoke"] = ({ action, args, context, signal }, host) =>
+  callOpenWorkCloudUploadAction(host.config, action, args, context, {
+    signal,
+    ...(action === DRIVE_UPLOAD_PERMISSION ? { approvedDriveFile: host.approvedDriveFile } : {}),
+    ...(action === SLACK_UPLOAD_PERMISSION && host.approvedInChat ? { approvedInChat: host.approvedInChat } : {}),
+  });
+
+const builtinActions = [
+  ...OPENAI_IMAGE_GENERATION_EXTENSION_ACTIONS.map(item => bindAction(1, item, invokeImage)),
+  ...OPENWORK_CLOUD_UPLOAD_ACTIONS.map(item => bindAction(1, item, invokeUpload)),
+];
+
+function bindContribution(contribution: ExtensionActionContribution) {
+  const { version, handle } = contribution;
+  if (typeof handle !== "function") throw new Error("Invalid extension action handler");
+  return bindAction(version, contribution, async (input, { config }) => {
+    if (config.readOnly) throw new ApiError(403, "read_only", "This server is read-only.");
+    let result: unknown;
+    try {
+      result = await handle(input);
+    } catch {
+      assertActive(input.signal);
+      throw new ApiError(500, "extension_action_failed", "Extension action failed");
+    }
+    assertActive(input.signal);
+    if (!isRecord(result)) throw new ApiError(500, "extension_action_failed", "Invalid extension action result");
+    return result;
+  });
+}
+
+export function createExperimentalExtensionActions(contributions: readonly ExtensionActionContribution[] = []) {
+  const entries = [...builtinActions, ...contributions.map(bindContribution)];
+  const bindings = createExtensionBindings<RegisteredAction>(
+    { id: "server.extensionAction", version: 1, kind: "action" },
+    entries,
+  );
+  const catalog = entries.map(({ value }) => value.descriptor);
+
+  function has(extensionId: string, action: string) {
+    return bindings.get(actionKey(extensionId.trim(), action.trim())) !== undefined;
+  }
+
+  function list(extensionId: string) {
+    const filter = extensionId.trim();
+    return structuredClone(filter ? catalog.filter(item => item.extensionId === filter) : catalog);
+  }
+
+  async function call(
+    config: ServerConfig, env: EnvService, input: unknown, connectSnapshot?: ConnectSnapshot,
+    signal = new AbortController().signal, approvedDriveFile?: PreparedDriveUploadFile, approvedInChat = false,
+  ) {
+    if (!isRecord(input)) {
+      throw new ApiError(400, "invalid_payload", "Expected extension action call payload");
+    }
+    const extensionId = readStringField(input, "extensionId");
+    const action = readStringField(input, "action");
+    if (!extensionId || !action) {
+      throw new ApiError(400, "invalid_payload", "extensionId and action are required");
+    }
+    if (extensionId === "google-workspace") {
+      return googleWorkspaceCloudRequired(connectSnapshot?.cloudHealth ?? null);
+    }
+    const registered = bindings.get(actionKey(extensionId, action));
+    if (!registered) {
+      throw new ApiError(404, "extension_action_not_found", "OpenWork extension action not found");
+    }
+    assertActive(signal);
+    const args = isRecord(input.args) ? input.args : {};
+    const context = isRecord(input.context) ? input.context : {};
+    const result = await registered.invoke(
+      { extensionId, action, args, context, signal },
+      { config, env, approvedDriveFile, approvedInChat },
+    );
+    if (result) return result;
+    throw new ApiError(501, "extension_action_not_implemented",
+      `${registered.descriptor.title} is registered but not implemented on openwork-server yet.`, { extensionId, action });
+  }
+
+  return Object.freeze({ has, list, call });
+}
+
+export const {
+  list: listExperimentalExtensionActions,
+  call: callExperimentalExtensionAction,
+} = createExperimentalExtensionActions();
