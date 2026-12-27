@@ -1,5 +1,10 @@
 # Customize a trusted OpenWork build
 
+Start with [the recipe CLI and source MCP server](../extensions/README.md)
+for reviewed installation and upgrades. The manual approach below uses the
+same registration points. A checkout with hand-edited import lists needs
+manual updates.
+
 Each host imports a list of local TypeScript files. The same extension ID
 can contribute to several hosts. Only its desktop file reaches the browser.
 Keep credentials in the host. Source runs with the privileges of its process.

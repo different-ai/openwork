@@ -1,0 +1,12 @@
+import { defineExtension } from "./kit.js";
+
+export default defineExtension({
+  id: "confirm-writes",
+  version: 1,
+  contributes: {
+    "tool.permission": [{
+      version: 1, id: "confirm-writes",
+      evaluate: ({ readOnly, destructive }) => readOnly && !destructive ? "pass" : "ask",
+    }],
+  },
+});

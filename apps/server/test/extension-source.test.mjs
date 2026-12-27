@@ -1,0 +1,120 @@
+import assert from "node:assert/strict";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { apply, catalog, folders, inspect, preview, repository } from "../../../scripts/extension-source.mjs";
+import { sourceServer } from "../scripts/extension-source-mcp.mjs";
+
+function checkout(t) {
+  const root = mkdtempSync(join(tmpdir(), "source-kit-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  cpSync(join(repository, "extensions/recipes"), join(root, "extensions/recipes"), { recursive: true });
+  writeFileSync(join(root, "extensions/installed.json"), "[]\n");
+  for (const folder of Object.values(folders)) {
+    mkdirSync(join(root, folder), { recursive: true });
+    writeFileSync(join(root, folder, "installed.ts"), 'import { compose } from "./kit.js";\n\nexport default compose([]);\n');
+  }
+  const run = request => apply(request, preview(request, root).review, root);
+  return { root, run };
+}
+
+test("a multi-host recipe changes both import lists and can be disabled without destroying edits", t => {
+  const { root, run } = checkout(t);
+  const id = "text-only";
+  const request = { id, revision: 1 };
+  const plan = preview(request, root);
+  assert.equal(plan.diffs.length, 5);
+  assert.equal(catalog(root).installed.length, 0);
+  assert.throws(() => apply(request, "wrong", root), /preview/);
+  run(request);
+  assert.throws(() => preview({ id: "direct-picker", revision: 1 }, root), /Disable/);
+  const file = join(root, folders.server, "mod-text-only.ts");
+  const edited = inspect({ id }, root).server.replace('"deny"', '"ask"');
+  const disable = { id, enabled: false };
+  const stale = preview(disable, root);
+  writeFileSync(file, edited);
+  assert.throws(() => apply(disable, stale.review, root), /preview/);
+  run(disable);
+  for (const host of ["desktop", "server"]) {
+    assert.doesNotMatch(readFileSync(join(root, folders[host], "installed.ts"), "utf8"), /mod-text-only/);
+  }
+  run({ id, enabled: true });
+  assert.equal(inspect({ id }, root).server, edited);
+  assert.equal(catalog(root).installed[0].modified, true);
+});
+
+test("upgrading and rolling back preserve local edits; conflicts cannot be applied", t => {
+  const { root, run } = checkout(t);
+  const id = "reading-time";
+  const server = () => inspect({ id }, root).server;
+  run({ id, revision: 1 });
+  const edited = server().replace("= 200", "= 270");
+  run({ id, source: { server: edited } });
+  run({ id, revision: 2 });
+  assert.match(server(), /= 270/);
+  assert.match(server(), /true, words, minutes/);
+  run({ id, revision: 1 });
+  assert.equal(server(), edited);
+  run({ id, source: { server: edited.replace("true, minutes", "true, count: words, minutes") } });
+  const before = server();
+  const change = { id, revision: 2 };
+  const plan = preview(change, root);
+  assert.deepEqual(plan.conflicts, ["server"]);
+  assert.match(plan.source.server, /<<<<<<< local/);
+  assert.equal(plan.review, null);
+  assert.throws(() => apply(change, null, root), /preview/);
+  assert.equal(server(), before);
+  assert.equal(catalog(root).installed[0].revision, 1);
+});
+
+test("source paths, pinned bases and hand-edited import lists cannot be silently replaced", t => {
+  const { root, run } = checkout(t);
+  for (const id of ["../other", "A", "__proto__", "kit", "x/y", "x\\y"]) {
+    assert.throws(() => preview({ id, source: { server: "x" } }, root));
+  }
+  assert.throws(() => preview({ id: "test", source: { admin: "x" } }, root));
+  run({ id: "reading-time", revision: 1 });
+  writeFileSync(join(root, "extensions/recipes/reading-time/1/server.ts.txt"), "changed");
+  assert.throws(() => preview({ id: "reading-time", revision: 2 }, root), /pinned/);
+  const file = join(root, folders.server, "installed.ts");
+  writeFileSync(file, "unmanaged");
+  assert.throws(() => run({ id: "text-only", revision: 1 }), /Unmanaged/);
+  assert.equal(readFileSync(file, "utf8"), "unmanaged");
+  const gateway = join(root, folders.gateway);
+  renameSync(gateway, `${gateway}-original`);
+  symlinkSync(`${gateway}-original`, gateway, "junction");
+  assert.throws(() => run({ id: "no-retry", revision: 1 }), /unsafe/);
+});
+
+async function connect(t, root, approval) {
+  const server = sourceServer({ root, approval });
+  const client = new Client({ name: "author", version: "1" });
+  const [caller, host] = InMemoryTransport.createLinkedPair();
+  await server.connect(host);
+  await client.connect(caller);
+  t.after(async () => { await client.close(); await server.close(); });
+  return client;
+}
+
+test("an author proposes a module, a scoped writer installs exactly that change, a fresh reader sees it", async t => {
+  const { root } = checkout(t);
+  const reader = await connect(t, root);
+  assert.deepEqual((await reader.listTools()).tools.map(tool => tool.name), ["extension_list", "extension_read", "extension_preview"]);
+  const source = { server: inspect({ id: "reading-time", revision: 2 }, root).server.replaceAll("reading-time", "my-counter") };
+  const input = { id: "my-counter", source };
+  const plan = await reader.callTool({ name: "extension_preview", arguments: input });
+  const { review } = JSON.parse(plan.content[0].text);
+  assert.match(review, /^[a-f0-9]{64}$/);
+  const writer = await connect(t, root, review);
+  const write = args => writer.callTool({ name: "extension_apply", arguments: args });
+  assert.ok((await write({ ...input, source: { server: "other" } })).isError);
+  assert.equal(catalog(root).installed.length, 0);
+  assert.deepEqual(JSON.parse((await write(input)).content[0].text).rebuild, ["server"]);
+  assert.ok((await write(input)).isError);
+  const fresh = await connect(t, root);
+  const reply = await fresh.callTool({ name: "extension_read", arguments: { id: input.id } });
+  assert.deepEqual(JSON.parse(reply.content[0].text), source);
+});

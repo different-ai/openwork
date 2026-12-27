@@ -1,0 +1,9 @@
+import { defineExtension } from "./kit.js";
+
+export default defineExtension({
+  id: "text-only",
+  version: 1,
+  contributes: {
+    "desktop.view": [{ version: 1, key: "composer.attach", value: () => null }],
+  },
+});

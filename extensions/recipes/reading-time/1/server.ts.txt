@@ -1,0 +1,25 @@
+import { defineExtension } from "./kit.js";
+
+const wordsPerMinute = 200;
+
+export default defineExtension({
+  id: "reading-time",
+  version: 1,
+  contributes: {
+    "server.extensionAction": [{
+      version: 1, extensionId: "reading-time", action: "estimate",
+      title: "Estimate reading time", description: "Estimate minutes for a passage of text.",
+      inputSchema: {
+        type: "object", additionalProperties: false,
+        properties: { text: { type: "string", maxLength: 50000 } }, required: ["text"],
+      },
+      handle({ args }) {
+        if (typeof args.text !== "string" || args.text.length > 50000 || Object.keys(args).length !== 1) {
+          return { ok: false, error: "Expected one text field of at most 50000 characters." };
+        }
+        const words = args.text.match(/\S+/gu)?.length ?? 0;
+        return { ok: true, minutes: Math.ceil(words / wordsPerMinute) };
+      },
+    }],
+  },
+});
