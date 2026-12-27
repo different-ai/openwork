@@ -20,7 +20,7 @@ const provider: ImageProvider = {
   ready: async () => true, generate: async () => png,
 };
 
-async function fixture(t: TestContext, image: ImageProvider, meter?: ImageMeter) {
+async function fixture(t: TestContext, image: ImageProvider, meter?: ImageMeter, blockFileWrites = false) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "image-service-")));
   const dir = join(root, "project");
   await mkdir(dir);
@@ -41,6 +41,9 @@ async function fixture(t: TestContext, image: ImageProvider, meter?: ImageMeter)
   const app = await startEmbeddedServer({
     configPath: join(root, "server.json"), workspaces: [dir], host: "127.0.0.1", port: 0, engineAutoUpgrade: false,
     approvalMode: "auto", logRequests: false, imageProviders: extension.contributes["models.image"], imageMeter: meter,
+    permissionPolicies: blockFileWrites ? {
+      "server.approval": [{ version: 1, id: "locked", evaluate: ({ action }) => action === "workspace.file.write" ? "deny" : "pass" }],
+    } : undefined,
     extensionActionAccess: { policies: [{ version: 1, id: "gate", evaluate: () => allowed ? "pass" : "deny" }] },
   });
   t.after(() => app.stop());
@@ -53,6 +56,15 @@ async function fixture(t: TestContext, image: ImageProvider, meter?: ImageMeter)
   }
   return { app, request, generate, dir, root, block: () => { allowed = false; } };
 }
+
+test("file approval rules run before automatic image generation and budget reservations", async t => {
+  let attempts = 0;
+  const { generate } = await fixture(t, {
+    ...provider, priceMicroUsd: 20_000, async generate() { attempts++; return png; },
+  }, { async reserve() { attempts++; return { async finish() {} }; } }, true);
+  assert.equal((await generate("blocked")).status, 403);
+  assert.equal(attempts, 0);
+});
 
 test("a real MCP call uses one installed image provider, one reservation and a verified original", async t => {
   let calls = 0;

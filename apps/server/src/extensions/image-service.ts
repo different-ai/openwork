@@ -178,11 +178,11 @@ export async function generateImageArtifact(
     if (signal.aborted) throw cancelled();
   };
   await authorize();
-  if (config.approval.mode !== "auto") {
+  if (access || config.approval.mode !== "auto") {
     const approved = access?.actor && await access.approvals.requestApproval({
       workspaceId: workspace.id, actor: access.actor, action: "workspace.file.write", paths: [destination],
       summary: `Generate an image with ${provider.model} (${provider.priceMicroUsd === null ? "provider billing" : `${provider.priceMicroUsd} micro-USD`}) and save ${path}`,
-    });
+    }, signal);
     if (!approved?.allowed) throw new ApiError(403, "write_denied", "Image write denied.");
     await authorize();
   }

@@ -20,6 +20,7 @@ export const { defineExtension, compose } = createExtensionKit<Points>({
   "models.image": "provider",
   "extensions.call": "policy",
   "server.request": "policy",
+  "server.approval": "policy",
   "attachments.add": "policy",
   "workspace.request": "policy",
   "computer.executor": "provider",

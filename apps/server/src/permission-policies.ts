@@ -1,5 +1,6 @@
 import { createExtensionPolicy, dispatchExtensionAction, type ExtensionPolicy, type PolicyDecision } from "@openwork/types/extension-points";
 import { ApiError } from "./errors.js";
+import type { ApprovalFacts } from "./approvals.js";
 import type { AuthMode, MatchedRoute, RequestContext } from "./routes/registry.js";
 import type { TokenService } from "./tokens.js";
 import type { Actor, ServerConfig, TokenScope } from "./types.js";
@@ -29,6 +30,7 @@ export type ServerRequestFacts = Readonly<{
 export type ConfirmServerRequest = (facts: ServerRequestFacts, signal: AbortSignal) => Promise<boolean>;
 
 export type ServerPermissionPolicies = {
+  "server.approval"?: readonly ExtensionPolicy<ApprovalFacts>[];
   "server.request"?: readonly ExtensionPolicy<ServerRequestFacts>[];
   "attachments.add"?: readonly ExtensionPolicy<PermissionFacts>[];
   "workspace.request"?: readonly ExtensionPolicy<RequestFacts>[];
