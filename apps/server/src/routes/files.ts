@@ -62,6 +62,7 @@ interface RegisterFileRoutesOptions {
   requireClientScope: (ctx: RequestContext, required: TokenScope) => void;
   resolveWorkspace: (config: ServerConfig, id: string) => Promise<WorkspaceInfo>;
   resolveInboxEnabled: () => boolean;
+  assertCanAttach?: (ctx: RequestContext) => Promise<void>;
   resolveOutboxEnabled: () => boolean;
   resolveInboxMaxBytes: () => number;
   scopeRank: (scope: TokenScope) => number;
@@ -812,6 +813,7 @@ export function registerFileRoutes(options: RegisterFileRoutesOptions): void {
     if (!resolveInboxEnabled()) {
       throw new ApiError(404, "inbox_disabled", "Workspace inbox is disabled");
     }
+    if (options.assertCanAttach) await options.assertCanAttach(ctx);
     const workspace = await resolveWorkspace(config, ctx.params.id);
 
     const contentType = ctx.request.headers.get("content-type") ?? "";
