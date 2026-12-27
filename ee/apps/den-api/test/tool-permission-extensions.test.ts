@@ -56,6 +56,8 @@ stub("personal-agents/permissions-dispatch", {
   ...await import("../src/personal-agents/permissions-dispatch.js"), personalAgentExecutionContext: execution,
 })
 stub("tool-permissions/evaluate", { evaluateToolPermission, loadApplicableToolPermissionRules: rules })
+const operator = mock.fn((): "pass" | "ask" | "deny" => "pass")
+stub("tool-permissions/extensions", { operatorToolPolicies: [{ version: 1, id: "operator", evaluate: operator }] })
 stub("tool-permissions/rules", {
   readSubjectToolPolicy: async () => ({ connections: {}, tools: {} }), readSubjectToolPolicies: async () => new Map(),
 })
@@ -104,7 +106,18 @@ function call(overrides: Partial<Parameters<typeof executeExternalCapability>[0]
   })
 }
 
-test("no policy and pass both preserve provider arguments and results, even on cached tools", async () => {
+test("a build policy also applies without route injection and a local rule cannot relax it", async () => {
+  operator.mock.mockImplementationOnce(() => "deny")
+  assert.partialDeepStrictEqual(await call({ usageSource: "app" }), { ok: false, error: "policy_blocked" })
+  operator.mock.mockImplementationOnce(() => "ask")
+  assert.partialDeepStrictEqual(await call({ externalToolPolicy: policy(() => "pass") }), { ok: false, error: "needs_approval" })
+  operator.mock.mockImplementationOnce(() => "ask")
+  assert.partialDeepStrictEqual(await call({ externalToolPolicy: policy(() => "deny") }), { ok: false, error: "policy_blocked" })
+  assert.equal(claim.mock.callCount(), 1)
+  assert.equal(provider.mock.callCount(), 0)
+})
+
+test("passing rules preserve provider arguments and results, even on cached tools", async () => {
   assert.deepEqual(await call(), { ok: true, result })
   const seen: ToolPermissionFacts[] = []
   const externalToolPolicy = policy(facts => {

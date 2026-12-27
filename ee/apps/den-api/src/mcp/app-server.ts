@@ -34,7 +34,7 @@ import { cache } from "../cache.js"
 import { db } from "../db.js"
 import { env } from "../env.js"
 import { getOrganizationFeatures } from "../features.js"
-import type { ToolPermissionPolicy } from "../tool-permissions/dispatch.js"
+import { hasOperatorToolPolicy, type ToolPermissionPolicy } from "../tool-permissions/dispatch.js"
 import {
   loadMcpAppResource,
   loadMcpAppServerDefinition,
@@ -310,7 +310,7 @@ async function resolveMcpAppServer(input: {
       invoke: () => callMcpAppTool(capabilityContext, binding, args),
     }),
     canKeep: (binding) => mcpAppToolKeepable(capabilityContext, binding),
-    launchReads: input.externalToolPolicy ? undefined : launchReadHandoff(JSON.stringify([
+    launchReads: hasOperatorToolPolicy || input.externalToolPolicy ? undefined : launchReadHandoff(JSON.stringify([
       organizationId, member.orgMembershipId, [...member.teamIds].sort(), mcpPrincipalCredentialId(principal),
       [...principal.scopes].sort(), definition.app.appId, definition.app.revisionId,
     ])),
