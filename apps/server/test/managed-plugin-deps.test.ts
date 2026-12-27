@@ -20,10 +20,12 @@ test("managed plugin dependencies only probe the engine before a needed, compati
     expectedVersion: Bun.version,
   };
   const phases: string[] = [];
+  const extracts: string[] = [];
   const startup = channel("openwork.desktop.startup-phase");
   const record = (event: unknown) => {
     const { name, type } = event as { name: string; type: string };
     if (type === "start") phases.push(name);
+    if (name === "plugin-deps.extract") extracts.push(type);
   };
   startup.subscribe(record);
   try {
@@ -51,6 +53,8 @@ test("managed plugin dependencies only probe the engine before a needed, compati
     expect(phases.filter(name => name === "engine.version-probe")).toHaveLength(1);
     expect(phases.indexOf("plugin-deps.extract")).toBeGreaterThan(phases.indexOf("engine.version-probe"));
     expect(results.filter(({ result }) => result.seeded)).toHaveLength(2);
+    // Both folders unpack at the same time: the second starts before the first ends.
+    expect(extracts.slice(0, 2)).toEqual(["start", "start"]);
     for (const dir of [projectConfig, explicitConfig]) {
       expect(await readFile(join(dir, "package.json"), "utf8")).toBe("{}");
     }
