@@ -13,7 +13,11 @@ export class ComputerQueueOff extends Error {
   constructor() { super(computersOff); }
 }
 export class ComputerDenRequestError extends Error {
-  constructor(readonly mayHaveQueued: boolean) { super(computersUnavailable); }
+  readonly mayHaveQueued: boolean;
+  constructor(mayHaveQueued: boolean) {
+    super(computersUnavailable);
+    this.mayHaveQueued = mayHaveQueued;
+  }
 }
 
 const connectErrors = new Set([

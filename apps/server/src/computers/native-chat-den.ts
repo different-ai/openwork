@@ -47,7 +47,13 @@ const runRefusals = new Map([
   [429, "The native shell can't accept another command right now. Nothing ran."],
 ]);
 class NativeChatHttpError extends Error {
-  constructor(readonly status: number, readonly featureOff = false) { super(unavailable); }
+  readonly status: number;
+  readonly featureOff: boolean;
+  constructor(status: number, featureOff = false) {
+    super(unavailable);
+    this.status = status;
+    this.featureOff = featureOff;
+  }
 }
 class NativeChatTransportError extends Error {
   constructor() { super(unavailable); }
