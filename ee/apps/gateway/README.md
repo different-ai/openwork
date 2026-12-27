@@ -5,6 +5,56 @@ Run `pnpm dev:den:gateway`, or build with `pnpm --filter @openwork-ee/gateway bu
 The app lives at `ee/apps/gateway`; `ee/apps/den-gateway` is a separate service.
 OpenWork Models remains the name of the managed model catalog, not this gateway.
 
+## Custom chat payloads
+
+For a server that accepts JSON at the saved `/chat/completions` address
+but speaks another format, add a `gateway.chatCodec` binding in `src/mods`.
+Use a dedicated, priced `openwork-custom` model. The operator supplies
+the organization ID, saved provider ID and exact upstream model ID:
+
+```ts
+import { defineExtension } from "./kit.js"
+import { z } from "zod"
+
+const reply = z.object({ answer: z.string(), read: z.number(), written: z.number() })
+export default defineExtension({
+  id: "local-chat", version: 1,
+  contributes: {
+    "gateway.chatCodec": [{
+      version: 1, revision: "turns-1",
+      organizationId: "<organization ID>",
+      inferenceProviderId: "<saved provider ID>",
+      modelId: "local-large",
+      encode({ messages, max_tokens, max_completion_tokens, temperature }) {
+        return {
+          turns: messages.map(({ role, content }) => [role, content]),
+          limit: max_completion_tokens ?? max_tokens, temperature,
+        }
+      },
+      decode(data) {
+        const { answer, read, written } = reply.parse(data)
+        return { text: answer, inputTokens: read, outputTokens: written, finish: "stop" }
+      },
+    }],
+  },
+})
+```
+
+Enable the module in `src/mods/installed.ts` and restart the Gateway.
+Only that selection changes. The host sets `model` and `stream: false`,
+uses the saved address and credential, verifies the grant and checks usage.
+The codec gets text messages, not headers or credentials. Both functions
+are synchronous and trusted. Decode real provider counters, including
+`costUsd` when the provider reports a fee. The log records the adapter
+revision and uses the reported fee before estimating from token rates.
+
+Use plain non-streaming chat. Other operations on this selection, tools,
+media and unsupported options are refused. The upstream must return
+HTTP 200 and transformable JSON up to 4 MiB. The Gateway does not replay
+adapter requests or forward private upstream errors. Investigate incomplete
+usage before retrying. Remove the binding and restart to restore the normal
+OpenAI-compatible payload.
+
 ## Operator Configuration
 
 Set these on Gateway; also set the proxy base URL and egress allowlist on Den API:

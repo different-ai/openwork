@@ -15,6 +15,7 @@ import type { GatewayRequestLogRow } from "../src/request-log.js"
 import type { InferenceAuthVariables } from "../src/middleware/inference-auth.js"
 import type { OrganizationVariables } from "../src/middleware/org-context.js"
 import type { GatewayPriceBinding } from "../src/price-bindings.js"
+import type { GatewayChatCodec } from "../src/chat-codecs.js"
 
 // env.ts validates at import; nothing here touches a database.
 process.env.DATABASE_URL ??= "mysql://fixture:fixture@127.0.0.1:1/fixture"
@@ -59,6 +60,12 @@ const credential: GatewayCredential = { id: createDenTypeId("inferenceProviderCr
 type Harness = { sent: Request[]; logs: GatewayRequestLogRow[]; priced: (boolean | undefined)[] }
 
 type UsageFixture = {
+  chatCodecs?: readonly GatewayChatCodec[]
+  chatBody?: Record<string, unknown>
+  block?: boolean
+  deny?: boolean
+  revoked?: boolean
+  abort?: AbortController
   priceBindings?: readonly GatewayPriceBinding[]
   currentCost?: Record<string, number>
   providerId?: string
@@ -108,11 +115,15 @@ function app(settings: Record<string, unknown>, cost: Record<string, number> | n
     reporter: { request: () => {}, handledError: () => {} },
     checkUsage: async (input) => {
       harness.priced.push(input.priced)
+      if (usage.block) return gatewayAccountingUnavailableResponse()
       return usage.rejectUnpriced && !isGatewayUsageAccountable(input, null) ? gatewayAccountingUnavailableResponse() : null
     },
     loadGatewayProvider: async () => ({ ...provider(settings), provider_id: usage.providerId ?? "openwork-custom" }),
     priceBindings: usage.priceBindings,
+    chatCodecs: usage.chatCodecs,
+    admissionPolicies: usage.deny ? [{ version: 1, id: "deny", evaluate: () => "deny" }] : undefined,
     loadGatewayAccess: async (_, consistency) => {
+      if (consistency === "primary" && usage.revoked) return []
       if (consistency !== "primary" || !usage.currentCost || !row.model) return [row]
       return [{ ...row, model: { ...row.model, model_config: { ...row.model.model_config, cost: usage.currentCost } } }]
     },
@@ -126,7 +137,8 @@ function app(settings: Record<string, unknown>, cost: Record<string, number> | n
   const send = () => api.request(`${gatewayPathPrefix}/${providerId}/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model: selectedModel, stream: usage.stream, ...(usage.stream ? { stream_options: { include_usage: true } } : {}), messages: [{ role: "user", content: "hi" }] }),
+    signal: usage.abort?.signal,
+    body: JSON.stringify({ model: selectedModel, stream: usage.stream, ...(usage.stream ? { stream_options: { include_usage: true } } : {}), messages: [{ role: "user", content: "hi" }], ...usage.chatBody }),
   })
   return { harness, send }
 }
@@ -197,6 +209,114 @@ const price: GatewayPriceBinding = {
   modelId: "acme-large", usdPerMillion: { input: 3, output: 10 },
 }
 const address = { upstreamBaseUrl: "https://api.acme.example/v1" }
+
+const codec: GatewayChatCodec = {
+  version: 1, revision: "text-1", organizationId, inferenceProviderId: providerId, modelId: "acme-large",
+  encode: input => ({ turns: input.messages.map(message => [message.role, message.content]) }),
+  decode(body) {
+    if (!body || typeof body !== "object" || !("answer" in body) || typeof body.answer !== "string") throw new Error("private diagnostic")
+    return { text: body.answer, inputTokens: 1000, outputTokens: 500, finish: "stop" }
+  },
+}
+
+test("a model codec replaces the provider JSON contract while the Gateway retains transport and settlement", async () => {
+  const selected = { ...codec }
+  const { send, harness } = app(address, null, {
+    chatCodecs: [selected], priceBindings: [price],
+    upstream: () => Response.json({ answer: "hello", private: "internal" }, { headers: { "set-cookie": "internal" } }),
+  })
+  selected.encode = () => assert.fail("registration changed")
+  selected.decode = () => assert.fail("registration changed")
+  const response = await send()
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get("set-cookie"), null)
+  const body = await response.text()
+  assert.doesNotMatch(body, /internal|private|sk-custom/)
+  const { model, choices, usage } = JSON.parse(body)
+  assert.deepEqual({ model, choices, usage }, {
+    model: "acme-large", choices: [{ index: 0, message: { role: "assistant", content: "hello" }, finish_reason: "stop" }],
+    usage: { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500 },
+  })
+  assert.equal(harness.sent.length, 1)
+  const [request] = harness.sent
+  assert.equal(request.url, `${address.upstreamBaseUrl}/chat/completions`)
+  assert.equal(request.headers.get("authorization"), `Bearer ${credential.secret}`)
+  assert.equal(request.redirect, "error")
+  assert.deepEqual(await request.json(), { turns: [["user", "hi"]], model: "acme-large", stream: false })
+  const log = await settled(harness)
+  assert.equal(log?.metadata?.chat_codec_revision, "text-1")
+  assert.equal(log?.metadata?.operator_price_revision, "rates-1")
+  assert.equal(log?.cost_micro_usd, 8000)
+  assert.equal(log?.metadata?.cost_complete, true)
+  assert.equal(harness.logs.length, 2)
+})
+
+test("codec selection is exact, unique and independent of grants and budget decisions", async () => {
+  assert.throws(() => app(address, null, { chatCodecs: [codec, codec] }), /Duplicate binding/)
+  assert.throws(() => app(address, null, { chatCodecs: [{ ...codec, modelId: "untrimmed " }] }), /Invalid gateway/)
+  for (const scope of [{ organizationId: createDenTypeId("organization") }, { inferenceProviderId: createDenTypeId("inferenceProvider") }, { modelId: "other" }]) {
+    const { send, harness } = app(address, null, { chatCodecs: [{ ...codec, ...scope }] })
+    assert.equal((await send()).status, 200)
+    assert.deepEqual(await harness.sent[0].json(), { model: "acme-large", messages: [{ role: "user", content: "hi" }] })
+  }
+  let encoded = 0
+  const binding = { ...codec, encode: () => { encoded++; return { text: "content" } } }
+  for (const usage of [
+    { deny: true }, { block: true }, { revoked: true }, { stream: true }, { providerId: "litellm" },
+    { priceBindings: [] }, { currentCost: { input: 2, output: 8 } }, { chatBody: { tools: [] } },
+  ]) {
+    const { send, harness } = app(address, null, { chatCodecs: [binding], priceBindings: [price], ...usage })
+    assert.ok((await send()).status >= 400, JSON.stringify(usage))
+    assert.equal(harness.sent.length, 0)
+  }
+  assert.equal(encoded, 0)
+})
+
+test("invalid codecs and unreadable upstream replies never leak errors or replay a paid call", async () => {
+  const cost = { input: 2, output: 8 }
+  for (const encode of [() => ({ model: "other" }), () => { throw new Error("private") }]) {
+    const { send, harness } = app(address, cost, { chatCodecs: [{ ...codec, encode }] })
+    const response = await send()
+    assert.equal(response.status, 400)
+    assert.doesNotMatch(await response.text(), /private/)
+    assert.equal(harness.sent.length, 0)
+  }
+  for (const upstream of [
+    () => Response.json({ private: true }),
+    () => Response.json({ answer: "private" }, { headers: { "cache-control": "no-transform" } }),
+    () => new Response("private", { headers: { "content-type": "text/plain" } }),
+    () => Response.json({ answer: "x".repeat(4 * 1024 ** 2) }),
+    () => Response.json({ error: { message: "max_tokens: 32000 > 8192, which is the maximum allowed number of output tokens for this model" } }, { status: 400 }),
+  ]) {
+    const { send, harness } = app(address, cost, { chatCodecs: [codec], chatBody: { max_tokens: 32000 }, upstream })
+    const response = await send()
+    assert.equal(response.status, 502)
+    assert.doesNotMatch(await response.text(), /private|max_tokens/)
+    assert.equal(harness.sent.length, 1)
+    assert.equal((await settled(harness))?.metadata?.cost_complete, false)
+  }
+})
+
+test("provider fees take precedence, invalid usage is refused and cancellation skips decoding", async () => {
+  for (const outputTokens of [1, -1, 0.1, 2 ** 31]) {
+    const binding: GatewayChatCodec = {
+      ...codec, decode: () => ({ text: "hello", finish: "stop", inputTokens: 1, outputTokens, costUsd: 0.02 }),
+    }
+    const { send, harness } = app(address, null, { chatCodecs: [binding], priceBindings: [price] })
+    const response = await send()
+    assert.equal(response.status, outputTokens === 1 ? 200 : 502)
+    assert.equal((await settled(harness))?.cost_micro_usd, outputTokens === 1 ? 20_000 : null)
+  }
+  const abort = new AbortController()
+  let decoded = false
+  const { send, harness } = app(address, null, {
+    abort, chatCodecs: [{ ...codec, decode: () => { decoded = true; throw new Error() } }], priceBindings: [price],
+    upstream() { abort.abort(); return Response.json({ answer: "private" }) },
+  })
+  assert.ok((await send()).status >= 400)
+  assert.equal(harness.sent.length, 1)
+  assert.equal(decoded, false)
+})
 
 test("a scoped rate is snapshotted for admission and final JSON and streaming estimates", async () => {
   for (const stream of [false, true]) {

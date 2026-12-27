@@ -45,6 +45,7 @@ export type RequestLogStartInput = {
   signal?: AbortSignal
   pricing?: PricingCatalog
   spendTracking?: boolean
+  chatCodecRevision?: string
 }
 
 export type RequestLogUsageInput = {
@@ -264,6 +265,7 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
         openwork_request_id: input.openworkRequestId, request_bytes: input.requestBytes ?? null,
         metadata: {
           ...(input.requestedModelSource ? { requested_model_source: input.requestedModelSource } : {}),
+          ...(input.chatCodecRevision ? { chat_codec_revision: input.chatCodecRevision } : {}),
           ...(input.gatewayUsage ? { gateway_usage: input.gatewayUsage } : {}),
           ...(input.headlessSession ? { headless_session: input.headlessSession } : {}),
         },

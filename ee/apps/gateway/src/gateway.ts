@@ -15,6 +15,7 @@ import { BEDROCK_MANTLE_DEFAULT_API_PATH, classifyLiteLlmAuthError, parseGateway
 import { isGatewayCustomProviderId } from "@openwork/types/den/gateway-custom-providers"
 import { trueFoundryRequestPricing, type PricingCatalog } from "./pricing.js"
 import { createGatewayPrices, type GatewayPriceBinding } from "./price-bindings.js"
+import { createChatCodecs, decodeChat, encodeChat, type GatewayChatCodec } from "./chat-codecs.js"
 import { GATEWAY_REQUEST_MODEL_HEADER, GATEWAY_GRANT_HEADER, gatewayModelProfileError, gatewayModelProfileSchema, type GatewayRequestOutcome, type GatewayRequestProtocol } from "@openwork/types/den/gateway"
 import { HEADLESS_SESSION_HEADER, parseHeadlessSessionHeader } from "@openwork/types/den/workbot-usage"
 import type { Context, Hono } from "hono"
@@ -84,6 +85,7 @@ export type ContentEncodingConsistentFetch = typeof fetch
 export type GatewayDependencies = {
   admissionPolicies?: readonly GatewayAdmissionPolicy[]
   priceBindings?: readonly GatewayPriceBinding[]
+  chatCodecs?: readonly GatewayChatCodec[]
   modelProgramGrants: ReadonlySet<string>
   modelProgramPublicKey?: string
   bedrockGuardrailsEnabled: (organizationId: string) => Promise<boolean>
@@ -894,6 +896,7 @@ function restOfPath(pathname: string, inferenceProviderId: string) {
 export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRouteDependencies) {
   const resolveTranslator = createGatewayTranslatorRegistry(installed.get("gateway.translator", input.translatorBindings))
   const resolvePrice = createGatewayPrices(installed.get("gateway.price", input.priceBindings))
+  const resolveCodec = createChatCodecs(installed.get("gateway.chatCodec", input.chatCodecs))
   const learnedOutputLimits = createLearnedOutputLimits()
   const dependencies: GatewayDependencies = {
     modelProgramGrants: input.modelProgramGrants ?? env.modelProgramGrants,
@@ -984,6 +987,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     const modelHint = parseGatewayModelAlias(headerModel) ? headerModel ?? null : null
     let gatewayUsage: import("@openwork-ee/den-db/gateway-usage-limits").GatewayUsageSnapshot | undefined
     let requestPricing: PricingCatalog | undefined
+    let codec: GatewayChatCodec | undefined
     let spendTracking = true
     let providerEnforcesBudget = false
     const recorder = createRequestLogRecorder({ insertRequestLog: dependencies.insertRequestLog, updateRequestLog: dependencies.updateRequestLog, reporter: dependencies.reporter, now: dependencies.now, request: c.req.raw })
@@ -1022,6 +1026,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         signal: request.signal,
         startedAt,
         pricing: requestPricing,
+        chatCodecRevision: codec?.revision,
         spendTracking,
       })
     }
@@ -1204,6 +1209,14 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       if (refusal) return refusal
     }
 
+    if (selection.upstreamModel) {
+      codec = resolveCodec({ organizationId: identity.organizationId, inferenceProviderId: provider.id, modelId: selection.upstreamModel })
+    }
+    if (codec && (!isGatewayCustomProviderId(provider.provider_id) || resolved.protocol !== "openai_chat" || prepared.stream
+      || stripApiVersionPrefix(rest) !== "chat/completions" || prepared.url.search || !requestPricing?.getModelPrice(provider.provider_id, codec.modelId))) {
+      startRecorder({ protocol: resolved.protocol, url: prepared.url, requestedModel: prepared.requestedModel, stream: prepared.stream })
+      return reject(gatewayError(400, "chat_codec_unsupported", "This adapter requires a priced custom model and a non-streaming chat request."), "chat_codec_unsupported", "Unsupported chat adapter selection")
+    }
     const credential = await resolveUpstreamCredential({
       provider,
       vertexAiScope,
@@ -1363,16 +1376,16 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     if (request.signal.aborted) return cancelBeforeDispatch()
 
     const recheckAccess = async () => {
-      if (entraMode || requestPricing?.operatorRevision) {
+      if (entraMode || requestPricing?.operatorRevision || codec) {
         const currentProvider = await dependencies.loadGatewayProvider({ inferenceProviderId, organizationId: identity.organizationId, consistency: "primary" })
         if (!currentProvider || !isDeepStrictEqual(provider, currentProvider)) {
           return reject(gatewayError(503, "provider_configuration_changed", "The inference provider changed before dispatch. Retry the same selection."), "credential_changed", "Gateway provider changed")
         }
       }
-      const fresh = profile || requestPricing?.operatorRevision ? "primary" : consistency
+      const fresh = profile || requestPricing?.operatorRevision || codec ? "primary" : consistency
       const currentSelection = selectGatewayGrant(await dependencies.loadGatewayAccess(scope, fresh), prepared.requestedModel, selection.row.grant.id)
       if (currentSelection.kind !== "selected" || !sameGatewaySelection(selection, currentSelection.selection)
-        || (requestPricing?.operatorRevision && !isDeepStrictEqual(selection.row.model?.model_config, currentSelection.selection.row.model?.model_config))) {
+        || ((requestPricing?.operatorRevision || codec) && !isDeepStrictEqual(selection.row.model?.model_config, currentSelection.selection.row.model?.model_config))) {
         return reject(gatewayError(403, "gateway_selection_revoked", "The selected Gateway access is no longer available."), "gateway_selection_revoked", "Gateway selection revoked")
       }
       if (!await credential.isCurrent()) {
@@ -1382,6 +1395,14 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     }
     const accessError = await recheckAccess()
     if (accessError) return accessError
+    if (codec) {
+      if (request.signal.aborted) return cancelBeforeDispatch()
+      const body = encodeChat(codec, prepared.json)
+      if (!body) return reject(gatewayError(400, "chat_codec_input", "This adapter cannot encode the requested chat."), "chat_codec_input", "Chat adapter input rejected")
+      prepared.body = body
+      headers.set("content-type", "application/json")
+      headers.set("accept", "application/json")
+    }
 
     const lifetime = upstreamLifetime(request.signal, env.upstreamTimeoutMs)
     let committedEarly = false
@@ -1393,7 +1414,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         lifetime.signal.throwIfAborted()
         upstream = await dependencies.fetch(prepared.url, { method, headers, body: prepared.body, signal: lifetime.signal, redirect: "error" })
         const requestedCap = prepared.json ? requestedOutputCap(prepared.json, resolved.protocol) : null
-        if (prepared.json && requestedCap !== null && (upstream.status === 400 || upstream.status === 422)
+        if (!codec && prepared.json && requestedCap !== null && (upstream.status === 400 || upstream.status === 422)
           && !responseTransformationError(upstream.headers)) {
           let refusal: Uint8Array<ArrayBuffer>
           try {
@@ -1461,6 +1482,21 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       }
 
       attribution.upstreamStatus = upstream.status
+      if (codec) {
+        try {
+          recorder.markFirstByte()
+          const { result, response, responseBytes } = await decodeChat(codec, upstream, lifetime.signal, openworkRequestId)
+          recorder.setUsage({
+            complete: true, usageSource: "json", upstreamModel: codec.modelId, inputTokens: result.inputTokens,
+            outputTokens: result.outputTokens, totalTokens: result.inputTokens + result.outputTokens, costUsd: result.costUsd,
+          })
+          void recorder.finish({ status: 200, outcome: "ok", responseBytes, upstreamRequestId: upstreamRequestId(upstream.headers) })
+          lifetime.dispose()
+          return response
+        } catch {
+          return rejectUnreadableResponse(upstream, openworkRequestId, recorder, lifetime)
+        }
+      }
       const identityEncoding = isIdentityContentEncoding(upstream.headers.get("content-encoding"))
       const transformationError = responseTransformationError(upstream.headers)
       if (committedEarly && transformationError) {
