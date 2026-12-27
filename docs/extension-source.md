@@ -7,7 +7,7 @@ Review it as application code before building or starting a development server.
 
 | Host | Source folder | Accepted contributions |
 | --- | --- | --- |
-| Server | `apps/server/src/mods` | `server.extensionAction`, `extensions.call`, `attachments.add`, `workspace.request`, `server.request`, `computer.executor` |
+| Server | `apps/server/src/mods` | `server.extensionAction`, `extensions.call`, `attachments.add`, `workspace.request`, `server.request`, `server.approval`, `computer.executor` |
 | Desktop | `apps/app/src/react-app/kernel/mods` | `desktop.view`, `desktop.dictation` |
 | Gateway | `ee/apps/gateway/src/mods` | `gateway.admission`, `gateway.translator` |
 | Den API | `ee/apps/den-api/src/mods` | `tool.permission` |
@@ -52,6 +52,44 @@ Health probes, static UI and OPTIONS stay available. This gates new server
 requests, including callbacks and anonymous inference. It cannot stop
 already running work, a direct call to a different service, or a local UI.
 Keep an operator path to disable the rule and restart the server.
+
+## Require confirmation for selected writes
+
+`server.approval` runs when a built-in handler requests approval, even
+in automatic mode. For example, forbid skill changes and require the host
+to review individual file edits and batches:
+
+```ts
+import { defineExtension } from "./kit.js";
+
+export default defineExtension({
+  id: "review-edits", version: 1,
+  contributes: {
+    "server.approval": [{
+      version: 1, id: "project-edits",
+      evaluate({ action }) {
+        if (action === "skills.upsert" || action === "skills.delete") return "deny";
+        if (action === "workspace.file.write" || action === "workspace.files.session.ops") return "ask";
+        return "pass";
+      },
+    }],
+  },
+});
+```
+
+Rules receive the action name, workspace ID, actor type, scope and path
+count. The handler keeps the paths, summary and file contents. An `ask`
+uses the existing approval queue. A trusted host presents the request
+from `GET /approvals` and returns the user's decision with
+`POST /approvals/:id` and `{"reply":"allow"}` or `{"reply":"deny"}`.
+Only host-token requests can see and answer a policy prompt. A remote
+owner token cannot approve it. Keep the host token with the decision UI.
+
+The server checks the policies and the caller again after confirmation.
+Timeout, disconnection and denial cancel the pending change. `pass`
+preserves manual review. Only handlers that request approval participate:
+use `server.request` to restrict other routes. This rule does not govern
+shell writes, third-party services or the engine's own tool approvals.
 
 ## A server action with a restriction
 

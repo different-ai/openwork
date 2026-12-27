@@ -804,7 +804,12 @@ export async function startServer(
   let managedEngineReady = options.deferManagedEngineStartup !== true;
   let stopped = false;
   let taskRecovery: Awaited<ReturnType<typeof createTaskRecovery>> | undefined;
-  const approvals = new ApprovalService(config.approval);
+  const approvals = new ApprovalService(config.approval,
+    installed.get("server.approval", options.permissionPolicies?.["server.approval"]), actor => {
+      if (stopped || config.readOnly || !actor.tokenHash || !actor.scope || actor.scope === "viewer") return false;
+      if (actor.type === "host") return actor.tokenHash === hashToken(config.hostToken);
+      return tokens.hasActiveScope(actor.tokenHash, actor.scope);
+    });
   const uiControl = new UiControlMailbox();
   const reloadEvents = new ReloadEventStore();
   const env = new EnvService();
@@ -1330,6 +1335,7 @@ export async function startServer(
     },
     stop: async () => {
       stopped = true;
+      approvals.close();
       if (startupAuthRetryTimer) clearTimeout(startupAuthRetryTimer);
       let recoveryError: unknown;
       try { await taskRecovery?.stop(); } catch (error) { recoveryError = error; }
@@ -6831,7 +6837,7 @@ async function requireApproval(
   input: Omit<ApprovalRequest, "id" | "createdAt" | "actor">,
 ): Promise<void> {
   const actor = ctx.actor ?? { type: "remote" };
-  const result = await ctx.approvals.requestApproval({ ...input, actor });
+  const result = await ctx.approvals.requestApproval({ ...input, actor }, ctx.request.signal);
   if (!result.allowed) {
     throw new ApiError(403, "write_denied", "Write request denied", {
       requestId: result.id,

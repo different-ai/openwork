@@ -56,13 +56,13 @@ export function registerOperationRoutes(options: RegisterOperationRoutesOptions)
   });
 
   addRoute(routes, "GET", "/approvals", "host", async (ctx) => {
-    return jsonResponse({ items: ctx.approvals.list() });
+    return jsonResponse({ items: ctx.approvals.list(ctx.actor?.type === "host") });
   });
 
   addRoute(routes, "POST", "/approvals/:id", "host", async (ctx) => {
     const body = await readJsonBody(ctx.request);
     const reply = body.reply === "allow" ? "allow" : "deny";
-    const result = ctx.approvals.respond(ctx.params.id, reply);
+    const result = ctx.approvals.respond(ctx.params.id, reply, ctx.actor?.type === "host");
     if (!result) {
       throw new ApiError(404, "approval_not_found", "Approval request not found");
     }
