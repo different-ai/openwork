@@ -91,6 +91,7 @@ export type DesktopFreeHost = Partial<DesktopFreeSigner> & {
 
 export interface ServerConfig {
   desktopWorkspaceMcpApps?: boolean;
+  computerExecutors?: readonly import("./computers/executors/index.js").ComputerExecutorProvider[];
   host: string;
   port: number;
   token: string;
