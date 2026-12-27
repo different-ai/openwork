@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { apply, catalog, inspect, preview, repository } from "../../../scripts/extension-source.mjs";
+import { apply, catalog, inspect, points, preview, repository } from "../../../scripts/extension-source.mjs";
 
 const id = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/);
 const revision = z.number().int().positive().optional();
@@ -26,6 +26,14 @@ function reply(run) {
 
 export function sourceServer({ approval, root = repository } = {}) {
   const server = new McpServer({ name: "openwork-extension-source", version: "1.0.0" });
+  server.registerTool("extension_points", {
+    description: "Find declared host extension points, TypeScript types, examples and installed source. Static inspection only. Use extension_read with an example ID and revision to inspect it.",
+    inputSchema: z.strictObject({
+      host: z.enum(["desktop", "server", "gateway", "den"]).optional(),
+      kind: z.enum(["view", "action", "policy", "provider", "service"]).optional(),
+      query: z.string().max(128).optional(),
+    }), annotations: read,
+  }, args => reply(() => points(args, root)));
   server.registerTool("extension_list", {
     description: "List bundled source revisions and installed extensions in this checkout.",
     inputSchema: z.strictObject({}), annotations: read,

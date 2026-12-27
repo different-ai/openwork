@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { apply, catalog, folders, inspect, preview, repository } from "../../../scripts/extension-source.mjs";
+import { apply, catalog, folders, inspect, points, preview, repository } from "../../../scripts/extension-source.mjs";
 import { sourceServer } from "../scripts/extension-source-mcp.mjs";
 
 function checkout(t) {
@@ -15,6 +15,7 @@ function checkout(t) {
   writeFileSync(join(root, "extensions/installed.json"), "[]\n");
   for (const folder of Object.values(folders)) {
     mkdirSync(join(root, folder), { recursive: true });
+    cpSync(join(repository, folder, "kit.ts"), join(root, folder, "kit.ts"));
     writeFileSync(join(root, folder, "installed.ts"), 'import { compose } from "./kit.js";\n\nexport default compose([]);\n');
   }
   const run = request => apply(request, preview(request, root).review, root);
@@ -102,7 +103,7 @@ async function connect(t, root, approval) {
 test("an author proposes a module, a scoped writer installs exactly that change, a fresh reader sees it", async t => {
   const { root } = checkout(t);
   const reader = await connect(t, root);
-  assert.deepEqual((await reader.listTools()).tools.map(tool => tool.name), ["extension_list", "extension_read", "extension_preview"]);
+  assert.deepEqual((await reader.listTools()).tools.map(tool => tool.name), ["extension_points", "extension_list", "extension_read", "extension_preview"]);
   const source = { server: inspect({ id: "reading-time", revision: 2 }, root).server.replaceAll("reading-time", "my-counter") };
   const input = { id: "my-counter", source };
   const plan = await reader.callTool({ name: "extension_preview", arguments: input });
@@ -117,4 +118,44 @@ test("an author proposes a module, a scoped writer installs exactly that change,
   const fresh = await connect(t, root);
   const reply = await fresh.callTool({ name: "extension_read", arguments: { id: input.id } });
   assert.deepEqual(JSON.parse(reply.content[0].text), source);
+});
+
+test("discover both sides of a recipe over MCP and follow edits without executing source", async t => {
+  const { root, run } = checkout(t);
+  const client = await connect(t, root);
+  const find = async args => {
+    const reply = await client.callTool({ name: "extension_points", arguments: args });
+    assert.ok(!reply.isError);
+    return JSON.parse(reply.content[0].text);
+  };
+  const { points: pair, unresolved } = await find({ query: "TEXT-ONLY" });
+  assert.deepEqual(unresolved, []);
+  assert.deepEqual(pair.map(entry => [entry.host, entry.id]), [["desktop", "desktop.view"], ["server", "attachments.add"]]);
+  assert.deepEqual((await find({ host: "gateway", kind: "policy", query: "retry" })).points[0].examples, [{ id: "no-retry", revision: 1 }]);
+  const id = "local-control";
+  const desktop = `throw new Error("must not execute");\n${inspect({ id: "text-only", revision: 1 }, root).desktop.replace("text-only", id)}`;
+  run({ id, source: { desktop } });
+  assert.deepEqual((await find({ query: id })).points[0].installed, [{ id, enabled: true, modified: false }]);
+  run({ id, enabled: false });
+  assert.equal((await find({ query: id })).points[0].installed[0].enabled, false);
+  run({ id, source: { desktop: "export default composeElsewhere();" } });
+  const unknown = await find({ host: "desktop" });
+  assert.equal(unknown.unresolved[0].id, id);
+  assert.equal(unknown.points.some(point => point.installed.length), false);
+});
+
+test("inspection uses the checkout's literal kit and refuses ambiguous, invalid or linked declarations", t => {
+  const { root } = checkout(t);
+  const file = join(root, folders.server, "kit.ts");
+  const inspectServer = () => points({ host: "server" }, root);
+  writeFileSync(file, `const kit = createExtensionKit({ "example.service": "service" });`);
+  assert.deepEqual(inspectServer().points.map(p => p.id), ["example.service"]);
+  assert.ok(inspectServer().unresolved.some(row => row.id === "text-only"));
+  for (const keys of [`...other`, `"one": "view", "one": "policy"`, `"one": value`, `"one": "arbitrary"`]) {
+    writeFileSync(file, `const kit = createExtensionKit({${keys}});`);
+    assert.throws(inspectServer, /unique literal/);
+  }
+  rmSync(file);
+  symlinkSync(join(repository, folders.server, "kit.ts"), file);
+  assert.throws(inspectServer, /Unsafe/);
 });

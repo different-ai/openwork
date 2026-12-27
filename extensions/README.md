@@ -5,6 +5,28 @@ dependencies. Use a clean working branch with development watchers stopped.
 A source change can run application code as soon as a watcher reloads it.
 Keep [host code](../docs/extension-source.md) and credentials separate.
 
+## Find a place to make a change
+
+`pnpm extensions points` reads the four host kits. Filter by host, a
+substring of a point or source ID, then optionally the kind:
+
+```sh
+pnpm extensions points all text-only
+pnpm extensions points gateway retry policy
+```
+
+The first command finds both the composer control and server policy.
+Use the returned `type` as a TypeScript alias next to the host's `kit.ts`
+with `import { defineExtension } from "./kit.js"`. Use an example ID and
+revision with `pnpm extensions read`. The same read-only lookup is available
+to agents as `extension_points({host?, kind?, query?})`.
+
+Discovery reads source in this checkout, not a running deployment. It parses
+literal kit declarations and `export default defineExtension(...)` modules
+without evaluating their imports. `installed` includes disabled copies.
+Computed or unrecognized declarations appear under `unresolved` for the
+selected hosts. Inspect them manually. This is not a typecheck.
+
 ## Try an extension
 
 ```sh
