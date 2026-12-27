@@ -55,6 +55,56 @@ adapter requests or forward private upstream errors. Investigate incomplete
 usage before retrying. Remove the binding and restart to restore the normal
 OpenAI-compatible payload.
 
+## Transcribe a short WAV clip
+
+Use a dedicated `openwork-custom` model on a saved OpenAI-compatible
+endpoint with a fixed charge per accepted clip. Grant that model only
+to members who may send audio. The normal provider credential, usage
+checks and egress restrictions apply. No transcription binding is active
+by default.
+
+```ts
+import { defineExtension } from "./kit.js"
+
+export default defineExtension({
+  id: "short-audio", version: 1,
+  contributes: {
+    "gateway.transcription": [{
+      version: 1, revision: "clips-1",
+      organizationId: "<organization ID>",
+      inferenceProviderId: "<saved provider ID>",
+      modelId: "local-transcriber", priceMicroUsd: 20_000,
+    }],
+  },
+})
+```
+
+Include the module in `src/mods/installed.ts` and restart the Gateway.
+Send an authenticated JSON POST to
+`/api/v1/providers/:inferenceProviderId/extensions/v1/audio/transcriptions`:
+
+```json
+{ "model": "local-transcriber", "language": "en", "wavBase64": "<base64 WAV>" }
+```
+
+Use the exact model ID. Language is optional, with two lowercase letters.
+The JSON limit is 2 MiB. Use standard padded base64 for one mono PCM16
+WAV with a 44-byte header, 16 kHz and at most 30 seconds. The Gateway
+builds the multipart form for `/audio/transcriptions` at the saved base URL.
+It returns only `{"text":"..."}` from a JSON reply up to 64 KiB.
+The admission policy sees `operation: "transcription"` without the clip.
+
+The binding dedicates this model to the new operation. Other invocations
+on this model fail. Use a different selection for chat. The example fee
+is USD 0.02 when the provider returns HTTP 200, including a malformed
+reply or interrupted delivery. The request log records the revision and
+fee. A delivered result also includes `x-openwork-cost-micro-usd`. If
+no provider status arrives, reconcile the request ID before retrying.
+
+This is a request API. Clients still need permission to capture and
+transmit audio. Raw multipart uploads and live microphone sessions are
+separate operations.
+
 ## Operator Configuration
 
 Set these on Gateway; also set the proxy base URL and egress allowlist on Den API:

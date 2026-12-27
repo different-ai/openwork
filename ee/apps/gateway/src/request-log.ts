@@ -46,6 +46,7 @@ export type RequestLogStartInput = {
   pricing?: PricingCatalog
   spendTracking?: boolean
   chatCodecRevision?: string
+  transcription?: { revision: string; priceMicroUsd: number }
 }
 
 export type RequestLogUsageInput = {
@@ -266,6 +267,7 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
         metadata: {
           ...(input.requestedModelSource ? { requested_model_source: input.requestedModelSource } : {}),
           ...(input.chatCodecRevision ? { chat_codec_revision: input.chatCodecRevision } : {}),
+          ...(input.transcription ? { transcription_revision: input.transcription.revision, clip_price_micro_usd: input.transcription.priceMicroUsd } : {}),
           ...(input.gatewayUsage ? { gateway_usage: input.gatewayUsage } : {}),
           ...(input.headlessSession ? { headless_session: input.headlessSession } : {}),
         },
@@ -374,7 +376,7 @@ export function createRequestLogRecorder(dependencies: RequestLogRecorderDepende
           ...(resolvedModelUnverified ? { resolved_model_unverified: true } : {}),
           ...(!tracking ? { spend_tracking: "disabled" } : {}),
           ...(cost !== null && reported === null && pricing.operatorRevision ? { operator_price_revision: pricing.operatorRevision } : {}),
-          cost_source: costSource,
+          cost_source: started.transcription && reported !== null ? "transcription_fee" : costSource,
           cost_complete: outcome === "ok" && !resolvedModelUnverified && cost !== null && usage?.complete !== false &&
             (reported !== null || typeof usage?.inputTokens === "number" && typeof usage?.outputTokens === "number"),
         },

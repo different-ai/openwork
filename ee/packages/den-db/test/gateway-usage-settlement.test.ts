@@ -77,3 +77,13 @@ test("private provider rates retain provenance in the settlement receipt", () =>
     metadata: { cost_source: "provider_manifest", cost_complete: true },
   }), { costMicroUsd: 1480, unpricedRequests: 0, complete: true, finalized: true, source: "provider_manifest" })
 })
+
+test("an accepted clip has a fee even if delivery was interrupted, but a refusal releases it", () => {
+  const row = { completed_at, cost_micro_usd: 20_000, metadata: { cost_source: "transcription_fee", cost_complete: false } }
+  assert.deepEqual(settlementCostFact({ ...row, outcome: "client_aborted" }), {
+    costMicroUsd: 20_000, unpricedRequests: 0, complete: false, finalized: true, source: "transcription_fee",
+  })
+  assert.deepEqual(settlementCostFact({ ...row, outcome: "rejected" }), {
+    costMicroUsd: 0, unpricedRequests: 0, complete: true, finalized: true, source: "not_dispatched",
+  })
+})

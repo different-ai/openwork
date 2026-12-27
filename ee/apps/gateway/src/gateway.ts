@@ -16,6 +16,7 @@ import { isGatewayCustomProviderId } from "@openwork/types/den/gateway-custom-pr
 import { trueFoundryRequestPricing, type PricingCatalog } from "./pricing.js"
 import { createGatewayPrices, type GatewayPriceBinding } from "./price-bindings.js"
 import { createChatCodecs, decodeChat, encodeChat, type GatewayChatCodec } from "./chat-codecs.js"
+import { createTranscriptions, transcript, transcriptionForm, transcriptionPath, transcriptionRoute, type GatewayTranscription } from "./transcription.js"
 import { GATEWAY_REQUEST_MODEL_HEADER, GATEWAY_GRANT_HEADER, gatewayModelProfileError, gatewayModelProfileSchema, type GatewayRequestOutcome, type GatewayRequestProtocol } from "@openwork/types/den/gateway"
 import { HEADLESS_SESSION_HEADER, parseHeadlessSessionHeader } from "@openwork/types/den/workbot-usage"
 import type { Context, Hono } from "hono"
@@ -86,6 +87,7 @@ export type GatewayDependencies = {
   admissionPolicies?: readonly GatewayAdmissionPolicy[]
   priceBindings?: readonly GatewayPriceBinding[]
   chatCodecs?: readonly GatewayChatCodec[]
+  transcriptions?: readonly GatewayTranscription[]
   modelProgramGrants: ReadonlySet<string>
   modelProgramPublicKey?: string
   bedrockGuardrailsEnabled: (organizationId: string) => Promise<boolean>
@@ -398,7 +400,7 @@ function unsupportedGatewayPayload(body: JsonObject, family: ProtocolFamily, pro
   return null
 }
 
-async function prepareRequest(request: Request, upstream: ResolvedUpstream, providerId: string, rest: string): Promise<
+async function prepareRequest(request: Request, upstream: ResolvedUpstream, providerId: string, rest: string, maxBytes?: number): Promise<
   PreparedRequest | { cancelled: true } | { error: Response; errorCode: string; requestedModel: string | null; stream: boolean }
 > {
   const url = new URL(upstream.url)
@@ -440,7 +442,7 @@ async function prepareRequest(request: Request, upstream: ResolvedUpstream, prov
     return invalid(400, "unsupported_model_selection", "Model selection in query parameters is not supported.")
   }
   let bytes: Uint8Array<ArrayBuffer>
-  try { bytes = await readBoundedBody(request) } catch (error) {
+  try { bytes = await readBoundedBody(request, maxBytes) } catch (error) {
     if (error instanceof RequestBodyLimitError) return invalid(413, "request_too_large", "Could not read the request body within gateway limits.")
     if (request.signal.aborted) return { cancelled: true }
     return invalid(400, "request_body_failed", "Could not read the request body within gateway limits.")
@@ -897,6 +899,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
   const resolveTranslator = createGatewayTranslatorRegistry(installed.get("gateway.translator", input.translatorBindings))
   const resolvePrice = createGatewayPrices(installed.get("gateway.price", input.priceBindings))
   const resolveCodec = createChatCodecs(installed.get("gateway.chatCodec", input.chatCodecs))
+  const resolveTranscription = createTranscriptions(installed.get("gateway.transcription", input.transcriptions))
   const learnedOutputLimits = createLearnedOutputLimits()
   const dependencies: GatewayDependencies = {
     modelProgramGrants: input.modelProgramGrants ?? env.modelProgramGrants,
@@ -963,7 +966,9 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     }
 
     const catalog = dependencies.catalog.getCatalogProvider(provider.provider_id)
-    const rest = target?.rest ?? restOfPath(requestUrl.pathname, inferenceProviderId)
+    const route = target?.rest ?? restOfPath(requestUrl.pathname, inferenceProviderId)
+    const audio = !target && route === transcriptionRoute
+    const rest = audio ? transcriptionPath : route
     const scope = { ...identity, gatewayProviderId: provider.id }
     const consistency = entraMode ? "primary" : undefined
     const accessRows = await dependencies.loadGatewayAccess(scope, consistency)
@@ -988,6 +993,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     let gatewayUsage: import("@openwork-ee/den-db/gateway-usage-limits").GatewayUsageSnapshot | undefined
     let requestPricing: PricingCatalog | undefined
     let codec: GatewayChatCodec | undefined
+    let transcription: GatewayTranscription | undefined
     let spendTracking = true
     let providerEnforcesBudget = false
     const recorder = createRequestLogRecorder({ insertRequestLog: dependencies.insertRequestLog, updateRequestLog: dependencies.updateRequestLog, reporter: dependencies.reporter, now: dependencies.now, request: c.req.raw })
@@ -1027,6 +1033,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         startedAt,
         pricing: requestPricing,
         chatCodecRevision: codec?.revision,
+        transcription,
         spendTracking,
       })
     }
@@ -1091,7 +1098,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       response.headers.set("x-openwork-request-id", openworkRequestId)
       return response
     }
-    const prepared = await prepareRequest(request, resolved, provider.provider_id, rest)
+    const prepared = await prepareRequest(request, resolved, provider.provider_id, rest, audio ? 2 * 1024 ** 2 : undefined)
     if ("cancelled" in prepared) return cancelBeforeDispatch()
     if ("error" in prepared) {
       startRecorder({ protocol: resolved.protocol, url: resolved.url, requestedModel: prepared.requestedModel, stream: prepared.stream })
@@ -1114,6 +1121,20 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       return reject(gatewayError(403, selected.code, "No current grant authorizes this model and selection."), selected.code, "Gateway model access denied")
     }
     selection = selected.selection
+    if (selection.upstreamModel) {
+      const model = { organizationId: identity.organizationId, inferenceProviderId: provider.id, modelId: selection.upstreamModel }
+      transcription = resolveTranscription(model)
+      codec = resolveCodec(model)
+    }
+    if (audio || transcription) {
+      if (!audio || !transcription || codec || !isGatewayCustomProviderId(provider.provider_id)
+        || resolved.family !== "openai_compatible" || resolved.protocol !== "passthrough" || prepared.stream
+        || prepared.requestedModel !== transcription.modelId || prepared.pathModel || requestUrl.search
+        || !isIdentityContentEncoding(request.headers.get("content-encoding"))) {
+        startRecorder({ protocol: resolved.protocol, url: prepared.url, requestedModel: prepared.requestedModel, stream: prepared.stream })
+        return reject(gatewayError(403, "transcription_unavailable", "Select a dedicated transcription model."), "transcription_unavailable", "Unavailable transcription selection")
+      }
+    }
     if (selection.row.credentialSet.credential_mode === "org") {
       const denied = await input.fundedModelGuard?.(identity, { kind: "sandbox", credentialSetId: selection.row.credentialSet.id })
       if (denied) return denied
@@ -1193,6 +1214,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         modelId: selection.upstreamModel,
         accessGrantId: selection.row.grant.id,
         protocol: resolved.protocol,
+        ...(transcription ? { operation: "transcription" } : {}),
         stream: prepared.stream,
         retry,
       }, signal)
@@ -1209,9 +1231,12 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       if (refusal) return refusal
     }
 
-    if (selection.upstreamModel) {
-      codec = resolveCodec({ organizationId: identity.organizationId, inferenceProviderId: provider.id, modelId: selection.upstreamModel })
+    const clip = transcription && await transcriptionForm(transcription, prepared.json)
+    if (transcription && !clip) {
+      startRecorder({ protocol: resolved.protocol, url: prepared.url, requestedModel: prepared.requestedModel, stream: false })
+      return reject(gatewayError(400, "invalid_audio", "Send one mono 16 kHz PCM16 WAV clip up to 30 seconds."), "invalid_audio", "Invalid audio request")
     }
+    if (request.signal.aborted) return cancelBeforeDispatch()
     if (codec && (!isGatewayCustomProviderId(provider.provider_id) || resolved.protocol !== "openai_chat" || prepared.stream
       || stripApiVersionPrefix(rest) !== "chat/completions" || prepared.url.search || !requestPricing?.getModelPrice(provider.provider_id, codec.modelId))) {
       startRecorder({ protocol: resolved.protocol, url: prepared.url, requestedModel: prepared.requestedModel, stream: prepared.stream })
@@ -1326,7 +1351,8 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       upstreamOrigin: prepared.url.origin,
       upstreamPath: prepared.url.pathname,
       deferred: prepared.json?.background === true || prepared.json?.async === true || prepared.json?.deferred === true,
-      priced: requestPricing && selection.upstreamModel
+      transcription,
+      priced: transcription ? true : requestPricing && selection.upstreamModel
         ? requestPricing.getModelPrice(provider.provider_id, selection.upstreamModel) != null
         : undefined,
       tokenCount: isFreeTokenCount(resolved.family, prepared.url.pathname),
@@ -1338,7 +1364,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       requestedModel: prepared.requestedModel,
       stream: prepared.stream,
       credentialId: credential.credentialId,
-      requestBytes: prepared.body === null ? null : Buffer.byteLength(prepared.body),
+      requestBytes: clip ? clip.body.byteLength : prepared.body === null ? null : Buffer.byteLength(prepared.body),
     })
 
     let guardrailsEnabled = false
@@ -1349,7 +1375,9 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     }
     let guardrailApplied = false
     const authenticate = () => {
-      const headers = buildUpstreamHeaders(request, resolved.family, catalog?.requestHeaders ?? [], openworkRequestId)
+      const headers = clip ? new Headers({
+        "content-type": clip.contentType, "accept": "application/json", "x-openwork-request-id": openworkRequestId,
+      }) : buildUpstreamHeaders(request, resolved.family, catalog?.requestHeaders ?? [], openworkRequestId)
       if (applyFederatedAttribution(credential.credentialKind, identity.orgMembershipId, resolved.family, prepared.url, headers,
         prepared.json, resolved.regionDerived && credential.kind === "aws_keys" ? credential.attributionEmail : undefined)) {
         prepared.body = JSON.stringify(prepared.json)
@@ -1375,17 +1403,18 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     if (usageRejection) return reject(usageRejection, usageRejection.headers.get("x-openwork-error-code") ?? "openwork_gateway_accounting_unavailable", "Gateway usage admission rejected")
     if (request.signal.aborted) return cancelBeforeDispatch()
 
+    const boundModel = !!(requestPricing?.operatorRevision || codec || transcription)
     const recheckAccess = async () => {
-      if (entraMode || requestPricing?.operatorRevision || codec) {
+      if (entraMode || boundModel) {
         const currentProvider = await dependencies.loadGatewayProvider({ inferenceProviderId, organizationId: identity.organizationId, consistency: "primary" })
         if (!currentProvider || !isDeepStrictEqual(provider, currentProvider)) {
           return reject(gatewayError(503, "provider_configuration_changed", "The inference provider changed before dispatch. Retry the same selection."), "credential_changed", "Gateway provider changed")
         }
       }
-      const fresh = profile || requestPricing?.operatorRevision || codec ? "primary" : consistency
+      const fresh = profile || boundModel ? "primary" : consistency
       const currentSelection = selectGatewayGrant(await dependencies.loadGatewayAccess(scope, fresh), prepared.requestedModel, selection.row.grant.id)
       if (currentSelection.kind !== "selected" || !sameGatewaySelection(selection, currentSelection.selection)
-        || ((requestPricing?.operatorRevision || codec) && !isDeepStrictEqual(selection.row.model?.model_config, currentSelection.selection.row.model?.model_config))) {
+        || (boundModel && !isDeepStrictEqual(selection.row.model?.model_config, currentSelection.selection.row.model?.model_config))) {
         return reject(gatewayError(403, "gateway_selection_revoked", "The selected Gateway access is no longer available."), "gateway_selection_revoked", "Gateway selection revoked")
       }
       if (!await credential.isCurrent()) {
@@ -1395,6 +1424,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     }
     const accessError = await recheckAccess()
     if (accessError) return accessError
+    if (clip) prepared.body = clip.body
     if (codec) {
       if (request.signal.aborted) return cancelBeforeDispatch()
       const body = encodeChat(codec, prepared.json)
@@ -1414,7 +1444,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         lifetime.signal.throwIfAborted()
         upstream = await dependencies.fetch(prepared.url, { method, headers, body: prepared.body, signal: lifetime.signal, redirect: "error" })
         const requestedCap = prepared.json ? requestedOutputCap(prepared.json, resolved.protocol) : null
-        if (!codec && prepared.json && requestedCap !== null && (upstream.status === 400 || upstream.status === 422)
+        if (!codec && !clip && prepared.json && requestedCap !== null && (upstream.status === 400 || upstream.status === 422)
           && !responseTransformationError(upstream.headers)) {
           let refusal: Uint8Array<ArrayBuffer>
           try {
@@ -1482,6 +1512,29 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       }
 
       attribution.upstreamStatus = upstream.status
+      if (transcription) {
+        recorder.markFirstByte()
+        if (upstream.status === 200) recorder.setUsage({
+          usageSource: "json", upstreamModel: transcription.modelId, costUsd: transcription.priceMicroUsd / 1_000_000,
+        })
+        try {
+          if (credential.kind !== "secret") throw new Error("Expected custom provider credentials")
+          const { text, responseBytes } = await transcript(upstream, lifetime.signal, credential.secret)
+          void recorder.finish({ status: 200, outcome: "ok", responseBytes, upstreamRequestId: upstreamRequestId(upstream.headers) })
+          lifetime.dispose()
+          return Response.json({ text }, { headers: {
+            "cache-control": "no-store", "x-openwork-request-id": openworkRequestId,
+            "x-openwork-cost-micro-usd": String(transcription.priceMicroUsd),
+          } })
+        } catch {
+          if (request.signal.aborted) {
+            lifetime.dispose()
+            void upstream.body?.cancel().catch(() => {})
+            return cancelBeforeDispatch()
+          }
+          return rejectUnreadableResponse(upstream, openworkRequestId, recorder, lifetime)
+        }
+      }
       if (codec) {
         try {
           recorder.markFirstByte()
