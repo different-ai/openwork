@@ -3,6 +3,7 @@ import type { ComputerExecutorProvider } from "../computers/executors/index.js";
 import type { ActionFacts } from "../extensions/action-admission.js";
 import type { ExtensionActionContribution } from "../extensions/index.js";
 import type { ServerPermissionPolicies } from "../permission-policies.js";
+export { defineProcessAction } from "../extensions/process-action.js";
 
 type Points = {
   "server.extensionAction": ExtensionActionContribution;

@@ -14,6 +14,9 @@ Review it as application code before building or starting a development server.
 
 ## A server action with a restriction
 
+To run the implementation in Python or another language, use a
+[process action](extension-workers.md) in the same list.
+
 Save this as `apps/server/src/mods/reading-time.ts`:
 
 ```ts

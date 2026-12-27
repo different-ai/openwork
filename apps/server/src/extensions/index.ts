@@ -5,6 +5,7 @@ import {
 } from "../connect-state.js";
 import type { EnvService } from "../env-file.js";
 import { ApiError } from "../errors.js";
+import { InvalidWorkerInput } from "./process-action.js";
 import type { ServerConfig } from "../types.js";
 import type { PreparedDriveUploadFile } from "./approved-drive-upload.js";
 import { DRIVE_UPLOAD_PERMISSION, SLACK_UPLOAD_PERMISSION } from "./cloud-upload-constants.js";
@@ -105,8 +106,9 @@ function bindContribution(contribution: ExtensionActionContribution) {
     let result: unknown;
     try {
       result = await handle(input);
-    } catch {
+    } catch (error) {
       assertActive(input.signal);
+      if (error instanceof InvalidWorkerInput) throw new ApiError(400, "invalid_payload", "Check the action arguments and size.");
       throw new ApiError(500, "extension_action_failed", "Extension action failed");
     }
     assertActive(input.signal);
