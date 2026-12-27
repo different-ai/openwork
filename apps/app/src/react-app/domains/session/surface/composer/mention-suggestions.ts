@@ -61,7 +61,7 @@ export function computerMentionSuggestions(
   computers: readonly ComputerPickerRow[],
   query: string,
 ): ComputerMentionSuggestion[] {
-  const candidates = computers.filter((row) => !row.disabled && !row.selected);
+  const candidates = computers.filter((row) => !row.native && !row.disabled && !row.selected);
   return filterComputerPickerRows(candidates, query, 4)
     .map((row) => ({ id: `computer:${row.id}`, kind: "computer-target", row }));
 }

@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { buildCliTarGz } from "../../lib/pack-cli";
+import { buildCliTarGz } from "../../../../../packages/cli/scripts/pack-cli";
 
 export const dynamic = "force-static";
 

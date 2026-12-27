@@ -73,6 +73,11 @@ describe("computer mentions", () => {
     expect(search([unavailable, selected], "mac")).toEqual([]);
   });
 
+  test("does not offer Native shell through a computer mention", () => {
+    const native = computer("native:studio", "Studio Mac", { native: true });
+    expect(search([native, studio], "Studio Mac").map(({ id }) => id)).toEqual(["computer:studio"]);
+  });
+
   test("preserves the supplied order for an empty query", () => {
     expect(search([travel, studio, scratch, build]).map(({ id }) => id)).toEqual([
       "computer:travel", "computer:studio", "computer:scratch", "computer:build",

@@ -1,0 +1,287 @@
+import { and, eq, inArray, isNull } from "@openwork-ee/den-db/drizzle"
+import { readFeatures } from "@openwork-ee/den-db/organization-features"
+import { AutomationRunnerTable, ComputerDisconnectionTable, RemoteDeviceTable } from "@openwork-ee/den-db/schema"
+import type { DenTypeId } from "@openwork-ee/utils/typeid"
+import { Hono, type Env, type MiddlewareHandler } from "hono"
+import { bodyLimit } from "hono/body-limit"
+import { createMiddleware } from "hono/factory"
+import { validator } from "hono/validator"
+import { describeRoute } from "hono-openapi"
+import type { ZodType } from "zod"
+import { addAuditRequestResource } from "../audit/request-capture.js"
+import { deviceDisconnectionJoin } from "../computer-disconnect.js"
+import { runnerComputer } from "../computers/store.js"
+import { nativeChatAllowed, terminalAllowed } from "../computers/terminal-policy.js"
+import { chatExchange, clientExchange, hostExchange, isLive, RelayError, type RelayState } from "../computers/terminal-relay.js"
+import { terminalChatSchema, terminalClientSchema, terminalHostSchema } from "../computers/terminal-schema.js"
+import { terminalStore } from "../computers/terminal-store.js"
+import { db } from "../db.js"
+import { env } from "../env.js"
+import { orgMemberRoute, type OrganizationContextVariables } from "../middleware/index.js"
+import { primaryReadsMiddleware } from "../read-routing.js"
+import { recordRemoteDeviceEvent } from "../remote-device-events.js"
+import type { AuthContextVariables } from "../session.js"
+import { authorizeComputerRunner, type ComputerRunnerEnv } from "./computer-runners/authorize.js"
+
+const path = "/v1/computer-terminals"
+const chatPath = `${path}/chat`
+const internalOperation = { hide: true, "x-mcp": false }
+const describeTerminalRoute = describeRoute(internalOperation)
+type Runner = ComputerRunnerEnv["Variables"]["computerRunner"]
+type Actor = Pick<Runner, "organizationId" | "memberId" | "userId">
+type DeviceId = DenTypeId<"remoteDevice">
+type TerminalEnv = { Variables: AuthContextVariables & Partial<OrganizationContextVariables> & ComputerRunnerEnv["Variables"] & { terminalActor: Actor } }
+type TerminalActivity = "open" | "close" | "stop" | "chat_grant" | "chat_revoke" | "chat_run" | "chat_cancel"
+
+const failures: Record<number, { error: string; message: string } | undefined> = {
+  400: { error: "invalid_request", message: "The terminal request was invalid." },
+  401: { error: "unauthorized", message: "Sign in to OpenWork to use computer terminals." },
+  403: { error: "forbidden", message: "Access to this terminal was refused." },
+  404: { error: "not_found", message: "Computer terminals are not available." },
+  409: { error: "terminal_conflict", message: "This request conflicts with the current terminal session." },
+  410: { error: "terminal_gone", message: "This computer is no longer sharing a terminal." },
+  429: { error: "terminal_queue_full", message: "The terminal command queue is full." },
+}
+const unavailable = { error: "terminal_unavailable", message: "Computer terminals are temporarily unavailable." }
+
+function terminalFailure(status: number, message?: string, error?: string) {
+  const fallback = failures[status] ?? unavailable
+  return Response.json({ error: error ?? fallback.error, message: message ?? fallback.message }, {
+    status, headers: { "Cache-Control": "no-store" },
+  })
+}
+
+export const computerTerminalResponses: MiddlewareHandler = async (c, next) => {
+  if (c.req.path !== path && c.req.path !== `${path}/host` && c.req.path !== `${path}/client` && c.req.path !== chatPath) return next()
+  if (c.req.url.includes("?")) return terminalFailure(400)
+  await next()
+  c.header("Cache-Control", "no-store")
+  const response = c.res
+  if (response.status < 400) return
+
+  const failure = await response.clone().json().catch(() => null)
+  const fallback = failures[response.status] ?? unavailable
+  c.header("Content-Length", undefined)
+  const headers = new Headers(response.headers)
+  headers.set("Content-Type", "application/json")
+  c.res = Response.json({
+    error: typeof failure?.error === "string" ? failure.error : fallback.error,
+    message: typeof failure?.message === "string" ? failure.message : fallback.message,
+  }, { status: response.status, headers })
+}
+
+const limitBody = bodyLimit({ maxSize: 128 * 1024, onError: () => terminalFailure(400) })
+function validateTerminalJson<T>(schema: ZodType<T>) {
+  return validator("json", (value) => {
+    const result = schema.safeParse(value)
+    return result.success ? result.data : terminalFailure(400)
+  })
+}
+
+const requireSignIn = createMiddleware<TerminalEnv>(async (c, next) => {
+  if (!c.get("user")?.id) return terminalFailure(401)
+  if (c.get("apiKey") || !c.get("signInSessionId") || !c.get("session")?.token) {
+    return terminalFailure(403, "Use a signed-in member session for computer terminals.")
+  }
+  await next()
+})
+
+async function ownedTerminalDevices(actor: Actor, computerIds?: DeviceId[]) {
+  const device = RemoteDeviceTable
+  const runner = AutomationRunnerTable
+  return db.$primary.select({ id: device.id, label: device.label, platform: device.platform }).from(device)
+    .innerJoin(runner, and(
+      eq(runner.id, device.externalId),
+      eq(runner.organization_id, device.organizationId),
+      eq(runner.owner_member_id, device.ownerMemberId),
+    ))
+    .leftJoin(ComputerDisconnectionTable, deviceDisconnectionJoin)
+    .where(and(
+      eq(device.organizationId, actor.organizationId), eq(device.ownerMemberId, actor.memberId),
+      eq(device.kind, "desktop"), eq(device.provider, "openwork_desktop"),
+      isNull(device.removedAt), isNull(ComputerDisconnectionTable.id),
+      computerIds === undefined ? undefined : inArray(device.id, computerIds),
+    ))
+}
+
+function relayKey({ organizationId, memberId }: Actor, computerId: DeviceId) {
+  return `${organizationId}:${memberId}:${computerId}`
+}
+
+function liveChatGrant(state: RelayState | null, now: number) {
+  if (!isLive(state, now) || state.chat?.revoked) return undefined
+  return state.chat
+}
+
+type TerminalRouteDependencies = {
+  authorizeRunner: MiddlewareHandler<ComputerRunnerEnv>
+  resolveMember: ReturnType<typeof orgMemberRoute>
+  flags: (actor: Actor) => Promise<{ computers: boolean; computerTerminals: boolean }>
+  policy: typeof terminalAllowed
+  chatPolicy: typeof nativeChatAllowed
+  ownedDevices: typeof ownedTerminalDevices
+  runnerDevice: (runner: Runner, sync: boolean) => Promise<{ id: DeviceId } | null>
+  activity: (actor: Actor, deviceId: DeviceId, action: TerminalActivity) => Promise<void>
+  store: Pick<typeof terminalStore, "read" | "update">
+}
+
+const defaults: TerminalRouteDependencies = {
+  authorizeRunner: authorizeComputerRunner(false),
+  resolveMember: orgMemberRoute(),
+  flags: ({ organizationId, userId }) => readFeatures(db.$primary, organizationId, env.features, { userId }),
+  policy: terminalAllowed,
+  chatPolicy: nativeChatAllowed,
+  ownedDevices: ownedTerminalDevices,
+  runnerDevice: runnerComputer,
+  activity: (actor, deviceId, action) => recordRemoteDeviceEvent(db.$primary, {
+    organizationId: actor.organizationId, deviceId, actorId: actor.memberId, now: new Date(),
+    actor: action === "stop" || action === "chat_grant" || action === "chat_revoke" ? "device" : "member",
+    type: action === "open" ? "viewer_opened" : "state_changed",
+    message: {
+      open: "Opened the native terminal viewer",
+      close: "Requested to end the native terminal",
+      stop: "Stopped sharing the native terminal",
+      chat_grant: "Allowed native terminal commands from another computer",
+      chat_revoke: "Stopped allowing native terminal commands from another computer",
+      chat_run: "Requested to run a native terminal command from chat",
+      chat_cancel: "Requested to cancel a native terminal command from chat",
+    }[action],
+  }),
+  store: terminalStore,
+}
+
+async function relayResponse(exchange: () => Promise<Response>) {
+  try {
+    return await exchange()
+  } catch (error) {
+    return error instanceof RelayError
+      ? terminalFailure(error.status, error.message)
+      : terminalFailure(503)
+  }
+}
+
+export function registerComputerTerminalRoutes<T extends Env>(app: Hono<T>, overrides: Partial<TerminalRouteDependencies> = {}) {
+  const deps = { ...defaults, ...overrides }
+  const routes = new Hono<TerminalEnv>()
+
+  function requireAccess(actorOf: (c: Parameters<MiddlewareHandler<TerminalEnv>>[0]) => Actor | undefined) {
+    return createMiddleware<TerminalEnv>(async (c, next) => {
+      const actor = actorOf(c)
+      if (!actor) return terminalFailure(404)
+      const { computers, computerTerminals } = await deps.flags(actor)
+      if (!computers || !computerTerminals) return terminalFailure(404, undefined, "feature_disabled")
+      if (!await deps.policy(actor.organizationId)) {
+        return terminalFailure(403, "Your organization does not allow native computer terminals.")
+      }
+      c.set("terminalActor", actor)
+      await next()
+    })
+  }
+
+  const memberAccess = requireAccess((c) => {
+    const context = c.get("organizationContext")
+    if (!context) return undefined
+    const { organization, currentMember } = context
+    return { organizationId: organization.id, memberId: currentMember.id, userId: currentMember.userId }
+  })
+  const memberAuth = [requireSignIn, primaryReadsMiddleware, deps.resolveMember, memberAccess] as const
+  const runnerAccess = requireAccess((c) => c.get("computerRunner"))
+  const runnerAuth = [primaryReadsMiddleware, deps.authorizeRunner, runnerAccess] as const
+  async function requireNativeChatAccess(runner: Runner) {
+    if (!await deps.chatPolicy(runner)) throw new RelayError(403, "Your organization requires OpenWork Sandbox for chat commands.")
+  }
+
+  async function ownsChatPair(actor: Actor, sourceId: DeviceId, targetId: DeviceId) {
+    if (sourceId === targetId) return false
+    const devices = await deps.ownedDevices(actor, [sourceId, targetId])
+    return devices.some(({ id }) => id === sourceId) && devices.some(({ id }) => id === targetId)
+  }
+
+  routes.get(path, describeTerminalRoute, ...memberAuth, (c) => relayResponse(async () => {
+    const actor = c.get("terminalActor")
+    const devices = await deps.ownedDevices(actor)
+    const states = await Promise.all(devices.map(({ id }) => deps.store.read(relayKey(actor, id))))
+    const now = Date.now()
+    return c.json({ computers: devices.flatMap(({ id, label, platform }, index) =>
+      isLive(states[index], now) ? [{ id, label, platform: platform ?? "unknown" }] : [],
+    ) })
+  }))
+
+  routes.get(chatPath, describeTerminalRoute, ...runnerAuth, (c) => relayResponse(async () => {
+    const runner = c.get("computerRunner")
+    await requireNativeChatAccess(runner)
+    const source = await deps.runnerDevice(runner, false)
+    if (!source) return terminalFailure(403)
+    const devices = await deps.ownedDevices(runner)
+    if (!devices.some(({ id }) => id === source.id)) return terminalFailure(403)
+    addAuditRequestResource(c, { type: "remote_device", id: source.id })
+    const targets = devices.filter(({ id }) => id !== source.id)
+    const states = await Promise.all(targets.map(({ id }) => deps.store.read(relayKey(runner, id))))
+    const now = Date.now()
+    return c.json({ computers: targets.flatMap(({ id, label, platform }, index) => {
+      const grant = liveChatGrant(states[index], now)
+      return grant?.sourceId === source.id
+        ? [{ id, label, platform: platform ?? "unknown", grantId: grant.grantId }]
+        : []
+    }) })
+  }))
+
+  routes.post(chatPath, describeTerminalRoute, ...runnerAuth, limitBody, validateTerminalJson(terminalChatSchema),
+    (c) => relayResponse(async () => {
+      const runner = c.get("computerRunner")
+      const request = c.req.valid("json")
+      await requireNativeChatAccess(runner)
+      const source = await deps.runnerDevice(runner, false)
+      if (!source || !await ownsChatPair(runner, source.id, request.computerId)) return terminalFailure(403)
+      addAuditRequestResource(c, { type: "remote_device", id: request.computerId, relationship: "target" })
+      addAuditRequestResource(c, { type: "remote_device", id: source.id })
+      const { response, activity } = await deps.store.update(relayKey(runner, request.computerId), (state) => {
+        const { state: updated, ...result } = chatExchange(state, source.id, request, Date.now())
+        return { state: updated, response: result }
+      })
+      if (activity) await deps.activity(runner, request.computerId, activity)
+      return c.json(response)
+    }),
+  )
+
+  routes.post(`${path}/host`, describeTerminalRoute, ...runnerAuth,
+    limitBody, validateTerminalJson(terminalHostSchema), (c) => relayResponse(async () => {
+      const runner = c.get("computerRunner")
+      const device = await deps.runnerDevice(runner, true)
+      if (!device) return terminalFailure(403)
+      const request = c.req.valid("json")
+      if (request.chat) {
+        await requireNativeChatAccess(runner)
+        if (!await ownsChatPair(runner, request.chat.sourceId, device.id)) return terminalFailure(403)
+        addAuditRequestResource(c, { type: "remote_device", id: request.chat.sourceId })
+      }
+      addAuditRequestResource(c, { type: "remote_device", id: device.id, relationship: "target" })
+      const { response, activity } = await deps.store.update(relayKey(runner, device.id), (state) => {
+        const now = Date.now()
+        const next = hostExchange(state, request, now)
+        const previousGrant = liveChatGrant(state, now)?.grantId
+        const currentGrant = liveChatGrant(next.state, now)?.grantId
+        const activity: TerminalActivity | undefined = state && request.stop ? "stop"
+          : previousGrant === currentGrant ? undefined
+          : currentGrant ? "chat_grant" : "chat_revoke"
+        return { state: next.state, response: { response: next.response, activity } }
+      })
+      if (activity) await deps.activity(runner, device.id, activity)
+      return c.json({ computerId: device.id, ...response })
+    }),
+  )
+
+  routes.post(`${path}/client`, describeTerminalRoute, ...memberAuth, limitBody, validateTerminalJson(terminalClientSchema),
+    (c) => relayResponse(async () => {
+      const actor = c.get("terminalActor")
+      const request = c.req.valid("json")
+      const [device] = await deps.ownedDevices(actor, [request.computerId])
+      if (!device) return terminalFailure(403)
+      const response = await deps.store.update(relayKey(actor, device.id), (state) => clientExchange(state, request, Date.now()))
+      if (request.action === "open" || request.action === "close") await deps.activity(actor, device.id, request.action)
+      return c.json(response)
+    }),
+  )
+
+  app.route("/", routes)
+}

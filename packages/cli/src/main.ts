@@ -14,6 +14,8 @@ import * as notify from "./commands/notify.ts"
 import * as secrets from "./commands/secrets.ts"
 import * as connectors from "./commands/connectors.ts"
 import * as invitations from "./commands/invitations.ts"
+import { join } from "./commands/join.ts"
+import { target } from "./commands/target.ts"
 import * as limits from "./commands/limits.ts"
 import * as members from "./commands/members.ts"
 import * as modelPreferences from "./commands/model-preferences.ts"
@@ -22,6 +24,7 @@ import * as org from "./commands/org.ts"
 import * as permission from "./commands/permission.ts"
 import * as sandboxLink from "./commands/sandbox-link.ts"
 import * as teams from "./commands/teams.ts"
+import { terminal } from "./commands/terminal.ts"
 import * as workbot from "./commands/workbot.ts"
 import type { Context, Flags } from "./context.ts"
 import { AUDIENCE_USAGE } from "./directory.ts"
@@ -145,6 +148,9 @@ const COMMANDS: Record<string, Record<string, Command>> = {
   },
   computers: {
     list: { usage: "computers list", summary: "List the organization's computers", run: computers.list },
+    target: { usage: "computers target <folder> --name <label> --from <computer-name-or-id> [--write]", summary: "Make this folder available to chats on your other computer in a sandbox", run: target },
+    join: { usage: "computers join --name <label> [--from <computer-name-or-id>]", summary: "Share a terminal while this command runs; --from also lets chats on one of your desktops run native shell commands", run: join },
+    terminal: { usage: "computers terminal <id>", summary: "Open a terminal on your own computer that is sharing", run: terminal },
     create: { usage: `computers create ${AUDIENCE_USAGE} [--size <small|medium|large>] | computers create --name <name> [--size <small|medium|large>] [--team <id-or-name>]`, summary: "Set up a cloud computer for everyone, teams or people who have none, or with --name create a shared computer that belongs to the organization", run: computers.create },
     sizes: { usage: "computers sizes", summary: "List the cloud computer sizes and which ones this deployment has set up", run: computers.sizes },
     grant: { usage: "computers grant <id-or-name> <email> | computers grant <id-or-name> --agent <id-or-name> | computers grant <id-or-name> --team <id-or-name>", summary: "Grant a shared computer to one member, one agent or one team", run: computers.grant },
@@ -331,7 +337,7 @@ function parse(argv: string[]) {
     const forPermission = argv.includes("permission") && parseArgs({
       args: argv, allowPositionals: true, strict: false, options: permissionOptions,
     }).positionals[0] === "permission"
-    return parseArgs({ args: argv, allowPositionals: true, options: forPermission ? permissionOptions : options })
+    return parseArgs({ args: argv, allowPositionals: true, options: forPermission ? permissionOptions : options, tokens: true })
   } catch (error) {
     throw new CliError("usage", error instanceof Error ? error.message : String(error))
   }
@@ -353,7 +359,7 @@ function report(io: Io, json: boolean, error: unknown): void {
 export async function main(argv: string[], io: Io = processIo()): Promise<number> {
   let json = !io.interactive || argv.includes("--json")
   try {
-    const { values, positionals } = parse(argv)
+    const { values, positionals, tokens } = parse(argv)
     json = !io.interactive || values.json === true
     if (values.version) {
       io.out(VERSION)
@@ -375,6 +381,12 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
     const args = nested ? rest.slice(1) : rest
     if (!command) throw new CliError("usage", `Unknown command "${resource} ${verb}". Try: ${Object.keys(verbs).join(", ")}.`)
     refuseOptionsTheCommandDoesNotTake(command, Object.keys(values))
+    if (command.run === join) {
+      const optionNames = tokens.flatMap(token => token.kind === "option" ? [token.name] : [])
+      if (new Set(optionNames).size !== optionNames.length) {
+        throw new CliError("usage", `Use each option once. Usage: openwork ${command.usage}`)
+      }
+    }
     const flags: CommandFlags = {
       json,
       force: values.force === true,
