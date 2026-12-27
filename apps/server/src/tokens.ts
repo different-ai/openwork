@@ -138,6 +138,12 @@ export class TokenService {
     return true;
   }
 
+  async hasActiveScope(hash: string, scope: TokenScope): Promise<boolean> {
+    if (hash === hashToken(this.config.token)) return scope === "collaborator";
+    await this.ensureLoaded();
+    return this.byHash.get(hash)?.scope === scope;
+  }
+
   async scopeForToken(token: string): Promise<TokenScope | null> {
     const trimmed = token.trim();
     if (!trimmed) return null;

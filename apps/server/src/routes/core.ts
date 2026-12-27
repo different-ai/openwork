@@ -4,6 +4,7 @@ import type { createOpencodeClient } from "@opencode-ai/sdk/v2/client";
 import {
   type ConnectSnapshotOptions,
   getConnectSnapshot,
+  googleWorkspaceCloudRequired,
   writeConnectState,
 } from "../connect-state.js";
 import type { CloudMcpLiveStatusObserver } from "../cloud-mcp-health.js";
@@ -20,6 +21,7 @@ import { readDiskSpace } from "../disk-space.js";
 import { runtimeStorageDir } from "../runtime-db.js";
 import { callExperimentalExtensionAction, listExperimentalExtensionActions } from "../extensions/index.js";
 import { takeApprovedDriveUpload } from "../extensions/approved-drive-upload.js";
+import { createActionAdmission } from "../extensions/action-admission.js";
 import { callDriveFileAction } from "../extensions/drive-files.js";
 import { takeFileSendApproved } from "../file-send-approval.js";
 import type { TokenService } from "../tokens.js";
@@ -381,6 +383,8 @@ export function registerCoreRoutes(options: RegisterCoreRoutesOptions): void {
     return jsonResponse({ ok: true, schemaVersion: 1, ...(await getConnectSnapshot(config, connectSnapshotBaseOptions)) });
   });
 
+  const admitAction = createActionAdmission(config.extensionActionAccess, (id, action) =>
+    listExperimentalExtensionActions(id).some((entry) => entry.action === action));
   addRoute(routes, "GET", "/experimental/extensions/actions", "client", async (ctx) => {
     const extensionId = ctx.url.searchParams.get("extensionId") ?? "";
     return jsonResponse({
@@ -398,7 +402,12 @@ export function registerCoreRoutes(options: RegisterCoreRoutesOptions): void {
     if (approvedDriveFile) ensureWritable(config);
     const approvedInChat = takeFileSendApproved(ctx.request);
     const body = await readJsonBody(ctx.request);
-    return jsonResponse(await callExperimentalExtensionAction(config, env, body, await getConnectSnapshot(config, { ...connectSnapshotBaseOptions, ...connectSnapshotOptionsFromBody(body) }), ctx.request.signal, approvedDriveFile, approvedInChat));
+    if (optionalTrimmedString(body.extensionId) === "google-workspace") {
+      const snapshot = await getConnectSnapshot(config, { ...connectSnapshotBaseOptions, ...connectSnapshotOptionsFromBody(body) });
+      return jsonResponse(googleWorkspaceCloudRequired(snapshot.cloudHealth));
+    }
+    return jsonResponse(await admitAction(ctx, body, () =>
+      callExperimentalExtensionAction(config, env, body, undefined, ctx.request.signal, approvedDriveFile, approvedInChat)));
   });
 
   addRoute(routes, "POST", "/experimental/drive-files/call", "client", async (ctx) => {

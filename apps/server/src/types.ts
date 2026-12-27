@@ -90,6 +90,7 @@ export type DesktopFreeHost = Partial<DesktopFreeSigner> & {
 };
 
 export interface ServerConfig {
+  extensionActionAccess?: import("./extensions/action-admission.js").ActionAccess;
   desktopWorkspaceMcpApps?: boolean;
   host: string;
   port: number;
