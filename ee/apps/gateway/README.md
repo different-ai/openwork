@@ -58,6 +58,37 @@ one through the same handler, with the request read as Chat Completions and the
 answer written back in the tool's protocol (`src/smart-tools.ts`). Nothing is
 listed without a TypeSafe key or while the feature is off.
 
+### Provider translators
+
+Trusted server code can wrap the built-in translator for one saved provider
+instance. At route registration, use its `inferenceProviderId` and exact catalog
+family. For example, for an Anthropic provider whose models accept temperature:
+
+```ts
+registerGatewayRoutes(api, {
+  ...dependencies,
+  translatorBindings: [{
+    version: 1,
+    inferenceProviderId: savedProvider.id,
+    family: "anthropic",
+    extend: (original) => ({
+      ...original,
+      toUpstream(input) {
+        const plan = original.toUpstream(input)
+        return { ...plan, body: { ...plan.body, temperature: 0.25 } }
+      },
+    }),
+  }],
+})
+```
+
+Smart and translated Cursor, Claude Code and Codex calls use this binding.
+Native requests keep their own protocol. Gateway still selects the grant,
+checks usage and records upstream tokens. Duplicate or invalid bindings fail
+registration. A family mismatch or a factory that throws or returns an incomplete
+translator makes that provider unavailable for translation. Omit the binding and
+restart to restore the built-in translator.
+
 ## Bedrock guardrails
 
 Bedrock guardrails are standard on Cloud and on by default on self-hosted deployments.

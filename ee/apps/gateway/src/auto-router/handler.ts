@@ -12,6 +12,7 @@ import {
   AUTO_ROUTER_RESPONSE_THINKING_HEADER,
 } from "@openwork/types/den/auto-router"
 import type { GatewayRequestProtocol } from "@openwork/types/den/gateway"
+import { createExtensionBindings } from "@openwork/types/extension-points"
 import { classifyProtocolFamily, type ProtocolFamily } from "@openwork-ee/gateway-upstreams"
 import type { GatewayMemberAccessRow } from "../provider-access.js"
 import type { GatewayContext } from "../middleware/gateway-auth.js"
@@ -27,6 +28,7 @@ import type { AskJev } from "./jev.js"
 
 export type AutoTarget = {
   inferenceProviderId: string
+  family: ProtocolFamily
   request: Request
   model: string
   rest: string
@@ -39,6 +41,7 @@ export type AutoRouterDependencies = {
   loadConfig: LoadAutoRouterConfig
   loadMemberGatewayAccess: (identity: GatewayContext) => Promise<GatewayMemberAccessRow[]>
   catalog: ProviderCatalog
+  resolveTranslator?: ResolveGatewayTranslator
   askJev: AskJev
   reasoningStore: ReasoningStore
   routingConfigured: boolean
@@ -53,29 +56,64 @@ export type RoutedCandidate = AutoCandidate & {
   translator: AutoTranslator
 }
 
+const builtInTranslators: Record<ProtocolFamily, (npm: string | null) => AutoTranslator> = {
+  anthropic: () => anthropicTranslator,
+  google_vertex_anthropic: () => anthropicTranslator,
+  microsoft_foundry: () => anthropicTranslator,
+  openai: () => openAiResponsesTranslator({ rest: "responses" }),
+  openai_compatible: (npm) => openAiChatTranslator({
+    rest: "chat/completions",
+    reasoningStyle: npm === "@openrouter/ai-sdk-provider" ? "openrouter" : "reasoning_effort",
+  }),
+  mistral: () => openAiChatTranslator({ rest: "chat/completions", reasoningStyle: "none" }),
+  azure: () => openAiResponsesTranslator({ rest: "v1/responses" }),
+  bedrock_mantle: () => openAiChatTranslator({ rest: "chat/completions", reasoningStyle: "reasoning_effort" }),
+  google: () => googleTranslator,
+  google_vertex: () => googleTranslator,
+  bedrock: () => bedrockTranslator,
+}
+
 export function translatorFor(family: ProtocolFamily, npm: string | null): AutoTranslator | null {
-  switch (family) {
-    case "anthropic":
-    case "google_vertex_anthropic":
-    case "microsoft_foundry":
-      return anthropicTranslator
-    case "openai":
-      return openAiResponsesTranslator({ rest: "responses" })
-    case "openai_compatible":
-      return openAiChatTranslator({ rest: "chat/completions", reasoningStyle: npm === "@openrouter/ai-sdk-provider" ? "openrouter" : "reasoning_effort" })
-    case "mistral":
-      return openAiChatTranslator({ rest: "chat/completions", reasoningStyle: "none" })
-    case "azure":
-      return openAiResponsesTranslator({ rest: "v1/responses" })
-    case "bedrock_mantle":
-      return openAiChatTranslator({ rest: "chat/completions", reasoningStyle: "reasoning_effort" })
-    case "google":
-    case "google_vertex":
-      return googleTranslator
-    case "bedrock":
-      return bedrockTranslator
+  return Object.hasOwn(builtInTranslators, family) ? builtInTranslators[family](npm) : null
+}
+
+export type GatewayTranslatorBindingV1 = Readonly<{
+  version: 1
+  inferenceProviderId: string
+  family: ProtocolFamily
+  extend: (original: Readonly<AutoTranslator>) => AutoTranslator
+}>
+
+export type ResolveGatewayTranslator = (inferenceProviderId: string, family: ProtocolFamily, npm: string | null) => AutoTranslator | null
+
+export function createGatewayTranslatorRegistry(bindings: readonly GatewayTranslatorBindingV1[] = []): ResolveGatewayTranslator {
+  if (!Array.isArray(bindings)) throw new Error("Invalid bindings for gateway.translator")
+  const entries = createExtensionBindings<Pick<GatewayTranslatorBindingV1, "family" | "extend">>(
+    { id: "gateway.translator", version: 1, kind: "provider" },
+    Array.from(bindings, (binding: GatewayTranslatorBindingV1) => {
+      if (!isJsonObject(binding) || typeof binding.family !== "string" || !Object.hasOwn(builtInTranslators, binding.family)
+        || typeof binding.extend !== "function") throw new Error("Invalid binding for gateway.translator")
+      const { version, inferenceProviderId, family, extend } = binding
+      return { version, key: inferenceProviderId, value: Object.freeze({ family, extend }) }
+    }),
+  )
+  return (inferenceProviderId, family, npm) => {
+    const binding = entries.get(inferenceProviderId)
+    if (binding && binding.family !== family) return null
+    const original = translatorFor(family, npm)
+    if (!binding || !original) return original
+    try {
+      const translator = binding.extend(Object.freeze({ ...original }))
+      if (!translator || typeof translator.toUpstream !== "function" || typeof translator.jsonToChat !== "function"
+        || typeof translator.streamToChat !== "function" || typeof translator.errorToChat !== "function") return null
+      return translator
+    } catch {
+      return null
+    }
   }
 }
+
+export const defaultGatewayTranslator = createGatewayTranslatorRegistry()
 
 function isThinkingLevel(value: string): value is AutoRouterThinkingLevel {
   return AUTO_ROUTER_THINKING_LEVELS.some((level) => level === value)
@@ -109,7 +147,12 @@ export function maxOutputTokens(row: GatewayMemberAccessRow) {
   return typeof limit === "number" && Number.isInteger(limit) && limit > 0 ? Math.min(limit, 128_000) : null
 }
 
-export function autoCandidates(config: AutoRouterConfig, rows: GatewayMemberAccessRow[], catalog: ProviderCatalog): RoutedCandidate[] {
+export function autoCandidates(
+  config: AutoRouterConfig,
+  rows: GatewayMemberAccessRow[],
+  catalog: ProviderCatalog,
+  resolveTranslator: ResolveGatewayTranslator = defaultGatewayTranslator,
+): RoutedCandidate[] {
   const candidates: RoutedCandidate[] = []
   config.models.forEach((route, modelIndex) => {
     const matches = rows
@@ -119,7 +162,7 @@ export function autoCandidates(config: AutoRouterConfig, rows: GatewayMemberAcce
     if (!row) return
     const catalogProvider = catalog.getCatalogProvider(row.provider.provider_id)
     const family = classifyProtocolFamily(catalogProvider)
-    const translator = family ? translatorFor(family, catalogProvider?.npm ?? null) : null
+    const translator = family ? resolveTranslator(row.provider.id, family, catalogProvider?.npm ?? null) : null
     if (!family || !translator) return
     candidates.push({
       modelIndex,
@@ -287,7 +330,7 @@ export async function handleAutoRequest(input: {
     ? await dependencies.loadConfig({ organizationId: identity.organizationId, routerId, memberId: identity.orgMembershipId })
     : null
   if (!config) return autoRouterError("unavailable")
-  const candidates = autoCandidates(config, await dependencies.loadMemberGatewayAccess(identity), dependencies.catalog)
+  const candidates = autoCandidates(config, await dependencies.loadMemberGatewayAccess(identity), dependencies.catalog, dependencies.resolveTranslator)
   if (!candidates.length) return autoError(403, "auto_router_no_models", "None of this Smart model's models are available to you. Choose another model, or ask your administrator for access.")
 
   const prompt = readAutoPrompt(body)
@@ -339,6 +382,7 @@ export async function handleAutoRequest(input: {
   })
   const response = await dependencies.forward({
     inferenceProviderId: chosen.row.provider.id,
+    family: chosen.family,
     request: forwarded,
     model: alias,
     rest: translated.rest,

@@ -178,7 +178,7 @@ export async function handleCodexResponses(input: {
     const chat = await dependencies.smart.route({ request, body: responsesToChat(body), routerId: smart.routerId })
     return asResponses(chat, typeof body.model === "string" ? body.model : "smart", responsesToolNames(body))
   }
-  const models = cursorModels(await dependencies.loadMemberGatewayAccess(identity), dependencies.catalog)
+  const models = cursorModels(await dependencies.loadMemberGatewayAccess(identity), dependencies.catalog, dependencies.resolveTranslator)
   const resolved = resolveModel(body.model, models, smart.kind === "unavailable" ? smart.error : undefined)
   if ("error" in resolved) return resolved.error
   const { model } = resolved
@@ -197,6 +197,7 @@ export async function handleCodexResponses(input: {
   if (rest) {
     return dependencies.forward({
       inferenceProviderId: model.row.provider.id,
+      family: model.family,
       request: new Request(request.url, {
         method: "POST",
         headers: forwardedHeaders(request, {}),

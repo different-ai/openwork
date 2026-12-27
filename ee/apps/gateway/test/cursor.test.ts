@@ -5,17 +5,20 @@ import { test } from "node:test"
 import { assertRewrittenHeaders, invalidGzipBodies, noTransformResponse, opaqueResponse, representationHeaders, withEncodingUpstream } from "./fixtures/encoding-http.js"
 import { Hono } from "hono"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
-import { cursorBaseUrl, cursorModelName, cursorModelSlug, matchCursorModel, parseCursorModelName } from "@openwork/types/den/gateway-cursor"
-import type { GatewayCredential, GatewayProvider } from "../src/gateway.js"
+import { autoRouterModelId } from "@openwork/types/den/auto-router"
+import { cursorBaseUrl, cursorModelName, cursorModelSlug, matchCursorModel, parseCursorModelName, smartRouterToolName } from "@openwork/types/den/gateway-cursor"
+import type { GatewayTranslatorBindingV1 } from "../src/auto-router/handler.js"
+import type { GatewayCredential, GatewayProvider, GatewayRouteDependencies } from "../src/gateway.js"
 import type { InferenceAuthVariables } from "../src/middleware/inference-auth.js"
 import type { OrganizationVariables } from "../src/middleware/org-context.js"
 import type { GatewayAccessRow, GatewayMemberAccessRow } from "../src/provider-access.js"
+import type { GatewayRequestLogRow } from "../src/request-log.js"
 
 // env.ts validates at import; nothing here touches a database.
 process.env.DATABASE_URL ??= "mysql://fixture:fixture@127.0.0.1:1/fixture"
 process.env.DEN_DB_ENCRYPTION_KEY ??= "fixture-encryption-key-0000000000000000"
 const { registerGatewayRoutes } = await import("../src/gateway.js")
-const { createProviderCatalog } = await import("@openwork-ee/gateway-catalog")
+const { createGatewayModelAlias, createProviderCatalog } = await import("@openwork-ee/gateway-catalog")
 const { createMemoryReasoningStore } = await import("@openwork-ee/gateway-protocols")
 const { asResponses, normalizeCursorChatBody } = await import("../src/cursor.js")
 
@@ -40,7 +43,7 @@ function accessRow(model: { modelId: string; name: string; reasoning?: boolean }
   return {
     provider: { id: providerId, provider_id: "anthropic", name: "Anthropic", litellmKeySource: null },
     grant: { id: createDenTypeId("inferenceProviderAccess"), gateway_provider_id: providerId, model_group_id: groupId, credential_set_id: setId, audience_key: "organization", org_membership_id: null, team_id: null, created_at: now },
-    group: { id: groupId, gateway_provider_id: providerId, name: "Default", description: null, status: "active", created_at: now, updated_at: now },
+    group: { id: groupId, gateway_provider_id: providerId, name: "Default", description: null, profile: null, status: "active", created_at: now, updated_at: now },
     credentialSet: { id: setId, gateway_provider_id: providerId, created_by_org_membership_id: null, name: "Organization key", credential_mode: "org", oauth_client_id: null, oauth_client_secret: null, oauth_tenant_id: null, aws_sso: null, status: "active", created_at: now, updated_at: now },
     model: {
       id: createDenTypeId("inferenceProviderModel"), gateway_provider_id: providerId, model_id: model.modelId, name: model.name, created_at: now,
@@ -68,7 +71,7 @@ const ANTHROPIC_STREAM = [
   { type: "message_stop" },
 ].map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("")
 
-function app(rows: GatewayMemberAccessRow[]) {
+function app(rows: GatewayMemberAccessRow[], overrides: Partial<GatewayRouteDependencies> = {}) {
   const sent: Request[] = []
   const api = new Hono<{ Variables: InferenceAuthVariables & OrganizationVariables }>()
   api.use("*", async (c, next) => {
@@ -101,7 +104,9 @@ function app(rows: GatewayMemberAccessRow[]) {
     loadProviderCredential: async () => credential,
     catalog: createProviderCatalog({ anthropic: { npm: "@ai-sdk/anthropic", env: [] } }),
     autoRouterReasoning: createMemoryReasoningStore(),
+    autoRouterRoutingConfigured: false,
     now: () => now,
+    ...overrides,
   })
   const chat = (model: string, extra: Record<string, unknown> = {}, path = "/api/v1/cursor/chat/completions") => api.request(path, {
     method: "POST",
@@ -390,17 +395,34 @@ test("other paths under /api/v1/cursor are 404", async () => {
   assert.equal(sent.length, 0)
 })
 
+const temperatureBinding: GatewayTranslatorBindingV1 = {
+  version: 1,
+  inferenceProviderId: providerId,
+  family: "anthropic",
+  extend: (original) => ({
+    ...original,
+    toUpstream(input) {
+      const plan = original.toUpstream(input)
+      return { ...plan, body: { ...plan.body, temperature: 0.25 } }
+    },
+    jsonToChat(body, input) {
+      return { ...original.jsonToChat(body, input), usage: null }
+    },
+  }),
+}
+
 test("only Gateway keys reach /cursor; the OpenWork Models key store is never consulted", async () => {
   const { registerProxyRoutes } = await import("../src/proxy.js")
   let modelsLookups = 0
   let gatewayLookups = 0
   const app = new Hono()
   registerProxyRoutes(app, {
+    gateway: { translatorBindings: [temperatureBinding] },
     findActiveGatewayKey: async () => { gatewayLookups += 1; return null },
     findActiveInferenceKey: async () => { modelsLookups += 1; return null },
     assertOrganizationManagedModelsAllowed: async () => {},
     getOpenRouterProviderKey: async () => null,
-    ensureUsableBuckets: async () => ({ ok: true, admittedAt: now }),
+    ensureUsableBuckets: async () => assert.fail("Gateway requests must not enter OpenWork Models admission"),
     fetch: async () => new Response(null, { status: 500 }),
     loadOrganization: async () => null,
     insertRequestLog: async () => {},
@@ -411,4 +433,186 @@ test("only Gateway keys reach /cursor; the OpenWork Models key store is never co
   }
   assert.equal(modelsLookups, 0)
   assert.equal(gatewayLookups, 0)
+})
+
+test("Gateway snapshots a translator per saved provider and accounts for upstream usage before translation", async () => {
+  const row = accessRow({ modelId: "claude-opus-5-5", name: "Test model" })
+  assert.ok(row.model)
+  const name = cursorModelName({ name: row.model.name, modelId: row.model.id })
+  const completed = Promise.withResolvers<GatewayRequestLogRow>()
+  const binding = { ...temperatureBinding }
+  const configured = app([row], {
+    translatorBindings: [binding],
+    updateRequestLog: async (log) => { completed.resolve(log); return true },
+  })
+  binding.extend = () => { throw new Error("changed after registration") }
+  const other = app([row], { translatorBindings: [{ ...temperatureBinding, inferenceProviderId: createDenTypeId("inferenceProvider") }] })
+  for (const target of [configured, app([row]), other]) {
+    const response = await target.chat(name, { temperature: 0.7 })
+    assert.equal(response.status, 200)
+    const answer = await response.json()
+    assert.equal(answer.choices[0].message.content, "OK")
+    assert.equal(answer.usage?.total_tokens, target === configured ? undefined : 12)
+    assert.equal(target.sent.length, 1)
+    assert.equal(target.sent[0].url, "https://api.anthropic.com/v1/messages")
+    const body = await target.sent[0].json()
+    assert.equal(body.model, row.model.model_id)
+    assert.equal(body.temperature, target === configured ? 0.25 : 0.7)
+  }
+  const log = await completed.promise
+  assert.equal(log.requested_model, createGatewayModelAlias({ modelGroupId: row.group.id, credentialSetId: row.credentialSet.id, gatewayProviderModelId: row.model.id }))
+  assert.equal(log.gateway_provider_id, providerId)
+  assert.equal(log.access_grant_id, row.grant.id)
+  assert.equal(log.protocol, "anthropic_messages")
+  assert.equal(log.total_tokens, 12)
+  assert.equal(log.outcome, "ok")
+})
+
+test("native Messages requests bypass a configured translator", async () => {
+  const row = accessRow({ modelId: "claude-opus-5-5", name: "Test model" })
+  assert.ok(row.model)
+  const { chat, sent } = app([row], { translatorBindings: [temperatureBinding] })
+  for (const path of ["/api/v1/claude-code/v1/messages", `/api/v1/providers/${providerId}/messages`]) {
+    const response = await chat(row.model.model_id, { max_tokens: 16, temperature: 0.7 }, path)
+    assert.equal(response.status, 200)
+    assert.equal((await response.json()).usage.input_tokens, 10)
+    assert.equal((await sent.at(-1)?.json()).temperature, 0.7)
+  }
+})
+
+test("Gateway rejects duplicate and malformed translator bindings at route registration", () => {
+  assert.throws(() => app([], { translatorBindings: [temperatureBinding, temperatureBinding] }), /Duplicate binding for gateway\.translator/)
+  for (const [key, value] of [
+    ["family", "constructor"], ["family", ["anthropic"]], ["extend", null],
+    ["version", 2], ["inferenceProviderId", " "], ["inferenceProviderId", 12],
+  ] as const) {
+    const binding = { ...temperatureBinding }
+    Reflect.set(binding, key, value)
+    assert.throws(() => app([], { translatorBindings: [binding] }), /Invalid binding for gateway\.translator/)
+  }
+})
+
+test("missing access and broken translator factories cannot fall back to a built-in translator", async () => {
+  const row = accessRow({ modelId: "claude-opus-5-5", name: "Test model" })
+  assert.ok(row.model)
+  const name = cursorModelName({ name: row.model.name, modelId: row.model.id })
+  const incomplete: GatewayTranslatorBindingV1 = {
+    ...temperatureBinding,
+    extend(original) {
+      const result = { ...original }
+      Reflect.deleteProperty(result, "streamToChat")
+      return result
+    },
+  }
+  for (const target of [
+    app([], { translatorBindings: [temperatureBinding] }),
+    app([row], { translatorBindings: [incomplete] }),
+    app([row], { translatorBindings: [{ ...temperatureBinding, extend: () => { throw new Error("bad factory") } }] }),
+  ]) {
+    const listed = await target.api.request("/api/v1/cursor/models")
+    assert.equal(listed.status, 200)
+    assert.deepEqual((await listed.json()).data, [])
+    assert.equal((await target.chat(name)).status, 404)
+    assert.equal(target.sent.length, 0)
+  }
+})
+
+test("translation cannot switch the model, use passthrough, skip usage limits or outlive its grant", async () => {
+  const row = accessRow({ modelId: "claude-opus-5-5", name: "Test model" })
+  assert.ok(row.model)
+  const name = cursorModelName({ name: row.model.name, modelId: row.model.id })
+  const translatorBindings = [temperatureBinding]
+  let reads = 0
+  const revoked = app([row], { translatorBindings, loadGatewayAccess: async () => ++reads === 1 ? [row] : [] })
+  const limited = app([row], { translatorBindings, checkUsage: async () => Response.json({ error: { message: "Limit reached" } }, { status: 429 }) })
+  assert.equal((await revoked.chat(name)).status, 403)
+  assert.equal((await limited.chat(name)).status, 429)
+  assert.equal(revoked.sent.length + limited.sent.length, 0)
+  for (const changeModel of [true, false]) {
+    const target = app([row], { translatorBindings: [{
+      ...temperatureBinding,
+      extend: (original) => ({
+        ...original,
+        toUpstream(input) {
+          const plan = original.toUpstream(input)
+          return changeModel
+            ? { ...plan, body: { ...plan.body, model: input.upstreamModel } }
+            : { ...plan, rest: "messages/count_tokens", protocol: "passthrough" }
+        },
+      }),
+    }] })
+    assert.equal((await target.chat(name)).status, 400)
+    assert.equal(target.sent.length, 0)
+  }
+})
+
+test("a provider family change before dispatch is rejected even when both families speak Chat Completions", async () => {
+  const row = accessRow({ modelId: "test-model", name: "Test model" })
+  assert.ok(row.model)
+  row.provider.provider_id = "compatible"
+  const mistral = { npm: "@ai-sdk/mistral", env: [] }
+  const { chat, sent } = app([row], {
+    translatorBindings: [{ ...temperatureBinding, family: "openai_compatible" }],
+    catalog: createProviderCatalog({ compatible: { npm: "@ai-sdk/openai-compatible", env: [] }, mistral }),
+    loadGatewayProvider: async () => ({ ...provider, provider_id: "mistral", provider_config: mistral }),
+  })
+  const response = await chat(cursorModelName({ name: row.model.name, modelId: row.model.id }))
+  assert.equal(response.status, 503)
+  assert.equal(await errorCode(response), "provider_configuration_changed")
+  assert.equal(sent.length, 0)
+})
+
+test("Smart, Cursor, Claude Code and Codex agree on provider family during discovery and dispatch", async () => {
+  const row = accessRow({ modelId: "test-model", name: "Test model" })
+  assert.ok(row.model)
+  row.provider.provider_id = "compatible"
+  const name = cursorModelName({ name: row.model.name, modelId: row.model.id })
+  const router = {
+    id: createDenTypeId("autoRouter"), name: "Writing",
+    models: [{ id: "one", providerId, modelId: row.model.model_id, tasks: ["Writing"] }],
+  }
+  const smart = smartRouterToolName({ routerName: router.name, routerId: router.id })
+  const config = { npm: "@ai-sdk/openai-compatible", api: "https://api.example.com/v1", env: [] }
+  for (const family of ["openai_compatible", "anthropic"] as const) {
+    const allowed = family === "openai_compatible"
+    const sent: Request[] = []
+    const { api, chat } = app([row], {
+      translatorBindings: [{ ...temperatureBinding, family }],
+      catalog: createProviderCatalog({ compatible: config }),
+      loadGatewayProvider: async () => ({ ...provider, provider_id: "compatible", provider_config: config }),
+      autoRouterRoutingConfigured: true,
+      loadMemberAutoRouters: async () => [router],
+      loadAutoRouterConfig: async () => router,
+      askJev: async () => ({ tasks: new Map(), thinking: null, model: null }),
+      fetch: async (input, init) => {
+        sent.push(new Request(input, init))
+        return Response.json({ id: "chat", choices: [{ index: 0, message: { role: "assistant", content: "Translated" }, finish_reason: "stop" }] })
+      },
+    })
+    for (const path of ["/api/v1/cursor/models", "/api/v1/claude-code/v1/models", "/api/v1/codex/models"]) {
+      const response = await api.request(path)
+      assert.equal(response.status, 200)
+      const body = await response.json()
+      const ids = body.models?.map((model: { slug: string }) => model.slug) ?? body.data.map((model: { id: string }) => model.id)
+      assert.deepEqual(ids, allowed ? [name, smart] : [], path)
+    }
+    const requests = [
+      ["/api/v1/cursor/responses", name, { input: "hi" }, 404],
+      ["/api/v1/claude-code/v1/messages", name, { max_tokens: 16 }, 404],
+      ["/api/v1/codex/responses", name, { input: "hi" }, 404],
+      ["/api/v1/cursor/chat/completions", smart, {}, 403],
+      ["/api/v1/chat/completions", autoRouterModelId(router.id), {}, 403],
+    ] as const
+    for (const [path, model, extra, denied] of requests) {
+      const response = await chat(model, extra, path)
+      assert.equal(response.status, allowed ? 200 : denied, path)
+      if (allowed) assert.match(await response.text(), /Translated/, path)
+    }
+    assert.equal(sent.length, allowed ? requests.length : 0)
+    for (const request of sent) {
+      const body = await request.json()
+      assert.equal(body.model, row.model.model_id)
+      assert.equal(body.temperature, 0.25)
+    }
+  }
 })

@@ -2,12 +2,13 @@ import { autoRouterIdFromModel, autoRouterModelName } from "@openwork/types/den/
 import { isSmartRouterToolName, matchSmartRouter, parseClaudeCodeModelName, smartRouterToolName } from "@openwork/types/den/gateway-cursor"
 import { isJsonObject, type JsonObject } from "@openwork-ee/gateway-protocols"
 import type { AutoRouterConfig, LoadMemberAutoRouters } from "./auto-router/config.js"
-import { autoCandidates, autoRouterError, type RoutedCandidate } from "./auto-router/handler.js"
+import { autoCandidates, autoRouterError, type ResolveGatewayTranslator, type RoutedCandidate } from "./auto-router/handler.js"
 import type { GatewayContext } from "./middleware/gateway-auth.js"
 import type { GatewayMemberAccessRow } from "./provider-access.js"
 import type { ProviderCatalog } from "@openwork-ee/gateway-catalog"
 
 export type SmartToolDependencies = {
+  resolveTranslator?: ResolveGatewayTranslator
   routingConfigured: boolean
   loadMemberAutoRouters: LoadMemberAutoRouters
   route: (input: { request: Request; body: JsonObject; routerId: string }) => Promise<Response>
@@ -30,7 +31,7 @@ export async function smartToolRouters(identity: GatewayContext, rows: GatewayMe
   if (!smart) return []
   const routers: SmartToolRouter[] = []
   for (const config of await memberRouters(identity, smart)) {
-    const candidates = autoCandidates(config, rows, catalog)
+    const candidates = autoCandidates(config, rows, catalog, smart.resolveTranslator)
     if (candidates.length === 0) continue
     routers.push({
       id: config.id,
