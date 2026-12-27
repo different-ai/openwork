@@ -1,6 +1,7 @@
 import { parse, stringify } from "yaml";
 
-export function parseFrontmatter(content: string): { data: Record<string, unknown>; body: string } {
+export function parseFrontmatter(source: string): { data: Record<string, unknown>; body: string } {
+  const content = source.replace(/^\uFEFF/, "");
   const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
   if (!match) {
     return { data: {}, body: content };
