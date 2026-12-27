@@ -90,6 +90,8 @@ export type DesktopFreeHost = Partial<DesktopFreeSigner> & {
 };
 
 export interface ServerConfig {
+  sessionHarnesses?: readonly import("./session-harness.js").SessionHarness[];
+  sessionTransport?: ReturnType<typeof import("./session-harness.js").createSessionTransport>;
   extensionActionAccess?: import("./extensions/action-admission.js").ActionAccess;
   extensionActions?: readonly import("./extensions/index.js").ExtensionActionContribution[];
   desktopWorkspaceMcpApps?: boolean;

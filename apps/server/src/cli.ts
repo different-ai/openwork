@@ -5,6 +5,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
 import { parseCliArgs, printHelp, resolveServerConfig } from "./config.js";
+import { configuredHarnesses } from "./session-harness.js";
 import {
   buildEngineAuthProbeHeader,
   registerEngineInstance,
@@ -72,8 +73,9 @@ if (args.version) {
 
 let webRoot: string | null = null;
 let webTokensPath: string | null = null;
+const useSessionHarness = configuredHarnesses().length > 0;
+const packageRoot = args.web ? await resolvePackageRoot({ env: process.env, execPath: process.execPath }) : null;
 if (args.web) {
-  const packageRoot = await resolvePackageRoot({ env: process.env, execPath: process.execPath });
   webRoot = await resolveWebRoot({ env: process.env, packageRoot, sourceDir: import.meta.dirname });
   if (!webRoot) {
     console.error("The OpenWork web UI bundle was not found. Reinstall openwork-server, or set OPENWORK_WEB_ROOT to a built apps/app/dist.");
@@ -95,6 +97,8 @@ if (args.web) {
     if (!hostTokenProvided) args.hostToken = tokens.hostToken;
     webTokensPath = tokens.path;
   }
+}
+if (args.web && !useSessionHarness) {
   process.env.OPENWORK_MANAGE_OPENCODE = "1";
   const engine = await ensureManagedEngine({
     env: process.env,
@@ -127,7 +131,7 @@ if (!config.readOnly) {
   await migrateWorkspaceRuntimeConfigToEngineGlobal(config);
 }
 
-const manageEngine = !config.opencodeBaseUrl && process.env.OPENWORK_MANAGE_OPENCODE === "1"
+const manageEngine = !useSessionHarness && !config.opencodeBaseUrl && process.env.OPENWORK_MANAGE_OPENCODE === "1"
   && shouldStartManagedEngine(config.workspaces);
 const server = await startServer(config, { deferManagedEngineStartup: manageEngine });
 config.port = server.port;
@@ -248,7 +252,7 @@ if (args.web) {
   const browserUrl = `http://${browserHost}:${server.port}`;
   logger.log("info", `OpenWork web UI: ${browserUrl}`);
   logger.log("info", `Web root: ${webRoot}`);
-  logger.log("info", `Engine: ${process.env.OPENWORK_OPENCODE_BIN} (${installedOpencodeVersionLabel()})`);
+  logger.log("info", useSessionHarness ? "Engine: installed session harness" : `Engine: ${process.env.OPENWORK_OPENCODE_BIN} (${installedOpencodeVersionLabel()})`);
   if (webTokensPath) logger.log("info", `Tokens: ${webTokensPath}`);
   if (process.env.OPENWORK_WEB_BOOTSTRAP_TOKEN === "0") {
     logger.log("info", `Browser sign-in requires the client token: ${config.token}`);

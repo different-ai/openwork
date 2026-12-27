@@ -5,6 +5,7 @@ import { createNativeCloudMcpResolver, createRoutedCloudMcpRegistrar } from "./c
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
 import { createServerPermissions, type ServerPermissionPolicies } from "./permission-policies.js";
 import installed from "./mods/installed.js";
+import { createSessionTransport, readSessionBody } from "./session-harness.js";
 import { privateValueEventReportSchema, privateValueFillReportSchema } from "@openwork/types/den/private-value-fills";
 import { openworkCloudV1RegistrationConfig } from "./cloud-coding-worker-proof.js";
 import { createFileSendApprovals, markFileSendApproved, type FileSendApprovals } from "./file-send-approval.js";
@@ -198,7 +199,7 @@ import { CloudProviderSync, parseCloudProviderDenSession } from "./cloud-provide
 import { shareDeviceProvider } from "./device-provider-share.js";
 import { changeProviderAccount } from "./provider-account.js";
 import { readLocalProviderApiKeys, removeSkippedLocalKey } from "./opencode-v2-local-auth.js";
-import { createEngineV2Preview, shouldSyncLiveProviderOwnerTransition, type EngineV2Preview } from "./engine-v2-preview.js";
+import { createEngineV2Preview, readEngineV2PreviewState, resolveInitialEngineV2PreviewState, shouldSyncLiveProviderOwnerTransition, type EngineV2Preview } from "./engine-v2-preview.js";
 import { AUTOMATION_ENGINE_HEADER, automationEngineRequest } from "./automation-engines.js";
 import { MACHINE_PROVIDER_TEMPLATE_OWNERSHIP, providerConfigFingerprint } from "./provider-config-templates.js";
 import { hasReadyFileBackedProviderEndpoint } from "./file-backed-provider-endpoint.js";
@@ -799,6 +800,14 @@ export async function startServer(
     "attachments.add": installed.get("attachments.add", options.permissionPolicies?.["attachments.add"]),
     "workspace.request": installed.get("workspace.request", options.permissionPolicies?.["workspace.request"]),
   } : options.permissionPolicies);
+  const harness = createSessionTransport(config);
+  if (harness) {
+    if (options.deferManagedEngineStartup || resolveInitialEngineV2PreviewState(process.env, readEngineV2PreviewState(config)).enabled) {
+      throw new Error("The selected session harness requires a dedicated server without a managed engine");
+    }
+    config.sessionTransport = harness;
+    config.externalOpencode = true;
+  }
   let managedEngineReady = options.deferManagedEngineStartup !== true;
   let stopped = false;
   let taskRecovery: Awaited<ReturnType<typeof createTaskRecovery>> | undefined;
@@ -876,6 +885,10 @@ export async function startServer(
   const anonymousInference = new AnonymousInferenceService(config, logger);
   anonymousInference.onEngineConfigChanged = () => { if (config.workspaces.length > 0 || enginePoolForConfig(config)) cloudProviderSync.markReloadPending(); };
   managedDesktopPolicy(config).onV2OnlyChange = (enabled) => {
+    if (enabled && harness) {
+      harness.stop();
+      return;
+    }
     void engineV2Preview.setV2Only(enabled).catch(() => undefined);
   };
   managedDesktopPolicy(config).onIdentityDelivered = () => { computerSharing(config).refreshIdentity(); };
@@ -966,7 +979,7 @@ export async function startServer(
         try {
           const actor = await requireClient(request, config, tokens);
           assertOpencodeProxyAllowed(actor, request.method, mount.restPath);
-          const requestBody = await validateEngineRequestBody(request);
+          const requestBody = await validateEngineRequestBody(request, Boolean(harness));
           await assertSandboxSendReady(config, request.method, mount.restPath);
           await managedDesktopPolicy(config).assertRequest(request, mount.restPath, true);
           await anonymousInference.assertTaskAccess(request, mount.restPath);
@@ -1126,7 +1139,7 @@ export async function startServer(
         try {
           const actor = await requireClient(request, config, tokens);
           assertOpencodeProxyAllowed(actor, request.method, url.pathname);
-          const requestBody = await validateEngineRequestBody(request);
+          const requestBody = await validateEngineRequestBody(request, Boolean(harness));
           await assertSandboxSendReady(config, request.method, url.pathname);
           await managedDesktopPolicy(config).assertRequest(request, url.pathname, true);
           await anonymousInference.assertTaskAccess(request, url.pathname);
@@ -1231,6 +1244,7 @@ export async function startServer(
       idleTimeout: 120,
     });
   } catch (error) {
+    harness?.stop();
     await taskRecovery?.stop().catch(() => undefined);
     captureServerException(error, { method: "START", route: "startServer" });
     anonymousInference.stop();
@@ -1329,6 +1343,7 @@ export async function startServer(
     },
     stop: async () => {
       stopped = true;
+      harness?.stop();
       if (startupAuthRetryTimer) clearTimeout(startupAuthRetryTimer);
       let recoveryError: unknown;
       try { await taskRecovery?.stop(); } catch (error) { recoveryError = error; }
@@ -1954,7 +1969,8 @@ export function createWorkspaceOpencodeClient(
         authHeader: buildEngineAuthProbeHeader(poolRoute.target.username, poolRoute.target.password),
       }
     : resolveWorkspaceOpencodeConnection(config, workspace);
-  const baseUrl = connection.baseUrl?.trim();
+  const harness = config.sessionTransport;
+  const baseUrl = harness?.origin ?? connection.baseUrl?.trim();
   if (!baseUrl) {
     throw new ApiError(400, "opencode_unconfigured", "OpenCode base URL is missing for this workspace", {
       workspaceId: workspace.id,
@@ -1971,6 +1987,14 @@ export function createWorkspaceOpencodeClient(
   const guardedFetch: typeof fetch = Object.assign(async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const policy = managedDesktopPolicy(config);
     if (await policy.requiresSandbox()) await policy.assertHostExecution();
+    if (harness) {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      if (!directory || url.origin !== harness.origin || request.method !== "GET") {
+        throw new ApiError(403, "session_operation_unsupported", "Only session reads are available through this client.");
+      }
+      return harness.dispatch(workspace, directory, url.pathname, url.search, request);
+    }
     touchEngineWorkspaceInstance(config, workspace, baseUrl);
     return transport(input, init);
   }, { preconnect: transport.preconnect });
@@ -2005,9 +2029,9 @@ export function unwrapOpencodeResult<T, E>(result: OpencodeClientResult<T, E>, p
   });
 }
 
-async function validateEngineRequestBody(request: Request): Promise<unknown> {
+async function validateEngineRequestBody(request: Request, bounded = false): Promise<unknown> {
   if (["GET", "HEAD", "OPTIONS"].includes(request.method) || !request.body) return;
-  const text = await request.clone().text();
+  const text = bounded ? new TextDecoder().decode(await readSessionBody(request.clone(), request.signal)) : await request.clone().text();
   if (!text.trim()) return;
   try { return JSON.parse(text); }
   catch { throw new ApiError(400, "invalid_request", "Expected a JSON request body."); }
@@ -2081,6 +2105,16 @@ async function forwardOpencodeRequest(input: {
   if (readRequest) signal?.throwIfAborted();
   if (method !== "GET" && method !== "HEAD") {
     ensureWritable(input.config);
+  }
+  const harness = input.config.sessionTransport;
+  if (harness) {
+    const directory = workspace && resolveOpencodeDirectory(workspace);
+    if (!workspace || !directory) throw new ApiError(404, "workspace_not_found", "Select an active workspace.");
+    if (!readRequest && /^\/session\/ses_[\w-]+(?:\/|$)/.test(normalizeOpencodeProxyPath(proxyPath))) {
+      await assertWorkspaceOwnsProxiedSessionRead(input.config, workspace, "GET", proxyPath, false, input.request.signal);
+    }
+    await beforeForward?.();
+    return harness.dispatch(workspace, directory, normalizeOpencodeProxyPath(proxyPath), input.url.search, input.request);
   }
   const pool = enginePoolForConfig(input.config);
   const route = pool?.routeRequest(method, proxyPath) ?? null;
@@ -2593,7 +2627,7 @@ function buildCapabilities(config: ServerConfig): Capabilities {
   const outboxEnabled = resolveOutboxEnabled();
   const maxBytes = resolveInboxMaxBytes();
   const browserProvider = resolveBrowserProvider();
-  const opencodeConfigured = config.workspaces.some((workspace) => Boolean(workspace.baseUrl?.trim()));
+  const opencodeConfigured = Boolean(config.sessionTransport) || config.workspaces.some((workspace) => Boolean(workspace.baseUrl?.trim()));
   return {
     schemaVersion,
     serverVersion: SERVER_VERSION,
