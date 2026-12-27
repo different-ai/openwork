@@ -34,6 +34,7 @@ import { cache } from "../cache.js"
 import { db } from "../db.js"
 import { env } from "../env.js"
 import { getOrganizationFeatures } from "../features.js"
+import type { ToolPermissionPolicy } from "../tool-permissions/dispatch.js"
 import {
   loadMcpAppResource,
   loadMcpAppServerDefinition,
@@ -250,6 +251,7 @@ type ResolvedMcpAppServer =
   | { ok: false; reason: AppRefusal; organizationId: string; organizationName?: string }
 
 async function resolveMcpAppServer(input: {
+  externalToolPolicy?: ToolPermissionPolicy
   app: InternalApp
   env: unknown
   request: Request
@@ -269,6 +271,7 @@ async function resolveMcpAppServer(input: {
   if (home && home.id !== organizationId) return { ok: false, reason: "other_organization", organizationId, organizationName: home.name }
   if (!env.appMcpServersEnabled) return { ok: false, reason: "apps_off", organizationId }
   const capabilityContext = createCapabilityRegistryContext({
+    externalToolPolicy: input.externalToolPolicy,
     app: input.app,
     env: input.env,
     catalog,
@@ -307,7 +310,8 @@ async function resolveMcpAppServer(input: {
       invoke: () => callMcpAppTool(capabilityContext, binding, args),
     }),
     canKeep: (binding) => mcpAppToolKeepable(capabilityContext, binding),
-    launchReads: launchReadHandoff(JSON.stringify([
+    // A held read may have run under a different policy. Recheck at dispatch instead of reusing it.
+    launchReads: input.externalToolPolicy ? undefined : launchReadHandoff(JSON.stringify([
       organizationId, member.orgMembershipId, [...member.teamIds].sort(), mcpPrincipalCredentialId(principal),
       [...principal.scopes].sort(), definition.app.appId, definition.app.revisionId,
     ])),
@@ -400,6 +404,7 @@ export async function callMcpAppInProcess(input: {
 }
 
 async function handleMcpAppServerRequestUntimed(input: {
+  externalToolPolicy?: ToolPermissionPolicy
   app: Hono
   context: Context
   principal: McpPrincipal
@@ -408,6 +413,7 @@ async function handleMcpAppServerRequestUntimed(input: {
   const { context, principal } = input
   if (context.req.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } })
   const resolved = await resolveMcpAppServer({
+    externalToolPolicy: input.externalToolPolicy,
     app: input.app,
     env: context.env,
     request: context.req.raw,

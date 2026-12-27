@@ -18,6 +18,7 @@ import { PluginArchRouteFailure } from "../routes/org/plugin-system/store.js"
 import { readSkillFileBytes } from "../skill-file-blobs.js"
 import { skillFileText } from "../skill-files.js"
 import { agentApprovalContext, approvedAgentConnectorTools } from "../tool-permissions/approvals.js"
+import type { ToolPermissionPolicy } from "../tool-permissions/dispatch.js"
 import { primaryReadsMiddleware } from "../read-routing.js"
 import { resolvePublicOrigin } from "../capability-sources/generic-oauth.js"
 import { executeCapabilityWithBudget, readRemoteSkillSource, type ExecuteCapabilityToolResult } from "./agent.js"
@@ -48,7 +49,10 @@ function textResult(value: unknown, isError = false) {
   return { content: [part], isError }
 }
 
-export function registerAgentChatMcpRoutes<T extends { Variables: RequestIdVariables & Record<string, unknown> }>(app: Hono<T>) {
+export function registerAgentChatMcpRoutes<T extends { Variables: RequestIdVariables & Record<string, unknown> }>(
+  app: Hono<T>,
+  externalToolPolicy?: ToolPermissionPolicy,
+) {
   app.all("/mcp/agent-chat", tokenRoute, primaryReadsMiddleware, async (c) => {
     const requestId = c.get("requestId")
     const raw = c.req.raw
@@ -83,6 +87,7 @@ export function registerAgentChatMcpRoutes<T extends { Variables: RequestIdVaria
     const auditPrincipal = mcpAuditPrincipal({ organizationId, userId: principal.userId, memberId: member.orgMembershipId, credentialId: mcpPrincipalCredentialId(principal) })
     const artifactsEnabled = Boolean(organizationFeatures.personalAgents && env.appMcpServersEnabled)
     const capabilityContext = createCapabilityRegistryContext({
+      externalToolPolicy,
       app: internalApp,
       env: c.env,
       catalog,

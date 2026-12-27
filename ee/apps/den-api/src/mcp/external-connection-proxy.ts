@@ -44,7 +44,7 @@ import { InventoryEventBus, type InventoryRevision } from "./inventory-event-bus
 import { preflightMcpJsonRpcRequest } from "./json-rpc-preflight.js"
 import { EXECUTE_CAPABILITY_TOOL_NAME, scoreText, SEARCH_CAPABILITIES_TOOL_NAME, tokenize } from "./search.js"
 import { personalAgentCredentialMember } from "../personal-agents/shared-logins.js"
-import { toolPermissionRefusal } from "../tool-permissions/dispatch.js"
+import { toolPermissionRefusal, type ToolPermissionPolicy } from "../tool-permissions/dispatch.js"
 import { DEN_MCP_APP_HOST_SCOPE, DEN_MCP_WRITE_SCOPE } from "./scopes.js"
 
 function toolArguments(value: unknown): Record<string, unknown> {
@@ -175,6 +175,7 @@ function appOnlyProxyTool(tool: ExternalMcpProxyTool): ExternalMcpProxyTool | nu
 
 
 export function createExternalConnectionProxyServer(input: {
+  externalToolPolicy?: ToolPermissionPolicy
   descriptor: ExternalMcpProxyDescriptor
   operation: ExternalMcpProxyOperation
   scopes: ReadonlySet<string>
@@ -189,7 +190,7 @@ export function createExternalConnectionProxyServer(input: {
     ...tool,
     _meta: { ui: { visibility: ["app"] } },
   }))
-  const callTool = async (tool: ExternalMcpProxyTool, args: Record<string, unknown>) => {
+  const callTool = async (tool: ExternalMcpProxyTool, args: Record<string, unknown>, signal: AbortSignal) => {
     const requiredScope = DEN_MCP_WRITE_SCOPE
     if (!input.scopes.has(requiredScope)) {
       return markConnectorFailure({
@@ -202,6 +203,7 @@ export function createExternalConnectionProxyServer(input: {
       }, "policy_block")
     }
     const refusal = await toolPermissionRefusal({ scopes: input.scopes, connection, tool,
+      policy: input.externalToolPolicy, signal,
       actingMemberId: input.operation.actingMemberId ?? input.operation.member.orgMembershipId, teamIds: input.operation.actingTeamIds,
       browserApprovalUserId: input.browserApprovalUserId })
     if (refusal) return markConnectorFailure({
@@ -283,7 +285,7 @@ export function createExternalConnectionProxyServer(input: {
           ? await listDirectTools()
           : boundedGatewayTools),
     }))
-    server.setRequestHandler("tools/call", async (request) => {
+    server.setRequestHandler("tools/call", async (request, { mcpReq }) => {
       let blocked = false
       const execute = async () => {
         const args = toolArguments(request.params.arguments)
@@ -293,7 +295,7 @@ export function createExternalConnectionProxyServer(input: {
             blocked = true
             throw new ProtocolError(ProtocolErrorCode.InvalidRequest, `Tool ${request.params.name} is not available on ${connection.name}.`)
           }
-          return callTool(tool, args)
+          return callTool(tool, args, mcpReq.signal)
         }
         if (request.params.name === SEARCH_CAPABILITIES_TOOL_NAME) {
           const query = typeof args.query === "string" ? args.query.trim() : ""
@@ -337,7 +339,7 @@ export function createExternalConnectionProxyServer(input: {
             blocked = true
             throw new ProtocolError(ProtocolErrorCode.InvalidRequest, "The capability is unavailable. Call search_capabilities again.")
           }
-          return callTool(tool, toolArguments(args.arguments ?? args.body))
+          return callTool(tool, toolArguments(args.arguments ?? args.body), mcpReq.signal)
         }
         if (!input.appHostClient) {
           blocked = true
@@ -354,7 +356,7 @@ export function createExternalConnectionProxyServer(input: {
             `Tool ${request.params.name} is not available on the MCP Apps endpoint. Use search_capabilities and execute_capability.`,
           )
         }
-        return callTool(tool, args)
+        return callTool(tool, args, mcpReq.signal)
       }
       if (!directClient && request.params.name === SEARCH_CAPABILITIES_TOOL_NAME) return execute()
       return observeConnectorCall({
@@ -480,6 +482,7 @@ const externalMcpProxyRequestDependencies: ExternalMcpProxyRequestDependencies =
 }
 
 export async function handleExternalConnectionProxyRequest(input: {
+  externalToolPolicy?: ToolPermissionPolicy
   context: Context
   operation: ExternalMcpProxyOperation
   scopes: ReadonlySet<string>
@@ -496,6 +499,7 @@ export async function handleExternalConnectionProxyRequest(input: {
   try {
     const descriptor = await dependencies.describe(input.operation)
     const server = createExternalConnectionProxyServer({
+      externalToolPolicy: input.externalToolPolicy,
       descriptor,
       operation: input.operation,
       scopes: input.scopes,
@@ -516,6 +520,7 @@ export async function handleExternalConnectionProxyRequest(input: {
 }
 
 export type ExternalConnectionProxyRouteDeps = {
+  externalToolPolicy?: ToolPermissionPolicy
   verify: (request: Request, requestId: string) => Promise<McpPrincipal | Response>
   member: typeof resolveMcpMemberIdentity
   connection: typeof getExternalMcpConnection
@@ -538,6 +543,7 @@ export function registerExternalConnectionProxyRoutes<T extends { Variables: Req
   deps: ExternalConnectionProxyRouteDeps = EXTERNAL_CONNECTION_PROXY_ROUTE_DEPS,
 ) {
   const path = "/mcp/agent/connections/:connectionId"
+  const { externalToolPolicy } = deps
 
   app.all(path, tokenRoute, async (c) => {
     const requestIdValue = c.get("requestId")
@@ -559,7 +565,7 @@ export function registerExternalConnectionProxyRoutes<T extends { Variables: Req
     const requestedId = c.req.param("connectionId")
     if (isMcpAppServerId(requestedId)) {
       if (personalAgentRunId(principal.scopes) !== undefined) return c.json(personalAgentPolicyRefusal(PERSONAL_AGENT_UNAPPROVABLE_WRITE), 403)
-      return handleMcpAppServerRequest({ app: app as unknown as Hono, context: c, principal, appId: requestedId })
+      return handleMcpAppServerRequest({ app: app as unknown as Hono, context: c, principal, appId: requestedId, externalToolPolicy })
     }
 
     const organizationId = normalizeDenTypeId("organization", principal.organizationId)
@@ -620,6 +626,7 @@ export function registerExternalConnectionProxyRoutes<T extends { Variables: Req
       diagnosticReferenceId: requestId,
     }
     return deps.proxy({
+      externalToolPolicy,
       context: c,
       operation,
       scopes: principal.scopes,

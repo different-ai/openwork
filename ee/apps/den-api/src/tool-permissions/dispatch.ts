@@ -2,6 +2,7 @@ import { personalAgentConnectorState } from "../personal-agents/connector-access
 import { and, eq, isNull } from "@openwork-ee/den-db/drizzle"
 import { AutomationRunTable, AutomationTable } from "@openwork-ee/den-db/schema"
 import { isDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
+import { createExtensionPolicy, type ExtensionPolicy } from "@openwork/types/extension-points"
 import { db } from "../db.js"
 import { env } from "../env.js"
 import { organizationFeatureEnabled } from "../features.js"
@@ -15,6 +16,23 @@ import type { RecordPermissionDecision } from "../personal-agents/record-permiss
 import { agentApprovalContext, claimAgentConnectorToolApproval, claimOrRequestToolApproval, type AgentConnectorApprovalKey, type ToolApprovalKey } from "./approvals.js"
 import { evaluateToolPermission, loadApplicableToolPermissionRules } from "./evaluate.js"
 
+/** The agent ID comes from a live execution. Tool annotations are provider hints, not authorization. */
+export type ToolPermissionFacts = {
+  organizationId: string
+  connectionId: string
+  toolName: string
+  agentId: string | null
+  readOnly: boolean
+  destructive: boolean
+}
+
+/** Construct once at server registration. A policy can restrict a call, never grant it. */
+export function createToolPermissionPolicy(policies: readonly ExtensionPolicy<ToolPermissionFacts>[], options?: { timeoutMs?: number }) {
+  return createExtensionPolicy<ToolPermissionFacts>({ id: "tool.permission", kind: "policy", version: 1 }, policies, options)
+}
+
+export type ToolPermissionPolicy = ReturnType<typeof createToolPermissionPolicy>
+
 export type ToolPermissionDispatchInput = {
   scopes: ReadonlySet<string>
   connection: { id: string; name: string; organizationId: string }
@@ -24,6 +42,8 @@ export type ToolPermissionDispatchInput = {
   teamIds?: readonly string[]
   browserApprovalUserId?: string
   recordPermission?: (toolAlreadyAllows: boolean) => Promise<RecordPermissionDecision>
+  policy?: ToolPermissionPolicy
+  signal?: AbortSignal
 }
 
 export type ToolPermissionRefusal =
@@ -31,9 +51,29 @@ export type ToolPermissionRefusal =
   | { error: "policy_blocked"; message: string; retryable: false; sameArgumentsRetryable: false }
   | { error: "needs_approval"; message: string; retryable: false; sameArgumentsRetryable: false; approvalUrl?: string }
 
+function extensionDecision(policy: ToolPermissionPolicy, { connection, tool, signal }: ToolPermissionDispatchInput, agentId: string | null) {
+  // Both the connection row and provider tool can carry private data. Project only identifiers and hints.
+  return policy.decide({
+    organizationId: connection.organizationId,
+    connectionId: connection.id,
+    toolName: tool.name,
+    agentId,
+    readOnly: personalAgentToolIsReadOnly(tool.annotations),
+    destructive: tool.annotations?.destructiveHint === true,
+  }, signal)
+}
+
+function extensionRefusal() {
+  return personalAgentPolicyRefusal("This tool is blocked by server policy.")
+}
+
 async function ordinaryToolPermissionRefusal(input: ToolPermissionDispatchInput): Promise<ToolPermissionRefusal | null> {
-  const { connection, tool, scopes } = input
-  if (env.features.deployment !== "cloud") return null
+  const { connection, tool, scopes, policy } = input
+  if (env.features.deployment !== "cloud") {
+    // Ordinary tool approvals are only available on Cloud.
+    if (!policy || await extensionDecision(policy, input, null) === "pass") return null
+    return extensionRefusal()
+  }
   const organizationId = normalizeDenTypeId("organization", connection.organizationId)
   const memberId = input.actingMemberId && normalizeDenTypeId("member", input.actingMemberId)
   const teamIds = memberId ? (await listTeamsForMember({ organizationId, memberId })).map(({ id }) => id) : undefined
@@ -41,7 +81,9 @@ async function ordinaryToolPermissionRefusal(input: ToolPermissionDispatchInput)
   const access = evaluateToolPermission(rules.map(({ rule }) => rule), { kind: "ordinary" })
   const title = personalAgentToolTitle(tool)
   if (access === "block") return personalAgentPolicyRefusal(`${title} is blocked by your organization's tool permissions.`)
-  if (access === "allow") return null
+  const extension = policy ? await extensionDecision(policy, input, null) : "pass"
+  if (extension === "deny") return extensionRefusal()
+  if (access === "allow" && extension === "pass") return null
   if (!memberId) return { error: "forbidden", message: "This tool needs an active organization member to approve it." }
   if (tool.name.length > 128 || tool.name === "*") return personalAgentPolicyRefusal("This tool cannot be approved.")
   const runId = automationRunId(scopes)
@@ -109,10 +151,13 @@ async function agentToolPermissionRefusal(input: ToolPermissionDispatchInput, ex
     kind: "agent", readOnly: personalAgentToolIsReadOnly(tool.annotations),
   })
   if (state === "blocked" || access === "block") return personalAgentPolicyRefusal(`${tool.name} ${AGENT_TOOL_WITHHELD_MESSAGE}`)
+  const extension = input.policy ? await extensionDecision(input.policy, input, context.agentId) : "pass"
+  if (extension === "deny") return extensionRefusal()
   const key: AgentConnectorApprovalKey = { organizationId, memberId, context: agentApprovalContext(context, execution),
     connectionId: connection.id, toolName: tool.name }
   const chosen = wildcard === "ask" && rules.some(({ kind, toolName, rule }) => kind === "agent" && toolName !== "*" && rule !== "block")
   if (state === "off" && !chosen) {
+    // Only a human approval for this specific connector tool can authorize it here, including for "ask".
     if (await organizationFeatureEnabled(organizationId, "personalAgents", { userId: context.userId ?? undefined })
       && await claimAgentConnectorToolApproval(key)) return null
     return personalAgentPolicyRefusal(`${connection.name} is off for this agent. Ask for access to use it.`)
@@ -120,7 +165,7 @@ async function agentToolPermissionRefusal(input: ToolPermissionDispatchInput, ex
   if (!explicitRules.includes("ask")) {
     const decision = await input.recordPermission?.(access === "allow")
     if (decision?.kind === "refuse") return personalAgentPolicyRefusal(decision.message)
-    if (decision?.kind === "allow" || (access === "allow" && decision?.kind !== "ask")) return null
+    if (extension === "pass" && (decision?.kind === "allow" || (access === "allow" && decision?.kind !== "ask"))) return null
   }
   if (tool.name.length > 128 || tool.name === "*") return personalAgentPolicyRefusal(PERSONAL_AGENT_UNAPPROVABLE_WRITE)
   const title = personalAgentToolTitle(tool)

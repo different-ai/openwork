@@ -21,7 +21,7 @@ import { slackDeliveryHint } from "./slack-delivery.js"
 import { decidedBySecretGrant, OPENWORK_CONNECTION_ID, OPENWORK_CONNECTION_NAME, personalAgentOperationAlwaysRefused, personalAgentRemoteSessionToolForExecution } from "../personal-agents/builtin-connection.js"
 import { personalAgentConnectionToolFilter, personalAgentConnectorAccess, SLACK_DM_AGENT_TOOLS } from "../personal-agents/connector-access.js"
 import { PERSONAL_AGENT_UNAPPROVABLE_WRITE, personalAgentExecutionContext, personalAgentPolicyRefusal, personalAgentRunDispatchRefusal } from "../personal-agents/permissions-dispatch.js"
-import { toolPermissionRefusal } from "../tool-permissions/dispatch.js"
+import { toolPermissionRefusal, type ToolPermissionPolicy } from "../tool-permissions/dispatch.js"
 import { isLimitedAgentRun, LIMITED_AGENT_RUN_MESSAGE, personalAgentExecution } from "./workbot-turn-limits.js"
 import type { InternalApp, McpToolOperation } from "./catalog.js"
 import {
@@ -155,6 +155,7 @@ export type CapabilityExecuteInput = {
 }
 
 export type CapabilityRegistryContext = {
+  externalToolPolicy?: ToolPermissionPolicy
   app: InternalApp
   env: unknown
   catalog: readonly McpToolOperation[]
@@ -185,6 +186,7 @@ export type CapabilityRegistryContext = {
 }
 
 export type CapabilityRegistryContextInput = {
+  externalToolPolicy?: ToolPermissionPolicy
   app: InternalApp
   env: unknown
   catalog: readonly McpToolOperation[]
@@ -228,6 +230,7 @@ export function createCapabilityRegistryContext(input: CapabilityRegistryContext
   }
   const catalog = filterTeamsMessaging(input.catalog, input.organizationFeatures.teamsMessaging)
   return {
+    externalToolPolicy: input.externalToolPolicy,
     app: input.app,
     env: input.env,
     catalog: filterOrgSecrets(
@@ -694,6 +697,7 @@ const externalMcpSource: CapabilitySource = {
   },
   enumerate: async (ctx, required) => {
     return leavesFromBuilt(await buildExternalMcpToolTree({
+      externalToolPolicy: ctx.externalToolPolicy,
       organizationId: ctx.organizationId,
       member: ctx.member,
       scopes: ctx.principal.scopes,
@@ -727,6 +731,7 @@ const externalMcpSource: CapabilitySource = {
     }
     const runTokenId = parsed.toolName === "slack_send_message" ? headlessRunTokenId(ctx.principal.payload) : null
     const result = await executeExternalCapability({
+      externalToolPolicy: ctx.externalToolPolicy,
       threadRun: runTokenId ? { runTokenId, userId: ctx.principal.userId, organizationId: ctx.organizationId } : undefined,
       organizationId: ctx.organizationId,
       member: ctx.member,

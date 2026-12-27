@@ -62,7 +62,7 @@ import { AGENT_SOURCE_BLOCKED_MESSAGE, agentMayUseExternalTool, agentReadAllowli
 import { AGENT_TOOL_WITHHELD_MESSAGE, connectionsWithheld, toolsWithheld, WORKBOT_CONNECTION_WITHHELD_MESSAGE } from "./workbot-turn-limits.js"
 import { DEN_MCP_WRITE_SCOPE } from "./scopes.js"
 import { personalAgentExecution } from "./workbot-turn-limits.js"
-import { toolPermissionRefusal } from "../tool-permissions/dispatch.js"
+import { toolPermissionRefusal, type ToolPermissionPolicy } from "../tool-permissions/dispatch.js"
 import { personalAgentCredentialMember } from "../personal-agents/shared-logins.js"
 import {
   codemodeScriptPath,
@@ -1468,6 +1468,7 @@ export async function unavailableExternalCapabilityStatus(input: {
 }
 
 export async function executeExternalCapability(input: {
+  externalToolPolicy?: ToolPermissionPolicy
   threadRun?: { runTokenId: string; userId: string; organizationId: DenTypeId<"organization"> }
   organizationId: string
   member: McpMemberIdentity | null
@@ -1601,6 +1602,7 @@ async function executeExternalConnector(input: Parameters<typeof executeExternal
 
     const permissionRefusal = async (tool: ExternalMcpTool): Promise<ExternalCapabilityFailure | null> => {
       const refusal = await toolPermissionRefusal({ scopes: input.scopes, connection, tool,
+        policy: input.externalToolPolicy, signal: deadline.signal,
         actingMemberId: input.member?.orgMembershipId, teamIds: input.member?.teamIds, browserApprovalUserId: input.browserApprovalUserId })
       return refusal ? { ok: false, capability: buildExternalCapabilityName(connection.id, input.toolName), ...refusal } : null
     }
