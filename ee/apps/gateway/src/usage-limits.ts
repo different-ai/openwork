@@ -12,8 +12,10 @@ import {
 import type { GatewayRequestProtocol } from "@openwork/types/den/gateway"
 import type { ProtocolFamily } from "@openwork-ee/gateway-upstreams"
 import { loadPricingCatalogFromFile, type PricingCatalog } from "./pricing.js"
+import type { GatewayTranscription } from "./transcription.js"
 
 export type GatewayUsagePreflight = {
+  organizationId?: string
   protocol: GatewayRequestProtocol
   providerId: string
   modelId: string | null
@@ -23,6 +25,7 @@ export type GatewayUsagePreflight = {
   priced?: boolean
   tokenCount?: boolean
   inferenceProviderId?: string
+  transcription?: GatewayTranscription
 }
 
 export function isFreeTokenCount(family: ProtocolFamily, upstreamPath: string): boolean {
@@ -43,7 +46,14 @@ export function isGatewayUsageAccountable(
   pricing: PricingCatalog | null,
 ): boolean {
   if (input.tokenCount) return true
-  if (input.deferred || input.protocol === "passthrough" || input.modelId === null) return false
+  if (input.deferred || input.modelId === null) return false
+  if (input.protocol === "passthrough") {
+    const binding = input.transcription
+    return !!binding && input.providerId === "openwork-custom" && input.inferenceProviderId === binding.inferenceProviderId
+      && input.organizationId === binding.organizationId && input.priced === true
+      && input.modelId === binding.modelId && input.upstreamPath.endsWith("/audio/transcriptions")
+      && Number.isSafeInteger(binding.priceMicroUsd) && binding.priceMicroUsd > 0
+  }
 
   const reportsCost =
     input.providerId === "openrouter" &&

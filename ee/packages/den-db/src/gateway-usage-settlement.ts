@@ -30,7 +30,7 @@ export function settlementCostFact(row: Pick<UsageLogRow, "outcome" | "cost_micr
   if (costMicroUsd !== null) gatewaySafeMoney(costMicroUsd)
   const source = row.metadata?.cost_source
   const knownSource = source === "upstream" || source === "catalog_estimate" || source === "selected_model_estimate"
-    || source === "provider_manifest" || source === "route_upper_bound_estimate"
+    || source === "provider_manifest" || source === "route_upper_bound_estimate" || source === "transcription_fee"
   return {
     costMicroUsd,
     unpricedRequests: costMicroUsd === null ? 1 : 0,

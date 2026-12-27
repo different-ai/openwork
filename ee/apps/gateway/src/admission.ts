@@ -11,6 +11,7 @@ export type GatewayAdmissionFacts = Readonly<{
   protocol: GatewayRequestProtocol
   stream: boolean
   retry: boolean
+  operation?: "transcription"
 }>
 
 export type GatewayAdmissionPolicy = ExtensionPolicy<GatewayAdmissionFacts>

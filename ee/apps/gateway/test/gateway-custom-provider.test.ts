@@ -16,6 +16,8 @@ import type { InferenceAuthVariables } from "../src/middleware/inference-auth.js
 import type { OrganizationVariables } from "../src/middleware/org-context.js"
 import type { GatewayPriceBinding } from "../src/price-bindings.js"
 import type { GatewayChatCodec } from "../src/chat-codecs.js"
+import type { GatewayTranscription } from "../src/transcription.js"
+import type { GatewayAdmissionPolicy } from "../src/admission.js"
 
 // env.ts validates at import; nothing here touches a database.
 process.env.DATABASE_URL ??= "mysql://fixture:fixture@127.0.0.1:1/fixture"
@@ -60,6 +62,9 @@ const credential: GatewayCredential = { id: createDenTypeId("inferenceProviderCr
 type Harness = { sent: Request[]; logs: GatewayRequestLogRow[]; priced: (boolean | undefined)[] }
 
 type UsageFixture = {
+  transcriptions?: readonly GatewayTranscription[]
+  policies?: readonly GatewayAdmissionPolicy[]
+  credentialRead?: () => void
   chatCodecs?: readonly GatewayChatCodec[]
   chatBody?: Record<string, unknown>
   block?: boolean
@@ -121,13 +126,14 @@ function app(settings: Record<string, unknown>, cost: Record<string, number> | n
     loadGatewayProvider: async () => ({ ...provider(settings), provider_id: usage.providerId ?? "openwork-custom" }),
     priceBindings: usage.priceBindings,
     chatCodecs: usage.chatCodecs,
-    admissionPolicies: usage.deny ? [{ version: 1, id: "deny", evaluate: () => "deny" }] : undefined,
+    transcriptions: usage.transcriptions,
+    admissionPolicies: usage.deny ? [{ version: 1, id: "deny", evaluate: () => "deny" }] : usage.policies,
     loadGatewayAccess: async (_, consistency) => {
       if (consistency === "primary" && usage.revoked) return []
       if (consistency !== "primary" || !usage.currentCost || !row.model) return [row]
       return [{ ...row, model: { ...row.model, model_config: { ...row.model.model_config, cost: usage.currentCost } } }]
     },
-    loadProviderCredential: async () => credential,
+    loadProviderCredential: async () => { usage.credentialRead?.(); return credential },
     // A models.dev entry under the reserved id must not give custom rows an address.
     catalog: createProviderCatalog({ "openwork-custom": { npm: "@ai-sdk/openai-compatible", api: "https://models-dev.example/v1", env: [] } }),
     now: () => now,
@@ -140,7 +146,12 @@ function app(settings: Record<string, unknown>, cost: Record<string, number> | n
     signal: usage.abort?.signal,
     body: JSON.stringify({ model: selectedModel, stream: usage.stream, ...(usage.stream ? { stream_options: { include_usage: true } } : {}), messages: [{ role: "user", content: "hi" }], ...usage.chatBody }),
   })
-  return { harness, send }
+  const post = (body: unknown, path = "extensions/v1/audio/transcriptions", type = "application/json") =>
+    api.request(`${gatewayPathPrefix}/${providerId}/${path}`, {
+      method: "POST", headers: { "content-type": type, "x-stainless-lang": "private" },
+      signal: usage.abort?.signal, body: JSON.stringify(body),
+    })
+  return { harness, send, post }
 }
 
 async function settled(harness: Harness) {
@@ -209,6 +220,168 @@ const price: GatewayPriceBinding = {
   modelId: "acme-large", usdPerMillion: { input: 3, output: 10 },
 }
 const address = { upstreamBaseUrl: "https://api.acme.example/v1" }
+
+function makeWav(samples = 1600) {
+  const bytes = Buffer.alloc(44 + 2 * samples)
+  bytes.write("RIFF", 0)
+  bytes.writeUInt32LE(bytes.length - 8, 4)
+  bytes.write("WAVEfmt ", 8)
+  bytes.writeUInt32LE(16, 16)
+  bytes.writeUInt16LE(1, 20)
+  bytes.writeUInt16LE(1, 22)
+  bytes.writeUInt32LE(16_000, 24)
+  bytes.writeUInt32LE(32_000, 28)
+  bytes.writeUInt16LE(2, 32)
+  bytes.writeUInt16LE(16, 34)
+  bytes.write("data", 36)
+  bytes.writeUInt32LE(bytes.length - 44, 40)
+  bytes.writeInt16LE(-300, 44)
+  return bytes
+}
+
+const audio: GatewayTranscription = {
+  version: 1, organizationId, inferenceProviderId: providerId, revision: "clips-1", modelId: "acme-large", priceMicroUsd: 20_000,
+}
+const input = { model: audio.modelId, wavBase64: makeWav().toString("base64"), language: "en" }
+const audioRoute = "extensions/v1/audio/transcriptions"
+
+test("an enabled clip reaches only the saved endpoint, with a host-made form and one attributed fee", async () => {
+  const selected = { ...audio }
+  const { post, harness } = app(address, null, {
+    transcriptions: [selected], rejectUnpriced: true,
+    upstream: () => Response.json({ text: "Morning", private: true, usage: { cost: 1 } }, { headers: { "set-cookie": "private" } }),
+  })
+  selected.priceMicroUsd = 1
+  const response = await post(input)
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get("set-cookie"), null)
+  assert.equal(response.headers.get("x-openwork-cost-micro-usd"), "20000")
+  assert.deepEqual(await response.json(), { text: "Morning" })
+  assert.deepEqual(harness.priced, [true])
+  assert.equal(harness.sent.length, 1)
+  const [request] = harness.sent
+  assert.equal(request.url, `${address.upstreamBaseUrl}/audio/transcriptions`)
+  assert.equal(request.headers.get("authorization"), `Bearer ${credential.secret}`)
+  assert.equal(request.headers.get("x-stainless-lang"), null)
+  assert.equal(request.redirect, "error")
+  assert.match(request.headers.get("content-type") ?? "", /^multipart\/form-data; boundary=/)
+  const form = await request.formData()
+  assert.deepEqual([...form.keys()].sort(), ["file", "language", "model"])
+  assert.equal(form.get("model"), audio.modelId)
+  assert.equal(form.get("language"), "en")
+  const file = form.get("file")
+  assert.ok(file instanceof File)
+  assert.equal(file.type, "audio/wav")
+  assert.equal(file.name, "clip.wav")
+  assert.deepEqual(Buffer.from(await file.arrayBuffer()), makeWav())
+  const log = await settled(harness)
+  assert.equal(log?.cost_micro_usd, 20_000)
+  assert.equal(log?.metadata?.cost_source, "transcription_fee")
+  assert.equal(log?.metadata?.transcription_revision, "clips-1")
+  assert.equal(log?.metadata?.cost_complete, true)
+  assert.equal(harness.logs.length, 2)
+  assert.ok(log?.access_grant_id)
+  assert.equal(log?.gateway_provider_id, providerId)
+  assert.equal(log?.org_membership_id, orgMembershipId)
+  assert.equal(JSON.stringify(harness.logs).includes(input.wavBase64), false)
+  assert.doesNotMatch(JSON.stringify(harness.logs), /Morning|sk-custom/)
+})
+
+test("a clip needs a dedicated model, exact grant, valid fee and fresh usage admission", async () => {
+  for (const priceMicroUsd of [0, -1, 0.01, 1_000_000_001]) {
+    assert.throws(() => app(address, null, { transcriptions: [{ ...audio, priceMicroUsd }] }), /Invalid gateway/)
+  }
+  assert.throws(() => app(address, null, { transcriptions: [audio, audio] }), /Duplicate binding/)
+  for (const usage of [
+    { transcriptions: [] }, { transcriptions: [{ ...audio, modelId: "other" }] },
+    { transcriptions: [{ ...audio, organizationId: createDenTypeId("organization") }] },
+    { transcriptions: [{ ...audio, inferenceProviderId: createDenTypeId("inferenceProvider") }] },
+    { providerId: "litellm" }, { chatCodecs: [codec] }, { revoked: true }, { block: true },
+    { currentCost: { input: 2, output: 8 } },
+  ]) {
+    const { post, harness } = app(address, null, { transcriptions: [audio], ...usage })
+    assert.ok((await post(input)).status >= 400)
+    assert.equal(harness.sent.length, 0)
+    assert.ok(harness.logs.every(row => !row.cost_micro_usd))
+  }
+  let reads = 0
+  const { post, send, harness } = app(address, null, { transcriptions: [audio], credentialRead: () => reads++ })
+  assert.equal((await send()).status, 403)
+  assert.equal((await post(input, "audio/transcriptions")).status, 403)
+  assert.equal((await post(input, `${audioRoute}?format=verbose`)).status, 403)
+  assert.equal((await post({ ...input, model: "not-granted" })).status, 403)
+  assert.equal((await post(input, undefined, "multipart/form-data")).status, 415)
+  assert.equal(reads, 0)
+  assert.equal(harness.sent.length, 0)
+})
+
+test("a policy can refuse transcription without seeing audio or reading a credential", async () => {
+  let checks = 0
+  let reads = 0
+  const { post, harness } = app(address, null, {
+    transcriptions: [audio], credentialRead: () => reads++,
+    policies: [{ version: 1, id: "audio", evaluate(facts) {
+      if (facts.operation === "transcription" && !JSON.stringify(facts).includes(input.wavBase64)) checks++
+      return "deny"
+    } }],
+  })
+  assert.equal((await post(input)).status, 403)
+  assert.equal(checks, 1)
+  assert.equal(reads, 0)
+  assert.equal(harness.sent.length, 0)
+})
+
+test("only canonical bounded mono PCM16 WAV reaches the transcription provider", async () => {
+  const stereo = makeWav()
+  stereo.writeUInt16LE(2, 22)
+  let reads = 0
+  const { post, harness } = app(address, null, {
+    transcriptions: [audio], upstream: () => Response.json({ text: "ok" }), credentialRead: () => reads++,
+  })
+  for (const fields of [
+    { wavBase64: "xxxx" }, { wavBase64: input.wavBase64 + "\n" }, { wavBase64: stereo.toString("base64") },
+    { wavBase64: makeWav().subarray(0, 60).toString("base64") }, { wavBase64: makeWav(480_001).toString("base64") },
+    { language: "English" }, { stream: true }, { temperature: 1 }, { priceMicroUsd: 1 },
+  ]) assert.ok((await post({ ...input, ...fields })).status >= 400)
+  assert.equal((await post({ ...input, wavBase64: "x".repeat(2 * 1024 ** 2) })).status, 413)
+  assert.equal(reads, 0)
+  assert.equal(harness.sent.length, 0)
+  assert.equal((await post({ ...input, language: undefined, wavBase64: makeWav(480_000).toString("base64") })).status, 200)
+})
+
+test("accepted clips retain a fee after invalid replies or cancellation, with no replay", async () => {
+  for (const upstream of [
+    () => Response.json({ private: "detail" }),
+    () => Response.json({ text: credential.secret }),
+    () => Response.json({ text: "x".repeat(65536) }),
+    () => Response.json({ text: "private" }, { headers: { "cache-control": "no-transform" } }),
+    () => new Response("private"),
+    () => Response.json({ text: "private" }, { status: 400 }),
+  ]) {
+    const { post, harness } = app(address, null, { transcriptions: [audio], upstream })
+    const response = await post(input)
+    assert.equal(response.status, 502)
+    assert.doesNotMatch(await response.text(), /private|sk-custom/)
+    const log = await settled(harness)
+    assert.equal(log?.metadata?.cost_complete, false)
+    assert.equal(log?.cost_micro_usd, upstream().status === 200 ? 20_000 : null)
+    assert.equal(harness.sent.length, 1)
+  }
+  for (const early of [true, false]) {
+    const abort = new AbortController()
+    if (early) abort.abort()
+    const { post, harness } = app(address, null, {
+      transcriptions: [audio], abort, upstream: () => { abort.abort(); return Response.json({ text: "private" }) },
+    })
+    assert.ok((await post(input)).status >= 400)
+    assert.equal(harness.sent.length, early ? 0 : 1)
+    if (!early) {
+      const log = await settled(harness)
+      assert.equal(log?.outcome, "client_aborted")
+      assert.equal(log?.cost_micro_usd, 20_000)
+    }
+  }
+})
 
 const codec: GatewayChatCodec = {
   version: 1, revision: "text-1", organizationId, inferenceProviderId: providerId, modelId: "acme-large",
