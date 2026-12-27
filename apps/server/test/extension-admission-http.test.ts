@@ -13,7 +13,7 @@ async function fixture(access: ActionAccess) {
     host: "127.0.0.1", port: 0, token: "fixture", hostToken: "host", configPath: join(root, "server.json"),
     approval: { mode: "auto", timeoutMs: 1000 }, corsOrigins: [], workspaces: [], authorizedRoots: [root],
     readOnly: false, startedAt: Date.now(), tokenSource: "generated", hostTokenSource: "generated", logFormat: "json",
-    logRequests: false, extensionActionAccess: access,
+    logRequests: false, engineAutoUpgrade: false, extensionActionAccess: access,
   };
   const app = await startServer(config, { deferManagedEngineStartup: true });
   const base = `http://127.0.0.1:${app.port}`;
