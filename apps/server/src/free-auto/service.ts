@@ -74,7 +74,6 @@ export class AnonymousInferenceService {
     const previous = this.memberSession;
     if (previous?.baseUrl === next?.baseUrl && previous?.orgId === next?.orgId && previous?.token === next?.token) return this.relayConfigUpdate;
     const sameScope = previous && next && previous.baseUrl === next.baseUrl && previous.orgId === next.orgId;
-    this.desktopSession = undefined;
     this.memberSession = next;
     this.memberCredential = null;
     this.memberCredentialPromise = null;
@@ -92,6 +91,8 @@ export class AnonymousInferenceService {
   private resetIdentityController(reason: string): void {
     this.identityController.abort(new Error(reason));
     this.identityController = new AbortController();
+    this.desktopSession?.close();
+    this.desktopSession = undefined;
   }
 
   private rotateRelayCredential(): void {

@@ -7,17 +7,46 @@ import { sha256Hex, startSessionPow } from "@openwork/free-auto/node";
 import type { DesktopFreeSigner } from "../types.js";
 import { externalFetch } from "../server-fetch.js";
 import { isRecord, readJson, RemoteFailure, readBoundedBody, responseHeaders } from "./http.js";
-import { ERROR_BODY_LIMIT, SESSION_TIMEOUT_MS } from "./settings.js";
+import { ERROR_BODY_LIMIT, SESSION_MINT_LIFETIME_MS, SESSION_TIMEOUT_MS } from "./settings.js";
 
 type Grant = { token: string; expiresAt: number };
 
 class DesktopSignerUnavailable extends Error {}
 
+async function waitFor<T>(result: Promise<T>, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted();
+  const stopped = Promise.withResolvers<never>();
+  const stop = () => stopped.reject(signal.reason);
+  signal.addEventListener("abort", stop, { once: true });
+  try { return await Promise.race([result, stopped.promise]); }
+  finally { signal.removeEventListener("abort", stop); }
+}
+
 export class DesktopFreeSession {
-  private pending?: { member: string | null; result: Promise<Grant> };
+  private pending?: { member: string | null; result: Promise<Grant>; controller: AbortController };
   private cached?: { member: string | null; grant: Grant };
 
   constructor(private signer: DesktopFreeSigner, private origin: string) {}
+
+  close(): void {
+    this.pending?.controller.abort(new Error("Desktop free session closed."));
+    this.pending = undefined;
+  }
+
+  private startMint(member: string | null) {
+    this.close();
+    const controller = new AbortController();
+    const result = this.mint(member, AbortSignal.any([controller.signal, AbortSignal.timeout(SESSION_MINT_LIFETIME_MS)]));
+    const pending = { member, result, controller };
+    this.pending = pending;
+    const settle = (grant?: Grant) => {
+      if (this.pending !== pending) return;
+      this.pending = undefined;
+      if (grant) this.cached = { member, grant };
+    };
+    result.then(settle, () => settle());
+    return pending;
+  }
 
   private async mint(member: string | null, signal: AbortSignal): Promise<Grant> {
     const { machineId } = await this.signer.identity().catch(() => { throw new DesktopSignerUnavailable(); });
@@ -69,13 +98,8 @@ export class DesktopFreeSession {
   private async signedHeaders(member: string | null, path: string, method: string, body: Uint8Array, signal: AbortSignal) {
     let grant = this.cached?.member === member ? this.cached.grant : undefined;
     if (!grant || grant.expiresAt <= Date.now() + 5000) {
-      if (this.pending?.member !== member) this.pending = { member, result: this.mint(member, signal) };
-      const pending = this.pending;
-      try {
-        grant = await pending.result;
-        signal.throwIfAborted();
-        this.cached = { member, grant };
-      } finally { if (this.pending === pending) this.pending = undefined; }
+      const pending = this.pending?.member === member ? this.pending : this.startMint(member);
+      grant = await waitFor(pending.result, AbortSignal.any([signal, pending.controller.signal]));
     }
     const authorization = member ?? `Bearer ${grant.token}`;
     const proof = await this.signer.sign({ method, path, body, authorization }).catch(() => { throw new DesktopSignerUnavailable(); });
