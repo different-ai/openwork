@@ -2,6 +2,8 @@
 
 Modules add reviewed actions and small UI customizations to an organization's OpenWork app. They select **native slots**, not DOM elements: the host renders the controls, owns the composer, and applies the same action rules to user clicks and agent calls. With no approved modules, the app looks and works as before.
 
+See [Extending the composer and launching independent apps](EXTENDING.md) for editable controls, speech bindings, scoped rewrites, layered previews and the [Workbench](../../../examples/modules/workbench/README.md).
+
 ## Start with `openwork.json`
 
 This client-only module adds an **Outline** button to the composer. It inserts editable text; it does not send a message or need a module backend.
@@ -67,7 +69,7 @@ In a local OpenWork environment that already supplies `OPENWORK_SERVER_URL` (a n
 2. Use `openwork_query` with `modules.inspect` and `{ includeSchema: true }` for the client JSON Schema, permission rules, targets and current source. Send `{ manifest }` to `modules.preview` using `openwork_execute`. Only the person can accept the proposal. The preview is temporary and stays in the window. No publication is required.
 3. `library.open` and `artifacts.open` navigate to native pages when available. On Artifacts, query `artifacts.list`, filter with `artifacts.filter({ text })`, and open a listed item with `artifacts.select({ id })`. These work without an installed module when the feature is enabled.
 4. Read the live actions on that surface. Pass the complete `module.<id>.<action>.<surface>.<instance>` ID back to `openwork_execute` with the declared arguments. The provider field identifies the module. Actions that ask to share a draft or send a message report `confirmation: "always"`. Only the person can answer. Rediscover actions after edits or navigation.
-5. To edit a preview, change its source and propose it again. To try a local edit of an approved, installed client module, copy its entry from `modules.inspect`, remove the `hosting` field, and propose `{ manifest, installedRevision: revision }`. The current version stays active until the person accepts. `modules.discard` removes the preview and restores the installed version. Publishing to the organization is a separate step.
+5. To edit a preview, change its source and propose it again. To try a local edit of an approved, installed client module, copy its entry from `modules.inspect`, remove the `hosting` field, and propose `{ manifest, installedRevision: revision }`. The current version stays active until the person accepts. `modules.discard` with `moduleId` removes that layer and restores the installed version. Omit the ID to discard all layers. Publishing to the organization is a separate step.
 
 ## Choose where an action runs
 
