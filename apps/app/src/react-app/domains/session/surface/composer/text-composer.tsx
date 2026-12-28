@@ -5,7 +5,7 @@ import {
 } from "@openwork/types/conversation-references";
 import type { MemberSession } from "@openwork/types/den/remote-sessions";
 import { Laptop, Lock, MessageSquare, X } from "lucide-react";
-import { useCallback, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useId, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 
 import { useNativeDictation } from "@openwork/ui/react";
 import { flushSync } from "react-dom";
@@ -13,10 +13,12 @@ import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { t } from "@/i18n";
+import { ModuleControls, ModuleSlot } from "@/react-app/kernel/modules/controls";
+import { useModules } from "@/react-app/kernel/modules/runtime";
 import type { TextComposerConversationMentions, TextComposerProps } from "@/react-app/kernel/text-composer-slot";
 
 import { QuestionPanel } from "../../modals/question-modal";
-import { promptEditorSelector, requestPromptFocus } from "./prompt-focus";
+import { isSelectedPrompt, promptEditorSelector, requestPromptFocus } from "./prompt-focus";
 import { ComposerFrame } from "./composer-frame";
 import { ComposerSendButton } from "./composer-send-button";
 import { ComposerSuggestionMenu, composerSuggestionRowClass } from "./composer-suggestion-menu";
@@ -29,6 +31,40 @@ import { startNativeDictation } from "./start-native-dictation";
 import { TextComposerTools } from "./text-composer-tools";
 
 const NO_MENTIONS = {};
+
+export type ComposerModuleSubmission = { text: string; current: () => boolean };
+
+export function isComposerModuleKeyTarget(target: EventTarget, root: HTMLElement | null) {
+  return target instanceof Element && (
+    target.closest("[data-composer-module-controls]") !== null ||
+    (!root?.contains(target) && target.closest('[role="alertdialog"]') !== null)
+  );
+}
+
+export function useComposerModuleSlots(chat: string | undefined, root: RefObject<HTMLDivElement | null>) {
+  const runtime = useModules();
+  const modules = chat && !chat.startsWith("library:") ? runtime.modules : [];
+  const { revision } = runtime;
+  const instance = useId();
+  const scope = JSON.stringify([instance, chat, revision, modules.map((module) => module.id)]);
+  const liveScope = useRef(scope);
+  liveScope.current = scope;
+
+  const styled = modules.filter((module) => module.permissions.includes("composer.style"));
+  const placeholder = styled.find((module) => module.surfaces?.composer?.placeholder)?.surfaces?.composer?.placeholder;
+  const tone = styled.find((module) => module.surfaces?.composer?.tone)?.surfaces?.composer?.tone;
+  const showSendLabel = styled.find(module => module.modifications?.["composer.button.send"])?.modifications?.["composer.button.send"]?.showLabel;
+  const toolbar = showSendLabel || modules.some(module => module.placements?.some(item => item.target.startsWith("composer.")));
+  return {
+    scope, placeholder, toolbar, showSendLabel,
+    hasButtons: modules.some((module) => module.actions.some((action) => module.surfaces?.composer?.buttons?.includes(action.id))),
+    toneClass: tone === "accent" ? " [&_[data-composer-editor]]:text-dls-accent dark:[&_[data-composer-editor]]:text-foreground"
+      : tone === "muted" ? " [&_[data-composer-editor]]:text-muted-foreground" : "",
+    current: () => liveScope.current === scope && Boolean(
+      root.current?.isConnected && !root.current.closest("[hidden], [inert]") && isSelectedPrompt(root.current),
+    ),
+  };
+}
 
 function emptyMentionReason(mentions: TextComposerConversationMentions, query: string) {
   if (query.trim()) return { locked: false, text: t("agents.mentions_empty_search") };
@@ -59,8 +95,10 @@ export function TextComposer({
   const fileInput = useRef<HTMLInputElement>(null);
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<LexicalPromptEditorHandle | null>(null);
-  const latest = useRef({ scope, draft, disabled, sending, question, onDraftChange, onSend, images });
-  latest.current = { scope, draft, disabled, sending, question, onDraftChange, onSend, images };
+  const latestProps = { scope, draft, disabled, sending, question, onDraftChange, onSend, images, onStop, conversationMentions };
+  const latest = useRef(latestProps);
+  latest.current = latestProps;
+  const moduleSlots = useComposerModuleSlots(scope, anchorRef);
   const speech = useDesktopSpeechDictation();
   const dictation = useNativeDictation({
     enabled: !disabled && !sending && !question,
@@ -139,6 +177,7 @@ export function TextComposer({
   }, [conversationMentions, onDraftChange, notifyMentionOpen]);
 
   const handleKeyDownCapture = (event: KeyboardEvent<HTMLDivElement>) => {
+    if ((moduleSlots.hasButtons || moduleSlots.toolbar) && isComposerModuleKeyTarget(event.target, anchorRef.current)) return;
     if (event.key === "Escape" && !mentionOpen && (dictation.localRecording || dictation.holdActive)) {
       event.preventDefault();
       event.stopPropagation();
@@ -176,18 +215,35 @@ export function TextComposer({
 
   const canSend = !disabled && !sending && !question && (draft.trim().length > 0 || Boolean(images?.items.length)) && !images?.busy;
   const canSubmitVoice = dictation.localRecording && dictation.state !== "starting";
-  const submit = async () => {
-    if (disabled || sending || question || images?.busy || voiceSubmissionPending.current || dictation.holdActive) return;
-    if (dictation.localRecording && dictation.state === "starting") return;
+  const moduleDisabled = Boolean(disabled || sending || question || images?.busy || dictation.active || dictation.holdActive);
+  const moduleDisabledRef = useRef(moduleDisabled);
+  moduleDisabledRef.current = moduleDisabled;
+  const moduleCurrent = () => moduleSlots.current() && !moduleDisabledRef.current;
+  const submit = async (module?: ComposerModuleSubmission) => {
+    if (module) {
+      const current = latest.current;
+      if (!module.current() || voiceSubmissionPending.current || current.onStop) throw new Error("This chat isn’t ready to send.");
+      if ((current.draft && current.draft !== module.text) || current.images?.items.length || current.conversationMentions?.references.length) {
+        throw new Error("Send or clear your current draft before sending this message.");
+      }
+    } else {
+      if (disabled || sending || question || images?.busy || voiceSubmissionPending.current || dictation.holdActive) return;
+      if (dictation.localRecording && dictation.state === "starting") return;
+    }
     voiceSubmissionPending.current = true;
     const currentScope = scope;
-    const recording = dictation.localRecording;
+    const recording = !module && dictation.localRecording;
     if (recording) setFinishingVoice(true);
     try {
-      const text = recording ? await dictation.finish() : dictation.commit();
+      const text = module?.text ?? (recording ? await dictation.finish() : dictation.commit());
       const current = latest.current;
       if (text === null || current.scope !== currentScope || current.disabled || current.sending || current.question || (!text.trim() && !current.images?.items.length)) return;
       if (text !== current.draft) flushSync(() => current.onDraftChange(text));
+      const staged = latest.current;
+      if (module && (!module.current() || staged.draft !== text || staged.onStop
+        || staged.images?.items.length || staged.conversationMentions?.references.length)) {
+        throw new Error("This chat isn’t ready to send.");
+      }
       setMentionTrigger(null);
       setDismissedAt(null);
       notifyMentionOpen(false);
@@ -212,6 +268,20 @@ export function TextComposer({
     editorRef.current?.focus();
   };
 
+  const moduleControls = {
+    surface: "composer" as const,
+    scope: moduleSlots.scope,
+    draft,
+    disabled: moduleDisabled,
+    insert: (text: string) => {
+      if (!moduleCurrent()) throw new Error("This composer is no longer available.");
+      const current = latest.current;
+      const offset = editorRef.current?.draftSelectionRange()?.end ?? current.draft.length;
+      current.onDraftChange(`${current.draft.slice(0, offset)}${text}${current.draft.slice(offset)}`);
+    },
+    send: onStop ? undefined : (text: string) => submit({ text, current: moduleCurrent }),
+  };
+  const toolbar = moduleSlots.toolbar && !moduleDisabled && !onStop && !stopping;
   const references = conversationMentions?.references ?? [];
   const empty = conversationMentions && mentionTrigger ? emptyMentionReason(conversationMentions, mentionTrigger.query) : null;
 
@@ -233,7 +303,7 @@ export function TextComposer({
           event.preventDefault(); event.stopPropagation();
           if (!disabled && !sending && !question) images.onAdd(Array.from(event.dataTransfer.files));
         }}
-        onKeyDownCapture={handleKeyDownCapture} className="px-4 pt-3 pb-2">
+        onKeyDownCapture={handleKeyDownCapture} className={`px-4 pt-3 pb-2${question ? "" : moduleSlots.toneClass}`}>
         {conversationMentions && (
           <ComposerSuggestionMenu
             open={mentionOpen}
@@ -339,26 +409,36 @@ export function TextComposer({
           readOnly={sending || Boolean(question)}
           submitDisabled={mentionOpen && matchedSessions.length > 0}
           ariaLabel={label}
-          placeholder={label}
+          placeholder={question ? label : moduleSlots.placeholder ?? label}
           onChange={dictation.edit}
           onInlineMentionChange={mentionsEnabled ? handleInlineMentionChange : undefined}
-          onSubmit={submit}
+          onSubmit={() => submit()}
         />
-        <div data-composer-toolbar className="mt-2 flex items-center justify-end gap-2">
+        {moduleSlots.hasButtons ? (
+          <div data-composer-module-controls className="mt-2 flex flex-wrap items-center gap-1">
+            <ModuleControls {...moduleControls} />
+          </div>
+        ) : null}
+        <div data-composer-toolbar className={`mt-2 flex items-center justify-end gap-2${toolbar ? " flex-wrap" : ""}`}>
           {tools && <TextComposerTools tools={tools} disabled={disabled || sending || Boolean(question)} insert={insert} onAttach={images ? () => fileInput.current?.click() : undefined}
             returnFocus={() => anchorRef.current?.querySelector<HTMLElement>("[contenteditable='true']") ?? null} />}
           <div className="me-auto min-w-0">
             {status && <p role="status" className="text-xs text-dls-secondary">{status}</p>}
             {stopFailed && <p role="alert" className="text-xs text-dls-secondary">Couldn’t stop the agent. Try again.</p>}
           </div>
-          <NativeDictationControl dictation={dictation} disabled={disabled || sending || Boolean(question)} text={draft} />
-          <ComposerSendButton
-            mode={stopping ? "stopping" : sending || finishingVoice ? "preparing" : onStop ? "stop" : "send"}
-            label={stopping ? t("composer.stopping") : !sending && onStop ? t("composer.stop") : sendLabel}
-            disabled={stopping || sending || finishingVoice || (!onStop && !canSend && !canSubmitVoice)}
-            ready={canSend}
-            onClick={onStop ? () => void stop() : () => void submit()}
-          />
+          <ModuleSlot target="composer.button.voice" {...moduleControls} active={toolbar}>
+            <NativeDictationControl dictation={dictation} disabled={disabled || sending || Boolean(question)} text={draft} />
+          </ModuleSlot>
+          <ModuleSlot target="composer.button.send" {...moduleControls} active={toolbar}>
+            <ComposerSendButton
+              showLabel={toolbar && moduleSlots.showSendLabel}
+              mode={stopping ? "stopping" : sending || finishingVoice ? "preparing" : onStop ? "stop" : "send"}
+              label={stopping ? t("composer.stopping") : !sending && onStop ? t("composer.stop") : sendLabel}
+              disabled={stopping || sending || finishingVoice || (!onStop && !canSend && !canSubmitVoice)}
+              ready={canSend}
+              onClick={onStop ? () => void stop() : () => void submit()}
+            />
+          </ModuleSlot>
         </div>
       </div>
     </ComposerFrame>

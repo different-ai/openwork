@@ -1,0 +1,133 @@
+# OpenWork modules v0.5
+
+Modules add reviewed actions and small UI customizations to an organization's OpenWork app. They select **native slots**, not DOM elements: the host renders the controls, owns the composer, and applies the same action rules to user clicks and agent calls. With no approved modules, the app looks and works as before.
+
+## Start with `openwork.json`
+
+This client-only module adds an **Outline** button to the composer. It inserts editable text; it does not send a message or need a module backend.
+
+```json
+{
+  "id": "writing-desk",
+  "name": "Writing Desk",
+  "version": "0.5.0",
+  "reason": "Add an editable outline to the composer.",
+  "permissions": ["composer.insert"],
+  "surfaces": { "composer": { "buttons": ["outline"] } },
+  "actions": [
+    { "id": "outline", "title": "Outline", "kind": "insert", "text": "Draft an outline with three sections." }
+  ]
+}
+```
+
+Other native selectors:
+
+| Selector | Example | Permission |
+| --- | --- | --- |
+| `surfaces.composer.placeholder` / `tone` | Set a hint or choose `plain`, `accent`, or `muted`. | `composer.style` |
+| `modifications` | Set `"composer.button.send": { "showLabel": true }` or `"artifacts.search": { "placeholder": "Find a project" }`. The original controls keep their native actions. | `composer.style` or `artifacts.style` |
+| `placements` | Put an action `before`, `after` or in place of (`replace`) `composer.button.voice`, `composer.button.send` or `artifacts.search`. | `composer.style` for adjacent actions, `composer.replace` for replacements, or `artifacts.style` for search |
+| `surfaces.artifacts` | `{ "layout": "list", "sort": "title" }`; a `layout` action can switch grid/list. | `artifacts.style` |
+| `surfaces.library` | `{ "title": "Writing", "composer": true, "buttons": ["count"] }`; reuse the native composer with the draft action below. | `library.add`, plus the action's permissions |
+
+Use lowercase slug IDs for modules and actions. Manifests are strict: unknown fields, missing action references and invalid permission combinations are rejected. Selectors are stable names owned by the host. A replacement changes the visible control. Existing keyboard shortcuts, stop controls, attachment handling and chat submission stay with OpenWork.
+
+## Compose a module in TypeScript
+
+The [Local notes example](../../../examples/modules/local-notes/module.ts) shows the authoring API. `defineModule` copies the description, applies edits in order, then validates the result. The output is plain JSON. You can also edit it directly. A module can contribute to all three surfaces at once.
+
+```ts
+import { defineModule, select, ui } from "@openwork/types/modules"
+
+const module = defineModule({
+  id: "notes", name: "Notes", version: "1", reason: "Work with notes on this computer.",
+  permissions: ["composer.read", "composer.style", "composer.replace", "library.add", "artifacts.style"],
+  actions: [{ id: "count", title: "Count characters", kind: "local",
+    input: "draft", code: "return String(input.text.length)" }],
+},
+  select("composer.button.voice").replace("count"),
+  select("composer.button.send").modify({ showLabel: true }),
+  select("artifacts.search").modify({ placeholder: "Find a saved note" }),
+  ui.library.append({ title: "Notes", composer: true, buttons: ["count"] }),
+  ui.artifacts.modify({ layout: "grid", sort: "recent" }),
+)
+```
+
+`ui.composer.modify` adjusts the native placeholder or tone. `ui.composer.append` takes one or more action IDs. `select(target).before`, `.after` and `.replace` each take an action ID. Multiple modules can contribute adjacent buttons. For a replacement the first approved contribution wins. Use `.modify` to keep the native control and change a supported property. One module cannot both modify and replace the same control.
+
+Call `ui.library.append` once per section (up to eight), or set `surfaces.library` to a section or array of sections. Each composer has its own editable draft. Enter or Send invokes the first listed `local` or `run` action with `input: "draft"`. Set `submit` to another draft button's ID to choose it explicitly. An action that sends a chat message belongs in the chat composer.
+
+## Preview from an agent
+
+In an enabled workspace use the agent's app context to discover the following actions. For a development renderer without a module registry, start Vite with `VITE_OPENWORK_MODULES_DEV=1`. That opt-in is development-only. The preview is scoped to the current workspace and window. It expires on reload, workspace change, or a change of registry revision.
+
+In a local OpenWork environment that already supplies `OPENWORK_SERVER_URL` (a numeric loopback origin) and `OPENWORK_SERVER_TOKEN`, `openwork dev ./my-module --preview` sends a client proposal to the local window on each validated change. The person reviews it there. `--once` stops after one proposal. A pending review or ambiguous error stops the watcher; check the window before restarting. `--preview` and `--sync` are mutually exclusive. A hosted module needs a test organization.
+
+1. Run `openwork dev ./my-module --once --json` and read `manifest`. For a client module this is the full editable source.
+2. Use `openwork_query` with `modules.inspect` and `{ includeSchema: true }` for the client JSON Schema, permission rules, targets and current source. Send `{ manifest }` to `modules.preview` using `openwork_execute`. Only the person can accept the proposal. The preview is temporary and stays in the window. No publication is required.
+3. `library.open` and `artifacts.open` navigate to native pages when available. On Artifacts, query `artifacts.list`, filter with `artifacts.filter({ text })`, and open a listed item with `artifacts.select({ id })`. These work without an installed module when the feature is enabled.
+4. Read the live actions on that surface. Pass the complete `module.<id>.<action>.<surface>.<instance>` ID back to `openwork_execute` with the declared arguments. The provider field identifies the module. Actions that ask to share a draft or send a message report `confirmation: "always"`. Only the person can answer. Rediscover actions after edits or navigation.
+5. To edit a preview, change its source and propose it again. To try a local edit of an approved, installed client module, copy its entry from `modules.inspect`, remove the `hosting` field, and propose `{ manifest, installedRevision: revision }`. The current version stays active until the person accepts. `modules.discard` removes the preview and restores the installed version. Publishing to the organization is a separate step.
+
+## Choose where an action runs
+
+- **Client only:** use `insert`, `send`, `layout`, or `local` actions without `server` or `remote`. `send` needs `composer.send` and confirmation of the exact message. A `local` program runs confined JavaScript in a disposable Web Worker. It receives `input.action` and `input.text`, has no host tools, and returns a string. No module code gets DOM access.
+- **Develop locally, run in Den:** for a `run` action, map its ID in `server`, e.g. `"server": { "who-am-i": { "file": "./run.js" } }`. The CLI reads the local file and publishes its contents as a function body, not as a package. Den executes it in a bounded sandbox. `openwork dev` is a watcher/validator, not a local execution host.
+- **Host independently:** expose a tool through an authorized connection. In place of `server`, use `"remote": { "connectionId": "<connection-id>", "tool": "<tool-name>" }` and request `connections.call`. Den uses that explicit binding and the invoking member's connector access. A manifest cannot supply an arbitrary endpoint URL or credentials. Operate the worker and connection separately; removing a module does not shut down its worker.
+
+For the sandbox example, declare `users.me` in `permissions` and add `{ "id": "who-am-i", "title": "Who am I?", "kind": "run", "input": "none", "result": "show" }` to `actions`. Reference `who-am-i` from a native button list. Then put this in `run.js`:
+
+```js
+const me = await tools.users.me({})
+return JSON.stringify(me)
+```
+
+The function receives `input.text` and `input.action`. Reuse Den's built-in primitives instead of handling credentials or recreating access checks:
+
+| Primitive | Manifest requirement |
+| --- | --- |
+| `tools.users.me({})` | `users.me`; current member, not a user selected by the module |
+| `tools.computers.list({})` / `tools.agents.list({})` | `computers.list` / `agents.list`; visibility is scoped to the member. Personal Agents requires Cloud and its own feature grant. |
+| `tools.models.list({})` | `models.list` and an explicit `models` list. Returns `{ models: [{ id, name, protocol }] }` for exact aliases in both the list and the member's catalog, in manifest order. This permission alone cannot run inference. |
+| `tools.models.request({ model, operation: "chat/completions", body: { messages } })` | `models.request` and a `gwm_…` alias in `models`; returns provider JSON |
+| `tools.connections.call({ connectionId, tool, args })` | `connections.call` and that binding in `connections`; existing connector policy still applies |
+
+Return a string for the host to show or insert. `input: "draft"` requires `composer.read`. `result: "insert"` requires `composer.insert`. A program receives the reviewed draft, and its result can be read by the caller. A result never sends a message automatically. Remote workers receive the input and the results of any primitives they invoke. Treat that as disclosure to the worker.
+
+To find a Gateway alias, use the `alias` field in `openwork models check --org my-test-org --json`. The [Studio example](../../../examples/modules/studio/README.md) selects from its reviewed list at run time. Every inference request checks access again, using the calling member's Gateway key, allowed model group, usage limits and usage ledger. Supported requests are bounded, non-streaming JSON. Operations include chat completions, responses, embeddings, Anthropic messages and Google generateContent, subject to the Gateway and upstream model. A module cannot override provider routing or supply credentials. Multipart uploads, binary results and streaming are outside this contract.
+
+Connector primitives accept read-only tools. A blocked tool stays blocked. On Cloud, an `ask` rule creates a one-time request in chat. An allow applies to that member, revision, action, input, account, tool, schema and arguments. Changing the registry or switching Modules off invalidates old requests. The worker transport itself requires permission up front and cannot consume a chat approval.
+
+Run the action again with the same input after review. If a later read needs review, Den keeps the earlier connector results encrypted for up to five minutes in its shared cache (in memory on a single server without Redis). The next run rechecks access to each completed read and uses its result once instead of calling the tool again. On expiry or loss of the checkpoint, expect a fresh review. Keep reads that need approval before paid model calls: after a model request, connectors must already be allowed. Local computations and worker steps can run again.
+
+## Develop, publish, review, remove
+
+Use the existing signed-in CLI context for a test organization. Publishing, reading full source and removing modules require an owner or administrator with `agent_permissions.manage`. Backend runs use the caller's own membership and permissions.
+
+```sh
+openwork dev ./my-module --once       # expand and validate locally
+openwork dev ./my-module              # watch locally; --sync explicitly writes to the selected org
+openwork dev ./my-module --preview    # review each change in the local app
+openwork dev ./my-module --sync --org my-test-org
+openwork publish ./my-module --dry-run
+openwork publish ./my-module
+openwork modules list
+openwork modules show writing-desk
+openwork modules source writing-desk --json
+openwork modules run writing-desk who-am-i  # after adding the backend action
+openwork modules remove writing-desk
+```
+
+Relevant commands support `--json`; reserve `publish --force` for intentional noninteractive confirmation. Double-check the CLI's org before using `--sync`, publishing, or removing. Changes use revision checks; if another admin updates the set, reread it before retrying rather than overwriting their change.
+
+Publishing installs the module for the org. Each member reviews the reason, permissions, model aliases and tool bindings on their device. This decision governs the app's contributions and expires on registry revision changes. Signed-in CLI and HTTP callers can explicitly run hosted actions with their own input and rights. The backend checks membership, revision, flag and grants independently. The member projection includes client source and permitted connection/tool pairs. It omits sandbox code and the private worker routing definition.
+
+## Rollout and rollback
+
+**Flag:** `openworkModules` ("OpenWork modules"), category `connect`, owner `benjaminshafii`, added `2026-12-27` (`since: 2026-12`). Default **off** on both `cloud` and `self_hosted`. Definition: [`packages/features/src/flags/openwork-modules.ts`](../../../packages/features/src/flags/openwork-modules.ts). All module surfaces share this flag; no nested flags.
+
+1. In `/admin`, enable it for an internal test org first. Use a member override for narrower testing. Try the stock app before approval, a native insert after approval, a member-scoped backend run, then removal and kill. For self-hosted installs, account for `config.features.openworkModules`: its operator lock outranks member, org, and deployment defaults.
+2. Add org overrides one at a time, then consider the deployment-wide setting. Watch feature usage and module route errors, especially stale revisions, permission denials, and sandbox/connector failures. Check that removal or re-review withdraws agent controls as well as buttons.
+3. To stop rollout, use **Turn off everywhere** in the deployment's Features page. The kill switch wins over operator, member, and org settings; operate it on each affected deployment. The intended fallback is the stock composer and mic, artifact presentation, and Library, with no module controls or new module runs. Flag-off, missing eligibility, or unavailable Den must not be treated as approval. Turning the flag off does not delete installed manifests or undo an external operation already accepted by a remote tool. Before restoring, verify in-flight handling and review the installed revisions.
+
+After a stable rollout to everyone on both deployments, set the default on, then retire the temporary flag and its checks. No live rollout or product checks are recorded here. Add real on/off screenshots and test the fallback on both deployment types before broad rollout.

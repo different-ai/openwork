@@ -20,6 +20,7 @@ import * as limits from "./commands/limits.ts"
 import * as members from "./commands/members.ts"
 import * as modelPreferences from "./commands/model-preferences.ts"
 import * as models from "./commands/models.ts"
+import type { ModuleFlags } from "./commands/modules.ts"
 import * as org from "./commands/org.ts"
 import * as permission from "./commands/permission.ts"
 import * as sandboxLink from "./commands/sandbox-link.ts"
@@ -32,7 +33,7 @@ import { CliError, processIo, type Io } from "./io.ts"
 
 export const VERSION = "0.1.0"
 
-type CommandFlags = Flags & sandboxLink.SandboxLinkFlags & { strict: boolean; inherit: boolean; allowBlocked: boolean }
+type CommandFlags = Flags & sandboxLink.SandboxLinkFlags & ModuleFlags & { strict: boolean; inherit: boolean; allowBlocked: boolean }
 type Command = { usage: string; summary: string; run(context: Context & { flags: CommandFlags }): Promise<void | number> }
 
 const NOTIFY_OPTIONS = "[--title <text>] [--link <https-url>] [--urgent] [--via auto|desktop,slack,email] [--key <name>]"
@@ -229,6 +230,19 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     request: { usage: 'secrets request <name> <METHOD> <https-url> [--data <text> | --file <path>] [--header "Name: value"]', summary: "Send a request with an API key that stays in OpenWork Cloud; the response is shown with the key replaced", run: secrets.request },
     run: { usage: "secrets run <name> -- <command> [arguments]", summary: "Run a command with a command-line secret in its environment; its output is shown with the value replaced", run: secrets.run },
   },
+  dev: {
+    "": { usage: "dev <dir> [--once] [--preview | --sync --org <test-org-id-or-slug>]", summary: "Watch a module, propose changes in your local app, or sync to a test organization", run: async (context) => (await import("./commands/modules.ts")).dev(context) },
+  },
+  publish: {
+    "": { usage: "publish <dir> [--dry-run] [--force]", summary: "Review and publish a module to the organization", run: async (context) => (await import("./commands/modules.ts")).publish(context) },
+  },
+  modules: {
+    list: { usage: "modules list", summary: "List installed modules", run: async (context) => (await import("./commands/modules.ts")).list(context) },
+    show: { usage: "modules show <id>", summary: "Show an installed module's member-visible manifest", run: async (context) => (await import("./commands/modules.ts")).show(context) },
+    source: { usage: "modules source <id>", summary: "Read a complete editable module manifest as a publisher", run: async (context) => (await import("./commands/modules.ts")).source(context) },
+    remove: { usage: "modules remove <id> [--dry-run] [--force]", summary: "Remove an installed module", run: async (context) => (await import("./commands/modules.ts")).remove(context) },
+    run: { usage: "modules run <id> <action> [text] [--dry-run]", summary: "Run an installed module action with your own permissions", run: async (context) => (await import("./commands/modules.ts")).run(context) },
+  },
   config: {
     areas: { usage: "config areas", summary: "List the configuration areas you can export or import", run: config.areas },
     pull: { usage: "config pull [--areas <a,b>] [--out <file>]", summary: "Download the organization's configuration as a file", run: config.pull },
@@ -331,13 +345,15 @@ function parse(argv: string[]) {
       write: { type: "boolean" },
       "ask-first": { type: "boolean" },
       once: { type: "string" },
+      sync: { type: "boolean" },
+      preview: { type: "boolean" },
       ...Object.fromEntries(TEXT_OPTIONS.map((option) => [option, { type: "string" } as const])),
     } as const
-    const permissionOptions = { ...options, once: { type: "boolean" } } as const
-    const forPermission = argv.includes("permission") && parseArgs({
-      args: argv, allowPositionals: true, strict: false, options: permissionOptions,
-    }).positionals[0] === "permission"
-    return parseArgs({ args: argv, allowPositionals: true, options: forPermission ? permissionOptions : options, tokens: true })
+    const booleanOnceOptions = { ...options, once: { type: "boolean" } } as const
+    const resource = argv.includes("permission") || argv.includes("dev") ? parseArgs({
+      args: argv, allowPositionals: true, strict: false, options: booleanOnceOptions,
+    }).positionals[0] : undefined
+    return parseArgs({ args: argv, allowPositionals: true, options: resource === "permission" || resource === "dev" ? booleanOnceOptions : options, tokens: true })
   } catch (error) {
     throw new CliError("usage", error instanceof Error ? error.message : String(error))
   }
@@ -355,7 +371,7 @@ function report(io: Io, json: boolean, error: unknown): void {
     : `Error: ${failure.message}${failure.code === "usage" ? "\nRun `openwork --help` for the commands." : ""}`)
 }
 
-/** Run one command, shaped `openwork <resource> <verb>`. Returns the exit code: 0 on success, 1 on any failure. */
+/** Run one command. Returns the exit code: 0 on success, 1 on any failure. */
 export async function main(argv: string[], io: Io = processIo()): Promise<number> {
   let json = !io.interactive || argv.includes("--json")
   try {
@@ -372,16 +388,17 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
     }
     const verbs = COMMANDS[resource]
     if (!verbs) throw new CliError("usage", `Unknown command "${resource}".`)
-    if (!verb) {
+    const standalone = verbs[""]
+    if (!verb && !standalone) {
       io.out(helpText(resource))
       return 0
     }
-    const nested = rest[0] === undefined ? undefined : verbs[`${verb} ${rest[0]}`]
-    const command = nested ?? verbs[verb]
-    const args = nested ? rest.slice(1) : rest
+    const nested = !verb || rest[0] === undefined ? undefined : verbs[`${verb} ${rest[0]}`]
+    const command = standalone ?? nested ?? (verb === undefined ? undefined : verbs[verb])
+    const args = standalone ? positionals.slice(1) : nested ? rest.slice(1) : rest
     if (!command) throw new CliError("usage", `Unknown command "${resource} ${verb}". Try: ${Object.keys(verbs).join(", ")}.`)
     refuseOptionsTheCommandDoesNotTake(command, Object.keys(values))
-    if (command.run === join) {
+    if (command.run === join || resource === "dev") {
       const optionNames = tokens.flatMap(token => token.kind === "option" ? [token.name] : [])
       if (new Set(optionNames).size !== optionNames.length) {
         throw new CliError("usage", `Use each option once. Usage: openwork ${command.usage}`)
@@ -433,7 +450,10 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       for: textOption(values, "for"),
       write: values.write === true,
       askFirst: values["ask-first"] === true,
-      permissionOnce: values.once === true,
+      permissionOnce: resource === "permission" && values.once === true,
+      devOnce: resource === "dev" && values.once === true,
+      devSync: values.sync === true,
+      devPreview: values.preview === true,
       until: textOption(values, "until"),
       eventOnly: values["event-only"] === true,
       timezone: textOption(values, "timezone"),

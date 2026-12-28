@@ -14,6 +14,7 @@ on:
       - packages/cli/src/**
       - packages/cli/test/terminal-portability.test.ts
       - packages/cli/test/native-runner-archive.test.ts
+      - examples/modules/local-notes/openwork.json
       - apps/server/package.json
       - apps/server/src/computers/incoming-*.ts
       - apps/server/src/computers/target-host.ts
@@ -26,6 +27,8 @@ on:
       - packages/sandbox-microsandbox/**
       - packages/computers/**
       - packages/types/src/computer-sharing.ts
+      - packages/types/package.json
+      - packages/types/src/modules.ts
       - packages/types/src/den/computers.ts
   workflow_dispatch:
 
@@ -57,17 +60,19 @@ jobs:
           bun-version: 1.3.10
       - name: Prepare the sandbox runtime
         run: |
-          pnpm --filter "openwork-server..." --filter "@openwork/cli" install --frozen-lockfile --ignore-scripts
+          pnpm --filter "openwork-server..." --filter "@openwork/cli..." install --frozen-lockfile --ignore-scripts
           pnpm --filter "@openwork/sandbox-microsandbox..." --filter "@openwork/types" --filter "@openwork/computers" build
       - name: Verify the standalone archive outside the checkout
         shell: bash
         run: |
           set -euo pipefail
           node packages/cli/scripts/pack-target.mjs "chat target.tar.gz"
+          example="$PWD/examples/modules/local-notes"
           dest=$(mktemp -d)
           tar -xzf "chat target.tar.gz" -C "$dest"
           cd "$dest"
           node bin/openwork.mjs help computers
+          node bin/openwork.mjs dev "$example" --once --json
           node --input-type=module -e 'import {runTarget} from "./target-host.mjs"; import {createMicrosandboxProvider} from "@openwork/sandbox-microsandbox"; import {setDefaultBackend} from "microsandbox"; setDefaultBackend("local"); if (typeof runTarget !== "function" || typeof createMicrosandboxProvider !== "function") process.exit(1)'
   native-pty:
     name: Native PTY (${{ matrix.os }})
@@ -89,13 +94,14 @@ jobs:
           node-version-file: .nvmrc
           package-manager-cache: false
       - name: Install CLI dependencies
-        run: pnpm --filter "@openwork/cli" install --frozen-lockfile --ignore-scripts
+        run: pnpm --filter "@openwork/cli..." install --frozen-lockfile --ignore-scripts
       - name: Pack and extract the standalone runner
         run: |
           node packages/cli/scripts/pack-runner.mjs runner.tar.gz
           mkdir standalone
           tar -xzf runner.tar.gz -C standalone
           node standalone/bin/openwork.mjs --help
+          node standalone/bin/openwork.mjs publish examples/modules/local-notes --dry-run --json
       - name: Exercise the packaged PTY and native chat shell
         env:
           OPENWORK_REQUIRE_NATIVE_PTY: "1"

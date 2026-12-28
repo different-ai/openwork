@@ -124,6 +124,11 @@ const commandIds: readonly string[] = [
 ];
 const questionReplyRoute = /^\/workspace\/[^/]+\/opencode2\/api\/session\/[^/]+\/form\/[^/]+\/reply$/;
 const windowCommandIds: readonly string[] = [...rendererSessionCommandIds, "workspace.reload_sessions", "session.open"];
+function isModuleCommandId(id: unknown): boolean {
+  return id === "modules.preview" || id === "modules.discard" || id === "library.open" ||
+    id === "artifacts.open" || id === "artifacts.filter" || id === "artifacts.select" ||
+    typeof id === "string" && /^module\.[a-z][a-z0-9-]{0,47}\.[a-z][a-z0-9-]{0,47}\.(composer|library|artifacts|toolbar)\.[a-zA-Z0-9_-]{1,64}$/.test(id);
+}
 const sessionWriteRoute = /^\/workspace\/([^/]+)\/opencode\/session(?:\/([^/]+)\/prompt_async)?$/;
 export function isQuestionReplyPath(path: string): boolean {
   return questionReplyRoute.test(path) && new URL(path, "http://127.0.0.1").pathname === path;
@@ -205,7 +210,7 @@ function bridgeAffordances(value: unknown): unknown {
   return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key,
     key === "affordances" || key === "availableAffordances"
       ? Array.isArray(entry) ? entry.filter(item => isRecord(item)
-        && (item.kind === "query" || commandIds.includes(String(item.id)))
+        && (item.kind === "query" || commandIds.includes(String(item.id)) || (item.kind === "command" && isModuleCommandId(item.id)))
         && (!isRecord(item.executor) || item.executor.kind === "openwork")) : entry
       : bridgeAffordances(entry)]));
 }
@@ -565,7 +570,8 @@ export async function createV2ContextBridge(
             if (written !== undefined) return written;
             if (isQuestionReplyPath(path)) return read(path, { method: "POST", body: JSON.stringify(body), signal });
           }
-          const windowCommand = execute && body.kind === "command" && isRecord(body.input) && windowCommandIds.includes(String(body.input.id));
+          const windowCommand = execute && body.kind === "command" && isRecord(body.input)
+            && (windowCommandIds.includes(String(body.input.id)) || isModuleCommandId(body.input.id));
           if (path !== "/experimental/ui-control/request" || (!["context", "query"].includes(String(body.kind)) && !windowCommand)) {
             throw new Error("Only OpenWork reads are available");
           }
@@ -583,7 +589,7 @@ export async function createV2ContextBridge(
         if (call.name === "openwork_execute") {
           const id = isRecord(call.input) ? String(call.input.id) : "";
           if (id === "session.group.list") throw new Error("session.group.list only reads. Call it with openwork_query.");
-          if (!commandIds.includes(id)) throw new Error(`${id || "This command"} is not available here. Use openwork_context to find supported commands.`);
+          if (!commandIds.includes(id) && !isModuleCommandId(id)) throw new Error(`${id || "This command"} is not available here. Use openwork_context to find supported commands.`);
           const { sessionId, caller } = call;
           const ask = sessionId && caller ? async (approval: { permission: string; patterns: string[]; metadata: Record<string, unknown> }) => {
             await askEngineApproval(engine?.(), {
@@ -603,15 +609,18 @@ export async function createV2ContextBridge(
         const snapshot = await readOpenworkAgentContext({ includeProviderAffordances: topic === undefined });
         const filtered = bridgeAffordances(snapshot);
         if (!isRecord(filtered)) return JSON.stringify(filtered);
+        const state = isRecord(filtered.context) ? filtered.context : filtered;
+        const actions = Array.isArray(state.availableAffordances) ? state.availableAffordances : [];
         if (topic === "automations") {
-          const state = isRecord(filtered.context) ? filtered.context : filtered;
-          const actions = Array.isArray(state.availableAffordances) ? state.availableAffordances : [];
           return JSON.stringify({ ok: filtered.ok, context: {
             revision: state.revision,
             availableAffordances: actions.filter(action => isRecord(action) && action.id === "automation.propose"),
           }, instructions: { automations: automationRuntimeKnowledge() } });
         }
-        const context = "Use openwork_query for discovered read-only affordances and openwork_execute for session.archive (including unarchive), session.pin (pin/unpin), session.rename, session.set_model, session.group commands, session.create, session.send, session.question.answer or the proposal commands automation.propose and agent.propose. In a new agent chat, propose before checking any tools or connections, except to read an existing Automation the person wants the agent to take over, and list only connections explicitly asked for or clearly needed. Follow the discovered arguments and safety requirements; working sessions cannot be archived or rebound. An automation proposal only shows a review card; it does not create, activate, or run anything. When Code Mode exposes these tools, discover their exact paths with search and compose them there, preserving exceptions and verifying the resulting groups. For other conversations, use session.search then session.read. Session reads include current activity and background-agent counts. When session.tree is listed, the sessions you start appear under this one and report back when they finish a turn: query session.tree for them instead of polling, and manage each by sessionId.";
+        const moduleHelp = actions.some(action => isRecord(action) && action.id === "modules.inspect")
+          ? " For modules, query modules.inspect with includeSchema: true before editing. Pass the complete discovered command ID and declared arguments to openwork_execute. Only the person can approve a preview, draft disclosure or send. Do not retry an unconfirmed command."
+          : "";
+        const context = "Use openwork_query for discovered read-only affordances and openwork_execute for session.archive (including unarchive), session.pin (pin/unpin), session.rename, session.set_model, session.group commands, session.create, session.send, session.question.answer or the proposal commands automation.propose and agent.propose. In a new agent chat, propose before checking any tools or connections, except to read an existing Automation the person wants the agent to take over, and list only connections explicitly asked for or clearly needed. Follow the discovered arguments and safety requirements; working sessions cannot be archived or rebound. An automation proposal only shows a review card; it does not create, activate, or run anything. When Code Mode exposes these tools, discover their exact paths with search and compose them there, preserving exceptions and verifying the resulting groups. For other conversations, use session.search then session.read. Session reads include current activity and background-agent counts. When session.tree is listed, the sessions you start appear under this one and report back when they finish a turn: query session.tree for them instead of polling, and manage each by sessionId." + moduleHelp;
         const instructions = topic === "app" ? { context } : { context, automations: automationRuntimeKnowledge(), connectionQuestions: connectionQuestionInstructions(snapshot) };
         return JSON.stringify({ ...filtered, instructions });
       });

@@ -1,0 +1,22 @@
+{
+  "id": "writing-desk",
+  "name": "Writing Desk",
+  "version": "0.5.0",
+  "permissions": ["composer.style", "composer.insert"],
+  "reason": "Customize the chat composer and insert a reusable writing brief without sending it.",
+  "surfaces": {
+    "composer": {
+      "placeholder": "What are you writing?",
+      "tone": "accent",
+      "buttons": ["insert-brief"]
+    }
+  },
+  "actions": [
+    {
+      "id": "insert-brief",
+      "title": "Insert writing brief",
+      "kind": "insert",
+      "text": "Goal:\nAudience:\nKey points:\nTone or length:\n"
+    }
+  ]
+}
