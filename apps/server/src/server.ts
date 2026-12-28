@@ -3,6 +3,7 @@ import { invalidateOpenWorkConnectSkillCatalogCache } from "./connect-skill-cata
 import { createV2SessionHomes, nativeSession, nativeSessionDirectory, readPendingSession } from "./opencode-v2-session-home.js";
 import { createNativeCloudMcpResolver, createRoutedCloudMcpRegistrar } from "./cloud-mcp-v2.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
+import { resolveModuleDestination } from "./module-destinations.js";
 import { createSpeechBroker } from "./module-speech.js";
 import { privateValueEventReportSchema, privateValueFillReportSchema } from "@openwork/types/den/private-value-fills";
 import { openworkCloudV1RegistrationConfig } from "./cloud-coding-worker-proof.js";
@@ -2873,6 +2874,8 @@ function createRoutes(
     response.headers.set("Cache-Control", "no-store");
     return response;
   };
+  addRoute(routes, "GET", "/modules/views/:binding", "host-token", async ctx =>
+    privateProviderResponse(resolveModuleDestination(process.env.OPENWORK_MODULE_VIEWS, ctx.params.binding)));
   const speech = createSpeechBroker(process.env.OPENWORK_LOCAL_TRANSCRIBERS,
     () => managedDesktopPolicy(config).authorizeLocalTranscription(), {
       settings: process.env.OPENWORK_TRANSCRIPT_CORRECTORS,

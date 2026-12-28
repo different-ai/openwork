@@ -47,3 +47,15 @@ test("17 — installing local dictation alone cannot silently opt in to transcri
   assert.throws(() => moduleManifest.parse({ ...manifest, permissions: ["speech.correct"] }))
   assert.throws(() => moduleManifest.parse({ ...manifest, speech: { ...manifest.speech, correction: "https://service.invalid" } }))
 })
+
+test("a Library launcher is a reviewed name and never a manifest URL", async () => {
+  const manifest = await read("workbench")
+  assert.throws(() => moduleManifest.parse({ ...manifest, permissions: ["library.add"] }))
+  for (const views of [
+    [{ binding: "http://127.0.0.1:25200", label: "Start" }],
+    [{ binding: "studio", label: "First" }, { binding: "studio", label: "Second" }],
+    [{ binding: "studio", label: "Launch", url: "https://service.invalid" }],
+  ]) {
+    assert.throws(() => moduleManifest.parse({ ...manifest, surfaces: { library: { title: "Apps", buttons: [], views } } }))
+  }
+})

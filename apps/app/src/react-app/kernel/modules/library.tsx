@@ -15,6 +15,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 
 import { TextComposerSlot } from "../text-composer-slot";
 import { performAction } from "./actions";
+import { ModuleViewLink } from "./view-link";
 import { ModuleControls } from "./controls";
 import { ModuleApprovalRequired, moduleInstance, useModules } from "./runtime";
 
@@ -107,6 +108,11 @@ function ModuleLibrarySection({ module, surface, runtime }: {
           sending={sending}
           sendLabel={defaultRun?.title ?? "Run action"}
         />
+      )}
+      {surface.views && module.permissions.includes("library.launch") && (
+        <div className="flex flex-wrap items-start gap-2">
+          {surface.views.map(view => <ModuleViewLink key={view.binding} {...view} />)}
+        </div>
       )}
       {surface.buttons.length > 0 && (
         <div className="flex flex-wrap items-start gap-2">

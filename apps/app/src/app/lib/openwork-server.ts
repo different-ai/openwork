@@ -18,6 +18,7 @@ import {
   type AgentContextDiagnosticsRequest,
 } from "@openwork/types/agent-context-diagnostics";
 import { normalizeBaseUrl } from "@openwork/types/url";
+import { moduleDestination } from "@openwork/types/modules";
 import {
   AGENT_CONTEXT_DIAGNOSTICS_REQUEST_TIMEOUT_MS,
   requestAgentContextDiagnosticsPayload,
@@ -1678,6 +1679,18 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
     removeClaudeAgentConnection: (workspaceId: string, credentialId: string) => requestJson<void>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/opencode2/api/credential/${encodeURIComponent(credentialId)}`, {
       token, method: "DELETE", timeoutMs: timeouts.config,
     }),
+    moduleDestination: async (binding: string) => {
+      if (!hostToken || !isLoopbackOpenworkServerUrl(baseUrl)) throw new Error("No local view binding");
+      const url = baseUrl + "/modules/views/" + encodeURIComponent(binding);
+      const response = await resolveFetch(url)(url, {
+        method: "GET", redirect: "error", signal: AbortSignal.timeout(5000), cache: "no-store",
+        headers: buildAuthHeaders(undefined, hostToken),
+      });
+      if (!response.ok) throw new Error("View unavailable");
+      const view = moduleDestination.parse(await response.json());
+      if (view.binding !== binding) throw new Error("Wrong view");
+      return view.url;
+    },
     moduleSpeech: async (binding: string, signal: AbortSignal, audio?: Blob, correction?: string) => {
       if (!hostToken || !isLoopbackOpenworkServerUrl(baseUrl)) throw new Error("No local speech binding");
       const suffix = audio && correction ? "/correction/" + encodeURIComponent(correction) : "";

@@ -40,6 +40,7 @@ const permission = z.enum([
   "speech.correct",
   "artifacts.style",
   "library.add",
+  "library.launch",
   ...hostedPermissions,
 ])
 
@@ -69,7 +70,18 @@ const placement = z.strictObject({
   position: z.enum(["before", "after", "replace"]),
   action: slug,
 })
+export const moduleDestination = z.strictObject({
+  binding: slug,
+  url: z.url().refine(value => {
+    const url = new URL(value)
+    return url.href === value && !url.username && !url.password && !url.search && !url.hash &&
+      !value.includes("?") && !value.includes("#") && /^\/[a-zA-Z0-9/_-]*$/.test(url.pathname) &&
+      (url.protocol === "https:" || url.protocol === "http:" && url.hostname === "127.0.0.1" && Number(url.port) >= 1024)
+  }),
+})
+
 const librarySection = z.strictObject({
+  views: z.array(z.strictObject({ binding: slug, label: label(70) })).min(1).max(8).optional(),
   title: label(100),
   description: label(500).optional(),
   composer: z.boolean().optional(),
@@ -277,6 +289,10 @@ export const moduleManifest = manifestFields.superRefine((manifest, ctx) => {
   librarySections(surfaces?.library).forEach((section, index) => {
     const path: IssuePath = ["surfaces", "library"]
     if (Array.isArray(surfaces?.library)) path.push(index)
+    if (section.views) {
+      requirePermission("library.launch", [...path, "views"])
+      checkUnique(section.views.map(view => view.binding), [...path, "views"], report)
+    }
     checkButtons(section.buttons, [...path, "buttons"], section)
     if (section.submit && !section.composer) report([...path, "submit"], "A submit action needs a composer")
     if (section.composer && !librarySubmitAction(section, manifest.actions)) {

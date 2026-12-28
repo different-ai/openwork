@@ -30,6 +30,7 @@ const permissionEffects: Record<ModulePermission, string> = {
   "speech.correct": "Send the transcript to the approved correction service. This may use your organization’s paid allowance.",
   "artifacts.style": "Change how your Artifacts are displayed.",
   "library.add": "Add a section to your Library.",
+  "library.launch": "Offer links to approved apps that open separately. You’ll see the address before leaving OpenWork.",
   "models.list": "Check which of the listed models you can use.",
   "models.request": "Send input to the listed models.",
   "users.me": "Read your OpenWork profile.",

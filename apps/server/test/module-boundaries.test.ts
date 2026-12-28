@@ -141,3 +141,21 @@ test("17 — correction is optional, scoped and can receive only a successful lo
     assert.deepEqual(entry, { action: "gateway.correct@1", input: { text: "Open notes" }, request: data.request });
   }
 });
+
+test("only host callers can resolve explicit named views and never credentials, query strings or ambiguous entries", async t => {
+  const app = await worker(t);
+  const url = "http://127.0.0.1:46700/inbox";
+  const binding = "inbox";
+  const resolve = (headers: Record<string, string> = app.host) => fetch(app.url + "/modules/views/inbox", { headers });
+  environment(t, "OPENWORK_MODULE_VIEWS", JSON.stringify([{ binding, url }]));
+  assert.ok([401, 403].includes((await resolve(app.headers)).status));
+  const approved = await resolve();
+  assert.equal(approved.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await approved.json(), { binding, url });
+  for (const invalid of [url + "?x=1", url + "#draft", "https://user:password@app.invalid/", "file:///etc/", "http://app.invalid/"]) {
+    process.env.OPENWORK_MODULE_VIEWS = JSON.stringify([{ binding, url: invalid }]);
+    assert.equal((await resolve()).status, 503);
+  }
+  process.env.OPENWORK_MODULE_VIEWS = JSON.stringify([{ binding, url }, { binding, url }]);
+  assert.equal((await resolve()).status, 404);
+});
