@@ -12,7 +12,7 @@ Review it as application code before building or starting a development server.
 
 | Host | Source folder | Accepted contributions |
 | --- | --- | --- |
-| Server | `apps/server/src/mods` | `server.extensionAction`, `extensions.call`, `attachments.add`, `workspace.request`, `server.request`, `server.approval`, `computer.executor`, `sandbox.provider`, `session.harness`, `models.image` |
+| Server | `apps/server/src/mods` | `server.extensionAction`, `extensions.call`, `attachments.add`, `workspace.request`, `server.request`, `server.approval`, `computer.executor`, `sandbox.provider`, `session.harness`, `models.image`, [`models.transcribe`](extension-transcription.md) |
 | Desktop | `apps/app/src/react-app/kernel/mods` | `desktop.view`, `desktop.dictation`, `desktop.command`, `desktop.permission` |
 | Gateway | `ee/apps/gateway/src/mods` | `gateway.admission`, `gateway.managedAdmission`, `gateway.translator`, `gateway.price`, `gateway.chatCodec`, `gateway.transcription` |
 | Den API | `ee/apps/den-api/src/mods` | `tool.permission` |

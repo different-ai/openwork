@@ -94,6 +94,8 @@ export interface ServerConfig {
   imageMeter?: import("./extensions/image-service.js").ImageMeter;
   sessionHarnesses?: readonly import("./session-harness.js").SessionHarness[];
   sessionTransport?: ReturnType<typeof import("./session-harness.js").createSessionTransport>;
+  transcriptionTargets?: readonly import("./extensions/speech-service.js").TranscriptionTarget[];
+  confirmTranscription?: import("./extensions/speech-service.js").TranscriptionApproval;
   extensionActionAccess?: import("./extensions/action-admission.js").ActionAccess;
   extensionActions?: readonly import("./extensions/index.js").ExtensionActionContribution[];
   desktopWorkspaceMcpApps?: boolean;

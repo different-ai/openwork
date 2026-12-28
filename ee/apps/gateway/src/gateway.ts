@@ -1231,7 +1231,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       if (refusal) return refusal
     }
 
-    const clip = transcription && await transcriptionForm(transcription, prepared.json)
+    const clip = transcription && await transcriptionForm(transcription, prepared.json, prepared.url)
     if (transcription && !clip) {
       startRecorder({ protocol: resolved.protocol, url: prepared.url, requestedModel: prepared.requestedModel, stream: false })
       return reject(gatewayError(400, "invalid_audio", "Send one mono 16 kHz PCM16 WAV clip up to 30 seconds."), "invalid_audio", "Invalid audio request")
@@ -1525,6 +1525,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
           return Response.json({ text }, { headers: {
             "cache-control": "no-store", "x-openwork-request-id": openworkRequestId,
             "x-openwork-cost-micro-usd": String(transcription.priceMicroUsd),
+            "x-openwork-transcription-revision": transcription.revision,
           } })
         } catch {
           if (request.signal.aborted) {

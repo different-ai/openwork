@@ -98,8 +98,16 @@ The binding dedicates this model to the new operation. Other invocations
 on this model fail. Use a different selection for chat. The example fee
 is USD 0.02 when the provider returns HTTP 200, including a malformed
 reply or interrupted delivery. The request log records the revision and
-fee. A delivered result also includes `x-openwork-cost-micro-usd`. If
-no provider status arrives, reconcile the request ID before retrying.
+fee. A delivered result includes `x-openwork-request-id`,
+`x-openwork-transcription-revision` and `x-openwork-cost-micro-usd`. If
+no provider status arrives, check usage before retrying.
+
+For a client that confirms the charge first, include
+`"quote":{"revision":"clips-1","priceMicroUsd":20000,"upstreamOrigin":"https://speech.example"}`
+in the JSON. The Gateway checks all three against its own binding and saved
+endpoint before reading provider credentials. A mismatch stops the request.
+The quote cannot select an address or change the bill. See the
+[embedded server example](../../../docs/extension-transcription.md).
 
 This is a request API. Clients still need permission to capture and
 transmit audio. Raw multipart uploads and live microphone sessions are

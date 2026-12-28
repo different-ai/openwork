@@ -8,6 +8,22 @@ export function recordingMime(filename: string): string | undefined {
   return suffix ? extensions.get(suffix.toLowerCase()) : undefined
 }
 
+export const transcriptionWavLimit = 44 + 16_000 * 2 * 30
+
+/** Canonical mono 16 kHz PCM16. The host and Gateway must agree on the approved clip. */
+export function transcriptionDurationMs(bytes: Uint8Array): number | null {
+  const size = bytes.byteLength - 44
+  if (size < 2 || size % 2 || bytes.byteLength > transcriptionWavLimit) return null
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const u16 = (offset: number) => view.getUint16(offset, true)
+  const u32 = (offset: number) => view.getUint32(offset, true)
+  const tag = (offset: number, value: string) => [...value].every((char, index) => bytes[offset + index] === char.charCodeAt(0))
+  if (!tag(0, "RIFF") || u32(4) !== bytes.byteLength - 8 || !tag(8, "WAVEfmt ") || u32(16) !== 16
+    || u16(20) !== 1 || u16(22) !== 1 || u32(24) !== 16_000 || u32(28) !== 32_000
+    || u16(32) !== 2 || u16(34) !== 16 || !tag(36, "data") || u32(40) !== size) return null
+  return Math.ceil(size / 32)
+}
+
 export type MediaCapabilities = {
   audio: string[]
   video: string[]
