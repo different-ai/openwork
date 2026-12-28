@@ -1,0 +1,145 @@
+import { fingerprint, parse, Fault } from "../../../../packages/module-host/index.mjs"
+import { z, id, provide, fields, pack, check, current, next } from "../contracts.mjs"
+import { capabilities, profile, status, ticket } from "./contract.mjs"
+
+const ref = { operation: id }
+const closed = ["capacity", "released", "expired"]
+const belongs = (ctx, { operation }) => current(ctx, "orders", operation).value.actor === ctx.identity.actor
+
+export async function registerFleet(host, org, operator, { provider, origin, credential }) {
+  const base = new URL(origin)
+  check(base.origin === origin && (base.protocol === "https:" || (base.protocol === "http:" && base.hostname === "127.0.0.1")), "invalid_endpoint")
+  const call = async (input, context) => {
+    const request = context?.request ?? "describe"
+    try {
+      const response = await fetch(origin + "/dispatch", {
+        method: "POST", headers: { Authorization: "Bearer " + credential, "Content-Type": "application/json", "Idempotency-Key": request },
+        body: JSON.stringify(input), redirect: "error", signal: AbortSignal.timeout(4_000),
+      })
+      check(response.ok, "provider_refused", "The provider rejected this operation.", 409)
+      const body = await response.json()
+      if (input.method === "describe") {
+        const result = parse(capabilities, body)
+        check(result.provider === provider, "wrong_provider")
+        return result
+      }
+      check(body.operation === input.body.operation, "wrong_lease")
+      if (input.method === "connect") return { ...parse(ticket, body), origin }
+      const result = parse(status, body)
+      check(result.org === org && result.actor === context.actor, "wrong_owner")
+      return result
+    } catch (cause) {
+      if (cause instanceof Fault) throw cause
+      throw new Fault(503, "unknown_outcome", "The provider did not confirm. Retry to reconcile this request.")
+    }
+  }
+  const catalog = await call({ method: "describe" })
+  check(operator.approved.includes(catalog.provider), "unapproved_provider")
+  return host.bind(org, "fleet", provider, call)
+}
+
+function routes(ctx) {
+  const policy = ctx.rules.fleet
+  const routes = policy?.actors?.[ctx.identity.actor]
+  check(Array.isArray(routes) && routes.length && routes.every(x => typeof x === "string") &&
+    Number.isSafeInteger(policy.budgetCents) && policy.budgetCents >= 0, "no_route")
+  return routes
+}
+function providerAccess(ctx, order) {
+  check(order.actor === ctx.identity.actor && routes(ctx).includes(order.provider), "route_revoked")
+}
+const reference = (order, operation) => ({ operation, org: order.org, actor: order.actor })
+
+function reserve(ctx, operation, spec, provider, inventory) {
+  const prior = ctx.get("orders", operation)
+  if (prior) {
+    providerAccess(ctx, prior.value)
+    check(prior.value.digest === fingerprint(spec), "changed_spec", "This revision already has a different requested profile.", 409)
+    return prior.value
+  }
+  check(routes(ctx)[0] === provider && inventory.provider === provider, "route_changed")
+  check(spec.seconds <= inventory.maxSeconds &&
+    inventory.profiles.some(offered => fingerprint(offered) === fingerprint(spec.profile)), "unsupported_profile")
+  const ceiling = Math.ceil(spec.seconds / 60) * inventory.centsPerMinute
+  const ledger = ctx.get("ledger", "usage")
+  const usage = ledger?.value ?? { reserved: 0, spent: 0 }
+  check(usage.reserved + usage.spent + ceiling <= ctx.rules.fleet.budgetCents, "budget", "Not enough remaining budget.", 409)
+  ctx.put("ledger", "usage", ledger?.revision ?? 0, { ...usage, reserved: usage.reserved + ceiling })
+  const entry = { ...ctx.identity, ...spec, provider, ceiling, state: "pending", digest: fingerprint(spec) }
+  ctx.put("orders", operation, 0, entry)
+  return entry
+}
+
+function reconcile(ctx, operation, status) {
+  const row = current(ctx, "orders", operation)
+  providerAccess(ctx, row.value)
+  if (closed.includes(row.value.state)) return row.value.status
+  check(status.state !== "missing", "unknown_outcome", "Reconcile with the original provider before releasing funds.", 503)
+  if (closed.includes(status.state)) {
+    const ledger = current(ctx, "ledger", "usage")
+    const cost = status.state === "capacity" ? 0 : status.cents
+    check(Number.isSafeInteger(cost) && cost >= 0 && cost <= row.value.ceiling, "unverified_cost")
+    next(ctx, "ledger", ledger, {
+      reserved: ledger.value.reserved - row.value.ceiling, spent: ledger.value.spent + cost,
+    })
+    if (status.state !== "capacity") ctx.put("usage", operation, 0, {
+      member: row.value.member, app: row.value.app, provider: row.value.provider, source: "provider", cents: cost,
+    })
+  }
+  next(ctx, "orders", row, { state: status.state, status })
+  return status
+}
+const transition = (method, title) => provide(title, ref, async (ctx, { operation }) => {
+  const order = ctx.atomic(tx => {
+    const entry = current(tx, "orders", operation).value
+    providerAccess(tx, entry)
+    return entry
+  })
+  if (closed.includes(order.state)) return order.status
+  const result = await ctx.invoke(order.provider, { method, body: reference(order, operation) })
+  return ctx.atomic(tx => reconcile(tx, operation, result))
+}, { only: belongs, cache: method !== "status" })
+
+export const fleet = pack("fleet", {
+  catalog: provide("List permitted computer pools", {}, async ctx => {
+    const names = ctx.atomic(routes)
+    return Promise.all(names.map(provider => ctx.invoke(provider, { method: "describe" })))
+  }, { cache: false }),
+  obtain: provide("Reserve a preview for this revision", {
+    project: id, revision: id, profile, seconds: z.int().min(30).max(3600),
+  }, async (ctx, spec) => {
+    const { org, actor } = ctx.identity
+    const operation = fingerprint([org, actor, spec.project, spec.revision])
+    const previous = ctx.atomic(tx => tx.get("orders", operation)?.value)
+    const provider = previous?.provider ?? ctx.atomic(tx => routes(tx)[0])
+    const inventory = previous ? null : await ctx.invoke(provider, { method: "describe" })
+    const order = ctx.atomic(tx => reserve(tx, operation, spec, provider, inventory))
+    if (closed.includes(order.state)) return order.status
+    const body = reference(order, operation)
+    let result = await ctx.invoke(provider, { method: "status", body })
+    if (result.state === "missing" && order.state === "pending") {
+      result = await ctx.invoke(provider, { method: "allocate", body: { ...body, ...spec, ceiling: order.ceiling } })
+    }
+    return ctx.atomic(tx => reconcile(tx, operation, result))
+  }),
+  list: fields("Open my existing allocations", {}, ctx => ctx.list("orders").flatMap(({ key, value }) =>
+    value.actor === ctx.identity.actor && routes(ctx).includes(value.provider)
+      ? [{ operation: key, project: value.project, revision: value.revision, provider: value.provider, state: value.state, profile: value.profile }]
+      : [])),
+  usage: fields("Read settled computer usage", {}, ctx => ctx.list("usage").filter(row => row.value.member === ctx.identity.member)),
+  status: transition("status", "Reconcile the original allocation"),
+  pause: transition("pause", "Pause the preview"),
+  resume: transition("resume", "Resume the same preview"),
+  restart: transition("restart", "Restart the preview"),
+  close: transition("release", "Release the preview and reset the computer"),
+  cancel: transition("cancel", "Cancel allocation and settle measured use"),
+  connect: provide("Issue a short-lived connection", ref, async (ctx, { operation }) => {
+    const order = ctx.atomic(tx => {
+      const order = current(tx, "orders", operation).value
+      providerAccess(tx, order)
+      check(order.state === "active" && order.status.expires > tx.now, "inactive")
+      return order
+    })
+    return ctx.invoke(order.provider, { method: "connect", body: reference(order, operation) })
+  }, { only: belongs, cache: false }),
+})
