@@ -28,7 +28,7 @@ const owner = { organizationId, memberId: createDenTypeId("member"), userId: cre
 const colleague = { organizationId, memberId: createDenTypeId("member"), userId: createDenTypeId("user") }
 const elsewhere = { ...owner, organizationId: createDenTypeId("organization"), memberId: createDenTypeId("member") }
 const runner = { ...owner, runnerId: "test-installation" }
-const desktop = { id: createDenTypeId("remoteDevice"), label: "My desktop", platform: "linux" as const }
+const desktop = { id: createDenTypeId("remoteDevice"), label: "My desktop", platform: "linux" as const, lastSeenAt: null }
 const silent = { ...desktop, id: createDenTypeId("remoteDevice"), label: "Inactive desktop" }
 const shared = { ...desktop, id: createDenTypeId("remoteDevice"), label: "Shared computer" }
 const source = { ...desktop, id: createDenTypeId("remoteDevice"), label: "Chat source" }
@@ -114,7 +114,25 @@ function setup() {
     await next()
   })
   const activity: string[] = []
+  const machineToken = "c".repeat(64)
+  let pending = false
+  let paired = false
   registerComputerTerminalRoutes(app, {
+    enrollment: {
+      async issue() { pending = true; return { code } },
+      async lookup(purpose, secret) {
+        if (purpose === "pair" ? !pending || secret !== code : !paired || secret !== machineToken) return null
+        return { ...owner, deviceId: desktop.id, label: desktop.label, sourceId: source.id }
+      },
+      async redeem() {
+        if (!pending) return null
+        pending = false
+        paired = true
+        return { token: machineToken, computerId: desktop.id, label: desktop.label, sourceId: source.id,
+          memberId: owner.memberId, organizationId }
+      },
+      async heartbeat(_grant, _token, stop) { if (stop) paired = false },
+    },
     async activity(actor, deviceId, action) {
       assert.equal(actor.memberId, owner.memberId)
       assert.equal(deviceId, desktop.id)
@@ -164,7 +182,7 @@ function setup() {
     },
   })
   const list = (credential = "member") => app.request(path, { headers: { Authorization: credential } })
-  const post = (route: "host" | "client" | "chat", credential: string | null, payload: unknown, contentType = "application/json") =>
+  const post = (route: "host" | "client" | "chat" | "pair" | "enroll" | "machine", credential: string | null, payload: unknown, contentType = "application/json") =>
     app.request(`${path}/${route}`, {
       method: "POST", headers: { ...(credential === null ? {} : { Authorization: credential }), "Content-Type": contentType },
       body: typeof payload === "string" ? payload : JSON.stringify(payload),
@@ -196,6 +214,36 @@ async function expectError(response: Response, status: number) {
   assert.equal(typeof body.message, "string")
   return body
 }
+
+void test("one-use enrollment hosts only its own terminal and approved source; disconnect revokes it", async () => {
+  const app = setup()
+  const input = { label: desktop.label, sourceId: source.id }
+  for (const credential of ["api-key", "agent", "colleague"]) await expectError(await app.post("pair", credential, input), 403)
+  const pair = await app.post("pair", "member", input)
+  assert.equal(pair.status, 200)
+  assert.equal(pair.headers.get("Cache-Control"), "no-store")
+  const auth = `Pair ${(await pair.json()).code}`
+  const body = { platform: "win32" }
+  const response = await app.post("enroll", auth, body)
+  assert.equal(response.status, 200)
+  const machine = `Machine ${(await response.json()).token}`
+  await expectError(await app.post("enroll", auth, body), 401)
+  await expectError(await app.post("machine", auth, hostBody), 401)
+  await expectError(await app.post("machine", "member", hostBody), 401)
+  await expectError(await app.list(machine), 401)
+  await expectError(await app.client(clientBody, machine), 401)
+  await expectError(await app.chatList(machine), 401)
+  await expectError(await app.post("host", machine, hostBody), 401)
+  await expectError(await app.post("machine", machine, { ...hostBody, chat: { ...chatGrant, sourceId: otherSource.id } }), 403)
+  assert.equal((await app.post("machine", machine, chatHostBody)).status, 200)
+  assert.equal((await app.client()).status, 200)
+  await expectError(await app.client(clientBody, "colleague"), 403)
+  app.flags.computerTerminals = false
+  await expectError(await app.post("machine", machine, hostBody), 404)
+  app.flags.computerTerminals = true
+  app.disconnectDevice(desktop.id)
+  await expectError(await app.post("machine", machine, hostBody), 403)
+})
 
 void test("a member session is required for list and client, and a runner token is required for host", async () => {
   const app = setup()

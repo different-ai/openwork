@@ -61,19 +61,8 @@ function invalidResponse(status = 200): ApiError {
   return new ApiError(status, { error: "unexpected_response", message: "Den returned an invalid computer terminal response." })
 }
 
-export async function registerComputerHost(io: Io, session: Session, label: string, mode: "terminal" | "target",
-  consent?: SourceConsent) {
-  const url = terminalBaseUrl(session.baseUrl)
-  if (session.auth.kind !== "token" || !session.auth.value.trim()) {
-    throw new CliError("not_signed_in", "Run `openwork auth login` before sharing a terminal.")
-  }
-  const platform = process.platform
-  if (platform !== "darwin" && platform !== "win32" && platform !== "linux") {
-    throw new CliError("unsupported_platform", "Computer terminals require macOS, Windows, or Linux.")
-  }
-  label = label.trim()
-  if (!label || label.length > 80) throw new CliError("usage", "Use a computer name between 1 and 80 characters.")
-
+export function terminalTransport(io: Io, address: string) {
+  const url = terminalBaseUrl(address)
   const baseUrl = `${url.origin}${url.pathname.replace(/\/+$/, "")}`
   async function send(path: string, headers: Record<string, string>, options: {
     method?: "GET" | "POST" | "PUT"; body?: unknown; signal?: AbortSignal
@@ -114,6 +103,22 @@ export async function registerComputerHost(io: Io, session: Session, label: stri
       throw invalidResponse(response.status)
     }
   }
+
+  return { baseUrl, send }
+}
+
+export async function registerComputerHost(io: Io, session: Session, label: string, mode: "terminal" | "target",
+  consent?: SourceConsent) {
+  const { baseUrl, send } = terminalTransport(io, session.baseUrl)
+  if (session.auth.kind !== "token" || !session.auth.value.trim()) {
+    throw new CliError("not_signed_in", "Run `openwork auth login` before sharing a terminal.")
+  }
+  const platform = process.platform
+  if (platform !== "darwin" && platform !== "win32" && platform !== "linux") {
+    throw new CliError("unsupported_platform", "Computer terminals require macOS, Windows, or Linux.")
+  }
+  label = label.trim()
+  if (!label || label.length > 80) throw new CliError("usage", "Use a computer name between 1 and 80 characters.")
 
   async function enabledOrganization(headers: Record<string, string>, expectedOrgId: string | null, signal?: AbortSignal): Promise<string> {
     const context = await send("/v1/org?view=settings", headers, { signal })
