@@ -42,7 +42,7 @@ import { downloadTextAsFile } from "@/app/lib/download";
 import { canCreateWorkspaces } from "@/app/lib/workspace-creation-policy";
 import { proxyFailure, sandboxTransitionNote } from "@/react-app/kernel/sandbox-transition";
 import { createClient, isPromptAdmissionUnknown, unwrap } from "@/app/lib/opencode";
-import { assertEngineHasModel, ENGINE_MODEL_LIST_MAX_AGE_MS, modelNotFoundError } from "./engine-model-check";
+import { assertEngineHasModel, modelNotFoundError } from "./engine-model-check";
 import { sendWithModelUnavailableRetry } from "@/react-app/domains/session/sync/model-unavailable-retry";
 import { cloudPermissionChildId, useCloudPermissionChildTitle } from "@/react-app/domains/session/sync/cloud-delegation-permission";
 import { createClientV2, isOpencodeV2BaseUrl, isOpencodeV2Client, v2AcknowledgementText } from "@/app/lib/opencode-v2-adapter";
@@ -381,6 +381,7 @@ import { useWorkspaceDefaultModelSync } from "@/react-app/kernel/workspace-defau
 import { useWorkspaceModelProfile } from "@/react-app/kernel/use-workspace-model-default";
 import {
   ensureProviderListQuery,
+  providerListQueryKey,
   getConnectedProviderItems,
   refreshProviderListQueries,
   useProviderListQuery,
@@ -2131,12 +2132,13 @@ export function SessionRoute() {
             await assertEngineHasModel({
               model: sendModel,
               checkRestriction: checkDesktopRestriction,
-              readModels: ({ force }) => ensureProviderListQuery(getReactQueryClient(), {
+              knownModels: getReactQueryClient().getQueryData<ProviderListResponse>(
+                providerListQueryKey({ baseUrl: opencodeBaseUrl, directory: selectedWorkspaceRoot || undefined })),
+              readModels: () => ensureProviderListQuery(getReactQueryClient(), {
                 client: opencodeClient,
                 baseUrl: opencodeBaseUrl,
                 directory: selectedWorkspaceRoot || undefined,
-                force,
-                maxAgeMs: ENGINE_MODEL_LIST_MAX_AGE_MS,
+                force: true,
               }),
               assertCurrent,
             });
@@ -2553,12 +2555,13 @@ export function SessionRoute() {
             await assertEngineHasModel({
               model: sendModel,
               checkRestriction: checkDesktopRestriction,
-              readModels: ({ force }) => ensureProviderListQuery(getReactQueryClient(), {
+              knownModels: getReactQueryClient().getQueryData<ProviderListResponse>(
+                providerListQueryKey({ baseUrl: endpoint.opencodeBaseUrl, directory: workspaceRoot || undefined })),
+              readModels: () => ensureProviderListQuery(getReactQueryClient(), {
                 client: workspaceOpencodeClient,
                 baseUrl: endpoint.opencodeBaseUrl,
                 directory: workspaceRoot || undefined,
-                force,
-                maxAgeMs: ENGINE_MODEL_LIST_MAX_AGE_MS,
+                force: true,
               }),
               assertCurrent,
             });

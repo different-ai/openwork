@@ -317,7 +317,6 @@ export function ensureProviderListQuery(
     baseUrl?: string | null;
     directory?: string | null;
     force?: boolean;
-    maxAgeMs?: number;
   },
 ) {
   const options = {
@@ -332,7 +331,6 @@ export function ensureProviderListQuery(
       staleTime: 0,
     });
   }
-  if (input.maxAgeMs !== undefined) return queryClient.fetchQuery({ ...options, staleTime: input.maxAgeMs });
   return queryClient.ensureQueryData({
     ...options,
     staleTime: PROVIDER_LIST_CACHE_MS,
