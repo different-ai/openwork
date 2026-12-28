@@ -2,6 +2,7 @@ import { afterAll, expect, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import type { ComposerAttachment } from "../src/app/types";
 import type { FolderSource } from "../src/react-app/domains/session/surface/composer/folder-attachments";
+import { DesktopPermissions, resolveDesktopPermissions, type DesktopPermission } from "../src/react-app/kernel/desktop-permissions";
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" });
@@ -37,14 +38,17 @@ function composerProps(overrides: Partial<ComposerProps>): ComposerProps {
 
 const settle = async () => { await act(async () => { await new Promise((resolve) => setTimeout(resolve, 40)); }); };
 
-async function withComposer(overrides: Partial<ComposerProps>, run: (container: HTMLElement) => Promise<void>) {
+async function withComposer(overrides: Partial<ComposerProps>, run: (container: HTMLElement) => Promise<void>, rules: DesktopPermission[] = []) {
+  const check = await resolveDesktopPermissions(rules);
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     await act(async () => {
-      root.render(<QueryClientProvider client={client}><ReactSessionComposer {...composerProps(overrides)} /></QueryClientProvider>);
+      root.render(<QueryClientProvider client={client}><DesktopPermissions.Provider value={check}>
+        <ReactSessionComposer {...composerProps(overrides)} />
+      </DesktopPermissions.Provider></QueryClientProvider>);
     });
     await settle();
     await run(container);
@@ -79,6 +83,35 @@ function attachment(name: string, path?: string): ComposerAttachment {
   const file = new File(["x"], name, { type: "text/css" });
   return { id: `att-${path ?? name}`, name, mimeType: "text/css", size: 1, kind: "file", file, ...(path ? { path } : {}) };
 }
+
+test("composer policy stops a picker result, shortcut and mixed drop before folder traversal", async () => {
+  const file = picked("docs/readme.md");
+  const callbacks: string[] = [];
+  await withComposer({
+    onAttachFiles: () => callbacks.push("file"),
+    onAttachFolder: () => callbacks.push("folder"),
+  }, async container => {
+    const editor = container.querySelector<HTMLElement>('[contenteditable="true"]');
+    if (!editor) throw new Error("Missing editor");
+    const inputs = [...container.querySelectorAll<HTMLInputElement>('input[type="file"]')];
+    expect(inputs).toHaveLength(2);
+    for (const input of inputs) {
+      expect(input.disabled).toBe(true);
+      input.click = () => { callbacks.push("open"); };
+      Object.defineProperty(input, "files", { configurable: true, value: [file] });
+      await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+    }
+    const item = { kind: "file", webkitGetAsEntry: () => { callbacks.push("traverse"); return null; }, getAsFile: () => file };
+    const drop = dropEvent({ files: [file], items: [item] });
+    await act(async () => {
+      editor.dispatchEvent(new KeyboardEvent("keydown", { key: "u", ctrlKey: true, bubbles: true, cancelable: true }));
+      editor.dispatchEvent(drop);
+    });
+    expect(drop.defaultPrevented).toBe(true);
+    expect(callbacks).toEqual([]);
+    expect(container.querySelector("[data-native-dictation]")).not.toBeNull();
+  }, [{ version: 1, id: "text-only", evaluate: ({ operation }) => operation.startsWith("attachments.") ? "deny" : "pass" }]);
+});
 
 test("without folder support the composer has no folder picker, menu item or folder handling", async () => {
   const attachedFiles: File[][] = [];

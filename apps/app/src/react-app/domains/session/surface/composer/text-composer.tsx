@@ -12,6 +12,8 @@ import { flushSync } from "react-dom";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { toast } from "@/components/ui/sonner";
+import { useComposerPermissions } from "@/react-app/kernel/desktop-permissions";
 import { t } from "@/i18n";
 import type { TextComposerConversationMentions, TextComposerProps } from "@/react-app/kernel/text-composer-slot";
 
@@ -62,8 +64,14 @@ export function TextComposer({
   const latest = useRef({ scope, draft, disabled, sending, question, onDraftChange, onSend, images });
   latest.current = { scope, draft, disabled, sending, question, onDraftChange, onSend, images };
   const speech = useDesktopSpeechDictation();
+  const permissions = useComposerPermissions("text");
+  const addImages = (source: "pick" | "paste" | "drop", files: File[]) => {
+    if (!images || !files.length || disabled || sending || question) return;
+    if (permissions[source]) images.onAdd(files);
+    else toast.info(t("composer.attachments_unavailable"), { id: "composer-attachments" });
+  };
   const dictation = useNativeDictation({
-    enabled: !disabled && !sending && !question,
+    enabled: permissions.dictate && !disabled && !sending && !question,
     scope,
     text: draft,
     onText: onDraftChange,
@@ -225,13 +233,13 @@ export function TextComposer({
           const files = Array.from(event.clipboardData.files);
           if (!images || !files.length) return;
           event.preventDefault(); event.stopPropagation();
-          if (!disabled && !sending && !question) images.onAdd(files);
+          addImages("paste", files);
         }}
         onDragOver={event => { if (images && event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
         onDrop={event => {
           if (!images || !event.dataTransfer.files.length) return;
           event.preventDefault(); event.stopPropagation();
-          if (!disabled && !sending && !question) images.onAdd(Array.from(event.dataTransfer.files));
+          addImages("drop", Array.from(event.dataTransfer.files));
         }}
         onKeyDownCapture={handleKeyDownCapture} className="px-4 pt-3 pb-2">
         {conversationMentions && (
@@ -320,8 +328,8 @@ export function TextComposer({
         ) : null}
         {images && <>
           <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden aria-label="Attach images"
-            disabled={disabled || sending || Boolean(question) || images.busy}
-            onChange={event => { const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ""; if (files.length) images.onAdd(files); }} />
+            disabled={!permissions.pick || disabled || sending || Boolean(question) || images.busy}
+            onChange={event => { const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ""; addImages("pick", files); }} />
           {images.items.length > 0 && <div className="mb-2 flex flex-wrap gap-2" data-agent-image-previews>
             {images.items.map(image => <div key={image.id} className="relative">
               <img src={image.url} alt={image.name} className="size-16 rounded-md object-cover border border-dls-border" />
@@ -345,13 +353,13 @@ export function TextComposer({
           onSubmit={submit}
         />
         <div data-composer-toolbar className="mt-2 flex items-center justify-end gap-2">
-          {tools && <TextComposerTools tools={tools} disabled={disabled || sending || Boolean(question)} insert={insert} onAttach={images ? () => fileInput.current?.click() : undefined}
+          {tools && <TextComposerTools tools={tools} disabled={disabled || sending || Boolean(question)} insert={insert} onAttach={images && permissions.pick ? () => fileInput.current?.click() : undefined}
             returnFocus={() => anchorRef.current?.querySelector<HTMLElement>("[contenteditable='true']") ?? null} />}
           <div className="me-auto min-w-0">
             {status && <p role="status" className="text-xs text-dls-secondary">{status}</p>}
             {stopFailed && <p role="alert" className="text-xs text-dls-secondary">Couldn’t stop the agent. Try again.</p>}
           </div>
-          <NativeDictationControl dictation={dictation} disabled={disabled || sending || Boolean(question)} text={draft} />
+          {permissions.dictate && <NativeDictationControl dictation={dictation} disabled={disabled || sending || Boolean(question)} text={draft} />}
           <ComposerSendButton
             mode={stopping ? "stopping" : sending || finishingVoice ? "preparing" : onStop ? "stop" : "send"}
             label={stopping ? t("composer.stopping") : !sending && onStop ? t("composer.stop") : sendLabel}
