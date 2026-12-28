@@ -13,7 +13,7 @@ Review it as application code before building or starting a development server.
 | Host | Source folder | Accepted contributions |
 | --- | --- | --- |
 | Server | `apps/server/src/mods` | `server.extensionAction`, `extensions.call`, `attachments.add`, `workspace.request`, `server.request`, `server.approval`, `computer.executor`, `sandbox.provider`, `session.harness`, `models.image` |
-| Desktop | `apps/app/src/react-app/kernel/mods` | `desktop.view`, `desktop.dictation` |
+| Desktop | `apps/app/src/react-app/kernel/mods` | `desktop.view`, `desktop.dictation`, `desktop.command` |
 | Gateway | `ee/apps/gateway/src/mods` | `gateway.admission`, `gateway.translator`, `gateway.price`, `gateway.chatCodec`, `gateway.transcription` |
 | Den API | `ee/apps/den-api/src/mods` | `tool.permission` |
 
@@ -156,6 +156,9 @@ The descriptor describes the input. Validate it inside the handler.
 `args` and `context` come from the caller. Neither proves identity or approval.
 The example rule applies only to this action endpoint. It does not block
 other file transfer mechanisms.
+
+Use a [desktop command](extension-commands.md) to run a registered action
+from the command palette or assign a shortcut.
 
 ## Compose and undo
 
