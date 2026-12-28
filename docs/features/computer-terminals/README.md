@@ -28,7 +28,7 @@ Den relays the stream over HTTPS and can see its contents. The access code is se
 ## Start, attach and stop
 
 - **Desktop target:** Sign in on the target and open **Settings → Devices**. Start sharing in **Computer terminals** and confirm on that computer. The app shows the access code. Leave the app running; use the stop-sharing control to revoke the code and end the terminal. Signing out, switching accounts or quitting the host app also ends sharing.
-- **CLI target:** Use the [native runner archive](../../../packages/cli/README.md#build-the-native-runner-archive) for the target OS and CPU architecture; the standard CLI archive does not include the pseudo-terminal (PTY) dependency needed to host. Sign in to your self-hosted instance and run `join` in an interactive terminal. Confirm the prompt and keep the command running in the foreground. `Ctrl+C` stops sharing. If you extracted the archive without installing, use `node bin/openwork.mjs` in place of `openwork` below.
+- **CLI target:** Use the [standard installer](../../../packages/docs/cloud/cli.mdx#install) on Linux, macOS or Windows (x64 or arm64). Run `openwork computers enroll` with a code from a trusted computer, or sign in to your self-hosted instance and run `join` in an interactive terminal. Confirm the prompt and keep the command running in the foreground. `Ctrl+C` stops sharing.
 
   ```sh
   openwork auth login --profile self-hosted --base-url https://openwork.example.com
@@ -95,7 +95,7 @@ In the example below, `echo $$` prints the same shell process ID before and afte
 | --- | --- |
 | Terminal route returns 404 | Check both feature flags for the selected organization and member, as well as any deployment override. |
 | Computer is missing or attach returns 403 or 410 | Confirm the host is awake and sharing, both clients are signed in as the same owner in the same organization, the computer isn't disconnected, and the organization policy permits native terminals. Use the current code from the target. |
-| The CLI can't start a native terminal | Use the native runner archive for the OS and architecture that run Node. The standard CLI archive can view terminals but cannot host them. |
+| The CLI can't start a native terminal | Reinstall the latest CLI and check that Node is running on a supported OS and CPU architecture. |
 | The host stops after losing Den | Restore the network, TLS or Redis connection as needed, then start sharing again on the target. The previous code and shell can't be recovered. |
 | Viewer loses contact after sending input | Reattach while the share is live and check the shell before sending the input again. The previous write may have reached the shell. |
 

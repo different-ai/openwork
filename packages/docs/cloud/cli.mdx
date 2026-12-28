@@ -71,6 +71,16 @@ The **From a repo checkout** method also works in CI.
 
 You should see command groups starting with `auth` and `org`.
 
+## Pair a terminal without signing in on the host
+
+The standard installer includes native terminal support for Linux, macOS and Windows on x64 and arm64. If your organization allows native terminals, run this on a trusted, signed-in computer:
+
+```sh
+openwork computers pair --name "Build box"
+```
+
+On the computer you want to share, run `openwork computers enroll` and enter the one-time code at the hidden prompt within five minutes. For self-hosted installations, add `--base-url https://den.example.org`. Confirm the owner before sharing. The shell runs with the local user's permissions. Press Ctrl+C to stop.
+
 ## Quickstart
 
 <Steps>
