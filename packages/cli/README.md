@@ -299,7 +299,7 @@ node packages/cli/scripts/pack-target.mjs
 
 On a trusted computer, sign in and run `openwork computers pair --name "Windows PC"`.
 For native commands from one of your desktops' chats, add `--from <desktop-id>` using its exact ID.
-On the PC, install the [native runner archive](#build-the-native-runner-archive) and run
+On the PC, use the [standard CLI installer](../docs/cloud/cli.mdx#install) and run
 `openwork computers enroll` (for self-hosted Den, add `--base-url https://den.example.org`).
 Enter the one-use code at the hidden prompt within five minutes. Check the owner and any
 chat source before confirming. Never enter a pairing code sent by someone you don't trust.
@@ -321,7 +321,7 @@ running code from other computers (`runCode`). Use a member sign-in
 to the same organization on both devices and a real, interactive terminal.
 Organization API keys and `--json` output aren't supported.
 
-On the target, install the [native runner archive](#build-the-native-runner-archive),
+On the target, use the [standard CLI installer](../docs/cloud/cli.mdx#install),
 then sign in and start sharing:
 
 ```bash
@@ -366,9 +366,9 @@ for Den setup, access rules and recovery.
 
 ### Build the native runner archive
 
-`computers join` needs a native pseudo-terminal (PTY) dependency. The standard
-CLI archive can run `computers terminal` but does not include the PTY needed to
-host a terminal.
+The standard installer includes native terminal support for Linux, macOS and
+Windows on x64 and arm64. To make a smaller archive for a single platform,
+build it on a matching machine.
 
 On a machine with the target operating system and CPU architecture, use
 Node.js 24.24.0 or newer in the 24.x series, pnpm, and `tar`. From the repository
