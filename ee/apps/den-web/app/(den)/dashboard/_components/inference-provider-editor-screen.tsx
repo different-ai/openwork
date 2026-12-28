@@ -21,10 +21,10 @@ import { GatewayModelScopePicker } from "./gateway-model-scope-picker";
 import { DenStickyActionBar } from "../../_components/ui/sticky-action-bar";
 import { DenSwitch } from "../../_components/ui/switch";
 import { getAiGatewayProvidersRoute, getNewAiGatewayProviderRoute, orgFeatureEnabled } from "../../_lib/den-org";
-import { bedrockGuardrailSettingsError, gatewayMemberSignInMethod, generateAwsExternalId } from "@openwork/types/den/inference";
+import { bedrockGuardrailSettingsError, gatewayMemberSignInMethod } from "@openwork/types/den/inference";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 import { ConfirmDialog } from "./item-list";
-import { deleteGatewayResource, deleteInferenceProvider, saveGatewayResource, saveInferenceProvider, testInferenceProvider, useInferenceProvider, useOrgInferenceProviders } from "./inference-provider-data";
+import { deleteGatewayResource, deleteInferenceProvider, issueAwsExternalId, saveGatewayResource, saveInferenceProvider, testInferenceProvider, useInferenceProvider, useOrgInferenceProviders } from "./inference-provider-data";
 import {
   accessFromGrants, bedrockGuardrailPatch, googleScopePatch, buildInferenceProviderRequestBody, EMPTY_AWS_SSO, filterSupportedGatewayCatalogModels, getAwsKeysError, getAwsSsoError, getMemberSignInBrand, getMemberSignInMethod, getReusableAwsKeyProviders, getNewInferenceProviderSettings, getRequiredSettingKeys, getSettingLabel,
   isAmazonBedrockNpm, isAwsRegion, isGoogleVertexNpm, isMicrosoftTenantId, isSupportedGatewayNpm, MEMBER_SIGN_IN_DOC_URLS, syncInferenceProviderMatrix, trimAwsSso, type AwsKeysInput, type AwsSsoInput, type InferenceProviderFormInput,
@@ -72,6 +72,8 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
   const [federated, setFederated] = useState(false);
   const [federationTarget, setFederationTarget] = useState("");
   const [roleExternalId, setRoleExternalId] = useState("");
+  const [externalIdError, setExternalIdError] = useState<string | null>(null);
+  const [externalIdAttempt, setExternalIdAttempt] = useState(0);
   const [externalIdCopied, setExternalIdCopied] = useState(false);
   const [apiKey, setApiKey] = useState("");
   const [apiKeyValues, setApiKeyValues] = useState<Record<string, string>>({});
@@ -193,9 +195,16 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
     ...(usingFederation ? { federation: bedrock ? { kind: "aws_assume_role" as const, target: federationTarget, externalId: roleExternalId } : { kind: "gcp_workload_identity" as const, target: federationTarget } } : {}),
     ...(bedrock ? { awsKeys, reuseCredentialFrom: reuseSource?.id ?? null } : {}),
   };
+  const needsExternalId = usingFederation && bedrock && !roleExternalId;
   useEffect(() => {
-    if (usingFederation && bedrock && !roleExternalId) setRoleExternalId(generateAwsExternalId());
-  }, [usingFederation, bedrock, roleExternalId]);
+    if (!needsExternalId) return;
+    let cancelled = false;
+    setExternalIdError(null);
+    issueAwsExternalId()
+      .then((externalId) => { if (!cancelled) setRoleExternalId(externalId); })
+      .catch((cause) => { if (!cancelled) setExternalIdError(cause instanceof Error ? cause.message : "Could not create an external ID."); });
+    return () => { cancelled = true; };
+  }, [needsExternalId, externalIdAttempt]);
 
   const testRequired = !provider && credentialMode === "org";
   const testModelId = pickTestModel(models, allowAllModels ? null : modelIds);
@@ -247,6 +256,7 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
     if (usingFederation) {
       const savedKind = provider?.credentials?.find(row => row.credentialSetId === configuredSet?.id && row.subject === "org" && row.status === "active")?.kind;
       if (!federationTarget.trim() && savedKind !== formInput.federation?.kind) return bedrock ? "Enter the role ARN." : "Enter the service account email.";
+      if (needsExternalId) return externalIdError ? "Retry creating the external ID first." : "Wait for the external ID to appear.";
       return null;
     }
     if (credentialMode === "org" && !hasSharedKey() && provider?.credentials?.some(row => row.credentialSetId === configuredSet?.id && row.status === "active" && (row.kind === "aws_assume_role" || row.kind === "gcp_workload_identity"))) return "Enter a replacement credential.";
@@ -455,7 +465,10 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
           </>
         ) : usingFederation ? (
           <>
-            {bedrock ? <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+            {needsExternalId ? externalIdError
+              ? <DenNotice tone="error" presentation="inline" message={externalIdError} className="mt-3" action={<DenButton size="sm" variant="secondary" onClick={() => setExternalIdAttempt((attempt) => attempt + 1)}>Retry</DenButton>} />
+              : <p className="mt-3 text-sm">Creating the external ID…</p> : null}
+            {bedrock && roleExternalId ? <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
               <span>Required external ID</span>
               <code data-testid="gateway-role-external-id" className="break-all">{roleExternalId}</code>
               <DenButton variant="secondary" size="sm" onClick={() => {
