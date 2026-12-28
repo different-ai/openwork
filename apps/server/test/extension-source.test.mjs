@@ -132,6 +132,14 @@ test("discover both sides of a recipe over MCP and follow edits without executin
   assert.deepEqual(unresolved, []);
   assert.deepEqual(pair.map(entry => [entry.host, entry.id]), [["desktop", "desktop.view"], ["server", "attachments.add"]]);
   assert.deepEqual((await find({ host: "gateway", kind: "policy", query: "retry" })).points[0].examples, [{ id: "no-retry", revision: 1 }]);
+  const studio = { id: "studio-hours", revision: 1 };
+  const pairForStudio = async () => (await find({ query: studio.id })).points;
+  assert.deepEqual((await pairForStudio()).map(p => p.id), ["desktop.command", "server.extensionAction"]);
+  run(studio);
+  assert.deepEqual((await pairForStudio()).map(p => p.installed[0].enabled), [true, true]);
+  run({ id: studio.id, enabled: false });
+  assert.deepEqual((await pairForStudio()).map(p => p.installed[0].enabled), [false, false]);
+  assert.deepEqual((await find({ query: "review-edits" })).points.map(p => p.id), ["server.approval"]);
   const id = "local-control";
   const desktop = `throw new Error("must not execute");\n${inspect({ id: "text-only", revision: 1 }, root).desktop.replace("text-only", id)}`;
   run({ id, source: { desktop } });
@@ -141,7 +149,7 @@ test("discover both sides of a recipe over MCP and follow edits without executin
   run({ id, source: { desktop: "export default composeElsewhere();" } });
   const unknown = await find({ host: "desktop" });
   assert.equal(unknown.unresolved[0].id, id);
-  assert.equal(unknown.points.some(point => point.installed.length), false);
+  assert.equal(unknown.points.some(point => point.installed.some(item => item.id === id)), false);
 });
 
 test("inspection uses the checkout's literal kit and refuses ambiguous, invalid or linked declarations", t => {

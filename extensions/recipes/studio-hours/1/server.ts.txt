@@ -1,0 +1,17 @@
+import { defineExtension } from "./kit.js";
+
+export default defineExtension({
+  id: "studio-hours", version: 1,
+  contributes: {
+    "server.extensionAction": [{
+      version: 1, extensionId: "studio-hours", action: "check",
+      title: "Check studio hours", description: "Check the studio’s local opening hours.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      handle({ args }) {
+        if (Object.keys(args).length) return { ok: false };
+        const hour = new Date().getHours();
+        return { ok: true, open: hour >= 9 && hour < 17 };
+      },
+    }],
+  },
+});

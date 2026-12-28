@@ -52,6 +52,8 @@ that rule. Other transfer paths such as shell commands are separate.
 | `text-only` | 1 | Replace the plus menu and deny the attachment operations described above. |
 | `direct-picker` | 1 | Open the file chooser from one button. Disable `text-only` first. |
 | `reading-time` | 1, 2 | Expose an authenticated `estimate` action. Revision 2 also returns the word count. |
+| `studio-hours` | 1 | Add [one server action and a desktop command](../docs/extension-commands.md). Set a key in Settings or use the command palette. |
+| `review-edits` | 1 | Require [host approval](../docs/extension-source.md#require-confirmation-for-selected-writes) for file edits and refuse skill changes. Set up an approval client before enabling. |
 | `no-retry` | 1 | Refuse automatic output cap retries on provider Gateway routes. |
 | `confirm-writes` | 1 | Ask on Den tool calls without a read-only hint or with a destructive hint. Hints cannot establish that a tool is safe. |
 
