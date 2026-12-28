@@ -51,11 +51,13 @@ and provider origin to the Gateway for comparison. It accepts one clip at a
 time with a 60-second deadline and never follows redirects or retries.
 
 ```json
-{"text":"Morning","requestId":"request_1","revision":"clips-1","priceMicroUsd":20000}
+{"text":"Morning","requestId":"0123456789abcdef0123456789abcdef","revision":"clips-1","priceMicroUsd":20000}
 ```
 
-Use the request ID for support. The result confirms the response and
-quoted fee, not durable settlement. On an uncertain result, check usage
-before retrying. A provider HTTP 200 can incur the fee even if delivery fails.
+Upgrade the Gateway first. The server requires a recorded charge with
+the approved price and revision. On `transcription_unconfirmed`, use
+`details.requestId` when present to [check the recording charge](../ee/apps/gateway/README.md#check-a-recording-charge)
+with the original Gateway identity. A provider HTTP 200 can incur the fee
+even if delivery fails. Do not resend the recording to check the charge.
 These checks govern this host route. A client with independent Gateway
 credentials must obtain its own recording consent.

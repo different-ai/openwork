@@ -17,6 +17,7 @@ const { client, db } = await import("../src/db.js")
 const { findActiveGatewayKey } = await import("../src/keys.js")
 const { gatewayAuth, gatewayContextFor } = await import("../src/middleware/gateway-auth.js")
 const { createRequestLogRecorder } = await import("../src/request-log.js")
+const { loadTranscriptionLogFromDb } = await import("../src/transcription-receipt.js")
 
 const organizationId = createDenTypeId("organization")
 const orgMembershipId = createDenTypeId("member")
@@ -69,6 +70,27 @@ test("member key lookups require a matching user row on both readers", async (t)
 })
 
 const reporter: InferenceReporter = { request: () => undefined, handledError: () => undefined }
+
+test("recording receipt reads use the primary and the caller's own key column", async t => {
+  assert.ok("query" in client)
+  const replica = t.mock.method(db, "select")
+  const statements: string[] = []
+  t.mock.method(client, "query", async ({ sql }: { sql: string }) => {
+    statements.push(sql)
+    return [[], []]
+  })
+  const gatewayProviderId = createDenTypeId("inferenceProvider")
+  for (const key of [memberKey, apiKey]) {
+    const scope = { ...gatewayContextFor(key), gatewayProviderId }
+    assert.equal(await loadTranscriptionLogFromDb(scope, "a".repeat(32)), undefined)
+    const where = statements.at(-1)?.split(" where ")[1] ?? ""
+    for (const column of ["organization_id", "org_membership_id", "gateway_provider_id", "openwork_request_id",
+      key.source === "member" ? "gateway_key_id" : "gateway_api_key_id"]) {
+      assert.ok(where.includes("`" + column + "`"), column)
+    }
+  }
+  assert.equal(replica.mock.callCount(), 0)
+})
 
 async function loggedRow(key: ActiveGatewayKey): Promise<GatewayRequestLogRow> {
   const rows: GatewayRequestLogRow[] = []

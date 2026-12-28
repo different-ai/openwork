@@ -17,6 +17,7 @@ import { trueFoundryRequestPricing, type PricingCatalog } from "./pricing.js"
 import { createGatewayPrices, type GatewayPriceBinding } from "./price-bindings.js"
 import { createChatCodecs, decodeChat, encodeChat, type GatewayChatCodec } from "./chat-codecs.js"
 import { createTranscriptions, transcript, transcriptionForm, transcriptionPath, transcriptionRoute, type GatewayTranscription } from "./transcription.js"
+import { loadTranscriptionLogFromDb, readTranscriptionReceipt, receiptPrefix, type LoadTranscriptionLog } from "./transcription-receipt.js"
 import { GATEWAY_REQUEST_MODEL_HEADER, GATEWAY_GRANT_HEADER, gatewayModelProfileError, gatewayModelProfileSchema, type GatewayRequestOutcome, type GatewayRequestProtocol } from "@openwork/types/den/gateway"
 import { HEADLESS_SESSION_HEADER, parseHeadlessSessionHeader } from "@openwork/types/den/workbot-usage"
 import type { Context, Hono } from "hono"
@@ -88,6 +89,7 @@ export type GatewayDependencies = {
   priceBindings?: readonly GatewayPriceBinding[]
   chatCodecs?: readonly GatewayChatCodec[]
   transcriptions?: readonly GatewayTranscription[]
+  loadTranscriptionLog?: LoadTranscriptionLog
   modelProgramGrants: ReadonlySet<string>
   modelProgramPublicKey?: string
   bedrockGuardrailsEnabled: (organizationId: string) => Promise<boolean>
@@ -899,7 +901,9 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
   const resolveTranslator = createGatewayTranslatorRegistry(installed.get("gateway.translator", input.translatorBindings))
   const resolvePrice = createGatewayPrices(installed.get("gateway.price", input.priceBindings))
   const resolveCodec = createChatCodecs(installed.get("gateway.chatCodec", input.chatCodecs))
-  const resolveTranscription = createTranscriptions(installed.get("gateway.transcription", input.transcriptions))
+  const transcriptions = installed.get("gateway.transcription", input.transcriptions)
+  const resolveTranscription = createTranscriptions(transcriptions)
+  const loadReceipt = input.loadTranscriptionLog ?? loadTranscriptionLogFromDb
   const learnedOutputLimits = createLearnedOutputLimits()
   const dependencies: GatewayDependencies = {
     modelProgramGrants: input.modelProgramGrants ?? env.modelProgramGrants,
@@ -970,6 +974,16 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     const audio = !target && route === transcriptionRoute
     const rest = audio ? transcriptionPath : route
     const scope = { ...identity, gatewayProviderId: provider.id }
+    if (!target && route.startsWith(receiptPrefix)) {
+      const receipt = method === "GET" && !requestUrl.search && transcriptions.length && isGatewayCustomProviderId(provider.provider_id)
+        ? await readTranscriptionReceipt({
+            scope, requestId: route.slice(receiptPrefix.length), signal: request.signal, load: loadReceipt,
+            access: dependencies.loadGatewayAccess, resolve: resolveTranscription,
+          }) : null
+      return Response.json(receipt || { error: { code: "receipt_unavailable" } }, {
+        status: receipt ? 200 : 404, headers: { "cache-control": "no-store" },
+      })
+    }
     const consistency = entraMode ? "primary" : undefined
     const accessRows = await dependencies.loadGatewayAccess(scope, consistency)
     if (method === "GET" && /^(?:v1(?:beta|alpha)?\/)?models\/?$/.test(rest)) {
@@ -1520,12 +1534,26 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         try {
           if (credential.kind !== "secret") throw new Error("Expected custom provider credentials")
           const { text, responseBytes } = await transcript(upstream, lifetime.signal, credential.secret)
-          void recorder.finish({ status: 200, outcome: "ok", responseBytes, upstreamRequestId: upstreamRequestId(upstream.headers) })
+          const write = recorder.finish({ status: 200, outcome: "ok", responseBytes, upstreamRequestId: upstreamRequestId(upstream.headers) })
+          const receipt = await readTranscriptionReceipt({
+            scope, requestId: openworkRequestId, signal: lifetime.signal, load: loadReceipt,
+            access: dependencies.loadGatewayAccess, resolve: resolveTranscription,
+            delivery: { write, binding: transcription, grantId: selection.row.grant.id },
+          })
           lifetime.dispose()
+          if (!receipt || lifetime.signal.aborted) {
+            attribution.outcome = request.signal.aborted ? "client_aborted" : "upstream_error"
+            attribution.errorCode = "transcription_unconfirmed"
+            const response = gatewayError(502, "transcription_unconfirmed", "Check the recording charge before sending audio again.")
+            response.headers.set("cache-control", "no-store")
+            response.headers.set("x-openwork-request-id", openworkRequestId)
+            return response
+          }
           return Response.json({ text }, { headers: {
             "cache-control": "no-store", "x-openwork-request-id": openworkRequestId,
-            "x-openwork-cost-micro-usd": String(transcription.priceMicroUsd),
-            "x-openwork-transcription-revision": transcription.revision,
+            "x-openwork-cost-micro-usd": String(receipt.priceMicroUsd),
+            "x-openwork-transcription-revision": receipt.revision,
+            "x-openwork-transcription-settlement": "recorded",
           } })
         } catch {
           if (request.signal.aborted) {

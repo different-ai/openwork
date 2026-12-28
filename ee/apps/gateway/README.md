@@ -98,9 +98,13 @@ The binding dedicates this model to the new operation. Other invocations
 on this model fail. Use a different selection for chat. The example fee
 is USD 0.02 when the provider returns HTTP 200, including a malformed
 reply or interrupted delivery. The request log records the revision and
-fee. A delivered result includes `x-openwork-request-id`,
-`x-openwork-transcription-revision` and `x-openwork-cost-micro-usd`. If
-no provider status arrives, check usage before retrying.
+fee. The Gateway waits up to five seconds for the accounting write and
+primary database check. It releases the words only with a matching charge
+and current access. A delivered result includes `x-openwork-request-id`,
+`x-openwork-transcription-revision`, `x-openwork-cost-micro-usd` and
+`x-openwork-transcription-settlement: recorded`. A disconnect stops
+delivery, but the write can still finish. This confirms OpenWork usage,
+not the provider invoice.
 
 For a client that confirms the charge first, include
 `"quote":{"revision":"clips-1","priceMicroUsd":20000,"upstreamOrigin":"https://speech.example"}`
@@ -112,6 +116,29 @@ The quote cannot select an address or change the bill. See the
 This is a request API. Clients still need permission to capture and
 transmit audio. Raw multipart uploads and live microphone sessions are
 separate operations.
+
+### Check a recording charge
+
+Keep the request ID from the original response, including a 502. Use
+the same Gateway key with the same provider. Do not send the audio again.
+
+```http
+GET /api/v1/providers/:inferenceProviderId/extensions/v1/audio/receipts/:requestId
+```
+
+```json
+{"requestId":"0123456789abcdef0123456789abcdef","revision":"clips-1","priceMicroUsd":20000,"outcome":"ok"}
+```
+
+The read checks the original caller, active grant, model, credential set,
+revision and price. It makes no provider request. `outcome` refers to
+processing the clip. `upstream_error` and `client_aborted` can both have
+a recorded charge. No transcript is stored in the receipt.
+
+A 404 means there is no verified receipt available to this caller. It can
+mean the write is pending, the binding or access changed, or the raw log
+has rolled up. It does not mean the clip was free. If the ID never arrived
+or the charge remains unclear, check usage with the operator.
 
 ## Operator Configuration
 

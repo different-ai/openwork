@@ -30,6 +30,7 @@ const organizationId = createDenTypeId("organization")
 const orgMembershipId = createDenTypeId("member")
 const gatewayKeyId = createDenTypeId("gatewayKey")
 const providerId = createDenTypeId("inferenceProvider")
+const clipRequestId = "0123456789abcdef0123456789abcdef"
 const now = new Date("2026-11-05T12:00:00Z")
 
 function provider(settings: Record<string, unknown>): GatewayProvider {
@@ -62,6 +63,8 @@ const credential: GatewayCredential = { id: createDenTypeId("inferenceProviderCr
 type Harness = { sent: Request[]; logs: GatewayRequestLogRow[]; priced: (boolean | undefined)[] }
 
 type UsageFixture = {
+  finalize?: (log: GatewayRequestLogRow) => Promise<boolean>
+  lookup?: (log?: GatewayRequestLogRow) => GatewayRequestLogRow | undefined
   transcriptions?: readonly GatewayTranscription[]
   policies?: readonly GatewayAdmissionPolicy[]
   credentialRead?: () => void
@@ -96,7 +99,7 @@ function app(settings: Record<string, unknown>, cost: Record<string, number> | n
   const api = new Hono<{ Variables: InferenceAuthVariables & OrganizationVariables }>()
   api.use("*", async (c, next) => {
     c.set("inference", { kind: "gateway", organizationId, orgMembershipId, keySource: "member", gatewayKeyId })
-    c.set("openworkRequestId", "owr_fixture")
+    c.set("openworkRequestId", clipRequestId)
     c.set("organization", { id: organizationId, metadata: null })
     await next()
   })
@@ -116,7 +119,12 @@ function app(settings: Record<string, unknown>, cost: Record<string, number> | n
       return Response.json(completion, { headers })
     },
     insertRequestLog: async (log) => { harness.logs.push(log) },
-    updateRequestLog: async (log) => { harness.logs.push(log); return true },
+    updateRequestLog: async (log) => {
+      if (usage.finalize && !await usage.finalize(log)) return false
+      harness.logs.push(log)
+      return true
+    },
+    loadTranscriptionLog: async () => usage.lookup ? usage.lookup(harness.logs.at(-1)) : harness.logs.at(-1),
     reporter: { request: () => {}, handledError: () => {} },
     checkUsage: async (input) => {
       harness.priced.push(input.priced)
@@ -151,7 +159,8 @@ function app(settings: Record<string, unknown>, cost: Record<string, number> | n
       method: "POST", headers: { "content-type": type, "x-stainless-lang": "private" },
       signal: usage.abort?.signal, body: JSON.stringify(body),
     })
-  return { harness, send, post }
+  const receipt = (id = clipRequestId) => api.request(`${gatewayPathPrefix}/${providerId}/extensions/v1/audio/receipts/${id}`)
+  return { harness, send, post, receipt, api }
 }
 
 async function settled(harness: Harness) {
@@ -244,6 +253,123 @@ const audio: GatewayTranscription = {
 }
 const input = { model: audio.modelId, wavBase64: makeWav().toString("base64"), language: "en" }
 const audioRoute = "extensions/v1/audio/transcriptions"
+
+test("a clip waits for a matching saved charge and the caller can check it without replay", async () => {
+  const writing = Promise.withResolvers<void>()
+  const gate = Promise.withResolvers<boolean>()
+  let reads = 0
+  const { post, receipt, harness } = app(address, null, {
+    transcriptions: [audio], credentialRead: () => reads++, upstream: () => Response.json({ text: "private" }),
+    finalize: async () => { writing.resolve(); return gate.promise },
+  })
+  let delivered = false
+  const pending = Promise.resolve(post(input)).then(r => { delivered = true; return r })
+  await writing.promise
+  const readsBeforeLookup = reads
+  assert.ok(readsBeforeLookup > 0)
+  try {
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(delivered, false)
+    assert.equal((await receipt()).status, 404)
+  } finally { gate.resolve(true) }
+  const result = await pending
+  assert.equal(result.headers.get("x-openwork-transcription-settlement"), "recorded")
+  assert.deepEqual(await result.json(), { text: "private" })
+  const read = await receipt()
+  assert.equal(read.status, 200)
+  assert.equal(read.headers.get("cache-control"), "no-store")
+  assert.deepEqual(await read.json(), { requestId: clipRequestId, revision: audio.revision, priceMicroUsd: 20000, outcome: "ok" })
+  assert.equal((await receipt("a".repeat(32))).status, 404)
+  assert.equal(harness.sent.length, 1)
+  assert.equal(reads, readsBeforeLookup)
+})
+
+test("a late settlement stays readable after the delivery deadline, without an audio retry", async () => {
+  const gate = Promise.withResolvers<boolean>()
+  const guard = setTimeout(() => gate.resolve(true), 8000)
+  const { post, receipt, harness } = app(address, null, {
+    transcriptions: [audio], finalize: () => gate.promise, upstream: () => Response.json({ text: "private" }),
+  })
+  try {
+    const result = await post(input)
+    assert.equal(result.status, 502)
+    assert.equal((await result.json()).error.code, "transcription_unconfirmed")
+    assert.equal((await receipt()).status, 404)
+  } finally {
+    clearTimeout(guard)
+    gate.resolve(true)
+  }
+  await settled(harness)
+  assert.equal((await receipt()).status, 200)
+  assert.equal(harness.sent.length, 1)
+})
+
+test("missing and contradictory charges withhold the transcript and price", async () => {
+  for (const fault of [
+    { finalize: async () => false },
+    { finalize: async () => { throw new Error("private") } },
+    { lookup: () => { throw new Error("private") } },
+    { lookup: (row?: GatewayRequestLogRow) => row && { ...row, cost_micro_usd: 1 } },
+    { lookup: (row?: GatewayRequestLogRow) => row && { ...row, metadata: { ...row.metadata, gateway_usage_pending: true } } },
+  ]) {
+    const { post, harness } = app(address, null, {
+      transcriptions: [audio], upstream: () => Response.json({ text: "private" }), ...fault,
+    })
+    const response = await post(input)
+    assert.equal(response.status, 502)
+    assert.equal(response.headers.get("x-openwork-request-id"), clipRequestId)
+    assert.equal(response.headers.get("x-openwork-cost-micro-usd"), null)
+    assert.equal(response.headers.get("x-openwork-transcription-settlement"), null)
+    assert.doesNotMatch(await response.text(), /private|sk-custom/)
+    assert.equal(harness.sent.length, 1)
+  }
+})
+
+test("a receipt is private to the original caller, selection and grant, including after a bad reply", async () => {
+  let changed: Partial<GatewayRequestLogRow> = {}
+  const usage: UsageFixture = {
+    transcriptions: [audio], upstream: () => Response.json({ malformed: true }),
+    lookup: row => row && { ...row, ...changed },
+  }
+  const { post, receipt, harness } = app(address, null, usage)
+  assert.equal((await post(input)).status, 502)
+  const log = await settled(harness)
+  assert.deepEqual(await (await receipt()).json(), {
+    requestId: clipRequestId, revision: audio.revision, priceMicroUsd: 20000, outcome: "upstream_error",
+  })
+  for (changed of [
+    { organization_id: createDenTypeId("organization") }, { org_membership_id: createDenTypeId("member") },
+    { gateway_provider_id: createDenTypeId("inferenceProvider") }, { gateway_key_id: createDenTypeId("gatewayKey") },
+    { gateway_api_key_id: createDenTypeId("gatewayApiKey") }, { access_grant_id: createDenTypeId("inferenceProviderAccess") },
+    { upstream_model: "other" }, { completed_at: null }, { metadata: { ...log?.metadata, cost_source: "upstream" } },
+    { metadata: { ...log?.metadata, transcription_revision: "clips-2" } },
+  ]) assert.equal((await receipt()).status, 404)
+  changed = {}
+  usage.revoked = true
+  assert.equal((await receipt()).status, 404)
+  assert.equal(harness.sent.length, 1)
+})
+
+test("disconnect during settlement stops delivery but allows a later read of the charge", async () => {
+  const abort = new AbortController()
+  const writing = Promise.withResolvers<void>()
+  const gate = Promise.withResolvers<boolean>()
+  const { post, receipt, harness } = app(address, null, {
+    transcriptions: [audio], abort, upstream: () => Response.json({ text: "private" }),
+    finalize: async () => { writing.resolve(); return gate.promise },
+  })
+  const pending = post(input)
+  await writing.promise
+  abort.abort()
+  try {
+    const response = await pending
+    assert.equal(response.status, 502)
+    assert.doesNotMatch(await response.text(), /private/)
+  } finally { gate.resolve(true) }
+  await settled(harness)
+  assert.equal((await receipt()).status, 200)
+  assert.equal(harness.sent.length, 1)
+})
 
 test("a quoted clip requires the approved destination, revision and exact fee before credential lookup", async () => {
   const quote = { revision: audio.revision, priceMicroUsd: audio.priceMicroUsd, upstreamOrigin: new URL(address.upstreamBaseUrl).origin }

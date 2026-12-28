@@ -31,7 +31,8 @@ const connection = z.object({ inferenceProvider: z.object({
 const invalid = () => new ApiError(400, "invalid_clip", "Send a mono 16 kHz PCM16 WAV recording of up to 30 seconds.");
 const denied = () => new ApiError(403, "transcription_denied", "This recording was not approved for transcription.");
 const unavailable = () => new ApiError(503, "transcription_unavailable", "Check the signed-in account and transcription provider.");
-const uncertain = () => new ApiError(502, "transcription_unconfirmed", "Could not confirm transcription. Check model usage before trying again.");
+const uncertain = (requestId?: string) => new ApiError(502, "transcription_unconfirmed",
+  "Could not confirm transcription. Check model usage before trying again.", requestId ? { requestId } : undefined);
 
 async function readClip(request: Request, signal: AbortSignal) {
   const url = new URL(request.url);
@@ -78,9 +79,12 @@ export function createTranscriptionService(input: {
     if (!target || session.baseUrl !== target.denOrigin) throw denied();
     const { denOrigin, gatewayOrigin, upstreamOrigin, inferenceProviderId, modelId, revision, priceMicroUsd } = target;
     const signal = AbortSignal.any([request.signal, lifetime.signal, AbortSignal.timeout(60_000)]);
-    function check() {
+    function activeCaller() {
       const current = currentSession();
-      if (signal.aborted || !current || current.baseUrl !== denOrigin || current.orgId !== session.orgId || current.token !== session.token) throw denied();
+      return !signal.aborted && current?.baseUrl === denOrigin && current.orgId === session.orgId && current.token === session.token;
+    }
+    function check() {
+      if (!activeCaller()) throw denied();
     }
     check();
     const { wav, language, durationMs } = await readClip(request, signal);
@@ -110,22 +114,25 @@ export function createTranscriptionService(input: {
       if (provider.id !== inferenceProviderId || !base || base.href !== `${gatewayOrigin}/api/v1/providers/${inferenceProviderId}`
         || !provider.models.some(model => model.upstreamModelId === modelId)) throw unavailable();
       check();
+      let requestId: string | undefined;
       try {
         const result = await fetcher(`${base.href}/extensions/v1/audio/transcriptions`, {
           signal, redirect: "error", method: "POST",
           headers: { authorization: `Bearer ${provider.apiKey}`, "content-type": "application/json" },
           body: JSON.stringify({ model: modelId, language, wavBase64: wav.toString("base64"), quote: { revision, priceMicroUsd, upstreamOrigin } }),
         });
+        const id = result.headers.get("x-openwork-request-id");
+        if (!result.redirected && id && /^[0-9a-f]{32}$/.test(id)
+          && ![provider.apiKey, session.token].some(secret => id.includes(secret))) requestId = id;
         const reply = z.strictObject({ text: z.string() }).parse(await json(result, 64 * 1024, signal));
-        const requestId = result.headers.get("x-openwork-request-id");
-        if (result.headers.get("x-openwork-cost-micro-usd") !== String(priceMicroUsd)
+        if (!requestId || result.headers.get("x-openwork-transcription-settlement") !== "recorded"
+          || result.headers.get("x-openwork-cost-micro-usd") !== String(priceMicroUsd)
           || result.headers.get("x-openwork-transcription-revision") !== revision
-          || !requestId || !/^[\w.-]{1,160}$/.test(requestId)
-          || [provider.apiKey, session.token].some(secret => reply.text.includes(secret) || requestId.includes(secret))) throw uncertain();
+          || [provider.apiKey, session.token].some(secret => reply.text.includes(secret))) throw uncertain();
         check();
         return { text: reply.text, requestId, revision, priceMicroUsd };
       } catch {
-        throw uncertain();
+        throw uncertain(activeCaller() ? requestId : undefined);
       }
     } finally {
       wav.fill(0);

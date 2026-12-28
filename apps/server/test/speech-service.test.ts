@@ -18,7 +18,9 @@ const session = { baseUrl: target.denOrigin, orgId: target.organizationId, token
 const route = "/experimental/models/transcribe";
 const gateway = "/api/v1/providers/ipr_example";
 const connect = "/v1/inference-providers/ipr_example/connect";
-const receipt = { "x-openwork-cost-micro-usd": "20000", "x-openwork-transcription-revision": "clips-1", "x-openwork-request-id": "request_1" };
+const requestId = "0123456789abcdef0123456789abcdef";
+const receipt = { "x-openwork-cost-micro-usd": "20000", "x-openwork-transcription-revision": "clips-1",
+  "x-openwork-request-id": requestId, "x-openwork-transcription-settlement": "recorded" };
 const connected = (origin = target.gatewayOrigin) => ({
   inferenceProvider: {
     id: target.inferenceProviderId, apiKey: "ow_gw_fixture", credentialStatus: "ready", status: "active",
@@ -99,7 +101,7 @@ test("the embedded HTTP server requires the host and fresh consent for each clip
   const reply = await send();
   assert.equal(reply.status, 200);
   assert.equal(reply.headers.get("cache-control"), "no-store");
-  assert.deepEqual(await reply.json(), { text: "Morning", requestId: "request_1", revision: "clips-1", priceMicroUsd: 20_000 });
+  assert.deepEqual(await reply.json(), { text: "Morning", requestId, revision: "clips-1", priceMicroUsd: 20_000 });
   assert.deepEqual(approvals, Array(2).fill({ ...selected, language: "en", durationMs: 100 }));
   assert.deepEqual(requests.map(r => [r.url, r.auth]), [
     [connect, "Bearer fixture-member"], [gateway + "/extensions/v1/audio/transcriptions", "Bearer ow_gw_fixture"],
@@ -168,6 +170,19 @@ test("a changed account, unready connection or different Gateway cannot receive 
     } });
     await assert.rejects(service.handle(clip()), error => [403, 503].includes(Reflect.get(error as object, "status")));
     assert.equal(calls, 1);
+  }
+});
+
+test("unsettled responses keep only a safe reference for checking the charge", async () => {
+  for (const reference of [requestId, "not-an-id", "ow_gw_fixture"]) {
+    const service = createTranscriptionService({ ...options, fetcher: async url => {
+      if (url.endsWith(connect)) return Response.json(connected());
+      const headers = new Headers({ ...receipt, "x-openwork-request-id": reference });
+      headers.delete("x-openwork-transcription-settlement");
+      return Response.json({ text: "private" }, { headers });
+    } });
+    await assert.rejects(service.handle(clip()), { status: 502, code: "transcription_unconfirmed",
+      details: reference === requestId ? { requestId } : undefined });
   }
 });
 
