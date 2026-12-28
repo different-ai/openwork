@@ -14,7 +14,7 @@ Review it as application code before building or starting a development server.
 | --- | --- | --- |
 | Server | `apps/server/src/mods` | `server.extensionAction`, `extensions.call`, `attachments.add`, `workspace.request`, `server.request`, `server.approval`, `computer.executor`, `sandbox.provider`, `session.harness`, `models.image`, [`models.transcribe`](extension-transcription.md) |
 | Desktop | `apps/app/src/react-app/kernel/mods` | `desktop.view`, `desktop.dictation`, `desktop.command`, `desktop.permission`, [`desktop.globalShortcut`](extension-commands.md#run-the-command-while-another-app-has-focus), [`desktop.settings`](extension-settings.md) |
-| Gateway | `ee/apps/gateway/src/mods` | `gateway.admission`, `gateway.managedAdmission`, `gateway.translator`, `gateway.price`, `gateway.chatCodec`, `gateway.transcription`, [`gateway.modelAccess`](../ee/apps/gateway/README.md#restrict-listed-models-and-their-use) |
+| Gateway | `ee/apps/gateway/src/mods` | `gateway.admission`, `gateway.managedAdmission`, `gateway.translator`, `gateway.price`, `gateway.chatCodec`, `gateway.transcription`, [`gateway.modelAccess`](../ee/apps/gateway/README.md#restrict-listed-models-and-their-use), [`gateway.smartSelector`](../ee/apps/gateway/README.md#choose-a-smart-route-locally) |
 | Den API | `ee/apps/den-api/src/mods` | `tool.permission` |
 
 Use `pnpm extensions points` for the types and examples in this checkout.

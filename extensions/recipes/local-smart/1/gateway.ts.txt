@@ -1,0 +1,16 @@
+import { defineExtension } from "./kit.js"
+
+export default defineExtension({
+  id: "local-smart", version: 1,
+  contributes: {
+    "gateway.smartSelector": [{
+      version: 1, revision: "size-1",
+      organizationId: "org_00000000000000000000000001",
+      routerId: "aur_00000000000000000000000002",
+      select({ candidates, promptLength, hasTools }) {
+        const model = !hasTools && promptLength < 800 ? "small-model" : "large-model"
+        return candidates.find(entry => entry.modelId === model)?.routeId ?? null
+      },
+    }],
+  },
+})

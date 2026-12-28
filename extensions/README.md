@@ -59,6 +59,7 @@ that rule. Other transfer paths such as shell commands are separate.
 | `sealed-environment` | 1 | Remove [Environment](../docs/extension-settings.md) from Settings and block its seven server routes. Account stays reachable. |
 | `no-retry` | 1 | Refuse automatic output cap retries on provider Gateway routes. |
 | `stable-models` | 1 | Hide and block provider model IDs starting with `experimental-` for API keys, including copied aliases and Smart candidates. Member keys keep their granted models. |
+| `local-smart` | 1 | [Choose a model locally](../ee/apps/gateway/README.md#choose-a-smart-route-locally) using text length and the presence of tools. Set the organization, existing router and two upstream model IDs before deploying. |
 | `provider-only` | 1 | Deny managed OpenWork Models chat on `POST /api/v1/chat/completions` for all organizations on this Gateway. Provider grants still apply on the provider routes. This rule does not cover anonymous or Free requests, listings or connection tests. |
 | `confirm-writes` | 1 | Ask on Den tool calls without a read-only hint or with a destructive hint. Hints cannot establish that a tool is safe. |
 | `short-audio` | 1 | [Dictate into a draft](../docs/extension-transcription.md) with a separate desktop decision for each upload. Configure the placeholder targets before rebuilding. |

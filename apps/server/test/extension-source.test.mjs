@@ -158,6 +158,12 @@ test("discover both sides of a recipe over MCP and follow edits without executin
   assert.deepEqual((await find({ host: "gateway", kind: "policy", query: "retry" })).points[0].examples, [{ id: "no-retry", revision: 1 }]);
   assert.deepEqual((await find({ host: "gateway", kind: "policy", query: "provider-only" })).points.map(p => p.id), ["gateway.managedAdmission"]);
   assert.deepEqual((await find({ host: "gateway", kind: "policy", query: "stable-models" })).points.map(p => p.id), ["gateway.modelAccess"]);
+  const localSmart = async () => (await find({ host: "gateway", kind: "provider", query: "local-smart" })).points;
+  assert.deepEqual((await localSmart()).map(p => p.id), ["gateway.smartSelector"]);
+  run({ id: "local-smart", revision: 1 });
+  assert.equal((await localSmart())[0].installed[0].enabled, true);
+  run({ id: "local-smart", enabled: false });
+  assert.equal((await localSmart())[0].installed[0].enabled, false);
   const studio = { id: "studio-hours", revision: 1 };
   const pairForStudio = async () => (await find({ query: studio.id })).points;
   assert.deepEqual((await pairForStudio()).map(p => p.id), ["desktop.command", "desktop.globalShortcut", "server.extensionAction"]);
