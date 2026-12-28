@@ -1806,6 +1806,10 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         timeoutMs: timeouts.config,
       })),
     setConnectState: (connectEnabled: boolean) => requestJson<OpenworkConnectState>(baseUrl, "/experimental/connect/state", { token, hostToken, method: "PUT", body: { connectEnabled }, timeoutMs: timeouts.config }),
+    runExtensionCommand: (payload: OpenworkExtensionActionCall, signal: AbortSignal) =>
+      requestJson<Record<string, unknown>>(baseUrl, "/experimental/extensions/call", {
+        token, signal, method: "POST", body: payload, redirect: "error", timeoutMs: timeouts.binary,
+      }),
     callExtensionAction: (payload: OpenworkExtensionActionCall) =>
       requestJson<OpenworkExtensionActionResult>(baseUrl, "/experimental/extensions/call", {
         token,

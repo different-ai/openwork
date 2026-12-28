@@ -22,6 +22,7 @@ import {
   startTransition,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useContext,
   useMemo,
   useOptimistic,
@@ -345,7 +346,8 @@ import { shortcutModelRef, type Shortcut } from "@/react-app/domains/shortcuts/m
 import { decideModelShortcut } from "@/react-app/domains/shortcuts/resolve-model-shortcut";
 import { decideFastToggle } from "@/react-app/domains/shortcuts/fast-toggle";
 import { useModelShortcutKeys } from "@/react-app/domains/shortcuts/use-model-shortcut-keys";
-import { dispatchAppAction, type ShortcutTarget } from "@/react-app/kernel/app-actions";
+import { desktopCommands, dispatchAppAction, type ShortcutTarget } from "@/react-app/kernel/app-actions";
+import { commandRunner } from "@/react-app/kernel/desktop-commands";
 import { useAppActionPaletteItems } from "./command-palette-app-actions";
 import { useEngineReload } from "./use-engine-reload";
 import { useSessionGroupSync } from "./use-session-group-sync";
@@ -3502,8 +3504,18 @@ export function SessionRoute() {
     onToggleFastMode: toggleFastMode,
     onToggleArchiveSession: toggleFocusedSessionArchive,
   });
+  const commands = useMemo(() => commandRunner(desktopCommands, toast), []);
+  useLayoutEffect(() => () => commands.cancel(), [
+    commands, sessionDraftScope, selectedWorkspaceId, selectedWorkspaceEndpoint?.workspaceId,
+    selectedWorkspaceEndpoint?.baseUrl, selectedWorkspaceEndpoint?.token, selectedWorkspaceError,
+  ]);
   runShortcutTargetRef.current = (target) => {
     if (target.type === "skill") { dispatchAppAction(target); return; }
+    if (desktopCommands.get(target.actionId)) {
+      const server = hasServerClient(selectedWorkspaceEndpoint) && !selectedWorkspaceError ? selectedWorkspaceEndpoint : null;
+      void commands.run(target.actionId, server);
+      return;
+    }
     switch (target.actionId) {
       case "command-palette.toggle": setCommandPaletteOpen((value) => !value); return;
       case "session.new": createNewChat(); return;

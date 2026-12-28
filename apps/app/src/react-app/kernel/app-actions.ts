@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { create } from "zustand";
+import { createDesktopCommands, type CommandId } from "./desktop-commands";
+import installed from "./mods/installed";
 
 export type ShortcutOs = "macos" | "other";
 
@@ -45,7 +47,8 @@ export const APP_ACTION_IDS = [
   "app.refresh",
 ] as const;
 
-export type AppActionId = (typeof APP_ACTION_IDS)[number];
+export const desktopCommands = createDesktopCommands(installed.get("desktop.command"));
+export type AppActionId = (typeof APP_ACTION_IDS)[number] | CommandId;
 
 export type AppActionDefinition = {
   id: AppActionId;
@@ -69,6 +72,7 @@ export const APP_ACTIONS: readonly AppActionDefinition[] = [
   { id: "dictation.hold", label: "Hold to dictate", keywords: ["push to talk", "ptt", "hold", "microphone", "mic", "voice", "dictate", "speech"], defaultKeys: null, mode: "hold" },
   { id: "settings.computer", label: "Computer use settings", keywords: ["computer use", "control apps", "accessibility"], defaultKeys: null },
   { id: "app.refresh", label: "Refresh OpenWork", keywords: ["refetch", "reload", "sync", "refresh data", "update"], defaultKeys: null },
+  ...desktopCommands.actions,
 ];
 
 export function appActionDefinition(id: AppActionId): AppActionDefinition {
@@ -81,7 +85,8 @@ export type ShortcutTarget =
   | { type: "app"; actionId: AppActionId }
   | { type: "skill"; name: string };
 
-const appActionId = z.enum(APP_ACTION_IDS);
+const builtInId = z.enum(APP_ACTION_IDS);
+const appActionId = z.union([builtInId, z.custom<CommandId>(id => typeof id === "string" && !!desktopCommands.get(id))]);
 const storedShape = z.object({
   overrides: z.record(z.string(), z.string().min(1).nullable()).default({}),
   skills: z.array(z.object({ id: z.string().min(1), name: z.string().trim().min(1), keys: z.string().min(1) })).default([]),
@@ -287,7 +292,7 @@ export function appActionFromEvent(event: Event): ShortcutTarget | null {
   if (!detail || typeof detail !== "object" || !("type" in detail)) return null;
   if (detail.type === "skill" && "name" in detail && typeof detail.name === "string" && detail.name) return { type: "skill", name: detail.name };
   if (detail.type === "app" && "actionId" in detail) {
-    const id = appActionId.safeParse(detail.actionId);
+    const id = builtInId.safeParse(detail.actionId);
     if (id.success) return { type: "app", actionId: id.data };
   }
   return null;
