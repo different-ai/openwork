@@ -1,0 +1,12 @@
+import { defineExtension } from "./kit.js"
+
+export default defineExtension({
+  id: "stable-models", version: 1,
+  contributes: {
+    "gateway.modelAccess": [{
+      id: "stable-models", version: 1,
+      evaluate: ({ keySource, modelId }) =>
+        keySource === "api_key" && modelId.startsWith("experimental-") ? "deny" : "pass",
+    }],
+  },
+})

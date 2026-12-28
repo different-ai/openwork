@@ -57,6 +57,7 @@ that rule. Other transfer paths such as shell commands are separate.
 | `studio-hours` | 1 | Add [one server action and a desktop command](../docs/extension-commands.md). Set a key in Settings or use the command palette. |
 | `review-edits` | 1 | Require [host approval](../docs/extension-source.md#require-confirmation-for-selected-writes) for file edits and refuse skill changes. Set up an approval client before enabling. |
 | `no-retry` | 1 | Refuse automatic output cap retries on provider Gateway routes. |
+| `stable-models` | 1 | Hide and block provider model IDs starting with `experimental-` for API keys, including copied aliases and Smart candidates. Member keys keep their granted models. |
 | `provider-only` | 1 | Deny managed OpenWork Models chat on `POST /api/v1/chat/completions` for all organizations on this Gateway. Provider grants still apply on the provider routes. This rule does not cover anonymous or Free requests, listings or connection tests. |
 | `confirm-writes` | 1 | Ask on Den tool calls without a read-only hint or with a destructive hint. Hints cannot establish that a tool is safe. |
 | `short-audio` | 1 | [Dictate into a draft](../docs/extension-transcription.md) with a separate desktop decision for each upload. Configure the placeholder targets before rebuilding. |
