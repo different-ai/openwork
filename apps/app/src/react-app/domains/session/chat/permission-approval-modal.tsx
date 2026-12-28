@@ -93,7 +93,7 @@ function fileSendScope(metadata: Record<string, unknown>, kind: string): string 
 }
 
 function readablePermissionLabel(permission: string): string {
-  if (permission === "bash") return "Bash";
+  if (permission === "bash" || permission === "shell") return "Shell";
   if (permission === "drive_upload_file") return t("session.permission_kind_drive_upload");
   if (permission === "edit") return t("session.permission_kind_edit");
   if (permission === "read") return t("session.permission_kind_read");
@@ -109,7 +109,7 @@ function permissionCopy(permission: string): Pick<PermissionPresentation, "title
   if (permission === "drive_upload_file") {
     return { title: t("session.permission_title_drive_upload"), message: t("session.permission_message_drive_upload") };
   }
-  if (permission === "bash") {
+  if (permission === "bash" || permission === "shell") {
     return {
       title: t("session.permission_title_bash"),
       message: t("session.permission_message_bash"),
