@@ -8,7 +8,7 @@ Review it as application code before building or starting a development server.
 | Host | Source folder | Accepted contributions |
 | --- | --- | --- |
 | Server | `apps/server/src/mods` | `server.extensionAction`, `extensions.call`, `attachments.add`, `workspace.request`, `computer.executor` |
-| Desktop | `apps/app/src/react-app/kernel/mods` | `desktop.view`, `desktop.dictation`, `desktop.command` |
+| Desktop | `apps/app/src/react-app/kernel/mods` | `desktop.view`, `desktop.dictation`, `desktop.command`, [`desktop.globalShortcut`](extension-commands.md#run-the-command-while-another-app-has-focus) |
 | Gateway | `ee/apps/gateway/src/mods` | `gateway.admission`, `gateway.translator` |
 | Den API | `ee/apps/den-api/src/mods` | `tool.permission` |
 

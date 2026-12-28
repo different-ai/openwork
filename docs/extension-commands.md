@@ -68,3 +68,28 @@ Only a successful `{ ok: true, ... }` reply reaches `message`. Return a
 short status suitable for display. Concurrent triggers of the same command
 are ignored. Changing workspace cancels the request and discards late replies.
 The server may already have performed the work. Check before retrying.
+
+## Run the command while another app has focus
+
+Add this property beside `"desktop.command"` in the desktop file above:
+
+```ts
+"desktop.globalShortcut": [{
+  version: 1, extensionId: "studio-hours", action: "check", letter: "U",
+}],
+```
+
+In the desktop app, press **Command+Option+Shift+U** on macOS or
+**Ctrl+Alt+Shift+U** elsewhere. OpenWork keeps the other app in front.
+The normal status message appears inside OpenWork. The shortcut does not
+read the selection, the clipboard or the draft. Use it for operations
+that make sense without a visible prompt. The server still makes its own
+access and approval decisions.
+
+Choose up to eight distinct letters from A to Z for installed commands. This is
+an explicit source setting independent of in-app keyboard preferences.
+The desktop registers the set while a workspace session has a server
+connection. If a key is unavailable, the whole set is released and the
+palette still works. Remove the property and rebuild to disable global
+keys. A browser alone cannot register them. These are trigger events,
+not key-down and key-up pairs for hold-to-talk.

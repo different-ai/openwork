@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 import { installBrowserShortcutFocusTracking } from "./browser-shortcut-focus.mjs";
+import { subscribeToExtensionKeys } from "./extension-shortcuts.mjs";
 import { DESKTOP_STREAM_FETCH_CHANNEL } from "./stream-http-fetch.mjs";
 
 const NATIVE_DEEP_LINK_EVENT = "openwork:deep-link-native";
@@ -207,7 +208,10 @@ function openDesktopFetchStream(url, init, notify) {
 }
 
 contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
-  ...(process.isMainFrame ? { openFetchStream: openDesktopFetchStream } : {}),
+  ...(process.isMainFrame ? {
+    openFetchStream: openDesktopFetchStream,
+    onExtensionShortcut: (letters, notify) => subscribeToExtensionKeys(ipcRenderer, letters, notify),
+  } : {}),
   invokeDesktop(command, ...args) {
     return ipcRenderer.invoke("openwork:desktop", command, ...args);
   },

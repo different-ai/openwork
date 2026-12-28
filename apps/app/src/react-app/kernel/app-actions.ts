@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { create } from "zustand";
-import { createDesktopCommands, type CommandId } from "./desktop-commands";
+import { createDesktopCommands, createGlobalShortcuts, type CommandId } from "./desktop-commands";
 import installed from "./mods/installed";
 
 export type ShortcutOs = "macos" | "other";
@@ -48,6 +48,7 @@ export const APP_ACTION_IDS = [
 ] as const;
 
 export const desktopCommands = createDesktopCommands(installed.get("desktop.command"));
+export const subscribeGlobalShortcuts = createGlobalShortcuts(desktopCommands, installed.get("desktop.globalShortcut"));
 export type AppActionId = (typeof APP_ACTION_IDS)[number] | CommandId;
 
 export type AppActionDefinition = {

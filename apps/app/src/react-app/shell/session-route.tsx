@@ -346,7 +346,7 @@ import { shortcutModelRef, type Shortcut } from "@/react-app/domains/shortcuts/m
 import { decideModelShortcut } from "@/react-app/domains/shortcuts/resolve-model-shortcut";
 import { decideFastToggle } from "@/react-app/domains/shortcuts/fast-toggle";
 import { useModelShortcutKeys } from "@/react-app/domains/shortcuts/use-model-shortcut-keys";
-import { desktopCommands, dispatchAppAction, type ShortcutTarget } from "@/react-app/kernel/app-actions";
+import { desktopCommands, dispatchAppAction, subscribeGlobalShortcuts, type ShortcutTarget } from "@/react-app/kernel/app-actions";
 import { commandRunner } from "@/react-app/kernel/desktop-commands";
 import { useAppActionPaletteItems } from "./command-palette-app-actions";
 import { useEngineReload } from "./use-engine-reload";
@@ -898,20 +898,30 @@ export function SessionRoute() {
   const commands = useMemo(() => commandRunner(desktopCommands, toast), [
     sessionDraftScope, selectedWorkspaceId, selectedWorkspaceEndpoint?.workspaceId,
     selectedWorkspaceEndpoint?.baseUrl, selectedWorkspaceEndpoint?.token, Boolean(selectedWorkspaceError),
+    denAuth.verifiedIdentity?.principalId, agentsDen.organizationId,
   ]);
   useLayoutEffect(() => {
+    const server = hasServerClient(selectedWorkspaceEndpoint) && !selectedWorkspaceError ? selectedWorkspaceEndpoint : null;
+    let release = server && !denAuthChecking ? subscribeGlobalShortcuts(
+      window.__OPENWORK_ELECTRON__?.onExtensionShortcut,
+      id => { void commands.run(id, server); },
+      () => toast.error("Global shortcuts are unavailable. Use the command palette instead."),
+    ) : undefined;
     const handler = () => {
+      release?.();
+      release = undefined;
       commands.cancel();
       setDenSessionVersion((v) => v + 1);
     };
     window.addEventListener(denSessionUpdatedEvent, handler);
     window.addEventListener(denSettingsChangedEvent, handler);
     return () => {
+      release?.();
       commands.cancel();
       window.removeEventListener(denSessionUpdatedEvent, handler);
       window.removeEventListener(denSettingsChangedEvent, handler);
     };
-  }, [commands]);
+  }, [commands, denSessionVersion, denAuthChecking, selectedWorkspaceEndpoint?.client]);
 
   useEffect(() => {
     updatePaletteAccessibleTargets([]);
