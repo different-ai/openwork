@@ -14,6 +14,7 @@ import { territory, territoryAssets } from "./territory.mjs"
 import { home } from "./home/operations.mjs"
 import { memory, memoryAssets } from "./memory/search.mjs"
 import { workspace } from "./workspace.mjs"
+import { forma } from "./sound/forma.mjs"
 import { daybook, soundAssets } from "./sound/notes.mjs"
 import { launcherAssets } from "./launcher.mjs"
 import { sessionAssets } from "./session-assets.mjs"
@@ -26,7 +27,7 @@ import { renderAssets } from "./render/assets.mjs"
 
 export function catalog(rendering, speech = false) {
   const modules = [workspace, sessions, projects, player, inbox, screens, fleet, gateway, territory,
-    home, invoices, reports, memory, daybook, ...(rendering ? [lighting, studio] : [])]
+    home, invoices, reports, memory, daybook, forma, ...(rendering ? [lighting, studio] : [])]
   const all = [...publicNames(modules), recordingAPI.action]
   const assets = new Map()
   for (const provide of [launcherAssets, sessionAssets, projectAssets, screeningAssets, homeAssets,
@@ -66,7 +67,7 @@ export function catalog(rendering, speech = false) {
     editor: standard.filter(action => !action.startsWith("lighting.") && !action.startsWith("studio.") && !action.startsWith("reports.") && action !== "memory.forget@1"),
     reviewer: [...work, "projects.open@1", "projects.approve@1", "intake.queue@1", "intake.accept@1",
       "sessions.pending@1", "sessions.answer@1", "sessions.observe@1", ...(rendering ? ["studio.open@1", "studio.asset@1"] : [])],
-    helper: ["projects.edit@1", "projects.open@1", "sessions.submit@1", "home.switch@1", "intake.publish@1", recordingAPI.action],
+    helper: ["forma.open@1", "forma.adjust@1", "projects.edit@1", "projects.open@1", "sessions.submit@1", "home.switch@1", "intake.publish@1", recordingAPI.action],
     timer: ["home.layout@1", "home.switch@1", "intake.catalog@1", "intake.index@1", "intake.pending@1", "invoices.import@1", "projects.open@1", "projects.tested@1"],
   }
   return { assets, roles, modules, views, all }

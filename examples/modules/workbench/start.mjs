@@ -39,7 +39,7 @@ const rules = {
   tests: { runners: ["timer"], required: ["unique-card-ids", "has-deliverables"] },
 }
 
-export async function startWorkbench({ root, port = 0, rendering = false, speech, onError = error => console.error(error.message) }) {
+export async function startWorkbench({ root, port = 0, rendering = false, speech, mixAgent = false, onError = error => console.error(error.message) }) {
   mkdirSync(root, { recursive: true, mode: 0o700 })
   const stack = new AsyncDisposableStack()
   const use = service => { stack.defer(() => service.close()); return service }
@@ -103,23 +103,25 @@ export async function startWorkbench({ root, port = 0, rendering = false, speech
     const destinations = ["workbench", "inbox", "fleet", ...(rendering ? ["studio"] : [])].map(binding => ({
       binding, url: server.origin + "/" + (binding === "workbench" ? "" : binding),
     }))
-    return { origin: server.origin, destinations, links, close: () => stack.disposeAsync() }
+    const mixer = mixAgent ? host.issue({ org, actor: "helper", app: "worker", actions: ["forma.open@1", "forma.adjust@1"] }) : undefined
+    return { origin: server.origin, destinations, links, mixer, close: () => stack.disposeAsync() }
   } catch (error) { await stack.disposeAsync(); throw error }
 }
 
 if (import.meta.main) {
   const { values } = parseArgs({ options: {
     port: { type: "string", default: "45837" }, data: { type: "string", default: fileURLToPath(new URL(".data", import.meta.url)) },
-    blender: { type: "boolean" }, "show-keys": { type: "boolean" },
+    blender: { type: "boolean" }, "mix-agent": { type: "boolean" }, "show-keys": { type: "boolean" },
   } })
   const speech = process.env.OPENWORK_DAYBOOK_SPEECH
-  const demo = await startWorkbench({ root: values.data, port: Number(values.port), rendering: values.blender,
+  const demo = await startWorkbench({ root: values.data, port: Number(values.port), rendering: values.blender, mixAgent: values["mix-agent"],
     speech: speech ? JSON.parse(speech) : undefined })
   console.log("Workbench is listening at " + demo.origin)
   console.log("For the local OpenWork server, set OPENWORK_MODULE_VIEWS='" + JSON.stringify(demo.destinations) + "'")
   if (process.stdout.isTTY || values["show-keys"]) {
     console.log("Private demo links expire in eight hours. Open each in a separate tab.")
     for (const [actor, key] of Object.entries(demo.links)) console.log(actor + "  " + demo.origin + "/#key=" + key)
+    if (demo.mixer) console.log("Private FORMA agent key for the next 15 minutes  " + demo.mixer)
   } else console.log("Run in a terminal for temporary sign-in links.")
   const stop = () => { void demo.close().catch(error => { console.error(error.message); process.exitCode = 1 }) }
   process.once("SIGINT", stop)

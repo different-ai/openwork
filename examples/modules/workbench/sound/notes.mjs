@@ -51,6 +51,8 @@ export function bindSpeech(host, org, config) {
 export function soundAssets() {
   return files({
     "/daybook": "web/daybook.html", "/daybook.mjs": "web/daybook.mjs",
+    "/forma.mjs": "web/forma.mjs", "/viewers.mjs": "web/viewers.mjs",
+    "/readers.mjs": "sound/readers.mjs", "/effects.mjs": "sound/effects.mjs", "/render-mix.mjs": "sound/render.mjs",
     "/mixer": "web/mixer.html", "/mixer.mjs": "web/mixer.mjs", "/sound.css": "web/sound.css",
     "/input.mjs": "sound/input.mjs", "/tap.mjs": "sound/tap.mjs", "/pcm.mjs": "sound/pcm.mjs",
     "/gesture.mjs": "sound/gesture.mjs", "/client.mjs": "../../../packages/module-host/client.mjs",
