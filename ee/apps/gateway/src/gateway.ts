@@ -454,6 +454,12 @@ async function prepareRequest(request: Request, upstream: ResolvedUpstream, prov
   }
   if (typeof json.model === "string" && json.model.length > 0 && json.model.length <= 255) requestedModel = json.model
   stream = json.stream === true || stream
+  // Some Bedrock clients repeat the path model as a top-level `modelId`. Drop the
+  // exact duplicate so only the authorized path model reaches the provider.
+  if (upstream.protocol === "bedrock_converse" && pathModel && json.modelId === pathModel) {
+    delete json.modelId
+    bytes = new TextEncoder().encode(JSON.stringify(json))
+  }
   const unsupported = unsupportedGatewayPayload(json, upstream.family, providerId)
   if (unsupported === "model") return invalid(400, "unsupported_model_selection", "Alternate or nested model selection is not supported.")
   if (unsupported === "resource") return invalid(400, "unsupported_gateway_resource", "Provider-stored resources and hosted tools are not supported: Gateway model grants do not establish resource ownership. Send inline content and client-executed tools instead.")
