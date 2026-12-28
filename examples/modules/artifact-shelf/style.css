@@ -1,0 +1,65 @@
+:root{font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#1c342e;background:#f4f5f1;--edge:#d4ded7;--green:#096249;--sub:#50645c}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body,h1,h2,p{margin:0}
+header,.actions,footer{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+header{padding:15px max(4%,18px);background:#fff;border-bottom:1px solid var(--edge);color:var(--sub)}
+header strong{font-size:19px;color:#152a24;letter-spacing:-.04em}
+header span{border-left:1px solid var(--edge);padding-left:16px}
+header button{margin-left:auto}
+button,input,textarea{font:inherit;background:white;color:inherit;min-width:0;max-width:100%;border-radius:8px;border:1px solid var(--edge);padding:10px 14px}
+button{font-weight:550;cursor:pointer}
+button:hover{border-color:#50826e;background:#f2f8f4}
+.primary{background:var(--green);color:white;border-color:var(--green)}
+.primary:hover{background:#074937}
+button:disabled{opacity:.52;cursor:default}
+:focus-visible{outline:3px solid #4799db;outline-offset:2px}
+input,textarea{width:100%;display:block}
+textarea{resize:vertical;line-height:1.6}
+label,p,footer,#hint{font-size:14px;color:var(--sub)}
+input,textarea{font-size:15px;color:#223a33}
+main{margin:44px auto;width:min(1020px,92vw)}
+.actions,footer{justify-content:space-between}
+#app>.actions{margin-bottom:26px}
+h1,h2{font-weight:550;letter-spacing:-.038em;line-height:1.15}
+h1{font-size:clamp(32px,4vw,42px)}
+h2{font-size:20px}
+.layout{display:grid;grid-template-columns:minmax(0,28%) minmax(0,1fr);gap:30px}
+.search input{margin-bottom:14px}
+nav{display:grid;gap:8px}
+nav button{display:grid;text-align:left;padding:15px 16px;overflow-wrap:anywhere}
+nav button[aria-current=true]{background:#deeee3;border-color:#9dc6ad}
+nav span{color:var(--sub);font-size:13px;margin-top:6px}
+article{background:white;border:1px solid var(--edge);border-top:4px solid var(--green);border-radius:14px;padding:24px 30px;box-shadow:0 4px 16px #1f3a3007}
+article .actions button:not(.primary){padding:6px 10px;font-size:14px}
+#title,#body{padding:8px 0;border:0;border-radius:0;margin:8px 0}
+#title,.guest h2{font:540 30px/1.25 Georgia,serif;letter-spacing:-.035em}
+small{font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--green);font-weight:650}
+#sharing,footer{border-top:1px solid var(--edge);margin-top:24px;padding-top:20px}
+#invite,#find,#login,#active{display:flex;align-items:end;gap:10px;flex-wrap:wrap;margin:15px 0}
+label{display:block}
+label input{margin-top:5px}
+#invite label,#find label,#login label,#active label{flex:1 1 200px;min-width:0}
+#active .actions{width:100%;overflow-wrap:anywhere}
+#revoke{color:#982e29}
+#item{font:14px/1.6 ui-monospace,monospace;background:#f7f8f5}
+#login,.guest main{max-width:620px}
+.guest h1,.guest h2{margin:12px 0 22px}
+.guest article{margin-top:26px;overflow-wrap:anywhere}
+#text{white-space:pre-wrap;font-size:16px;line-height:1.65;color:#20352e}
+[role=alert]{padding:14px;background:#fff0dc;color:#893917;border-radius:9px;margin-bottom:16px}
+[role=status]{margin-top:12px;text-align:right}
+@media(max-width:660px){
+  .layout{grid-template-columns:minmax(0,1fr);gap:16px}
+  nav{max-height:175px;overflow:auto}
+  nav button{padding:10px 14px}
+  header{padding:10px 14px;gap:10px;font-size:14px}
+  header span{padding-left:10px}
+  header button{padding:8px}
+  article{padding:18px}
+  main{margin-top:26px}
+  #title,.guest h2{font-size:26px}
+  #body{height:196px}
+  .actions{gap:10px}
+  #invite button,#find button{flex:auto}
+}

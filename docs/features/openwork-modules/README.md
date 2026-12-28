@@ -2,7 +2,7 @@
 
 Modules add reviewed actions and small UI customizations to an organization's OpenWork app. They select **native slots**, not DOM elements: the host renders the controls, owns the composer, and applies the same action rules to user clicks and agent calls. With no approved modules, the app looks and works as before.
 
-See [Extending the composer and launching independent apps](EXTENDING.md) for editable controls, speech bindings, scoped rewrites, layered previews and the [Workbench](../../../examples/modules/workbench/README.md).
+See [Extending the composer and launching independent apps](EXTENDING.md) for editable controls, speech bindings, scoped rewrites, layered previews and the [Workbench](../../../examples/modules/workbench/README.md). The independent [Artifact shelf](../../../examples/modules/artifact-shelf/README.md) adds a note store, a create-only agent operation and a guest reader.
 
 ## Start with `openwork.json`
 
