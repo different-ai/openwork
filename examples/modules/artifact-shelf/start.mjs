@@ -36,6 +36,9 @@ export function demoAccount(identity) {
 }
 
 export async function startShelf({ root, port = 0, clock = Date.now, identify = demoAccount, seed = true }) {
+  if (!reader.operations.every(op => op.cache === false)) {
+    throw new Error("The guest reader requires an operation host that supports uncached provider reads.")
+  }
   mkdirSync(root, { recursive: true, mode: 0o700 })
   const stack = new AsyncDisposableStack()
   const keep = service => { stack.defer(() => service.close()); return service }

@@ -15,6 +15,8 @@ Open the three private links in separate tabs. Replace `--port 0` with a fixed u
 3. Keep the visitor page open and choose **Stop sharing** as owner. The next read removes the content. Saving a new revision also ends sharing. Existing copies cannot be recalled.
 4. Use **New note** for another example. Search your titles or restart the local service with the same data directory. A restart generates fresh links. Previously issued shelf credentials are valid until their expiration.
 
+Use the included host. The reader requires uncached provider operations so that retries after revocation must confirm access again. Startup fails on older hosts without that option.
+
 The owner service persists private data at `examples/modules/artifact-shelf/.data` by default. Pass `--data` with a fresh directory for an isolated session. The reader runs on another local port with its own in-memory accounts. It has a single read operation. Its relay can read a shared revision for an address that the portal verifies. The reader rechecks identity before returning content. Never expose a relay key to a client.
 
 These demo links expire in eight hours. The identity callback supplies two simulated, preverified addresses. The app sends no email. A deployment must authenticate the guest, validate email ownership and trust the portal that performs this check. Both listeners are loopback-only. Use test data. Shut down both with Control-C.
