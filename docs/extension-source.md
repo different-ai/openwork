@@ -9,7 +9,7 @@ Review it as application code before building or starting a development server.
 | --- | --- | --- |
 | Server | `apps/server/src/mods` | `server.extensionAction`, `extensions.call`, `attachments.add`, `workspace.request`, `computer.executor` |
 | Desktop | `apps/app/src/react-app/kernel/mods` | `desktop.view`, `desktop.dictation` |
-| Gateway | `ee/apps/gateway/src/mods` | `gateway.admission`, `gateway.translator` |
+| Gateway | `ee/apps/gateway/src/mods` | `gateway.admission`, `gateway.translator`, [`gateway.modelAccess`](../ee/apps/gateway/README.md#restrict-listed-models-and-their-use) |
 | Den API | `ee/apps/den-api/src/mods` | `tool.permission` |
 
 ## A server action with a restriction

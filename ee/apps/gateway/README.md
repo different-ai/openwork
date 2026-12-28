@@ -119,6 +119,45 @@ See [`docs/features/bedrock-guardrails/README.md`](../../../docs/features/bedroc
 for the source audit, manual AWS validation runbook and evidence requirements.
 Mocked tests do not establish live AWS enforcement.
 
+## Restrict listed models and their use
+
+Add a file in `ee/apps/gateway/src/mods` and include it in `installed.ts`.
+For example, exclude experimental models from API keys on this Gateway:
+
+```ts
+import { defineExtension } from "./kit.js"
+
+export default defineExtension({
+  id: "stable-models", version: 1,
+  contributes: {
+    "gateway.modelAccess": [{
+      id: "stable-models", version: 1,
+      evaluate: ({ keySource, modelId }) =>
+        keySource === "api_key" && modelId.startsWith("experimental-") ? "deny" : "pass",
+    }],
+  },
+})
+```
+
+The policy sees the authenticated `organizationId`, `orgMembershipId`,
+`keySource` (`member` or `api_key`), saved `gatewayProviderId` and exact
+upstream `modelId`. It cannot add a grant or select a different credential.
+Use `modelAccessPolicies` to supply the same rules when registering routes.
+No rules are installed by default.
+
+The Gateway filters provider, member, Cursor, Claude Code and Codex listings
+and Smart candidates. It evaluates distinct provider/model pairs in groups
+of eight. A one-second deadline or cancellation drops the whole listing.
+Keep rules fast and free of side effects. Only `pass` keeps a model.
+
+Calling a copied alias or direct name still requires a current grant and a
+fresh policy decision. The Gateway checks the resolved selection before
+credential lookup, before dispatch and before an output-limit retry. With
+rules installed, calls without a resolved model are blocked too. This
+does not filter Den's own provider settings, connection tests or managed
+OpenWork Models requests. Use `gateway.admission` for per-request checks
+such as streaming and retry limits.
+
 ## Stable Contracts
 
 The service rename keeps deployment and Models contracts stable. The Gateway
