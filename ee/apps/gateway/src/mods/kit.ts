@@ -4,6 +4,7 @@ import type { GatewayTranslatorBindingV1 } from "../auto-router/handler.js"
 import type { GatewayPriceBinding } from "../price-bindings.js"
 import type { GatewayChatCodec } from "../chat-codecs.js"
 import type { GatewayTranscription } from "../transcription.js"
+import type { GatewayModelPolicy } from "../model-access.js"
 
 export const { defineExtension, compose } = createExtensionKit<{
   "gateway.admission": GatewayAdmissionPolicy
@@ -12,6 +13,7 @@ export const { defineExtension, compose } = createExtensionKit<{
   "gateway.price": GatewayPriceBinding
   "gateway.chatCodec": GatewayChatCodec
   "gateway.transcription": GatewayTranscription
+  "gateway.modelAccess": GatewayModelPolicy
 }>({
   "gateway.admission": "policy",
   "gateway.managedAdmission": "policy",
@@ -19,4 +21,5 @@ export const { defineExtension, compose } = createExtensionKit<{
   "gateway.price": "provider",
   "gateway.chatCodec": "provider",
   "gateway.transcription": "provider",
+  "gateway.modelAccess": "policy",
 })

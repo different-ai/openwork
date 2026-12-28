@@ -4,6 +4,7 @@ import { Hono } from "hono"
 import { createGatewayBearerKey } from "@openwork-ee/utils/gateway-bearer-key"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { GATEWAY_GRANT_HEADER } from "@openwork/types/den/gateway"
+import { autoRouterModelId } from "@openwork/types/den/auto-router"
 import { cursorModelName } from "@openwork/types/den/gateway-cursor"
 import type { GatewayAdmissionFacts, GatewayAdmissionPolicy } from "../src/admission.js"
 import type { GatewayCredential, GatewayDependencies, GatewayProvider } from "../src/gateway.js"
@@ -14,7 +15,7 @@ import type { GatewayRequestLogRow } from "../src/request-log.js"
 // env.ts validates at import. All lookups, request logs and upstream calls are local fixtures.
 process.env.DATABASE_URL ??= "mysql://fixture:fixture@127.0.0.1:1/fixture"
 process.env.DEN_DB_ENCRYPTION_KEY ??= "fixture-encryption-key-0000000000000000"
-const { createProviderCatalog } = await import("@openwork-ee/gateway-catalog")
+const { createProviderCatalog, createGatewayModelAlias } = await import("@openwork-ee/gateway-catalog")
 const { createMemoryReasoningStore, isJsonObject } = await import("@openwork-ee/gateway-protocols")
 const { gatewayAuth } = await import("../src/middleware/gateway-auth.js")
 const { gatewayPathPrefix, registerGatewayRoutes } = await import("../src/gateway.js")
@@ -229,4 +230,122 @@ test("client cancellation during admission stops the policy and never reads a cr
   assert.ok(cancelled)
   assert.equal(app.credentialReads, 0)
   assert.equal(app.sent.length, 0)
+})
+
+const modelRefusal = "openwork_gateway_model_denied"
+const alias = createGatewayModelAlias({ modelGroupId: groupId, credentialSetId: setId, gatewayProviderModelId: row.model.id })
+const listings = [`${gatewayPathPrefix}/${gatewayProviderId}/models`, "/api/v1/models", "/api/v1/cursor/models",
+  "/api/v1/claude-code/v1/models", "/api/v1/codex/models"]
+
+test("the same model restriction governs five listings, the raw model, a previously copied alias and translated calls", async () => {
+  let allowed = true
+  const facts: unknown[] = []
+  const app = router({
+    modelAccessPolicies: [{ id: "model", version: 1, evaluate(input) {
+      facts.push(input)
+      return allowed ? "pass" : "deny"
+    } }],
+  })
+  for (const path of listings) {
+    const response = await app.api.request(path, { headers })
+    assert.equal(response.status, 200)
+    const body = await response.json()
+    assert.equal((body.data ?? body.models).length, 1, path)
+  }
+  allowed = false
+  for (const path of listings) {
+    const response = await app.api.request(path, { headers })
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get("cache-control"), "no-store")
+    const body = await response.json()
+    assert.deepEqual(body.data ?? body.models, [], path)
+  }
+  for (const route of [direct, { ...direct, model: alias }, translated]) {
+    await expectError(await app.send(route), 403, modelRefusal)
+  }
+  assert.equal(app.credentialReads, 0)
+  assert.equal(app.sent.length, 0)
+  assert.deepEqual(app.logs.map(log => log.error_code), Array(3).fill(modelRefusal))
+  for (const entry of facts) {
+    assert.ok(Object.isFrozen(entry))
+    assert.deepEqual(entry, { organizationId, orgMembershipId, gatewayProviderId, keySource: "api_key", modelId })
+  }
+  allowed = true
+  assert.equal((await app.send({ ...direct, model: alias })).status, 200)
+  assert.equal(app.sent.length, 1)
+})
+
+test("a blocked model cannot populate a Smart router or send a prompt to its classifier", async () => {
+  const smart = { id: createDenTypeId("autoRouter"), name: "Writing",
+    models: [{ id: "one", providerId: gatewayProviderId, modelId, tasks: ["Writing"] }] }
+  let classifications = 0
+  const app = router({
+    autoRouterRoutingConfigured: true,
+    loadMemberAutoRouters: async () => [smart],
+    loadAutoRouterConfig: async () => smart,
+    askJev: async () => { classifications++; return { tasks: new Map(), thinking: null, model: null } },
+    modelAccessPolicies: [{ version: 1, id: "hidden", evaluate: () => "ask" }],
+  })
+  const listed = await app.api.request("/api/v1/models", { headers })
+  assert.deepEqual((await listed.json()).data, [])
+  const response = await app.send({ path: "/api/v1/chat/completions", model: autoRouterModelId(smart.id) })
+  assert.equal(response.status, 403)
+  assert.equal(classifications, 0)
+  assert.equal(app.credentialReads, 0)
+  assert.equal(app.sent.length, 0)
+})
+
+test("late model changes stop the first dispatch or the output-cap retry even without an admission rule", async () => {
+  for (const stopAt of [2, 3]) {
+    let calls = 0
+    const app = router({
+      modelAccessPolicies: [{ id: "closed", version: 1, evaluate: () => ++calls >= stopAt ? "deny" : "pass" }],
+    })
+    await expectError(await app.send(direct, { max_tokens: 32_000 }), 403, modelRefusal)
+    assert.equal(app.sent.length, stopAt - 2)
+    assert.deepEqual(app.logs.map(log => log.error_code), [modelRefusal])
+  }
+})
+
+test("model decisions are scoped, de-duplicate grants, and fail closed on errors or stale access", async () => {
+  const other = { ...row, model: { ...row.model, id: createDenTypeId("inferenceProviderModel"), model_id: "other", name: "Other" } }
+  const seen: string[] = []
+  const app = router({
+    loadMemberGatewayAccess: async () => [row, other, row],
+    modelAccessPolicies: [{ version: 1, id: "subset", evaluate: facts => {
+      seen.push(facts.modelId)
+      if (facts.modelId === modelId) throw new Error("private-error")
+      return "pass"
+    } }],
+  })
+  const result = await app.api.request("/api/v1/models", { headers })
+  const models = (await result.json()).data
+  assert.equal(models.length, 1)
+  assert.equal(models[0].openwork.upstream_model_id, "other")
+  assert.deepEqual(seen, [modelId, "other"])
+  await expectError(await app.send(), 403, modelRefusal)
+  const revoked = router({
+    loadGatewayAccess: async (_, consistency) => consistency === "primary" ? [] : [row],
+    modelAccessPolicies: [{ version: 1, id: "observe", evaluate: () => "pass" }],
+  })
+  await expectError(await revoked.send(), 403, "gateway_selection_revoked")
+  assert.equal(revoked.sent.length, 0)
+})
+
+test("one catalog deadline cancels outstanding decisions and never publishes a partial list", async () => {
+  const other = { ...row, model: { ...row.model, id: createDenTypeId("inferenceProviderModel"), model_id: "slow" } }
+  let aborted = false
+  const app = router({
+    loadMemberGatewayAccess: async () => [row, other],
+    modelAccessPolicies: [{ version: 1, id: "slow", evaluate: (facts, signal) => {
+      if (facts.modelId === modelId) return "pass"
+      return new Promise<"pass">(resolve => {
+        signal.addEventListener("abort", () => { aborted = true; resolve("pass") }, { once: true })
+      })
+    } }],
+  })
+  const listed = await app.api.request("/api/v1/models", { headers })
+  assert.equal(aborted, true)
+  assert.deepEqual((await listed.json()).data, [])
+  assert.equal(app.credentialReads, 0)
 })

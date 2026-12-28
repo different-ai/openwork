@@ -2,6 +2,7 @@ import { GATEWAY_EARLY_BUDGET_HEADER, PROVIDER_BUDGET_ERROR_CODE, PROVIDER_BUDGE
 import { applyFederatedAttribution } from "./credentials/federated-attribution.js"
 import { requestOutcome } from "./request-outcome.js"
 import { createGatewayAdmission, type GatewayAdmissionPolicy } from "./admission.js"
+import { createGatewayModelAccess, type GatewayModelPolicy } from "./model-access.js"
 import installed from "./mods/installed.js"
 import { isDeepStrictEqual } from "node:util"
 import { normalizeBedrockGuardrailResponse } from "@openwork-ee/gateway-protocols"
@@ -88,6 +89,7 @@ export type GatewayDependencies = {
   priceBindings?: readonly GatewayPriceBinding[]
   chatCodecs?: readonly GatewayChatCodec[]
   transcriptions?: readonly GatewayTranscription[]
+  modelAccessPolicies?: readonly GatewayModelPolicy[]
   modelProgramGrants: ReadonlySet<string>
   modelProgramPublicKey?: string
   bedrockGuardrailsEnabled: (organizationId: string) => Promise<boolean>
@@ -937,6 +939,12 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     relayKeepaliveMs: input.relayKeepaliveMs,
   }
   const admission = createGatewayAdmission(installed.get("gateway.admission", input.admissionPolicies))
+  const modelAccess = createGatewayModelAccess(installed.get("gateway.modelAccess", input.modelAccessPolicies))
+
+  async function visibleModels(c: Context<GatewayEnv>, identity: GatewayContext) {
+    const rows = await dependencies.loadMemberGatewayAccess(identity)
+    return modelAccess ? modelAccess.visible(identity, rows, c.req.raw.signal) : rows
+  }
 
   async function handleGatewayRequest(c: Context<GatewayEnv>, target?: ModelRouteTarget) {
     const identity = c.get("inference")
@@ -979,7 +987,9 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         return gatewayError(403, "invalid_gateway_selection", "The selected grant is not currently authorized.")
       }
       c.header("cache-control", "no-store")
-      return c.json({ object: "list", data: accessibleGatewayModels(grantId === undefined ? accessRows : accessRows.filter((row) => row.grant.id === grantId), provider.provider_id) })
+      const rows = grantId === undefined ? accessRows : accessRows.filter(row => row.grant.id === grantId)
+      const visible = modelAccess ? await modelAccess.visible(identity, rows, request.signal) : rows
+      return c.json({ object: "list", data: accessibleGatewayModels(visible, provider.provider_id) })
     }
     const resolved = resolveUpstream(provider, catalog, rest, target?.search ?? requestUrl.search)
     const attribution = requestOutcome(c.req.raw)
@@ -1205,6 +1215,20 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       )
     }
 
+    const checkModel = modelAccess && (async (signal: AbortSignal, initial: boolean) => {
+      const permitted = await modelAccess.permits(identity, provider.id, selection.upstreamModel, signal)
+      if (signal.aborted) return cancelBeforeDispatch()
+      if (permitted) return null
+      if (initial) startRecorder({ protocol: resolved.protocol, url: prepared.url, requestedModel: prepared.requestedModel, stream: prepared.stream })
+      const code = "openwork_gateway_model_denied"
+      const response = gatewayError(403, code, "Your organization's Gateway policy blocked this model.", { source: "openwork_gateway" })
+      response.headers.set("x-openwork-error-code", code)
+      return reject(response, code, "Model access denied")
+    })
+    if (checkModel) {
+      const refusal = await checkModel(request.signal, true)
+      if (refusal) return refusal
+    }
     const checkAdmission = admission && (async (signal: AbortSignal, retry: boolean) => {
       const refusal = await admission({
         organizationId: identity.organizationId,
@@ -1404,14 +1428,18 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     if (request.signal.aborted) return cancelBeforeDispatch()
 
     const boundModel = !!(requestPricing?.operatorRevision || codec || transcription)
-    const recheckAccess = async () => {
-      if (entraMode || boundModel) {
+    const recheckAccess = async (signal: AbortSignal) => {
+      if (checkModel) {
+        const refusal = await checkModel(signal, false)
+        if (refusal) return refusal
+      }
+      if (entraMode || modelAccess || boundModel) {
         const currentProvider = await dependencies.loadGatewayProvider({ inferenceProviderId, organizationId: identity.organizationId, consistency: "primary" })
         if (!currentProvider || !isDeepStrictEqual(provider, currentProvider)) {
           return reject(gatewayError(503, "provider_configuration_changed", "The inference provider changed before dispatch. Retry the same selection."), "credential_changed", "Gateway provider changed")
         }
       }
-      const fresh = profile || boundModel ? "primary" : consistency
+      const fresh = profile || modelAccess || boundModel ? "primary" : consistency
       const currentSelection = selectGatewayGrant(await dependencies.loadGatewayAccess(scope, fresh), prepared.requestedModel, selection.row.grant.id)
       if (currentSelection.kind !== "selected" || !sameGatewaySelection(selection, currentSelection.selection)
         || (boundModel && !isDeepStrictEqual(selection.row.model?.model_config, currentSelection.selection.row.model?.model_config))) {
@@ -1422,7 +1450,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       }
       return null
     }
-    const accessError = await recheckAccess()
+    const accessError = await recheckAccess(request.signal)
     if (accessError) return accessError
     if (clip) prepared.body = clip.body
     if (codec) {
@@ -1455,8 +1483,8 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
           }
           const rejection = rejectedOutputCap(upstream.status, new TextDecoder().decode(refusal), requestedCap)
           if (rejection && relaxOutputCap(prepared.json, resolved.protocol, rejection.limit)) {
-            if (checkAdmission || requestPricing?.operatorRevision) {
-              const denied = await checkAdmission?.(lifetime.signal, true) ?? await recheckAccess()
+            if (checkAdmission || checkModel || requestPricing?.operatorRevision) {
+              const denied = await checkAdmission?.(lifetime.signal, true) ?? await recheckAccess(lifetime.signal)
               if (denied) {
                 lifetime.dispose()
                 return denied
@@ -1720,7 +1748,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     return {
       fundedAccess: () => input.fundedModelGuard?.(identity, { kind: "managed" }),
       loadConfig: dependencies.loadAutoRouterConfig,
-      loadMemberGatewayAccess: dependencies.loadMemberGatewayAccess,
+      loadMemberGatewayAccess: () => visibleModels(c, identity),
       catalog: dependencies.catalog,
       resolveTranslator,
       askJev: dependencies.askJev,
@@ -1756,7 +1784,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
   }
 
   async function toolModels(c: Context<GatewayEnv>, identity: GatewayContext) {
-    const rows = await dependencies.loadMemberGatewayAccess(identity)
+    const rows = await visibleModels(c, identity)
     const models = cursorModels(rows, dependencies.catalog, resolveTranslator)
     const routers = await smartToolRouters(identity, rows, dependencies.catalog, smartTools(c, identity))
     return { models, routers }
@@ -1766,7 +1794,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     const identity = c.get("inference")
     if (identity.kind !== "gateway") return next()
     c.header("cache-control", "no-store")
-    const rows = await dependencies.loadMemberGatewayAccess(identity)
+    const rows = await visibleModels(c, identity)
     const routers = identity.keySource === "api_key" ? await smartToolRouters(identity, rows, dependencies.catalog, smartTools(c, identity)) : []
     return c.json(listGatewayModels(rows, routers))
   })

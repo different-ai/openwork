@@ -14,7 +14,7 @@ Review it as application code before building or starting a development server.
 | --- | --- | --- |
 | Server | `apps/server/src/mods` | `server.extensionAction`, `extensions.call`, `attachments.add`, `workspace.request`, `server.request`, `server.approval`, `computer.executor`, `sandbox.provider`, `session.harness`, `models.image`, [`models.transcribe`](extension-transcription.md) |
 | Desktop | `apps/app/src/react-app/kernel/mods` | `desktop.view`, `desktop.dictation`, `desktop.command`, `desktop.permission` |
-| Gateway | `ee/apps/gateway/src/mods` | `gateway.admission`, `gateway.managedAdmission`, `gateway.translator`, `gateway.price`, `gateway.chatCodec`, `gateway.transcription` |
+| Gateway | `ee/apps/gateway/src/mods` | `gateway.admission`, `gateway.managedAdmission`, `gateway.translator`, `gateway.price`, `gateway.chatCodec`, `gateway.transcription`, [`gateway.modelAccess`](../ee/apps/gateway/README.md#restrict-listed-models-and-their-use) |
 | Den API | `ee/apps/den-api/src/mods` | `tool.permission` |
 
 Use `pnpm extensions points` for the types and examples in this checkout.
