@@ -1,0 +1,11 @@
+import { defineExtension } from "./kit.js";
+import { gatewayDictation } from "../gateway-dictation";
+
+export default defineExtension({
+  id: "short-audio", version: 1,
+  contributes: {
+    "desktop.dictation": [{
+      version: 1, key: "short-audio", selected: true, value: gatewayDictation(),
+    }],
+  },
+});

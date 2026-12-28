@@ -47,6 +47,27 @@ test("a multi-host recipe changes both import lists and can be disabled without 
   assert.equal(catalog(root).installed[0].modified, true);
 });
 
+test("one source review pairs desktop recording with the same server and Gateway quote", t => {
+  const { root, run } = checkout(t);
+  const id = "short-audio";
+  const request = { id, revision: 1 };
+  const selection = () => points({ query: id }, root).points;
+  assert.deepEqual(selection().map(p => p.id), ["desktop.dictation", "models.transcribe", "gateway.transcription"]);
+  const { review } = preview(request, root);
+  const receipt = apply(request, review, root);
+  assert.deepEqual(receipt.rebuild, ["desktop", "server", "gateway"]);
+  assert.ok(selection().every(p => p.installed[0].enabled));
+  const source = inspect({ id }, root);
+  const edited = { id, source: { ...source, server: source.server.replace("20_000", "10_000") } };
+  const stale = preview(edited, root);
+  edited.source.gateway = source.gateway.replace("20_000", "10_000");
+  assert.throws(() => apply(edited, stale.review, root), /preview/);
+  run(edited);
+  run({ id, enabled: false });
+  assert.ok(selection().every(p => !p.installed[0].enabled));
+  assert.deepEqual(inspect({ id }, root), edited.source);
+});
+
 test("upgrading and rolling back preserve local edits; conflicts cannot be applied", t => {
   const { root, run } = checkout(t);
   const id = "reading-time";

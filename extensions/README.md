@@ -59,6 +59,20 @@ that rule. Other transfer paths such as shell commands are separate.
 | `no-retry` | 1 | Refuse automatic output cap retries on provider Gateway routes. |
 | `provider-only` | 1 | Deny managed OpenWork Models chat on `POST /api/v1/chat/completions` for all organizations on this Gateway. Provider grants still apply on the provider routes. This rule does not cover anonymous or Free requests, listings or connection tests. |
 | `confirm-writes` | 1 | Ask on Den tool calls without a read-only hint or with a destructive hint. Hints cannot establish that a tool is safe. |
+| `short-audio` | 1 | [Dictate into a draft](../docs/extension-transcription.md) with a separate desktop decision for each upload. Configure the placeholder targets before rebuilding. |
+
+### Configure a recording target
+
+Review and apply `short-audio` revision 1 with watchers stopped. It selects
+the desktop microphone adapter and copies two target definitions. The example
+IDs and origins are placeholders. In `apps/server/src/mods/mod-short-audio.ts`
+and `ee/apps/gateway/src/mods/mod-short-audio.ts` set the same organization,
+saved custom provider, dedicated model, revision and fixed fee in micro-USD.
+Set the three origins in the server copy. Keep credentials in the saved provider.
+Check the member's grant and rebuild the Gateway, server and desktop.
+The example fee is $0.02 per clip. The desktop sends words to the draft only
+after the person approves sending the audio and the Gateway confirms the fee.
+Disable `short-audio` and rebuild all three to return to system dictation.
 
 ## Edit, upgrade and undo
 
