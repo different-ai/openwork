@@ -149,7 +149,7 @@ whose tasks score highest in total answers, at the thinking level Jev scores
 
 | Variable | Default |
 | --- | --- |
-| `TYPESAFE_API_KEY` | Unset: Smart is off (Den reports it and refuses to save routers) |
+| `TYPESAFE_API_KEY` | Unset: the default classifier is off. Den reports it and refuses to save routers. Existing routers can use a local selector. |
 | `TYPESAFE_BASE_URL` | `https://api.typesafe.ai` |
 | `AUTO_ROUTER_JEV_MODEL` | `jev-latest` |
 | `AUTO_ROUTER_JEV_TIMEOUT_MS` | `4000` (200-30000) |
@@ -163,8 +163,54 @@ router that applies to the key's member and has a model they can use, as
 `openwork/smart-<router name slug>-<last 4 of the aur_ id>` (resolved like model
 names; a thinking level or `[1m]` on it is ignored), and run a request naming
 one through the same handler, with the request read as Chat Completions and the
-answer written back in the tool's protocol (`src/smart-tools.ts`). Nothing is
-listed without a TypeSafe key or while the feature is off.
+answer written back in the tool's protocol (`src/smart-tools.ts`). Without a
+TypeSafe key, only routers with a local selector are eligible.
+
+### Choose a Smart route locally
+
+To route short requests to a smaller model, add a module next to
+`src/mods/kit.ts` and include it in `src/mods/installed.ts`. Replace the two
+example IDs with an organization and one of its existing, assigned routers.
+Set the model IDs to the upstream names in that router, then restart Gateway.
+
+```ts
+import { defineExtension } from "./kit.js"
+
+export default defineExtension({
+  id: "local-smart", version: 1,
+  contributes: {
+    "gateway.smartSelector": [{
+      version: 1, revision: "size-1",
+      organizationId: "org_00000000000000000000000001",
+      routerId: "aur_00000000000000000000000002",
+      select({ candidates, promptLength, hasTools }) {
+        const model = !hasTools && promptLength < 800 ? "small-model" : "large-model"
+        return candidates.find(entry => entry.modelId === model)?.routeId ?? null
+      },
+    }],
+  },
+})
+```
+
+The selector receives frozen route, provider and model IDs, `stream`,
+`hasTools` and the last user text length in UTF-16 code units. It receives
+an abort signal as its second argument. It gets no prompt, history, task
+descriptions, credentials or headers. The selected model still receives the
+normal translated request. The host sets the thinking level to `default`.
+
+Return one eligible route ID within one second. An unknown route, missing
+decision, exception or timeout stops the request. A matching selector never
+falls back to the classifier or first model. An explicit
+`autoRouterRoutingConfigured: false` disables both. The global status endpoint
+still describes the default classifier. A binding does not create a router,
+assign people or enable router editing in Den.
+
+Gateway checks the router assignment on the primary database before choosing,
+before reading credentials, before dispatch and on retries. Provider grants,
+model policy, admission and accounting still apply. A successful response
+pins the turn in the reasoning store. A continuation needs that same choice,
+selector revision and eligible route list. Change the revision when editing
+the selector. A missing or stale choice requires a new turn.
 
 ### Provider translators
 

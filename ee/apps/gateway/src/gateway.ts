@@ -54,6 +54,7 @@ import { createGatewayTranslatorRegistry, handleAutoRequest, type AutoRouterDepe
 import { smartToolRouters, type SmartToolDependencies } from "./smart-tools.js"
 import { createJevClient, type AskJev } from "./auto-router/jev.js"
 import { createDbReasoningStore } from "./auto-router/reasoning-store.js"
+import { createSmartSelectors, type SmartSelector } from "./auto-router/selector.js"
 import { cursorApiPaths, cursorModels, cursorModelsPath, cursorPathPrefix, handleCursorChat, listCursorModels, type CursorApi, type CursorDependencies } from "./cursor.js"
 import { codexModelsPath, codexPathPrefix, codexResponsesPath, handleCodexResponses, listCodexModels } from "./codex.js"
 import { claudeCodeCountTokens, claudeCodeCountTokensPath, claudeCodeError, claudeCodeMessagesPath, claudeCodeModelsPath, claudeCodePathPrefix, handleClaudeCodeMessages, listClaudeCodeModels } from "./claude-code.js"
@@ -90,6 +91,7 @@ export type GatewayDependencies = {
   chatCodecs?: readonly GatewayChatCodec[]
   transcriptions?: readonly GatewayTranscription[]
   modelAccessPolicies?: readonly GatewayModelPolicy[]
+  smartSelectors?: readonly SmartSelector[]
   modelProgramGrants: ReadonlySet<string>
   modelProgramPublicKey?: string
   bedrockGuardrailsEnabled: (organizationId: string) => Promise<boolean>
@@ -824,6 +826,7 @@ export const gatewayModelEndpoints = {
 } as const satisfies Record<string, { rest: string; protocol: GatewayRequestProtocol }>
 
 type ModelRouteTarget = {
+  checkSmartRoute?: (modelId: string | null) => Promise<boolean>
   inferenceProviderId: string
   family?: ProtocolFamily
   request: Request
@@ -940,6 +943,8 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
   }
   const admission = createGatewayAdmission(installed.get("gateway.admission", input.admissionPolicies))
   const modelAccess = createGatewayModelAccess(installed.get("gateway.modelAccess", input.modelAccessPolicies))
+  const selectors = createSmartSelectors(installed.get("gateway.smartSelector", input.smartSelectors))
+  const selectorFor = (identity: GatewayContext) => input.autoRouterRoutingConfigured === false ? undefined : selectors(identity.organizationId)
 
   async function visibleModels(c: Context<GatewayEnv>, identity: GatewayContext) {
     const rows = await dependencies.loadMemberGatewayAccess(identity)
@@ -978,7 +983,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     const audio = !target && route === transcriptionRoute
     const rest = audio ? transcriptionPath : route
     const scope = { ...identity, gatewayProviderId: provider.id }
-    const consistency = entraMode ? "primary" : undefined
+    const consistency = entraMode || target?.checkSmartRoute ? "primary" : undefined
     const accessRows = await dependencies.loadGatewayAccess(scope, consistency)
     if (method === "GET" && /^(?:v1(?:beta|alpha)?\/)?models\/?$/.test(rest)) {
       if (!accessRows.length) return gatewayError(403, "provider_access_denied", "No current Gateway access grants.")
@@ -1266,6 +1271,15 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       startRecorder({ protocol: resolved.protocol, url: prepared.url, requestedModel: prepared.requestedModel, stream: prepared.stream })
       return reject(gatewayError(400, "chat_codec_unsupported", "This adapter requires a priced custom model and a non-streaming chat request."), "chat_codec_unsupported", "Unsupported chat adapter selection")
     }
+    const checkSmart = target?.checkSmartRoute && (async (initial: boolean) => {
+      if (await target.checkSmartRoute?.(selection.upstreamModel)) return null
+      if (initial) startRecorder({ protocol: resolved.protocol, url: prepared.url, requestedModel: prepared.requestedModel, stream: prepared.stream })
+      return reject(gatewayError(403, "smart_route_revoked", "This Smart route is no longer available."), "smart_route_revoked", "Smart route revoked")
+    })
+    if (checkSmart) {
+      const refusal = await checkSmart(true)
+      if (refusal) return refusal
+    }
     const credential = await resolveUpstreamCredential({
       provider,
       vertexAiScope,
@@ -1433,7 +1447,11 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
         const refusal = await checkModel(signal, false)
         if (refusal) return refusal
       }
-      if (entraMode || modelAccess || boundModel) {
+      if (checkSmart) {
+        const refusal = await checkSmart(false)
+        if (refusal) return refusal
+      }
+      if (entraMode || modelAccess || boundModel || checkSmart) {
         const currentProvider = await dependencies.loadGatewayProvider({ inferenceProviderId, organizationId: identity.organizationId, consistency: "primary" })
         if (!currentProvider || !isDeepStrictEqual(provider, currentProvider)) {
           return reject(gatewayError(503, "provider_configuration_changed", "The inference provider changed before dispatch. Retry the same selection."), "credential_changed", "Gateway provider changed")
@@ -1483,7 +1501,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
           }
           const rejection = rejectedOutputCap(upstream.status, new TextDecoder().decode(refusal), requestedCap)
           if (rejection && relaxOutputCap(prepared.json, resolved.protocol, rejection.limit)) {
-            if (checkAdmission || checkModel || requestPricing?.operatorRevision) {
+            if (checkAdmission || checkModel || checkSmart || requestPricing?.operatorRevision) {
               const denied = await checkAdmission?.(lifetime.signal, true) ?? await recheckAccess(lifetime.signal)
               if (denied) {
                 lifetime.dispose()
@@ -1748,6 +1766,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
     return {
       fundedAccess: () => input.fundedModelGuard?.(identity, { kind: "managed" }),
       loadConfig: dependencies.loadAutoRouterConfig,
+      resolveSelector: selectorFor(identity),
       loadMemberGatewayAccess: () => visibleModels(c, identity),
       catalog: dependencies.catalog,
       resolveTranslator,
@@ -1764,10 +1783,13 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
   }
 
   function smartTools(c: Context<GatewayEnv>, identity: GatewayContext): SmartToolDependencies {
+    const select = selectorFor(identity)
     return {
-      routingConfigured: dependencies.autoRouterRoutingConfigured,
+      routingConfigured: dependencies.autoRouterRoutingConfigured || Boolean(select),
       resolveTranslator,
-      loadMemberAutoRouters: dependencies.loadMemberAutoRouters,
+      loadMemberAutoRouters: select && !dependencies.autoRouterRoutingConfigured
+        ? async scope => (await dependencies.loadMemberAutoRouters(scope)).filter(router => select(router.id))
+        : dependencies.loadMemberAutoRouters,
       route: ({ request, body, routerId }) => handleAutoRequest({ request, body, routerId, identity, dependencies: autoDependencies(c, identity) }),
     }
   }

@@ -5,7 +5,8 @@ import { createGatewayBearerKey } from "@openwork-ee/utils/gateway-bearer-key"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { GATEWAY_GRANT_HEADER } from "@openwork/types/den/gateway"
 import { autoRouterModelId } from "@openwork/types/den/auto-router"
-import { cursorModelName } from "@openwork/types/den/gateway-cursor"
+import { cursorModelName, smartRouterToolName } from "@openwork/types/den/gateway-cursor"
+import type { SmartSelector } from "../src/auto-router/selector.js"
 import type { GatewayAdmissionFacts, GatewayAdmissionPolicy } from "../src/admission.js"
 import type { GatewayCredential, GatewayDependencies, GatewayProvider } from "../src/gateway.js"
 import type { OrgContextEnv } from "../src/middleware/org-context.js"
@@ -13,6 +14,7 @@ import type { GatewayMemberAccessRow } from "../src/provider-access.js"
 import type { GatewayRequestLogRow } from "../src/request-log.js"
 
 // env.ts validates at import. All lookups, request logs and upstream calls are local fixtures.
+delete process.env.TYPESAFE_API_KEY
 process.env.DATABASE_URL ??= "mysql://fixture:fixture@127.0.0.1:1/fixture"
 process.env.DEN_DB_ENCRYPTION_KEY ??= "fixture-encryption-key-0000000000000000"
 const { createProviderCatalog, createGatewayModelAlias } = await import("@openwork-ee/gateway-catalog")
@@ -56,8 +58,9 @@ function router(options: Partial<GatewayDependencies> = {}) {
   const sent: Request[] = []
   const logs: GatewayRequestLogRow[] = []
   let credentialReads = 0
+  const gatewayKeyId = createDenTypeId("gatewayApiKey")
   api.use("*", gatewayAuth({ findActiveGatewayKey: async () => ({
-    source: "api_key", id: createDenTypeId("gatewayApiKey"), organization_id: organizationId, org_membership_id: orgMembershipId, lastUsedAt: null,
+    source: "api_key", id: gatewayKeyId, organization_id: organizationId, org_membership_id: orgMembershipId, lastUsedAt: null,
   }) }))
   registerGatewayRoutes(api, {
     loadGatewayProvider: async () => provider,
@@ -348,4 +351,117 @@ test("one catalog deadline cancels outstanding decisions and never publishes a p
   assert.equal(aborted, true)
   assert.deepEqual((await listed.json()).data, [])
   assert.equal(app.credentialReads, 0)
+})
+
+const localRouter = { id: createDenTypeId("autoRouter"), name: "Writing",
+  models: [{ id: "standard", providerId: gatewayProviderId, modelId, tasks: ["private-topic"] },
+    { id: "small", providerId: gatewayProviderId, modelId: "small-model", tasks: [] }] }
+const small = { ...row, model: { ...row.model, id: createDenTypeId("inferenceProviderModel"), model_id: "small-model", name: "Small" } }
+const smartRequest = { path: "/api/v1/chat/completions", model: autoRouterModelId(localRouter.id) }
+const localSelector: SmartSelector = { version: 1, organizationId, routerId: localRouter.id, revision: "one", select: () => "small" }
+function localApp(select: SmartSelector["select"], options: Partial<GatewayDependencies> = {}) {
+  let classified = 0
+  const app = router({
+    autoRouterRoutingConfigured: true,
+    smartSelectors: [{ ...localSelector, select }],
+    loadMemberAutoRouters: async () => [localRouter],
+    loadAutoRouterConfig: async () => localRouter,
+    loadMemberGatewayAccess: async () => [row, small],
+    loadGatewayAccess: async () => [row, small],
+    askJev: async () => { classified++; return null },
+    ...options,
+  })
+  return { ...app, reads: () => app.credentialReads, classifications: () => classified }
+}
+
+test("local Smart selects an authorized non-first model and pins tool continuations without prompt or classifier access", async () => {
+  const seen: Parameters<SmartSelector["select"]>[0][] = []
+  const app = localApp(facts => { seen.push(facts); return "small" })
+  const first = await app.send(smartRequest, { tools: [{ type: "function", function: { name: "private-tool" } }] })
+  assert.equal(first.status, 200)
+  assert.equal(first.headers.get("x-openwork-auto-reason"), "extension")
+  assert.equal(first.headers.get("x-openwork-auto-model"), "small-model")
+  const continued = await app.send(smartRequest, { messages: [{ role: "user", content: "private-prompt" }, { role: "assistant", content: "partial" }] })
+  assert.equal(continued.status, 200)
+  assert.equal(continued.headers.get("x-openwork-auto-reason"), "turn")
+  assert.equal(app.classifications(), 0)
+  assert.deepEqual(seen, [{ promptLength: 14, hasTools: true, stream: false, candidates: [
+    { routeId: "standard", inferenceProviderId: gatewayProviderId, modelId },
+    { routeId: "small", inferenceProviderId: gatewayProviderId, modelId: "small-model" },
+  ] }])
+  assert.ok(seen.every(facts => Object.isFrozen(facts) && Object.isFrozen(facts.candidates) && facts.candidates.every(Object.isFrozen)))
+  assert.equal(app.sent.length, 2)
+  for (const sent of app.sent) {
+    assert.equal((await sent.json()).model, "small-model")
+    assert.equal(sent.headers.get("x-api-key"), credential.secret)
+  }
+})
+
+test("only the bound existing Smart router can run without a default classifier; explicit disable and unrelated organizations stay off", async () => {
+  const other = { ...localRouter, name: "Elsewhere", id: createDenTypeId("autoRouter") }
+  const name = smartRouterToolName({ routerName: localRouter.name, routerId: localRouter.id })
+  const paths = ["/api/v1/models", "/api/v1/cursor/models", "/api/v1/claude-code/v1/models", "/api/v1/codex/models"]
+  for (const mode of ["matched", "disabled", "foreign"]) {
+    const app = localApp(localSelector.select, {
+      autoRouterRoutingConfigured: mode === "disabled" ? false : undefined,
+      loadMemberAutoRouters: async () => [localRouter, other],
+      smartSelectors: [{ ...localSelector, organizationId: mode === "foreign" ? createDenTypeId("organization") : organizationId }],
+    })
+    for (const path of paths) {
+      const body = await (await app.api.request(path, { headers })).text()
+      assert.equal(body.includes(path === paths[0] ? smartRequest.model : name), mode === "matched", path)
+      assert.equal(body.includes("Elsewhere"), false)
+      assert.equal(body.includes(smartRouterToolName({ routerName: other.name, routerId: other.id })), false)
+    }
+    assert.equal((await app.send(smartRequest)).status, mode === "matched" ? 200 : 404)
+    assert.equal((await app.send({ ...translated, model: name })).status, mode === "matched" ? 200 : 404)
+    assert.equal((await app.send({ ...smartRequest, model: autoRouterModelId(other.id) })).status, 404)
+    assert.equal(app.sent.length, mode === "matched" ? 2 : 0)
+    assert.equal(app.classifications(), 0)
+  }
+})
+
+test("invalid, failed, timed out or cancelled Smart selectors never fall through to Jev or a provider", async () => {
+  let expired = false
+  const stop = new AbortController()
+  const choices: SmartSelector["select"][] = [() => "unknown", () => null, () => { throw new Error("private-error") },
+    (_, signal) => new Promise(resolve => signal.addEventListener("abort", () => { expired = true; resolve("standard") })),
+    () => { stop.abort(); return "small" }]
+  for (const select of choices) {
+    const app = localApp(select)
+    const res = await app.send(smartRequest, {}, { signal: stop.signal })
+    await expectError(res, 503, "auto_router_no_decision")
+    assert.equal(app.classifications(), 0)
+    assert.equal(app.reads(), 0)
+    assert.equal(app.sent.length, 0)
+  }
+  assert.equal(expired, true)
+  assert.throws(() => router({ smartSelectors: [localSelector, localSelector] }), /Duplicate/)
+  assert.throws(() => router({ smartSelectors: [{ ...localSelector, revision: "" }] }), /Invalid/)
+})
+
+test("Smart selectors cannot restore a hidden model, switch a continuation or route after assignment revocation", async () => {
+  const visible: string[] = []
+  const blocked = localApp(({ candidates }) => { visible.push(...candidates.map(c => c.routeId)); return "small" }, {
+    modelAccessPolicies: [{ version: 1, id: "no-small", evaluate: f => f.modelId === "small-model" ? "deny" : "pass" }],
+  })
+  await expectError(await blocked.send(smartRequest), 503, "auto_router_no_decision")
+  assert.deepEqual(visible, ["standard"])
+  assert.equal(blocked.reads(), 0)
+  const missing = localApp(localSelector.select)
+  await expectError(await missing.send(smartRequest, { messages: [{ role: "assistant", content: "partial" }] }), 503, "auto_router_no_decision")
+  assert.equal(missing.sent.length, 0)
+  const denied = localApp(localSelector.select, { admissionPolicies: [policy(() => "deny")] })
+  assert.equal((await denied.send(smartRequest)).status, 403)
+  assert.equal(denied.reads(), 0)
+  for (const at of [2, 3, 4]) {
+    let checks = 0
+    const app = localApp(localSelector.select, { loadAutoRouterConfig: async input => {
+      assert.equal(input.consistency, "primary")
+      return ++checks < at ? localRouter : null
+    } })
+    assert.equal((await app.send(smartRequest, { max_tokens: 32_000 })).status, 403)
+    assert.equal(app.sent.length, at === 4 ? 1 : 0)
+    if (at === 2) assert.equal(app.reads(), 0)
+  }
 })

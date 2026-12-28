@@ -1,4 +1,4 @@
-import { and, asc, eq } from "@openwork-ee/den-db/drizzle"
+import { and, asc, eq, inArray, or } from "@openwork-ee/den-db/drizzle"
 import {
   AutoRouterAccessTable,
   AutoRouterModelTable,
@@ -22,7 +22,7 @@ export type AutoRouterConfig = { id: string; name: string; models: AutoRouterCon
 
 type StoredRouter = AutoRouterConfig & { assignment: AutoRouterAssignment }
 
-export type LoadAutoRouterConfig = (input: { organizationId: string; routerId: string; memberId: string }) => Promise<AutoRouterConfig | null>
+export type LoadAutoRouterConfig = (input: { organizationId: string; routerId: string; memberId: string; consistency?: "primary" }) => Promise<AutoRouterConfig | null>
 
 export type LoadMemberAutoRouters = (input: { organizationId: string; memberId: string }) => Promise<AutoRouterConfig[]>
 
@@ -87,7 +87,28 @@ async function cached<T>(cache: Map<string, { expires: number; value: T }>, key:
   return value
 }
 
-export const loadAutoRouterConfigFromDb: LoadAutoRouterConfig = async ({ organizationId, routerId, memberId }) => {
+async function currentRoutes(organizationId: string, routerId: string, memberId: string): Promise<AutoRouterConfig | null> {
+  if (!isDenTypeId("organization", organizationId) || !isDenTypeId("autoRouter", routerId) || !isDenTypeId("member", memberId)) return null
+  const db = (await import("../db.js")).db.$primary
+  const teams = db.select({ id: TeamMemberTable.teamId }).from(TeamMemberTable)
+    .innerJoin(TeamTable, eq(TeamTable.id, TeamMemberTable.teamId))
+    .where(and(eq(TeamMemberTable.orgMembershipId, memberId), eq(TeamTable.organizationId, organizationId)))
+  const access = AutoRouterAccessTable
+  const assigned = db.select({ id: access.autoRouterId }).from(access)
+    .where(and(eq(access.organizationId, organizationId), eq(access.autoRouterId, routerId),
+      or(eq(access.orgWide, true), eq(access.orgMembershipId, memberId), inArray(access.teamId, teams))))
+  const model = AutoRouterModelTable
+  const rows = await db.select({ name: AutoRouterTable.name, id: model.id, providerId: model.gatewayProviderId, modelId: model.modelId })
+    .from(AutoRouterTable).innerJoin(model, eq(model.autoRouterId, AutoRouterTable.id))
+    .where(and(eq(AutoRouterTable.organizationId, organizationId), eq(model.organizationId, organizationId),
+      eq(AutoRouterTable.id, routerId), inArray(AutoRouterTable.id, assigned)))
+    .orderBy(asc(model.position), asc(model.id))
+  if (!rows[0]) return null
+  return { id: routerId, name: rows[0].name, models: rows.map(({ id, providerId, modelId }) => ({ id, providerId, modelId, tasks: [] })) }
+}
+
+export const loadAutoRouterConfigFromDb: LoadAutoRouterConfig = async ({ organizationId, routerId, memberId, consistency }) => {
+  if (consistency === "primary") return currentRoutes(organizationId, routerId, memberId)
   const routers = await cached(routerCache, organizationId, () => readRouters(organizationId))
   const router = routers.find((entry) => entry.id === routerId)
   if (!router || router.models.length === 0) return null

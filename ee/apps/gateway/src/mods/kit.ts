@@ -5,6 +5,7 @@ import type { GatewayPriceBinding } from "../price-bindings.js"
 import type { GatewayChatCodec } from "../chat-codecs.js"
 import type { GatewayTranscription } from "../transcription.js"
 import type { GatewayModelPolicy } from "../model-access.js"
+import type { SmartSelector } from "../auto-router/selector.js"
 
 export const { defineExtension, compose } = createExtensionKit<{
   "gateway.admission": GatewayAdmissionPolicy
@@ -14,6 +15,7 @@ export const { defineExtension, compose } = createExtensionKit<{
   "gateway.chatCodec": GatewayChatCodec
   "gateway.transcription": GatewayTranscription
   "gateway.modelAccess": GatewayModelPolicy
+  "gateway.smartSelector": SmartSelector
 }>({
   "gateway.admission": "policy",
   "gateway.managedAdmission": "policy",
@@ -22,4 +24,5 @@ export const { defineExtension, compose } = createExtensionKit<{
   "gateway.chatCodec": "provider",
   "gateway.transcription": "provider",
   "gateway.modelAccess": "policy",
+  "gateway.smartSelector": "provider",
 })
