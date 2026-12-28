@@ -134,6 +134,7 @@ import { registerSandboxStatusRoutes } from "./routes/sandbox-status.js";
 import { runtimeDbPath } from "./runtime-db.js";
 import { registerFileRoutes } from "./routes/files.js";
 import { analyzeAttachment } from "./media-analysis.js";
+import { createTranscriptionService } from "./extensions/speech-service.js";
 import { registerOperationRoutes } from "./routes/operations.js";
 import { addRoute, matchRoute, type AuthMode, type RequestContext, type Route } from "./routes/registry.js";
 import { registerSessionGroupRoutes } from "./routes/session-groups.js";
@@ -795,6 +796,10 @@ export async function startServer(
   completeManagedEngineStartup: () => Promise<void>;
   setEngineForcePolicy: EngineV2Preview["setForcePolicy"];
 }> {
+  const targets = installed.get("models.transcribe", config.transcriptionTargets);
+  const speech = targets.length ? createTranscriptionService({
+    targets, confirm: config.confirmTranscription, currentSession: () => cloudProviderSync.currentSession(),
+  }) : undefined;
   const permissions = createServerPermissions(config, installed.ids.length ? {
     "attachments.add": installed.get("attachments.add", options.permissionPolicies?.["attachments.add"]),
     "workspace.request": installed.get("workspace.request", options.permissionPolicies?.["workspace.request"]),
@@ -901,6 +906,12 @@ export async function startServer(
     fileSendApprovals,
     permissions?.inbox,
   );
+  if (speech) {
+    addRoute(routes, "POST", "/experimental/models/transcribe", "host-token", async (ctx) => {
+      ensureWritable(config);
+      return speech.handle(ctx.request);
+    });
+  }
 
   const serverOptions: {
     hostname: string;
@@ -1329,6 +1340,7 @@ export async function startServer(
     },
     stop: async () => {
       stopped = true;
+      speech?.close();
       if (startupAuthRetryTimer) clearTimeout(startupAuthRetryTimer);
       let recoveryError: unknown;
       try { await taskRecovery?.stop(); } catch (error) { recoveryError = error; }

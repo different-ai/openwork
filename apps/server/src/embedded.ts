@@ -49,6 +49,8 @@ export type EmbeddedServerOptions = CliArgs & {
   opencodeCwd?: string;
   localManagedMcpVaultKey?: LocalManagedMcpVaultKeyProvider;
   driveFileApproval?: ServerConfig["driveFileApproval"];
+  transcriptionTargets?: ServerConfig["transcriptionTargets"];
+  confirmTranscription?: ServerConfig["confirmTranscription"];
   resumeInterruptedTasks?: boolean;
   anonymousInference?: ServerConfig["anonymousInference"];
   trustedDenOrigin?: string;
@@ -76,6 +78,8 @@ export async function startEmbeddedServer(options: EmbeddedServerOptions): Promi
   config.localManagedMcpVaultKey = options.localManagedMcpVaultKey;
   config.desktopWorkspaceMcpApps = options.desktopWorkspaceMcpApps;
   config.driveFileApproval = options.driveFileApproval;
+  config.transcriptionTargets = options.transcriptionTargets;
+  config.confirmTranscription = options.confirmTranscription;
   config.anonymousInference = options.anonymousInference;
   config.trustedDenOrigin = options.trustedDenOrigin;
   config.onDesktopUpdateModeAnswered = options.onDesktopUpdateModeAnswered;

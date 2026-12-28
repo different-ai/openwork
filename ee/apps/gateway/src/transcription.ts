@@ -1,13 +1,11 @@
 import { isDenTypeId } from "@openwork-ee/utils/typeid"
 import { createExtensionBindings } from "@openwork/types/extension-points"
+import { transcriptionDurationMs, transcriptionWavLimit } from "@openwork/types/den/media-capabilities"
 import { z } from "zod"
 import { isJsonContentType, readBoundedBody, responseTransformationError } from "./relay.js"
 
 export const transcriptionRoute = "extensions/v1/audio/transcriptions"
 export const transcriptionPath = "audio/transcriptions"
-const header = 44
-const rate = 16_000
-const audioLimit = rate * 2 * 30
 const binding = z.strictObject({
   version: z.literal(1),
   organizationId: z.string().refine(id => isDenTypeId("organization", id)),
@@ -37,25 +35,22 @@ export function createTranscriptions(items: readonly GatewayTranscription[]) {
 
 const envelope = z.strictObject({
   model: z.string(), language: z.string().regex(/^[a-z]{2}$/).optional(),
-  wavBase64: z.string().max(4 * Math.ceil((header + audioLimit) / 3)),
+  wavBase64: z.string().max(4 * Math.ceil(transcriptionWavLimit / 3)),
+  quote: binding.pick({ revision: true, priceMicroUsd: true }).extend({ upstreamOrigin: z.string() }).optional(),
 })
 
-export async function transcriptionForm(selection: GatewayTranscription, input: unknown) {
+export async function transcriptionForm(selection: GatewayTranscription, input: unknown, url: URL) {
   const parsed = envelope.safeParse(input)
   if (!parsed.success || parsed.data.model !== selection.modelId) return null
-  const { model, language, wavBase64 } = parsed.data
+  const { model, language, wavBase64, quote } = parsed.data
+  if (quote && (quote.revision !== selection.revision || quote.priceMicroUsd !== selection.priceMicroUsd || quote.upstreamOrigin !== url.origin)) return null
   const bytes = Buffer.from(wavBase64, "base64")
-  const size = bytes.length - header
-  if (size < 2 || size > audioLimit || size % 2 || bytes.toString("base64") !== wavBase64) return null
-  if (bytes.toString("latin1", 0, 4) !== "RIFF" || bytes.readUInt32LE(4) !== bytes.length - 8
-    || bytes.toString("latin1", 8, 16) !== "WAVEfmt " || bytes.readUInt32LE(16) !== 16
-    || bytes.readUInt16LE(20) !== 1 || bytes.readUInt16LE(22) !== 1 || bytes.readUInt32LE(24) !== rate
-    || bytes.readUInt32LE(28) !== rate * 2 || bytes.readUInt16LE(32) !== 2 || bytes.readUInt16LE(34) !== 16
-    || bytes.toString("latin1", 36, 40) !== "data" || bytes.readUInt32LE(40) !== size) return null
+  const samples = new Uint8Array(bytes)
+  if (!transcriptionDurationMs(samples) || bytes.toString("base64") !== wavBase64) return null
   const form = new FormData()
   form.set("model", model)
   if (language) form.set("language", language)
-  form.set("file", new Blob([new Uint8Array(bytes)], { type: "audio/wav" }), "clip.wav")
+  form.set("file", new Blob([samples], { type: "audio/wav" }), "clip.wav")
   const encoded = new Response(form)
   const contentType = encoded.headers.get("content-type")
   if (!contentType?.startsWith("multipart/form-data; boundary=")) return null

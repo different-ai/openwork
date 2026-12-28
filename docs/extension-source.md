@@ -7,9 +7,9 @@ Review it as application code before building or starting a development server.
 
 | Host | Source folder | Accepted contributions |
 | --- | --- | --- |
-| Server | `apps/server/src/mods` | `server.extensionAction`, `extensions.call`, `attachments.add`, `workspace.request`, `computer.executor` |
+| Server | `apps/server/src/mods` | `server.extensionAction`, `extensions.call`, `attachments.add`, `workspace.request`, `computer.executor`, [`models.transcribe`](extension-transcription.md) |
 | Desktop | `apps/app/src/react-app/kernel/mods` | `desktop.view`, `desktop.dictation` |
-| Gateway | `ee/apps/gateway/src/mods` | `gateway.admission`, `gateway.translator` |
+| Gateway | `ee/apps/gateway/src/mods` | `gateway.admission`, `gateway.translator`, `gateway.price`, `gateway.chatCodec`, `gateway.transcription` |
 | Den API | `ee/apps/den-api/src/mods` | `tool.permission` |
 
 ## A server action with a restriction

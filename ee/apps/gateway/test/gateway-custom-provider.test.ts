@@ -245,6 +245,27 @@ const audio: GatewayTranscription = {
 const input = { model: audio.modelId, wavBase64: makeWav().toString("base64"), language: "en" }
 const audioRoute = "extensions/v1/audio/transcriptions"
 
+test("a quoted clip requires the approved destination, revision and exact fee before credential lookup", async () => {
+  const quote = { revision: audio.revision, priceMicroUsd: audio.priceMicroUsd, upstreamOrigin: new URL(address.upstreamBaseUrl).origin }
+  let reads = 0
+  const { post, harness } = app(address, null, {
+    transcriptions: [audio], credentialRead: () => reads++, upstream: () => Response.json({ text: "Approved" }),
+  })
+  for (const change of [{ revision: "clips-2" }, { priceMicroUsd: 1 }, { upstreamOrigin: "https://other.example" },
+    { upstreamOrigin: undefined }, { approved: true }]) {
+    assert.equal((await post({ ...input, quote: { ...quote, ...change } })).status, 400)
+  }
+  assert.equal(reads, 0)
+  assert.equal(harness.sent.length, 0)
+  const response = await post({ ...input, quote })
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get("x-openwork-transcription-revision"), audio.revision)
+  assert.equal(response.headers.get("x-openwork-cost-micro-usd"), String(audio.priceMicroUsd))
+  assert.ok(response.headers.get("x-openwork-request-id"))
+  assert.equal(harness.sent.length, 1)
+  assert.deepEqual([...(await harness.sent[0].formData()).keys()].sort(), ["file", "language", "model"])
+})
+
 test("an enabled clip reaches only the saved endpoint, with a host-made form and one attributed fee", async () => {
   const selected = { ...audio }
   const { post, harness } = app(address, null, {

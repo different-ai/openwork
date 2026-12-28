@@ -90,6 +90,8 @@ export type DesktopFreeHost = Partial<DesktopFreeSigner> & {
 };
 
 export interface ServerConfig {
+  transcriptionTargets?: readonly import("./extensions/speech-service.js").TranscriptionTarget[];
+  confirmTranscription?: import("./extensions/speech-service.js").TranscriptionApproval;
   extensionActionAccess?: import("./extensions/action-admission.js").ActionAccess;
   extensionActions?: readonly import("./extensions/index.js").ExtensionActionContribution[];
   desktopWorkspaceMcpApps?: boolean;
