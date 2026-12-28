@@ -8,6 +8,7 @@ import { readActiveWorkspaceId, subscribeActiveWorkspace } from "../session-memo
 import { ModuleCommandSlot, type ModuleCommand } from "@/react-app/kernel/modules/controls";
 import { ModulesContext, useModules } from "@/react-app/kernel/modules/runtime";
 import { ModuleReview } from "@/react-app/kernel/modules/review";
+import { CompositionProvider } from "./composition-provider";
 import { useControlAction, useControlActions } from "./control-provider";
 
 function Register({ command }: { command: ModuleCommand }) {
@@ -131,7 +132,9 @@ function ModulePreview({ scope, reviewing, children }: { scope: string | null; r
   }] : []);
   return <ModuleCommandSlot.Provider value={Register}>
     <ModulesContext.Provider value={runtime}>
-      {children}
+      <CompositionProvider scope={scope} workspace={workspace} reviewing={reviewing || !!pending}>
+        {children}
+      </CompositionProvider>
       {pending && !reviewing && <ModuleReview modules={[{ ...pending, hosting: "client" }]}
         preview={local.some(item => item.id === pending.id) ? "revision" : prior ? "edit" : "new"} prior={prior}
         onAllow={() => {

@@ -18,6 +18,7 @@ import { BuiltAppShareDialog } from "../apps/built-app-share-button";
 import { ArtifactWindow } from "@/react-app/shell/artifact-window";
 import { useSavedApps } from "../apps/use-apps";
 import { useCloudArtifactHost } from "@/react-app/kernel/cloud-artifact-host";
+import { artifactDeclarations } from "@/react-app/kernel/modules/manifest-ui";
 import { ModuleControls, ModuleSlot } from "@/react-app/kernel/modules/controls";
 import { useModules } from "@/react-app/kernel/modules/runtime";
 import { useBuiltDashboardApps } from "./built-dashboard-apps";
@@ -43,9 +44,7 @@ export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTar
   const surfaceActive = useArtifactSurfaceActive();
   const active = routeActive && surfaceActive;
   const { modules, layout, enabled } = useModules();
-  const artifactModules = modules.filter((module) => module.permissions.includes("artifacts.style"));
-  const presentation = artifactModules.find((module) => module.surfaces?.artifacts)?.surfaces?.artifacts;
-  const searchHint = artifactModules.find(module => module.modifications?.["artifacts.search"])?.modifications?.["artifacts.search"]?.placeholder;
+  const { artifactModules, presentation, searchHint } = artifactDeclarations(modules);
   const artifactLayout = (artifactModules.length ? layout : null) ?? presentation?.layout;
   const grid = artifactLayout === "grid";
   const sort = presentation?.sort;
@@ -167,9 +166,9 @@ export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTar
     {placement.isError ? <p role="alert" className="mb-4 text-sm text-destructive">Could not update this pin. Try again.</p> : null}
     {local.failed ? <p role="alert" className="mx-5 text-sm text-destructive">Couldn’t read trackers saved on this device.</p> : null}
     <div className="flex min-h-0 min-w-0 flex-1">
-      <section aria-label="Artifacts" data-artifacts-layout={artifactLayout} className={`w-full min-w-0 shrink-0 overflow-y-auto p-5 md:w-80 md:border-r ${selected && detailVisible ? "hidden md:block" : ""}`}>
+      <section data-public-ui="artifacts" aria-label="Artifacts" data-artifacts-layout={artifactLayout} className={`w-full min-w-0 shrink-0 overflow-y-auto p-5 md:w-80 md:border-r ${selected && detailVisible ? "hidden md:block" : ""}`}>
         <ModuleSlot target="artifacts.search" surface="artifacts" active={active}>
-          <Input ref={searchInput} aria-label="Search artifacts" placeholder={searchHint ?? "Search artifacts"} value={search} onChange={(event) => setSearch(event.target.value)} className="mb-5" />
+          <Input ref={searchInput} data-public-ui="artifacts.search" aria-label="Search artifacts" placeholder={searchHint ?? "Search artifacts"} value={search} onChange={(event) => setSearch(event.target.value)} className="mb-5" />
         </ModuleSlot>
         {showLayoutControls ? <div className="mb-3 flex flex-wrap items-center gap-2 empty:hidden"><ModuleControls surface="artifacts" /></div> : null}
         {loading && !rows.length ? <div role="status" aria-label="Loading artifacts" className="space-y-3">

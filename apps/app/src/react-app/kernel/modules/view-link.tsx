@@ -6,7 +6,7 @@ import {
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 
-export function ModuleViewLink({ label, binding }: { label: string; binding: string }) {
+export function ModuleViewLink({ label, binding, publicId }: { label: string; binding: string; publicId?: string }) {
   const [destination, setDestination] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -24,7 +24,7 @@ export function ModuleViewLink({ label, binding }: { label: string; binding: str
     }
   }
   return <div className="flex flex-col gap-2">
-    <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void resolve()}>
+    <Button type="button" data-public-ui={publicId} size="sm" variant="outline" disabled={busy} onClick={() => void resolve()}>
       {busy ? "Checking address…" : label}
     </Button>
     {failed && <p role="alert" className="text-sm text-muted-foreground">This app is unavailable. Check the approved views on this device.</p>}

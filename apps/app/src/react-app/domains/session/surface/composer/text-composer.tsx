@@ -7,7 +7,7 @@ import type { MemberSession } from "@openwork/types/den/remote-sessions";
 import { Laptop, Lock, MessageSquare, X } from "lucide-react";
 import { useCallback, useId, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 
-import { useNativeDictation } from "@openwork/ui/react";
+import { useComposedDictation } from "./composed-dictation";
 import { flushSync } from "react-dom";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { Button } from "@/components/ui/button";
@@ -15,7 +15,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { t } from "@/i18n";
 import { ModuleControls, ModuleSlot } from "@/react-app/kernel/modules/controls";
 import { moduleInstance, useModules } from "@/react-app/kernel/modules/runtime";
-import { composerSources } from "@openwork/types/modules";
+import { composerDeclarations, actionId } from "@/react-app/kernel/modules/manifest-ui";
 import { SelectionRewrite } from "./selection-rewrite";
 import { ComposerView } from "./module-composer";
 import type { TextComposerConversationMentions, TextComposerProps } from "@/react-app/kernel/text-composer-slot";
@@ -53,20 +53,13 @@ export function useComposerModuleSlots(chat: string | undefined, root: RefObject
   const liveScope = useRef(scope);
   liveScope.current = scope;
 
-  const styled = modules.filter((module) => module.permissions.includes("composer.style"));
-  const placeholder = styled.find((module) => module.surfaces?.composer?.placeholder)?.surfaces?.composer?.placeholder;
-  const tone = styled.find((module) => module.surfaces?.composer?.tone)?.surfaces?.composer?.tone;
-  const showSendLabel = styled.find(module => module.modifications?.["composer.button.send"])?.modifications?.["composer.button.send"]?.showLabel;
-  const replace = modules.filter(module => module.permissions.includes("composer.replace"));
-  const view = replace.find(module => module.surfaces?.composer?.view)?.surfaces?.composer?.view;
-  const plus = replace.find(module => module.modifications?.["composer.button.plus"])?.modifications?.["composer.button.plus"];
-  const voice = styled.find(module => module.modifications?.["composer.button.voice"])?.modifications?.["composer.button.voice"]
-    ?? composerSources()["composer.button.voice"].source;
+  const { placeholder, tone, showSendLabel, view, plus, voice } = composerDeclarations(modules);
   const rewriter = modules.find(module => module.permissions.includes("composer.rewrite") && module.surfaces?.composer?.rewrite);
   const rewrite = rewriter?.actions.find(action => action.id === rewriter.surfaces?.composer?.rewrite && action.kind === "local" && action.input === "text");
   const toolbar = showSendLabel || modules.some(module => module.placements?.some(item => item.target.startsWith("composer.")));
   return {
     scope, placeholder, toolbar, showSendLabel, view, voice, plus, rewrite,
+    rewriteId: rewriter && rewrite && actionId(rewriter, rewrite.id, "rewrite"),
     hasButtons: Boolean(rewrite) || modules.some((module) => module.actions.some((action) => module.surfaces?.composer?.buttons?.includes(action.id))),
     toneClass: tone === "accent" ? " [&_[data-composer-editor]]:text-dls-accent dark:[&_[data-composer-editor]]:text-foreground"
       : tone === "muted" ? " [&_[data-composer-editor]]:text-muted-foreground" : "",
@@ -110,7 +103,7 @@ export function TextComposer({
   latest.current = latestProps;
   const moduleSlots = useComposerModuleSlots(scope, anchorRef);
   const speech = useDesktopSpeechDictation();
-  const dictation = useNativeDictation({
+  const dictation = useComposedDictation({
     enabled: !disabled && !sending && !question,
     scope,
     text: draft,
@@ -431,7 +424,7 @@ export function TextComposer({
         />
         {moduleSlots.hasButtons ? (
           <div data-composer-module-controls className="mt-2 flex flex-wrap items-center gap-1">
-            {moduleSlots.rewrite && <SelectionRewrite key={moduleSlots.scope} action={moduleSlots.rewrite} editor={editorRef} current={moduleCurrent} disabled={moduleDisabled} />}
+            {moduleSlots.rewrite && <SelectionRewrite publicId={moduleSlots.rewriteId} key={moduleSlots.scope} action={moduleSlots.rewrite} editor={editorRef} current={moduleCurrent} disabled={moduleDisabled} />}
             <ModuleControls {...moduleControls} />
           </div>
         ) : null}

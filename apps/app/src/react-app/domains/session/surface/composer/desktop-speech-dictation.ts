@@ -1,3 +1,4 @@
+import { useSourceUI } from "@/react-app/kernel/modules/composition";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { moduleInstance, useModules } from "@/react-app/kernel/modules/runtime";
@@ -12,6 +13,9 @@ const titles = {
 } as const;
 
 export function useDesktopSpeechDictation() {
+  const selected = useSourceUI()?.speech;
+  const reviewed = useMemo(() => selected ? moduleRecognizer("reviewed", undefined,
+    () => (_name, signal, audio) => selected.transcribe(signal, audio)) : undefined, [selected?.key]);
   const runtime = useModules();
   const provider = runtime.modules.find(item => item.speech && item.permissions.includes("speech.local"));
   const binding = provider?.speech?.binding;
@@ -25,6 +29,10 @@ export function useDesktopSpeechDictation() {
     staleTime: Infinity,
     retry: false,
   });
+  if (reviewed && selected) return {
+    recognition: reviewed, providerKey: selected.key, recognitionTitle: "Dictate with " + selected.name,
+    local: true, finalizationTimeoutMs: 26_000,
+  };
   if (recognition && provider) return {
     recognition, providerKey, recognitionTitle: correction ? `Transcribe locally and send text to ${correction} for correction` : `Dictate message with ${provider.name} on this computer`,
     local: true, finalizationTimeoutMs: 26_000,

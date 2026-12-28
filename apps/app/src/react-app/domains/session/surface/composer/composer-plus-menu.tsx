@@ -378,7 +378,7 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
       <PopoverTrigger
         type="button"
         disabled={props.disabled}
-        data-composer-plus-trigger=""
+        data-composer-plus-trigger="" data-public-ui="composer.button.plus"
         title={t("composer.plus_label")}
         aria-label={t("composer.plus_label")}
         className={cn(

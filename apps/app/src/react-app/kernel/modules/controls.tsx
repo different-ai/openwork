@@ -14,6 +14,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 
+import { actionId, placementId } from "./manifest-ui";
 import { performAction } from "./actions";
 import { moduleInstance, useModules } from "./runtime";
 
@@ -22,6 +23,7 @@ type ModuleControlsProps = {
   only?: string;
   buttons?: string[];
   sectionTitle?: string;
+  section?: string;
   draft?: string;
   insert?: (text: string) => void;
   send?: (text: string) => Promise<void>;
@@ -52,6 +54,7 @@ type ModuleButtonProps = Pick<ModuleControlsProps, "draft" | "insert" | "send" |
     module: ModuleView;
     action: ModuleAction;
     slot: string;
+    publicId: string;
   };
 
 type Confirmation = {
@@ -241,6 +244,7 @@ function ModuleButton(props: ModuleButtonProps) {
       <Button
         ref={attach}
         data-module-action={id}
+        data-public-ui={props.publicId}
         type="button"
         size="sm"
         variant="ghost"
@@ -287,6 +291,7 @@ export function ModuleControls(props: ModuleControlsProps) {
       key={JSON.stringify([moduleInstance(runtime, module.id), scope, slot, module.id, action.id])}
       {...props}
       slot={slot}
+      publicId={actionId(module, action.id, props.section ?? slot)}
       module={module}
       action={action}
       run={run}
@@ -310,7 +315,7 @@ export function ModuleSlot({ target, active, children, ...props }: ModuleControl
       const action = module.actions.find(entry => entry.id === item.action);
       if (!action) continue;
       const button = <span key={JSON.stringify([moduleInstance(runtime, module.id), props.scope, module.id, index])} data-composer-module-controls className="contents">
-        <ModuleButton {...props} module={module} action={action} run={run} setLayout={setLayout}
+        <ModuleButton {...props} publicId={placementId(module, index)} module={module} action={action} run={run} setLayout={setLayout}
           slot={props.surface === "composer" ? "toolbar" : props.surface} />
       </span>;
       if (item.position === "before") before.push(button);

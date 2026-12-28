@@ -14,6 +14,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 import { TextComposerSlot } from "../text-composer-slot";
+import { sectionId } from "./manifest-ui";
 import { performAction } from "./actions";
 import { ModuleViewLink } from "./view-link";
 import { ModuleControls } from "./controls";
@@ -21,7 +22,8 @@ import { ModuleApprovalRequired, moduleInstance, useModules } from "./runtime";
 
 type ModuleRuntime = ReturnType<typeof useModules>;
 
-function ModuleLibrarySection({ module, surface, runtime }: {
+function ModuleLibrarySection({ module, surface, runtime, section }: {
+  section: string;
   module: ModuleView;
   surface: LibrarySurface;
   runtime: ModuleRuntime;
@@ -90,7 +92,7 @@ function ModuleLibrarySection({ module, surface, runtime }: {
 
   const title = <h2 id={titleId} className="w-fit text-sm font-medium text-foreground">{surface.title}</h2>;
   return (
-    <section ref={attachRoot} data-module-library={module.id} aria-labelledby={titleId} className="flex min-w-0 flex-col gap-3 border-b border-border pb-4">
+    <section ref={attachRoot} data-module-library={module.id} data-public-ui={section} aria-labelledby={titleId} className="flex min-w-0 flex-col gap-3 border-b border-border pb-4">
       {surface.description ? (
         <Tooltip>
           <TooltipTrigger id={titleId} render={title} tabIndex={0} />
@@ -111,13 +113,14 @@ function ModuleLibrarySection({ module, surface, runtime }: {
       )}
       {surface.views && module.permissions.includes("library.launch") && (
         <div className="flex flex-wrap items-start gap-2">
-          {surface.views.map(view => <ModuleViewLink key={view.binding} {...view} />)}
+          {surface.views.map((view, order) => <ModuleViewLink key={view.binding} publicId={section + "/view/" + order} {...view} />)}
         </div>
       )}
       {surface.buttons.length > 0 && (
         <div className="flex flex-wrap items-start gap-2">
           <ModuleControls
             surface="library"
+            section={section}
             buttons={surface.buttons}
             sectionTitle={surface.title}
             only={module.id}
@@ -160,7 +163,7 @@ export function ModuleLibrary() {
   const sections = runtime.modules.flatMap((module) => {
     if (!module.permissions.includes("library.add")) return [];
     return librarySections(module.surfaces?.library).map((surface, index) => (
-      <ModuleLibrarySection key={`${module.id}:${moduleInstance(runtime, module.id)}:${index}`} module={module} surface={surface} runtime={runtime} />
+      <ModuleLibrarySection section={sectionId(module, index)} key={`${module.id}:${moduleInstance(runtime, module.id)}:${index}`} module={module} surface={surface} runtime={runtime} />
     ));
   });
   return sections.length ? <div className="mb-5 flex flex-col gap-4">{sections}</div> : null;

@@ -38,6 +38,7 @@ import { LazyMotion, MotionContext, Reorder, domMax, m, useDragControls } from "
 
 import { getDisplaySessionTitle } from "../../../../app/lib/session-title";
 import type { WorkspaceInfo } from "../../../../app/lib/desktop";
+import { CompositionSidebar } from "../../../shell/composition-surfaces";
 import { SidebarActions, SidebarBrand, SidebarNewSession, SidebarTitlebar } from "../../../shell/sidebar-chrome";
 import { useUiStateStore } from "../../../shell/ui-state-store";
 import type {
@@ -869,6 +870,7 @@ function AppSidebarContent(props: AppSidebarProps) {
         <SidebarHeader className="mb-0 mt-2">
           <SidebarMenu>
             <SidebarNewSession label={newChatLabel} disabled={newChatDisabled} onCreate={() => projects?.active ? props.onNewChat?.() : props.onCreateTaskInWorkspace(props.selectedWorkspaceId)} />
+            <CompositionSidebar />
             {props.onOpenDashboard ? (
               <SidebarDestination
                 active={props.dashboardActive === true}

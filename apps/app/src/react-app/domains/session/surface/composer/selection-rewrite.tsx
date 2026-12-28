@@ -10,7 +10,8 @@ type Review = {
   proposal: string;
 };
 
-export function SelectionRewrite({ action, editor, current, disabled }: {
+export function SelectionRewrite({ action, editor, current, disabled, publicId }: {
+  publicId?: string;
   action: ModuleAction;
   editor: RefObject<LexicalPromptEditorHandle | null>;
   current: () => boolean;
@@ -54,7 +55,7 @@ export function SelectionRewrite({ action, editor, current, disabled }: {
       </div>
     </section>
   ) : <>
-    <Button type="button" variant="outline" size="sm" disabled={disabled || busy}
+    <Button type="button" data-public-ui={publicId} variant="outline" size="sm" disabled={disabled || busy}
       onMouseDown={event => event.preventDefault()} onClick={() => void preview()}>{busy ? "Rewriting…" : action.title}</Button>
     {error && <span role="status" className="text-xs text-muted-foreground">{error}</span>}
   </>;

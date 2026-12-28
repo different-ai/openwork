@@ -627,6 +627,7 @@ function WorkspaceAppRoot() {
                   </DevProfiler>
                 }
               />
+              <Route path="/workspace/:workspaceId/modules/*" element={<DevProfiler id="SessionRoute"><SessionRoute /></DevProfiler>} />
               <Route
                 path="/workspace/:workspaceId/extensions/*"
                 element={

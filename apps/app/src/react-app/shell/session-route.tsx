@@ -1,3 +1,4 @@
+import { useCompositionPage } from "./composition-surfaces";
 import { focusPromptSoon } from "../domains/session/surface/composer/prompt-focus";
 import { toggleWorkbenchArchive } from "@/react-app/domains/session/chat/workbench-archive-shortcut";
 /** @jsxImportSource react */
@@ -1951,6 +1952,7 @@ export function SessionRoute() {
     navigate(add ? `${target}?add=${add}` : target, { state: { workspaceId, sessionId, connectorFromNewSession, connectorDraftGroup } });
   }, [location.pathname, location.search, navigate, selectedSessionId, selectedWorkspaceId, sidebarActiveWorkspaceId]);
 
+  const appPage = useCompositionPage(location.pathname, selectedWorkspaceId);
   const extensionsMainOpen = /^\/(?:workspace\/[^/]+\/)?extensions(?:\/|$)/.test(location.pathname);
   const connectedAppReturnRef = useRef({ attempt: 0, enabled: false, mayPrefill: false });
   connectedAppReturnRef.current.enabled = onboardingImprovement && Boolean(starterIdentity);
@@ -4573,7 +4575,7 @@ export function SessionRoute() {
         />
       }
       primaryTitle={activityRouteActive ? t("activity.title") : appsRouteActive ? artifactsLabel : automationsRouteActive ? "Automations" : dashboardRouteActive ? artifactsLabel : undefined}
-      primarySurface={activityRouteActive || dashboardRouteActive || automationsRouteActive || extensionsMainOpen ? "flat" : undefined}
+      primarySurface={activityRouteActive || dashboardRouteActive || automationsRouteActive || extensionsMainOpen || appPage ? "flat" : undefined}
       primarySlotIsConversation={!activityRouteActive && Boolean(standingChatSlot || pendingConversation || remoteTaskRouteActive)}
       primaryHeader={remoteTaskRouteActive && remoteThreadKey ? <RemoteSessionHeader key={remoteThreadKey} threadKey={remoteThreadKey} navigation={remoteHelperNavigation} /> : undefined}
       onOpenRemoteTask={openRemoteTask}
@@ -4838,7 +4840,7 @@ export function SessionRoute() {
       }}
       notFoundMessage={activityRouteActive || standingChatSlot || cloudChatRoute ? null : gatedRouteNotFoundMessage}
       mainContentTakeover={
-        activityRouteActive ? null : extensionsMainOpen ? (
+        activityRouteActive ? null : appPage ? appPage.content : extensionsMainOpen ? (
           <SettingsSurface
             standaloneExtensions
             libraryHeaderActionsTarget={libraryHeaderActionsTarget}
@@ -4847,7 +4849,7 @@ export function SessionRoute() {
           />
         ) : standingChatSlot ? null : workspaceTakeover
       }
-      mainContentTitle={extensionsMainOpen ? t("settings.tab_extensions") : workspaceTakeover && !standingChatSlot ? "Cloud workspace" : undefined}
+      mainContentTitle={appPage ? appPage.title : extensionsMainOpen ? t("settings.tab_extensions") : workspaceTakeover && !standingChatSlot ? "Cloud workspace" : undefined}
       mainContentHeaderActionsRef={extensionsMainOpen ? setLibraryHeaderActionsTarget
         : workspaceTakeover ? undefined
         : dashboardRouteActive ? setDashboardHeaderActionsTarget

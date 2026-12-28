@@ -1691,6 +1691,20 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
       if (view.binding !== binding) throw new Error("Wrong view");
       return view.url;
     },
+    moduleServices: async (digest: string, signal: AbortSignal, call?: { source: string; operation: string; input: unknown }): Promise<unknown> => {
+      if (!hostToken || !isLoopbackOpenworkServerUrl(baseUrl) || !/^[a-f0-9]{64}$/.test(digest)) throw new Error("No approved module services.");
+      const url = baseUrl + "/modules/services/" + digest;
+      const response = await resolveFetch(url)(url, {
+        method: call ? "POST" : "GET", redirect: "error", cache: "no-store",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
+        headers: buildAuthHeaders(undefined, hostToken, call ? { "Content-Type": "application/json" } : undefined),
+        body: call && JSON.stringify(call),
+      });
+      if (response.status === 403) throw new Error("Your account cannot use that service.");
+      if (response.status === 409) throw new Error("The request exceeded a limit or the record changed. Check before retrying.");
+      if (!response.ok) throw new Error("The service could not finish this request.");
+      return response.json();
+    },
     moduleSpeech: async (binding: string, signal: AbortSignal, audio?: Blob, correction?: string) => {
       if (!hostToken || !isLoopbackOpenworkServerUrl(baseUrl)) throw new Error("No local speech binding");
       const suffix = audio && correction ? "/correction/" + encodeURIComponent(correction) : "";

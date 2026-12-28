@@ -68,7 +68,7 @@ import { attemptFirstSubmit, blockFirstSubmit, observeFirstComposer, observeFirs
 import { resolveComposerSubmit } from "./composer-submit";
 import { ModelRecoveryNote } from "./model-recovery-note";
 import { modelRecoveryChatKey, useModelRecoveryStore } from "../model-recovery-store";
-import { useNativeDictation } from "@openwork/ui/react";
+import { useComposedDictation } from "./composed-dictation";
 import { startNativeDictation } from "./start-native-dictation";
 import { useDesktopSpeechDictation } from "./desktop-speech-dictation";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
@@ -352,7 +352,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const speechDictation = useDesktopSpeechDictation();
   const provisionalDraft = useRef<{ sessionId: ComposerProps["sessionId"] } | null>(null);
   const dictationInput = () => rootRef.current?.querySelector<HTMLElement>("[contenteditable='true']") ?? null;
-  const dictation = useNativeDictation({
+  const dictation = useComposedDictation({
     enabled: true,
     scope: props.sessionId,
     text: props.draft,
@@ -2009,7 +2009,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
             ) : null}
             {moduleSlots.hasButtons ? (
               <div data-composer-module-controls className="mt-2 flex flex-wrap items-center gap-1">
-                {moduleSlots.rewrite && <SelectionRewrite key={moduleSlots.scope} action={moduleSlots.rewrite} editor={editorRef} current={moduleCurrent} disabled={moduleDisabled} />}
+                {moduleSlots.rewrite && <SelectionRewrite publicId={moduleSlots.rewriteId} key={moduleSlots.scope} action={moduleSlots.rewrite} editor={editorRef} current={moduleCurrent} disabled={moduleDisabled} />}
                 <ModuleControls {...moduleControls} />
               </div>
             ) : null}
@@ -2043,7 +2043,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                     }}
                   />
                 ) : null}
-                {!props.registeredSession && moduleSlots.plus === "files" && <Button
+                {!props.registeredSession && moduleSlots.plus === "files" && <Button data-public-ui="composer.button.plus"
                   type="button" variant="ghost" size="icon" aria-label="Attach files" title={props.attachmentsDisabledReason ?? "Attach files"}
                   disabled={props.disabled} aria-disabled={!props.attachmentsEnabled} onClick={openFilePicker}>
                   <Paperclip size={16} aria-hidden="true" />

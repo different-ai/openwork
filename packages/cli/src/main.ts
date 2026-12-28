@@ -236,6 +236,9 @@ const COMMANDS: Record<string, Record<string, Command>> = {
   publish: {
     "": { usage: "publish <dir> [--dry-run] [--force]", summary: "Review and publish a module to the organization", run: async (context) => (await import("./commands/modules.ts")).publish(context) },
   },
+  inspect: {
+    ui: { usage: "inspect ui", summary: "Print the current public UI tree, source owners and conflicts", run: async (context) => (await import("./commands/modules.ts")).inspectUI(context) },
+  },
   modules: {
     list: { usage: "modules list", summary: "List installed modules", run: async (context) => (await import("./commands/modules.ts")).list(context) },
     show: { usage: "modules show <id>", summary: "Show an installed module's member-visible manifest", run: async (context) => (await import("./commands/modules.ts")).show(context) },

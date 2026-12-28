@@ -115,21 +115,34 @@ export async function publish(context: Context): Promise<void> {
   emit(context.io, context.json, { moduleId: manifest.id, revision, changed: true }, `Published ${manifest.id} to ${session.orgId} at revision ${revision}.`)
 }
 
-async function previewClient({ io }: Context, manifest: ModuleManifest) {
+async function localUI({ io }: Context, request: unknown) {
   const url = URL.parse(io.env.OPENWORK_SERVER_URL ?? "")
   const token = io.env.OPENWORK_SERVER_TOKEN
   if (!token || !url || !["127.0.0.1", "[::1]"].includes(url.hostname) || !["http:", "https:"].includes(url.protocol)
     || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
-    throw new CliError("local_app_required", "Use --preview in a local OpenWork environment with a loopback OPENWORK_SERVER_URL and OPENWORK_SERVER_TOKEN.")
+    throw new CliError("local_app_required", "Use a local OpenWork environment with a loopback OPENWORK_SERVER_URL and OPENWORK_SERVER_TOKEN.")
   }
   const response = await io.fetch(`${url.origin}/experimental/ui-control/request`, {
     method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     redirect: "error", signal: AbortSignal.timeout(7_000),
-    body: JSON.stringify({ kind: "command", input: { id: "modules.preview", args: { manifest } } }),
+    body: JSON.stringify(request),
   }).catch(() => null)
   const reply: unknown = await response?.json().catch(() => null)
-  const result = field(reply, "result")
-  if (!response?.ok || field(reply, "ok") !== true || field(result, "status") !== "awaiting_review" || field(result, "id") !== manifest.id) {
+  return response?.ok && field(reply, "ok") === true ? field(reply, "result") : null
+}
+
+export async function inspectUI(context: Context) {
+  noArgs(context)
+  const result = await localUI(context, { kind: "query", input: { id: "modules.ui.inspect" } })
+  if (field(field(result, "tree"), "id") !== "app" || typeof field(result, "revision") !== "string") {
+    throw new CliError("ui_unavailable", "Open a workspace with an approved UI release and try again.")
+  }
+  emit(context.io, context.json, result, pretty(result))
+}
+
+async function previewClient(context: Context, manifest: ModuleManifest) {
+  const result = await localUI(context, { kind: "command", input: { id: "modules.preview", args: { manifest } } })
+  if (field(result, "status") !== "awaiting_review" || field(result, "id") !== manifest.id) {
     throw new CliError("preview_unconfirmed", "Preview not confirmed. Check the local window for a pending review and make sure module previews are enabled.")
   }
 }

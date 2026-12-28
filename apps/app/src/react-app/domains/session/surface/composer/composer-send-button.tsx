@@ -29,6 +29,7 @@ export function ComposerSendButton({
       onPointerDown={onPointerDown}
       onClick={onClick}
       disabled={disabled}
+      data-public-ui="composer.button.send"
       aria-label={label}
       aria-busy={busy || undefined}
       className={`inline-flex h-9 max-h-9 ${labeled ? "max-w-full gap-1.5 px-3 text-sm font-medium" : "w-9"} shrink-0 items-center justify-center rounded-full transition-[background-color,color,scale] duration-150 ease-out enabled:active:scale-95 motion-reduce:enabled:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring motion-reduce:transition-none motion-reduce:scale-100 ${
