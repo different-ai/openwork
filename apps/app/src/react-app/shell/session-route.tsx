@@ -895,15 +895,23 @@ export function SessionRoute() {
   const [providerConnectedIds, setProviderConnectedIds] = useState<string[]>([]);
   const [disabledProviderIds, setDisabledProviderIds] = useState<string[]>([]);
   const [denSessionVersion, setDenSessionVersion] = useState(0);
-  useEffect(() => {
-    const handler = () => setDenSessionVersion((v) => v + 1);
+  const commands = useMemo(() => commandRunner(desktopCommands, toast), [
+    sessionDraftScope, selectedWorkspaceId, selectedWorkspaceEndpoint?.workspaceId,
+    selectedWorkspaceEndpoint?.baseUrl, selectedWorkspaceEndpoint?.token, Boolean(selectedWorkspaceError),
+  ]);
+  useLayoutEffect(() => {
+    const handler = () => {
+      commands.cancel();
+      setDenSessionVersion((v) => v + 1);
+    };
     window.addEventListener(denSessionUpdatedEvent, handler);
     window.addEventListener(denSettingsChangedEvent, handler);
     return () => {
+      commands.cancel();
       window.removeEventListener(denSessionUpdatedEvent, handler);
       window.removeEventListener(denSettingsChangedEvent, handler);
     };
-  }, []);
+  }, [commands]);
 
   useEffect(() => {
     updatePaletteAccessibleTargets([]);
@@ -3504,11 +3512,6 @@ export function SessionRoute() {
     onToggleFastMode: toggleFastMode,
     onToggleArchiveSession: toggleFocusedSessionArchive,
   });
-  const commands = useMemo(() => commandRunner(desktopCommands, toast), []);
-  useLayoutEffect(() => () => commands.cancel(), [
-    commands, sessionDraftScope, selectedWorkspaceId, selectedWorkspaceEndpoint?.workspaceId,
-    selectedWorkspaceEndpoint?.baseUrl, selectedWorkspaceEndpoint?.token, selectedWorkspaceError,
-  ]);
   runShortcutTargetRef.current = (target) => {
     if (target.type === "skill") { dispatchAppAction(target); return; }
     if (desktopCommands.get(target.actionId)) {
