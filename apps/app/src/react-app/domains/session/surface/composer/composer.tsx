@@ -4,7 +4,9 @@ import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, ty
 import { flushSync } from "react-dom";
 import type { Agent } from "@opencode-ai/sdk/v2/client";
 import type { PickerComputer } from "@openwork/types/computer-picker";
-import { Check, ChevronDown, FileText, RefreshCw, Terminal, Zap } from "lucide-react";
+import { Check, ChevronDown, FileText, Paperclip, RefreshCw, Terminal, Zap } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { ComposerView } from "./module-composer";
 import { isSelectedPrompt, promptEditorSelector, requestPromptFocus } from "./prompt-focus";
 import { ComposerFrame } from "./composer-frame";
 import { ComposerSendButton } from "./composer-send-button";
@@ -1402,9 +1404,10 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       props.onDraftChange(`${draft}${separator}[skill ${target.name}] `);
       return true;
     }
-    if (target.actionId !== "dictation.toggle") return false;
+    if (target.actionId !== "dictation.toggle" || event.defaultPrevented || !rootRef.current || !isSelectedPrompt(rootRef.current)) return false;
     const stopping = dictation.state === "listening";
     if (dictation.busy || (!stopping && (!dictation.available || props.disabled))) return false;
+    event.preventDefault();
     void dictation.toggle();
     return !props.disabled;
   };
@@ -1878,6 +1881,10 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     }),
   };
   const toolbar = moduleSlots.toolbar && !moduleDisabled && !showStop && !sendPreparing && !props.busy;
+  const combined = moduleSlots.voice.when === "empty" && !showStop && !props.stopping && !sendPreparing && !props.answeringQuestion;
+  const view = moduleSlots.view && !props.disabled && !props.busy && !props.stopping && !props.editing
+    && !props.answeringQuestion && !props.questionPlaceholder && !props.attachments.length && !props.pastedText.length
+    && !catalogUnavailable && (!props.draft.trim() || isPlainModuleMessage(props.draft, props.mentions)) ? moduleSlots.view : null;
 
   return (
     <DevProfiler id="SessionComposer">
@@ -1912,6 +1919,8 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
           ) : null}
 
           <div className={`px-4 pt-3 pb-2${props.answeringQuestion || props.questionPlaceholder ? "" : moduleSlots.toneClass}`}>
+            {view ? <ComposerView view={view} editorRef={editorRef} text={props.draft} dictation={dictation}
+              onChange={handleEditorChange} onSubmit={handleEditorSubmit} disabled={sendPreparing} label={t("composer.run_task")} /> : <>
             <LexicalPromptEditor
               ref={editorRef}
               value={props.draft}
@@ -2032,7 +2041,12 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                     }}
                   />
                 ) : null}
-                {!props.registeredSession && <ComposerPlusMenu
+                {!props.registeredSession && moduleSlots.plus === "files" && <Button
+                  type="button" variant="ghost" size="icon" aria-label="Attach files" title={props.attachmentsDisabledReason ?? "Attach files"}
+                  disabled={props.disabled} aria-disabled={!props.attachmentsEnabled} onClick={openFilePicker}>
+                  <Paperclip size={16} aria-hidden="true" />
+                </Button>}
+                {!props.registeredSession && !moduleSlots.plus && <ComposerPlusMenu
                   open={toolMenuOpen}
                   onOpenChange={(open) => {
                     if (open) {
@@ -2144,10 +2158,10 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               </div>
 
               <div data-composer-actions className={`col-start-2 row-start-2 ml-auto flex shrink-0 items-center gap-1.5${toolbar ? " min-w-0 max-w-full flex-wrap justify-end" : ""}`}>
-                <ModuleSlot target="composer.button.voice" {...moduleControls} active={toolbar}>
-                  <NativeDictationControl dictation={dictation} disabled={props.disabled} text={props.draft} />
-                </ModuleSlot>
-                <ModuleSlot target="composer.button.send" {...moduleControls} active={toolbar}>
+                {(!combined || !canSend || dictation.active) && <ModuleSlot target="composer.button.voice" {...moduleControls} active={toolbar}>
+                  <NativeDictationControl dictation={dictation} disabled={props.disabled} text={props.draft} showLabel={moduleSlots.voice.appearance === "label"} />
+                </ModuleSlot>}
+                {(!combined || (canSend && !dictation.active)) && <ModuleSlot target="composer.button.send" {...moduleControls} active={toolbar}>
                 <ComposerSendButton
                   showLabel={toolbar && moduleSlots.showSendLabel}
                   mode={props.stopping ? "stopping" : showStop ? "stop" : sendPreparing ? "preparing" : "send"}
@@ -2179,9 +2193,10 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                             : t("composer.run_task")
                   }
                 />
-                </ModuleSlot>
+                </ModuleSlot>}
               </div>
             </div>
+            </>}
           </div>
         </ComposerFrame>
 

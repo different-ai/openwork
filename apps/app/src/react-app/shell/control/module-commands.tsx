@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { clientModuleSchema, moduleManifest, moduleTargets, type ModuleManifest, type ModuleView } from "@openwork/types/modules";
+import { clientModuleSchema, composerSources, moduleManifest, moduleSet, moduleTargets, type ModuleManifest, type ModuleView } from "@openwork/types/modules";
 import { z } from "zod";
 import { useMatch, useNavigate } from "react-router";
 import { useDashboardDeploymentAvailability } from "@/react-app/domains/dashboard/dashboard-availability";
@@ -17,7 +17,9 @@ function Register({ command }: { command: ModuleCommand }) {
 
 const input = z.strictObject({ manifest: moduleManifest, installedRevision: z.number().int().nonnegative().optional() });
 const inspect = z.strictObject({ includeSchema: z.boolean().optional() });
-type Preview = { visit: object; approved?: ModuleManifest; pending?: ModuleManifest; layout?: "grid" | "list"; generation?: number };
+const discard = z.strictObject({ moduleId: z.string().min(1).optional() });
+type Layer = { manifest: ModuleManifest; generation: number; prior?: ModuleManifest };
+type Preview = { visit: object; layers: Layer[]; pending?: ModuleManifest; layout?: "grid" | "list" };
 
 function ModulePreview({ scope, reviewing, children }: { scope: string | null; reviewing: boolean; children: ReactNode }) {
   const navigate = useNavigate();
@@ -31,21 +33,23 @@ function ModulePreview({ scope, reviewing, children }: { scope: string | null; r
   const [state, setState] = useState<Preview | null>(null);
   const generation = useRef(0);
   const preview = state?.visit === visit ? state : null;
-  const active = preview?.approved;
+  const layers = preview?.layers;
+  const active = layers?.[0]?.manifest;
   const pending = preview?.pending;
-  const local = useMemo((): ModuleView | undefined => active && { ...active, hosting: "client" }, [active]);
-  const runtime = useMemo(() => !local ? (scope && !managed.enabled ? { ...managed, enabled: true } : managed) : {
+  const local = useMemo((): ModuleView[] => layers?.map(({ manifest }) => ({ ...manifest, hosting: "client" })) ?? [], [layers]);
+  const prior = pending && [...local, ...managed.modules].find(item => item.id === pending.id);
+  const runtime = useMemo(() => !active ? (scope && !managed.enabled ? { ...managed, enabled: true } : managed) : {
     ...managed,
     enabled: true,
-    preview: { id: local.id, generation: preview?.generation },
-    modules: [local, ...managed.modules.filter(module => module.id !== local.id)],
-    layout: preview?.layout ?? (local.surfaces?.artifacts ? null : managed.layout),
+    previews: new Map(layers?.map(layer => [layer.manifest.id, layer.generation])),
+    modules: [...local, ...managed.modules.filter(module => !local.some(item => item.id === module.id))],
+    layout: preview?.layout ?? (local.some(module => module.surfaces?.artifacts) ? null : managed.layout),
     setLayout: (layout: "grid" | "list") => {
       if (current.current !== visit) return;
-      if (local.permissions.includes("artifacts.style")) setState(value => value?.visit === visit ? { ...value, layout } : value);
+      if (local.some(module => module.permissions.includes("artifacts.style"))) setState(value => value?.visit === visit ? { ...value, layout } : value);
       else managed.setLayout(layout);
     },
-  }, [local, managed, preview?.layout, preview?.generation, visit, scope]);
+  }, [active, local, managed, preview?.layout, layers, visit, scope]);
 
   useControlActions(scope ? [{
     id: "library.open", kind: "command", label: "Open Library", sideEffect: "navigation",
@@ -61,11 +65,15 @@ function ModulePreview({ scope, reviewing, children }: { scope: string | null; r
     args: [{ name: "includeSchema", type: "boolean", description: "Include the client manifest JSON Schema and action rules." }],
     execute: args => ({
       revision: managed.revision, targets: moduleTargets, preview: active ?? null, pending: pending?.id ?? null, installed: managed.modules,
+      previews: layers?.map(layer => layer.manifest) ?? [], sources: composerSources(),
+      undoable: layers?.filter(layer => layer.prior).map(layer => layer.manifest.id) ?? [],
       ...(inspect.parse(args ?? {}).includeSchema ? {
         schema: clientModuleSchema(),
         rules: [
           "Use composer.style for native style or adjacent buttons, composer.replace for replacements, artifacts.style for Artifacts and library.add for Library sections.",
+          "Use modifications for composer.button.plus (hidden or files). The Plus control only accepts modifications.",
           "Draft input needs composer.read, insertion needs composer.insert, and chat sends need composer.send. Only the person can approve draft access or a send.",
+          "A composer view binds composer.draft, dictation.toggle and composer.send. A local audio.transcribe@1 provider needs speech.local and a device-approved binding.",
           "Buttons point to action IDs. A Library composer needs a local button with draft input. Set submit to its ID.",
           "Local code is a confined JavaScript function body. Read input.text and input.action and return a string. No tools, files, DOM or network.",
         ],
@@ -89,15 +97,35 @@ function ModulePreview({ scope, reviewing, children }: { scope: string | null; r
           throw new Error("To edit an approved client module, inspect the installed version and pass its current registry revision.");
         }
       }
-      setState({ ...preview, visit, pending: manifest });
+      const others = (layers ?? []).filter(layer => layer.manifest.id !== manifest.id);
+      moduleSet.parse([manifest, ...others.map(layer => layer.manifest)]);
+      setState({ ...preview, visit, layers: layers ?? [], pending: manifest });
+      return { status: "awaiting_review", id: manifest.id };
+    },
+  }, {
+    id: "modules.undo", kind: "command", label: "Review the previous local module revision", sideEffect: "mutation",
+    disabled: reviewing || !!pending || !layers?.some(layer => layer.prior),
+    requiresArgs: true,
+    args: [{ name: "moduleId", type: "string", required: true, description: "A module listed in undoable by modules.inspect." }],
+    execute: args => {
+      if (!workspace || current.current !== visit || reviewing || pending) throw new Error("The workspace changed or a review is open.");
+      const { moduleId } = discard.required().parse(args);
+      const manifest = layers?.find(layer => layer.manifest.id === moduleId)?.prior;
+      if (!manifest || !layers) throw new Error("This preview has no previous local revision.");
+      moduleSet.parse([manifest, ...layers.filter(layer => layer.manifest.id !== moduleId).map(layer => layer.manifest)]);
+      setState({ ...preview, visit, layers, pending: manifest });
       return { status: "awaiting_review", id: manifest.id };
     },
   }, {
     id: "modules.discard", kind: "command", label: "Discard a local module preview", sideEffect: "mutation",
     disabled: !preview,
-    execute: () => {
+    args: [{ name: "moduleId", type: "string", description: "Discard one preview. Omit to restore all installed controls." }],
+    execute: args => {
       if (current.current !== visit) throw new Error("The workspace changed.");
-      setState(null);
+      const { moduleId } = discard.parse(args ?? {});
+      const remaining = moduleId ? layers?.filter(layer => layer.manifest.id !== moduleId) ?? [] : [];
+      const keep = moduleId && pending?.id !== moduleId ? pending : undefined;
+      setState(remaining.length || keep ? { visit, layers: remaining, pending: keep } : null);
       return { discarded: true };
     },
   }] : []);
@@ -105,9 +133,14 @@ function ModulePreview({ scope, reviewing, children }: { scope: string | null; r
     <ModulesContext.Provider value={runtime}>
       {children}
       {pending && !reviewing && <ModuleReview modules={[{ ...pending, hosting: "client" }]}
-        preview={managed.modules.some(item => item.id === pending.id) ? "edit" : "new"}
-        onAllow={() => { if (current.current === visit) setState({ visit, approved: pending, generation: ++generation.current }); }}
-        onDismiss={() => { if (current.current === visit) setState(active ? { ...preview, visit, pending: undefined } : null); }} />}
+        preview={local.some(item => item.id === pending.id) ? "revision" : prior ? "edit" : "new"} prior={prior}
+        onAllow={() => {
+          if (current.current !== visit) return;
+          const others = (layers ?? []).filter(layer => layer.manifest.id !== pending.id);
+          const previous = layers?.find(layer => layer.manifest.id === pending.id)?.manifest;
+          setState({ visit, layers: [{ manifest: pending, generation: ++generation.current, prior: previous }, ...others] });
+        }}
+        onDismiss={() => { if (current.current === visit) setState(preview && active ? { ...preview, pending: undefined } : null); }} />}
     </ModulesContext.Provider>
   </ModuleCommandSlot.Provider>;
 }

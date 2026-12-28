@@ -1678,6 +1678,21 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
     removeClaudeAgentConnection: (workspaceId: string, credentialId: string) => requestJson<void>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/opencode2/api/credential/${encodeURIComponent(credentialId)}`, {
       token, method: "DELETE", timeoutMs: timeouts.config,
     }),
+    moduleSpeech: async (binding: string, signal: AbortSignal, audio?: Blob) => {
+      if (!hostToken || !isLoopbackOpenworkServerUrl(baseUrl)) throw new Error("No local speech binding");
+      const url = `${baseUrl}/modules/speech/${encodeURIComponent(binding)}`;
+      const response = await resolveFetch(url)(url, {
+        method: audio ? "POST" : "GET", redirect: "error", signal, cache: "no-store",
+        headers: buildAuthHeaders(undefined, hostToken, audio ? { "Content-Type": "audio/webm" } : undefined),
+        body: audio,
+      });
+      if (!response.ok) throw new Error("The local speech service is unavailable.");
+      const value: unknown = await response.json();
+      if (!audio && value && typeof value === "object" && "available" in value && value.available === true) return "";
+      if (audio && value && typeof value === "object" && "text" in value && typeof value.text === "string"
+        && value.text.trim() && value.text.length <= 16_384) return value.text;
+      throw new Error("Invalid speech response");
+    },
     canSignInToClaudeCode: Boolean(hostToken),
     claudeCodeSignIn: async (action: "start" | "status" | "cancel", options?: { force?: boolean }) => claudeCodeSignInSchema.parse(await requestJson<unknown>(baseUrl, "/claude-code/sign-in", {
       hostToken, method: action === "start" ? "POST" : action === "cancel" ? "DELETE" : "GET", timeoutMs: timeouts.config,

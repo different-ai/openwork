@@ -5,11 +5,16 @@ import { Button } from "@/components/ui/button";
 import { Progress as ProgressPrimitive } from "@base-ui/react/progress";
 import { ProgressIndicator, ProgressTrack, ProgressValue } from "@/components/ui/progress";
 
-export function NativeDictationControl({ dictation, disabled, text }: {
+export function NativeDictationControl({ dictation, disabled, text, showLabel }: {
   dictation: ReturnType<typeof useNativeDictation>;
   disabled?: boolean;
   text: string;
+  showLabel?: boolean;
 }) {
+  if (showLabel && !dictation.active && !dictation.error) return <Button type="button" variant="secondary" size="sm"
+    data-native-dictation aria-label="Dictate message" title={dictation.title}
+    disabled={disabled || !dictation.available} onPointerDown={event => event.preventDefault()}
+    onClick={() => void dictation.toggle()}><Mic aria-hidden="true" size={16} />Dictate</Button>;
   if (dictation.local) return <LocalDictationControl dictation={dictation} disabled={disabled} />;
   const stopping = dictation.state === "listening";
   return <div className="flex items-center gap-1.5">

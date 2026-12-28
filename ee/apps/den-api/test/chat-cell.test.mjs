@@ -254,6 +254,23 @@ test("unspecified and local fixture models keep the original prompt wire", async
   assert.equal(downstream.mock.callCount(), 3)
 })
 
+test("39 — attachment rules run before document extraction or cloud submission", async t => {
+  configure(t, { OPENWORK_REQUIRED_ATTACHMENT_RULES: JSON.stringify([
+    { organizationId: scope.organizationId, denOrigin: "https://den.invalid", decision: "deny" },
+  ]) })
+  const downstream = mockPrompt(t, turnWire)
+  const deps = chatCellDeps(legacy)
+  const file = { name: "notes.txt", mime: "text/plain", data: "SGVsbG8=" }
+  for (const delivery of ["queue", "steer", undefined]) {
+    const result = await deps.sendCloudChatTurn(scope, { ...turn, files: [file], delivery })
+    assert.equal(result.status, 403)
+    assert.equal((await result.json()).error, "attachments_denied")
+  }
+  assert.equal(downstream.mock.callCount(), 0)
+  assert.equal((await deps.sendCloudChatTurn(scope, turn)).status, 200)
+  assert.equal(downstream.mock.callCount(), 1)
+})
+
 test("folder files reach the worker with their path, and files without one are unchanged", async t => {
   configure(t)
   const flat = { name: "notes.txt", mime: "text/plain", data: "SGVsbG8=" }

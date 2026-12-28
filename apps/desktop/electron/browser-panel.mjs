@@ -692,13 +692,20 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
 
   function tabMenuRequest(tab, point) {
     const url = browserTabUrl(tab);
+    const handback = taskHost.handoffFor(tab.tabId);
     return {
       source: "tab",
+      handback,
       tabId: tab.tabId,
       ownerSessionId: registry.ownerOf(tab.tabId),
       url,
       point: normalizeMenuPoint(point),
       items: [
+        ...(browserControlEnabled && browserTabVisible(tab.tabId) && registry.ownerOf(tab.tabId) ? [
+          handback ? { type: "item", id: "hand-back", label: "Return control to agent" }
+            : { type: "item", id: "private-entry", label: "Take private control" },
+          { type: "separator" },
+        ] : []),
         { type: "item", id: "copy-url", label: "Copy URL", enabled: !!url },
         { type: "item", id: "open-external", label: "Open in Browser", enabled: !!url && isHttpUrl(url) },
         { type: "separator" },
@@ -870,6 +877,12 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     }
 
     switch (itemId) {
+      case "private-entry":
+        if (tab && browserTabVisible(tab.tabId)) taskHost.handoff(tab.tabId);
+        return;
+      case "hand-back":
+        if (tab && request.handback) taskHost.resume(tab.tabId, request.handback);
+        return;
       case "copy-url":
         if (request.url) await writeClipboardText(request.url, "link address");
         break;
@@ -955,7 +968,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     // Only the person can finish this, so an agent working here stops and waits.
     onRequested: (tabId) => {
       if (getBrowserTab(tabId)?.agentTurn || taskHost.stateFor(tabId).controller) {
-        taskHost.pause(tabId, "Finish signing in with your phone, then send your next message");
+        taskHost.handoff(tabId);
       }
     },
     onShown: () => sendToRenderer("openwork:browser:state", { ...browserStatePayload(), phonePasskeyShown: true }),
@@ -2700,8 +2713,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       }
       const paused = tabs.find((item) => taskHost.stateFor(item.tabId).status === "paused");
       if (!paused) return false;
-      taskHost.resume(paused.tabId);
-      return true;
+      return taskHost.resume(paused.tabId);
     });
     ipcMain.handle("openwork:browser:endAgentTurn", (event, sessionId) => {
       const owner = normalizeSessionId(sessionId);

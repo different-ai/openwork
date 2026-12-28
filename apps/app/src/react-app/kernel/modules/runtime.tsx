@@ -14,7 +14,7 @@ type Layout = "grid" | "list";
 type Runtime = {
   enabled: boolean;
   modules: ModuleView[];
-  preview?: { id: string; generation?: number };
+  previews?: ReadonlyMap<string, number>;
   revision: number;
   run: (moduleId: string, action: string, text?: string) => Promise<string>;
   layout: Layout | null;
@@ -22,7 +22,8 @@ type Runtime = {
 };
 
 export function moduleInstance(runtime: Runtime, id: string) {
-  return runtime.preview?.id === id ? `preview:${runtime.preview.generation}` : runtime.revision;
+  const generation = runtime.previews?.get(id);
+  return generation === undefined ? runtime.revision : `preview:${generation}`;
 }
 
 const unavailable = () => new Error("This OpenWork module is no longer available.");

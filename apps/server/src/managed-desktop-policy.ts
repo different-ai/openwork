@@ -1,5 +1,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { allowStructuredAttachments } from "@openwork/types/modules";
+import { deniedAttachment, includesAttachment } from "./attachment-policy.js";
 import { desktopConfigSchema, isLocalModelProviderId, localModelsAllowed, type DesktopConfig } from "@openwork/types/den/desktop-policies-runtime";
 import { PRIVATE_VALUE_EVENTS_ROUTE, PRIVATE_VALUE_FILLS_ROUTE, privateValueFillReportResponseSchema, type PrivateValueEventReport, type PrivateValueFillReport } from "@openwork/types/den/private-value-fills";
 import { PRIVATE_VALUE_LAYERS_CAPABILITY_HEADER, privateValueLayersSchema, type PrivateValueLayers } from "@openwork/types/den/private-value-layers";
@@ -320,6 +322,15 @@ class ManagedDesktopPolicy {
       `Your organization's agent permissions restrict folders outside the workspace (set for ${restrictive.source}). OpenCode v1 cannot enforce this policy. Use the default OpenCode v2 engine to continue.`);
   }
   async assertRequest(request: Request, path: string, engine = false): Promise<void> {
+    const rules = process.env.OPENWORK_REQUIRED_ATTACHMENT_RULES;
+    if (rules !== undefined && await includesAttachment(request, path, engine)) {
+      const session = this.session;
+      const generation = this.generation;
+      if (!session || !allowStructuredAttachments(rules, session.orgId, new URL(session.baseUrl).origin)) throw deniedAttachment();
+      const verified = await this.readDenJson(session, "/v1/org?view=settings", generation).catch(() => null);
+      this.identityChanged(generation);
+      if (!isRecord(verified) || !isRecord(verified.organization) || verified.organization.id !== session.orgId) throw deniedAttachment();
+    }
     if (sandboxHostRequest(request.method, path, engine)) await this.assertHostExecution();
     if (!engine && request.method === "POST" && path === "/experimental/ui-control/request") {
       const value: unknown = await request.clone().json().catch(() => null);
@@ -739,7 +750,20 @@ class ManagedDesktopPolicy {
     return Boolean(flag && await flag.ready && flag.generation === this.generation);
   }
 
-  private async organizationFeatureEnabled(key: "privateValues" | "officeVisualReview" | "mediaUnderstanding" | "windowsLocalSandbox"): Promise<boolean> {
+  async authorizeLocalTranscription() {
+    const generation = this.generation;
+    if (this.session) {
+      const [policy, enabled] = await Promise.all([
+        this.current().catch(() => null), this.organizationFeatureEnabled("openworkModules"),
+      ]);
+      if (!policy || !enabled || !localModelsAllowed(policy)) {
+        throw new ApiError(403, "speech_unavailable", "Your organization has not allowed this local speech service.");
+      }
+    }
+    return () => this.identityChanged(generation);
+  }
+
+  private async organizationFeatureEnabled(key: "privateValues" | "officeVisualReview" | "mediaUnderstanding" | "windowsLocalSandbox" | "openworkModules"): Promise<boolean> {
     const session = this.session;
     const generation = this.generation;
     if (!session) return false;

@@ -3,6 +3,7 @@ import { invalidateOpenWorkConnectSkillCatalogCache } from "./connect-skill-cata
 import { createV2SessionHomes, nativeSession, nativeSessionDirectory, readPendingSession } from "./opencode-v2-session-home.js";
 import { createNativeCloudMcpResolver, createRoutedCloudMcpRegistrar } from "./cloud-mcp-v2.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
+import { createSpeechBroker } from "./module-speech.js";
 import { privateValueEventReportSchema, privateValueFillReportSchema } from "@openwork/types/den/private-value-fills";
 import { openworkCloudV1RegistrationConfig } from "./cloud-coding-worker-proof.js";
 import { createFileSendApprovals, markFileSendApproved, type FileSendApprovals } from "./file-send-approval.js";
@@ -2872,6 +2873,12 @@ function createRoutes(
     response.headers.set("Cache-Control", "no-store");
     return response;
   };
+  const speech = createSpeechBroker(process.env.OPENWORK_LOCAL_TRANSCRIBERS,
+    () => managedDesktopPolicy(config).authorizeLocalTranscription());
+  addRoute(routes, "GET", "/modules/speech/:name", "host-token", async ctx =>
+    privateProviderResponse(await speech.check(ctx.params.name)));
+  addRoute(routes, "POST", "/modules/speech/:name", "host-token", async ctx =>
+    privateProviderResponse(await speech.transcribe(ctx.params.name, ctx.request)));
   addRoute(routes, "GET", "/anonymous-inference/preferences", "host-token", async () =>
     privateProviderResponse(await anonymousInference.preferences()));
   addRoute(routes, "PUT", "/anonymous-inference/preferences", "host-token", async (ctx) => {

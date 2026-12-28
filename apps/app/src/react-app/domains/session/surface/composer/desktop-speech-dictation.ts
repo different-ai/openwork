@@ -1,4 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
+import { moduleInstance, useModules } from "@/react-app/kernel/modules/runtime";
+import { moduleRecognizer } from "@/react-app/kernel/modules/speech";
 import type { BrowserSpeechRecognition } from "@openwork/ui/react";
 import { desktopBridge, type SpeechDictationEvent } from "@/app/lib/desktop";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
@@ -9,6 +12,11 @@ const titles = {
 } as const;
 
 export function useDesktopSpeechDictation() {
+  const runtime = useModules();
+  const provider = runtime.modules.find(item => item.speech && item.permissions.includes("speech.local"));
+  const binding = provider?.speech?.binding;
+  const providerKey = provider && JSON.stringify([provider.id, provider.version, binding, moduleInstance(runtime, provider.id)]);
+  const recognition = useMemo(() => binding ? moduleRecognizer(binding) : undefined, [binding, providerKey]);
   const query = useQuery({
     queryKey: ["desktop", "speech-dictation"],
     queryFn: () => desktopBridge.__speechDictationMode(),
@@ -16,6 +24,10 @@ export function useDesktopSpeechDictation() {
     staleTime: Infinity,
     retry: false,
   });
+  if (recognition && provider) return {
+    recognition, providerKey, recognitionTitle: `Dictate message with ${provider.name} on this computer`,
+    local: true, finalizationTimeoutMs: 26_000,
+  };
   return query.data ? { recognition: DesktopSpeechRecognition, recognitionTitle: titles[query.data], local: query.data === "local" } : {};
 }
 

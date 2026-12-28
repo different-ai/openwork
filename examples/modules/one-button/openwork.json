@@ -1,0 +1,18 @@
+{
+  "id": "one-button",
+  "name": "One button",
+  "version": "1.0.0",
+  "reason": "Use Dictate for an empty draft and Send for a written message.",
+  "permissions": [
+    "composer.style",
+    "composer.replace"
+  ],
+  "actions": [],
+  "modifications": {
+    "composer.button.voice": {
+      "action": "dictation.toggle",
+      "appearance": "label",
+      "when": "empty"
+    }
+  }
+}

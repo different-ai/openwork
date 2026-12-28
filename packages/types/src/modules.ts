@@ -1,5 +1,20 @@
 import { z } from "zod"
 
+const attachmentRules = z.array(z.strictObject({
+  organizationId: z.string().min(1).max(128),
+  denOrigin: z.url({ protocol: /^https?$/ }).refine(value => new URL(value).origin === value),
+  decision: z.enum(["allow", "deny"]),
+})).min(1).max(2048)
+
+export function allowStructuredAttachments(settings: string | undefined, organizationId: string, origin?: string) {
+  if (settings === undefined) return true
+  try {
+    const rows = attachmentRules.parse(JSON.parse(settings)).filter(rule => rule.organizationId === organizationId)
+    if (rows.length !== 1 || rows[0]?.decision !== "allow") return false
+    return origin === undefined || rows[0].denOrigin === origin
+  } catch { return false }
+}
+
 const maxActions = 32
 const maxModules = 32
 const maxText = 16_384
@@ -21,18 +36,35 @@ const permission = z.enum([
   "composer.insert",
   "composer.send",
   "composer.replace",
+  "speech.local",
   "artifacts.style",
   "library.add",
   ...hostedPermissions,
 ])
 
-export const moduleTargets = ["composer.button.voice", "composer.button.send", "artifacts.search"] as const
+const placementTargets = ["composer.button.voice", "composer.button.send", "artifacts.search"] as const
+export const moduleTargets = [...placementTargets, "composer.button.plus"] as const
+const voiceSource = z.strictObject({
+  action: z.literal("dictation.toggle"),
+  appearance: z.enum(["icon", "label"]),
+  when: z.enum(["always", "empty"]),
+})
+const composerView = z.strictObject({
+  editor: z.literal("composer.draft"),
+  layout: z.enum(["row", "stack"]),
+  placeholder: label(120),
+  voice: voiceSource,
+  submit: z.literal("composer.send"),
+})
+const speechProvider = z.strictObject({ contract: z.literal("audio.transcribe@1"), binding: slug })
 const modifications = z.strictObject({
+  "composer.button.voice": voiceSource.optional(),
+  "composer.button.plus": z.enum(["hidden", "files"]).optional(),
   "composer.button.send": z.strictObject({ showLabel: z.boolean() }).optional(),
   "artifacts.search": z.strictObject({ placeholder: label(120) }).optional(),
 })
 const placement = z.strictObject({
-  target: z.enum(moduleTargets),
+  target: z.enum(placementTargets),
   position: z.enum(["before", "after", "replace"]),
   action: slug,
 })
@@ -45,6 +77,7 @@ const librarySection = z.strictObject({
 })
 const surface = z.strictObject({
   composer: z.strictObject({
+    view: composerView.optional(),
     placeholder: label(160).optional(),
     tone: z.enum(["plain", "accent", "muted"]).optional(),
     buttons: z.array(slug).max(maxActions).optional(),
@@ -85,6 +118,7 @@ const manifestFields = z.strictObject({
   permissions: z.array(permission).max(permission.options.length),
   reason: label(1_000),
   surfaces: surface.optional(),
+  speech: speechProvider.optional(),
   modifications: modifications.optional(),
   placements: z.array(placement).max(maxActions).optional(),
   actions: z.array(action).max(maxActions),
@@ -187,10 +221,21 @@ export const moduleManifest = manifestFields.superRefine((manifest, ctx) => {
     }
   })
 
+  if (manifest.speech) requirePermission("speech.local", ["speech"])
+  if (surfaces?.composer?.view) {
+    requirePermission("composer.replace", ["surfaces", "composer", "view"])
+    if (manifest.placements?.some(p => p.target.startsWith("composer.")) || manifest.modifications?.["composer.button.voice"]
+      || manifest.modifications?.["composer.button.send"] || surfaces.composer.buttons?.length) {
+      report(["surfaces", "composer", "view"], "Choose a composer view or individual controls")
+    }
+  }
+  if (manifest.modifications?.["composer.button.voice"]?.when === "empty") {
+    requirePermission("composer.replace", ["modifications", "composer.button.voice"])
+  }
   if (surfaces?.artifacts) requirePermission("artifacts.style", ["surfaces", "artifacts"])
   if (surfaces?.library) requirePermission("library.add", ["surfaces", "library"])
   for (const target of Object.keys(manifest.modifications ?? {})) {
-    requirePermission(target === "artifacts.search" ? "artifacts.style" : "composer.style", ["modifications", target])
+    requirePermission(target === "artifacts.search" ? "artifacts.style" : target === "composer.button.plus" ? "composer.replace" : "composer.style", ["modifications", target])
   }
   const composer = surfaces?.composer
   if (composer?.placeholder !== undefined) requirePermission("composer.style", ["surfaces", "composer", "placeholder"])
@@ -289,11 +334,17 @@ export function librarySubmitAction(section: ModuleLibrarySection, actions: Modu
 
 type Modifications = z.infer<typeof modifications>
 
-export function select<T extends ModuleTarget>(target: T) {
+export function select(target: "composer.button.plus"): { modify: (props: NonNullable<Modifications["composer.button.plus"]>) => Edit }
+export function select<T extends ModuleTarget>(target: T): {
+  modify: (props: NonNullable<Modifications[T]>) => Edit
+  before: (id: string) => Edit; after: (id: string) => Edit; replace: (id: string) => Edit
+}
+export function select<T extends keyof Modifications>(target: T) {
   const place = (position: ModulePlacement["position"]) => (action: string): Edit => manifest => {
-    (manifest.placements ??= []).push({ target, position, action })
+    if (target === "composer.button.plus") throw new Error("Use modify for the file picker")
+    ;(manifest.placements ??= []).push({ target, position, action })
   }
-  const modify = (props: T extends keyof Modifications ? NonNullable<Modifications[T]> : never): Edit => manifest => {
+  const modify = (props: NonNullable<Modifications[T]>): Edit => manifest => {
     manifest.modifications = { ...manifest.modifications, [target]: props }
   }
   return { before: place("before"), after: place("after"), replace: place("replace"), modify }
@@ -305,6 +356,42 @@ export function clientModuleSchema() {
     actions: z.array(action.extend({ kind: action.shape.kind.exclude(["run"]) })).max(maxActions),
   })
   return z.toJSONSchema(client, { reused: "ref" })
+}
+
+export type ComposerView = z.infer<typeof composerView>
+export type VoiceSource = z.infer<typeof voiceSource>
+
+export function composerSources() {
+  return {
+    "composer.button.voice": {
+      version: 1,
+      dependencies: ["dictation.toggle"],
+      source: voiceSource.parse({ action: "dictation.toggle", appearance: "icon", when: "always" }),
+    },
+  }
+}
+
+type VoiceUnit = ReturnType<typeof composerSources>["composer.button.voice"]
+
+export function reviewVoiceUpdate(base: VoiceUnit, edited: VoiceSource, upstream = composerSources()["composer.button.voice"]) {
+  const before = voiceSource.parse(base.source)
+  const source = voiceSource.parse(edited)
+  const next = voiceSource.parse(upstream.source)
+  if (!Number.isSafeInteger(base.version) || base.version < 1 || !Number.isSafeInteger(upstream.version)
+    || upstream.version < base.version || (upstream.version === base.version && JSON.stringify(before) !== JSON.stringify(next))) {
+    throw new Error("The upstream revision is inconsistent")
+  }
+  if ([base, upstream].some(unit => unit.dependencies.length !== 1 || unit.dependencies[0] !== next.action)) {
+    throw new Error("Review changes to the voice action before updating")
+  }
+  const changes = []
+  for (const field of ["action", "appearance", "when"] as const) {
+    if (before[field] === next[field]) continue
+    const local = source[field]
+    changes.push({ field, from: before[field], to: next[field], local })
+    if (local === before[field]) Object.assign(source, { [field]: next[field] })
+  }
+  return { source, changes, version: upstream.version }
 }
 
 export const ui = {

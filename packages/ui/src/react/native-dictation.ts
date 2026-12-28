@@ -33,6 +33,8 @@ export function useNativeDictation(options: {
   startNative?: (signal: AbortSignal) => Promise<NativeDictationResult>
   recognition?: BrowserSpeechConstructor
   recognitionTitle?: string
+  providerKey?: string
+  finalizationTimeoutMs?: number
   local?: boolean
 }) {
   const [platform, setPlatform] = useState<DictationPlatform>("unsupported")
@@ -83,7 +85,7 @@ export function useNativeDictation(options: {
       request.current?.abort(); request.current = null
       session.current?.cancel(); session.current = null
     }
-  }, [options.enabled, options.scope])
+  }, [options.enabled, options.scope, options.providerKey])
   function commit() {
     generation.current++
     resetTakeDraft()
@@ -113,9 +115,9 @@ export function useNativeDictation(options: {
   }
   async function finish() {
     const id = generation.current
-    const scope = currentOptions.current.scope
+    const { scope, providerKey } = currentOptions.current
     const text = await session.current?.finish()
-    return id === generation.current && scope === currentOptions.current.scope && currentOptions.current.enabled
+    return id === generation.current && scope === currentOptions.current.scope && providerKey === currentOptions.current.providerKey && currentOptions.current.enabled
       ? text ?? null : null
   }
   useEffect(() => {
@@ -139,6 +141,7 @@ export function useNativeDictation(options: {
     const id = ++generation.current
     const scope = opts.scope
     const ownsTake = () => id === generation.current && scope === currentOptions.current.scope && currentOptions.current.enabled
+      && opts.providerKey === currentOptions.current.providerKey
     publishedDrafts.current.clear()
     acknowledgedDraft.current = opts.text
     takeScope.current = scope
@@ -148,7 +151,7 @@ export function useNativeDictation(options: {
     const owner = createBrowserDictation({
       recognition: new Speech(), text: opts.text, selection: opts.selection(),
       language: opts.recognition ? navigator.language || "en-US" : document.documentElement.lang || navigator.language || "en-US",
-      finalizationTimeoutMs: opts.local ? 6000 : undefined,
+      finalizationTimeoutMs: opts.finalizationTimeoutMs ?? (opts.local ? 6000 : undefined),
       resultFrames: opts.local && typeof window.requestAnimationFrame === "function"
         && !window.matchMedia("(prefers-reduced-motion: reduce)").matches ? {
           request: callback => window.requestAnimationFrame(callback),
@@ -186,7 +189,7 @@ export function useNativeDictation(options: {
       onError: (message, code) => {
         if (!ownsTake()) return
         if (fallback && !listened) failed = message
-        else setError(opts.local && !listened && code !== "model-unavailable"
+        else setError(opts.local && !opts.providerKey && !listened && code !== "model-unavailable"
           ? "Local dictation couldn’t start. Check microphone and Speech Recognition permissions and your system language."
           : message)
       },

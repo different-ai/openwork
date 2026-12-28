@@ -14,7 +14,9 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { t } from "@/i18n";
 import { ModuleControls, ModuleSlot } from "@/react-app/kernel/modules/controls";
-import { useModules } from "@/react-app/kernel/modules/runtime";
+import { moduleInstance, useModules } from "@/react-app/kernel/modules/runtime";
+import { composerSources } from "@openwork/types/modules";
+import { ComposerView } from "./module-composer";
 import type { TextComposerConversationMentions, TextComposerProps } from "@/react-app/kernel/text-composer-slot";
 
 import { QuestionPanel } from "../../modals/question-modal";
@@ -46,7 +48,7 @@ export function useComposerModuleSlots(chat: string | undefined, root: RefObject
   const modules = chat && !chat.startsWith("library:") ? runtime.modules : [];
   const { revision } = runtime;
   const instance = useId();
-  const scope = JSON.stringify([instance, chat, revision, modules.map((module) => module.id)]);
+  const scope = JSON.stringify([instance, chat, revision, modules.map(module => [module.id, moduleInstance(runtime, module.id)])]);
   const liveScope = useRef(scope);
   liveScope.current = scope;
 
@@ -54,9 +56,14 @@ export function useComposerModuleSlots(chat: string | undefined, root: RefObject
   const placeholder = styled.find((module) => module.surfaces?.composer?.placeholder)?.surfaces?.composer?.placeholder;
   const tone = styled.find((module) => module.surfaces?.composer?.tone)?.surfaces?.composer?.tone;
   const showSendLabel = styled.find(module => module.modifications?.["composer.button.send"])?.modifications?.["composer.button.send"]?.showLabel;
+  const replace = modules.filter(module => module.permissions.includes("composer.replace"));
+  const view = replace.find(module => module.surfaces?.composer?.view)?.surfaces?.composer?.view;
+  const plus = replace.find(module => module.modifications?.["composer.button.plus"])?.modifications?.["composer.button.plus"];
+  const voice = styled.find(module => module.modifications?.["composer.button.voice"])?.modifications?.["composer.button.voice"]
+    ?? composerSources()["composer.button.voice"].source;
   const toolbar = showSendLabel || modules.some(module => module.placements?.some(item => item.target.startsWith("composer.")));
   return {
-    scope, placeholder, toolbar, showSendLabel,
+    scope, placeholder, toolbar, showSendLabel, view, voice, plus,
     hasButtons: modules.some((module) => module.actions.some((action) => module.surfaces?.composer?.buttons?.includes(action.id))),
     toneClass: tone === "accent" ? " [&_[data-composer-editor]]:text-dls-accent dark:[&_[data-composer-editor]]:text-foreground"
       : tone === "muted" ? " [&_[data-composer-editor]]:text-muted-foreground" : "",
@@ -283,6 +290,9 @@ export function TextComposer({
   };
   const toolbar = moduleSlots.toolbar && !moduleDisabled && !onStop && !stopping;
   const references = conversationMentions?.references ?? [];
+  const combined = moduleSlots.voice.when === "empty" && !onStop && !stopping && !sending && !question;
+  const view = !disabled && !sending && !question && !onStop && !images?.busy && !images?.items.length
+    && !references.length && !status && moduleSlots.view;
   const empty = conversationMentions && mentionTrigger ? emptyMentionReason(conversationMentions, mentionTrigger.query) : null;
 
   return (
@@ -402,6 +412,8 @@ export function TextComposer({
           {images.busy && <p role="status" className="mb-2 text-xs text-dls-secondary">Attaching images…</p>}
           {images.error && <p role="alert" className="mb-2 text-xs text-dls-secondary">{images.error}</p>}
         </>}
+        {view ? <ComposerView view={view} editorRef={editorRef} text={draft} dictation={dictation}
+          onChange={dictation.edit} onSubmit={() => submit()} disabled={finishingVoice} label={sendLabel} /> : <>
         <LexicalPromptEditor
           ref={editorRef}
           value={draft}
@@ -426,10 +438,10 @@ export function TextComposer({
             {status && <p role="status" className="text-xs text-dls-secondary">{status}</p>}
             {stopFailed && <p role="alert" className="text-xs text-dls-secondary">Couldn’t stop the agent. Try again.</p>}
           </div>
-          <ModuleSlot target="composer.button.voice" {...moduleControls} active={toolbar}>
-            <NativeDictationControl dictation={dictation} disabled={disabled || sending || Boolean(question)} text={draft} />
-          </ModuleSlot>
-          <ModuleSlot target="composer.button.send" {...moduleControls} active={toolbar}>
+          {(!combined || !canSend || dictation.active) && <ModuleSlot target="composer.button.voice" {...moduleControls} active={toolbar}>
+            <NativeDictationControl dictation={dictation} disabled={disabled || sending || Boolean(question)} text={draft} showLabel={moduleSlots.voice.appearance === "label"} />
+          </ModuleSlot>}
+          {(!combined || (canSend && !dictation.active)) && <ModuleSlot target="composer.button.send" {...moduleControls} active={toolbar}>
             <ComposerSendButton
               showLabel={toolbar && moduleSlots.showSendLabel}
               mode={stopping ? "stopping" : sending || finishingVoice ? "preparing" : onStop ? "stop" : "send"}
@@ -438,8 +450,9 @@ export function TextComposer({
               ready={canSend}
               onClick={onStop ? () => void stop() : () => void submit()}
             />
-          </ModuleSlot>
+          </ModuleSlot>}
         </div>
+        </>}
       </div>
     </ComposerFrame>
   );

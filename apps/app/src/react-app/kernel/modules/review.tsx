@@ -1,4 +1,5 @@
 import { useRef } from "react"
+import { ModuleChanges } from "./changes"
 
 import type { ModulePermission, ModuleTarget, ModuleView } from "@openwork/types/modules"
 
@@ -24,7 +25,8 @@ const permissionEffects: Record<ModulePermission, string> = {
   "composer.read": "Read your draft when you run an action.",
   "composer.insert": "Insert text into your message draft.",
   "composer.send": "Send messages to your chat.",
-  "composer.replace": "Replace a composer button with a module action.",
+  "composer.replace": "Replace the message composer or one of its controls.",
+  "speech.local": "When you dictate, send up to 30 seconds of audio to a transcription service on this computer.",
   "artifacts.style": "Change how your Artifacts are displayed.",
   "library.add": "Add a section to your Library.",
   "models.list": "Check which of the listed models you can use.",
@@ -37,12 +39,13 @@ const permissionEffects: Record<ModulePermission, string> = {
 
 type ModuleReviewProps = {
   modules: ModuleView[]
-  preview?: "edit" | "new"
+  preview?: "edit" | "revision" | "new"
+  prior?: ModuleView
   onAllow: (id: string) => void
   onDismiss: (id: string) => void
 }
 
-function ReviewPrompt({ module, onAllow, onDismiss, preview }: Omit<ModuleReviewProps, "modules"> & { module: ModuleView }) {
+function ReviewPrompt({ module, onAllow, onDismiss, preview, prior }: Omit<ModuleReviewProps, "modules"> & { module: ModuleView }) {
   const cancel = useRef<HTMLButtonElement>(null)
   const effects = [...new Set(module.permissions)].map((permission) => permissionEffects[permission])
   if (module.actions.some(action => action.kind === "local")) effects.push("Run a program on this device without network or file access.")
@@ -59,6 +62,7 @@ function ReviewPrompt({ module, onAllow, onDismiss, preview }: Omit<ModuleReview
             <bdi>{module.id}</bdi> · Version <bdi>{module.version}</bdi>
             {preview && <span className="mt-1 block">{preview === "edit"
               ? "This local edit replaces the installed module in this window until you discard it or leave the workspace."
+              : preview === "revision" ? "This replaces the current local preview after you approve the changes."
               : "This preview is temporary and only applies in this window."}</span>}
           </AlertDialogDescription>
         </AlertDialogHeader>
@@ -80,9 +84,16 @@ function ReviewPrompt({ module, onAllow, onDismiss, preview }: Omit<ModuleReview
               </ul>
             ) : <p className="text-muted-foreground">No additional permissions requested.</p>}
           </div>
-          {module.placements?.length || module.modifications ? (
+          {prior && <ModuleChanges prior={prior} proposal={module} />}
+          {module.speech && <p>Use the local speech service <bdi>{module.speech.binding}</bdi> for dictation.</p>}
+          {module.placements?.length || module.modifications || module.surfaces?.composer?.view ? (
             <div>
               <h3 className="font-medium">Changes to OpenWork</h3>
+              {module.surfaces?.composer?.view && <p className="text-muted-foreground">Replace the editor and its controls for plain messages.</p>}
+              {module.modifications?.["composer.button.plus"] && <p className="text-muted-foreground">
+                {module.modifications["composer.button.plus"] === "hidden" ? "Hide the add menu." : "Open the file picker instead of the add menu."}
+              </p>}
+              {module.modifications?.["composer.button.voice"] && <p className="text-muted-foreground">Change the dictation button and when it appears.</p>}
               {module.modifications?.["composer.button.send"] && <p className="text-muted-foreground">
                 {module.modifications["composer.button.send"].showLabel ? "Show" : "Hide"} the label beside the Send icon.
               </p>}
@@ -133,9 +144,9 @@ function ReviewPrompt({ module, onAllow, onDismiss, preview }: Omit<ModuleReview
   )
 }
 
-export function ModuleReview({ modules, onAllow, onDismiss, preview }: ModuleReviewProps) {
+export function ModuleReview({ modules, onAllow, onDismiss, preview, prior }: ModuleReviewProps) {
   const module = modules[0]
   if (!module) return null
 
-  return <ReviewPrompt key={`${module.id}:${module.version}`} module={module} preview={preview} onAllow={onAllow} onDismiss={onDismiss} />
+  return <ReviewPrompt key={`${module.id}:${module.version}`} module={module} preview={preview} prior={prior} onAllow={onAllow} onDismiss={onDismiss} />
 }
