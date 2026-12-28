@@ -21,7 +21,7 @@ const ready = {
   inbox: "#messages article", decisions: "#workspace p", board: "#project h1", counter: "progress",
   territory: "#choices input", invoice: "#lines .item", memory: "#health", home: "#rooms button",
   fleet: "form button:enabled", transcript: "#segments button", slides: "#pair:enabled", review: ".review-list article",
-  lighting: "#produce:enabled", studio: "#produce:enabled",
+  daybook: "#record", mixer: "#tracks .track", lighting: "#produce:enabled", studio: "#produce:enabled",
 }
 
 test("the combined launcher opens every advertised view, with no credentials in URLs or horizontal overflow", { timeout: 90_000 }, async t => {

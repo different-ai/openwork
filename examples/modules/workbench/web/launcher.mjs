@@ -12,6 +12,8 @@ const labels = {
   lighting: ["Design", "Scene lighting", "Compare three lights on the selected object."],
   studio: ["Design", "Vessel workshop", "Render a measured design and compare versions."],
   fleet: ["Infrastructure", "Computer pool", "Reserve a matching development device."],
+  daybook: ["Meetings", "Daybook", "Record a clip or save a private note."],
+  mixer: ["Audio", "Two-track recorder", "Layer takes and export a local mix."],
   memory: ["Knowledge", "Company memory", "Find an approved passage and verify its source."],
   home: ["Devices", "Home", "Inspect rooms and control the lights."],
 }

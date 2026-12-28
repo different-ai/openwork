@@ -22,6 +22,7 @@ import { serveArchive } from "./memory/archive.mjs"
 import { bindArchive } from "./memory/search.mjs"
 import { rooms, wakeHome } from "./home/operations.mjs"
 import { connectDevice, deviceBridge } from "./home/bridge.mjs"
+import { bindSpeech } from "./sound/notes.mjs"
 import { route } from "./territory.mjs"
 
 const org = "sample"
@@ -38,17 +39,18 @@ const rules = {
   tests: { runners: ["timer"], required: ["unique-card-ids", "has-deliverables"] },
 }
 
-export async function startWorkbench({ root, port = 0, rendering = false, onError = error => console.error(error.message) }) {
+export async function startWorkbench({ root, port = 0, rendering = false, speech, onError = error => console.error(error.message) }) {
   mkdirSync(root, { recursive: true, mode: 0o700 })
   const stack = new AsyncDisposableStack()
   const use = service => { stack.defer(() => service.close()); return service }
   const file = name => join(root, name + ".sqlite")
   try {
-    const { all, modules, roles, assets, views } = catalog(rendering)
+    const { all, modules, roles, assets, views } = catalog(rendering, Boolean(speech))
     const host = use(createHost({ filename: file("workspace") }))
     for (const pack of modules) host.register(pack)
-    host.configure(org, { defaults: [], permitted: all, reviewers: ["reviewer"], rules: { ...rules, views } })
+    host.configure(org, { defaults: [], permitted: all, reviewers: ["reviewer"], rules: { ...rules, views, localSpeech: Boolean(speech) } })
     host.policy("attachments", noAttachments)
+    if (speech) bindSpeech(host, org, speech)
     const credentials = {}
     for (const [actor, allowed] of Object.entries(roles)) {
       const kind = actor === "helper" ? "agent" : actor === "timer" ? "service" : "person"
@@ -110,7 +112,9 @@ if (import.meta.main) {
     port: { type: "string", default: "45837" }, data: { type: "string", default: fileURLToPath(new URL(".data", import.meta.url)) },
     blender: { type: "boolean" }, "show-keys": { type: "boolean" },
   } })
-  const demo = await startWorkbench({ root: values.data, port: Number(values.port), rendering: values.blender })
+  const speech = process.env.OPENWORK_DAYBOOK_SPEECH
+  const demo = await startWorkbench({ root: values.data, port: Number(values.port), rendering: values.blender,
+    speech: speech ? JSON.parse(speech) : undefined })
   console.log("Workbench is listening at " + demo.origin)
   console.log("For the local OpenWork server, set OPENWORK_MODULE_VIEWS='" + JSON.stringify(demo.destinations) + "'")
   if (process.stdout.isTTY || values["show-keys"]) {

@@ -2,11 +2,12 @@ import { chromium } from "playwright-core"
 import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
 
-export async function browserFor(t) {
+export async function browserFor(t, { microphone } = {}) {
   const executablePath = process.env.OPENWORK_TEST_CHROMIUM || (process.platform === "darwin" ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : undefined)
   const browser = await chromium.launch({
     executablePath, headless: true, chromiumSandbox: true,
-    args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--use-mock-keychain"],
+    args: [...(microphone ? ["--disable-features=AudioServiceOutOfProcess", "--use-file-for-fake-audio-capture=" + microphone] : []),
+      "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--use-mock-keychain"],
   })
   t.after(() => browser.close())
   return browser

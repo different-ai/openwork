@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Daybook · OpenWork</title><link rel="stylesheet" href="/base.css"><link rel="stylesheet" href="/sound.css">
+<script type="module" src="/daybook.mjs"></script></head>
+<body>
+<header><a class="brand" href="/apps">OpenWork</a><span class="crumb">Daybook</span><span class="status" id="status" role="status">Microphone off</span></header>
+<main class="wrap">
+  <div class="title"><div><span class="eyebrow">Private notes</span><h1>Daybook</h1></div>
+    <div class="row"><button id="new">New note</button><button class="primary" id="save">Save note</button></div></div>
+  <p role="alert" hidden></p>
+  <div class="split">
+    <section class="panel">
+      <div class="row"><h2>Clip recorder</h2><span class="subtle" id="time">00:00</span></div>
+      <div class="transport">
+        <button id="record">Record clip</button><button id="stop" disabled>Stop</button>
+        <button id="transcribe" hidden disabled>Transcribe on this computer</button>
+      </div>
+      <audio controls hidden></audio>
+      <p class="subtle" id="scope">Clips stay in this tab. Only the written note is saved. Each clip stops after 30 seconds.</p>
+      <label>Note title<input id="title" value="Field visit" maxlength="140"></label>
+      <label>Notes<textarea id="note" rows="7" maxlength="32768" placeholder="Write down decisions and next steps."></textarea></label>
+      <p id="saved" class="subtle" aria-live="polite"></p>
+    </section>
+    <aside>
+      <section class="panel">
+        <h2>Hands-free markers</h2>
+        <p class="subtle">A pedal mapped to F8 inserts a time only while Notes has focus. Escape stops all inputs.</p>
+        <button id="foot" aria-pressed="false">Arm pedal</button>
+        <p class="subtle">Listen locally for two claps. Only a marker is sent to this workspace. Listening stops after two minutes.</p>
+        <div class="transport"><button id="listen">Listen for claps</button><span id="cooldown" class="subtle"></span></div>
+      </section>
+      <section class="panel">
+        <h2>Saved notes</h2>
+        <input type="search" aria-label="Find a note" placeholder="Find a note">
+        <div id="saved-notes"></div>
+      </section>
+    </aside>
+  </div>
+</main>
+</body>
+</html>

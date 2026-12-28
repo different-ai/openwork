@@ -1,5 +1,6 @@
 :root{font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#182b30;background:#f6f7f8;--sub:#55666e;--border:#dce2e5;--accent:#00675c;--tint:#e1f5f0}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 body,h1,h2,h3,p{margin:0}
 body{min-width:300px}
 header,.row,.title,.bar{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}

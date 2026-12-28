@@ -14,6 +14,7 @@ import { territory, territoryAssets } from "./territory.mjs"
 import { home } from "./home/operations.mjs"
 import { memory, memoryAssets } from "./memory/search.mjs"
 import { workspace } from "./workspace.mjs"
+import { daybook, soundAssets } from "./sound/notes.mjs"
 import { launcherAssets } from "./launcher.mjs"
 import { sessionAssets } from "./session-assets.mjs"
 import { projectAssets } from "./project-assets.mjs"
@@ -23,13 +24,13 @@ import { accountAssets } from "./accounts/assets.mjs"
 import { fleetAssets } from "./fleet/assets.mjs"
 import { renderAssets } from "./render/assets.mjs"
 
-export function catalog(rendering) {
+export function catalog(rendering, speech = false) {
   const modules = [workspace, sessions, projects, player, inbox, screens, fleet, gateway, territory,
-    home, invoices, reports, memory, ...(rendering ? [lighting, studio] : [])]
+    home, invoices, reports, memory, daybook, ...(rendering ? [lighting, studio] : [])]
   const all = [...publicNames(modules), recordingAPI.action]
   const assets = new Map()
   for (const provide of [launcherAssets, sessionAssets, projectAssets, screeningAssets, homeAssets,
-    accountAssets, territoryAssets, fleetAssets, memoryAssets, ...(rendering ? [renderAssets] : [])]) {
+    accountAssets, territoryAssets, fleetAssets, memoryAssets, soundAssets, ...(rendering ? [renderAssets] : [])]) {
     for (const [path, file] of provide()) {
       const existing = assets.get(path)
       if (existing && (!existing.body.equals(file.body) || file.type !== existing.type)) throw new Error("Duplicate view " + path)
@@ -47,6 +48,8 @@ export function catalog(rendering) {
     view("memory", "memory.find", "memory.cite", "memory.health"),
     view("home", "home.layout", "home.read", "home.history"),
     view("fleet", "fleet.catalog", "fleet.obtain", "fleet.list", "fleet.preview"),
+    view("daybook", "daybook.list", "daybook.save", "daybook.open"),
+    view("mixer", "daybook.audio"),
     view("transcript", "player.open", "player.control", "player.observe", "player.report"),
     view("slides", "player.control", "player.observe", "screens.invite"),
     view("review", "intake.queue", "intake.accept", "player.control"),
@@ -54,7 +57,7 @@ export function catalog(rendering) {
       view("studio", "studio.open", "studio.asset")] : []),
   ]
   const blocked = new Set(["intake.catalog@1", "intake.index@1", "intake.pending@1", "intake.publish@1",
-    "invoices.import@1", "projects.tested@1", recordingAPI.action])
+    "invoices.import@1", "projects.tested@1", recordingAPI.action, ...(speech ? [] : ["daybook.transcribe@1"])])
   const standard = all.filter(action => !blocked.has(action))
   const selected = names => all.filter(action => names.includes(action.split(".")[0]))
   const work = selected(["workspace", "player", "screens", "territory"])

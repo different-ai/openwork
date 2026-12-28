@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Two-track recorder · OpenWork</title><link rel="stylesheet" href="/base.css"><link rel="stylesheet" href="/sound.css">
+<script type="module" src="/mixer.mjs"></script></head>
+<body>
+<header><a class="brand" href="/apps">OpenWork</a><span class="crumb">Recorder</span><span id="status" role="status" class="status">Microphone off</span></header>
+<main class="wrap">
+  <div class="title"><div><span class="eyebrow">Local audio · 48 kHz</span><h1>Two-track recorder</h1></div>
+    <div class="row"><button id="undo" disabled>Undo take</button><button class="primary" id="export" disabled>Export WAV</button></div></div>
+  <p role="alert" hidden></p>
+  <section class="panel" id="transport">
+    <button id="play" disabled>Play mix</button><button id="stop" disabled>Stop</button>
+    <label><input id="monitor" type="checkbox"> Monitor mic with headphones</label>
+  </section>
+  <div id="tracks"></div>
+  <p class="subtle">Both tracks start at zero. Use headphones to hear the other track during recording. Takes stop after 60 seconds and stay in this tab until you export them. Escape stops audio.</p>
+</main>
+</body>
+</html>
