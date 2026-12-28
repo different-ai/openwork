@@ -2,7 +2,7 @@ import { ApiError, authHeaders } from "../api.ts"
 import { DEFAULT_API_URL } from "../config.ts"
 import type { Context } from "../context.ts"
 import { CliError } from "../io.ts"
-import { optionalText } from "../json.ts"
+import { field, optionalText } from "../json.ts"
 import { runTerminalHost } from "../terminal/host.mjs"
 import { terminalTransport } from "../terminal/register.ts"
 import { loadSpawn, shareTerminal, sharingSession } from "./join.ts"
@@ -44,7 +44,9 @@ export async function enroll(context: Context, dependencies = { loadSpawn, runTe
   const spawn = await dependencies.loadSpawn()
   const code = (await io.hidden(`Pairing code for ${baseUrl} (hidden): `)).trim()
   if (!/^[a-f0-9]{32}$/.test(code)) throw new CliError("invalid_code", "Enter the 32-character code from the trusted computer.")
-  const result = await send(`${path}/enroll`, { authorization: `Pair ${code}` }, { method: "POST", body: { platform: process.platform } })
+  const result = await send(`${path}/enroll`, {
+    authorization: `Pair ${code}`, "X-OpenWork-Terminal-Lifetime": "while-running",
+  }, { method: "POST", body: { platform: process.platform } })
     .catch((error: unknown) => {
       if (error instanceof ApiError && error.status === 401) {
         throw new CliError("invalid_code", "This code is invalid, expired or already used. Run `openwork computers pair` again on the trusted computer.")
@@ -63,7 +65,8 @@ export async function enroll(context: Context, dependencies = { loadSpawn, runTe
   }
   io.out(`Owner: ${member} in ${org}. Native commands can access files, programs and the network as this local user.`)
   if (sourceId) io.out(`Chats from ${sourceId} can also run native commands without the terminal access code.`)
-  if (!await io.confirm(`Share ${JSON.stringify(label)} with this owner for up to 8 hours?`)) {
+  const duration = field(result, "renewWhileRunning") === true ? "while this command runs" : "for up to 8 hours on this older server"
+  if (!await io.confirm(`Share ${JSON.stringify(label)} with this owner ${duration}? Press Ctrl+C to stop.`)) {
     throw new CliError("aborted", "Terminal sharing was not started.")
   }
   return shareTerminal(io, label, spawn, async (body, signal) => {

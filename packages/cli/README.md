@@ -310,8 +310,9 @@ credential, not your OpenWork sign-in. It cannot use that credential to access y
 account or other computers. **The shell still has the local Windows user's permissions.**
 Use a separate standard Windows account without personal files or saved sign-ins.
 
-Press Ctrl+C on the PC or disconnect it from Devices to stop. Pair again after
-exiting or after eight hours. The same organization features and policies as `join` apply.
+Sharing renews automatically while the command is connected. Press Ctrl+C on the PC
+or disconnect it from Devices to stop. Pair again after exiting or restarting the PC.
+The same organization features and policies as `join` apply.
 
 ## Sharing a terminal on your computer
 

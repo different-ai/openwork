@@ -129,7 +129,7 @@ function setup() {
         pending = false
         paired = true
         return { token: machineToken, computerId: desktop.id, label: desktop.label, sourceId: source.id,
-          memberId: owner.memberId, organizationId }
+          memberId: owner.memberId, organizationId, renewWhileRunning: false }
       },
       async heartbeat(_grant, _token, stop) { if (stop) paired = false },
     },

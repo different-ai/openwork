@@ -16,7 +16,11 @@ export const pairSchema = z.strictObject({
   sourceId: typeId.schema("remoteDevice").optional(),
 })
 export const enrollSchema = z.strictObject({ platform: z.enum(["win32", "linux", "darwin"]) })
-const grantSchema = owner.extend({ ...pairSchema.shape, deviceId: typeId.schema("remoteDevice") })
+const grantSchema = owner.extend({
+  ...pairSchema.shape, deviceId: typeId.schema("remoteDevice"), renewWhileRunning: z.boolean().optional(),
+})
+const HOST_LEASE_MS = 15 * 60_000
+const LEGACY_LIMIT_MS = 8 * 60 * 60_000
 type Grant = z.infer<typeof grantSchema>
 type Purpose = "pair" | "host"
 
@@ -51,7 +55,7 @@ export const enrollment = {
     return active ? grant : null
   },
 
-  async redeem(code: string, grant: Grant, platform: z.infer<typeof enrollSchema>["platform"]) {
+  async redeem(code: string, grant: Grant, platform: z.infer<typeof enrollSchema>["platform"], renewWhileRunning: boolean) {
     const token = randomBytes(32).toString("hex")
     const { deviceId, organizationId, memberId, label, sourceId } = grant
     return db.transaction(async tx => {
@@ -60,7 +64,8 @@ export const enrollment = {
       const now = new Date()
       await tx.delete(tickets).where(eq(tickets.id, row.id))
       await tx.insert(tickets).values({
-        ...ticket("host", token), value: row.value, expiresAt: new Date(now.getTime() + 8 * 60 * 60_000),
+        ...ticket("host", token), value: JSON.stringify({ ...grant, renewWhileRunning }),
+        expiresAt: new Date(now.getTime() + (renewWhileRunning ? HOST_LEASE_MS : LEGACY_LIMIT_MS)),
       })
       await tx.insert(devices).values({
         id: deviceId, organizationId, ownerMemberId: memberId, label, platform,
@@ -71,7 +76,7 @@ export const enrollment = {
         organizationId, deviceId, actorId: memberId, actor: "device", type: "registered", now,
         message: "Paired a terminal without signing in on the computer",
       })
-      return { token, computerId: deviceId, label, sourceId, memberId, organizationId }
+      return { token, computerId: deviceId, label, sourceId, memberId, organizationId, renewWhileRunning }
     })
   },
 
@@ -79,6 +84,11 @@ export const enrollment = {
     if (stop) {
       await db.delete(tickets).where(match("host", token))
       return
+    }
+    if (grant.renewWhileRunning) {
+      await db.update(tickets).set({ expiresAt: new Date(Date.now() + HOST_LEASE_MS) }).where(and(
+        match("host", token), lt(tickets.expiresAt, new Date(Date.now() + HOST_LEASE_MS / 2)),
+      ))
     }
     await db.update(devices).set({ lastSeenAt: new Date() }).where(and(
       eq(devices.id, grant.deviceId), eq(devices.organizationId, grant.organizationId),

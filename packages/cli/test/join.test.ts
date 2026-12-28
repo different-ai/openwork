@@ -144,12 +144,17 @@ test("pair needs a member; enroll never uses or saves account credentials", asyn
   const cli = harness({ interactive: true, hidden: code, confirm: true,
     env: { OPENWORK_API_TOKEN: "never-send", OPENWORK_API_KEY: "never-send" },
     routes: ({ path }) => path.endsWith("/enroll")
-      ? { body: { label: "Workshop", token, computerId, memberId: "mem_1", organizationId: "org_1" } }
+      ? { body: { label: "Workshop", token, computerId, memberId: "mem_1", organizationId: "org_1", renewWhileRunning: true } }
       : { body: { computerId } } })
+  cli.io.confirm = async prompt => {
+    assert.match(prompt, /while this command runs/)
+    return true
+  }
   await enroll(joinContext(cli), {
     loadSpawn: async () => () => assert.fail("no PTY requested"),
     runTerminalHost: async ({ request, signal }) => { await request({ ack: 0, code: "c".repeat(32) }, signal) },
   })
+  assert.equal(cli.calls[0]?.headers.get("X-OpenWork-Terminal-Lifetime"), "while-running")
   assert.deepEqual(cli.calls.map(c => [c.path, c.headers.get("authorization"), c.headers.has("x-api-key")]), [
     ["/v1/computer-terminals/enroll", `Pair ${code}`, false],
     ["/v1/computer-terminals/machine", `Machine ${token}`, false],

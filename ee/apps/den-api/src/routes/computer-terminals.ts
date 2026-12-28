@@ -240,7 +240,8 @@ export function registerComputerTerminalRoutes<T extends Env>(app: Hono<T>, over
         await requireNativeChatAccess(grant)
         if (!(await deps.ownedDevices(grant, [grant.sourceId])).length) return terminalFailure(403)
       }
-      const result = await deps.enrollment.redeem(c.get("machineSecret"), grant, c.req.valid("json").platform)
+      const renew = c.req.header("X-OpenWork-Terminal-Lifetime") === "while-running"
+      const result = await deps.enrollment.redeem(c.get("machineSecret"), grant, c.req.valid("json").platform, renew)
       if (!result) return terminalFailure(401)
       addAuditRequestResource(c, { type: "remote_device", id: grant.deviceId })
       return c.json(result)
