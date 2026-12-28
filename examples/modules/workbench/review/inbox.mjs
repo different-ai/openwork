@@ -1,5 +1,5 @@
 import { fingerprint, name } from "../../../../packages/module-host/index.mjs"
-import { z, id, caption, fields, write, pack, check, key, current, next, person } from "../contracts.mjs"
+import { listAll, z, id, caption, fields, write, pack, check, key, current, next, person } from "../contracts.mjs"
 
 const field = z.enum(["id", "caption", "seconds", "count"])
 const types = { id, caption, seconds: z.number().nonnegative().max(86_400), count: z.int().nonnegative().max(1_000_000) }
@@ -25,9 +25,9 @@ export const inbox = pack("intake", {
     ctx.put("publications", key, 0, spec)
     return { action: spec.action, permission: spec.permission }
   }),
-  catalog: fields("Load published intake schemas", {}, ctx => ctx.list("publications").map(row => row.value)
+  catalog: fields("Load published intake schemas", {}, ctx => listAll(ctx, "publications").map(row => row.value)
     .filter(spec => approved(ctx, spec)), { only: service, visibility: "internal" }),
-  pending: fields("Read unprocessed recordings", {}, ctx => ctx.list("events", "", 1000)
+  pending: fields("Read unprocessed recordings", {}, ctx => listAll(ctx, "events")
     .filter(row => row.value.state === "queued" && row.value.operation === recordingAPI.action)
     .map(({ key }) => key), { only: service }),
   index: write("Add a recording to the review queue", key, (ctx, { key }) => {
@@ -40,10 +40,11 @@ export const inbox = pack("intake", {
     next(ctx, "events", event, { state: "indexed" })
     return { key }
   }, { only: service }),
-  queue: fields("Review recordings", {}, ctx => ctx.list("reviews")),
+  queue: fields("Review recordings", {}, ctx => listAll(ctx, "reviews")),
   accept: write("Select a recording for the presentation", key, (ctx, { key }) => {
     person(ctx)
     const row = current(ctx, "reviews", key)
+    check(row.value.state === "needs-review", "already_reviewed", "This recording has already been reviewed.", 409)
     check(row.value.submittedBy !== ctx.identity.actor, "independent_review")
     return next(ctx, "reviews", row, { state: "ready", reviewedBy: ctx.identity.actor })
   }),
@@ -53,6 +54,7 @@ function compile(spec) {
   const shape = Object.fromEntries(Object.entries(spec.fields).map(([field, type]) => [field, types[type]]))
   const [slug, version] = spec.action.slice("intake.".length).split("@")
   const definition = write(spec.title, { event: id, data: z.strictObject(shape) }, (ctx, { event, data }) => {
+    if (spec.action === recordingAPI.action) check(data.start < data.end, "invalid_range", "Choose an end time after the start.", 400)
     const content = { operation: spec.action, actor: ctx.identity.actor, data }
     const hash = fingerprint(content)
     const existing = ctx.get("events", event)

@@ -1,5 +1,5 @@
 import { fingerprint } from "../../../../packages/module-host/index.mjs"
-import { pack, fields, write, provide, z, id, rev, check, person, current, next } from "../contracts.mjs"
+import { listAll, pack, fields, write, provide, z, id, rev, check, person, current, next } from "../contracts.mjs"
 
 export const rooms = [
   { id: "living", name: "Living room", area: "lounge", device: "Reading lamp" },
@@ -25,7 +25,7 @@ function validateTimer(tx, input) {
 export const home = pack("home", {
   layout: fields("Read my floor plan and routines", {}, ctx => ({
     rooms: available(ctx), now: ctx.now,
-    alarms: ctx.list("alarms").filter(row => row.value.member === owned(ctx) && allowed(ctx, row.value) && !row.value.done &&
+    alarms: listAll(ctx, "alarms").filter(row => row.value.member === owned(ctx) && allowed(ctx, row.value) && !row.value.done &&
       row.value.at + 60_000 > ctx.now),
   })),
   read: provide("Read actual switch state", { device }, (ctx, input) => ctx.invoke("device", input), { only: allowed, cache: false }),

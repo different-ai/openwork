@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { fingerprint } from "../../../packages/module-host/index.mjs"
-import { z, id, caption, fields, write, pack, check, empty, key, version, cursor, rev, current, next, page, person } from "./contracts.mjs"
+import { listAll, z, id, caption, fields, write, pack, check, empty, key, version, cursor, rev, current, next, page, person } from "./contracts.mjs"
 
 const text = z.string().trim().min(1).max(12_000)
 const files = z.array(id).max(12).default([])
@@ -35,7 +35,7 @@ export const sessions = pack("sessions", {
     }, { kind: "created" })),
   inbox: fields("Group my threads by customer and owner", empty, ctx => {
     const groups = new Map()
-    for (const row of ctx.list("threads")) {
+    for (const row of listAll(ctx, "threads")) {
       if (!own(ctx, row)) continue
       const { customer, owner, run } = row.value
       const group = JSON.stringify([customer, owner])
@@ -81,7 +81,7 @@ export const sessions = pack("sessions", {
   pending: fields("See pending decisions on this device", empty, ctx => {
     person(ctx)
     if (!ctx.can("sessions.answer@1")) return []
-    return ctx.list("threads").flatMap(row => {
+    return listAll(ctx, "threads").flatMap(row => {
       const review = row.value.review
       return review && review.status === "pending" && review.author !== ctx.identity.member && review.expires > ctx.now
         && own(ctx, row) ? [review] : []

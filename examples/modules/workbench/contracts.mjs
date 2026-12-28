@@ -33,3 +33,12 @@ export function page(context, collection, key, cursor) {
   const events = context.history(collection, key, cursor)
   return { ...row, events, cursor: events.at(-1)?.cursor ?? cursor }
 }
+
+export function listAll(ctx, collection) {
+  const rows = []
+  for (;;) {
+    const page = ctx.list(collection, rows.at(-1)?.key ?? "", 200)
+    rows.push(...page)
+    if (page.length < 200) return rows
+  }
+}

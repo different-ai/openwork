@@ -154,7 +154,7 @@ function showReview(review) {
         const result = await client.call("sessions.answer@1", { ...input(review), allow })
         $("#identity").textContent = result.status === "approved" ? "Approved" : "Declined"
         section.remove()
-      } catch (error) { fail(error) }
+      } catch (error) { previous = null; fail(error) }
       void decisions()
     }
     controls.append(button)
@@ -178,15 +178,21 @@ async function decisions() {
   } catch (error) { if (attempt === current) { workspace.replaceChildren(); fail(error) } }
 }
 try {
-  identity = (await client.discover()).identity
+  const session = await client.discover()
+  identity = session.identity
+  const can = action => session.operations.some(item => item.action === action)
   $("#identity").textContent = identity.actor
   if (location.pathname === "/decisions") {
     $("h1").textContent = "Decisions"
     $(".title a").textContent = "Open inbox"
     $(".title a").href = "/inbox"
+    $(".title a").hidden = !can("sessions.inbox@1")
     workspace.className = "decisions"
     workspace.replaceChildren()
     await decisions()
-  } else await inbox()
+  } else {
+    $(".title a").hidden = !can("sessions.pending@1")
+    await inbox()
+  }
 } catch (error) { fail(error) }
 addEventListener("pagehide", () => { attempt++; clearTimeout(timer); cancel?.(); client.close() })

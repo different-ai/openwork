@@ -188,3 +188,17 @@ test("12–14, 39, 48 — a live terminal watches the browser, survives a closed
   assert.deepEqual(resume.body.events.map(entry => entry.detail.kind), ["review", "approved", "delivered"])
   assert.equal(resume.body.value.messages.length, 2)
 })
+
+test("12 and 13 — group and review an authorized thread beyond the first storage page", async t => {
+  const f = await setup(t)
+  const actor = f.issue("editor")
+  for (let i = 0; i < 200; i++) await f.host.invoke(actor, "sessions.create@1", {
+    ...thread, participants: [], key: "a" + i,
+  })
+  const { owner } = await start(f)
+  const groups = await owner.call("sessions.inbox@1")
+  assert.deepEqual(groups.map(group => group.threads[0].key), ["alpha"])
+  await owner.call("sessions.propose@1", { key: "alpha", revision: 2, ...batch })
+  const pending = await f.client("reviewer").call("sessions.pending@1")
+  assert.deepEqual(pending.map(review => review.key), ["alpha"])
+})

@@ -89,8 +89,9 @@ async function design(operations) {
     let state
     try { state = await client.call("studio.open@1", { key }) }
     catch (error) {
-      if (error.code !== "not_found" || !canEdit) throw error
-      status("New design")
+      if (error.code !== "not_found") throw error
+      status(canEdit ? "New design" : "Waiting for a render")
+      if (!canEdit) $("views").replaceChildren(element("p", "The first shared render will appear here. Refresh to check for a new version.", "subtle"))
       return
     }
     revision = state.revision

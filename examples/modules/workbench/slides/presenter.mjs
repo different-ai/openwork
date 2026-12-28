@@ -40,25 +40,40 @@ async function mount() {
     return button
   })
   pair.onclick = async () => {
+    pair.disabled = true
+    document.querySelector("[role=alert]").hidden = true
     const invitation = await client.call("screens.invite@1").catch(() => null)
-    if (!invitation) return fail(new Error("A screen needs its own sign-in. Ask for screen access."))
+    if (!invitation) {
+      pair.disabled = false
+      return fail(new Error("A screen needs its own sign-in. Ask for screen access."))
+    }
     const key = invitation.player
     const link = new URLSearchParams({ player: key, controller: identity.actor, key: invitation.credential })
-    window.open("/screen#" + link, "_blank", "noopener,noreferrer")
-    pair.disabled = true
+    const display = () => window.open("/screen#" + link, "_blank", "noopener,noreferrer")
+    display()
+    const manual = element("button", "Open if the pop-up was blocked")
+    manual.onclick = display
+    const help = setTimeout(() => pair.after(manual), 1800)
+    const finish = () => {
+      clearInterval(wait)
+      clearTimeout(help)
+      manual.remove()
+      pair.disabled = false
+    }
     const until = Date.now() + 15_000
     const wait = setInterval(async () => {
-      if (Date.now() >= until) { clearInterval(wait); return fail(new Error("The screen did not connect. Allow pop-ups and reopen Slide cues.")) }
+      if (Date.now() >= until) { finish(); return fail(new Error("The screen did not connect. Try opening it again.")) }
       try {
         await client.call("player.observe@1", { key })
-        clearInterval(wait)
+        finish()
         attach(key)
-      } catch (error) { if (error.status !== 404) { clearInterval(wait); fail(error) } }
+      } catch (error) { if (error.status !== 404) { finish(); fail(error) } }
     }, 300)
   }
   pause.onclick = () => client.call("player.control@1", { ...target, verb: "pause" }).catch(fail)
   replay.onclick = () => sender.replay(slides[index]).catch(fail)
   const key = params.get("player")
   if (key) attach(key)
+  addEventListener("pagehide", () => { stop?.(); client.close() })
 }
 mount().catch(fail)

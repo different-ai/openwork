@@ -63,6 +63,7 @@ test("51 — an agent publishes a reviewed request, a new client discovers its v
 test("36 — a recording is delivered twice without UI, a restarted worker and a fresh phone recover one clip", async t => {
   const { f, publish, refresh, worker, recording } = await setup(t, true)
   await publish()
+  await assert.rejects(recording().call(recordingAPI.action, { ...event, data: { ...event.data, start: 9 } }), rejected("invalid_range"))
   for (let i = 0; i < 2; i++) {
     const sender = recording()
     await sender.call(recordingAPI.action, event)

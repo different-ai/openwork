@@ -13,7 +13,9 @@ export function signIn(optional = false) {
   if (!key && optional) return
   if (!key) {
     location.replace("/#next=" + encodeURIComponent(location.pathname.slice(1)))
-    throw new Error("Sign in to open this view.")
+    const client = connect(location.origin, "")
+    client.close()
+    return client
   }
   sessionStorage.setItem(storage, key)
   return connect(location.origin, key)

@@ -1,4 +1,4 @@
-import { z, id, caption, pack, provide, fields, write, check, version, current, person } from "../contracts.mjs"
+import { listAll, z, id, caption, pack, provide, fields, write, check, version, current, person } from "../contracts.mjs"
 import { files } from "../assets.mjs"
 
 const note = z.string().trim().min(1).max(32768)
@@ -13,7 +13,7 @@ export const daybook = pack("daybook", {
     }, { only: (ctx, input) => !ctx.get("notes", input.key) || visible(ctx, input) }),
   open: fields("Read my saved note", { key: id }, (ctx, { key }) => current(ctx, "notes", key), { only: visible }),
   list: fields("Find my notes", { q: z.string().max(200).default("") }, (ctx, { q }) =>
-    ctx.list("notes").filter(item => item.value.owner === ctx.identity.actor && item.value.text.toLowerCase().includes(q.toLowerCase()))
+    listAll(ctx, "notes").filter(item => item.value.owner === ctx.identity.actor && item.value.text.toLowerCase().includes(q.toLowerCase()))
       .map(({ key, value: { title, duration, updated } }) => ({ key, title, duration, updated }))
       .sort((a, b) => b.updated - a.updated)),
   transcribe: provide("Transcribe one short WebM clip on the local machine", {

@@ -6,7 +6,7 @@ const root = document.querySelector("#project")
 const state = document.querySelector("#connection")
 const counter = location.pathname === "/counter"
 const lanes = { todo: "To do", doing: "In progress", done: "Done" }
-let stamp, draft = ""
+let stamp, draft = "", canEdit = false
 
 function render(record) {
   if (!record) {
@@ -27,9 +27,10 @@ function render(record) {
   titleBlock.append(element("span", counter ? "Progress" : "Shared project", "eyebrow"), element("h1", title))
   const link = element("a", counter ? "Open board" : "Open counter")
   link.href = counter ? "/board" : "/counter"
-  heading.append(titleBlock, link)
+  heading.append(titleBlock)
+  if (!counter || canEdit) heading.append(link)
   root.replaceChildren(heading)
-  if (counter) {
+  if (counter || !canEdit) {
     const box = element("section", undefined, "panel")
     const meter = element("progress", undefined, "project-progress")
     meter.max = Math.max(1, cards.length)
@@ -89,5 +90,9 @@ function render(record) {
   root.append(form, columns, activity)
 }
 const view = projectView(render, fail)
-view.select(client, key)
+try {
+  const session = await client.discover()
+  canEdit = session.operations.some(op => op.action === "projects.edit@1")
+  view.select(client, key)
+} catch (error) { fail(error) }
 window.addEventListener("pagehide", () => { view.clear(); client.close() })

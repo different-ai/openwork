@@ -64,7 +64,7 @@ export function catalog(rendering, speech = false) {
   const work = selected(["workspace", "player", "screens", "territory"])
   const roles = {
     owner: standard,
-    editor: standard.filter(action => !action.startsWith("lighting.") && !action.startsWith("studio.") && !action.startsWith("reports.") && action !== "memory.forget@1"),
+    editor: standard.filter(action => !action.startsWith("lighting.") && !action.startsWith("studio.") && !action.startsWith("reports.") && !["memory.forget@1", "home.schedule@1", "home.cancel@1"].includes(action)),
     reviewer: [...work, "projects.open@1", "projects.approve@1", "intake.queue@1", "intake.accept@1",
       "sessions.pending@1", "sessions.answer@1", "sessions.observe@1", ...(rendering ? ["studio.open@1", "studio.asset@1"] : [])],
     helper: ["forma.open@1", "forma.adjust@1", "projects.edit@1", "projects.open@1", "sessions.submit@1", "home.switch@1", "intake.publish@1", recordingAPI.action],

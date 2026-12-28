@@ -1,5 +1,5 @@
 import { fingerprint, parse, Fault } from "../../../packages/module-host/index.mjs"
-import { id, z, check, fields, provide, pack, current, next } from "./contracts.mjs"
+import { listAll, id, z, check, fields, provide, pack, current, next } from "./contracts.mjs"
 
 const modes = ["chat", "guide", "correct", "voice", "ocr", "embed"]
 const cents = z.int().nonnegative().max(100_000_000)
@@ -74,7 +74,12 @@ function model(mode) {
     const reply = parse(receipt, await ctx.invoke(route.name, { operation, mode, payload, ceiling: route.cents, access: route.access }))
     ctx.atomic(tx => settle(tx, operation, reply))
     return { result: reply.result, operation, provider: route.name, cents: reply.cents }
-  })
+  }, { only: ctx => {
+    const prior = ctx.get("charges", fingerprint([ctx.identity, ctx.action, ctx.request]))
+    if (prior) check(allowed(parse(rules, ctx.rules.gateway), mode).some(route => fingerprint(route) === fingerprint(prior.value.route)),
+      "route_revoked", "The provider is no longer permitted.")
+    return true
+  } })
 }
 
 export const gateway = pack("gateway", {
@@ -82,7 +87,7 @@ export const gateway = pack("gateway", {
   usage: fields("Review my usage and reservations", {}, ctx => {
     const member = ctx.identity.member
     const budget = ctx.get("budget", member)?.value ?? { spent: 0, reserved: 0 }
-    const charges = ctx.list("charges", "", 1000).filter(row => row.value.member === member).map(({ key, value }) => ({
+    const charges = listAll(ctx, "charges").filter(row => row.value.member === member).map(({ key, value }) => ({
       operation: key, member, app: value.app, actor: value.actor, provider: value.route.name,
       status: value.status, cents: value.cents, mode: value.mode,
     }))

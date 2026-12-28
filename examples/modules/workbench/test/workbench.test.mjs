@@ -54,6 +54,7 @@ test("the combined launcher opens every advertised view, with no credentials in 
   await page.getByLabel("Access key").waitFor()
   await page.goto(server.origin + "/board")
   await page.getByLabel("Access key").waitFor()
+  assert.deepEqual(failures, [])
 })
 
 test("seeding is repeatable and fresh sessions see new durable edits after the complete host restarts", async t => {
@@ -71,4 +72,35 @@ test("seeding is repeatable and fresh sessions see new durable edits after the c
   assert.equal((await other.call("intake.queue@1")).length, 1)
   assert.equal((await other.call("sessions.observe@1", { key: "delivery" })).value.messages.length, 1)
   assert.deepEqual(demoState.failures, [])
+})
+
+test("a reviewer sees only permitted actions and a presenter can pair a restricted screen from the launcher", async t => {
+  const { server, failures } = await demo(t, true)
+  const page = await open(await browserFor(t), server.origin + "/", server.links.reviewer)
+  page.on("pageerror", error => failures.push(error.message))
+  const visit = async (name, state) => {
+    await page.locator('#apps [href="/' + name + '"]').click()
+    await page.locator(state).first().waitFor()
+    assert.equal(await page.getByRole("alert").count(), 0)
+  }
+  const back = () => page.locator(".brand").click()
+  await visit("decisions", "#workspace p")
+  assert.equal(await page.getByText("Open inbox").isVisible(), false)
+  await back()
+  await visit("counter", "progress")
+  assert.equal(await page.getByText("Open board").isVisible(), false)
+  await back()
+  await visit("studio", "#views p")
+  assert.equal(await page.locator("#produce").isVisible(), false)
+  await back()
+  await visit("slides", "#pair:enabled")
+  const pending = page.context().waitForEvent("page", { timeout: 7000 })
+  await page.locator("#pair").click()
+  const screen = await pending
+  await screen.locator("video[data-instance]").waitFor({ timeout: 7000 })
+  assert.equal(screen.url(), server.origin + "/screen")
+  assert.equal(await screen.locator("button,input,video[controls]").count(), 0)
+  await page.getByText("Palette and transition").click()
+  await screen.waitForFunction(() => !document.querySelector("video").paused)
+  assert.deepEqual(failures, [])
 })

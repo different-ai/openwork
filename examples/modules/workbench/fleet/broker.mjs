@@ -1,5 +1,5 @@
 import { fingerprint, parse, Fault } from "../../../../packages/module-host/index.mjs"
-import { z, id, provide, fields, pack, check, current, next } from "../contracts.mjs"
+import { listAll, z, id, provide, fields, pack, check, current, next } from "../contracts.mjs"
 import { capabilities, profile, status, ticket } from "./contract.mjs"
 
 const ref = { operation: id }
@@ -141,11 +141,11 @@ export const fleet = pack("fleet", {
     }
     return ctx.atomic(tx => reconcile(tx, operation, result))
   }),
-  list: fields("Open my existing allocations", {}, ctx => ctx.list("orders").flatMap(({ key, value }) =>
+  list: fields("Open my existing allocations", {}, ctx => listAll(ctx, "orders").flatMap(({ key, value }) =>
     value.actor === ctx.identity.actor && routes(ctx).includes(value.provider)
       ? [{ operation: key, project: value.project, revision: value.revision, provider: value.provider, state: value.state, profile: value.profile }]
       : [])),
-  usage: fields("Read settled computer usage", {}, ctx => ctx.list("usage").filter(row => row.value.member === ctx.identity.member)),
+  usage: fields("Read settled computer usage", {}, ctx => listAll(ctx, "usage").filter(row => row.value.member === ctx.identity.member)),
   status: transition("status", "Reconcile the original allocation"),
   pause: transition("pause", "Pause the preview"),
   resume: transition("resume", "Resume the same preview"),

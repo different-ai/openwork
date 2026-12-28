@@ -100,3 +100,16 @@ test("17 — transcript-only correction is a separate grant and bills only one r
   assert.equal(calls[0].payload.media, undefined)
   assert.equal((await client.call("gateway.usage@1")).spent, 10)
 })
+
+test("42 — changing a route policy also prevents replaying a cached result under the old policy", async t => {
+  const { f, client, calls } = await setup(t, [publicRoute, fast], { privateOnly: false })
+  const run = () => client.call("gateway.chat@1", { text: "Read this" }, { request: "before" })
+  const settings = f.settings
+  settings.rules.gateway.routes = [publicRoute]
+  f.host.configure("tenant", settings)
+  assert.equal((await run()).provider, "public")
+  settings.rules.gateway = { ...settings.rules.gateway, privateOnly: true, routes: [fast] }
+  f.host.configure("tenant", settings)
+  await assert.rejects(run(), rejected("route_revoked"))
+  assert.equal(calls.length, 1)
+})
