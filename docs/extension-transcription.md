@@ -59,3 +59,44 @@ quoted fee, not durable settlement. On an uncertain result, check usage
 before retrying. A provider HTTP 200 can incur the fee even if delivery fails.
 These checks govern this host route. A client with independent Gateway
 credentials must obtain its own recording consent.
+
+## Use the desktop microphone
+
+The Electron host provides the confirmation callback. Add this desktop
+module next to `apps/app/src/react-app/kernel/mods/kit.ts` and include it
+in `installed.ts`. Select only one dictation service. Rebuild the desktop,
+the embedded server and the Gateway with their respective modules.
+
+```ts
+import { defineExtension } from "./kit.js";
+import { gatewayDictation } from "../gateway-dictation";
+
+export default defineExtension({
+  id: "short-audio", version: 1,
+  contributes: {
+    "desktop.dictation": [{
+      key: "short-audio", version: 1, selected: true, value: gatewayDictation(),
+    }],
+  },
+});
+```
+
+Sign in and click the microphone. Stop before 30 seconds. Stop closes
+the microphone and passes the clip to the local embedded server. The
+desktop asks whether to send that recording to the displayed provider
+through the Gateway. **Discard** is the default. The separate **Send
+audio** choice can incur the displayed fee. It does not send a message.
+Review the transcript and send the draft yourself.
+
+While recording, use the cross or Escape to discard the clip. At the
+limit the recording is discarded. A draft edit, account change or hidden
+window cancels an active take. Canceling after provider dispatch cannot
+recall the recording or reverse a charge. Remove the desktop selection
+and rebuild to restore system dictation.
+
+The following captures use the desktop text composer in Chromium with a
+synthetic microphone input and simulated dialog decisions and provider:
+
+![Before recording](evidence/dictation-ready.png)
+![Recording with Send disabled](evidence/dictation-recording.png)
+![Approved words in an editable draft](evidence/dictation-draft.png)

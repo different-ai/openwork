@@ -139,7 +139,7 @@ export function TextComposer({
   }, [conversationMentions, onDraftChange, notifyMentionOpen]);
 
   const handleKeyDownCapture = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape" && !mentionOpen && (dictation.localRecording || dictation.holdActive)) {
+    if (event.key === "Escape" && !mentionOpen && (dictation.localRecording || dictation.reviewingClip || dictation.holdActive)) {
       event.preventDefault();
       event.stopPropagation();
       dictation.cancel();
@@ -177,7 +177,7 @@ export function TextComposer({
   const canSend = !disabled && !sending && !question && (draft.trim().length > 0 || Boolean(images?.items.length)) && !images?.busy;
   const canSubmitVoice = dictation.localRecording && dictation.state !== "starting";
   const submit = async () => {
-    if (disabled || sending || question || images?.busy || voiceSubmissionPending.current || dictation.holdActive) return;
+    if (disabled || sending || question || images?.busy || voiceSubmissionPending.current || dictation.holdActive || dictation.reviewingClip) return;
     if (dictation.localRecording && dictation.state === "starting") return;
     voiceSubmissionPending.current = true;
     const currentScope = scope;
@@ -355,7 +355,7 @@ export function TextComposer({
           <ComposerSendButton
             mode={stopping ? "stopping" : sending || finishingVoice ? "preparing" : onStop ? "stop" : "send"}
             label={stopping ? t("composer.stopping") : !sending && onStop ? t("composer.stop") : sendLabel}
-            disabled={stopping || sending || finishingVoice || (!onStop && !canSend && !canSubmitVoice)}
+            disabled={stopping || sending || finishingVoice || (!onStop && (dictation.reviewingClip || (!canSend && !canSubmitVoice)))}
             ready={canSend}
             onClick={onStop ? () => void stop() : () => void submit()}
           />

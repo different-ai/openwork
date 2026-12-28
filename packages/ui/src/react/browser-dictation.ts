@@ -24,6 +24,10 @@ export function browserSpeechConstructor(): BrowserSpeechConstructor | undefined
   return window.SpeechRecognition ?? window.webkitSpeechRecognition
 }
 function speechError(error: string) {
+  if (error === "clip-microphone-denied") return "Allow OpenWork to use the microphone in your system settings."
+  if (error === "clip-too-long") return "Recording discarded. Stop before 30 seconds."
+  if (error === "clip-unavailable") return "Check your signed-in account and transcription settings."
+  if (error === "clip-uncertain") return "Couldn’t confirm transcription. Check model usage before trying again."
   if (error === "model-unavailable") return "The local speech model couldn’t download. Check your connection and free disk space, then try again."
   if (error === "finalization-timeout") return "Dictation took too long to finish. Review the captured words before sending."
   if (error === "not-allowed" || error === "service-not-allowed") return "Allow microphone access in your browser."
