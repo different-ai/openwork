@@ -3,7 +3,8 @@ import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import type { WorkspaceWire } from "@openwork/types/workspace";
 import { markFeatureUsed, readDenSettings } from "@/app/lib/den";
 import type { OpenworkServerClient } from "@/app/lib/openwork-server";
-import { canCreateWorkspaces } from "@/app/lib/workspace-creation-policy";
+import { isOpenworkGatewayRuntime } from "@/app/lib/gateway-runtime";
+import { useHostedWebRuntime } from "@/react-app/kernel/hosted-web-runtime";
 import { toast } from "@/components/ui/sonner";
 import { t } from "@/i18n";
 import { useDenAuth } from "../domains/cloud/den-auth-provider";
@@ -54,7 +55,8 @@ export function useChatProjects(workspaces: readonly WorkspaceWire[], client: Op
     hasCloudCredential: Boolean(readDenSettings().authToken?.trim()),
     verifiedIdentity: useDenAuth().verifiedIdentity,
   });
-  const available = flag && !!scope && canCreateWorkspaces();
+  const hasWorkspaceServer = useHostedWebRuntime() === "workspace";
+  const available = flag && !!scope && hasWorkspaceServer;
   const key = `openwork.chat-layout.v1:${scope}`;
   const initial = projectLayout(available, null, workspaces);
   const subscribeToChoice = useCallback((listener: () => void) => {
@@ -94,6 +96,9 @@ export function useChatProjects(workspaces: readonly WorkspaceWire[], client: Op
       if (!homeId) {
         if (blocked) throw new Error(t("projects.restricted"));
         if (!client) throw new Error("Reconnect to OpenWork and try again.");
+        if (isOpenworkGatewayRuntime() && !(await client.capabilities()).savedChatHome) {
+          throw new Error(t("projects.web_update_required"));
+        }
         const result = await client.createLocalWorkspace({ chatHome: true });
         if (!result.workspaces.some((item) => item.chatHome && item.id === result.activeId)) {
           throw new Error("Update the OpenWork server before switching to Projects.");

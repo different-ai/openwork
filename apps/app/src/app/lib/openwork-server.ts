@@ -50,6 +50,7 @@ export type OpenworkServerCapabilities = {
   config: { read: boolean; write: boolean };
   engine?: { rollover: boolean };
   providerSync?: boolean;
+  savedChatHome?: boolean;
   sandbox?: { enabled: boolean; backend: "none" | "docker" | "container" };
   proxy?: { opencode: boolean };
   toolProviders?: {

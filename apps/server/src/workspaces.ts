@@ -47,6 +47,14 @@ export function buildWorkspaceInfos(
     });
 }
 
+export function keepSavedChatHome(startup: WorkspaceConfig[], saved: WorkspaceConfig[], cwd: string): WorkspaceConfig[] {
+  const pathOf = (workspace: WorkspaceConfig) => workspace.path?.trim() ? resolve(cwd, workspace.path.trim()) : "";
+  const homes = saved.filter((workspace) => workspace.chatHome === true && pathOf(workspace));
+  const homePaths = new Set(homes.map(pathOf));
+  if (startup === saved || homes.length === 0) return startup;
+  return [...startup.filter((workspace) => !homePaths.has(pathOf(workspace))), ...homes];
+}
+
 export function findManagedEngineWorkspace(workspaces: WorkspaceInfo[]): WorkspaceInfo | undefined {
   return workspaces.find((workspace) => workspace.path.trim() !== "");
 }

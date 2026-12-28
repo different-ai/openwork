@@ -1,6 +1,6 @@
 # Chat and Projects
 
-`chatAndProjects` is off by default. Enable it for a test organization or deployment through the feature registry. The preview requires a local workspace-capable runtime. Gateway sessions keep their existing navigation.
+`chatAndProjects` is off by default. Enable it for a test organization or deployment through the feature registry. It works on desktop and in OpenWork on the web. Web chats that run without a workspace server (`cloudChats`) keep their existing navigation.
 
 Existing profiles keep Classic until they opt in. **Preview switch** shows the connected folders and their groups. Choose **Keep classic** to dismiss the offer or **Switch to Projects** to try it. You can change this later in **Settings → Appearance**. A new desktop install with a newly created, app-managed chat folder starts in Projects when eligible. A folder name alone never identifies that folder.
 
@@ -8,7 +8,11 @@ Existing profiles keep Classic until they opt in. **Preview switch** shows the c
 
 When you switch from Classic, every workspace appears once in **Projects** with its original folder, name, order, chats and drafts. If you already use Projects, you see the same flat list on update. There is no second switch. Open a project to see its history, including chats outside sections.
 
-**New project** works without connecting a folder. A chat-only project keeps its own identity even if a connected project has the same name. On desktop, **Connect a folder** adds a project for that folder. **New chat**, its keyboard shortcut and the command palette still use OpenWork Chat. A missing or ambiguous chat home blocks the shortcut.
+**New project** works without connecting a folder. A chat-only project keeps its own identity even if a connected project has the same name. On desktop, **Connect a folder** adds a project for that folder. On the web, your workspace is already a project and new projects start without a folder. **New chat**, its keyboard shortcut and the command palette still use OpenWork Chat. A missing or ambiguous chat home blocks the shortcut.
+
+## On the web
+
+Switching creates OpenWork Chat inside your web workspace's saved storage. It stays connected when the workspace restarts, and a chat running there keeps the workspace awake. Automations and remote tasks still run in your main workspace. If the web workspace is on a version that can't keep the chat location across restarts, switching asks you to try again after it updates.
 
 ## Sections across projects
 

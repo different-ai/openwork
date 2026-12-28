@@ -2925,12 +2925,12 @@ export function SessionRoute() {
   ]);
 
   const handleOpenCreateWorkspace = useCallback(() => {
-    if (!canCreateWorkspaces()) return;
     if (projects.active) {
       if (projects.homeId) setProjectDialogOpen(true);
       else toast.error("Reconnect chat storage before creating a project.");
       return;
     }
+    if (!canCreateWorkspaces()) return;
     if (
       workspaces.length > 0 &&
       checkDesktopRestriction({ restriction: "allowMultipleWorkspaces" })

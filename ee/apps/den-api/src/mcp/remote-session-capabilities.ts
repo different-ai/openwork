@@ -58,6 +58,7 @@ import {
 } from "../openwork-web-runtime-access.js"
 import { automationRepository, automationRunnerRowId } from "../automations/repository.js"
 import { COMPUTER_DISCONNECTED_SESSION_MESSAGE, computerDisconnected, runnerDisconnected } from "../computer-disconnect.js"
+import { workerWorkspaceId } from "../workers/worker-workspace.js"
 import { cloudHostingAvailable } from "../capability-sources/cloud-hosting.js"
 import {
   COMPUTER_SESSION_ACCESS_DENIED_MESSAGE,
@@ -629,10 +630,8 @@ export async function resolveRemoteSessionWorkspace(
       signal: AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS),
     })
     if (!response.ok) return null
-    const payload: unknown = await response.json()
-    if (isRecord(payload) && typeof payload.activeId === "string" && payload.activeId) {
-      return { baseUrl: access.url, workspaceId: payload.activeId }
-    }
+    const workspaceId = workerWorkspaceId(await response.json())
+    if (workspaceId) return { baseUrl: access.url, workspaceId }
   } catch {
     return null
   }
