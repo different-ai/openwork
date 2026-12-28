@@ -4,7 +4,12 @@ import { capabilities, profile, status, ticket } from "./contract.mjs"
 
 const ref = { operation: id }
 const closed = ["capacity", "released", "expired"]
-const belongs = (ctx, { operation }) => current(ctx, "orders", operation).value.actor === ctx.identity.actor
+const belongs = (ctx, { operation }) => {
+  const order = current(ctx, "orders", operation).value
+  if (order.actor !== ctx.identity.actor) return false
+  providerAccess(ctx, order)
+  return true
+}
 
 export async function registerFleet(host, org, operator, { provider, origin, credential }) {
   const base = new URL(origin)
@@ -94,6 +99,7 @@ function reconcile(ctx, operation, status) {
   providerAccess(ctx, row.value)
   if (closed.includes(row.value.state)) return row.value.status
   check(status.state !== "missing", "unknown_outcome", "Reconcile with the original provider before releasing funds.", 503)
+  if (row.value.status?.sequence !== undefined && status.sequence < row.value.status.sequence) return row.value.status
   if (closed.includes(status.state)) {
     const ledger = current(ctx, "ledger", "usage")
     const cost = status.state === "capacity" ? 0 : status.cents
@@ -125,10 +131,17 @@ export const fleet = pack("fleet", {
     return Promise.all(names.map(provider => ctx.invoke(provider, { method: "describe" })))
   }, { cache: false }),
   obtain: provide("Reserve a preview for this revision", {
-    project: id, revision: id, profile, seconds: z.int().min(30).max(3600),
+    project: id, revision: id, profile, seconds: z.int().min(30).max(3600), after: id.optional(),
   }, async (ctx, spec) => {
     const { org, actor } = ctx.identity
-    const operation = fingerprint([org, actor, spec.project, spec.revision])
+    const intent = [org, actor, spec.project, spec.revision]
+    if (spec.after) {
+      const prior = ctx.atomic(tx => current(tx, "orders", spec.after).value)
+      check(prior.actor === actor && prior.project === spec.project && prior.revision === spec.revision &&
+        closed.includes(prior.state), "still_active", "Release this reservation before making another.", 409)
+      intent.push(spec.after)
+    }
+    const operation = fingerprint(intent)
     const previous = ctx.atomic(tx => tx.get("orders", operation)?.value)
     const provider = previous?.provider ?? ctx.atomic(tx => routes(tx)[0])
     const inventory = previous ? null : await ctx.invoke(provider, { method: "describe" })
@@ -137,13 +150,14 @@ export const fleet = pack("fleet", {
     const body = reference(order, operation)
     let result = await ctx.invoke(provider, { method: "status", body })
     if (result.state === "missing" && order.state === "pending") {
-      result = await ctx.invoke(provider, { method: "allocate", body: { ...body, ...spec, ceiling: order.ceiling } })
+      const { project, revision, profile, seconds } = spec
+      result = await ctx.invoke(provider, { method: "allocate", body: { ...body, project, revision, profile, seconds, ceiling: order.ceiling } })
     }
     return ctx.atomic(tx => reconcile(tx, operation, result))
-  }),
+  }, { cache: false }),
   list: fields("Open my existing allocations", {}, ctx => listAll(ctx, "orders").flatMap(({ key, value }) =>
     value.actor === ctx.identity.actor && routes(ctx).includes(value.provider)
-      ? [{ operation: key, project: value.project, revision: value.revision, provider: value.provider, state: value.state, profile: value.profile }]
+      ? [{ operation: key, project: value.project, revision: value.revision, after: value.after, provider: value.provider, state: value.state, profile: value.profile }]
       : [])),
   usage: fields("Read settled computer usage", {}, ctx => listAll(ctx, "usage").filter(row => row.value.member === ctx.identity.member)),
   status: transition("status", "Reconcile the original allocation"),

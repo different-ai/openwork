@@ -3,7 +3,7 @@ const client = signIn()
 const $ = id => document.getElementById(id)
 const form = document.querySelector("form")
 const active = new Set(["active", "paused"])
-let inventory, revisions, current, working = false
+let inventory, revisions, current, working = false, history = []
 const label = order => revisions.find(item => item.revision === order.revision)?.title ?? order.project
 
 function price() {
@@ -27,6 +27,7 @@ function preview(value) {
 }
 async function refresh() {
   const orders = await client.call("fleet.list@1")
+  history = orders
   $("orders").replaceChildren()
   if (!orders.length) $("orders").append(element("p", "No reservations yet.", "subtle"))
   for (const order of orders) {
@@ -71,9 +72,12 @@ form.onsubmit = event => {
   void run(async () => {
     const { project, revision } = revisions[$("revisions").selectedIndex]
     const profile = inventory.profiles[$("profiles").selectedIndex]
-    const response = await client.call("fleet.obtain@1", { project, revision, profile, seconds: Number($("minutes").value) * 60 })
+    const attempts = history.filter(row => row.project === project && row.revision === revision)
+    const prior = attempts.find(row => !attempts.some(newer => newer.after === row.operation))
+    const after = prior && !active.has(prior.state) && prior.state !== "pending" ? prior.operation : prior?.after
+    const response = await client.call("fleet.obtain@1", { project, revision, profile, after, seconds: Number($("minutes").value) * 60 })
     if (response.state === "capacity") fail(new Error("All matching devices were busy when this revision was requested."))
-    else if (!active.has(response.state)) fail(new Error("This revision was already released. Choose a new revision."))
+    else if (!active.has(response.state)) fail(new Error("This reservation ended. Reserve again to start a new one."))
   })
 }
 $("minutes").onchange = price

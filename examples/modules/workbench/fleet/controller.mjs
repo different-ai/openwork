@@ -22,6 +22,12 @@ export function createController({ provider, filename, devices, previews, clock 
     CREATE TABLE IF NOT EXISTS commands (operation TEXT, command TEXT, method TEXT, PRIMARY KEY(operation,command));
     CREATE TABLE IF NOT EXISTS settlements (operation TEXT PRIMARY KEY, cents INTEGER, seconds INTEGER);
   `)
+  if (previews) db.exec(`
+    BEGIN IMMEDIATE;
+    DELETE FROM tickets;
+    UPDATE leases SET boot=boot+1 WHERE state IN ('active','paused');
+    COMMIT;
+  `)
   const profiles = new Map()
   for (const { device, occupied, ...profile } of devices) {
     const hash = fingerprint(profile)
@@ -33,7 +39,9 @@ export function createController({ provider, filename, devices, previews, clock 
   const lookup = operation => db.prepare("SELECT * FROM leases WHERE operation=?").get(operation)
   function summary(row) {
     const { operation, org, actor, state, device, expires, boot, reset, cents } = row
-    return { operation, org, actor, state, ...(device ? { device, expires, boot } : {}), ...(reset ? { reset, cents } : {}) }
+    const commands = db.prepare("SELECT COUNT(*) AS total FROM commands WHERE operation=?").get(operation)
+    const sequence = commands.total + boot + (reset ? 1 : 0)
+    return { operation, org, actor, state, sequence, ...(device ? { device, expires, boot } : {}), ...(reset ? { reset, cents } : {}) }
   }
   function retire(row, status, now) {
     if (!["active", "paused"].includes(row.state)) return

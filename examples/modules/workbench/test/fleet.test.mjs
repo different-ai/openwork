@@ -143,5 +143,28 @@ test("56 — a real preview worker survives pause, restarts with fresh state and
   await click("Release")
   await page.getByText("released", { exact: true }).waitFor()
   assert.equal(previews.size, 0)
+  await click("Reserve")
+  await click("Open preview")
+  await page.getByText(/Boot 1 · Visit 1/).waitFor()
+  assert.equal(previews.launches, 3)
+  await click("Release")
+  await page.getByText("released", { exact: true }).nth(1).waitFor()
+  assert.equal(previews.size, 0)
   await assert.rejects(f.client().call("fleet.obtain@1", spec), rejected("unknown_revision"))
+})
+
+test("56 — only a closed reservation can start a new attempt and simultaneous retry opens one worker", async t => {
+  const { f, west } = await setup(t)
+  const owner = f.client()
+  const first = await owner.call("fleet.obtain@1", spec, { request: "original" })
+  const another = { ...spec, after: first.operation }
+  await assert.rejects(owner.call("fleet.obtain@1", another), rejected("still_active"))
+  const ref = { operation: first.operation }
+  await owner.call("fleet.close@1", ref)
+  assert.equal((await owner.call("fleet.obtain@1", spec, { request: "original" })).state, "released")
+  const [one, two] = await Promise.all([owner.call("fleet.obtain@1", another), owner.call("fleet.obtain@1", another)])
+  assert.notEqual(one.operation, first.operation)
+  assert.equal(one.operation, two.operation)
+  assert.equal(west.inspect().leases.filter(lease => lease.state === "active").length, 1)
+  assert.equal(west.inspect().devices.at(-1).resets, 1)
 })

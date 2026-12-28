@@ -17,7 +17,7 @@ export const dispatch = z.strictObject({
 export const reference = dispatch.pick({ operation: true, org: true, actor: true })
 export const status = z.strictObject({
   ...reference.shape, state: z.enum(["active", "paused", "capacity", "expired", "released", "missing"]),
-  device: id.optional(), expires: z.int().optional(), boot: z.int().nonnegative().optional(),
+  sequence: z.int().nonnegative().optional(), device: id.optional(), expires: z.int().optional(), boot: z.int().nonnegative().optional(),
   reset: z.enum(["clean", "quarantined"]).optional(), cents: z.int().nonnegative().optional(),
 })
 export const request = z.discriminatedUnion("method", [
