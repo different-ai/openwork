@@ -59,3 +59,12 @@ test("a Library launcher is a reviewed name and never a manifest URL", async () 
     assert.throws(() => moduleManifest.parse({ ...manifest, surfaces: { library: { title: "Apps", buttons: [], views } } }))
   }
 })
+
+test("07 — only a local text transformation can request an edit to a selection", async () => {
+  const manifest = await read("rewrite-selection")
+  assert.throws(() => moduleManifest.parse({ ...manifest, permissions: [] }))
+  const invalid = { ...manifest, permissions: ["composer.read", "composer.insert", "composer.rewrite"] }
+  for (const update of [{ input: "draft" }, { result: "insert" }, { kind: "insert", code: undefined }]) {
+    assert.throws(() => moduleManifest.parse({ ...invalid, actions: [{ ...manifest.actions[0], ...update }] }))
+  }
+})

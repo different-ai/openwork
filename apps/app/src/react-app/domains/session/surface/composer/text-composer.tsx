@@ -16,6 +16,7 @@ import { t } from "@/i18n";
 import { ModuleControls, ModuleSlot } from "@/react-app/kernel/modules/controls";
 import { moduleInstance, useModules } from "@/react-app/kernel/modules/runtime";
 import { composerSources } from "@openwork/types/modules";
+import { SelectionRewrite } from "./selection-rewrite";
 import { ComposerView } from "./module-composer";
 import type { TextComposerConversationMentions, TextComposerProps } from "@/react-app/kernel/text-composer-slot";
 
@@ -61,10 +62,12 @@ export function useComposerModuleSlots(chat: string | undefined, root: RefObject
   const plus = replace.find(module => module.modifications?.["composer.button.plus"])?.modifications?.["composer.button.plus"];
   const voice = styled.find(module => module.modifications?.["composer.button.voice"])?.modifications?.["composer.button.voice"]
     ?? composerSources()["composer.button.voice"].source;
+  const rewriter = modules.find(module => module.permissions.includes("composer.rewrite") && module.surfaces?.composer?.rewrite);
+  const rewrite = rewriter?.actions.find(action => action.id === rewriter.surfaces?.composer?.rewrite && action.kind === "local" && action.input === "text");
   const toolbar = showSendLabel || modules.some(module => module.placements?.some(item => item.target.startsWith("composer.")));
   return {
-    scope, placeholder, toolbar, showSendLabel, view, voice, plus,
-    hasButtons: modules.some((module) => module.actions.some((action) => module.surfaces?.composer?.buttons?.includes(action.id))),
+    scope, placeholder, toolbar, showSendLabel, view, voice, plus, rewrite,
+    hasButtons: Boolean(rewrite) || modules.some((module) => module.actions.some((action) => module.surfaces?.composer?.buttons?.includes(action.id))),
     toneClass: tone === "accent" ? " [&_[data-composer-editor]]:text-dls-accent dark:[&_[data-composer-editor]]:text-foreground"
       : tone === "muted" ? " [&_[data-composer-editor]]:text-muted-foreground" : "",
     current: () => liveScope.current === scope && Boolean(
@@ -428,6 +431,7 @@ export function TextComposer({
         />
         {moduleSlots.hasButtons ? (
           <div data-composer-module-controls className="mt-2 flex flex-wrap items-center gap-1">
+            {moduleSlots.rewrite && <SelectionRewrite key={moduleSlots.scope} action={moduleSlots.rewrite} editor={editorRef} current={moduleCurrent} disabled={moduleDisabled} />}
             <ModuleControls {...moduleControls} />
           </div>
         ) : null}

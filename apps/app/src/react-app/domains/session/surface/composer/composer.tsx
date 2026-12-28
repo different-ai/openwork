@@ -6,6 +6,7 @@ import type { Agent } from "@opencode-ai/sdk/v2/client";
 import type { PickerComputer } from "@openwork/types/computer-picker";
 import { Check, ChevronDown, FileText, Paperclip, RefreshCw, Terminal, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { SelectionRewrite } from "./selection-rewrite";
 import { ComposerView } from "./module-composer";
 import { isSelectedPrompt, promptEditorSelector, requestPromptFocus } from "./prompt-focus";
 import { ComposerFrame } from "./composer-frame";
@@ -2008,6 +2009,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
             ) : null}
             {moduleSlots.hasButtons ? (
               <div data-composer-module-controls className="mt-2 flex flex-wrap items-center gap-1">
+                {moduleSlots.rewrite && <SelectionRewrite key={moduleSlots.scope} action={moduleSlots.rewrite} editor={editorRef} current={moduleCurrent} disabled={moduleDisabled} />}
                 <ModuleControls {...moduleControls} />
               </div>
             ) : null}

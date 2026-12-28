@@ -26,6 +26,7 @@ const permissionEffects: Record<ModulePermission, string> = {
   "composer.insert": "Insert text into your message draft.",
   "composer.send": "Send messages to your chat.",
   "composer.replace": "Replace the message composer or one of its controls.",
+  "composer.rewrite": "Read only the selected text and propose an edit. You review it before replacing the selection.",
   "speech.local": "When you dictate, send up to 30 seconds of audio to a transcription service on this computer.",
   "speech.correct": "Send the transcript to the approved correction service. This may use your organization’s paid allowance.",
   "artifacts.style": "Change how your Artifacts are displayed.",

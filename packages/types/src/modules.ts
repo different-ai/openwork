@@ -33,6 +33,7 @@ export type ModulePrimitive = z.infer<typeof modulePrimitive>
 const permission = z.enum([
   "composer.style",
   "composer.read",
+  "composer.rewrite",
   "composer.insert",
   "composer.send",
   "composer.replace",
@@ -91,6 +92,7 @@ const librarySection = z.strictObject({
 const surface = z.strictObject({
   composer: z.strictObject({
     view: composerView.optional(),
+    rewrite: slug.optional(),
     placeholder: label(160).optional(),
     tone: z.enum(["plain", "accent", "muted"]).optional(),
     buttons: z.array(slug).max(maxActions).optional(),
@@ -284,6 +286,14 @@ export const moduleManifest = manifestFields.superRefine((manifest, ctx) => {
         report([...path, index], "This Library action needs a composer")
       }
     })
+  }
+  if (composer?.rewrite) {
+    const path = ["surfaces", "composer", "rewrite"]
+    requirePermission("composer.rewrite", path)
+    const action = actions.get(composer.rewrite)
+    if (action?.kind !== "local" || action.input !== "text" || action.result !== undefined) {
+      report(path, "Choose a local program that receives only the selected text")
+    }
   }
   if (composer?.buttons) checkButtons(composer.buttons, ["surfaces", "composer", "buttons"])
   librarySections(surfaces?.library).forEach((section, index) => {
