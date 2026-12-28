@@ -1,10 +1,12 @@
 # OpenWork modules v0.5
 
-Modules add reviewed actions and small UI customizations to an organization's OpenWork app. They select **native slots**, not DOM elements: the host renders the controls, owns the composer, and applies the same action rules to user clicks and agent calls. With no approved modules, the app looks and works as before.
+For a trusted internal React app, start with [source composition](SOURCE.md) and [run the two example apps](../../../examples/modules/composition/README.md). The source manifest identifies entry files and requested access. Administrators review and pin the code at build time.
+
+The rest of this guide covers the existing declarative path. It uses its own schema for native slots, actions and confined local code. OpenWork owns the composer and applies the same action rules to user clicks and agent calls. With no approved modules, the app looks and works as before.
 
 See [Extending the composer and launching independent apps](EXTENDING.md) for editable controls, speech bindings, scoped rewrites, layered previews and the [Workbench](../../../examples/modules/workbench/README.md). The independent [Artifact shelf](../../../examples/modules/artifact-shelf/README.md) adds a note store, a create-only agent operation and a guest reader.
 
-## Start with `openwork.json`
+## Start with a declarative `openwork.json`
 
 This client-only module adds an **Outline** button to the composer. It inserts editable text; it does not send a message or need a module backend.
 

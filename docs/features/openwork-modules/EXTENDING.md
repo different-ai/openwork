@@ -2,7 +2,11 @@
 
 Use a reviewed [module manifest](README.md) to change an existing OpenWork surface. A separate service can implement operations for its own clients, with no native component required. The [Workbench](../../../examples/modules/workbench/README.md) shows both paths together. Module contributions in the product use the existing `openworkModules` flag.
 
-## Change one piece
+## Own one React child
+
+Use [reviewed source](SOURCE.md) to copy the real microphone TSX file, keep the upstream composer, or change one property from a typed feature. The [example](../../../examples/modules/composition/README.md) also installs an independent server provider. Only trusted code belongs in this deployment path.
+
+## Change one declarative unit
 
 The [microphone example](../../../examples/modules/one-button/openwork.json) reuses `dictation.toggle`. The composer decides whether the draft is empty, owns recording and submits the current message. The control, command palette and user-configured shortcut use the same action.
 
@@ -12,7 +16,7 @@ openwork modules diff ./my-mic --json
 openwork dev ./my-mic --preview --once
 ```
 
-Choose a new directory. Edit `openwork.json`. Keep `upstream.json` as the base. The comparison after an upgrade reports changed fields, preserves local overrides and proposes an updated description. Review the proposed fields and permissions before previewing. The command does not rewrite the files. This exports the supported declarative unit and dependency names. React source and editor internals remain host-owned.
+Choose a new directory. Edit `openwork.json`. Keep `upstream.json` as the base. The comparison after an upgrade reports changed fields, preserves local overrides and proposes an updated description. Review the proposed fields and permissions before previewing. The command does not rewrite the files. This exports the supported declarative unit and dependency names. This command leaves React source and editor internals host-owned. Use the source CLI's `eject` for the React child.
 
 | Supported change | Required permission | Boundary |
 | --- | --- | --- |
