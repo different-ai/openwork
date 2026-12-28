@@ -159,3 +159,53 @@ test("only host callers can resolve explicit named views and never credentials, 
   process.env.OPENWORK_MODULE_VIEWS = JSON.stringify([{ binding, url }, { binding, url }]);
   assert.equal((await resolve()).status, 404);
 });
+
+test("reviewed services require the host token, expected release, person, service allowlist and live scope", async t => {
+  const token = "t".repeat(43);
+  const digest = "a".repeat(64);
+  let member = "seller", calls = 0, revoked = false;
+  const service = await serve({ hostname: "127.0.0.1", port: 0, fetch: async request => {
+    assert.equal(request.headers.get("authorization"), "Bearer " + token);
+    if (request.method === "GET") return Response.json({
+      identity: { org: "local", kind: "person", member, actor: member },
+      operations: [{ action: "sales.board@1" }, { action: "sales.approve@1" }],
+    });
+    calls++;
+    const body = await request.json() as { action: string };
+    assert.equal(body.action, "sales.board@1");
+    if (revoked) return Response.json({ message: "unavailable" }, { status: 403 });
+    return Response.json({ member });
+  } });
+  t.after(() => service.stop());
+  environment(t, "OPENWORK_UI_SERVICES", JSON.stringify({
+    scope: "local", digest, token, member, origin: "http://127.0.0.1:" + service.port,
+    services: { sales: ["sales.board@1"], notes: ["daybook.list@1"] }, provider: null,
+  }));
+  const app = await worker(t);
+  const url = app.url + "/modules/services/";
+  const send = (source = "sales", operation = "sales.board@1", extra = {}) =>
+    fetch(url + digest, { method: "POST", headers: { ...app.host, "Content-Type": "application/json" },
+      body: JSON.stringify({ source, operation, input: {}, ...extra }) });
+  assert.ok([401, 403].includes((await fetch(url + digest, { headers: app.headers })).status));
+  assert.equal((await fetch(url + "b".repeat(64), { headers: app.host })).status, 403);
+  const catalog = await fetch(url + digest, { headers: app.host });
+  assert.equal(catalog.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await catalog.json(), { services: { sales: ["sales.board@1"], notes: [] }, provider: null });
+  assert.equal((await send("sales", "sales.approve@1")).status, 403);
+  assert.equal((await send("notes", "sales.board@1")).status, 403);
+  assert.equal((await send("notes", "daybook.list@1")).status, 403);
+  assert.equal((await send("sales", "sales.board@1", { app: "office" })).status, 400);
+  assert.equal((await send("sales", "sales.board@1", { member: "other" })).status, 400);
+  assert.equal((await fetch(url + digest, { method: "POST", headers: { ...app.host, "Content-Type": "application/json" }, body: "{" })).status, 400);
+  member = "other";
+  assert.equal((await send()).status, 403);
+  assert.equal(calls, 0);
+  member = "seller";
+  assert.deepEqual(await (await send()).json(), { member });
+  revoked = true;
+  assert.equal((await send()).status, 403);
+  assert.equal(calls, 2);
+  await app.signIn("org_closed");
+  assert.equal((await send()).status, 403);
+  assert.equal(calls, 2);
+});

@@ -751,7 +751,7 @@ class ManagedDesktopPolicy {
     return Boolean(flag && await flag.ready && flag.generation === this.generation);
   }
 
-  async allowsTranscriptCorrection(scope: CorrectionScope) {
+  async allowsModuleServices(scope: CorrectionScope) {
     const session = this.session;
     if (scope === "local") return session === null;
     if (!session || session.orgId !== scope.organizationId || new URL(session.baseUrl).origin !== scope.denOrigin) return false;

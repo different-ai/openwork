@@ -12,7 +12,7 @@ const bindingSchema = z.strictObject({
 const resultSchema = z.strictObject({ text: z.string().trim().min(1).max(16_384) });
 const unavailable = () => new ApiError(403, "speech_unavailable", "This device has no approved service for this recording.");
 
-const scopeSchema = z.union([
+export const scopeSchema = z.union([
   z.literal("local"),
   z.strictObject({ denOrigin: z.url(), organizationId: z.string().min(1), userId: z.string().min(1) }),
 ]);

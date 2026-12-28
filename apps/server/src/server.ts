@@ -4,6 +4,7 @@ import { createV2SessionHomes, nativeSession, nativeSessionDirectory, readPendin
 import { createNativeCloudMcpResolver, createRoutedCloudMcpRegistrar } from "./cloud-mcp-v2.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
 import { resolveModuleDestination } from "./module-destinations.js";
+import { createServiceBroker } from "./module-services.js";
 import { createSpeechBroker } from "./module-speech.js";
 import { privateValueEventReportSchema, privateValueFillReportSchema } from "@openwork/types/den/private-value-fills";
 import { openworkCloudV1RegistrationConfig } from "./cloud-coding-worker-proof.js";
@@ -2876,10 +2877,18 @@ function createRoutes(
   };
   addRoute(routes, "GET", "/modules/views/:binding", "host-token", async ctx =>
     privateProviderResponse(resolveModuleDestination(process.env.OPENWORK_MODULE_VIEWS, ctx.params.binding)));
+  const services = createServiceBroker(process.env.OPENWORK_UI_SERVICES, {
+    allowed: scope => managedDesktopPolicy(config).allowsModuleServices(scope),
+    voice: () => managedDesktopPolicy(config).authorizeLocalTranscription(),
+  });
+  for (const method of ["GET", "POST"] as const) {
+    addRoute(routes, method, "/modules/services/:digest", "host-token", async ctx =>
+      privateProviderResponse(await services(ctx.params.digest, ctx.request)));
+  }
   const speech = createSpeechBroker(process.env.OPENWORK_LOCAL_TRANSCRIBERS,
     () => managedDesktopPolicy(config).authorizeLocalTranscription(), {
       settings: process.env.OPENWORK_TRANSCRIPT_CORRECTORS,
-      allowed: scope => managedDesktopPolicy(config).allowsTranscriptCorrection(scope),
+      allowed: scope => managedDesktopPolicy(config).allowsModuleServices(scope),
     });
   addRoute(routes, "GET", "/modules/speech/:name", "host-token", async ctx =>
     privateProviderResponse(await speech.check(ctx.params.name)));
