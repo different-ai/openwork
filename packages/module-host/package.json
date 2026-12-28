@@ -11,7 +11,11 @@
     "./client": "./client.mjs"
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "source": "node source/cli.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
   },
   "dependencies": {
     "zod": "^4.6.6"

@@ -145,3 +145,37 @@ test("41 — a retired grant cannot return a pending result and disposing an old
   host.account("tenant", "writer", { member: "writer", kind: "person", allowed: ["notes.list@1"] })
   assert.deepEqual(await host.invoke(issue("writer", "app", ["notes.list@1"]), "notes.list@1", {}), [])
 })
+
+test("nested operations retain the same grant and reject undeclared dependencies and cycles", async t => {
+  const host = createHost()
+  t.after(host.close)
+  const run = "client.run@1", relay = "relay.send@1", who = "identity.member@1", hidden = "identity.private@1"
+  const permitted = [run, relay, who, hidden]
+  host.configure("tenant", { permitted })
+  host.account("tenant", "editor", { member: "editor", kind: "person", allowed: permitted })
+  host.install("tenant", "desk", { allowed: permitted })
+  const request = z.strictObject({ action: z.string() })
+  host.register({ id: "client", operations: [
+    operation(run, "Run", request, (ctx, input) => ctx.call(relay, input), {
+      effect: "provider", dependencies: [relay], visibility: "external", cache: false,
+    }),
+  ] })
+  host.register({ id: "relay", operations: [
+    operation(relay, "Forward", request, (ctx, { action }) => ctx.call(action, {}), {
+      effect: "provider", dependencies: [who, run], cache: false,
+    }),
+  ] })
+  host.register({ id: "identity", operations: [
+    operation(who, "Member", z.strictObject({}), ctx => ctx.identity),
+    operation(hidden, "Private", z.strictObject({}), () => "hidden"),
+  ] })
+  const issue = actions => host.issue({ org: "tenant", actor: "editor", app: "desk", actions })
+  const token = issue(permitted)
+  const invoke = (token, action) => host.invoke(token, run, { action }, undefined, true)
+  assert.deepEqual(host.discover(token).operations.map(item => item.action), [run])
+  assert.deepEqual(await invoke(token, who), host.discover(token).identity)
+  await assert.rejects(invoke(issue([run, relay]), who), denied("missing_permission"))
+  await assert.rejects(invoke(token, hidden), denied("undeclared_dependency"))
+  await assert.rejects(invoke(token, run), denied("cyclic_call"))
+  await assert.rejects(host.invoke(token, who, {}, undefined, true), denied("unavailable"))
+})

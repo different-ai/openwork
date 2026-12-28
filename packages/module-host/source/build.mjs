@@ -1,0 +1,167 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { dirname, relative, resolve, join } from "node:path"
+import { build } from "esbuild"
+import { z } from "zod"
+import { sha } from "./release.mjs"
+
+const key = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/)
+const label = z.string().trim().min(1).max(90)
+const file = z.string().regex(/^(?!\/)(?!.*\\)[\w./ -]+$/).max(280)
+const identity = { id: key, name: label, version: z.string().regex(/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/) }
+const unique = values => new Set(values).size === values.length
+export const author = z.strictObject({
+  ...identity, id: key.optional(), version: identity.version.default("1.0.0"),
+  client: file.optional(), server: file.optional(),
+  permissions: z.array(z.string().regex(/^[a-z][a-z0-9.-]+(@[1-9]\d*)?$/)).max(64).refine(unique).default([]),
+}).refine(spec => spec.client || spec.server, "Provide a client or server entry.")
+  .transform(spec => ({ ...spec, id: spec.id ?? key.parse(spec.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/-$/, "")) }))
+const refs = z.array(file).max(64).refine(unique)
+const appConfig = z.strictObject({
+  ...identity, modules: refs, defaults: z.strictObject({
+    disabled: z.array(z.string()).refine(unique).optional(),
+    choose: z.record(z.string(), z.string()).optional(),
+  }).optional(),
+})
+const deployment = z.strictObject({
+  organizationId: z.string().regex(/^[\w:-]{1,96}$/),
+  apps: z.array(appConfig).min(1).max(24).refine(apps => unique(apps.map(app => app.id))),
+  services: refs.default([]),
+})
+const json = async file => JSON.parse(await readFile(file, "utf8"))
+const external = ["react", "react-dom", "lucide-react", "@openwork/ui/modules"]
+const sharedPeers = {
+  name: "shared-peers",
+  setup(engine) {
+    engine.onResolve({ filter: /^(react|react-dom|lucide-react|@openwork\/ui\/modules)(\/.*)?$/ }, ref => {
+      if (ref.kind === "require-call") return { path: ref.path, namespace: "peer" }
+      return { path: ref.path, external: true }
+    })
+    engine.onLoad({ filter: /.*/, namespace: "peer" }, ref => ({
+      contents: "export * from " + JSON.stringify(ref.path),
+      loader: "js",
+    }))
+  },
+}
+const loaders = {
+  name: "static-text",
+  setup(engine) {
+    engine.onResolve({ filter: /\?worklet$/ }, ref => ({
+      path: resolve(ref.resolveDir, ref.path.slice(0, -8)), namespace: "worklet",
+    }))
+    engine.onLoad({ filter: /.*/, namespace: "worklet" }, async ref => {
+      const compiled = await build({ ...opts, platform: "browser", entryPoints: [ref.path], minifyWhitespace: true })
+      return { contents: compiled.outputFiles[0].text, loader: "text" }
+    })
+    engine.onResolve({ filter: /\?raw$/ }, ref => ({
+      path: resolve(ref.resolveDir, ref.path.slice(0, -4)), namespace: "text",
+    }))
+    engine.onLoad({ filter: /.*/, namespace: "text" }, async ref => ({
+      contents: await readFile(ref.path, "utf8"), loader: "text",
+    }))
+  },
+}
+const opts = {
+  bundle: true, format: "esm", write: false, jsx: "automatic", target: "es2022",
+  charset: "utf8", legalComments: "inline", keepNames: true, logLevel: "silent",
+}
+
+async function prepare(root, path, side) {
+  const dir = resolve(root, path)
+  const spec = author.parse(await json(join(dir, "openwork.json")))
+  if (!spec[side]) throw new Error("Missing " + side + " entry in " + path)
+  const client = side === "client"
+  const result = await build({
+    ...opts, absWorkingDir: dir, entryPoints: [spec[side]], metafile: true, minifyWhitespace: true,
+    platform: client ? "browser" : "node", external: client ? external : [],
+    loader: { ".html": "text", ".css": "text" }, plugins: client ? [sharedPeers, loaders] : [loaders],
+  })
+  if (result.outputFiles.length !== 1) throw new Error("Use imports that bundle into one file.")
+  const code = result.outputFiles[0].text
+  const inputs = Object.keys(result.metafile.inputs).filter(file => !file.startsWith("peer:")).map(file => /^(worklet|text):/.test(file) ? relative(dir, file.slice(file.indexOf(":") + 1)) : file).sort()
+  const hashes = await Promise.all(inputs.map(async file => [file, sha(await readFile(resolve(dir, file)))]))
+  const { id, name, version, permissions } = spec
+  const info = { id, name, version, permissions, entry: spec[side], files: inputs, digest: sha(JSON.stringify([spec, hashes, code])) }
+  const keys = Object.values(result.metafile.outputs)[0].exports
+  const named = client && keys.some(key => ["sidebar", "content", "composer"].includes(key))
+  if (!named && !keys.includes("default")) throw new Error("No recognized entry point in " + path)
+  return { code, info, named, grouped: keys.includes("default") }
+}
+
+async function bundle(sources, code, client) {
+  const result = await build({
+    ...opts, stdin: { contents: code, sourcefile: "release.js" },
+    platform: client ? "browser" : "node", external: client ? external : [],
+    plugins: [{
+      name: "reviewed-imports",
+      setup(engine) {
+        engine.onResolve({ filter: /^source:/ }, ref => ({ path: ref.path, namespace: "source" }))
+        engine.onLoad({ filter: /.*/, namespace: "source" }, ref => ({
+          contents: sources[Number(ref.path.slice(7))].code, loader: "js",
+        }))
+      },
+    }],
+  })
+  return result.outputFiles[0].text
+}
+
+export async function review(file) {
+  const root = dirname(resolve(file))
+  const config = deployment.parse(await json(file))
+  const paths = [...new Set(config.apps.flatMap(app => app.modules))].sort()
+  const clients = await Promise.all(paths.map(path => prepare(root, path, "client")))
+  const services = await Promise.all(config.services.map(path => prepare(root, path, "server")))
+  if (![clients, services].every(list => unique(list.map(source => source.info.id)))) throw new Error("Duplicate package id.")
+  const imports = sources => sources.map((_, i) => `import * as m${i} from "source:${i}"`).join("\n")
+  const apps = config.apps.map(({ modules, ...app }) => ({ ...app, sources: modules.map(path => paths.indexOf(path)) }))
+  const clientInfo = clients.map(source => source.info)
+  const serverInfo = services.map(source => source.info)
+  const modules = clients.map(({ grouped, named }, index) => {
+    const features = grouped ? "entry.default" : "{}"
+    const exports = named ? "entry" : "undefined"
+    return `async () => {
+      const entry = await import("source:${index}")
+      const features = ${features}
+      if (!features || typeof features !== "object" || Array.isArray(features)) throw new Error("Invalid client entry.")
+      return { features, exports: ${exports} }
+    }`
+  })
+  const client = await bundle(clients, `
+    const sources = ${JSON.stringify(clientInfo)}
+    const apps = ${JSON.stringify(apps)}
+    const entries = [${modules.join(",\n")}]
+    export default async function load() {
+      const modules = await Promise.all(sources.map(async (source, index) => {
+        try {
+          return { ...source, ...await entries[index]() }
+        } catch {
+          return { ...source, features: {}, failed: true }
+        }
+      }))
+      return {
+        organizationId: ${JSON.stringify(config.organizationId)},
+        apps: apps.map(app => ({...app, sources: app.sources.map(i => modules[i])})),
+      }
+    }
+  `, true)
+  const handlers = services.map(({ info }, i) => `{ ...${JSON.stringify(info)}, handlers: m${i}.default }`)
+  const server = await bundle(services, `
+    ${imports(services)}
+    export default [${handlers.join(",\n")}]
+  `, false)
+  const metadata = {
+    format: 1, trust: "Trusted source. Client code runs with access to this OpenWork application. Server code runs in the operator process.", organizationId: config.organizationId, apps, clients: clientInfo, services: serverInfo,
+    client: sha(client), server: sha(server),
+  }
+  const manifest = JSON.stringify(metadata, null, 2) + "\n"
+  return { metadata, digest: sha(manifest), manifest, client, server }
+}
+
+export async function publish(result, approval, output) {
+  if (result.digest !== approval) throw new Error("Approval does not match the reviewed build. Review the current sources.")
+  if (!output) throw new Error("Choose an unused release directory with --out.")
+  await mkdir(dirname(resolve(output)), { recursive: true })
+  await mkdir(output, { mode: 0o700 })
+  for (const [file, data] of [["client.mjs", result.client], ["server.mjs", result.server], ["review.json", result.manifest]]) {
+    await writeFile(join(output, file), data, { flag: "wx", mode: 0o600 })
+  }
+}

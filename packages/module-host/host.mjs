@@ -34,7 +34,7 @@ export function createHost({ filename = ":memory:", clock = Date.now } = {}) {
     }) }
   }
 
-  async function invoke(secret, action, raw, request = randomUUID(), external = false) {
+  async function invoke(secret, action, raw, request = randomUUID(), external = false, parents = []) {
     parse(name, action)
     parse(id, request)
     let identity, input
@@ -117,6 +117,14 @@ export function createHost({ filename = ":memory:", clock = Date.now } = {}) {
       const checkpoint = fn => transact(() => context(true, fn))
       const result = await op.handler(Object.freeze({
         identity, action, request, invoke: invokeProvider, atomic: checkpoint, check: () => authorize().now,
+        async call(dependency, input) {
+          authorize()
+          check(op.dependencies?.includes(dependency), "undeclared_dependency")
+          check(parents.length < 8 && dependency !== action && !parents.includes(dependency), "cyclic_call")
+          const value = await invoke(secret, dependency, input, fingerprint([action, request, dependency]), false, [...parents, action])
+          authorize()
+          return value
+        },
       }), input)
       return transact(() => context(true, ctx => replay()?.value ?? commit(result, ctx.now)))
     } catch (error) { report(error) } finally {
