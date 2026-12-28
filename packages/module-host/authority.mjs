@@ -60,7 +60,7 @@ export function authority(store, clock) {
       version(profile, owner), installation.revision, json(actions), clock() + ttl, exact ? fingerprint(exact) : null)
     return secret
   }
-  function resolve(secret, action, input, requestId) {
+  function resolve(secret, action, input, requestId, identify) {
     const token = typeof secret === "string" && secret.length === 43
       && db.prepare("SELECT * FROM credentials WHERE token=?").get(digest(secret))
     const now = clock()
@@ -69,6 +69,8 @@ export function authority(store, clock) {
     const settings = team(org)
     const { profile, installation, owner } = principal(org, actor, app)
     check(token.memberVersion === version(profile, owner) && token.appVersion === installation.revision, "grant_retired")
+    const identity = Object.freeze({ org, actor, app, member: profile.member, kind: profile.kind })
+    identify?.(identity)
     const hours = settings.hours
     if (hours) {
       const hour = new Date(now).getUTCHours()
@@ -82,7 +84,7 @@ export function authority(store, clock) {
     }
     return {
       settings, allowed, now, expires: token.expires,
-      identity: Object.freeze({ org, actor, app, member: profile.member, kind: profile.kind }),
+      identity,
     }
   }
   return {

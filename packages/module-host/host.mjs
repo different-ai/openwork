@@ -17,8 +17,13 @@ export function createHost({ filename = ":memory:", clock = Date.now } = {}) {
     check(entries.length > 0, "no_operations")
     const names = entries.map(op => op.description.action)
     check(new Set(names).size === entries.length && names.every(action => action.startsWith(owner + ".") && !registry.has(action)), "ambiguous")
-    for (const op of entries) registry.set(op.description.action, { ...op, owner })
-    return () => { for (const action of names) registry.delete(action) }
+    const installed = entries.map(op => ({ ...op, owner }))
+    for (const op of installed) registry.set(op.description.action, op)
+    return () => {
+      for (const op of installed) {
+        if (registry.get(op.description.action) === op) registry.delete(op.description.action)
+      }
+    }
   }
 
   function discover(secret, external = true) {
@@ -32,11 +37,17 @@ export function createHost({ filename = ":memory:", clock = Date.now } = {}) {
   async function invoke(secret, action, raw, request = randomUUID(), external = false) {
     parse(name, action)
     parse(id, request)
-    const first = access.resolve(secret, action, raw, request)
+    let identity, input
     const op = registry.get(action)
-    check(op && (!external || op.visibility === "external"), "unavailable", "This operation is unavailable.", 404)
-    const input = parse(op.input, raw)
-    const { identity } = first
+    const report = error => {
+      if (identity) audit(identity, action, request, error instanceof Fault ? error.code : "failed", clock())
+      throw error
+    }
+    try {
+      access.resolve(secret, action, raw, request, actor => { identity = actor })
+      check(op && (!external || op.visibility === "external"), "unavailable", "This operation is unavailable.", 404)
+      input = parse(op.input, raw)
+    } catch (error) { report(error) }
     const { org, actor, app } = identity
     const key = [org, actor, app, action, request]
     const hash = fingerprint(input)
@@ -108,10 +119,7 @@ export function createHost({ filename = ":memory:", clock = Date.now } = {}) {
         identity, action, request, invoke: invokeProvider, atomic: checkpoint, check: () => authorize().now,
       }), input)
       return transact(() => context(true, ctx => replay()?.value ?? commit(result, ctx.now)))
-    } catch (error) {
-      audit(identity, action, request, error instanceof Fault ? error.code : "failed", clock())
-      throw error
-    } finally {
+    } catch (error) { report(error) } finally {
       open = false
     }
   }

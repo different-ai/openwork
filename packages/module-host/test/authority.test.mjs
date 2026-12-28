@@ -108,3 +108,40 @@ test("mandatory rule removal, hidden ingress, failed transactions and changed id
   await assert.rejects(host.invoke(actor, edit, { text: "Hi" }, "key"), denied("policy_denied"))
   assert.equal((await host.invoke(actor, read, {}))[0].value.text, "Hi")
 })
+
+test("47 — an authenticated client cannot suppress denied scope and invalid input records", async t => {
+  const { host, issue, actor } = setup(t)
+  const grant = issue("writer", "app", [read])
+  await assert.rejects(host.invoke(grant, edit, { text: "Personal" }, "deny"), denied("missing_permission"))
+  await assert.rejects(host.invoke(actor, edit, { other: "Personal" }, "bad"), denied("invalid"))
+  await assert.rejects(host.invoke(actor, read, {}, "private", true), denied("unavailable"))
+  await assert.rejects(host.invoke("invalid", read, {}, "anonymous"), denied("invalid_credential"))
+  const copy = []
+  await host.drainAudit(event => { copy.push(event); return event.event })
+  assert.deepEqual(copy.map(e => e.status), ["missing_permission", "invalid", "unavailable"])
+  assert.ok(copy.every(e => e.actor === "writer" && e.app === "app" && !JSON.stringify(e).includes("Personal")))
+})
+
+test("41 — a retired grant cannot return a pending result and disposing an old module twice leaves its replacement live", async t => {
+  const { host, actor, issue } = setup(t)
+  const started = Promise.withResolvers()
+  const complete = Promise.withResolvers()
+  host.bind("tenant", "notes", "alarm", () => { started.resolve(); return complete.promise })
+  const pending = host.invoke(actor, wake, {})
+  await started.promise
+  host.install("tenant", "app", { active: false })
+  host.install("tenant", "app", { allowed: base.permitted })
+  complete.resolve("private")
+  await assert.rejects(pending, denied("grant_retired"))
+  const pack = { id: "notes", operations: [
+    operation("notes.list@1", "List", z.strictObject({}), () => []),
+  ] }
+  const remove = host.register(pack)
+  remove()
+  host.register(pack)
+  remove()
+  host.configure("tenant", { permitted: ["notes.list@1"] })
+  host.install("tenant", "app", { allowed: ["notes.list@1"] })
+  host.account("tenant", "writer", { member: "writer", kind: "person", allowed: ["notes.list@1"] })
+  assert.deepEqual(await host.invoke(issue("writer", "app", ["notes.list@1"]), "notes.list@1", {}), [])
+})
