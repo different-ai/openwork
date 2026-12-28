@@ -57,7 +57,7 @@ export function createHost({ filename = ":memory:", clock = Date.now } = {}) {
       let live = true
       const state = resources(db, op.owner, identity, writable, now, () => open && live)
       const ctx = Object.freeze({ ...state, identity, now, request, action, rules: settings.rules,
-        can: scope => allowed.includes(scope) })
+        can: scope => allowed.includes(scope) && registry.has(scope) })
       try {
         if (op.authorize) check(op.authorize({ ...ctx, put: undefined }, input) === true, "access_denied")
         return fn(ctx)

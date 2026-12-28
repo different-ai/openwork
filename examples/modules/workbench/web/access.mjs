@@ -1,11 +1,21 @@
 import { connect } from "/client.mjs"
 
-export function signIn() {
+const storage = "workbench-credential"
+addEventListener("pageshow", event => { if (event.persisted) location.reload() })
+export function signOut() {
+  sessionStorage.removeItem(storage)
+  location.replace("/apps")
+}
+export function signIn(optional = false) {
   const params = new URLSearchParams(location.hash.slice(1))
   history.replaceState({}, "", location.pathname + location.search)
-  const key = params.get("key") || sessionStorage.getItem("workbench-credential")
-  if (!key) throw new Error("Open this view from your signed-in workspace.")
-  sessionStorage.setItem("workbench-credential", key)
+  const key = params.get("key") || sessionStorage.getItem(storage)
+  if (!key && optional) return
+  if (!key) {
+    location.replace("/#next=" + encodeURIComponent(location.pathname.slice(1)))
+    throw new Error("Sign in to open this view.")
+  }
+  sessionStorage.setItem(storage, key)
   return connect(location.origin, key)
 }
 
