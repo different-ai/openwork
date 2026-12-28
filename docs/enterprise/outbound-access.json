@@ -13,9 +13,18 @@
       "host": "api.anthropic.com",
       "kind": "fetched",
       "components": ["server"],
-      "purpose": "Direct native Anthropic model requests when an Anthropic provider is configured and selected.",
+      "purpose": "Direct native Anthropic model requests when an Anthropic provider is configured and selected, and a check of the API key when a user connects or replaces it.",
       "requirement": "opt-in",
       "blockedEffect": "Configured native Anthropic models cannot generate responses.",
+      "override": "provider options.baseURL"
+    },
+    {
+      "host": "api.deepseek.com",
+      "kind": "fetched",
+      "components": ["server"],
+      "purpose": "Checks a DeepSeek API key once when a user connects or replaces it.",
+      "requirement": "opt-in",
+      "blockedEffect": "DeepSeek API keys are saved without being checked first.",
       "override": "provider options.baseURL"
     },
     {
@@ -28,10 +37,28 @@
       "override": "MCP server URL setting"
     },
     {
+      "host": "api.groq.com",
+      "kind": "fetched",
+      "components": ["server"],
+      "purpose": "Checks a Groq API key once when a user connects or replaces it.",
+      "requirement": "opt-in",
+      "blockedEffect": "Groq API keys are saved without being checked first.",
+      "override": "provider options.baseURL"
+    },
+    {
+      "host": "api.mistral.ai",
+      "kind": "fetched",
+      "components": ["server"],
+      "purpose": "Checks a Mistral API key once when a user connects or replaces it.",
+      "requirement": "opt-in",
+      "blockedEffect": "Mistral API keys are saved without being checked first.",
+      "override": "provider options.baseURL"
+    },
+    {
       "host": "api.openai.com",
       "kind": "fetched",
       "components": ["renderer", "server", "den"],
-      "purpose": "Direct OpenAI Realtime voice, image generation, and native model requests when an OpenAI provider is configured. Den retrieves safety case metadata when safety notice handling is configured.",
+      "purpose": "Direct OpenAI Realtime voice, image generation, and native model requests when an OpenAI provider is configured, and a check of the API key when a user connects or replaces it. Den retrieves safety case metadata when safety notice handling is configured.",
       "requirement": "opt-in",
       "blockedEffect": "Direct OpenAI voice, image, or native model requests fail for users who configured OpenAI. Den cannot verify or import safety cases.",
       "override": null
@@ -62,6 +89,15 @@
       "requirement": "required-for-cloud",
       "blockedEffect": "Hosted Cloud desktop configuration, telemetry, sign-out, and OpenWork Connect MCP calls cannot reach the Den API.",
       "override": "desktop apiBaseUrl / self-hosted Den API origin"
+    },
+    {
+      "host": "api.x.ai",
+      "kind": "fetched",
+      "components": ["server"],
+      "purpose": "Checks an xAI API key once when a user connects or replaces it.",
+      "requirement": "opt-in",
+      "blockedEffect": "xAI API keys are saved without being checked first.",
+      "override": "provider options.baseURL"
     },
     {
       "host": "app.daytona.io",
@@ -107,6 +143,15 @@
       "requirement": "optional",
       "blockedEffect": "No runtime effect; it is not opened or fetched by OpenWork.",
       "override": null
+    },
+    {
+      "host": "generativelanguage.googleapis.com",
+      "kind": "fetched",
+      "components": ["server"],
+      "purpose": "Checks a Google API key once when a user connects or replaces it.",
+      "requirement": "opt-in",
+      "blockedEffect": "Google API keys are saved without being checked first.",
+      "override": "provider options.baseURL"
     },
     {
       "host": "ghcr.io",
@@ -247,7 +292,7 @@
       "host": "opencode.ai",
       "kind": "fetched",
       "components": ["desktop", "renderer", "server"],
-      "purpose": "Fallback OpenCode installer command plus OpenCode auth/docs links and config schema identifiers.",
+      "purpose": "Fallback OpenCode installer command plus OpenCode auth/docs links, config schema identifiers, and a check of an OpenCode Zen or Go API key when a user connects or replaces it.",
       "requirement": "optional",
       "blockedEffect": "Guided fallback OpenCode installation and OpenCode web links fail; packaged builds still use bundled OpenCode.",
       "override": null
@@ -256,7 +301,7 @@
       "host": "openrouter.ai",
       "kind": "fetched",
       "components": ["server"],
-      "purpose": "Direct native OpenRouter model requests when an OpenRouter provider is configured and selected.",
+      "purpose": "Direct native OpenRouter model requests when an OpenRouter provider is configured and selected, and a check of the API key when a user connects or replaces it.",
       "requirement": "opt-in",
       "blockedEffect": "Configured native OpenRouter models cannot generate responses.",
       "override": "provider options.baseURL"
