@@ -144,6 +144,7 @@ import { useStartSeededChat } from "../../../shell/use-start-seeded-chat";
 import { libraryConnectorCues } from "../library-connector-cues";
 import { useLibraryCloud, type LibraryEditableSkill, type LibraryShareTarget } from "../use-library-cloud";
 import { AddLibraryItemPage } from "./add-library-item-page";
+import { useExtensionViews } from "@/react-app/kernel/desktop-permissions";
 import { LibraryAddControl } from "./library-add-control";
 import { LibraryToolbar } from "./library-toolbar";
 import {
@@ -2651,7 +2652,10 @@ export function LibraryInventory(props: {
   const sections = librarySectionOrder
     .map((section) => ({ section, rows: visible.filter((row) => row.section === section) }))
     .filter((entry) => entry.rows.length > 0);
-  const containerClassName = "flex flex-col [&>div]:border-b [&>div]:border-dls-border/60";
+  const compact = useExtensionViews()?.library === "compact";
+  const containerClassName = compact
+    ? "grid grid-cols-[repeat(auto-fit,minmax(min(100%,20rem),1fr))] gap-x-5 [&>div]:min-w-0 [&>div]:border-b [&>div]:border-dls-border/60"
+    : "flex flex-col [&>div]:border-b [&>div]:border-dls-border/60";
   const showLocked = props.signedOut === true && category === "all" && !needle && !props.onlyNeedsSignIn;
 
   return (

@@ -26,6 +26,7 @@ export { default as enterprisePaymentGrace } from "@openwork/features/flags/ente
 export { default as enterpriseSeatSync } from "@openwork/features/flags/enterprise-seat-sync"
 export { default as eventListeners } from "@openwork/features/flags/event-listeners"
 export { default as experienceModelPreferences } from "@openwork/features/flags/experience-model-preferences"
+export { default as extensionRuntime } from "@openwork/features/flags/extension-runtime"
 export { default as featureRecapEmails } from "@openwork/features/flags/feature-recap-emails"
 export { default as gatewayCloudFederation } from "@openwork/features/flags/gateway-cloud-federation"
 export { default as gatewayIpNotifications } from "@openwork/features/flags/gateway-ip-notifications"

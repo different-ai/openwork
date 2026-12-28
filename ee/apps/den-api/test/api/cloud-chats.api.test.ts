@@ -621,6 +621,26 @@ test("a rejected first prompt retains a recoverable chat reference instead of fa
   assert.ok(result.structuredContent?.messageId)
 })
 
+test("an installed attachment restriction stops API, MCP and engine sends before the cell sees a file", async () => {
+  const install = "/v1/org/extensions/installation"
+  expectStatus(await enabled("extensionRuntime"))
+  expectStatus(await send("PUT", install, { expectedRevision: 0, extensions: [{ id: "text-only", release: "one", attachments: "deny" }] }))
+  const files = [{ name: "example.txt", mime: "text/plain", data: "SGVsbG8=" }]
+  const start = calls.length
+  const body = { ...explicit, messageId: "msg_restricted", prompt: "Read this.", files }
+  expectStatus(await send("POST", actionPath("send"), body), 403)
+  const token = await den.mintMcpToken(owner, orgId)
+  const result = await den.callMcpTool(token, "execute_capability", {
+    name: "remote-session:send", body: { ...body, sessionId: `ses_owcloud${"a".repeat(32)}` },
+  })
+  assert.match(result.raw, /attachments_denied/)
+  expectStatus(await send("POST", `/v1/cloud/chats/engine/opencode2${cellChat}/prompt`, { id: body.messageId, text: body.prompt, files }), 403)
+  assert.equal(calls.length, start)
+  expectStatus(await send("PUT", install, { expectedRevision: 1, extensions: [] }))
+  expectStatus(await send("POST", actionPath("send"), { ...explicit, messageId: "msg_restored", prompt: "A text question" }))
+  assert.equal(calls.at(-1)?.url.pathname, `${cellChat}/prompt`)
+})
+
 test("turning off Cloud chats hides the chat and its picker without deleting native state", async () => {
   expectStatus(await enabled("cloudChats", false))
   const start = calls.length

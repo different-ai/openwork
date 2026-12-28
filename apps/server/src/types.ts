@@ -117,6 +117,7 @@ export interface ServerConfig {
   resumeInterruptedTasks?: boolean;
   anonymousInference?: { desktop: DesktopFreeHost };
   trustedDenOrigin?: string;
+  attachmentAuthority?: { baseUrl: string; organizationId: string };
   onDesktopUpdateModeAnswered?: () => Promise<void>;
   engineSystemProxyEnv?: () => Promise<Record<string, string>>;
   freshInstallEngine?: "v2";

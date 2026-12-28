@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
+import { decideAttachment } from "../mods/attachments.js"
 import { createHeadlessThreadClient, isRunning, toTranscript, type AgentSessionClient, type HeadlessThreadClient, type HeadlessThreadModel } from "@openwork/headless-threads"
 import { and, eq, isNull } from "@openwork-ee/den-db/drizzle"
 import { MemberTable } from "@openwork-ee/den-db/schema/org"
@@ -158,6 +159,7 @@ const stopBodySchema = z.object({
 })
 
 const sendBodySchema = z.object({
+  files: cloudChatFilesSchema.optional(),
   messageId: z.string().regex(/^msg_[a-zA-Z0-9]+$/).optional(),
   sessionId: z.string().trim().min(1),
   workspaceId: desktopWorkspaceSchema,
@@ -1528,6 +1530,9 @@ async function sendCloudChatTurn(input: RemoteSessionExecuteInput, body: unknown
   }
   const { sessionId, messageId } = parsed.data
   const identity = { target: "cloud", sessionId, messageId }
+  if (parsed.data.files?.length && (await decideAttachment({ organizationId, userId }, signal)).decision !== "pass") {
+    return errorResult({ ...identity, error: "attachments_denied", message: "Attachments are unavailable.", retryable: false })
+  }
   if (!deps.sendCloudChatTurn) {
     return errorResult({ ...identity, error: "cloud_not_available", message: "Cloud chats are not configured on this deployment.", retryable: false })
   }
@@ -1628,6 +1633,13 @@ async function executeRemoteSession(
   if (input.action === "status") {
     const body = remoteSessionStatusRequestSchema.parse(parsedBody.data)
     return jsonResult(await readRemoteSessionStatus(body, remoteSessionStatusSources(input, deps), { signal: input.signal }))
+  }
+
+  if (input.action === "send") {
+    const send = sendBodySchema.parse(parsedBody.data)
+    if (send.files?.length && !isDelegatedChatId(send.sessionId)) {
+      return errorResult({ error: "invalid_capability_arguments", message: "Only Cloud chats accept attachments.", retryable: false })
+    }
   }
 
   if (!input.cloudOnly && (input.action === "read" || input.action === "send" || input.action === "stop" || input.action === "answer")) {

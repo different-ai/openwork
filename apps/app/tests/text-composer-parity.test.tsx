@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { TextComposerProps } from "../src/react-app/kernel/text-composer-slot";
+import { DesktopPermissions, resolveDesktopPermissions, type DesktopPermission } from "../src/react-app/kernel/desktop-permissions";
 import { buildPlusMenuModel } from "../src/react-app/domains/session/surface/composer/composer-plus-menu-model";
 
 const ownsDom = !GlobalRegistrator.isRegistered;
@@ -15,7 +16,8 @@ Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
 const settle = async () => { await act(async () => { await Bun.sleep(35); }); };
 
-async function render(overrides: Partial<TextComposerProps> = {}) {
+async function render(overrides: Partial<TextComposerProps> = {}, rules: DesktopPermission[] = []) {
+  const check = await resolveDesktopPermissions(rules);
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -28,7 +30,9 @@ async function render(overrides: Partial<TextComposerProps> = {}) {
     return <TextComposer label="Message agent" scope="agent-one" draft={draft} onDraftChange={setDraft}
       onSend={() => { sent = draft; setDraft(""); }} disabled={false} sending={false} sendLabel="Send message" {...overrides} />;
   }
-  await act(async () => { root.render(<QueryClientProvider client={cache}><Harness /></QueryClientProvider>); });
+  await act(async () => { root.render(<QueryClientProvider client={cache}>
+    <DesktopPermissions.Provider value={check}><Harness /></DesktopPermissions.Provider>
+  </QueryClientProvider>); });
   await settle();
   return {
     container, text: () => text, sent: () => sent,
@@ -148,6 +152,35 @@ test("dictation publishes speech into the same draft and send commits it once", 
     await act(async () => { Recognition.current.onresult?.({ results: [[{ transcript: "late words" }]] }); });
     expect(ui.text()).toBe("");
   } finally { await ui.close(); Reflect.deleteProperty(window, "SpeechRecognition"); if (secure) Object.defineProperty(window, "isSecureContext", secure); else Reflect.deleteProperty(window, "isSecureContext"); }
+});
+
+test("text policies can stop paste and dictation while retaining drop and typing", async () => {
+  const added: File[][] = [];
+  const ui = await render({ tools, images: {
+    items: [], busy: false, onAdd: files => added.push(files), onRemove: () => {},
+  } }, [
+    { version: 1, id: "paste", evaluate: ({ operation }) => operation === "attachments.paste" ? "ask" : "pass" },
+    { version: 1, id: "voice", async evaluate({ operation, surface }) {
+      if (surface === "text" && operation === "dictation.start") throw new Error("Offline");
+      return "pass";
+    } },
+  ]);
+  try {
+    const editor = ui.container.querySelector<HTMLElement>('[contenteditable="true"]');
+    if (!editor) throw new Error("Missing editor");
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    const drop = new Event("drop", { bubbles: true, cancelable: true });
+    const file = new File(["png"], "drop.png", { type: "image/png" });
+    Object.defineProperty(paste, "clipboardData", { value: { files: [file] } });
+    Object.defineProperty(drop, "dataTransfer", { value: { files: [file] } });
+    await act(async () => { editor.dispatchEvent(paste); });
+    expect(paste.defaultPrevented).toBe(true);
+    expect(added).toHaveLength(0);
+    expect(ui.container.querySelector("[data-native-dictation]")).toBeNull();
+    await act(async () => { editor.dispatchEvent(drop); });
+    expect(added).toEqual([[file]]);
+    expect(ui.text()).toBe("Draft");
+  } finally { await ui.close(); }
 });
 
 test("agent composer accepts image files from picker, paste and drop and can send images without text", async () => {

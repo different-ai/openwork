@@ -1,4 +1,5 @@
 import { createHeadlessThreadClient } from "@openwork/headless-threads"
+import { hasInlineAttachment } from "@openwork/types/extension-points"
 import { cloudDocumentText } from "./cloud-document-text.js"
 import { cloudImagePreviews } from "./cloud-image-previews.js"
 import { CLOUD_CHAT_MAX_FILES, cloudChatLiveCursorSchema, cloudChatSessionIdSchema } from "@openwork/types/den/remote-sessions"
@@ -218,6 +219,17 @@ export async function chatCellEngineRequest(scope: Scope, { method, path, search
       return Response.json({ error: "invalid_cloud_chat_request" }, { status: 400 })
     }
     if (bytes === null) return Response.json({ error: "payload_too_large" }, { status: 413 })
+    if (bytes?.byteLength) {
+      let value: unknown
+      try { value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) }
+      catch { return Response.json({ error: "invalid_cloud_chat_request" }, { status: 400 }) }
+      if (hasInlineAttachment(value)) {
+        const { decideAttachment } = await import("../mods/attachments.js")
+        if ((await decideAttachment(scope, signal)).decision !== "pass") {
+          return Response.json({ error: "attachments_denied" }, { status: 403 })
+        }
+      }
+    }
   }
 
   const eventStream = method === "GET" && path === "/api/event"

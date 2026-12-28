@@ -1468,6 +1468,9 @@ export async function unavailableExternalCapabilityStatus(input: {
 }
 
 export async function executeExternalCapability(input: {
+  signal?: AbortSignal
+  acceptConnection?: (connection: ExternalMcpConnectionRow) => boolean
+  requirePreapproved?: boolean
   threadRun?: { runTokenId: string; userId: string; organizationId: DenTypeId<"organization"> }
   organizationId: string
   member: McpMemberIdentity | null
@@ -1502,11 +1505,15 @@ async function executeExternalConnector(input: Parameters<typeof executeExternal
   const prepared = await prepareExternalCapability({ ...input, bindWriteCredential: Boolean(cloudWrite) })
   if (!prepared.ok) return prepared
   const { connection, member, catalogKey, writeIdentity } = prepared
+  if (input.acceptConnection && !input.acceptConnection(connection)) {
+    return { ok: false, error: "forbidden", message: "The installed connection changed." }
+  }
   let cloudWriteArmed = false
   let currentSchemaDigest: string | undefined
   let schemaGuidance: ExternalMcpSchemaGuidance | undefined
   const lifecycle = createExternalMcpLifecycleDeadline(EXTERNAL_MCP_TOOL_LIFECYCLE_TIMEOUT_MS)
-  const deadline = cloudWrite ? { ...lifecycle, signal: AbortSignal.any([lifecycle.signal, cloudWrite.signal]) } : lifecycle
+  const signal = cloudWrite?.signal ?? input.signal
+  const deadline = signal ? { ...lifecycle, signal: AbortSignal.any([lifecycle.signal, signal]) } : lifecycle
   try {
     const redirectUri = redirectUriFor(input.redirectUriBase, connection.id)
     type ExternalMcpTool = Awaited<ReturnType<typeof listExternalMcpTools>>[number]
@@ -1600,7 +1607,7 @@ async function executeExternalConnector(input: Parameters<typeof executeExternal
     }
 
     const permissionRefusal = async (tool: ExternalMcpTool): Promise<ExternalCapabilityFailure | null> => {
-      const refusal = await toolPermissionRefusal({ scopes: input.scopes, connection, tool,
+      const refusal = await toolPermissionRefusal({ scopes: input.scopes, connection, tool, requirePreapproved: input.requirePreapproved,
         actingMemberId: input.member?.orgMembershipId, teamIds: input.member?.teamIds, browserApprovalUserId: input.browserApprovalUserId })
       return refusal ? { ok: false, capability: buildExternalCapabilityName(connection.id, input.toolName), ...refusal } : null
     }
@@ -1627,7 +1634,7 @@ async function executeExternalConnector(input: Parameters<typeof executeExternal
               const liveMember = await cloudWrite.resolveMember()
               return prepareExternalCapability({ ...input, member: liveMember, bindWriteCredential: true })
             })
-            if (!current.ok || current.writeIdentity !== writeIdentity) {
+            if (!current.ok || current.writeIdentity !== writeIdentity || (input.acceptConnection && !input.acceptConnection(current.connection))) {
               refusal = current.ok ? { ok: false, error: "forbidden", message: "The connector account changed." } : current
               throw new Error("OpenWork refused the call before it reached the provider.")
             }

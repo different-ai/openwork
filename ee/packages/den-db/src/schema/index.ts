@@ -1,5 +1,6 @@
 export * from "./admin-metrics"
 export * from "./agent-permissions"
+export * from "./organization-extensions"
 export * from "./default-models"
 export * from "./workbot-team-settings"
 export * from "./sandbox-link"

@@ -7,6 +7,7 @@ import type { PickerComputer } from "@openwork/types/computer-picker";
 import { Check, ChevronDown, FileText, RefreshCw, Terminal, Zap } from "lucide-react";
 import { isSelectedPrompt, promptEditorSelector, requestPromptFocus } from "./prompt-focus";
 import { ComposerFrame } from "./composer-frame";
+import { ExtensionSurface } from "./extension-surface";
 import { ComposerSendButton } from "./composer-send-button";
 import fuzzysort from "fuzzysort";
 import { toast } from "@/components/ui/sonner";
@@ -33,6 +34,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { LexicalPromptEditor, syncAttachmentChipStatus, type ComposerAttachmentToken, type LexicalPromptEditorHandle } from "./editor";
 import { readDrop, type FolderSource } from "./folder-attachments";
+import { useComposerPermissions } from "@/react-app/kernel/desktop-permissions";
 import { isHtmlTextPaste, isOfficeTextPaste } from "./html-paste-links";
 import type { ComposerMentionKind } from "./mention-encoding";
 import {
@@ -329,10 +331,13 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const imeComposingRef = useRef(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const speechDictation = useDesktopSpeechDictation();
+  const permissions = useComposerPermissions("session");
+  const allowFiles = useRef(permissions.attachments);
+  allowFiles.current = permissions.attachments;
   const provisionalDraft = useRef<{ sessionId: ComposerProps["sessionId"] } | null>(null);
   const dictationInput = () => rootRef.current?.querySelector<HTMLElement>("[contenteditable='true']") ?? null;
   const dictation = useNativeDictation({
-    enabled: true,
+    enabled: permissions.dictate,
     scope: props.sessionId,
     text: props.draft,
     onText: (value, options) => {
@@ -362,6 +367,10 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       const text = dictation.localRecording ? await dictation.finish() : dictation.commit();
       const current = latestProps.current;
       if (text === null || current.sessionId !== scope) return null;
+      if (current.attachments.length && !allowFiles.current) {
+        toast.info(t("composer.attachments_unavailable"), { id: "composer-attachments" });
+        return null;
+      }
       if (text !== current.draft || (provisionalDraft.current?.sessionId === scope && hasUnreferencedAttachments(text, current.attachments))) {
         provisionalDraft.current = null;
         flushSync(() => current.onDraftChange(text));
@@ -992,6 +1001,8 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const canSend = props.draft.trim().length > 0 || props.attachments.length > 0;
   const canSubmitVoice = dictation.localRecording && dictation.state !== "starting";
   const sendPreparing = Boolean(props.submissionPreparing) || dictationSubmitting;
+  const combined = permissions.views?.composer === "combined" && permissions.dictate && dictation.available && !props.busy && !props.stopping && !sendPreparing;
+  const useMic = !canSend || dictation.active || dictation.localRecording || dictation.busy;
   const sendUnavailable = (!canSend && !canSubmitVoice) || sendPreparing || (dictation.localRecording && dictation.state === "starting");
   const initialDraft = useRef(canSend);
   const disabledSubmitReason = firstSubmitBlock(props.disabledReasons);
@@ -1165,27 +1176,22 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   };
 
 
+  const canAttach = (source: "pick" | "drop" | "paste") => {
+    if (props.attachmentsEnabled && permissions[source]) return true;
+    if (permissions[source]) toast.warning(props.attachmentsDisabledReason ?? t("composer.attachments_unavailable"));
+    else toast.info(t("composer.attachments_unavailable"), { id: "composer-attachments" });
+    return false;
+  };
   const openFilePicker = () => {
-    if (!props.attachmentsEnabled) {
-      toast.warning(props.attachmentsDisabledReason ?? t("composer.attachments_unavailable"));
-      return;
-    }
-    fileInputRef.current?.click();
+    if (canAttach("pick")) fileInputRef.current?.click();
   };
 
   const openFolderPicker = () => {
-    if (!props.attachmentsEnabled) {
-      toast.warning(props.attachmentsDisabledReason ?? t("composer.attachments_unavailable"));
-      return;
-    }
-    folderInputRef.current?.click();
+    if (canAttach("pick")) folderInputRef.current?.click();
   };
 
   const attachFolder = (source: FolderSource) => {
-    if (!props.attachmentsEnabled) {
-      toast.warning(props.attachmentsDisabledReason ?? t("composer.attachments_unavailable"));
-      return;
-    }
+    if (!canAttach(source.kind === "picked" ? "pick" : "drop")) return;
     if (props.onAttachFolder) {
       startFirstTask("attachment");
       props.onAttachFolder(source);
@@ -1355,7 +1361,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       props.onDraftChange(`${draft}${separator}[skill ${target.name}] `);
       return true;
     }
-    if (target.actionId !== "dictation.toggle") return false;
+    if (target.actionId !== "dictation.toggle" || !permissions.dictate) return false;
     const stopping = dictation.state === "listening";
     if (dictation.busy || (!stopping && (!dictation.available || props.disabled))) return false;
     void dictation.toggle();
@@ -1377,7 +1383,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     if (event.defaultPrevented) return false;
     const root = rootRef.current;
     if (!root || (lastFocusedComposerRoot?.isConnected && lastFocusedComposerRoot !== root)) return false;
-    if (props.disabled || !dictation.managedAvailable) return false;
+    if (!permissions.dictate || props.disabled || !dictation.managedAvailable) return false;
     const started = dictation.startHold(detail.holdId);
     if (started) event.preventDefault();
     return started;
@@ -1563,12 +1569,8 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     syncAttachmentChipStatus(root, props.attachmentsUploading ? "uploading" : "ready");
   }, [props.attachmentsUploading, props.attachments]);
 
-  const addAttachments = async (inputFiles: File[], draftOffset?: number) => {
-    if (!inputFiles.length) return;
-    if (!props.attachmentsEnabled) {
-      toast.warning(props.attachmentsDisabledReason ?? t("composer.attachments_unavailable"));
-      return;
-    }
+  const addAttachments = (source: "pick" | "drop" | "paste", inputFiles: File[], draftOffset?: number) => {
+    if (!inputFiles.length || !canAttach(source)) return;
 
     startFirstTask("attachment");
     props.onAttachFiles(inputFiles, draftOffset);
@@ -1830,6 +1832,8 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       }}
     >
       <div className={props.flush ? "" : "max-w-[800px] mx-auto"}>
+        {permissions.runtime && <ExtensionSurface key={`${props.sessionId}:${permissions.runtime.key}`} runtime={permissions.runtime} draft={props.draft}
+          disabled={props.disabled} microphone={permissions.dictate} attachments={permissions.attachments} onChange={props.onDraftChange} />}
         <ComposerFrame panelRef={panelRef} topAccessory={props.topAccessory}>
           {renderMentionMenu()}
           {renderSlashMenu()}
@@ -1877,7 +1881,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                 const files = Array.from(event.clipboardData?.files ?? []);
                 if (files.length && !officeText) {
                   event.preventDefault();
-                  void addAttachments(files, editorRef.current?.draftOffsetAtSelection() ?? undefined);
+                  addAttachments("paste", files, editorRef.current?.draftOffsetAtSelection() ?? undefined);
                   return;
                 }
 
@@ -1894,7 +1898,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               onDragOver={(event) => {
                 if (event.dataTransfer?.files?.length) {
                   event.preventDefault();
-                  if (!dropzoneActive) setDropzoneActive(true);
+                  if (permissions.drop && !dropzoneActive) setDropzoneActive(true);
                 }
               }}
               onDragLeave={(event) => {
@@ -1903,6 +1907,12 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                 setDropzoneActive(false);
               }}
               onDrop={(event) => {
+                if (!permissions.drop && (event.dataTransfer.files.length || Array.from(event.dataTransfer.items ?? []).some(item => item.kind === "file"))) {
+                  event.preventDefault();
+                  setDropzoneActive(false);
+                  toast.info(t("composer.attachments_unavailable"), { id: "composer-attachments" });
+                  return;
+                }
                 const dropped = props.onAttachFolder ? readDrop(event.dataTransfer) : null;
                 const files = dropped?.folders.length ? dropped.files : Array.from(event.dataTransfer?.files ?? []);
                 setDropzoneActive(false);
@@ -1912,7 +1922,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                   toast.warning(t("composer.one_folder_at_a_time"));
                   return;
                 }
-                void addAttachments(files);
+                addAttachments("drop", files);
                 const [entry] = dropped?.folders ?? [];
                 if (entry) attachFolder({ kind: "dropped", entry });
               }}
@@ -1934,12 +1944,13 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               <div className="col-start-1 row-start-2 flex shrink-0 items-center">
                 <input
                   ref={fileInputRef}
+                  disabled={!permissions.pick}
                   type="file"
                   multiple
                   className="hidden"
                   onChange={(event) => {
                     const files = Array.from(event.currentTarget.files ?? []);
-                    if (files.length) void addAttachments(files);
+                    addAttachments("pick", files);
                     event.currentTarget.value = "";
                   }}
                 />
@@ -1953,6 +1964,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                     multiple
                     className="hidden"
                     data-composer-folder-input=""
+                    disabled={!permissions.pick}
                     onChange={(event) => {
                       const files = Array.from(event.currentTarget.files ?? []);
                       if (files.length) attachFolder({ kind: "picked", files });
@@ -1977,8 +1989,9 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                   agents={plusMenuAgents}
                   commands={toolCommandItems}
                   files={plusMenuFiles}
-                  attachmentsEnabled={props.attachmentsEnabled}
-                  attachmentsDisabledReason={props.attachmentsDisabledReason}
+                  attachmentsEnabled={props.attachmentsEnabled && permissions.pick}
+                  hideAttachments={!permissions.pick}
+                  attachmentsDisabledReason={permissions.pick ? props.attachmentsDisabledReason : t("composer.attachments_unavailable")}
                   onAttach={openFilePicker}
                   onAttachFolder={props.onAttachFolder ? openFolderPicker : undefined}
                   onPick={handlePlusMenuPick}
@@ -2072,8 +2085,8 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               </div>
 
               <div data-composer-actions className="col-start-2 row-start-2 ml-auto flex shrink-0 items-center gap-1.5">
-                <NativeDictationControl dictation={dictation} disabled={props.disabled} text={props.draft} />
-                <ComposerSendButton
+                {permissions.dictate && (!combined || useMic) && <NativeDictationControl dictation={dictation} disabled={props.disabled} text={props.draft} />}
+                {(!combined || !useMic || showStop) && <ComposerSendButton
                   mode={props.stopping ? "stopping" : showStop ? "stop" : sendPreparing ? "preparing" : "send"}
                   ready={(canSend || canSubmitVoice) && !props.disabled}
                   onPointerDown={(event) => {
@@ -2102,7 +2115,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                             ? props.submissionPreparingLabel ?? "Preparing connected service tools…"
                             : t("composer.run_task")
                   }
-                />
+                />}
               </div>
             </div>
           </div>

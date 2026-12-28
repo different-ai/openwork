@@ -193,7 +193,7 @@ export function registerRemoteSessionRoutes<T extends { Variables: Partial<Organ
       signal,
     }, cloudOnly ? cloudDeps : options.deps)
     const payload = result.structuredContent ?? {}
-    if (cloudOnly && payload.error === OPENWORK_WEB_ACCESS_REQUIRED_CODE) return { payload, status: 403 as const }
+    if (payload.error === "attachments_denied" || (cloudOnly && payload.error === OPENWORK_WEB_ACCESS_REQUIRED_CODE)) return { payload, status: 403 as const }
     const status = httpStatus(payload, cloudOnly && action === "send")
     if (cloudOnly && status === 200 && (action === "send" || action === "answer" || action === "stop") && "sessionId" in body) {
       const id = cloudChatSchema.shape.sessionId.safeParse(body.sessionId)

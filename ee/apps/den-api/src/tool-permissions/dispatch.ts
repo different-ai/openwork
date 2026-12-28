@@ -23,6 +23,7 @@ export type ToolPermissionDispatchInput = {
   actingMemberId?: string
   teamIds?: readonly string[]
   browserApprovalUserId?: string
+  requirePreapproved?: boolean
   recordPermission?: (toolAlreadyAllows: boolean) => Promise<RecordPermissionDecision>
 }
 
@@ -42,6 +43,7 @@ async function ordinaryToolPermissionRefusal(input: ToolPermissionDispatchInput)
   const title = personalAgentToolTitle(tool)
   if (access === "block") return personalAgentPolicyRefusal(`${title} is blocked by your organization's tool permissions.`)
   if (access === "allow") return null
+  if (input.requirePreapproved) return personalAgentPolicyRefusal(`${title} requires approval and cannot run automatically.`)
   if (!memberId) return { error: "forbidden", message: "This tool needs an active organization member to approve it." }
   if (tool.name.length > 128 || tool.name === "*") return personalAgentPolicyRefusal("This tool cannot be approved.")
   const runId = automationRunId(scopes)

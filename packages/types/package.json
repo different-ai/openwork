@@ -4,6 +4,26 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./extension-manifest": {
+      "types": {
+        "openwork-build": "./dist/types/src/extension-manifest.d.ts",
+        "default": "./src/extension-manifest.ts"
+      },
+      "development": "./src/extension-manifest.ts",
+      "bun": "./src/extension-manifest.ts",
+      "browser": "./src/extension-manifest.ts",
+      "default": "./dist/extension-manifest.js"
+    },
+    "./extension-points": {
+      "types": {
+        "openwork-build": "./dist/types/src/extension-points.d.ts",
+        "default": "./src/extension-points.ts"
+      },
+      "development": "./src/extension-points.ts",
+      "bun": "./src/extension-points.ts",
+      "browser": "./src/extension-points.ts",
+      "default": "./dist/extension-points.js"
+    },
     "./connector-brand": {
       "types": {
         "openwork-build": "./dist/types/src/connector-brand.d.ts",

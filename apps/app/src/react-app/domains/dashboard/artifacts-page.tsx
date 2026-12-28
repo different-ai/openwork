@@ -16,6 +16,7 @@ import { BuiltAppShareDialog } from "../apps/built-app-share-button";
 import { ArtifactWindow } from "@/react-app/shell/artifact-window";
 import { useSavedApps } from "../apps/use-apps";
 import { useCloudArtifactHost } from "@/react-app/kernel/cloud-artifact-host";
+import { useExtensionViews } from "@/react-app/kernel/desktop-permissions";
 import { useBuiltDashboardApps } from "./built-dashboard-apps";
 import { SavedDashboardApp, type CreateDashboardApp } from "./dashboard-apps";
 import { McpAppTile, type DashboardLaunchEndpoint } from "./mcp-app-tile";
@@ -102,6 +103,7 @@ export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTar
     }
   };
   const controls = <Button size="sm" disabled={create.isPending || !built.identityVerified} onClick={() => create.mutate()}><Plus className="size-4" />New artifact</Button>;
+  const gallery = useExtensionViews()?.artifacts === "gallery";
   const loading = built.identityVerified && built.query.isPending;
   const matching = groups.some((group) => group.rows.length > 0);
   return <div className="flex h-full min-h-0 flex-col" data-artifacts-workspace>
@@ -117,10 +119,10 @@ export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTar
         {loading && !rows.length ? <div role="status" aria-label="Loading artifacts" className="space-y-3"><Skeleton className="h-4 w-20" />{[0, 1, 2].map((item) => <Skeleton key={item} className="h-11 w-full" />)}</div> : null}
         {groups.map((group) => group.rows.length ? <section key={group.title} aria-label={group.title} className="mb-6">
           <h2 className="mb-2 text-xs font-medium text-muted-foreground">{group.title}</h2>
-          <ul className="divide-y divide-border border-y border-border">
+          <ul className={gallery ? "grid grid-cols-2 gap-2" : "divide-y divide-border border-y border-border"}>
             {group.rows.map((row) => <li key={row.id}>
-              <Button variant="ghost" aria-label={`Open ${row.title}`} aria-current={selected?.id === row.id ? "true" : undefined} onClick={() => choose(row)} className={`h-11 w-full justify-start gap-3 rounded-none px-3 text-left font-normal ${selected?.id === row.id ? "bg-muted" : ""}`}>
-                <Blocks aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 flex-1 truncate">{row.title}</span><ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+              <Button variant={gallery ? "outline" : "ghost"} aria-label={`Open ${row.title}`} aria-current={selected?.id === row.id ? "true" : undefined} onClick={() => choose(row)} className={`${gallery ? "h-24 flex-col items-start gap-2" : "h-11 gap-3 rounded-none"} w-full justify-start px-3 text-left font-normal ${selected?.id === row.id ? "bg-muted" : ""}`}>
+                <Blocks aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" /><span className={gallery ? "line-clamp-2 max-w-full whitespace-normal break-all" : "min-w-0 flex-1 truncate"}>{row.title}</span>{!gallery && <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />}
               </Button>
             </li>)}
           </ul>

@@ -194,7 +194,7 @@ export type CapabilityRegistryContextInput = {
   cloudCodingCaller?: CloudCodingTaskOrigin | null
   redirectUriBase: string
   generatedArtifactViewsEnabled: boolean
-  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "teamsMessaging" | "personalAgents" | "slackRichMessages" | "slackFileUploads" | "conversationMentions" | "cloudCoding" | "orgSecrets">>
+  organizationFeatures: Partial<Pick<FeatureMap, "managedDeployments" | "gmailThreadRead" | "teamsMessaging" | "personalAgents" | "slackRichMessages" | "slackFileUploads" | "conversationMentions" | "cloudCoding" | "orgSecrets" | "extensionRuntime">>
   audit?: McpAuditPrincipal | null
   browserApprovalUserId?: string
   usageSource: CapabilityUsageSource
@@ -226,7 +226,9 @@ export function createCapabilityRegistryContext(input: CapabilityRegistryContext
     const access = await agentAccess
     return access ? personalAgentConnectionToolFilter(access, connectionId) : null
   }
-  const catalog = filterTeamsMessaging(input.catalog, input.organizationFeatures.teamsMessaging)
+  const available = input.organizationFeatures.extensionRuntime ? input.catalog
+    : input.catalog.filter(({ path }) => path !== "/v1/org/extensions" && !path.startsWith("/v1/org/extensions/"))
+  const catalog = filterTeamsMessaging(available, input.organizationFeatures.teamsMessaging)
   return {
     app: input.app,
     env: input.env,

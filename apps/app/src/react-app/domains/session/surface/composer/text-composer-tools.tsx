@@ -27,6 +27,7 @@ export function TextComposerTools({ tools, disabled, insert, returnFocus, onAtta
     commands={[]}
     files={[]}
     attachmentsEnabled={Boolean(onAttach)}
+    hideAttachments={!onAttach}
     attachmentsDisabledReason={onAttach ? null : "Attachments aren’t available here."}
     onAttach={() => onAttach?.()}
     onPick={item => {

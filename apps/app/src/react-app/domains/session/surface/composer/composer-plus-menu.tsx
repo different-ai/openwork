@@ -45,6 +45,7 @@ type ComposerPlusMenuProps = Omit<PlusMenuInput, "view" | "query" | "recentIds" 
   loading: boolean;
   disabled?: boolean;
   attachmentsEnabled: boolean;
+  hideAttachments?: boolean;
   attachmentsDisabledReason: string | null;
   onAttach: () => void;
   onAttachFolder?: () => void;
@@ -242,9 +243,10 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
         agents: props.agents,
         commands: props.commands,
         files: props.files,
+        hideAttachments: props.hideAttachments,
         folders,
       }),
-    [view, query, recentIds, props.skills, props.connectors, props.plugins, props.agents, props.commands, props.files, props.sections, folders],
+    [view, query, recentIds, props.skills, props.connectors, props.plugins, props.agents, props.commands, props.files, props.sections, props.hideAttachments, folders],
   );
   const itemIds = useMemo(() => model.groups.flatMap((group) => group.items.map((item) => item.id)), [model]);
 
@@ -272,6 +274,7 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
   };
 
   const attach = () => {
+    if (props.hideAttachments) return;
     close();
     props.onAttach();
   };

@@ -51,7 +51,7 @@ export async function getOrganizationFeatures(organizationId: string, options: R
     const features = await readFeatures(options.database ?? db, organizationId, env.features, { lock: options.lock, userId: options.userId })
     if (!options.userId) return features
     const organization = await readFeatures(options.database ?? db, organizationId, env.features, { lock: options.lock })
-    return { ...features, bedrockGuardrails: organization.bedrockGuardrails }
+    return { ...features, bedrockGuardrails: organization.bedrockGuardrails, extensionRuntime: organization.extensionRuntime }
   }
   return (await getOrganizationFeatureContext(organizationId, options.userId)).features
 }
@@ -63,7 +63,8 @@ async function getOrganizationFeatureContext(organizationId: string, userId?: st
   const organization = { ...env.features, rollouts, overrides }
   const organizationFeatures = resolveFeatures(organization)
   return {
-    features: { ...resolveFeatures({ ...organization, memberOverrides }), bedrockGuardrails: organizationFeatures.bedrockGuardrails },
+    features: { ...resolveFeatures({ ...organization, memberOverrides }), bedrockGuardrails: organizationFeatures.bedrockGuardrails,
+      extensionRuntime: organizationFeatures.extensionRuntime },
   }
 }
 
@@ -107,7 +108,8 @@ export async function getOrganizationFeaturesByMember(organizationId: string): P
     organization,
     forMember(memberId) {
       const own = memberOverrides.get(normalizeDenTypeId("member", memberId))
-      return own ? { ...resolveFeatures({ ...env.features, rollouts, overrides, memberOverrides: own }), bedrockGuardrails: organization.bedrockGuardrails } : organization
+      return own ? { ...resolveFeatures({ ...env.features, rollouts, overrides, memberOverrides: own }), bedrockGuardrails: organization.bedrockGuardrails,
+        extensionRuntime: organization.extensionRuntime } : organization
     },
   }
 }

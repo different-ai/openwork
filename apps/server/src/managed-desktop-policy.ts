@@ -1,4 +1,5 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { attachmentDecisionPath, attachmentPassed, type PolicyDecision } from "@openwork/types/extension-points";
 import { setTimeout as delay } from "node:timers/promises";
 import { desktopConfigSchema, isLocalModelProviderId, localModelsAllowed, type DesktopConfig } from "@openwork/types/den/desktop-policies-runtime";
 import { PRIVATE_VALUE_EVENTS_ROUTE, PRIVATE_VALUE_FILLS_ROUTE, privateValueFillReportResponseSchema, type PrivateValueEventReport, type PrivateValueFillReport } from "@openwork/types/den/private-value-fills";
@@ -116,6 +117,28 @@ class ManagedDesktopPolicy {
   private session: CloudProviderDenSession | null = null;
   readonly computersDen = createComputersDen(() => this.session, { runnerCredential: () => getRunnerCredential(this.config) });
   hasDenSession() { return this.session !== null; }
+  async attachmentDecision(signal: AbortSignal): Promise<PolicyDecision> {
+    const session = this.session;
+    const generation = this.generation;
+    const pinned = this.config.attachmentAuthority;
+    if (!session) return pinned ? "deny" : "pass";
+    if (pinned && (session.baseUrl !== pinned.baseUrl || session.orgId !== pinned.organizationId)) return "deny";
+    const response = await externalFetch(`${session.baseUrl}${attachmentDecisionPath}`, {
+      headers: { Accept: "application/json", Authorization: `Bearer ${session.token}`,
+        "x-openwork-org-id": session.orgId, "x-openwork-legacy-org-id": session.orgId },
+      signal, redirect: "error", cache: "no-store",
+    });
+    if (response.status === 404 && !pinned) {
+      const snapshot = await this.readDenJson(session, "/v1/org", generation);
+      this.identityChanged(generation);
+      if (isRecord(snapshot) && isRecord(snapshot.organization) && snapshot.organization.id === session.orgId
+        && isRecord(snapshot.features) && !Object.hasOwn(snapshot.features, "extensionRuntime")) return "pass";
+    }
+    if (response.status !== 200) return "deny";
+    const result: unknown = await response.json();
+    this.identityChanged(generation);
+    return attachmentPassed(result, session.orgId) ? "pass" : "deny";
+  }
   async verifyComputerSharingMember(baseUrl: string, organizationId: string, memberId: string) {
     const session = this.session;
     const generation = this.generation;

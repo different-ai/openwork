@@ -75,6 +75,7 @@ export type PlusMenuInput = {
   recentIds: string[];
   sections?: readonly PlusMenuSection[];
   folders?: boolean;
+  hideAttachments?: boolean;
 };
 
 const QUERY_GROUP_LIMIT = 5;
@@ -133,6 +134,7 @@ function fileItem(path: string, highlights: number[] = []): PlusMenuItem {
 }
 
 function attachItems(input: PlusMenuInput): PlusMenuItem[] {
+  if (input.hideAttachments) return [];
   const attach: PlusMenuItem = { kind: "attach", id: "attach", label: "", highlights: [] };
   return input.folders ? [attach, { kind: "attach-folder", id: "attach-folder", label: "", highlights: [] }] : [attach];
 }

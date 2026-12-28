@@ -58,7 +58,7 @@ function hasPngIhdr(bytes: Uint8Array) {
     && bytes[15] === 0x52
 }
 
-function parsePngDimensions(bytes: Uint8Array): ImageDimensions | null {
+export function parsePngDimensions(bytes: Uint8Array): ImageDimensions | null {
   if (!isPng(bytes) || !hasPngIhdr(bytes)) {
     return null
   }

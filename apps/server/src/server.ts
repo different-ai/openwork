@@ -3,6 +3,7 @@ import { invalidateOpenWorkConnectSkillCatalogCache } from "./connect-skill-cata
 import { createV2SessionHomes, nativeSession, nativeSessionDirectory, readPendingSession } from "./opencode-v2-session-home.js";
 import { createNativeCloudMcpResolver, createRoutedCloudMcpRegistrar } from "./cloud-mcp-v2.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
+import { createServerPermissions, type ServerPermissionPolicies } from "./permission-policies.js";
 import { privateValueEventReportSchema, privateValueFillReportSchema } from "@openwork/types/den/private-value-fills";
 import { openworkCloudV1RegistrationConfig } from "./cloud-coding-worker-proof.js";
 import { createFileSendApprovals, markFileSendApproved, type FileSendApprovals } from "./file-send-approval.js";
@@ -788,11 +789,17 @@ const STARTUP_PROVIDER_AUTH_RETRY_DELAYS_MS = [2_000, 10_000, 30_000, 120_000];
 
 export async function startServer(
   config: ServerConfig,
-  options: { deferManagedEngineStartup?: boolean } = {},
+  options: { deferManagedEngineStartup?: boolean; permissionPolicies?: ServerPermissionPolicies } = {},
 ): Promise<ServeResult & {
   completeManagedEngineStartup: () => Promise<void>;
   setEngineForcePolicy: EngineV2Preview["setForcePolicy"];
 }> {
+  const permissions = createServerPermissions(config, {
+    ...options.permissionPolicies,
+    "attachments.add": [...(options.permissionPolicies?.["attachments.add"] ?? []), {
+      id: "den.organization", version: 1, evaluate: (_, signal) => managedDesktopPolicy(config).attachmentDecision(signal),
+    }],
+  });
   let managedEngineReady = options.deferManagedEngineStartup !== true;
   let stopped = false;
   let taskRecovery: Awaited<ReturnType<typeof createTaskRecovery>> | undefined;
@@ -893,6 +900,7 @@ export async function startServer(
     () => managedEngineReady,
     anonymousInference,
     fileSendApprovals,
+    permissions?.inbox,
   );
 
   const serverOptions: {
@@ -964,6 +972,7 @@ export async function startServer(
           await managedDesktopPolicy(config).assertRequest(request, mount.restPath, true);
           await anonymousInference.assertTaskAccess(request, mount.restPath);
           const workspace = await resolveWorkspaceWithoutBootstrap(config, mount.workspaceId);
+          if (permissions) await permissions.proxy(request, actor, workspace.id, mount.restPath, requestBody);
           const ownership = assertWorkspaceOwnsProxiedSessionRead(config, workspace, request.method, mount.restPath, false,
             request.method === "GET" || request.method === "HEAD" ? request.signal : undefined);
           proxyService = "opencode";
@@ -1006,7 +1015,7 @@ export async function startServer(
         try {
           const actor = await requireClient(request, config, tokens);
           assertOpencodeProxyAllowed(actor, request.method, mount.restPath);
-          await validateEngineRequestBody(request);
+          const requestBody = await validateEngineRequestBody(request);
           const workspace = await resolveWorkspaceWithoutBootstrap(config, mount.workspaceId);
           const currentTaskAccess = isV2CurrentTaskRequest(request.method, mount.restPath);
           if (request.method === "POST" && /^\/opencode2\/api\/session\/[^/]+\/command\/?$/.test(mount.restPath)) {
@@ -1014,6 +1023,7 @@ export async function startServer(
           }
           await managedDesktopPolicy(config).assertRequest(request, mount.restPath, true);
           await anonymousInference.assertTaskAccess(request, mount.restPath);
+          if (permissions) await permissions.proxy(request, actor, workspace.id, mount.restPath, requestBody);
           if (!currentTaskAccess) await engineV2Preview.ensureProjectIsolation();
           if (request.method === "POST" && /\/(?:prompt|generate|compact)\/?$/.test(mount.restPath)) {
             await engineV2Preview.assertSandboxReady(workspace.path);
@@ -1123,6 +1133,7 @@ export async function startServer(
           await anonymousInference.assertTaskAccess(request, url.pathname);
           proxyService = "opencode";
           const workspace = config.workspaces[0];
+          if (permissions) await permissions.proxy(request, actor, workspace?.id, url.pathname, requestBody);
           const ownership = workspace
             ? assertWorkspaceOwnsProxiedSessionRead(config, workspace, request.method, url.pathname, false,
               request.method === "GET" || request.method === "HEAD" ? request.signal : undefined)
@@ -1166,6 +1177,7 @@ export async function startServer(
                 ? await requireClient(request, config, tokens)
                 : undefined;
         await managedDesktopPolicy(config).assertRequest(request, url.pathname);
+        if (permissions) await permissions.workspace(route, actor, request.signal);
         const response = await route.handler({
           request,
           url,
@@ -2836,6 +2848,7 @@ function createRoutes(
   isReady: () => boolean,
   anonymousInference: AnonymousInferenceService,
   fileSendApprovals: FileSendApprovals,
+  assertCanAttach?: (ctx: RequestContext) => Promise<void>,
 ): Route[] {
   const routes: Route[] = [];
   const claudeCodeLogin = createClaudeCodeLogin({ env: inheritedEngineEnv(undefined) });
@@ -4128,6 +4141,7 @@ function createRoutes(
   registerFileRoutes({
     routes,
     config,
+    assertCanAttach,
     jsonResponse,
     readJsonBody,
     ensureWritable,

@@ -116,10 +116,10 @@ function app(settings: Record<string, unknown>, cost: Record<string, number> | n
     responseStartMs: usage.earlyMs,
     loadTrueFoundryEnforcement: usage.loadTrueFoundryEnforcement,
   })
-  const send = () => api.request(`${gatewayPathPrefix}/${providerId}/chat/completions`, {
+  const send = (operation = "chat/completions", payload?: object) => api.request(`${gatewayPathPrefix}/${providerId}/${operation}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model: selectedModel, stream: usage.stream, ...(usage.stream ? { stream_options: { include_usage: true } } : {}), messages: [{ role: "user", content: "hi" }] }),
+    body: JSON.stringify(payload ?? { model: selectedModel, stream: usage.stream, ...(usage.stream ? { stream_options: { include_usage: true } } : {}), messages: [{ role: "user", content: "hi" }] }),
   })
   return { harness, send }
 }
@@ -174,6 +174,25 @@ test("custom model usage is priced from the saved model's cost", async () => {
   // 1000 input tokens at $2/M + 500 output tokens at $8/M = $0.006.
   assert.equal(log?.cost_micro_usd, 6000)
   assert.equal(log?.input_tokens, 1000)
+})
+
+test("image generation records reported tokens after a large inline image without bypassing budgets", async () => {
+  const settings = { upstreamBaseUrl: "https://api.acme.example/v1" }
+  const cost = { input: 2, output: 8 }
+  const upstream = () => Response.json({ data: [{ b64_json: "A".repeat(1_200_000) }],
+    usage: { input_tokens: 20, output_tokens: 150, total_tokens: 170 } })
+  const payload = { model: "acme-large", prompt: "An orange", n: 1 }
+  const { harness, send } = app(settings, cost, { upstream })
+  const response = await send("images/generations", payload)
+  assert.equal(response.status, 200)
+  await response.arrayBuffer()
+  const log = await settled(harness)
+  assert.equal(log?.input_tokens, 20)
+  assert.equal(log?.output_tokens, 150)
+  assert.equal(log?.cost_micro_usd, 1240)
+  const guarded = app(settings, cost, { upstream, rejectUnpriced: true })
+  assert.notEqual((await guarded.send("images/generations", payload)).status, 200)
+  assert.equal(guarded.harness.sent.length, 0)
 })
 
 test("custom model usage without a cost is recorded unpriced", async () => {

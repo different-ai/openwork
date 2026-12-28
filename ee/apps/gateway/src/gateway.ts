@@ -735,7 +735,7 @@ function relayStreamResponse(
   headers: Headers,
   recorder: RequestLogRecorder,
   lifetime: ReturnType<typeof upstreamLifetime>,
-  options: { trueFoundry: boolean; sseKeepaliveMs: number; leadingHeartbeatEmitted: () => boolean },
+  options: { trueFoundry: boolean; imageGeneration: boolean; sseKeepaliveMs: number; leadingHeartbeatEmitted: () => boolean },
 ) {
   const resolvedModel = options.trueFoundry ? upstream.headers.get("x-tfy-resolved-model")?.trim() ?? null : null
   if (!upstream.body) {
@@ -752,7 +752,9 @@ function relayStreamResponse(
 
   const contentType = upstream.headers.get("content-type")
   const identityEncoding = isIdentityContentEncoding(upstream.headers.get("content-encoding"))
-  const parser = identityEncoding ? createStreamUsageParser(protocol, contentType, options.trueFoundry) : null
+  const parser = !identityEncoding ? null : options.imageGeneration && isJsonContentType(contentType)
+    ? createJsonBodyUsageParser(body => parseOpenAiResponsesJsonUsage(body, { trueFoundry: options.trueFoundry }), { maxBufferLength: 8_100_000 })
+    : createStreamUsageParser(protocol, contentType, options.trueFoundry)
   const decoder = parser && !parser.pushBytes ? new TextDecoder() : null
   let responseBytes = 0
   const finish = (status: number, outcome: GatewayRequestOutcome, errorCode?: string) => {
@@ -1539,6 +1541,7 @@ export function registerGatewayRoutes(api: Hono<GatewayEnv>, input: GatewayRoute
       const responseHeaders = relayHeaders(upstream, openworkRequestId)
       if (!upstream.ok) return relayErrorResponse(upstream, resolved.protocol, responseHeaders, recorder, lifetime, isTrueFoundryProviderId(provider.provider_id))
       return relayStreamResponse(upstream, resolved.protocol, responseHeaders, recorder, lifetime, {
+        imageGeneration: resolved.protocol === "passthrough" && stripApiVersionPrefix(rest) === "images/generations",
         trueFoundry: isTrueFoundryProviderId(provider.provider_id), sseKeepaliveMs: relayKeepaliveMs, leadingHeartbeatEmitted: () => committedEarly,
       })
     }
