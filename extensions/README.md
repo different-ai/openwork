@@ -54,7 +54,7 @@ that rule. Other transfer paths such as shell commands are separate.
 | `text-only` | 1, 2 | Hide the plus menu and restrict uploads. Revision 2 also restricts adding files to a draft. |
 | `direct-picker` | 1 | Open the file chooser from one button. Disable `text-only` first. |
 | `reading-time` | 1, 2 | Expose an authenticated `estimate` action. Revision 2 also returns the word count. |
-| `studio-hours` | 1 | Add [one server action and a desktop command](../docs/extension-commands.md). Set a key in Settings or use the command palette. |
+| `studio-hours` | 1, 2 | Add [one server action and a desktop command](../docs/extension-commands.md). Revision 2 also claims Command+Option+Shift+U on macOS or Ctrl+Alt+Shift+U elsewhere while the workspace is connected, even with another app in front. |
 | `review-edits` | 1 | Require [host approval](../docs/extension-source.md#require-confirmation-for-selected-writes) for file edits and refuse skill changes. Set up an approval client before enabling. |
 | `no-retry` | 1 | Refuse automatic output cap retries on provider Gateway routes. |
 | `stable-models` | 1 | Hide and block provider model IDs starting with `experimental-` for API keys, including copied aliases and Smart candidates. Member keys keep their granted models. |
