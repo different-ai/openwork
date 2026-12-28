@@ -15,6 +15,7 @@ type Runtime = {
   enabled: boolean;
   modules: ModuleView[];
   previews?: ReadonlyMap<string, number>;
+  grant?: string | null;
   revision: number;
   run: (moduleId: string, action: string, text?: string) => Promise<string>;
   layout: Layout | null;
@@ -253,8 +254,8 @@ export function ModuleProvider({ children, enabled, preview }: {
   }, [approved, epoch, review]);
   const activeLayout = epoch && layout?.epoch === epoch && approved.some(module => module.id === layout.moduleId) ? layout.value : null;
   const runtime = useMemo(() => revision === undefined ? emptyRuntime : {
-    enabled: true, modules: approved, revision, run, layout: activeLayout, setLayout,
-  }, [approved, revision, run, activeLayout, setLayout]);
+    enabled: true, modules: approved, revision, run, layout: activeLayout, setLayout, grant: reviewScope,
+  }, [approved, revision, run, activeLayout, setLayout, reviewScope]);
 
   return (
     <ModulesContext.Provider value={runtime}>

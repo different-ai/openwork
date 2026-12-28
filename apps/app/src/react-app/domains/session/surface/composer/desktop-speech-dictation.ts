@@ -15,8 +15,9 @@ export function useDesktopSpeechDictation() {
   const runtime = useModules();
   const provider = runtime.modules.find(item => item.speech && item.permissions.includes("speech.local"));
   const binding = provider?.speech?.binding;
-  const providerKey = provider && JSON.stringify([provider.id, provider.version, binding, moduleInstance(runtime, provider.id)]);
-  const recognition = useMemo(() => binding ? moduleRecognizer(binding) : undefined, [binding, providerKey]);
+  const correction = provider?.permissions.includes("speech.correct") ? provider.speech?.correction : undefined;
+  const providerKey = provider && JSON.stringify([provider.id, provider.version, binding, correction, runtime.grant, moduleInstance(runtime, provider.id)]);
+  const recognition = useMemo(() => binding ? moduleRecognizer(binding, correction) : undefined, [binding, correction, providerKey]);
   const query = useQuery({
     queryKey: ["desktop", "speech-dictation"],
     queryFn: () => desktopBridge.__speechDictationMode(),
@@ -25,7 +26,7 @@ export function useDesktopSpeechDictation() {
     retry: false,
   });
   if (recognition && provider) return {
-    recognition, providerKey, recognitionTitle: `Dictate message with ${provider.name} on this computer`,
+    recognition, providerKey, recognitionTitle: correction ? `Transcribe locally and send text to ${correction} for correction` : `Dictate message with ${provider.name} on this computer`,
     local: true, finalizationTimeoutMs: 26_000,
   };
   return query.data ? { recognition: DesktopSpeechRecognition, recognitionTitle: titles[query.data], local: query.data === "local" } : {};

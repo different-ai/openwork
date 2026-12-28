@@ -101,3 +101,43 @@ test("17 — only the host can use an operator-bound speech destination, with no
   assert.equal((await send(app.host)).status, 403);
   assert.equal(attempts, 2);
 });
+
+test("17 — correction is optional, scoped and can receive only a successful local transcript", async t => {
+  const token = crypto.randomUUID();
+  const secret = "c".repeat(43);
+  const seen: unknown[] = [];
+  const service = await serve({ hostname: "127.0.0.1", port: 0, fetch: async request => {
+    if (new URL(request.url).pathname === "/v1/transcribe") return Response.json({ text: "Open notes" });
+    assert.equal(request.headers.get("authorization"), "Bearer " + secret);
+    assert.equal(request.headers.get("content-type"), "application/json");
+    seen.push(await request.json());
+    if (seen.length === 2) return new Response(null, { status: 503 });
+    return Response.json({ result: seen.length === 1 ? "Open notes." : secret });
+  } });
+  t.after(() => service.stop());
+  const origin = "http://127.0.0.1:" + service.port;
+  environment(t, "OPENWORK_LOCAL_TRANSCRIBERS", JSON.stringify([{ name: "desk", port: service.port, token }]));
+  environment(t, "OPENWORK_TRANSCRIPT_CORRECTORS", JSON.stringify([
+    { name: "proofreader", origin, token: secret, scope: "local" },
+    { name: "managed", origin, token: secret, scope: { denOrigin: origin, organizationId: "another", userId: "someone" } },
+  ]));
+  const app = await worker(t);
+  const send = async (suffix: string, headers = app.host as Record<string, string>) =>
+    fetch(app.url + "/modules/speech/desk" + (suffix ? "/correction/" + suffix : ""), {
+      method: "POST", headers: { ...headers, "content-type": "audio/webm" }, body: "private audio",
+    });
+  const fallback = { text: "Open notes", fallback: true };
+  assert.ok([401, 403].includes((await send("proofreader", app.headers)).status));
+  assert.deepEqual(await (await send("")).json(), { text: "Open notes" });
+  for (const name of ["managed", "unbound"]) assert.deepEqual(await (await send(name)).json(), fallback);
+  assert.equal(seen.length, 0);
+  assert.deepEqual(await (await send("proofreader")).json(), { text: "Open notes." });
+  assert.deepEqual(await (await send("proofreader")).json(), fallback);
+  assert.deepEqual(await (await send("proofreader")).json(), fallback);
+  assert.equal(seen.length, 3);
+  for (const entry of seen) {
+    const data = entry as { request: string };
+    assert.match(data.request, /^[0-9a-f-]{36}$/);
+    assert.deepEqual(entry, { action: "gateway.correct@1", input: { text: "Open notes" }, request: data.request });
+  }
+});

@@ -27,6 +27,7 @@ const permissionEffects: Record<ModulePermission, string> = {
   "composer.send": "Send messages to your chat.",
   "composer.replace": "Replace the message composer or one of its controls.",
   "speech.local": "When you dictate, send up to 30 seconds of audio to a transcription service on this computer.",
+  "speech.correct": "Send the transcript to the approved correction service. This may use your organization’s paid allowance.",
   "artifacts.style": "Change how your Artifacts are displayed.",
   "library.add": "Add a section to your Library.",
   "models.list": "Check which of the listed models you can use.",
@@ -86,6 +87,7 @@ function ReviewPrompt({ module, onAllow, onDismiss, preview, prior }: Omit<Modul
           </div>
           {prior && <ModuleChanges prior={prior} proposal={module} />}
           {module.speech && <p>Use the local speech service <bdi>{module.speech.binding}</bdi> for dictation.</p>}
+          {module.speech?.correction && <p>After recording, share only the resulting text with <bdi>{module.speech.correction}</bdi> for correction.</p>}
           {module.placements?.length || module.modifications || module.surfaces?.composer?.view ? (
             <div>
               <h3 className="font-medium">Changes to OpenWork</h3>

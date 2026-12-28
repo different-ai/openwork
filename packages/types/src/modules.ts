@@ -37,6 +37,7 @@ const permission = z.enum([
   "composer.send",
   "composer.replace",
   "speech.local",
+  "speech.correct",
   "artifacts.style",
   "library.add",
   ...hostedPermissions,
@@ -56,7 +57,7 @@ const composerView = z.strictObject({
   voice: voiceSource,
   submit: z.literal("composer.send"),
 })
-const speechProvider = z.strictObject({ contract: z.literal("audio.transcribe@1"), binding: slug })
+const speechProvider = z.strictObject({ contract: z.literal("audio.transcribe@1"), binding: slug, correction: slug.optional() })
 const modifications = z.strictObject({
   "composer.button.voice": voiceSource.optional(),
   "composer.button.plus": z.enum(["hidden", "files"]).optional(),
@@ -222,6 +223,7 @@ export const moduleManifest = manifestFields.superRefine((manifest, ctx) => {
   })
 
   if (manifest.speech) requirePermission("speech.local", ["speech"])
+  if (manifest.speech?.correction) requirePermission("speech.correct", ["speech", "correction"])
   if (surfaces?.composer?.view) {
     requirePermission("composer.replace", ["surfaces", "composer", "view"])
     if (manifest.placements?.some(p => p.target.startsWith("composer.")) || manifest.modifications?.["composer.button.voice"]

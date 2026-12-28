@@ -2874,11 +2874,16 @@ function createRoutes(
     return response;
   };
   const speech = createSpeechBroker(process.env.OPENWORK_LOCAL_TRANSCRIBERS,
-    () => managedDesktopPolicy(config).authorizeLocalTranscription());
+    () => managedDesktopPolicy(config).authorizeLocalTranscription(), {
+      settings: process.env.OPENWORK_TRANSCRIPT_CORRECTORS,
+      allowed: scope => managedDesktopPolicy(config).allowsTranscriptCorrection(scope),
+    });
   addRoute(routes, "GET", "/modules/speech/:name", "host-token", async ctx =>
     privateProviderResponse(await speech.check(ctx.params.name)));
   addRoute(routes, "POST", "/modules/speech/:name", "host-token", async ctx =>
     privateProviderResponse(await speech.transcribe(ctx.params.name, ctx.request)));
+  addRoute(routes, "POST", "/modules/speech/:name/correction/:corrector", "host-token", async ctx =>
+    privateProviderResponse(await speech.transcribe(ctx.params.name, ctx.request, ctx.params.corrector)));
   addRoute(routes, "GET", "/anonymous-inference/preferences", "host-token", async () =>
     privateProviderResponse(await anonymousInference.preferences()));
   addRoute(routes, "PUT", "/anonymous-inference/preferences", "host-token", async (ctx) => {

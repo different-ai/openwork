@@ -40,3 +40,10 @@ test("50 — a public voice source has its own upstream revision and a three-way
   assert.throws(() => reviewVoiceUpdate(next, saved, unit))
   assert.throws(() => reviewVoiceUpdate(unit, saved, { ...next, version: unit.version }))
 })
+
+test("17 — installing local dictation alone cannot silently opt in to transcript correction", async () => {
+  const manifest = await read("polished-dictation")
+  assert.throws(() => moduleManifest.parse({ ...manifest, permissions: ["speech.local"] }))
+  assert.throws(() => moduleManifest.parse({ ...manifest, permissions: ["speech.correct"] }))
+  assert.throws(() => moduleManifest.parse({ ...manifest, speech: { ...manifest.speech, correction: "https://service.invalid" } }))
+})

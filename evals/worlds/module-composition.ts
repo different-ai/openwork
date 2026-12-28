@@ -28,7 +28,17 @@ export async function moduleComposition(seed: Seed, { place }: { place: Place })
       endpoint = "http://127.0.0.1:" + port + "/v1/transcribe";
     }
     const clips: number[] = [];
+    const corrections: unknown[] = [];
+    const credential = crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().slice(0, 11);
     const server = createServer(async (request, response) => {
+      if (request.url === "/v1/call" && request.method === "POST" && request.headers.authorization === "Bearer " + credential) {
+        const blocks = [];
+        for await (const block of request) blocks.push(block);
+        const data = JSON.parse(Buffer.concat(blocks).toString());
+        corrections.push(data);
+        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ result: "Please send the project notes by tomorrow morning." }));
+        return;
+      }
       if (request.method !== "POST" || request.url !== "/v1/transcribe" ||
         request.headers.authorization !== "Bearer " + token || request.headers["content-type"] !== "audio/webm") {
         response.writeHead(403).end();
@@ -54,10 +64,11 @@ export async function moduleComposition(seed: Seed, { place }: { place: Place })
     if (!address || typeof address === "string") throw new Error("Speech observer did not start");
     const workspace = await previewWorkspace(seed, {
       binding: JSON.stringify([{ name: "desk", port: address.port, token }]), wav: wav || true,
+      correctors: JSON.stringify([{ name: "proofreader", token: credential, scope: "local", origin: "http://127.0.0.1:" + address.port }]),
     });
     return {
-      ...workspace, clips, mode: endpoint ? "Local Whisper" : "Protocol fixture",
-      recordSample: () => captureFor(wav ? 3_900 : 500),
+      ...workspace, clips, corrections, mode: endpoint ? "Local Whisper" : "Protocol fixture",
+      recordSample: () => captureFor(wav ? 6_500 : 500),
       async [Symbol.asyncDispose]() { await cleanup.disposeAsync(); },
     };
   } catch (error) { await cleanup.disposeAsync(); throw error; }

@@ -100,4 +100,16 @@ test("the native editor, a one-button composer and the palette share an independ
       world.mode + " · WebM bytes " + world.clips.join(", ") + " · " + draft, world.clips.length === 5);
     await user.screenshot();
   });
+  await step("only a separately allowed correction receives transcript text", async () => {
+    expect(world.corrections).toHaveLength(0);
+    await clear();
+    await world.propose("polished-dictation");
+    await user.see({ text: /Send the transcript to the approved correction service/ });
+    await user.screenshot();
+    await user.click(button("Allow module"));
+    expect(await dictate()).toContain("by tomorrow morning");
+    expect(world.corrections).toEqual([{ action: "gateway.correct@1", input: { text: expect.stringMatching(/project notes/i) }, request: expect.any(String) }]);
+    expect(world.clips).toHaveLength(6);
+    await agent.run("modules.discard");
+  });
 });

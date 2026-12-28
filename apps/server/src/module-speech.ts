@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { ApiError } from "./errors.js";
 import { readBoundedBody } from "./free-auto/http.js";
-import { loopbackFetch } from "./server-fetch.js";
+import { externalFetch, loopbackFetch } from "./server-fetch.js";
+import { randomUUID } from "node:crypto";
 
 const bindingSchema = z.strictObject({
   name: z.string().regex(/^[a-z][a-z0-9-]{0,47}$/),
@@ -11,7 +12,42 @@ const bindingSchema = z.strictObject({
 const resultSchema = z.strictObject({ text: z.string().trim().min(1).max(16_384) });
 const unavailable = () => new ApiError(403, "speech_unavailable", "This device has no approved service for this recording.");
 
-export function createSpeechBroker(settings: string | undefined, authorize: () => Promise<() => void>) {
+const scopeSchema = z.union([
+  z.literal("local"),
+  z.strictObject({ denOrigin: z.url(), organizationId: z.string().min(1), userId: z.string().min(1) }),
+]);
+export type CorrectionScope = z.infer<typeof scopeSchema>;
+const correctorSchema = z.strictObject({
+  name: bindingSchema.shape.name, scope: scopeSchema,
+  token: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  origin: z.url().refine(value => {
+    const url = new URL(value);
+    return url.origin === value && (url.protocol === "https:" || url.protocol === "http:" && url.hostname === "127.0.0.1");
+  }),
+});
+
+export function createSpeechBroker(settings: string | undefined, authorize: () => Promise<() => void>,
+  corrections?: { settings?: string; allowed: (scope: CorrectionScope) => Promise<boolean> }) {
+  async function correct(name: string, text: string, lifetime: AbortSignal, current: () => void) {
+    if (!corrections?.settings) return null;
+    const bindings = z.array(correctorSchema).max(16).parse(JSON.parse(corrections.settings)).filter(row => row.name === name);
+    if (bindings.length !== 1) return null;
+    const { origin, token, scope } = bindings[0];
+    if (!await corrections.allowed(scope)) return null;
+    current();
+    const signal = AbortSignal.any([lifetime, AbortSignal.timeout(7_000)]);
+    signal.throwIfAborted();
+    const send = origin.startsWith("https:") ? externalFetch : loopbackFetch;
+    const response = await send(origin + "/v1/call", {
+      method: "POST", signal, redirect: "error",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+      body: JSON.stringify({ action: "gateway.correct@1", request: randomUUID(), input: { text } }),
+    });
+    if (!response.ok) { await response.body?.cancel(); return null; }
+    const bytes = await readBoundedBody(response.body, 65_536, signal);
+    const reply = z.object({ result: resultSchema.shape.text }).parse(JSON.parse(new TextDecoder().decode(bytes)));
+    return reply.result.includes(token) ? null : reply.result;
+  }
   function bindingFor(name: string) {
     let parsed;
     try { parsed = z.array(bindingSchema).max(16).parse(JSON.parse(settings ?? "[]")); }
@@ -27,7 +63,7 @@ export function createSpeechBroker(settings: string | undefined, authorize: () =
       current();
       return { available: true };
     },
-    async transcribe(name: string, request: Request) {
+    async transcribe(name: string, request: Request, correction?: string) {
       const binding = bindingFor(name);
       if (request.headers.get("content-type") !== "audio/webm") {
         throw new ApiError(415, "unsupported_recording", "Use a WebM recording.");
@@ -50,7 +86,11 @@ export function createSpeechBroker(settings: string | undefined, authorize: () =
           if (result.text.includes(binding.token)) throw new Error();
           signal.throwIfAborted();
           current();
-          return result;
+          if (!correction) return result;
+          const text = await correct(correction, result.text, signal, current).catch(() => null);
+          current();
+          request.signal.throwIfAborted();
+          return text ? { text } : { text: result.text, fallback: true };
         } catch {
           throw new ApiError(502, "transcription_failed", "Local transcription failed. Try again.");
         }

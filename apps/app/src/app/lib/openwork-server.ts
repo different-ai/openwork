@@ -1678,9 +1678,10 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
     removeClaudeAgentConnection: (workspaceId: string, credentialId: string) => requestJson<void>(baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/opencode2/api/credential/${encodeURIComponent(credentialId)}`, {
       token, method: "DELETE", timeoutMs: timeouts.config,
     }),
-    moduleSpeech: async (binding: string, signal: AbortSignal, audio?: Blob) => {
+    moduleSpeech: async (binding: string, signal: AbortSignal, audio?: Blob, correction?: string) => {
       if (!hostToken || !isLoopbackOpenworkServerUrl(baseUrl)) throw new Error("No local speech binding");
-      const url = `${baseUrl}/modules/speech/${encodeURIComponent(binding)}`;
+      const suffix = audio && correction ? "/correction/" + encodeURIComponent(correction) : "";
+      const url = `${baseUrl}/modules/speech/${encodeURIComponent(binding)}${suffix}`;
       const response = await resolveFetch(url)(url, {
         method: audio ? "POST" : "GET", redirect: "error", signal, cache: "no-store",
         headers: buildAuthHeaders(undefined, hostToken, audio ? { "Content-Type": "audio/webm" } : undefined),
@@ -1688,9 +1689,9 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
       });
       if (!response.ok) throw new Error("The local speech service is unavailable.");
       const value: unknown = await response.json();
-      if (!audio && value && typeof value === "object" && "available" in value && value.available === true) return "";
+      if (!audio && value && typeof value === "object" && "available" in value && value.available === true) return { text: "" };
       if (audio && value && typeof value === "object" && "text" in value && typeof value.text === "string"
-        && value.text.trim() && value.text.length <= 16_384) return value.text;
+        && value.text.trim() && value.text.length <= 16_384) return { text: value.text, fallback: "fallback" in value && value.fallback === true };
       throw new Error("Invalid speech response");
     },
     canSignInToClaudeCode: Boolean(hostToken),

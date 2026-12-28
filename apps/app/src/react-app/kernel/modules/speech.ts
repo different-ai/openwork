@@ -1,7 +1,8 @@
 import type { BrowserSpeechRecognition } from "@openwork/ui/react";
+import { toast } from "@/components/ui/sonner";
 import { createOpenworkServerClient, readOpenworkServerSettings } from "@/app/lib/openwork-server";
 
-type Transcribe = (binding: string, signal: AbortSignal, audio?: Blob) => Promise<string>;
+type Transcribe = (binding: string, signal: AbortSignal, audio?: Blob, correction?: string) => Promise<{ text: string; fallback?: boolean }>;
 
 function localConnection(): Transcribe {
   const { urlOverride, hostToken } = readOpenworkServerSettings();
@@ -9,7 +10,7 @@ function localConnection(): Transcribe {
   return createOpenworkServerClient({ baseUrl: urlOverride, hostToken }).moduleSpeech;
 }
 
-export function moduleRecognizer(binding: string, connect = localConnection) {
+export function moduleRecognizer(binding: string, correction?: string, connect = localConnection) {
   return class ModuleRecognizer implements BrowserSpeechRecognition {
     lang = "";
     continuous = false;
@@ -49,9 +50,10 @@ export function moduleRecognizer(binding: string, connect = localConnection) {
         try {
           const clip = new Blob(parts, { type: "audio/webm" });
           if (!clip.size || clip.size > 2 * 1024 * 1024) throw new Error();
-          const transcript = await transcribe(binding, signal, clip);
+          const { text, fallback } = await transcribe(binding, AbortSignal.any([signal, AbortSignal.timeout(26_000)]), clip, correction);
           if (signal.aborted) return;
-          this.onresult?.({ results: [[{ transcript }]] });
+          if (fallback) toast.info("Correction was unavailable. Kept the local transcript.");
+          this.onresult?.({ results: [[{ transcript: text }]] });
           this.onend?.();
         } catch { if (!signal.aborted) this.fail("provider-unavailable"); }
       };

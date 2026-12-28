@@ -2,6 +2,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { allowStructuredAttachments } from "@openwork/types/modules";
 import { deniedAttachment, includesAttachment } from "./attachment-policy.js";
+import type { CorrectionScope } from "./module-speech.js";
 import { desktopConfigSchema, isLocalModelProviderId, localModelsAllowed, type DesktopConfig } from "@openwork/types/den/desktop-policies-runtime";
 import { PRIVATE_VALUE_EVENTS_ROUTE, PRIVATE_VALUE_FILLS_ROUTE, privateValueFillReportResponseSchema, type PrivateValueEventReport, type PrivateValueFillReport } from "@openwork/types/den/private-value-fills";
 import { PRIVATE_VALUE_LAYERS_CAPABILITY_HEADER, privateValueLayersSchema, type PrivateValueLayers } from "@openwork/types/den/private-value-layers";
@@ -748,6 +749,18 @@ class ManagedDesktopPolicy {
   async mediaUnderstandingEnabled(expected: CloudProviderDenSession): Promise<boolean> {
     const flag = this.mediaUnderstandingFeature(expected);
     return Boolean(flag && await flag.ready && flag.generation === this.generation);
+  }
+
+  async allowsTranscriptCorrection(scope: CorrectionScope) {
+    const session = this.session;
+    if (scope === "local") return session === null;
+    if (!session || session.orgId !== scope.organizationId || new URL(session.baseUrl).origin !== scope.denOrigin) return false;
+    const generation = this.generation;
+    const org = await this.readDenJson(session, "/v1/org?view=settings", generation);
+    this.identityChanged(generation);
+    return isRecord(org) && isRecord(org.organization) && org.organization.id === scope.organizationId &&
+      isRecord(org.currentMember) && org.currentMember.userId === scope.userId &&
+      isRecord(org.features) && org.features.openworkModules === true;
   }
 
   async authorizeLocalTranscription() {
