@@ -1,0 +1,19 @@
+{
+  "name": "@openwork/module-host",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.24.0 <25"
+  },
+  "exports": {
+    ".": "./index.mjs",
+    "./client": "./client.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "zod": "^4.6.6"
+  }
+}
