@@ -15,7 +15,7 @@ export function useCloudChatAccess(scope: string | null) {
   return useMemo(() => ({ client, organizationId, ready, queryRoot, enabled, checking }), [client, organizationId, ready, queryRoot, enabled, checking])
 }
 
-type DesktopFeatureKey = "browserAddressSearch" | "chatAndProjects" | "onboardingImprovement" | "providerAudience" | "compactChatActivity" | "inlineQuestionFlow" | "remoteSessionLiveSync" | "parentSideChats" | "conversationMentions" | "dictationPushToTalk" | "assistantProseClipboard" | "composerPasteLinks" | "unifiedFileActions" | "browserMemorySaver" | "idleBrowserThrottling" | "browserPhonePasskeys" | "officeVisualReview" | "preloadRecentChats" | "computers"
+type DesktopFeatureKey = "browserAddressSearch" | "chatAndProjects" | "onboardingImprovement" | "providerAudience" | "compactChatActivity" | "inlineQuestionFlow" | "remoteSessionLiveSync" | "parentSideChats" | "conversationMentions" | "dictationPushToTalk" | "assistantProseClipboard" | "composerPasteLinks" | "unifiedFileActions" | "browserMemorySaver" | "idleBrowserThrottling" | "browserPhonePasskeys" | "officeVisualReview" | "preloadRecentChats" | "computers" | "taskOutcomeFeedback"
 
 export function useDesktopFeature(key: DesktopFeatureKey): boolean {
   return useResolvedDesktopFeature(key) === true

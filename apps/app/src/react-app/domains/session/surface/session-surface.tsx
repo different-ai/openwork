@@ -26,7 +26,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 
 import { blockFirstSubmit, featureAnalytics } from "@/app/lib/analytics";
-import { firstSubmitErrorReason } from "../sync/first-submit-error";
+import { firstSubmitErrorDetail, firstSubmitErrorReason } from "../sync/first-submit-error";
 import { taskTurns, taskTurnScope, trackTaskTurn, withTaskTurnInterruption, type TrackedTaskTurn } from "../sync/task-turn-analytics";
 import type { TaskTurnOrigin } from "@openwork/product-analytics";
 import { createSessionInterruptionClient, hasTerminalSessionReply, interruptSessionTurn, sessionHasPendingSubmission, sessionNeedsStop, sessionWorkHeld, submitAfterInterruption, submitImmediateSessionTurn, subscribeSessionInterruption } from "@/app/lib/opencode-interruption";
@@ -199,6 +199,7 @@ import { deleteInboxItem, refreshDurableInbox, inboxComposerItems, restoreUndeli
 import { ActivityLayoutContext, MessageList } from "@/components/chat/message-list";
 import { MessageListProvider, type DispatchAction } from "@/components/chat/message-list-provider";
 import { createPortableReplyCopyAdapter } from "./message-copy-actions";
+import { TaskOutcomeFeedback } from "./task-outcome-feedback";
 import { NoCreatedSkillSharing, type CreatedSkillSharingProviderProps } from "@/react-app/kernel/created-skill-sharing";
 import { AUTOMATION_SESSION_TITLE_PREFIX, useSessionExtensions } from "@/react-app/kernel/session-extensions";
 import { personalAgentProposalsInParts } from "@/components/tools/openwork-automation-proposal";
@@ -1523,6 +1524,14 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     }),
     [portableReplyCopyEnabled],
   );
+  const taskOutcomeFeedbackEnabled = useDesktopFeature("taskOutcomeFeedback");
+  const renderTaskOutcome = useCallback((assistantId: string) => (
+    <TaskOutcomeFeedback
+      key={assistantId}
+      scope={taskTurnScope(props.opencodeBaseUrl, props.sessionId)}
+      assistantId={assistantId}
+    />
+  ), [props.opencodeBaseUrl, props.sessionId]);
 
   useEffect(() => {
     if (!hasFullHistory || admissionOutcome !== "unresolved") {
@@ -1699,7 +1708,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       });
       if (freeBlock) {
         if (freeBlock.outcome === "blocked") {
-          if (origin === "composer") blockFirstSubmit(firstSubmitErrorReason(freeBlock.wall, "policy"));
+          if (origin === "composer") {
+            blockFirstSubmit(firstSubmitErrorReason(freeBlock.wall, "policy"), firstSubmitErrorDetail(freeBlock.wall));
+          }
           await rememberRejection(freeBlock.wall);
         }
         dispatchQueuedDrain(props.sessionId, { type: "send_result", itemId, outcome: freeBlock.outcome, at: Date.now() });
@@ -1731,7 +1742,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       }
       if (result.outcome === "cancelled") turn?.cancel();
       if (result.outcome === "blocked") {
-        if (origin === "composer") blockFirstSubmit(firstSubmitErrorReason(result.issue));
+        if (origin === "composer") {
+          blockFirstSubmit(firstSubmitErrorReason(result.issue), firstSubmitErrorDetail(result.issue));
+        }
         turn?.reject(result.issue);
       }
       if (options.consumeQueuedItem && (result.outcome === "sent" || result.outcome === "accepted")) {
@@ -1756,7 +1769,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     } catch (nextError) {
       const disposition = client ? sandboxSendDisposition(isPromptAdmissionUnknown(nextError) ? promptAdmissionFailure(nextError) : nextError, sandboxPending || sandboxMode === "force") : null;
       if (disposition?.kind === "deferred" && getQueuedSendGeneration(props.sessionId) === generation) {
-        if (origin === "composer") blockFirstSubmit("runtime");
+        if (origin === "composer") blockFirstSubmit("runtime", "send_failed");
         turn?.reject(nextError);
         dispatchQueuedDrain(props.sessionId, { type: "send_error", itemId });
         if (activeSessionOwnerRef.current === sessionOwner) {
@@ -1779,7 +1792,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       }
       const wall = client ? autoAccessWallFromError(nextError, sessionModel.selectedModel) : null;
       if (wall && !isPromptAdmissionUnknown(nextError)) {
-        if (origin === "composer") blockFirstSubmit(firstSubmitErrorReason(nextError, "policy"));
+        if (origin === "composer") {
+          blockFirstSubmit(firstSubmitErrorReason(nextError, "policy"), firstSubmitErrorDetail(wall));
+        }
         turn?.reject(nextError);
         await rememberRejection(wall);
         dispatchQueuedDrain(props.sessionId, { type: "send_result", itemId, outcome: "blocked", at: Date.now() });
@@ -1805,7 +1820,13 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       }
       dispatchQueuedDrain(props.sessionId, { type: "send_error", itemId });
       const parsed = parseSessionError(nextError, sessionModel.selectedModel);
-      if (origin === "composer") blockFirstSubmit(parsed.kind === "model-not-found" ? "model" : firstSubmitErrorReason(nextError));
+      if (origin === "composer") {
+        const modelNotFound = parsed.kind === "model-not-found";
+        blockFirstSubmit(
+          modelNotFound ? "model" : firstSubmitErrorReason(nextError),
+          modelNotFound ? "model_unavailable" : firstSubmitErrorDetail(nextError),
+        );
+      }
       parsed.retry = options.captureRetry?.(parsed);
       turn ??= trackTaskTurn({ baseUrl: props.opencodeBaseUrl, sessionId: props.sessionId, origin,
         draft: { ...nextDraft, messageId }, model: sessionModel.selectedModel,
@@ -3368,6 +3389,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                       readOnly={childReadOnly || archived || !archiveStateKnown || archiveHeld}
                       userLinkParser={composerPasteLinks ? parseUserMarkdownLinks : undefined}
                       portableReplyCopy={portableReplyCopy}
+                      renderTaskOutcome={taskOutcomeFeedbackEnabled && local.prefs.analyticsEnabled ? renderTaskOutcome : undefined}
                       waitingFollowUpIds={waitingFollowUpIds}
                       workspaceId={props.workspaceId}
                       sessionId={props.sessionId}
