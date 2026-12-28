@@ -13,7 +13,7 @@ Review it as application code before building or starting a development server.
 | Host | Source folder | Accepted contributions |
 | --- | --- | --- |
 | Server | `apps/server/src/mods` | `server.extensionAction`, `extensions.call`, `attachments.add`, `workspace.request`, `server.request`, `server.approval`, `computer.executor`, `sandbox.provider`, `session.harness`, `models.image` |
-| Desktop | `apps/app/src/react-app/kernel/mods` | `desktop.view`, `desktop.dictation`, `desktop.command` |
+| Desktop | `apps/app/src/react-app/kernel/mods` | `desktop.view`, `desktop.dictation`, `desktop.command`, `desktop.permission` |
 | Gateway | `ee/apps/gateway/src/mods` | `gateway.admission`, `gateway.translator`, `gateway.price`, `gateway.chatCodec`, `gateway.transcription` |
 | Den API | `ee/apps/den-api/src/mods` | `tool.permission` |
 
@@ -102,6 +102,44 @@ Timeout, disconnection and denial cancel the pending change. `pass`
 preserves manual review. Only handlers that request approval participate:
 use `server.request` to restrict other routes. This rule does not govern
 shell writes, third-party services or the engine's own tool approvals.
+
+## Restrict composer input
+
+`desktop.permission` decides which input methods are available when the
+app starts. Use it for a fixed build policy. Each rule receives a surface
+(`session` or `text`) and an operation (`attachments.pick`,
+`attachments.paste`, `attachments.drop` or `dictation.start`). It never
+receives file names, clipboard data or audio. For example, keep the file
+picker but block dropping files into a chat:
+
+```ts
+import { defineExtension } from "./kit.js";
+
+export default defineExtension({
+  id: "choose-files", version: 1,
+  contributes: {
+    "desktop.permission": [{
+      version: 1, id: "drop",
+      evaluate: ({ operation }) => operation === "attachments.drop" ? "deny" : "pass",
+    }],
+  },
+});
+```
+
+Startup checks the combinations in parallel. Only `pass` leaves the
+input method available; `ask` has no prompt here. Errors and timeouts
+block the affected operation. Restart to refresh the decisions. Pick
+and drop include folders. A dictation restriction also stops the composer
+shortcut and hold gesture. It cannot disable an operating system feature.
+
+For server enforcement, pair the desktop change with `attachments.add`,
+as in [text-only revision 2](../extensions/recipes/text-only/2). Neither
+rule removes files already in a draft or limits ordinary text and
+workspace references. Review other file transports separately.
+
+![Revision 1 allowed three files into a draft](evidence/permission-before.png)
+
+![Revision 2 blocked the same attempts and kept the text](evidence/permission-after.png)
 
 ## A server action with a restriction
 

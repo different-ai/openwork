@@ -1,0 +1,13 @@
+import { defineExtension } from "./kit.js";
+
+export default defineExtension({
+  id: "text-only",
+  version: 1,
+  contributes: {
+    "desktop.view": [{ version: 1, key: "composer.attach", value: () => null }],
+    "desktop.permission": [{
+      version: 1, id: "text-only",
+      evaluate: ({ operation }) => operation.startsWith("attachments.") ? "deny" : "pass",
+    }],
+  },
+});

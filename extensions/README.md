@@ -15,7 +15,7 @@ pnpm extensions points all text-only
 pnpm extensions points gateway retry policy
 ```
 
-The first command finds both the composer control and server policy.
+The first command finds the composer control, input restrictions and server policy.
 Use the returned `type` as a TypeScript alias next to the host's `kit.ts`
 with `import { defineExtension } from "./kit.js"`. Use an example ID and
 revision with `pnpm extensions read`. The same read-only lookup is available
@@ -31,25 +31,27 @@ selected hosts. Inspect them manually. This is not a typecheck.
 
 ```sh
 pnpm extensions list
-pnpm extensions read text-only 1
-pnpm extensions preview text-only 1
+pnpm extensions read text-only 2
+pnpm extensions preview text-only 2
 ```
 
 Read the patch for each host. Use the `review` value printed by that preview:
 
 ```sh
-pnpm extensions apply text-only 1 <review>
+pnpm extensions apply text-only 2 <review>
 ```
 
 This copies two modules into the checkout and updates the import lists
 and `extensions/installed.json`. Rebuild and restart the server and app.
-The plus menu disappears. The server rejects inbox uploads and recognized
+The plus menu disappears. Revision 2 also stops the picker shortcut, file
+pastes and drops before they reach the draft. Text paste still works.
+The server rejects inbox uploads and recognized
 file and image parts on the engine proxy. The control alone cannot enforce
 that rule. Other transfer paths such as shell commands are separate.
 
 | Recipe | Revision | Effect |
 | --- | --- | --- |
-| `text-only` | 1 | Replace the plus menu and deny the attachment operations described above. |
+| `text-only` | 1, 2 | Hide the plus menu and restrict uploads. Revision 2 also restricts adding files to a draft. |
 | `direct-picker` | 1 | Open the file chooser from one button. Disable `text-only` first. |
 | `reading-time` | 1, 2 | Expose an authenticated `estimate` action. Revision 2 also returns the word count. |
 | `studio-hours` | 1 | Add [one server action and a desktop command](../docs/extension-commands.md). Set a key in Settings or use the command palette. |

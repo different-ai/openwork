@@ -130,7 +130,10 @@ test("discover both sides of a recipe over MCP and follow edits without executin
   };
   const { points: pair, unresolved } = await find({ query: "TEXT-ONLY" });
   assert.deepEqual(unresolved, []);
-  assert.deepEqual(pair.map(entry => [entry.host, entry.id]), [["desktop", "desktop.view"], ["server", "attachments.add"]]);
+  assert.deepEqual(pair.map(entry => [entry.host, entry.id]), [
+    ["desktop", "desktop.view"], ["desktop", "desktop.permission"], ["server", "attachments.add"],
+  ]);
+  assert.deepEqual(pair[1].examples, [{ id: "text-only", revision: 2 }]);
   assert.deepEqual((await find({ host: "gateway", kind: "policy", query: "retry" })).points[0].examples, [{ id: "no-retry", revision: 1 }]);
   const studio = { id: "studio-hours", revision: 1 };
   const pairForStudio = async () => (await find({ query: studio.id })).points;
@@ -150,6 +153,18 @@ test("discover both sides of a recipe over MCP and follow edits without executin
   const unknown = await find({ host: "desktop" });
   assert.equal(unknown.unresolved[0].id, id);
   assert.equal(unknown.points.some(point => point.installed.some(item => item.id === id)), false);
+});
+
+test("upgrading text-only binds input restrictions in addition to the view and server rule", t => {
+  const { root, run } = checkout(t);
+  const id = "text-only";
+  const active = () => points({ query: id }, root).points.filter(point => point.installed.some(item => item.enabled)).map(p => p.id);
+  run({ id, revision: 1 });
+  assert.deepEqual(active(), ["desktop.view", "attachments.add"]);
+  run({ id, revision: 2 });
+  assert.deepEqual(active(), ["desktop.view", "desktop.permission", "attachments.add"]);
+  run({ id, enabled: false });
+  assert.deepEqual(active(), []);
 });
 
 test("inspection uses the checkout's literal kit and refuses ambiguous, invalid or linked declarations", t => {
