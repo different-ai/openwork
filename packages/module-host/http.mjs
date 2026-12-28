@@ -30,6 +30,22 @@ export async function listen(host, { port = 0, assets = new Map(), onError = () 
       const file = assets.get(req.url)
       if (file && req.method === "GET") {
         res.setHeader("Content-Type", file.type)
+        if (file.type.startsWith("video/") || file.type.startsWith("audio/")) {
+          const length = file.body.length
+          res.setHeader("Accept-Ranges", "bytes")
+          if (req.headers.range) {
+            const match = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range)
+            const start = match ? Number(match[1]) : -1
+            const end = match?.[2] ? Math.min(Number(match[2]), length - 1) : length - 1
+            if (start < 0 || end < start) {
+              res.writeHead(416, { "Content-Range": "bytes */" + length }).end()
+              return
+            }
+            res.writeHead(206, { "Content-Range": "bytes " + start + "-" + end + "/" + length, "Content-Length": end - start + 1 })
+            res.end(file.body.subarray(start, end + 1))
+            return
+          }
+        }
         res.end(file.body)
         return
       }
