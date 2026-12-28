@@ -10,7 +10,7 @@ export async function moduleViews(seed: Seed) {
   const shells = new Map([...sessionAssets(), ...launcherAssets()]);
   const site = createServer((req, res) => {
     requests.push({ url: req.url, hasCredentials: Boolean(req.headers.authorization || req.headers.cookie || req.headers.referer) });
-    const asset = shells.get(req.url);
+    const asset = shells.get(req.url ?? "");
     if (!asset || req.method !== "GET") {
       res.writeHead(404).end();
       return;
