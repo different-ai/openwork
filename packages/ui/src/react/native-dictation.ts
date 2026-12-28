@@ -34,6 +34,7 @@ export function useNativeDictation(options: {
   recognition?: BrowserSpeechConstructor
   recognitionTitle?: string
   providerKey?: string
+  onActivity?: (active: boolean) => void
   finalizationTimeoutMs?: number
   local?: boolean
 }) {
@@ -53,11 +54,15 @@ export function useNativeDictation(options: {
   const publishedDrafts = useRef(new Set<string>())
   const acknowledgedDraft = useRef<string | null>(null)
   const takeScope = useRef<string | undefined>(undefined)
+  const durationLimit = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   function clearOwner() {
+    clearTimeout(durationLimit.current)
+    durationLimit.current = undefined
     ownerRef.current = null
     setHoldActive(false)
   }
   function updateState(next: "starting" | "listening" | "stopping" | "idle") {
+    if ((stateRef.current === "idle") !== (next === "idle")) currentOptions.current.onActivity?.(next !== "idle")
     stateRef.current = next
     setState(next)
   }
@@ -81,6 +86,7 @@ export function useNativeDictation(options: {
       generation.current++
       resetTakeDraft()
       clearOwner()
+      if (stateRef.current !== "idle") options.onActivity?.(false)
       stateRef.current = "idle"
       request.current?.abort(); request.current = null
       session.current?.cancel(); session.current = null
@@ -132,7 +138,7 @@ export function useNativeDictation(options: {
     document.addEventListener("visibilitychange", hidden)
     return () => document.removeEventListener("visibilitychange", hidden)
   }, [])
-  function startManaged(Speech: BrowserSpeechConstructor, opts: typeof options, allowFallback: boolean) {
+  function startManaged(Speech: BrowserSpeechConstructor, opts: typeof options, allowFallback: boolean, maxSeconds?: number) {
     opts.focusInput()
     setError(null)
     meter.reset()
@@ -145,7 +151,7 @@ export function useNativeDictation(options: {
     publishedDrafts.current.clear()
     acknowledgedDraft.current = opts.text
     takeScope.current = scope
-    const fallback = allowFallback && Boolean(opts.recognition) && nativeCapable && !opts.local
+    const fallback = !maxSeconds && allowFallback && Boolean(opts.recognition) && nativeCapable && !opts.local
     let listened = false
     let failed: string | null = null
     const owner = createBrowserDictation({
@@ -171,6 +177,11 @@ export function useNativeDictation(options: {
       },
       onState: next => {
         if (!ownsTake()) return
+        if (next === "listening" && !listened && maxSeconds) {
+          durationLimit.current = setTimeout(() => {
+            if (ownsTake() && stateRef.current === "listening") session.current?.stop()
+          }, maxSeconds * 1000)
+        }
         if (next === "listening") listened = true
         updateState(next)
         if (next !== "starting") setInstallingModel(false)
@@ -197,13 +208,13 @@ export function useNativeDictation(options: {
     session.current = owner
     owner.start()
   }
-  function startHold(holdId: number): boolean {
+  function startHold(holdId: number, maxSeconds?: number): boolean {
     const opts = currentOptions.current
     const Speech = opts.recognition ?? browserSpeechConstructor()
     if (!opts.enabled || !Speech || session.current || request.current || stateRef.current !== "idle") return false
     ownerRef.current = { kind: "hold", holdId }
     setHoldActive(true)
-    startManaged(Speech, opts, false)
+    startManaged(Speech, opts, false, maxSeconds)
     return session.current !== null
   }
   function endHold(holdId: number) {
@@ -217,7 +228,7 @@ export function useNativeDictation(options: {
     clearOwner()
     cancel()
   }
-  async function toggle() {
+  async function toggle(maxSeconds?: number) {
     if (!options.enabled || request.current || stateRef.current === "starting" || stateRef.current === "stopping") return
     if (session.current) {
       if (stateRef.current === "listening") {
@@ -240,7 +251,7 @@ export function useNativeDictation(options: {
     if (!Speech) return
     ownerRef.current = { kind: "toggle" }
     setHoldActive(false)
-    startManaged(Speech, options, true)
+    startManaged(Speech, options, true, maxSeconds)
   }
   async function launchNative(reason?: string) {
     const start = currentOptions.current.startNative
