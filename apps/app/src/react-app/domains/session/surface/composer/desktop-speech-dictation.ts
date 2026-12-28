@@ -16,11 +16,15 @@ const Selection = createContext<{
   recognition?: new () => BrowserSpeechRecognition;
   recognitionTitle: string;
   local: boolean;
+  reviewClip?: true;
 } | null>(null);
 const unavailable = { recognitionTitle: "Selected dictation service is unavailable", local: false } as const;
 
-export function DesktopSpeechProvider({ bindings, selected, children }: {
+type RefreshUsage = Parameters<DesktopSpeechService["start"]>[0]["refreshUsage"];
+
+export function DesktopSpeechProvider({ bindings, selected, children, refreshUsage }: {
   bindings: readonly ExtensionBinding<DesktopSpeechService>[];
+  refreshUsage?: RefreshUsage;
   selected?: string;
   children: ReactNode;
 }) {
@@ -31,8 +35,8 @@ export function DesktopSpeechProvider({ bindings, selected, children }: {
   const value = useMemo(() => {
     if (selected === undefined) return null;
     if (!service) return unavailable;
-    return { recognition: serviceRecognition(service), recognitionTitle: service.title, local: service.local };
-  }, [selected, service]);
+    return { recognition: serviceRecognition(service, refreshUsage), recognitionTitle: service.title, local: service.local, reviewClip: service.reviewClip };
+  }, [selected, service, refreshUsage]);
   return createElement(Selection.Provider, { value }, children);
 }
 
@@ -71,7 +75,7 @@ class SpeechCallbacks {
   }
 }
 
-function serviceRecognition(service: DesktopSpeechService) {
+function serviceRecognition(service: DesktopSpeechService, refreshUsage: RefreshUsage) {
   return class extends SpeechCallbacks implements BrowserSpeechRecognition {
     private readonly controller = new AbortController();
     private take?: ReturnType<DesktopSpeechService["start"]>;
@@ -82,6 +86,7 @@ function serviceRecognition(service: DesktopSpeechService) {
           language: this.lang,
           signal: this.controller.signal,
           emit: event => this.receive(event),
+          refreshUsage,
         });
       } catch (error) {
         this.abort();

@@ -354,7 +354,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const [dictationSubmitting, setDictationSubmitting] = useState(false);
   const prepareSubmission = async () => {
     if (submissionPending.current) return null;
-    if (dictation.holdActive) return null;
+    if (dictation.holdActive || dictation.reviewingClip) return null;
     if (dictation.localRecording && dictation.state === "starting") return null;
     const { sessionId: scope, draft } = latestProps.current;
     submissionPending.current = true;
@@ -994,7 +994,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const canSend = props.draft.trim().length > 0 || props.attachments.length > 0;
   const canSubmitVoice = dictation.localRecording && dictation.state !== "starting";
   const sendPreparing = Boolean(props.submissionPreparing) || dictationSubmitting;
-  const sendUnavailable = (!canSend && !canSubmitVoice) || sendPreparing || (dictation.localRecording && dictation.state === "starting");
+  const sendUnavailable = dictation.reviewingClip || (!canSend && !canSubmitVoice) || sendPreparing || (dictation.localRecording && dictation.state === "starting");
   const initialDraft = useRef(canSend);
   const disabledSubmitReason = firstSubmitBlock(props.disabledReasons);
   const diagnosticsRef = useRef<ConnectionDiagnosticSource | null>(null);
@@ -1449,7 +1449,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       return;
     }
     const anyMenuOpen = agentMenuOpen || toolMenuOpen || props.modelPickerOpen || Boolean(activeMenu);
-    if (event.key === "Escape" && (dictation.localRecording || dictation.holdActive) && !anyMenuOpen) {
+    if (event.key === "Escape" && (dictation.localRecording || dictation.reviewingClip || dictation.holdActive) && !anyMenuOpen) {
       event.preventDefault();
       event.stopPropagation();
       dictation.cancel();

@@ -14,6 +14,8 @@ if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" });
 await import("lexical");
 await import("@lexical/react/LexicalComposer.js");
 const { TextComposer } = await import("../src/react-app/domains/session/surface/composer/text-composer");
+const { clipDictation } = await import("../src/react-app/kernel/gateway-dictation");
+const { encodeClip } = await import("../src/react-app/kernel/clip-recorder");
 
 function replace(target: object, key: string, value: unknown) {
   const previous = Object.getOwnPropertyDescriptor(target, key);
@@ -100,6 +102,80 @@ function composer(bindings: readonly ExtensionBinding<DesktopSpeechService>[]) {
     },
   };
 }
+
+test("a refused microphone shows how to enable access without switching speech services", async () => {
+  const account = { generation: 1, token: "fixture", organizationId: "org_example", baseUrl: "https://example.test", apiBaseUrl: "https://example.test" };
+  let uploads = 0;
+  const voice = clipDictation({
+    account: () => account,
+    subscribe: () => () => {},
+    record: async () => { throw new DOMException("Permission denied", "NotAllowedError"); },
+    send: async () => { uploads++; return "denied"; },
+  });
+  const ui = composer([{ version: 1, key: "clips", value: voice }]);
+  try {
+    await ui.render("clips");
+    await ui.click("Dictate message");
+    expect(ui.button("Dictate message").title).toContain("system settings");
+    expect(ui.commands).toEqual([]);
+    expect(uploads).toBe(0);
+  } finally { await ui.close(); }
+});
+
+test("only a reviewed clip reaches the draft, while discard, account change and denied clips never submit", async () => {
+  const wav = () => encodeClip(new Float32Array([-1, 0, 1]));
+  const receipt = { text: "Morning", requestId: "request", priceMicroUsd: 20000, revision: "clips-1" };
+  let account = { generation: 1, token: "fixture", organizationId: "org_example", baseUrl: "https://example.test", apiBaseUrl: "https://example.test" };
+  let changed = () => {};
+  let finished = 0;
+  let pending = Promise.withResolvers<typeof receipt | "denied">();
+  const clips: Uint8Array[] = [];
+  const signals: AbortSignal[] = [];
+  const service = clipDictation({
+    account: () => account,
+    subscribe: fn => { changed = fn; return () => { changed = () => {}; }; },
+    record: async signal => {
+      signals.push(signal);
+      return async () => { finished++; return wav(); };
+    },
+    send: async bytes => { clips.push(bytes); return pending.promise; },
+  });
+  const ui = composer([{ version: 1, key: "clips", value: service }]);
+  try {
+    await ui.render("clips");
+    await ui.click("Dictate message");
+    await ui.click("Discard dictation");
+    expect(signals[0].aborted).toBe(true);
+    expect(finished).toBe(0);
+    await ui.click("Dictate message");
+    await ui.click("Stop dictation");
+    expect(finished).toBe(1);
+    expect(Array.from(clips[0].slice(44))).toEqual([0, 128, 0, 0, 255, 127]);
+    await act(async () => { pending.resolve("denied"); });
+    expect(ui.draft()).toBe("");
+    expect(clips[0].every(n => !n)).toBe(true);
+    pending = Promise.withResolvers();
+    await ui.click("Dictate message");
+    await ui.click("Stop dictation");
+    await act(async () => { account = { ...account, generation: 2 }; changed(); pending.resolve(receipt); });
+    expect(signals[2].aborted).toBe(true);
+    expect(ui.draft()).toBe("");
+    pending = Promise.withResolvers();
+    await ui.click("Dictate message");
+    await ui.click("Stop dictation");
+    await act(async () => { pending.resolve(receipt); });
+    expect(ui.draft()).toBe("Morning");
+    await ui.click("Dictate message");
+    expect(ui.button("Send").disabled).toBe(true);
+    await ui.click("Discard dictation");
+    expect(ui.draft()).toBe("Morning");
+    expect(ui.sent).toEqual([]);
+    expect(ui.commands).toEqual([]);
+    expect(clips).toHaveLength(3);
+    await ui.click("Send");
+    expect(ui.sent).toEqual(["Morning"]);
+  } finally { await ui.close(); }
+});
 
 test("switching the selected service revokes a pending Send and fences old transcripts", async () => {
   const first = service("first");

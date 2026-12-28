@@ -10,7 +10,7 @@ export function NativeDictationControl({ dictation, disabled, text }: {
   disabled?: boolean;
   text: string;
 }) {
-  if (dictation.local) return <LocalDictationControl dictation={dictation} disabled={disabled} />;
+  if (dictation.local || dictation.reviewClip) return <RecordingControl dictation={dictation} disabled={disabled} />;
   const stopping = dictation.state === "listening";
   return <div className="flex items-center gap-1.5">
     {dictation.active ? <DictationWaveform text={text} className="h-6 w-16 shrink-0 text-dls-secondary [&_rect]:transition-transform [&_rect]:duration-150 [&_rect]:ease-out motion-reduce:[&_rect]:transition-none" /> : null}
@@ -25,13 +25,13 @@ export function NativeDictationControl({ dictation, disabled, text }: {
   </div>;
 }
 
-function LocalDictationControl({ dictation, disabled }: {
+function RecordingControl({ dictation, disabled }: {
   dictation: ReturnType<typeof useNativeDictation>;
   disabled?: boolean;
 }) {
   const button = useRef<HTMLButtonElement>(null);
   const levels = useSyncExternalStore(dictation.meter.subscribe, dictation.meter.getSnapshot, dictation.meter.getSnapshot);
-  const recording = dictation.localRecording;
+  const recording = dictation.localRecording || dictation.reviewingClip;
   const restoreFocus = useRef(false);
   useEffect(() => {
     if (!recording && restoreFocus.current) {

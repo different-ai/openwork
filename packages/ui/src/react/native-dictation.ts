@@ -10,6 +10,7 @@ type DictationTakeOwner = { kind: "toggle" } | { kind: "hold"; holdId: number }
 type SpeechOptions = {
   recognition?: BrowserSpeechConstructor
   recognitionOnly?: boolean
+  reviewClip?: boolean
 }
 function managedSpeech(options: SpeechOptions) {
   return options.recognition ?? (options.recognitionOnly ? undefined : browserSpeechConstructor())
@@ -159,7 +160,7 @@ export function useNativeDictation(options: SpeechOptions & {
     const owner = createBrowserDictation({
       recognition: new Speech(), text: opts.text, selection: opts.selection(),
       language: opts.recognition ? navigator.language || "en-US" : document.documentElement.lang || navigator.language || "en-US",
-      finalizationTimeoutMs: opts.local ? 6000 : undefined,
+      finalizationTimeoutMs: opts.reviewClip ? 65_000 : opts.local ? 6000 : undefined,
       resultFrames: opts.local && typeof window.requestAnimationFrame === "function"
         && !window.matchMedia("(prefers-reduced-motion: reduce)").matches ? {
           request: callback => window.requestAnimationFrame(callback),
@@ -268,6 +269,8 @@ export function useNativeDictation(options: SpeechOptions & {
   return {
     available, managedAvailable, holdActive, error, nativeMode, state, meter, installingModel, modelDownloadProgress,
     local: Boolean(options.local),
+    reviewClip: Boolean(options.reviewClip),
+    reviewingClip: Boolean(options.reviewClip && state !== "idle"),
     localRecording: Boolean(options.local && !nativeMode && state !== "idle"),
     active: options.enabled && (state !== "idle" || nativeMode),
     busy: state === "starting" || state === "stopping",

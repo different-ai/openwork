@@ -16,6 +16,7 @@ import { DesktopViewProvider } from "./react-app/kernel/desktop-views";
 import { desktopViews, desktopSpeech, desktopPermissionRules, selectedSpeech } from "./react-app/kernel/desktop-customizations";
 import { DesktopPermissions, resolveDesktopPermissions } from "./react-app/kernel/desktop-permissions";
 import { DesktopSpeechProvider } from "./react-app/domains/session/surface/composer/desktop-speech-dictation";
+import { refreshGatewayUsageAfterCompletion } from "./react-app/domains/cloud/gateway-usage-refresh";
 import {
   createDefaultPlatform,
   PlatformProvider,
@@ -53,7 +54,7 @@ const startup = Promise.resolve().then(async () => {
         <PlatformProvider value={platform}>
           <Router>
             <DesktopViewProvider bindings={desktopViews}>
-              <DesktopSpeechProvider bindings={desktopSpeech} selected={selectedSpeech}>
+              <DesktopSpeechProvider bindings={desktopSpeech} selected={selectedSpeech} refreshUsage={refreshGatewayUsageAfterCompletion}>
                 <DesktopPermissions.Provider value={permissions}>
                   <AppRoot />
                 </DesktopPermissions.Provider>

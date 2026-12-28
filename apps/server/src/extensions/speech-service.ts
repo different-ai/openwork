@@ -74,6 +74,8 @@ export function createTranscriptionService(input: {
     const active = currentSession();
     if (!confirm || !active) throw denied();
     const session = { ...active };
+    const requestedOrg = request.headers.get("x-openwork-org-id");
+    if (requestedOrg !== null && requestedOrg !== session.orgId) throw denied();
     const target = targets.get(session.orgId);
     if (!target || session.baseUrl !== target.denOrigin) throw denied();
     const { denOrigin, gatewayOrigin, upstreamOrigin, inferenceProviderId, modelId, revision, priceMicroUsd } = target;

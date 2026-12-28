@@ -94,6 +94,8 @@ test("the embedded HTTP server requires the host and fresh consent for each clip
     method: "PUT", headers: { ...host, "content-type": "application/json" }, body: JSON.stringify({ ...session, baseUrl: origin }),
   });
   assert.equal(signedIn.status, 204);
+  assert.equal((await send({ ...host, "x-openwork-org-id": "org_unrelated" })).status, 403);
+  assert.equal(approvals.length, 0);
   assert.equal((await send({ ...host, "x-openwork-approved": "true" })).status, 403);
   assert.equal(requests.length, 0);
   const reply = await send();
