@@ -2,7 +2,7 @@ import { denSessionUpdatedEvent, denSettingsChangedEvent, type DenSessionUpdated
 import { readDenSettings } from "./den";
 import { readDesktopDistributionInfo } from "./desktop";
 import { externalTelemetryAllowed } from "./enterprise-activation";
-import { analyticsLaunchProperties, analyticsRuntimeProperties, recordAnalyticsLaunch, createRunQualityTracker, createFeatureAnalytics, createFeatureToolObserver, recordDesktopAutomationLifecycle, createUpdateAnalytics } from "@openwork/product-analytics";
+import { analyticsLaunchProperties, analyticsRuntimeProperties, recordAnalyticsLaunch, createRunQualityTracker, createFeatureAnalytics, createFeatureToolObserver, recordDesktopAutomationLifecycle, createUpdateAnalytics, isFirstSubmitDetail } from "@openwork/product-analytics";
 import { recordInspectorEvent } from "./app-inspector";
 import { resolvePosthogKey } from "./analytics-key";
 
@@ -239,7 +239,7 @@ export type FirstSubmitBlock = "model" | "auth" | "policy" | "runtime" | "attach
 export type StarterVariant = "default" | "organization" | "library" | "none";
 
 let firstComposer: "hidden" | "readonly" | "editable" = "hidden";
-let firstAttempt: { id: string; submitted: boolean; blocked: boolean; disabled: FirstSubmitBlock | null; turns: Set<string> } | undefined;
+let firstAttempt: { id: string; submitted: boolean; blocked: boolean; disabled: string | null; turns: Set<string>; acceptedTurn?: string } | undefined;
 let firstTaskAccepted = false;
 const FIRST_TASK_STORAGE_KEY = "openwork.analytics.firstTask";
 let firstTaskLaunch: boolean | undefined;
@@ -308,39 +308,60 @@ export function attemptFirstSubmit() {
   captureAnalyticsEvent("first_submit_attempted", { attempt_id: firstAttempt.id });
 }
 
-export function blockFirstSubmit(reason: FirstSubmitBlock) {
+function firstSubmitBlockDetail(detail: string | undefined) {
+  return isFirstSubmitDetail(detail) ? detail : "unknown";
+}
+
+export function blockFirstSubmit(reason: FirstSubmitBlock, detail?: string) {
   if (!firstTaskEligible() || !firstAttempt?.submitted) return;
   firstAttempt.blocked = true;
   saveFirstTaskFunnel();
-  captureAnalyticsEvent("first_submit_blocked", { attempt_id: firstAttempt.id, reason });
+  captureAnalyticsEvent("first_submit_blocked", { attempt_id: firstAttempt.id, reason, block_detail: firstSubmitBlockDetail(detail) });
 }
 
-export function observeFirstSubmitDisabled(reason: FirstSubmitBlock | null) {
-  if (!firstTaskEligible() || !firstAttempt || firstAttempt.disabled === reason) return;
-  firstAttempt.disabled = reason;
-  if (reason) captureAnalyticsEvent("first_submit_disabled", { attempt_id: firstAttempt.id, reason });
+export function observeFirstSubmitDisabled(reason: FirstSubmitBlock | null, detail?: string) {
+  if (!firstTaskEligible() || !firstAttempt) return;
+  const block_detail = firstSubmitBlockDetail(detail);
+  const key = reason ? `${reason}:${block_detail}` : null;
+  if (firstAttempt.disabled === key) return;
+  firstAttempt.disabled = key;
+  if (reason) captureAnalyticsEvent("first_submit_disabled", { attempt_id: firstAttempt.id, reason, block_detail });
+}
+
+export function captureOnboardingOutput(turnId: string, firstOutput: boolean, firstText: boolean) {
+  if (!isAnalyticsEnabled()) return;
+  const attempt = firstAttempt?.turns.has(turnId) ? firstAttempt : undefined;
+  const properties: AnalyticsProperties = { turn_id: turnId };
+  if (attempt) properties.attempt_id = attempt.id;
+  if (firstOutput) captureAnalyticsEvent("onboarding_reply_received", properties);
+  if (firstText) {
+    captureAnalyticsEvent("onboarding_first_text_received", properties);
+    if (attempt?.blocked && attempt.acceptedTurn === turnId) captureAnalyticsEvent("first_submit_reply_recovered", properties);
+  }
 }
 
 export function captureTaskTurnEvent(event: string, properties: AnalyticsProperties) {
   const attempt = firstAttempt;
   const turn = properties.turn_id;
   const eligible = attempt && typeof turn === "string" && isAnalyticsEnabled();
-  if (eligible && event === "task_message_sent" && attempt.submitted && !firstTaskAccepted && properties.origin === "composer") {
+  if (eligible && event === "task_message_sent" && attempt.submitted && !firstTaskAccepted && properties.origin === "composer" && firstTaskEligible()) {
     attempt.turns.add(turn);
   }
   const correlated = eligible && attempt.turns.has(turn);
-  captureAnalyticsEvent(event, correlated ? { ...properties, attempt_id: attempt.id } : properties);
-  if (!correlated) {
-    if (event === "task_message_accepted" && firstTaskEligible()) {
-      firstTaskAccepted = true;
-      saveFirstTaskFunnel();
-    }
-    return;
+  if (attempt && typeof turn === "string" && (event === "task_send_failed" || event.startsWith("task_run_"))) {
+    attempt.turns.delete(turn);
   }
+  captureAnalyticsEvent(event, correlated ? { ...properties, attempt_id: attempt.id } : properties);
+  if (event === "task_message_sent" && properties.origin === "composer" && typeof turn === "string" && isAnalyticsEnabled()) {
+    captureOnboardingEvent("onboarding_composer_submitted", {
+      turn_id: turn, ...(correlated ? { attempt_id: attempt.id } : {}), has_attachments: Number(properties.attachment_count) > 0,
+    });
+  }
+  if (!correlated) return;
   if (event === "task_message_accepted" && !firstTaskAccepted) {
     firstTaskAccepted = true;
+    attempt.acceptedTurn = turn;
     saveFirstTaskFunnel();
-    if (attempt.blocked) captureAnalyticsEvent("first_submit_recovery", { attempt_id: attempt.id, outcome: "accepted" });
+    if (attempt.blocked) captureAnalyticsEvent("first_submit_recovery", { attempt_id: attempt.id, turn_id: turn, outcome: "accepted" });
   }
-  if (event === "task_send_failed" || event.startsWith("task_run_")) attempt.turns.delete(turn);
 }

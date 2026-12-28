@@ -2154,7 +2154,6 @@ export function SessionRoute() {
                 },
                 prompt: async () => {
                   assertCurrent();
-                  captureOnboardingEvent("onboarding_composer_submitted", { has_attachments: draft.attachments.length > 0 });
                   captureOnboardingEvent("onboarding_model_resolved", {
                     source: sessionModelSelection ? "session" : sendModel ? "app_default" : "none",
                   });
@@ -2561,7 +2560,6 @@ export function SessionRoute() {
                 },
                 prompt: async () => {
                   assertCurrent();
-                  captureOnboardingEvent("onboarding_composer_submitted", { has_attachments: draft.attachments.length > 0 });
                   captureOnboardingEvent("onboarding_model_resolved", {
                     source: sessionModelSelection ? "session" : sendModel ? "app_default" : "none",
                   });

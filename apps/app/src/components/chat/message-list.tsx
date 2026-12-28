@@ -1778,7 +1778,7 @@ function MessageGroup({
     return createdSkillCards.filter((card) => ids.has(card.anchorToolCallId))
   }, [items, createdSkillCards])
 
-  const { composerSubagentToolCallIds, connectorIdentities } = useMessageList()
+  const { composerSubagentToolCallIds, connectorIdentities, renderTaskOutcome } = useMessageList()
   const layout = React.useContext(ActivityLayoutContext)
   const resolveLifecycle = useCurrentToolLifecycleResolver()
   const mcpAppParts = React.useMemo(() => collectMcpAppParts(items), [items])
@@ -1798,6 +1798,10 @@ function MessageGroup({
 
   const renderableItems = getRenderableMessages(items)
   const lastTextMessage = items.findLast(item => getLastTextPart(item.message))
+  const outcomeMessageId = renderTaskOutcome && !readOnly && !isLiveGroup
+    ? items.findLast(({ message }) => message.role === "assistant" && !isSessionErrorMessage(message)
+        && message.parts.some(part => part.type === "text" && part.text.trim()))?.message.id
+    : undefined
   const replyText = getMessagesText(renderableItems.map((item) => item.message))
   const copyRequest = createReplyCopyRequest(items, replyText, Boolean(portableReplyCopy?.enabled), renderedProse, computerHistory, showThinking)
   const replyMenuActions: MenuAction[] = []
@@ -2114,6 +2118,7 @@ function MessageGroup({
           <div className={cn("flex items-center gap-2 transition-opacity duration-150 ease-out motion-reduce:transition-none group-hover/message-group:opacity-100 group-focus-within/message-group:opacity-100 pointer-coarse:opacity-100", forkingMessageId && forkingMessageId === lastRealItem?.message.id ? "opacity-100" : "opacity-0")}>
           <MessageActions data-testid="reply-actions" className="flex gap-0">
             {portableReplyCopy ? portableReplyCopy.renderCopyButton(copyRequest) : <CopyMessageButton messages={renderableItems.map((item) => item.message)} />}
+            {outcomeMessageId ? renderTaskOutcome?.(outcomeMessageId) : null}
             {lastRealItem && onForkAtMessage ? (
               <>
                 <MessageAction tooltip={forkingMessageId === lastRealItem.message.id ? "Branching..." : "Branch in new chat"}>

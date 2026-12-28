@@ -101,6 +101,7 @@ interface MessageListContextValue {
   fileActionController?: AttachmentFileActionController
   userLinkParser?: UserMessageLinkParser
   portableReplyCopy?: PortableReplyCopyAdapter
+  renderTaskOutcome?: (assistantId: string) => React.ReactNode
   waitingFollowUpIds: readonly string[]
   workspaceId: string
   sessionId: string
@@ -156,6 +157,7 @@ interface MessageListProviderProps {
   fileActionController?: AttachmentFileActionController
   userLinkParser?: UserMessageLinkParser
   portableReplyCopy?: PortableReplyCopyAdapter
+  renderTaskOutcome?: (assistantId: string) => React.ReactNode
   waitingFollowUpIds?: readonly string[]
   children: React.ReactNode
   workspaceId: string
@@ -217,6 +219,7 @@ export function MessageListProvider({
   fileActionController,
   userLinkParser,
   portableReplyCopy,
+  renderTaskOutcome,
   waitingFollowUpIds = NO_WAITING_FOLLOW_UPS,
   children,
   workspaceId,
@@ -355,6 +358,7 @@ export function MessageListProvider({
       fileActionController,
       userLinkParser,
       portableReplyCopy,
+      renderTaskOutcome,
       waitingFollowUpIds,
       workspaceId,
       sessionId,
@@ -403,6 +407,7 @@ export function MessageListProvider({
       fileActionController,
       userLinkParser,
       portableReplyCopy,
+      renderTaskOutcome,
       waitingFollowUpIds,
       workspaceId,
       sessionId,
