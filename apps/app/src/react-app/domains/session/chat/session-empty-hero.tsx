@@ -51,30 +51,6 @@ type HeroSuggestion = {
   sample?: boolean;
 };
 
-const DEFAULT_SUGGESTIONS: HeroSuggestion[] = [
-  {
-    title: "Summarize my week",
-    description: "Pull highlights from email and calendar.",
-    prompt: "Summarize my week: pull the highlights from my connected email and calendar and give me a short digest of what happened and what needs my attention.",
-  },
-  {
-    title: "Clean up a spreadsheet",
-    description: "Drop in a CSV and describe the result you want.",
-    sample: true,
-    prompt: "Create a sample CSV file with 20 rows of fake customer data (name, email, company, revenue). Then show me a summary of the data.",
-  },
-  {
-    title: "Draft a document",
-    description: "Reports, emails, or briefs from a few bullet points.",
-    prompt: "Draft a one-page project brief. Ask me for the bullet points you need, then turn them into a clear, well-structured document.",
-  },
-  {
-    title: "Automate a web task",
-    description: "Use the built-in browser for repetitive steps.",
-    prompt: "Open craigslist.org in the browser and search for couches for sale. Show me the top 5 results with prices.",
-  },
-];
-
 export type SessionEmptyHeroProps = {
   project?: {
     name: string;
@@ -203,6 +179,29 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
     !props.composer?.openWorkModelsEntitled &&
     onFreeStarterModel;
 
+  const defaultSuggestions: HeroSuggestion[] = [
+    {
+      title: t("session.starter_week_title"),
+      description: t("session.starter_week_description"),
+      prompt: t("session.starter_week_prompt"),
+    },
+    {
+      title: t("session.starter_spreadsheet_title"),
+      description: t("session.starter_spreadsheet_description"),
+      sample: true,
+      prompt: t("session.starter_spreadsheet_prompt"),
+    },
+    {
+      title: t("session.starter_document_title"),
+      description: t("session.starter_document_description"),
+      prompt: t("session.starter_document_prompt"),
+    },
+    {
+      title: t("session.starter_web_title"),
+      description: t("session.starter_web_description"),
+      prompt: t("session.starter_web_prompt"),
+    },
+  ];
   const organizationPrompts = orgRestrictions.onboardingPrompts;
   const useOrganizationStarters = organizationPrompts !== undefined && (!props.onLibraryStart || hasOrganizationStarterPrompts(organizationPrompts));
   const suggestions: HeroSuggestion[] = useOrganizationStarters
@@ -216,11 +215,11 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
     })
     : props.onLibraryStart ? [
       ...(props.connectedAppSuggestions ?? []).map(suggestion => ({ ...suggestion, logo: onboardingConnectorLogo(suggestion.title), icon: Plug, requiresEmptyDraft: true })),
-      { title: "Connect an app", icon: Plug, description: "Choose a connector from your Library.", prompt: "", open: () => props.onLibraryStart?.("connection") },
-      { title: "Create a skill", icon: NotebookPen, description: "Save reusable instructions in your Library.", prompt: "", open: () => props.onLibraryStart?.("skill") },
-      { ...DEFAULT_SUGGESTIONS[1], icon: Table2 },
-      { ...DEFAULT_SUGGESTIONS[2], icon: FileText },
-    ].slice(0, 4) : DEFAULT_SUGGESTIONS;
+      { title: t("activation.connector"), icon: Plug, description: t("activation.connector_hint"), prompt: "", open: () => props.onLibraryStart?.("connection") },
+      { title: t("activation.create_skill"), icon: NotebookPen, description: t("activation.create_skill_hint"), prompt: "", open: () => props.onLibraryStart?.("skill") },
+      { ...defaultSuggestions[1], icon: Table2 },
+      { ...defaultSuggestions[2], icon: FileText },
+    ].slice(0, 4) : defaultSuggestions;
 
   const submit = async (
     resolvedPrompt: string,
@@ -262,7 +261,7 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
         </div>
       ) : (
         <div data-empty-greeting hidden={hideIntroduction} className="text-center max-lg:pt-6">
-          <h2 className="text-lg font-medium tracking-tight text-foreground">What do you need done?</h2>
+          <h2 className="text-lg font-medium tracking-tight text-foreground">{t("session.empty_title")}</h2>
         </div>
       )}
 

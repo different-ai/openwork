@@ -197,16 +197,16 @@ export function DenSignedOutPanel({
   );
 }
 
-const permissionLabels = {
-  allowCustomProviders: "Add AI providers",
-  allowLocalModels: "Use local models",
-  allowZenModel: "Use the free starter model",
-  allowMultipleWorkspaces: "Create more workspaces",
-  allowControlSettings: "Change app settings",
-  allowManageExtensions: "Add tools, skills & MCP servers",
-  allowBuiltInExtensions: "Use built-in extensions",
-  allowAlphaUpdates: "Try experimental updates",
-  showWelcomePage: "Show welcome page",
+const permissionLabelKeys = {
+  allowCustomProviders: "den.permissions_add_providers",
+  allowLocalModels: "den.permissions_local_models",
+  allowZenModel: "den.permissions_free_model",
+  allowMultipleWorkspaces: "den.permissions_more_workspaces",
+  allowControlSettings: "den.permissions_change_settings",
+  allowManageExtensions: "den.permissions_add_extensions",
+  allowBuiltInExtensions: "den.permissions_builtin_extensions",
+  allowAlphaUpdates: "den.permissions_experimental_updates",
+  showWelcomePage: "den.permissions_welcome",
 };
 
 function AppPermissionsView() {
@@ -217,9 +217,9 @@ function AppPermissionsView() {
       <SettingsSection>
         <SettingsSectionHeader>
           <SettingsSectionHeaderContent>
-            <SettingsSectionHeaderTitle>Your app permissions</SettingsSectionHeaderTitle>
+            <SettingsSectionHeaderTitle>{t("den.permissions_title")}</SettingsSectionHeaderTitle>
             <SettingsSectionHeaderDescription>
-              These are your current permissions for this organization.
+              {t("den.permissions_description")}
             </SettingsSectionHeaderDescription>
           </SettingsSectionHeaderContent>
         </SettingsSectionHeader>
@@ -230,9 +230,9 @@ function AppPermissionsView() {
               <div key={entry.id} data-testid={`app-permission-${entry.id}`}>
                 <SettingsListItem>
                   <SettingsListItemContent>
-                    <SettingsListItemTitle>{permissionLabels[entry.id]}</SettingsListItemTitle>
+                     <SettingsListItemTitle>{t(permissionLabelKeys[entry.id])}</SettingsListItemTitle>
                   </SettingsListItemContent>
-                  <SettingsStatusBadge label={allowed ? "Allowed" : "Blocked"} tone={allowed ? "ready" : "neutral"} />
+                   <SettingsStatusBadge label={t(allowed ? "den.permission_allowed" : "den.permission_blocked")} tone={allowed ? "ready" : "neutral"} />
                 </SettingsListItem>
               </div>
             );
@@ -242,19 +242,19 @@ function AppPermissionsView() {
           <SettingsList>
             <SettingsListItem>
               <SettingsListItemContent>
-                <SettingsListItemTitle>OS commands</SettingsListItemTitle>
+                <SettingsListItemTitle>{t("den.permissions_os_commands")}</SettingsListItemTitle>
               </SettingsListItemContent>
-              <SettingsStatusBadge label={config.execution.commands === "deny" ? "Blocked" : config.execution.blockedCommands.length ? "Some commands restricted" : "Allowed"} tone="neutral" />
+              <SettingsStatusBadge label={t(config.execution.commands === "deny" ? "den.permission_blocked" : config.execution.blockedCommands.length ? "den.permissions_some_commands" : "den.permission_allowed")} tone="neutral" />
             </SettingsListItem>
             {config.execution.browserOrigins !== undefined ? <SettingsListItem>
               <SettingsListItemContent>
-                <SettingsListItemTitle>Approved websites</SettingsListItemTitle>
-                <SettingsSectionHeaderDescription>{config.execution.browserOrigins.length ? config.execution.browserOrigins.join(", ") : "Browsing is blocked."}</SettingsSectionHeaderDescription>
+                <SettingsListItemTitle>{t("den.permissions_approved_websites")}</SettingsListItemTitle>
+                <SettingsSectionHeaderDescription>{config.execution.browserOrigins.length ? config.execution.browserOrigins.join(", ") : t("den.permissions_browsing_blocked")}</SettingsSectionHeaderDescription>
               </SettingsListItemContent>
             </SettingsListItem> : null}
             {config.execution.blockBrowserUploads ? <SettingsListItem>
-              <SettingsListItemContent><SettingsListItemTitle>Browser uploads and form submissions</SettingsListItemTitle></SettingsListItemContent>
-              <SettingsStatusBadge label="Blocked" tone="neutral" />
+              <SettingsListItemContent><SettingsListItemTitle>{t("den.permissions_browser_uploads")}</SettingsListItemTitle></SettingsListItemContent>
+              <SettingsStatusBadge label={t("den.permission_blocked")} tone="neutral" />
             </SettingsListItem> : null}
           </SettingsList>
         ) : null}
@@ -362,9 +362,9 @@ export function CloudAccountView({ developerMode, session }: CloudAccountViewPro
 
   return (
     <Tabs defaultValue="account" className="w-full max-w-3xl gap-y-6">
-      <TabsList variant="line" aria-label="Account pages">
-        <TabsTrigger value="account">Account</TabsTrigger>
-        <TabsTrigger value="permissions">App permissions</TabsTrigger>
+      <TabsList variant="line" aria-label={t("den.account_pages")}>
+        <TabsTrigger value="account">{t("den.account_title")}</TabsTrigger>
+        <TabsTrigger value="permissions">{t("den.account_permissions_tab")}</TabsTrigger>
       </TabsList>
       <TabsContent value="account">{accountContent}</TabsContent>
       <TabsContent value="permissions"><AppPermissionsView /></TabsContent>

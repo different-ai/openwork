@@ -9,6 +9,7 @@ import {
 } from "@openwork/types/automations"
 
 import { Button } from "@/components/ui/button"
+import { t } from "@/i18n"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
@@ -99,15 +100,15 @@ export function automationPlacementOf(choice: AutomationCanUse): AutomationExecu
 }
 
 export function automationCanUseLabel(choice: AutomationCanUse, onThisComputer?: boolean) {
-  if (choice === "computer") return onThisComputer ? "Desktop: Connected accounts and files on this computer" : "Desktop: Connected accounts and files on your computer"
-  if (choice === "cloud-computer") return "Cloud: Connected accounts and files on your cloud computer"
-  return "Cloud: Only connected accounts"
+  if (choice === "computer") return t(onThisComputer ? "automations.access_this_computer" : "automations.access_your_computer")
+  if (choice === "cloud-computer") return t("automations.access_cloud_computer")
+  return t("automations.access_accounts_only")
 }
 
 export function automationCanUseNote(choice: AutomationCanUse) {
-  if (choice === "computer") return "Needs OpenWork open on one of your computers at the scheduled time."
-  if (choice === "cloud-computer") return "Runs on your cloud computer, even when your desktop is offline."
-  return "Runs in the cloud, even when your computer is off."
+  if (choice === "computer") return t("automations.needs_openwork")
+  if (choice === "cloud-computer") return t("automations.runs_cloud_computer")
+  return t("automations.runs_cloud")
 }
 
 export function initialCanUse(
@@ -126,10 +127,10 @@ const LOGO_TILE = "grid size-5 place-items-center overflow-hidden rounded-md bor
 function ConnectedAccountLogos({ accounts, files }: { accounts: readonly AutomationConnectedAccount[]; files?: "computer" | "cloud-computer" }) {
   const shown = accounts.slice(0, 4)
   const names = accounts.map((account) => account.name)
-  const accountsLabel = names.length > 3 ? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more` : names.join(", ")
-  const filesLabel = files === "computer" ? "Files on your computer" : files === "cloud-computer" ? "Files on your cloud computer" : null
-  const label = [filesLabel, accountsLabel].filter(Boolean).join(", plus ")
-  if (!filesLabel && accounts.length === 0) return <span className="text-xs text-muted-foreground">None connected yet</span>
+  const accountsLabel = names.length > 3 ? t("automations.more_accounts", { accounts: names.slice(0, 3).join(", "), remaining: names.length - 3 }) : names.join(", ")
+  const filesLabel = files === "computer" ? t("automations.desktop_files") : files === "cloud-computer" ? t("automations.cloud_files") : null
+  const label = filesLabel && accountsLabel ? t("automations.files_and_accounts", { files: filesLabel, accounts: accountsLabel }) : filesLabel || accountsLabel
+  if (!filesLabel && accounts.length === 0) return <span className="text-xs text-muted-foreground">{t("automations.no_connected_accounts")}</span>
   return (
     <span className="flex shrink-0 items-center gap-1.5" aria-label={label} title={label} data-automation-connected-accounts={accounts.length}>
       {files ? (
@@ -230,13 +231,13 @@ export function AutomationEditor(props: AutomationEditorProps) {
       }}
     >
       <div className="space-y-2">
-        <Label htmlFor="automation-name">Name</Label>
+        <Label htmlFor="automation-name">{t("automations.name")}</Label>
         <Input
           id="automation-name"
           value={input.name}
           maxLength={120}
           required
-          placeholder="Daily project summary"
+          placeholder={t("automations.name_placeholder")}
           onChange={(event) => {
             const name = event.currentTarget.value
             setInput((current) => ({ ...current, name }))
@@ -246,27 +247,27 @@ export function AutomationEditor(props: AutomationEditorProps) {
 
       {pinnedWorkflow ? (
         <div className="rounded-xl border border-border bg-muted/30 p-3 text-sm" data-automation-pinned-workflow={pinnedWorkflow.configObjectVersionId}>
-          <p className="font-medium">Pinned Workflow</p>
+          <p className="font-medium">{t("automations.pinned_workflow")}</p>
           <p className="mt-1 text-muted-foreground">{pinnedWorkflow.title}</p>
-          <p className="mt-1 break-all font-mono text-xs text-muted-foreground">Version {pinnedWorkflow.configObjectVersionId}</p>
+          <p className="mt-1 break-all font-mono text-xs text-muted-foreground">{t("automations.workflow_version", { version: pinnedWorkflow.configObjectVersionId })}</p>
         </div>
       ) : (
         <div className="space-y-2">
-          <Label htmlFor="automation-instructions">Instructions</Label>
+          <Label htmlFor="automation-instructions">{t("automations.instructions")}</Label>
           <Textarea
             id="automation-instructions"
             className="min-h-36 resize-y"
             value={input.instructions}
             required
-            placeholder="Describe the outcome, sources to check, and what a useful result should include."
+            placeholder={t("automations.instructions_placeholder")}
             onChange={(event) => {
               const instructions = event.currentTarget.value
               setInput((current) => ({ ...current, instructions }))
             }}
           />
           <p className="text-xs text-muted-foreground">{cloud
-            ? canUse === "accounts" ? "Each run starts fresh in the cloud." : "Each run starts a new task on your cloud computer."
-            : "Each run starts a new task on your desktop computer."}</p>
+            ? t(canUse === "accounts" ? "automations.run_cloud_fresh" : "automations.run_cloud_task")
+            : t("automations.run_desktop_task")}</p>
         </div>
       )}
 
@@ -281,14 +282,14 @@ export function AutomationEditor(props: AutomationEditorProps) {
           onChange={(timezone) => setInput((current) => ({ ...current, schedule: { ...current.schedule, timezone } }))}
         />
         {pinnedWorkflow || usesCloudDefault ? null : <div className="space-y-2">
-          <Label htmlFor="automation-model">Model</Label>
+          <Label htmlFor="automation-model">{t("automations.model")}</Label>
           <AutomationModelButton id="automation-model" model={input.model} options={modelOptions} onClick={() => setPickerOpen(true)} />
           <ModelPickerModal
             open={pickerOpen}
             options={pickerOptions}
             query={modelQuery}
             setQuery={setModelQuery}
-            subtitle={cloud ? "Your cloud computer uses this model and reasoning level." : "Your desktop computer uses this model and reasoning level."}
+            subtitle={t(cloud ? "automations.model_cloud_hint" : "automations.model_desktop_hint")}
             target="default"
             current={{ providerID: input.model.providerId, modelID: input.model.modelId }}
             onSelect={(model) => {
@@ -316,7 +317,7 @@ export function AutomationEditor(props: AutomationEditorProps) {
 
       {canChoose ? (
         <div className="space-y-2">
-          <Label id="automation-can-use">What it can use</Label>
+          <Label id="automation-can-use">{t("automations.what_it_can_use")}</Label>
           <RadioGroup
             aria-labelledby="automation-can-use"
             data-automation-runs-on={placement}
@@ -347,13 +348,13 @@ export function AutomationEditor(props: AutomationEditorProps) {
 
       <p className="text-sm text-muted-foreground" data-automation-placement={placement}>
         {meetingsNeedCloud
-          ? "Automations that run around your meetings run in OpenWork Cloud. Choose a cloud option above, or a clock schedule to run it on this computer."
+          ? t("automations.meetings_require_cloud")
           : automationCanUseNote(canChoose ? canUse : props.placement === "desktop" ? "computer" : fallbackChoice)}
       </p>
 
       <div className="flex justify-end gap-2">
-        <Button type="button" variant="outline" disabled={props.busy} onClick={props.onCancel}>Cancel</Button>
-        <Button type="submit" disabled={!canSave || props.busy}>{props.busy ? "Saving…" : props.submitLabel}</Button>
+        <Button type="button" variant="outline" disabled={props.busy} onClick={props.onCancel}>{t("common.cancel")}</Button>
+        <Button type="submit" disabled={!canSave || props.busy}>{props.busy ? t("common.saving") : props.submitLabel}</Button>
       </div>
     </form>
   )

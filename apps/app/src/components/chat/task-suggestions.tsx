@@ -9,6 +9,7 @@ import {
 } from "@/components/descriptive-button"
 import { useMessageList } from "@/components/chat/message-list-provider"
 import { cn } from "@/lib/utils"
+import { t } from "@/i18n"
 import { useOrgRestrictions } from "@/react-app/domains/cloud/desktop-config-provider"
 import { BoltIcon, CubeIcon, DocumentChartBarIcon, GlobeAltIcon, SparklesIcon } from "@heroicons/react/24/solid"
 
@@ -18,8 +19,6 @@ const CSV_PROMPT =
 const BROWSER_PROMPT =
   "Open craigslist.org in the browser and search for couches for sale. Show me the top 5 results with prices."
 
-const ORGANIZATION_PROMPT_TITLES = ["Organization prompt 1", "Organization prompt 2", "Organization prompt 3"]
-
 export function resolveOrganizationPromptCardContent(input: {
   prompt: string
   description?: string
@@ -27,7 +26,9 @@ export function resolveOrganizationPromptCardContent(input: {
 }) {
   const title = input.description?.trim()
   return {
-    title: title || ORGANIZATION_PROMPT_TITLES[input.index] || "Organization prompt",
+    title: title || (input.index >= 0 && input.index < 3
+      ? t("task_suggestions.org_prompt_number", { number: input.index + 1 })
+      : t("task_suggestions.org_prompt")),
     description: input.prompt,
     selectionPrompt: input.prompt,
   }
@@ -53,11 +54,7 @@ export function TaskSuggestions({ className }: TaskSuggestionsProps) {
   return (
     <div className={cn("@container flex flex-col gap-4 pt-1", className)}>
       <p className="text-muted-foreground font-medium select-none">
-        {noProviders
-          ? "Connect a model provider to get started:"
-          : hasOrganizationPrompts
-            ? "Try one of your organization's prompts:"
-            : "Try one of these:"}
+        {t(noProviders ? "task_suggestions.connect_first" : hasOrganizationPrompts ? "task_suggestions.try_org" : "task_suggestions.try_one")}
       </p>
       <div className="grid min-w-0 gap-2 @lg:grid-cols-2 @2xl:grid-cols-3">
         {noProviders ? (
@@ -76,9 +73,9 @@ export function TaskSuggestions({ className }: TaskSuggestionsProps) {
               <BoltIcon className="size-6 text-blue-10" aria-hidden />
             </DescriptiveButtonIcon>
             <DescriptiveButtonContent>
-              <DescriptiveButtonTitle>Connect a model provider</DescriptiveButtonTitle>
+              <DescriptiveButtonTitle>{t("task_suggestions.connect_provider")}</DescriptiveButtonTitle>
               <DescriptiveButtonDescription>
-                Add an API key for Anthropic, OpenAI, Google, or others
+                {t("task_suggestions.connect_description")}
               </DescriptiveButtonDescription>
             </DescriptiveButtonContent>
           </DescriptiveButton>
@@ -110,8 +107,8 @@ export function TaskSuggestions({ className }: TaskSuggestionsProps) {
                 <DocumentChartBarIcon className="size-6 text-green-10" aria-hidden />
               </DescriptiveButtonIcon>
               <DescriptiveButtonContent>
-                <DescriptiveButtonTitle>Edit a CSV</DescriptiveButtonTitle>
-                <DescriptiveButtonDescription>Create a sample spreadsheet</DescriptiveButtonDescription>
+                <DescriptiveButtonTitle>{t("task_suggestions.csv")}</DescriptiveButtonTitle>
+                <DescriptiveButtonDescription>{t("task_suggestions.csv_hint")}</DescriptiveButtonDescription>
               </DescriptiveButtonContent>
             </DescriptiveButton>
 
@@ -120,8 +117,8 @@ export function TaskSuggestions({ className }: TaskSuggestionsProps) {
                 <GlobeAltIcon className="size-6 text-blue-10" aria-hidden />
               </DescriptiveButtonIcon>
               <DescriptiveButtonContent>
-                <DescriptiveButtonTitle>Browse the web</DescriptiveButtonTitle>
-                <DescriptiveButtonDescription>Search Craigslist for couches</DescriptiveButtonDescription>
+                <DescriptiveButtonTitle>{t("task_suggestions.web")}</DescriptiveButtonTitle>
+                <DescriptiveButtonDescription>{t("task_suggestions.web_hint")}</DescriptiveButtonDescription>
               </DescriptiveButtonContent>
             </DescriptiveButton>
 
@@ -139,8 +136,8 @@ export function TaskSuggestions({ className }: TaskSuggestionsProps) {
                 <CubeIcon className="size-6 text-amber-10" aria-hidden />
               </DescriptiveButtonIcon>
               <DescriptiveButtonContent>
-                <DescriptiveButtonTitle>Connect an extension</DescriptiveButtonTitle>
-                <DescriptiveButtonDescription>Add MCPs and integrations</DescriptiveButtonDescription>
+                <DescriptiveButtonTitle>{t("task_suggestions.extension")}</DescriptiveButtonTitle>
+                <DescriptiveButtonDescription>{t("task_suggestions.extension_hint")}</DescriptiveButtonDescription>
               </DescriptiveButtonContent>
             </DescriptiveButton>
           </>

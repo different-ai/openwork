@@ -16,6 +16,7 @@ import { Command, CommandInput, CommandItem, CommandList } from "@/components/ui
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "@/components/ui/sonner";
+import { t } from "@/i18n";
 import type { SecretFieldHandle } from "@/components/secret-field";
 import { SecretTextInput } from "@/react-app/design-system/secret-text-input";
 import { ProviderIcon } from "@/react-app/design-system/provider-icon";
@@ -64,7 +65,7 @@ export function ProviderAudiencePicker(props: Props) {
   const catalog = useQuery({
     queryKey: ["den", "team-provider-catalog", baseUrl, apiBaseUrl, orgId, auth.user?.id],
     queryFn: () => {
-      if (!orgId) throw new Error("Choose an organization first.");
+      if (!orgId) throw new Error(t("settings.ai.picker_choose_org"));
       return client.teamProviderCatalog(orgId);
     },
     enabled: team && canCheck,
@@ -112,7 +113,7 @@ export function ProviderAudiencePicker(props: Props) {
           />
         ) : (
           <>
-            <DialogTitle className="mb-5 leading-snug">Add provider</DialogTitle>
+            <DialogTitle className="mb-5 leading-snug">{t("settings.ai.add_provider")}</DialogTitle>
             <Tabs
               value={team ? "team" : "personal"}
               onValueChange={(value) => {
@@ -123,16 +124,16 @@ export function ProviderAudiencePicker(props: Props) {
               }}
             >
               <TabsList
-                aria-label="Who can use this provider?"
+                aria-label={t("settings.ai.picker_who")}
                 className="grid h-auto! w-full grid-cols-1 rounded-xl bg-secondary p-0.5 min-[380px]:grid-cols-[2fr_3fr]"
               >
                 <TabsTrigger value="personal" className="h-8 gap-1.5 px-1.5 data-active:shadow-sm">
                   <UserRound />
-                  Just for me
+                  {t("settings.ai.just_me")}
                 </TabsTrigger>
                 <TabsTrigger value="team" className="h-8 gap-1.5 px-1.5 data-active:shadow-sm">
                   <Users />
-                  My entire organization
+                  {t("settings.ai.picker_entire_org")}
                 </TabsTrigger>
               </TabsList>
             </Tabs>
@@ -145,12 +146,12 @@ export function ProviderAudiencePicker(props: Props) {
               <>
                 <p className="mb-4 mt-2 text-muted-foreground">
                   {team
-                    ? `Test a connection for ${org}, then choose who can use it.`
-                    : "Only you can use this connection on this device."}
+                    ? t("settings.ai.picker_test_for_org", { organization: org })
+                    : t("settings.ai.picker_personal_hint")}
                 </p>
                 <Command items={choices.items} value={query} onValueChange={search} filter={null}>
                   <div className="rounded-xl border border-border focus-within:border-ring">
-                    <CommandInput type="search" aria-label="Search providers" placeholder="Search providers" />
+                    <CommandInput type="search" aria-label={t("settings.ai.picker_search")} placeholder={t("settings.ai.picker_search")} />
                   </div>
                   <CommandList className="mt-2 min-h-0 overflow-y-auto not-empty:p-0">
                     {(provider: ProviderChoice) => (
@@ -170,7 +171,7 @@ export function ProviderAudiencePicker(props: Props) {
                 </Command>
                 {!choices.items.length ? (
                   <p className="py-4 text-muted-foreground" role="status">
-                    {query.trim() ? "No matching providers." : "No more providers available to add."}
+                    {t(query.trim() ? "settings.ai.picker_no_matches" : "settings.ai.picker_no_more")}
                   </p>
                 ) : null}
                 {choices.more ? (
@@ -179,13 +180,13 @@ export function ProviderAudiencePicker(props: Props) {
                     className="mt-2 h-10 justify-between rounded-none border-x-0 border-b-0 border-t border-border px-2 pt-2 text-muted-foreground"
                     onClick={() => expand(true)}
                   >
-                    All providers
+                    {t("settings.ai.all_providers")}
                     <ChevronRight />
                   </Button>
                 ) : null}
                 {team && (all || !choices.items.length) ? (
                   <Button variant="link" onClick={() => manage(baseUrl, "gatewayProviders", close)}>
-                    Advanced setup in AI Gateway
+                    {t("settings.ai.picker_advanced_setup")}
                   </Button>
                 ) : null}
               </>
@@ -206,24 +207,24 @@ export function ProviderAudiencePicker(props: Props) {
                   props.onAccount();
                 }}
               >
-                Choose an organization
+                {t("settings.ai.picker_choose_org")}
               </Button>
             ) : catalog.isPending ? (
               <p role="status" className="mt-4 text-muted-foreground">
-                Checking access…
+                {t("settings.ai.picker_checking")}
               </p>
             ) : catalog.isError ? (
               <div className="mt-4" role="alert">
-                Couldn’t load providers for {org}.{" "}
+                {t("settings.ai.picker_load_failed", { organization: org })}{" "}
                 <Button variant="link" onClick={() => void catalog.refetch()}>
-                  Try again
+                  {t("settings.devices.try_again")}
                 </Button>
               </div>
             ) : (
               <p className="mt-4 flex items-center gap-2 text-muted-foreground">
                 <Lock className="size-4 shrink-0" />
                 {options?.blocker === "gateway_unavailable"
-                  ? "Your administrator needs to set up AI Gateway first."
+                  ? t("settings.ai.picker_gateway_required")
                   : shareLockedLine(options?.managerName ?? null, org)}
               </p>
             )}
@@ -238,16 +239,16 @@ function providerTestError(code: string | null) {
   switch (code) {
     case "invalid_credential":
     case "provider_authentication_failed":
-      return "The provider rejected this key. Paste a valid key and try again.";
+      return t("provider_setup.team_rejected_key");
     case "provider_permission_denied":
     case "model_not_found":
-      return "This key can’t use that model. Choose another model and paste the key again.";
+      return t("provider_setup.team_model_denied");
     case "insufficient_credit":
-      return "The account has no credit left. Check billing with your provider.";
+      return t("provider_setup.team_no_credit");
     case "rate_limited":
-      return "Too many requests. Wait a few minutes before testing again.";
+      return t("provider_setup.team_rate_limited");
     default:
-      return "Couldn’t verify the connection. Nothing was saved. Try again or choose a different model.";
+      return t("provider_setup.team_test_failed");
   }
 }
 
@@ -316,13 +317,13 @@ function TeamProviderForm({
   const submit = async (step: "test" | "save") => {
     if (busy || verification || uncertain) return;
     if (!isDenSessionSnapshotCurrent(initial) || initial.activeOrgId !== orgId || !initial.authToken) {
-      setError("Your account or organization changed. Close this window and start again.");
+      setError(t("provider_setup.team_scope_changed"));
       return;
     }
     const testing = step === "test";
     if (!testing && !testedModel) return;
     const key = testing ? field.current?.take().trim() : testedKey.current;
-    if (!key) return setError("Enter an API key.");
+    if (!key) return setError(t("provider_setup.enter_key"));
     setError("");
     setBusy(true);
     try {
@@ -330,7 +331,7 @@ function TeamProviderForm({
         if (!model) return;
         await client.testTeamProvider(orgId, provider.id, model.id, key);
         if (!isDenSessionSnapshotCurrent(initial)) {
-          setError("Your account changed. Close this window and start again.");
+          setError(t("provider_setup.team_account_changed"));
           return;
         }
         testedKey.current = key;
@@ -347,17 +348,17 @@ function TeamProviderForm({
       onClose();
       const modelLabel =
         selection === "all"
-          ? "All supported models"
+          ? t("provider_setup.team_all_models")
           : selection.length === 1
-            ? (models.find((item) => item.id === selection[0])?.name ?? "1 model")
-            : `${selection.length} models`;
-      toast.success(`${provider.name} added`, {
-        description: `${modelLabel} shared with ${audience.orgWide ? `everyone at ${org}` : libraryAudienceName(audience)}.`,
+            ? (models.find((item) => item.id === selection[0])?.name ?? t("settings.ai.model_count", { count: 1 }))
+            : t("settings.ai.model_count", { count: selection.length });
+      toast.success(t("provider_setup.team_added", { provider: provider.name }), {
+        description: t("provider_setup.team_shared", { models: modelLabel, audience: audience.orgWide ? t("provider_setup.team_everyone_at", { organization: org }) : libraryAudienceName(audience) }),
       });
       if (!access.includesMe) return;
       const pending = () => {
         if (isDenSessionSnapshotCurrent(initial))
-          toast.info("Provider added. Sync your organization’s providers to check availability on this device.");
+          toast.info(t("provider_setup.team_sync_needed"));
       };
       void onAdded(provider.id, created).then((result) => {
         if (result.status === "pending") pending();
@@ -371,16 +372,16 @@ function TeamProviderForm({
       } else if (code === "already_shared") {
         reset();
         setUncertain(true);
-        setError(`${org} already has this provider.`);
+        setError(t("provider_setup.team_already_added", { organization: org }));
       } else if (cause instanceof DenApiError && cause.status === 403) {
         reset();
-        setError("Ask your administrator to add this provider.");
+        setError(t("provider_setup.team_ask_admin"));
       } else if (testing) {
         setError(providerTestError(code));
       } else {
         reset();
         setUncertain(true);
-        setError("Couldn’t confirm the save. Check AI Gateway before trying again.");
+        setError(t("provider_setup.team_save_uncertain"));
       }
     } finally {
       setBusy(false);
@@ -394,13 +395,13 @@ function TeamProviderForm({
           variant="ghost"
           size="icon-sm"
           className="-ml-2"
-          aria-label={testedModel ? "Change key or model" : "Back to providers"}
+          aria-label={t(testedModel ? "provider_setup.team_change_test" : "provider_setup.team_back")}
           onClick={testedModel ? reset : back}
         >
           <ArrowLeft />
         </Button>
         <ProviderIcon providerId={provider.id} size={20} />
-        Add {provider.name}
+        {t("provider_setup.team_add", { provider: provider.name })}
       </DialogTitle>
       {uncertain ? (
         <>
@@ -411,13 +412,13 @@ function TeamProviderForm({
             className="mt-5 self-end"
             onClick={() => manage(initial.baseUrl, "gatewayProviders", onClose)}
           >
-            Check AI Gateway
+            {t("provider_setup.team_check_gateway")}
           </Button>
         </>
       ) : verification ? (
         <DenReauthNotice
-          title="Confirm your identity to add a provider"
-          description="Verify in your browser, then return here to test your key."
+          title={t("provider_setup.team_verify_identity")}
+          description={t("provider_setup.team_verify_hint")}
           onCancel={back}
           onVerified={async (_, commitSession) => {
             commitSession();
@@ -431,33 +432,33 @@ function TeamProviderForm({
             <>
               <p className="flex items-center gap-2 text-sm" role="status">
                 <CircleCheck className="size-4 shrink-0 text-green-11" />
-                {testedModel.name} responded. Nothing has been saved yet.
+                {t("provider_setup.team_test_passed", { model: testedModel.name })}
               </p>
               <h3 id="provider-access" className="mb-2 mt-5 font-medium">
-                Who can use {provider.name} at {org}?
+                {t("provider_setup.team_who", { provider: provider.name, organization: org })}
               </h3>
               <div className="flex items-center justify-between gap-3 border-b border-border py-2.5">
-                <label htmlFor="provider-everyone">Everyone in the organization</label>
+                <label htmlFor="provider-everyone">{t("provider_setup.team_everyone")}</label>
                 <Switch
                   id="provider-everyone"
-                  aria-label="Everyone in the organization"
+                  aria-label={t("provider_setup.team_everyone")}
                   checked={audience.orgWide}
                   disabled={busy}
                   onCheckedChange={(orgWide) => setAudience((current) => ({ ...current, orgWide }))}
                 />
               </div>
               {audience.orgWide ? (
-                <p className="mt-2 text-xs text-muted-foreground">Includes all current and future members of {org}.</p>
+                <p className="mt-2 text-xs text-muted-foreground">{t("provider_setup.team_includes_members", { organization: org })}</p>
               ) : directory.isError ? (
                 <div role="alert" className="mt-2">
-                  Couldn’t load teams and people.{" "}
+                  {t("provider_setup.team_directory_failed")}{" "}
                   <Button variant="link" onClick={() => void directory.refetch()}>
-                    Try again
+                    {t("settings.devices.try_again")}
                   </Button>
                 </div>
               ) : !directory.data ? (
                 <p role="status" className="mt-3 text-muted-foreground">
-                  Loading teams and people…
+                  {t("provider_setup.team_loading_directory")}
                 </p>
               ) : (
                 <AudienceRecipients
@@ -476,16 +477,15 @@ function TeamProviderForm({
                 disabled={busy}
               />
               <p className="mt-3 text-pretty text-muted-foreground">
-                AI Gateway stores the key encrypted. Members can’t see it. {provider.name} bills usage to the account that
-                owns the key.
+                {t("provider_setup.team_key_storage", { provider: provider.name })}
               </p>
             </>
           ) : (
             <>
               <SecretTextInput
                 id="team-provider-key"
-                label={`${provider.name} API key`}
-                placeholder="Paste API key"
+                label={t("provider_setup.team_provider_key", { provider: provider.name })}
+                placeholder={t("provider_setup.team_paste_key")}
                 handleRef={field}
                 disabled={busy}
                 onValueChange={(value) => {
@@ -494,15 +494,15 @@ function TeamProviderForm({
                 }}
               />
               <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-                <span className="font-medium">Test model</span>
+                <span className="font-medium">{t("provider_setup.team_test_model")}</span>
                 {catalog.isPending ? (
-                  <span role="status">Loading models…</span>
+                  <span role="status">{t("provider_setup.team_loading_models")}</span>
                 ) : catalog.isError ? (
                   <Button variant="outline" onClick={() => void catalog.refetch()}>
-                    Retry loading models
+                    {t("provider_setup.team_retry_models")}
                   </Button>
                 ) : !models.length ? (
-                  <span>No compatible models</span>
+                  <span>{t("provider_setup.team_no_models")}</span>
                 ) : (
                   <Select
                     items={models.map((item) => ({ value: item.id, label: item.name }))}
@@ -513,7 +513,7 @@ function TeamProviderForm({
                       setError("");
                     }}
                   >
-                    <SelectTrigger aria-label="Test model" className="max-w-full min-w-0 rounded-lg sm:max-w-64">
+                    <SelectTrigger aria-label={t("provider_setup.team_test_model")} className="max-w-full min-w-0 rounded-lg sm:max-w-64">
                       <SelectValue className="truncate" />
                     </SelectTrigger>
                     <SelectContent>
@@ -527,8 +527,7 @@ function TeamProviderForm({
                 )}
               </div>
               <p className="mt-3 text-pretty text-muted-foreground">
-                Den uses your key for one short test prompt. {provider.name} may charge for it. Testing won’t save your key
-                or give anyone access.
+                {t("provider_setup.team_test_cost_hint", { provider: provider.name })}
               </p>
             </>
           )}
@@ -539,7 +538,7 @@ function TeamProviderForm({
           ) : null}
           <div className="mt-6 flex flex-wrap justify-end gap-2">
             <Button variant="ghost" disabled={busy} onClick={onClose}>
-              Cancel
+              {t("common.cancel")}
             </Button>
             {testedModel ? (
               <Button
@@ -551,17 +550,17 @@ function TeamProviderForm({
               >
                 <span className="truncate">
                   {busy
-                    ? "Adding…"
+                    ? t("provider_setup.team_adding")
                     : audience.orgWide
-                      ? "Add for everyone"
+                      ? t("provider_setup.team_add_everyone")
                       : access
-                        ? `Add for ${libraryAudienceName(audience)}`
-                        : "Add provider"}
+                        ? t("provider_setup.team_add_audience", { audience: libraryAudienceName(audience) })
+                        : t("settings.ai.add_provider")}
                 </span>
               </Button>
             ) : (
               <Button key="test" disabled={!hasKey || !model || busy || catalog.isError} onClick={() => void submit("test")}>
-                {busy ? "Testing…" : "Test connection"}
+                {t(busy ? "provider_setup.team_testing" : "provider_setup.team_test_connection")}
               </Button>
             )}
           </div>

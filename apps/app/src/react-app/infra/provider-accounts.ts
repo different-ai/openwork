@@ -3,6 +3,7 @@ import { z } from "zod";
 import { isOpencodeV2Client } from "@/app/lib/opencode-v2-adapter";
 import type { Client } from "@/app/types";
 import { getReactQueryClient } from "./query-client";
+import { t } from "@/i18n";
 
 const connection = z.object({
   type: z.literal("credential"),
@@ -59,16 +60,16 @@ export async function refreshDeviceAccounts() {
 }
 
 export function accountMethod(provider: string, account: ProviderAccount) {
-  if (account.method === "key") return "API key";
-  return provider === "openai" ? "ChatGPT" : "Account sign-in";
+  if (account.method === "key") return t("settings.ai.api_key");
+  return provider === "openai" ? "ChatGPT" : t("settings.ai.account_sign_in");
 }
 
 export class ProviderAccessError extends Error {}
 
 export function disconnectError(status: number) {
-  if (status === 403) return "Only a workspace owner can disconnect this account.";
-  if (status === 404) return "This connection is unavailable. Refresh the provider list and try again.";
-  if (status === 409) return "The saved accounts changed. Refresh the provider list and choose again.";
-  if (status === 503 || status === 504) return "Couldn’t reach the provider service. Try again in a moment.";
-  return "Couldn’t confirm removal. Check the provider list before trying again.";
+  if (status === 403) return t("settings.ai.disconnect_owner_only");
+  if (status === 404) return t("settings.ai.disconnect_unavailable");
+  if (status === 409) return t("settings.ai.disconnect_changed");
+  if (status === 503 || status === 504) return t("settings.ai.disconnect_unreachable");
+  return t("settings.ai.disconnect_unconfirmed");
 }

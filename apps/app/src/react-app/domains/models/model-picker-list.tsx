@@ -2,6 +2,7 @@ import { useContext, useEffect, useMemo, useRef, useState, type ReactNode, type 
 import { Building, Check, Cloud, Headphones, Laptop, Lock, Pin, PinOff, Sparkles, Video } from "lucide-react";
 import type { ModelOption, ModelRef } from "@/app/types";
 import { Button } from "@/components/ui/button";
+import { t } from "@/i18n";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ActionContextMenu } from "@/components/ui/action-context-menu";
@@ -141,14 +142,14 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
     if (!focusAlternative) return;
     const frame = requestAnimationFrame(() => {
       const row = [...(root.current?.querySelectorAll<HTMLElement>("[data-model-key]") ?? [])].find((item) => item.dataset.modelKey === alternativeKey);
-      const target = row ?? root.current?.querySelector<HTMLInputElement>('[aria-label="Search all models"]');
+      const target = row ?? root.current?.querySelector<HTMLInputElement>("[data-model-picker-search]");
       target?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
   }, [focusAlternative, alternativeKey]);
   const clearSearch = () => {
     onQueryChange("");
-    root.current?.querySelector<HTMLInputElement>('[aria-label="Search all models"]')?.focus({ preventScroll: true });
+    root.current?.querySelector<HTMLInputElement>("[data-model-picker-search]")?.focus({ preventScroll: true });
   };
   const providerRecovery = search?.modelWords.length && (search.providerQuery || selectedProvider)
     ? { query: search.providerQuery ?? "", label: search.provider?.label ?? selectedProvider?.label } : undefined;
@@ -186,14 +187,14 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
     event.preventDefault(); event.stopPropagation(); toggle(option);
   }}>
     <Command items={groups} filter={null} value={query} onValueChange={onQueryChange}>
-      <CommandHeader className={leading ? "flex items-center gap-0" : undefined}>{leading}<CommandInput ref={searchInputRef} autoFocus={autoFocusSearch} aria-label="Search all models" placeholder="Search models…" className="h-8 text-base sm:text-base md:text-base lg:text-sm" /></CommandHeader>
+      <CommandHeader className={leading ? "flex items-center gap-0" : undefined}>{leading}<CommandInput ref={searchInputRef} autoFocus={autoFocusSearch} data-model-picker-search aria-label={t("model_picker.search_all")} placeholder={t("settings.search_models")} className="h-8 text-base sm:text-base md:text-base lg:text-sm" /></CommandHeader>
       {providers.length > 1 ? <div className="border-b border-border px-2 py-1">
         <Select value={selectedProvider?.id ?? ""} onValueChange={(value) => { setProviderId(value ?? ""); onQueryChange(""); }}>
-          <SelectTrigger aria-label="Filter models by provider" size="sm" className="w-full rounded-md border-0 bg-transparent px-2 font-normal shadow-none">
-            <SelectValue>{selectedProvider?.label ?? "All providers"}</SelectValue>
+          <SelectTrigger aria-label={t("model_picker.filter_by_provider")} size="sm" className="w-full rounded-md border-0 bg-transparent px-2 font-normal shadow-none">
+            <SelectValue>{selectedProvider?.label ?? t("settings.ai.all_providers")}</SelectValue>
           </SelectTrigger>
           <SelectContent align="start">
-            <SelectItem value="">All providers</SelectItem>
+            <SelectItem value="">{t("settings.ai.all_providers")}</SelectItem>
             {providers.map((provider) => <SelectItem key={provider.id} value={provider.id}>
               <ProviderIcon providerId={provider.id} providerName={provider.name} size={16} />
               <span className="min-w-0 flex-1 truncate">{provider.label}</span>
@@ -217,8 +218,8 @@ function ModelPickerRows({ options, current, query, onQueryChange, onSelect, foc
             searchIntentSummary(search.intent)].filter(Boolean).join(" ")}
         </p> : null}
         {!loading && !emptyMessage && !(failed && catalogState?.errorMessage) && groups.length === 0 && query.trim() ? <div role="status" className="flex flex-col items-center gap-1 px-4 py-7 text-center text-sm">
-          <p>No models match “{query.trim()}”</p><p className="text-muted-foreground">Try another model name or provider.</p>
-          <Button size="sm" variant="outline" className="mt-2" onClick={providerRecovery ? () => onQueryChange(providerRecovery.query) : clearSearch}>{providerRecovery ? `Show all ${providerRecovery.label} models` : "Clear search"}</Button>
+          <p>{t("model_picker.no_matching_models", { query: query.trim() })}</p><p className="text-muted-foreground">{t("model_picker.try_other_model")}</p>
+          <Button size="sm" variant="outline" className="mt-2" onClick={providerRecovery ? () => onQueryChange(providerRecovery.query) : clearSearch}>{providerRecovery ? t("model_picker.show_provider_models", { provider: providerRecovery.label ?? "" }) : t("model_picker.clear_search")}</Button>
         </div> : null}
         {empty ? <div role="status" className="flex flex-col items-center gap-1 px-4 py-7 text-center text-sm" data-testid="model-catalog-empty">
           <p>No models yet</p><p className="text-muted-foreground">{onConnectProvider ? <>Connect a provider, or turn OpenWork Free back on in {onOpenProviderSettings ? <button type="button" className="text-foreground underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none" onClick={onOpenProviderSettings}>AI providers</button> : "AI providers"}.</> : "Your organization manages model access. Ask your workspace owner or admin."}</p>
