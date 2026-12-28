@@ -13,6 +13,42 @@ export type DesktopCommand = Readonly<{
 
 export type CommandId = `extension:${string}:${string}`;
 
+export type GlobalShortcut = Readonly<{
+  version: 1;
+  extensionId: string;
+  action: string;
+  letter: string;
+}>;
+
+type Subscribe = (letters: string[], notify: (letter: string | null) => void) => () => void;
+
+export function createGlobalShortcuts(commands: ReturnType<typeof createDesktopCommands>, entries: readonly GlobalShortcut[]) {
+  if (entries.length > 8) throw new Error("Too many global shortcuts");
+  const bindings = entries.map(({ extensionId, action, version, letter }) => {
+    const id: CommandId = `extension:${extensionId}:${action}`;
+    if (typeof letter !== "string" || !/^[A-Z]$/.test(letter) || !commands.get(id)) {
+      throw new Error("Invalid global shortcut or missing desktop command");
+    }
+    return { key: letter, version, value: id };
+  });
+  const keys = createExtensionBindings({ id: "desktop.globalShortcut", version: 1, kind: "action" }, bindings);
+  return (subscribe: Subscribe | undefined, run: (id: CommandId) => void, unavailable: () => void) => {
+    if (!subscribe || !bindings.length) return;
+    let active = true;
+    const close = subscribe([...keys.describe().keys], letter => {
+      if (!active) return;
+      if (letter === null) {
+        active = false;
+        unavailable();
+        return;
+      }
+      const command = keys.get(letter);
+      if (command) run(command);
+    });
+    return () => { active = false; close(); };
+  };
+}
+
 export function createDesktopCommands(entries: readonly DesktopCommand[]) {
   const definitions = entries.map(({ version, extensionId, action, label, keywords = [], args, message }) => {
     if (![extensionId, action].every(part => typeof part === "string" && /^[a-z][a-z0-9._-]{0,119}$/.test(part))

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { commandRunner, createDesktopCommands } from "../src/react-app/kernel/desktop-commands";
+import { commandRunner, createDesktopCommands, createGlobalShortcuts } from "../src/react-app/kernel/desktop-commands";
 import { defineExtension } from "../src/react-app/kernel/mods/kit";
 
 const command = {
@@ -10,6 +10,35 @@ const command = {
 const mod = defineExtension({ version: 1, id: "studio", contributes: { "desktop.command": [command] } });
 const commands = createDesktopCommands(mod.contributes["desktop.command"] ?? []);
 const [{ id }] = commands.actions;
+
+test("only explicit, distinct global keys reference installed commands", () => {
+  const binding = { version: 1, extensionId: "studio", action: "check", letter: "U" } as const;
+  const source = defineExtension({ version: 1, id: "studio", contributes: { "desktop.globalShortcut": [binding] } });
+  expect(() => createGlobalShortcuts(commands, [binding, binding])).toThrow("Duplicate");
+  expect(() => createGlobalShortcuts(commands, [{ ...binding, action: "different" }])).toThrow("missing");
+  expect(() => createGlobalShortcuts(commands, [{ ...binding, letter: "Shift+U" }])).toThrow("Invalid");
+  const events: string[] = [];
+  const listen = createGlobalShortcuts(commands, source.contributes["desktop.globalShortcut"] ?? []);
+  let trigger: (key: string | null) => void = () => {};
+  const subscribe = (letters: string[], notify: typeof trigger) => {
+    expect(letters).toEqual(["U"]);
+    trigger = notify;
+    return () => { events.push("released"); };
+  };
+  const run = (key: string) => { events.push(key); };
+  const unavailable = () => run("unavailable");
+  expect(createGlobalShortcuts(commands, [])(subscribe, run, unavailable)).toBeUndefined();
+  expect(listen(undefined, run, unavailable)).toBeUndefined();
+  const stop = listen(subscribe, run, unavailable);
+  trigger("session.new");
+  trigger("U");
+  stop?.();
+  trigger("U");
+  listen(subscribe, run, unavailable);
+  trigger(null);
+  trigger("U");
+  expect(events).toEqual([id, "released", "unavailable"]);
+});
 
 function fixture() {
   const success: string[] = [];

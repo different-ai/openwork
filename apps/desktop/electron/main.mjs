@@ -29,6 +29,7 @@ import { registerMigrationIpc } from "./migration.mjs";
 import { createSystemProxyRelay, systemProxyRelayEnv } from "./system-proxy-relay.mjs";
 import { pickRemoteDebugPort, remoteDebugMenuItems, remoteDebugRelaunchArgs, resolveRemoteDebugPort } from "./remote-debug-port.mjs";
 import { registerSessionPins } from "./session-pins.mjs";
+import { registerExtensionShortcuts } from "./extension-shortcuts.mjs";
 import { createRuntimeManager, createSystemCaCertificateVerifyProc, enrichedPath, resolveOpenworkServerConfigPath, sandboxFeatureDenOrigin } from "./runtime.mjs";
 import { MANAGED_UPDATES_MESSAGE, readManagedUpdatePolicy } from "./managed-updates.mjs";
 import { createUpdatePolicyReader, readDesktopUpdateMode, UPDATE_POLICY_PENDING_MESSAGE } from "./update-policy.mjs";
@@ -177,6 +178,7 @@ const {
   BrowserWindow,
   clipboard,
   dialog,
+  globalShortcut,
   ipcMain,
   Menu,
   nativeImage,
@@ -2718,7 +2720,7 @@ const desktopCommandHandlers = {
   "automationRunnerConfigure": async (event, ...args) => {
       const runnerId = typeof args[0]?.runnerId === "string" ? args[0].runnerId.trim() : "";
       registeredRunnerId = runnerId || null;
-      if (!quitInProgress() && isComputerTerminalSender(event)) {
+      if (!quitInProgress() && isMainDocumentSender(event)) {
         computerTerminalHost.configure(args[0] ? { ...args[0], runnerId } : null);
       }
       return desktopAutomationRunner.configure(args[0] ?? null);
@@ -3519,13 +3521,18 @@ ipcMain.handle("openwork:remote-session-access:set", async (event, mode) => {
   return desktopAutomationRunner.setSessionAccess(mode);
 });
 
-const isComputerTerminalSender = registerComputerTerminalIpc({
+const isMainDocumentSender = registerComputerTerminalIpc({
   ipcMain, dialog,
   host: computerTerminalHost,
   getWindow: () => mainWindow,
   document: desktopDocument,
   assertActivation: assertDesktopActivation,
   isQuitting: quitInProgress,
+});
+
+const releaseExtensionShortcuts = registerExtensionShortcuts({
+  ipcMain, globalShortcut, isTrusted: isMainDocumentSender,
+  assertActivation: assertDesktopActivation, isQuitting: quitInProgress,
 });
 
 // ── Terminal IPC ────────────────────────────────────────────────────────
@@ -3660,6 +3667,7 @@ or use: pnpm dev:worktree`);
   }
 } else {
   app.on("before-quit", (event) => quitSequencer.handleBeforeQuit(event));
+  app.on("will-quit", releaseExtensionShortcuts);
   app.on("will-quit", () => quitSequencer.handleWillQuit());
   app.once("quit", () => desktopAnalytics?.close({ clean: !startupFailed }));
 
