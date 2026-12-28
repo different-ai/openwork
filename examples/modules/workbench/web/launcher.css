@@ -4,6 +4,7 @@
 #login button{margin-top:20px}
 #apps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
 #apps.rows{grid-template-columns:1fr;gap:8px}
+#apps:not(.rows) a{grid-template-rows:auto auto 1fr}
 #apps a{color:inherit;display:grid;grid-template-columns:minmax(0,1fr) 21px;align-items:start;gap:7px 10px;transition:border-color .15s}
 #apps a:hover{border-color:#71a59c;text-decoration:none}
 #apps a .eyebrow{grid-column:1;margin:0;font-size:11px}
