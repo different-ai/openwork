@@ -195,6 +195,7 @@ import { startThreadApprovalReplayer, type ThreadApprovalReplayer } from "./thre
 import { CloudProviderSync, parseCloudProviderDenSession } from "./cloud-provider-sync.js";
 import { shareDeviceProvider } from "./device-provider-share.js";
 import { changeProviderAccount } from "./provider-account.js";
+import { assertProviderKeyAccepted } from "./provider-key-check.js";
 import { readLocalProviderApiKeys, removeSkippedLocalKey } from "./opencode-v2-local-auth.js";
 import { createEngineV2Preview, shouldSyncLiveProviderOwnerTransition, type EngineV2Preview } from "./engine-v2-preview.js";
 import { AUTOMATION_ENGINE_HEADER, automationEngineRequest } from "./automation-engines.js";
@@ -1515,12 +1516,26 @@ async function forwardOpencodeV2Request(input: {
       throw new ApiError(504, "engine_read_timeout", "The engine took too long to respond. Try again.");
     }
   };
+  const checkKey = async (provider: string) => {
+    const body: unknown = await input.request.clone().json().catch(() => null);
+    await assertProviderKeyAccepted({
+      provider, key: isRecord(body) ? body.key : undefined,
+      readBaseUrl: async () => {
+        const result = await readNative(`/api/provider/${encodeURIComponent(provider)}`);
+        const settings = isRecord(result) && isRecord(result.data) && isRecord(result.data.settings) ? result.data.settings : {};
+        return settings.baseURL;
+      },
+    });
+  };
+  const connectingKey = method === "POST" ? /^\/api\/integration\/([^/]+)\/connect\/key$/.exec(decodedPath)?.[1] : undefined;
+  if (connectingKey) await checkKey(connectingKey);
   if (accountAction) {
     const [, provider, account, operation] = accountAction;
     const action = operation ?? (method === "PATCH" ? "rename" : "remove");
     if (input.providerMirror?.status().skippedProviders?.some(entry => entry.id === provider && entry.reason === "policy")) {
       throw new ApiError(403, "provider_account_private", "This provider is managed by your organization.");
     }
+    if (action === "replace" && method === "POST") await checkKey(provider);
     return changeProviderAccount({
       provider, account, action, request: input.request, read: readNative,
       send: (path, verb, body) => {
@@ -2032,6 +2047,20 @@ export async function proxyOpencodeRequest(input: Parameters<typeof forwardOpenc
   await assertSendReady();
   await managedDesktopPolicy(input.config).assertLegacyExecutionRequest(input.request, path);
   if (["GET", "HEAD"].includes(input.request.method.toUpperCase())) return forwardOpencodeRequest(input);
+  const savingKey = input.request.method === "PUT" ? /^\/auth\/([^/]+)$/.exec(normalizeOpencodeProxyPath(path))?.[1] : undefined;
+  if (savingKey && input.workspace && isRecord(input.requestBody) && input.requestBody.type === "api") {
+    ensureWritable(input.config);
+    const { workspace } = input;
+    await assertProviderKeyAccepted({
+      provider: savingKey, key: input.requestBody.key,
+      readBaseUrl: async () => {
+        const client = createWorkspaceOpencodeClient(input.config, workspace);
+        const config = unwrapOpencodeResult(await client.config.get({}, { signal: AbortSignal.timeout(3_000) }), "/config");
+        const provider = config.provider?.[savingKey];
+        return provider?.options?.baseURL ?? provider?.api;
+      },
+    });
+  }
   const release = await enterEngineMutation(input.config, "v1", input.request.signal);
   try {
     await assertSendReady();

@@ -437,7 +437,8 @@ export function mapRuntimeProvidersToV2Specs(
     const credentialName = selectPrimaryCredentialEnvName(envNames, storedCredentials.keys());
     const storedKey = credentialName ? storedCredentials.get(credentialName) : undefined;
     const explicitKey = typeof apiKey === "string" && apiKey.trim() !== "" && !apiKey.includes("{env:") ? apiKey : undefined;
-    const resolvedKey = explicitKey ?? storedKey ?? localApiKeys.get(id);
+    const managedKey = explicitKey ?? storedKey;
+    const resolvedKey = managedKey ?? localApiKeys.get(id);
     if (envNames.length > 0 && !resolvedKey) {
       skip(id, "credentials");
       continue;
@@ -459,6 +460,7 @@ export function mapRuntimeProvidersToV2Specs(
       ...(Object.keys(settings).length ? { settings } : {}),
       ...(isRecord(headers) ? { headers } : {}),
       apiKey: resolvedKey ?? UNSET_API_KEY,
+      ...(resolvedKey && !managedKey && !ORGANIZATION_PROVIDER_ID.test(id) ? { engineKey: true } : {}),
       ...(Array.isArray(value.whitelist) ? { whitelist: value.whitelist.filter((id): id is string => typeof id === "string") } : {}),
       ...(Array.isArray(value.blacklist) ? { blacklist: value.blacklist.filter((id): id is string => typeof id === "string") } : {}),
       models,
