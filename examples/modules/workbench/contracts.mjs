@@ -19,8 +19,8 @@ export const write = (...args) => ({ ...fields(...args), effect: "write" })
 export const provide = (...args) => ({ ...fields(...args), effect: "provider" })
 export function pack(namespace, definitions) {
   const operations = Object.entries(definitions).map(([slug, definition]) => {
-    const { description, schema, handler, only, ...opts } = definition
-    const action = namespace + "." + slug + "@1"
+    const { description, schema, handler, only, version = 1, ...opts } = definition
+    const action = namespace + "." + slug + "@" + version
     return operation(action, description, z.strictObject(schema), handler, {
       visibility: "external", ...opts, authorize: only,
     })

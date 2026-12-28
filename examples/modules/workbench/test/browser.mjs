@@ -16,7 +16,7 @@ export async function open(browser, url, secret, phone = false) {
   const page = await browser.newPage({ viewport: phone ? { width: 390, height: 844 } : { width: 1250, height: 854 } })
   page.setDefaultTimeout(8_000)
   page.on("pageerror", error => console.error(error.message))
-  await page.goto(url + "#key=" + encodeURIComponent(secret))
+  await page.goto(url + (url.includes("#") ? "&" : "#") + "key=" + encodeURIComponent(secret))
   return page
 }
 
