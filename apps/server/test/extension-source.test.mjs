@@ -168,6 +168,13 @@ test("discover both sides of a recipe over MCP and follow edits without executin
   run({ id: studio.id, enabled: false });
   assert.deepEqual((await pairForStudio()).map(p => p.installed[0].enabled), [false, false, false]);
   assert.deepEqual((await find({ query: "review-edits" })).points.map(p => p.id), ["server.approval"]);
+  const env = "sealed-environment";
+  const bindings = async () => (await find({ query: env })).points;
+  assert.deepEqual((await bindings()).map(p => p.id), ["desktop.settings", "server.request"]);
+  run({ id: env, revision: 1 });
+  assert.deepEqual((await bindings()).map(p => p.installed[0].enabled), [true, true]);
+  run({ id: env, enabled: false });
+  assert.deepEqual((await bindings()).map(p => p.installed[0].enabled), [false, false]);
   const id = "local-control";
   const desktop = `throw new Error("must not execute");\n${inspect({ id: "text-only", revision: 1 }, root).desktop.replace("text-only", id)}`;
   run({ id, source: { desktop } });

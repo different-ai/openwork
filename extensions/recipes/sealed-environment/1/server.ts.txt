@@ -1,0 +1,11 @@
+import { defineExtension } from "./kit.js";
+
+export default defineExtension({
+  id: "sealed-environment", version: 1,
+  contributes: {
+    "server.request": [{
+      version: 1, id: "sealed-environment",
+      evaluate: ({ route }) => route === "/env" || route.startsWith("/env/") ? "deny" : "pass",
+    }],
+  },
+});

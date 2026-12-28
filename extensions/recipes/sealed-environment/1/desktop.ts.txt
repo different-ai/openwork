@@ -1,0 +1,11 @@
+import { defineExtension } from "./kit.js";
+
+export default defineExtension({
+  id: "sealed-environment", version: 1,
+  contributes: {
+    "desktop.settings": [{
+      version: 1, id: "sealed-environment",
+      evaluate: ({ tab }) => tab === "environment" ? "deny" : "pass",
+    }],
+  },
+});
