@@ -1,0 +1,14 @@
+#map{display:block;width:100%;border-radius:13px;border:1px solid var(--border)}
+#map.drawing{touch-action:none;cursor:crosshair}
+#map text{text-anchor:middle;font-size:15px;font-weight:640}
+#choices{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin:12px 0}
+#choices label{display:flex;gap:7px;align-items:center;padding:6px 0;cursor:pointer}
+#choices input{accent-color:var(--accent);height:17px;width:17px}
+#draw[aria-pressed=true]{color:white;background:var(--accent)}
+#itinerary{padding-top:20px}
+#itinerary .row{padding:13px 0;border-top:1px solid var(--border);margin-bottom:0}
+#itinerary .row strong{font-variant-numeric:tabular-nums}
+#itinerary h3{margin:18px 0 4px}
+#itinerary p+button{margin-top:12px}
+.conflict{color:#813921;background:#fcf0e4;padding:13px;border-radius:9px}
+@media(max-width:460px){#choices{grid-template-columns:1fr}#choices label{font-size:14px}}
