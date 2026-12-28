@@ -241,6 +241,7 @@ import {
 } from "@/react-app/domains/connections/cloud-inventory-cache";
 import { connectPluginsForComposer, EMPTY_CONNECT_CAPABILITY_INVENTORY } from "@/react-app/domains/session/surface/connect-capability-inventory";
 import {
+  composerAutoSendMarkedAt,
   consumeComposerAutoSend,
   consumeComposerAutoSendPayload,
   type ComposerAutoSendPayload,
@@ -1172,6 +1173,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const autoSendPending = Boolean(autoSendPayload) || hasComposerAutoSend(props.sessionId);
   const waitingForStarter = autoSendPending && isRetiredStarterModel(sessionModel.selectedModel);
   const autoSending = autoSendPending && (waitingForStarter || !sessionModelUnavailable);
+  const sendBlockedByModel = sessionModelUnavailable && !waitingForStarter;
   const [evalMarkdownMessages, setEvalMarkdownMessages] = useState<UIMessage[]>(EMPTY_TRANSCRIPT);
   useEffect(() => {
     setEvalMarkdownMessages(EMPTY_TRANSCRIPT);
@@ -1998,7 +2000,6 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     }
   }, [archived, archiveStateKnown, attachments, baseRenderedMessages, buildDraft, clearComposer, draft, mentions, pasteParts, persistedDraftKey, props.onDraftChange, props.opencodeBaseUrl, props.sessionId, sendDraft, sessionOwner, setError, inboxClient, props.readPromptBindingRevision, answerQuestionFromComposer]);
 
-  const starterDeadlineRef = useRef<{ owner: string; at: number } | null>(null);
   const [starterRecheck, recheckStarter] = useReducer((value: number) => value + 1, 0);
   useEffect(() => {
     if (model.transitionState !== "idle") return;
@@ -2006,10 +2007,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     if (chatStreaming) return;
     if (sessionModelPending) return;
     if (waitingForStarter) {
-      if (starterDeadlineRef.current?.owner !== sessionOwner) {
-        starterDeadlineRef.current = { owner: sessionOwner, at: Date.now() + STARTER_MODEL_WAIT_MS };
-      }
-      const remaining = starterDeadlineRef.current.at - Date.now();
+      const markedAt = composerAutoSendMarkedAt(props.sessionId, autoSendPayload ? sessionOwner : undefined);
+      const remaining = (markedAt ?? 0) + STARTER_MODEL_WAIT_MS - Date.now();
       if (remaining > 0) {
         const timer = setTimeout(recheckStarter, remaining);
         return () => clearTimeout(timer);
@@ -3562,7 +3561,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
             selectedId: computerTarget.selectedId,
             onSelect: computerTarget.select,
           } : undefined}
-          draft={autoSendPayload ? draft : autoSending ? "" : draft}
+          draft={autoSending && !autoSendPayload && !waitingForStarter ? "" : draft}
           mentions={mentions}
           onDraftChange={handleComposerDraftChange}
         onSend={async () => { await handleSend(); }}
@@ -3579,12 +3578,12 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         questionPlaceholder={answerThreadQuestionRef.current ? t("composer.placeholder_question") : undefined}
         submissionPreparing={preparingCloudTools || sending || autoSending || computerTarget.pending}
         queuedCount={queuedItems.length}
-        disabled={!archiveStateKnown || archiveHeld || model.transitionState !== "idle" || sessionModelPending || sessionModelUnavailable || queuedDrainState.phase.kind === "admission_unknown"}
+        disabled={!archiveStateKnown || archiveHeld || model.transitionState !== "idle" || sessionModelPending || sendBlockedByModel || queuedDrainState.phase.kind === "admission_unknown"}
         disabledReasons={sessionComposerDiagnosticReasons({
           archiveStateKnown,
           archiveHeld,
           modelTransitioning: model.transitionState !== "idle" || sessionModelPending,
-          modelUnavailable: sessionModelUnavailable,
+          modelUnavailable: sendBlockedByModel,
           admissionUnknown: queuedDrainState.phase.kind === "admission_unknown",
         })}
         preparingReasons={[
@@ -3606,7 +3605,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         onModelPickerOpenChange={handleModelPickerOpenChange}
         onModelChange={handleModelChange}
         sessionId={props.sessionId}
-        attachments={autoSending && !autoSendPayload ? [] : attachments}
+        attachments={autoSending && !autoSendPayload && !waitingForStarter ? [] : attachments}
         onAttachFiles={handleAttachFiles}
         onAttachFolder={props.folderAttachments ? handleAttachFolder : undefined}
         onRemoveAttachment={handleRemoveAttachment}
