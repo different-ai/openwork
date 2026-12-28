@@ -3,6 +3,7 @@ import { shortId } from "./utils.js";
 
 const WINDOW_CONNECTED_TIMEOUT_MS = 20_000;
 const REQUEST_TIMEOUT_MS = 5_000;
+const MODULE_REQUEST_TIMEOUT_MS = 55_000;
 const PENDING_WAIT_TIMEOUT_MS = 10_000;
 
 interface PendingUiControlRequest {
@@ -33,14 +34,16 @@ export class UiControlMailbox {
       createdAt: Date.now(),
     };
 
+    const duration = kind === "command" && input && typeof input === "object" && "id" in input &&
+      typeof input.id === "string" && input.id.startsWith("module.") ? MODULE_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
     return new Promise<unknown>((resolve) => {
       const timeout = setTimeout(() => {
         this.requests.delete(id);
         resolve({
           ok: false,
-          error: "The OpenWork window did not answer within 5 seconds. If the command opened a confirmation dialog, only the person can answer it in the app; do not retry.",
+          error: `The OpenWork window did not answer within ${duration / 1000} seconds. If the command opened a confirmation dialog, only the person can answer it in the app; do not retry.`,
         });
-      }, REQUEST_TIMEOUT_MS);
+      }, duration);
 
       this.requests.set(id, { request, delivered: false, resolve, timeout });
       const waiters = [...this.waiters];

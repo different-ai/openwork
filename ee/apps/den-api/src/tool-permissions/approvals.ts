@@ -15,6 +15,7 @@ export type ToolApprovalContext =
   | { kind: "agent" | "automation"; id: string; label: string; runId: string }
   | { kind: "agent"; id: string; label: string; runId: null; chatTurnId: string }
   | { kind: "chat"; id: null; label: null; runId: null }
+  | { kind: "chat"; id: `module:${string}`; label: string; runId: null }
 export type ToolApprovalKey = { organizationId: string; memberId: string; context: ToolApprovalContext; connectionId: string; toolName: string }
 const table = ToolApprovalTable
 const DAY = 86_400_000

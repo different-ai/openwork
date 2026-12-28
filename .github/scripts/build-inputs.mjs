@@ -174,6 +174,8 @@ export function buildInputPatterns(target, options = {}) {
       "packaging/helm/openwork-ee/values.schema.json",
       "packaging/docker/docker-compose.web-local.yml", "packaging/docker/docker-compose.ci-mysql.yml",
       "examples/declarative-org/sandbox-link.config.json",
+      "examples/modules/remote-worker/server.mjs", "examples/modules/remote-worker/openwork.json",
+      "examples/modules/studio/openwork.json",
       "packages/docs/self-host/export-import-configuration.mdx",
       ...closure("openwork-server", "@openwork/cli"),
       ".spectral.yaml", ".spectral-baseline.json", "scripts/api-lint.mjs",

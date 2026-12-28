@@ -34,7 +34,7 @@ import {
 import { LexicalPromptEditor, syncAttachmentChipStatus, type ComposerAttachmentToken, type LexicalPromptEditorHandle } from "./editor";
 import { readDrop, type FolderSource } from "./folder-attachments";
 import { isHtmlTextPaste, isOfficeTextPaste } from "./html-paste-links";
-import type { ComposerMentionKind } from "./mention-encoding";
+import { decodeComposerMentionValue, type ComposerMentionKind } from "./mention-encoding";
 import {
   connectSkillSlashCommandOptions,
   filterSlashCommands,
@@ -83,6 +83,10 @@ import { AgentFace } from "@/react-app/design-system/agent-face";
 import { resolveExtensionIconSrc } from "@/react-app/design-system/extension-icon-src";
 import { ComputerKindIcon } from "./computer-picker";
 import { computerPickerRows } from "./computer-picker-model";
+import { ModuleControls, ModuleSlot } from "@/react-app/kernel/modules/controls";
+import { COMPOSER_DRAFT_TOKEN_RE } from "./composer-pills";
+import { isComputerTarget } from "./computer-mentions";
+import { isComposerModuleKeyTarget, useComposerModuleSlots, type ComposerModuleSubmission } from "./text-composer";
 
 import {
   computerMentionSuggestions,
@@ -258,6 +262,16 @@ function hasUnreferencedAttachments(draft: string, attachments: ComposerAttachme
   return attachments.some(({ id }) => !draft.includes(`[attachment ${id}]`));
 }
 
+function isPlainModuleMessage(text: string, mentions: ComposerProps["mentions"]) {
+  if (!text.trim() || parseSlashCommandInvocation(text)) return false;
+  return !text.split(COMPOSER_DRAFT_TOKEN_RE).some((token, index) => {
+    if (index % 2 === 0) return false;
+    if (!token.startsWith("@")) return true;
+    const mention = decodeComposerMentionValue(token.slice(1));
+    return isComputerTarget(mention) || Object.hasOwn(mentions, mention);
+  });
+}
+
 export const ReactSessionComposer = memo(function ReactSessionComposer(props: ComposerProps) {
   const engineCatalog = useContext(CloudEngineCatalogContext);
   const catalog = props.cloudCatalogState ? props : engineCatalog;
@@ -328,6 +342,10 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const panelRef = useRef<HTMLDivElement | null>(null);
   const imeComposingRef = useRef(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const moduleSlots = useComposerModuleSlots(JSON.stringify([
+    props.sessionId, props.draftScopeKey, props.draftFocusKey, props.modelRecoveryScope,
+    props.cloudModelCatalog, props.computerMentions?.selectedId, props.selectedAgent,
+  ]), rootRef);
   const speechDictation = useDesktopSpeechDictation();
   const provisionalDraft = useRef<{ sessionId: ComposerProps["sessionId"] } | null>(null);
   const dictationInput = () => rootRef.current?.querySelector<HTMLElement>("[contenteditable='true']") ?? null;
@@ -436,15 +454,29 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     if (escapeTimerRef.current) clearTimeout(escapeTimerRef.current);
   }, []);
 
-  const handleEditorSubmit = useCallback(async (options: { queue: boolean }) => {
+  const moduleDisabled = Boolean(props.disabled || props.stopping || props.submissionPreparing || props.editing || props.answeringQuestion
+    || props.questionPlaceholder || dictation.active || dictation.holdActive);
+  const moduleAvailability = useRef({ disabled: moduleDisabled, catalogUnavailable });
+  moduleAvailability.current = { disabled: moduleDisabled, catalogUnavailable };
+
+  const handleEditorSubmit = useCallback(async (options: { queue: boolean }, module?: ComposerModuleSubmission) => {
     const before = latestProps.current;
-    const firstSubmit = Boolean(before.draft.trim() || before.attachments.length);
+    if (module) {
+      if (!module.current() || submissionPending.current || pendingSkill.current) throw new Error("This chat isn’t ready to send.");
+      if ((before.draft && before.draft !== module.text) || before.attachments.length || before.pastedText.length) {
+        throw new Error("Send or clear your current draft before sending this message.");
+      }
+      if (!isPlainModuleMessage(module.text, before.mentions)) {
+        throw new Error("This action can only send a plain message.");
+      }
+    }
+    const firstSubmit = Boolean((module?.text ?? before.draft).trim() || before.attachments.length);
     if (firstSubmit) attemptFirstSubmit();
-    if (dictation.holdActive) return;
-    const current = await prepareSubmission();
+    if (!module && dictation.holdActive) return;
+    const current = module ? before : await prepareSubmission();
     if (!current) return;
     const action = resolveComposerSubmit({
-      hasContent: current.draft.trim().length > 0 || current.attachments.length > 0,
+      hasContent: (module?.text ?? current.draft).trim().length > 0 || current.attachments.length > 0,
       disabled: current.disabled,
       busy: current.busy && !current.childConversation,
       editing: Boolean(current.editing),
@@ -454,6 +486,20 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       followUpDefault: current.followUpDefault,
       answeringQuestion: current.answeringQuestion,
     });
+    if (module) {
+      if (action !== "send") throw new Error("This chat isn’t ready to send.");
+      submissionPending.current = true;
+      try {
+        if (module.text !== current.draft) flushSync(() => current.onDraftChange(module.text));
+        const staged = latestProps.current;
+        if (!module.current() || staged.draft !== module.text || staged.attachments.length || staged.pastedText.length
+          || !isPlainModuleMessage(module.text, staged.mentions)) throw new Error("This chat isn’t ready to send.");
+        await staged.onSend();
+      } finally {
+        submissionPending.current = false;
+      }
+      return;
+    }
     if (catalogUnavailable && !current.answeringQuestion && (action === "send" || action === "queue" || action === "steer")) {
       if (firstSubmit) blockFirstSubmit("model", "model_unavailable");
       toast.error(catalog.cloudCatalogMessage || "Couldn’t load models. Try again.");
@@ -1430,6 +1476,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     : null;
 
   const handleKeyDownCapture: React.KeyboardEventHandler<HTMLDivElement> = (event) => {
+    if ((moduleSlots.hasButtons || moduleSlots.toolbar) && isComposerModuleKeyTarget(event.target, rootRef.current)) return;
     const imeActive =
       imeComposingRef.current ||
       (event.nativeEvent as KeyboardEvent).isComposing === true ||
@@ -1813,6 +1860,25 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     ? plusMenuAgents.find(agent => agent.selected)?.label ?? t("composer.agent_label")
     : props.agentLabel;
 
+  const moduleCurrent = () => moduleSlots.current() && !moduleAvailability.current.disabled;
+  const moduleControls = {
+    surface: "composer" as const,
+    scope: moduleSlots.scope,
+    draft: props.draft,
+    disabled: moduleDisabled,
+    insert: (text: string) => {
+      if (!moduleCurrent() || pendingSkill.current || submissionPending.current) throw new Error("This composer is no longer available.");
+      const current = latestProps.current;
+      const offset = editorRef.current?.draftSelectionRange()?.end ?? current.draft.length;
+      current.onDraftChange(`${current.draft.slice(0, offset)}${text}${current.draft.slice(offset)}`);
+    },
+    send: props.busy || catalogUnavailable ? undefined : (text: string) => handleEditorSubmit({ queue: false }, {
+      text,
+      current: () => moduleCurrent() && !moduleAvailability.current.catalogUnavailable && !latestProps.current.busy,
+    }),
+  };
+  const toolbar = moduleSlots.toolbar && !moduleDisabled && !showStop && !sendPreparing && !props.busy;
+
   return (
     <DevProfiler id="SessionComposer">
     <div
@@ -1845,7 +1911,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
             </div>
           ) : null}
 
-          <div className="px-4 pt-3 pb-2">
+          <div className={`px-4 pt-3 pb-2${props.answeringQuestion || props.questionPlaceholder ? "" : moduleSlots.toneClass}`}>
             <LexicalPromptEditor
               ref={editorRef}
               value={props.draft}
@@ -1853,7 +1919,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               pastedText={pastedTextTokens}
               attachments={attachmentTokens}
               submitDisabled={props.disabled}
-              placeholder={props.questionPlaceholder ?? followUpSuggestion ?? extensionPlaceholder ?? t("composer.placeholder")}
+              placeholder={props.questionPlaceholder ?? followUpSuggestion ?? (!props.answeringQuestion ? moduleSlots.placeholder : undefined) ?? extensionPlaceholder ?? t("composer.placeholder")}
               placeholderShortcut={followUpSuggestion ? "Tab" : undefined}
               onChange={handleEditorChange}
               onInlineMentionChange={inlineSuggestions || computers?.length ? handleInlineMentionChange : undefined}
@@ -1931,7 +1997,12 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                 {t("composer.escape_to_stop")}
               </div>
             ) : null}
-            <div data-composer-toolbar className={`mt-2 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-1.5 gap-y-2 ${hasTaskPickers ? "@min-[430px]/composer:flex" : "@min-[560px]/composer:flex max-lg:flex"}`}>
+            {moduleSlots.hasButtons ? (
+              <div data-composer-module-controls className="mt-2 flex flex-wrap items-center gap-1">
+                <ModuleControls {...moduleControls} />
+              </div>
+            ) : null}
+            <div data-composer-toolbar className={`mt-2 grid items-center gap-x-1.5 gap-y-2 ${toolbar ? "grid-cols-[auto_minmax(0,1fr)] flex-wrap" : "grid-cols-[minmax(0,1fr)_auto]"} ${hasTaskPickers ? "@min-[430px]/composer:flex" : "@min-[560px]/composer:flex max-lg:flex"}`}>
               <div className="col-start-1 row-start-2 flex shrink-0 items-center">
                 <input
                   ref={fileInputRef}
@@ -1993,7 +2064,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                 />}
               </div>
 
-              <div data-composer-settings className={`col-span-2 row-start-1 flex min-w-0 flex-1 flex-wrap items-center gap-1 border-dls-border ${hasTaskPickers ? "@max-[430px]/composer:border-b @max-[430px]/composer:pb-2" : "@max-[560px]/composer:lg:border-b @max-[560px]/composer:lg:pb-2"}`}>
+              <div data-composer-settings className={`col-span-2 row-start-1 flex min-w-0 ${toolbar ? "grow basis-48" : "flex-1"} flex-wrap items-center gap-1 border-dls-border ${hasTaskPickers ? "@max-[430px]/composer:border-b @max-[430px]/composer:pb-2" : "@max-[560px]/composer:lg:border-b @max-[560px]/composer:lg:pb-2"}`}>
                 <div className="flex min-w-0 items-center gap-1">
                   {props.runModeControl}
                   <div className={showAgentPicker ? "relative min-w-0 max-w-[40%]" : "hidden"}>
@@ -2072,9 +2143,13 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                 ) : null}
               </div>
 
-              <div data-composer-actions className="col-start-2 row-start-2 ml-auto flex shrink-0 items-center gap-1.5">
-                <NativeDictationControl dictation={dictation} disabled={props.disabled} text={props.draft} />
+              <div data-composer-actions className={`col-start-2 row-start-2 ml-auto flex shrink-0 items-center gap-1.5${toolbar ? " min-w-0 max-w-full flex-wrap justify-end" : ""}`}>
+                <ModuleSlot target="composer.button.voice" {...moduleControls} active={toolbar}>
+                  <NativeDictationControl dictation={dictation} disabled={props.disabled} text={props.draft} />
+                </ModuleSlot>
+                <ModuleSlot target="composer.button.send" {...moduleControls} active={toolbar}>
                 <ComposerSendButton
+                  showLabel={toolbar && moduleSlots.showSendLabel}
                   mode={props.stopping ? "stopping" : showStop ? "stop" : sendPreparing ? "preparing" : "send"}
                   ready={(canSend || canSubmitVoice) && !props.disabled}
                   onPointerDown={(event) => {
@@ -2104,6 +2179,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                             : t("composer.run_task")
                   }
                 />
+                </ModuleSlot>
               </div>
             </div>
           </div>

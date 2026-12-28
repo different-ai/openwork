@@ -5,7 +5,14 @@
   "private": true,
   "type": "module",
   "license": "MIT",
+  "imports": {
+    "#program-source": {
+      "browser": "./src/interpreter/javascript.ts",
+      "default": "./src/interpreter/typescript.ts"
+    }
+  },
   "exports": {
+    "./local": "./src/local.ts",
     ".": {
       "types": {
         "openwork-build": "./dist/types/src/index.d.ts",

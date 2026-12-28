@@ -3,6 +3,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useSearchParams } from "react-router";
 import { useWorkspace } from "@/react-app/shell/workspace-provider";
+import { useControlActions } from "@/react-app/shell/control/control-provider";
+import { z } from "zod";
 import { LocalTrackerDetail } from "./local-tracker-detail";
 import { removeTracker, useLocalTrackerScope, useLocalTrackers } from "./use-local-trackers";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -16,6 +18,8 @@ import { BuiltAppShareDialog } from "../apps/built-app-share-button";
 import { ArtifactWindow } from "@/react-app/shell/artifact-window";
 import { useSavedApps } from "../apps/use-apps";
 import { useCloudArtifactHost } from "@/react-app/kernel/cloud-artifact-host";
+import { ModuleControls, ModuleSlot } from "@/react-app/kernel/modules/controls";
+import { useModules } from "@/react-app/kernel/modules/runtime";
 import { useBuiltDashboardApps } from "./built-dashboard-apps";
 import { SavedDashboardApp, type CreateDashboardApp } from "./dashboard-apps";
 import { McpAppTile, type DashboardLaunchEndpoint } from "./mcp-app-tile";
@@ -24,6 +28,10 @@ import { pruneDashboardTiles, removeDashboardTileCache } from "./dashboard-tile-
 import { artifactRows, groupArtifacts, readArtifactSelection, rememberArtifactSelection, selectedArtifact, trackerArtifactId, type ArtifactRow } from "./artifacts-workspace";
 
 const CREATE_ARTIFACT_PROMPT = "Create and save one live artifact that fetches fresh data with each viewer’s own connections whenever opened or refreshed. My artifact should ";
+
+function artifactUpdatedAt(row: ArtifactRow): number {
+  return row.kind === "saved" ? Date.parse(row.app.view.updatedAt) : Number.MIN_SAFE_INTEGER;
+}
 
 export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTarget, active: routeActive = true, showSavedTrackers = false }: {
   showSavedTrackers?: boolean;
@@ -34,6 +42,14 @@ export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTar
 }) {
   const surfaceActive = useArtifactSurfaceActive();
   const active = routeActive && surfaceActive;
+  const { modules, layout, enabled } = useModules();
+  const artifactModules = modules.filter((module) => module.permissions.includes("artifacts.style"));
+  const presentation = artifactModules.find((module) => module.surfaces?.artifacts)?.surfaces?.artifacts;
+  const searchHint = artifactModules.find(module => module.modifications?.["artifacts.search"])?.modifications?.["artifacts.search"]?.placeholder;
+  const artifactLayout = (artifactModules.length ? layout : null) ?? presentation?.layout;
+  const grid = artifactLayout === "grid";
+  const sort = presentation?.sort;
+  const showLayoutControls = active && artifactModules.some((module) => module.actions.some((action) => action.kind === "layout"));
   const built = useBuiltDashboardApps();
   const cloudHost = useCloudArtifactHost(built);
   const saved = useSavedApps();
@@ -71,7 +87,15 @@ export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTar
   const linked = linkedTracker ? selectedArtifact(rows, trackerArtifactId(linkedTracker)) : null;
   const selected = linkedTracker ? linked : selectedArtifact(rows, id);
   const detailVisible = showDetail || Boolean(linked);
-  const groups = useMemo(() => groupArtifacts(rows, search), [rows, search]);
+  const groups = useMemo(() => {
+    const grouped = groupArtifacts(rows, search);
+    if (sort === "recent") {
+      for (const group of grouped) {
+        group.rows.sort((left, right) => artifactUpdatedAt(right) - artifactUpdatedAt(left));
+      }
+    }
+    return grouped;
+  }, [rows, search, sort]);
   useEffect(() => {
     if (id && !linkedTracker && !selected && built.identityVerified && built.query.isSuccess && saved.query.isSuccess) {
       rememberArtifactSelection(scope, null);
@@ -101,6 +125,37 @@ export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTar
       requestAnimationFrame(() => detailPane.current?.focus({ preventScroll: true }));
     }
   };
+  useControlActions(active && enabled && built.identityVerified ? [{
+    id: "artifacts.list", label: "List visible artifacts", kind: "query",
+    description: "Read titles and IDs in the current Artifacts list, including its current search filter.",
+    effects: { data: "read", ui: "none", external: false },
+    execute: () => ({
+      search, selected: selected?.id ?? null,
+      items: groups.flatMap(group => group.rows.map(row => ({ id: row.id, title: row.title, group: group.title }))),
+    }),
+  }, {
+    id: "artifacts.filter", label: "Filter artifacts", kind: "command", requiresArgs: true,
+    description: "Filter the visible Artifacts page by title. Pass an empty string to clear the search.",
+    effects: { data: "none", ui: "layout", external: false }, sideEffect: "navigation",
+    args: [{ name: "text", type: "string", required: true }],
+    execute: args => {
+      const { text } = z.strictObject({ text: z.string().max(500) }).parse(args);
+      setSearch(text);
+      return { search: text };
+    },
+  }, {
+    id: "artifacts.select", label: "Open a listed artifact", kind: "command", requiresArgs: true,
+    description: "Open one current result by its artifacts.list ID. This can load data using your connections.",
+    effects: { data: "read", ui: "navigate", external: true }, sideEffect: "external",
+    args: [{ name: "id", type: "string", required: true }],
+    execute: args => {
+      const { id } = z.strictObject({ id: z.string().min(1).max(256) }).parse(args);
+      const row = groups.flatMap(group => group.rows).find(row => row.id === id);
+      if (!row) throw new Error("This artifact is no longer listed. Check artifacts.list.");
+      choose(row);
+      return { id: row.id, title: row.title };
+    },
+  }] : []);
   const controls = <Button size="sm" disabled={create.isPending || !built.identityVerified} onClick={() => create.mutate()}><Plus className="size-4" />New artifact</Button>;
   const loading = built.identityVerified && built.query.isPending;
   const matching = groups.some((group) => group.rows.length > 0);
@@ -112,15 +167,24 @@ export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTar
     {placement.isError ? <p role="alert" className="mb-4 text-sm text-destructive">Could not update this pin. Try again.</p> : null}
     {local.failed ? <p role="alert" className="mx-5 text-sm text-destructive">Couldn’t read trackers saved on this device.</p> : null}
     <div className="flex min-h-0 min-w-0 flex-1">
-      <section aria-label="Artifacts" className={`w-full min-w-0 shrink-0 overflow-y-auto p-5 md:w-80 md:border-r ${selected && detailVisible ? "hidden md:block" : ""}`}>
-        <Input ref={searchInput} aria-label="Search artifacts" placeholder="Search artifacts" value={search} onChange={(event) => setSearch(event.target.value)} className="mb-5" />
-        {loading && !rows.length ? <div role="status" aria-label="Loading artifacts" className="space-y-3"><Skeleton className="h-4 w-20" />{[0, 1, 2].map((item) => <Skeleton key={item} className="h-11 w-full" />)}</div> : null}
+      <section aria-label="Artifacts" data-artifacts-layout={artifactLayout} className={`w-full min-w-0 shrink-0 overflow-y-auto p-5 md:w-80 md:border-r ${selected && detailVisible ? "hidden md:block" : ""}`}>
+        <ModuleSlot target="artifacts.search" surface="artifacts" active={active}>
+          <Input ref={searchInput} aria-label="Search artifacts" placeholder={searchHint ?? "Search artifacts"} value={search} onChange={(event) => setSearch(event.target.value)} className="mb-5" />
+        </ModuleSlot>
+        {showLayoutControls ? <div className="mb-3 flex flex-wrap items-center gap-2 empty:hidden"><ModuleControls surface="artifacts" /></div> : null}
+        {loading && !rows.length ? <div role="status" aria-label="Loading artifacts" className="space-y-3">
+          <Skeleton className="h-4 w-20" />
+          {grid ? <div className="grid grid-cols-2 gap-2">{[0, 1, 2].map((item) => <Skeleton key={item} className="h-16 w-full" />)}</div>
+            : [0, 1, 2].map((item) => <Skeleton key={item} className="h-11 w-full" />)}
+        </div> : null}
         {groups.map((group) => group.rows.length ? <section key={group.title} aria-label={group.title} className="mb-6">
           <h2 className="mb-2 text-xs font-medium text-muted-foreground">{group.title}</h2>
-          <ul className="divide-y divide-border border-y border-border">
-            {group.rows.map((row) => <li key={row.id}>
-              <Button variant="ghost" aria-label={`Open ${row.title}`} aria-current={selected?.id === row.id ? "true" : undefined} onClick={() => choose(row)} className={`h-11 w-full justify-start gap-3 rounded-none px-3 text-left font-normal ${selected?.id === row.id ? "bg-muted" : ""}`}>
-                <Blocks aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" /><span className="min-w-0 flex-1 truncate">{row.title}</span><ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+          <ul className={grid ? "grid grid-cols-2 gap-2" : "divide-y divide-border border-y border-border"}>
+            {group.rows.map((row) => <li key={row.id} className={grid ? "min-w-0" : undefined}>
+              <Button variant="ghost" aria-label={`Open ${row.title}`} aria-current={selected?.id === row.id ? "true" : undefined} onClick={() => choose(row)} className={`w-full px-3 text-left font-normal ${grid ? "h-16 flex-col items-start justify-center gap-1 border border-border" : "h-11 justify-start gap-3 rounded-none"} ${selected?.id === row.id ? "bg-muted" : ""}`}>
+                <Blocks aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                <span className={grid ? "w-full truncate" : "min-w-0 flex-1 truncate"} title={grid ? row.title : undefined}>{row.title}</span>
+                {!grid ? <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" /> : null}
               </Button>
             </li>)}
           </ul>

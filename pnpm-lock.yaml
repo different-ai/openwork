@@ -193,6 +193,9 @@ importers:
       '@openwork/browser-tabs':
         specifier: workspace:*
         version: link:../../packages/browser-tabs
+      '@openwork/codemode':
+        specifier: workspace:*
+        version: link:../../packages/codemode
       '@openwork/computers':
         specifier: workspace:*
         version: link:../../packages/computers
@@ -1276,6 +1279,9 @@ importers:
         specifier: catalog:react18
         version: 18.2.0(react@18.2.0)
     devDependencies:
+      '@openwork/cli':
+        specifier: workspace:*
+        version: link:../../../packages/cli
       '@types/node':
         specifier: 20.12.12
         version: 20.12.12
@@ -1857,6 +1863,10 @@ importers:
         version: 5.9.3
 
   packages/cli:
+    dependencies:
+      '@openwork/types':
+        specifier: workspace:*
+        version: link:../types
     devDependencies:
       '@types/node':
         specifier: ^24.0.0

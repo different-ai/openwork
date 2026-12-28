@@ -1,0 +1,66 @@
+import { execFile } from "node:child_process";
+import { join } from "node:path";
+import { browserScript } from "@openwork/cdp";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import type { Seed } from "@openwork/env";
+import { configureProvider } from "./chat.ts";
+import { isRecord } from "./library.ts";
+
+export async function localModulePreview(seed: Seed) {
+  const token = crypto.randomUUID();
+  const host = crypto.randomUUID();
+  const workspacePath = seed.tmpPath("local-preview");
+  const app = await seed.appWeb({
+    name: "local-module-preview", workspacePath, engine: "v2", headless: true, mouse: true,
+    env: { OPENWORK_TOKEN: token, VITE_OPENWORK_MODULES_DEV: "1", OPENWORK_HOST_TOKEN: host, VITE_OPENWORK_HOST_TOKEN: host },
+    mocks: { agent: seed.mock({ isolatedProcessEnv: true, agentWorkloads: [{
+      promptMarker: "Review these notes", latestUserTurn: true, finalReply: "The notes are ready for review.", steps: [],
+    }] }) },
+  });
+  const workspace = await seed.workspace(app, workspacePath);
+  const secondPath = join(workspacePath, "second-workspace");
+  const provider = app.mocks.agent;
+  if (!provider) throw new Error("Missing local fixture model");
+  await configureProvider(seed, app, workspace.workspaceId, "local", "notes", {
+    enabled_providers: ["local"], model: "local/notes",
+    provider: { local: {
+      npm: "@ai-sdk/openai-compatible", name: "Local fixture", options: { baseURL: `${provider.url}/v1`, apiKey: "local-fixture" },
+      models: { notes: { name: "Notes fixture model" } },
+    } },
+  }, "v2");
+  return {
+    app, secondPath, workspaceId: workspace.workspaceId,
+    selection: () => seed.evalIn(app, browserScript(() => ({
+      id: window.__openwork?.slice("route")?.selectedWorkspaceId,
+      lifetime: performance.timeOrigin,
+    }), [])),
+    async catalog() {
+      const response = await fetch(`${app.openworkUrl}/experimental/ui-control/request`, {
+        method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ kind: "context" }),
+      });
+      const reply: unknown = await response.json();
+      if (!response.ok || !isRecord(reply) || !isRecord(reply.context) || !Array.isArray(reply.context.availableAffordances)) {
+        throw new Error("Could not read the app’s action catalog.");
+      }
+      return reply.context.availableAffordances.filter(isRecord);
+    },
+    async propose() {
+      const { stdout } = await promisify(execFile)(process.execPath, [
+        fileURLToPath(new URL("../../packages/cli/bin/openwork.mjs", import.meta.url)),
+        "dev", fileURLToPath(new URL("../../examples/modules/local-notes", import.meta.url)), "--preview", "--once", "--json",
+      ], { env: { OPENWORK_SERVER_URL: app.openworkUrl, OPENWORK_SERVER_TOKEN: token } });
+      return JSON.parse(stdout);
+    },
+    async inspect() {
+      const response = await fetch(`${app.openworkUrl}/experimental/ui-control/request`, {
+        method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ kind: "query", input: { id: "modules.inspect" } }),
+      });
+      const reply: unknown = await response.json();
+      if (!response.ok || !isRecord(reply) || !reply.ok) throw new Error("Could not inspect the local module catalog.");
+      return reply.result;
+    },
+  };
+}

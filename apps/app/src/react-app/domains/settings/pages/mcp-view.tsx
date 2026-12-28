@@ -82,6 +82,7 @@ import { isDesktopRuntime, isWindowsPlatform } from "../../../../app/utils";
 import { t } from "../../../../i18n";
 import { Button } from "@/components/ui/button";
 import { CloudSignInBanner } from "@/react-app/domains/cloud/cloud-sign-in-banner";
+import { ModuleLibrary } from "@/react-app/kernel/modules/library";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ConfirmModal } from "../../../design-system/modals/confirm-modal";
@@ -2360,6 +2361,9 @@ export function McpView(props: McpViewProps) {
         </div>
       ) : null}
 
+      {!discovering && filter === "all" && !onlyNeedsSignIn && !search.trim() ? (
+        <ModuleLibrary key={JSON.stringify([cloudSession.baseUrl, activeOrganizationId, identity?.principalId])} />
+      ) : null}
       {discovering ? renderCatalog() : inventory}
 
       {!discovering && filter === "plugin" && props.pluginsContent ? <div className="mt-6">{props.pluginsContent}</div> : null}

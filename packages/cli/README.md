@@ -749,6 +749,25 @@ with the other commands. Never give the token to a job a pull request can change
 The file format, areas and rules are described in
 [Export and import organization configuration](../docs/self-host/export-import-configuration.mdx).
 
+## OpenWork modules
+
+Start with an `openwork.json` module directory. `dev` watches for changes; `--once` validates a single revision. A client-only preview asks for review in the local OpenWork window. A sync writes to the selected organization. Choose one of `--preview` and `--sync`.
+
+```sh
+openwork dev ./my-module --once --json
+openwork dev ./my-module --preview
+openwork dev ./my-module --sync --org my-test-org
+openwork publish ./my-module --dry-run
+openwork publish ./my-module --org my-test-org
+openwork modules list
+openwork modules show my-module
+openwork modules source my-module --json
+openwork modules run my-module my-action "Text for the action"
+openwork modules remove my-module
+```
+
+Publishing, reading full source and removing a module require an owner or administrator with Manage Agent Permissions. Hosted actions run with the calling member's own access. See the [module guide](../../docs/features/openwork-modules/README.md) for the preview environment, permissions and hosting options.
+
 ## Development
 
 Node runs the TypeScript sources directly, so there is no build step.
