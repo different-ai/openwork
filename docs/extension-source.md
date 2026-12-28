@@ -14,7 +14,7 @@ Review it as application code before building or starting a development server.
 | --- | --- | --- |
 | Server | `apps/server/src/mods` | `server.extensionAction`, `extensions.call`, `attachments.add`, `workspace.request`, `server.request`, `server.approval`, `computer.executor`, `sandbox.provider`, `session.harness`, `models.image` |
 | Desktop | `apps/app/src/react-app/kernel/mods` | `desktop.view`, `desktop.dictation`, `desktop.command`, `desktop.permission` |
-| Gateway | `ee/apps/gateway/src/mods` | `gateway.admission`, `gateway.translator`, `gateway.price`, `gateway.chatCodec`, `gateway.transcription` |
+| Gateway | `ee/apps/gateway/src/mods` | `gateway.admission`, `gateway.managedAdmission`, `gateway.translator`, `gateway.price`, `gateway.chatCodec`, `gateway.transcription` |
 | Den API | `ee/apps/den-api/src/mods` | `tool.permission` |
 
 Use `pnpm extensions points` for the types and examples in this checkout.
@@ -216,7 +216,8 @@ selection the desktop uses system dictation.
 For [Gateway translators](../ee/apps/gateway/README.md#provider-translators),
 use the saved provider ID. Use `gateway.admission` for restrictions on
 authenticated provider requests, including native calls and output limit
-retries. Anonymous and managed-model routes have different admission paths.
+retries. Use [`gateway.managedAdmission`](../ee/apps/gateway/README.md#restrict-managed-chat)
+for OpenWork Models chat. Free and anonymous routes are separate.
 Den applies `tool.permission` to calls through its tool dispatcher.
 
 The server source entry exports [action MCP registration](extension-action-mcp.md)

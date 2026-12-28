@@ -16,10 +16,27 @@ export type GatewayAdmissionFacts = Readonly<{
 
 export type GatewayAdmissionPolicy = ExtensionPolicy<GatewayAdmissionFacts>
 
+export type ManagedAdmissionFacts = Readonly<{
+  organizationId: string
+  orgMembershipId: string
+  modelId: string
+  upstreamModel: string
+  stream: boolean
+}>
+export type ManagedAdmissionPolicy = ExtensionPolicy<ManagedAdmissionFacts>
+
 export function createGatewayAdmission(policies: readonly GatewayAdmissionPolicy[] = []) {
+  return createAdmission("gateway.admission", policies)
+}
+
+export function createManagedAdmission(policies: readonly ManagedAdmissionPolicy[]) {
+  return createAdmission("gateway.managedAdmission", policies)
+}
+
+function createAdmission<T extends object>(id: string, policies: readonly ExtensionPolicy<T>[]) {
   if (policies.length === 0) return
-  const policy = createExtensionPolicy<GatewayAdmissionFacts>({ id: "gateway.admission", kind: "policy", version: 1 }, policies)
-  return async (facts: GatewayAdmissionFacts, signal: AbortSignal) => {
+  const policy = createExtensionPolicy<T>({ id, kind: "policy", version: 1 }, policies)
+  return async (facts: T, signal: AbortSignal) => {
     const decision = await policy.decide(facts, signal)
     if (decision === "pass") return null
     return decision === "ask"

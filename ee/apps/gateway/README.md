@@ -254,6 +254,39 @@ See [`docs/features/bedrock-guardrails/README.md`](../../../docs/features/bedroc
 for the source audit, manual AWS validation runbook and evidence requirements.
 Mocked tests do not establish live AWS enforcement.
 
+## Restrict managed chat
+
+OpenWork Models chat uses inference keys, not provider grants. To limit
+these calls, put this file in `src/mods` and include it in `installed.ts`
+as described in the [source guide](../../../docs/extension-source.md).
+
+```ts
+import { defineExtension } from "./kit.js"
+
+export default defineExtension({
+  id: "managed-catalog", version: 1,
+  contributes: {
+    "gateway.managedAdmission": [{
+      version: 1, id: "selected-model",
+      evaluate: ({ modelId }) => modelId === "z-ai/glm-5.2" ? "pass" : "deny",
+    }],
+  },
+})
+```
+
+Rules see `organizationId`, `orgMembershipId`, the canonical alias `modelId`,
+`upstreamModel` and `stream`. They receive no prompt, headers or keys. They
+run before the allowance and credential lookups and again before dispatch.
+Keep them free of side effects. After a pass, the host checks the caller on
+the primary database and reapplies the funded access guard. Existing
+organization and spending restrictions still apply. `ask` has no approval
+channel here and blocks the call. A failed rule also blocks the call.
+
+This covers managed `POST /api/v1/chat/completions`, including streams.
+Listing models, OpenWork Free, provider tests and anonymous routes are
+separate. For requests with Gateway keys use `gateway.admission`. To apply
+the same model restriction to both paths, register a rule on each.
+
 ## Stable Contracts
 
 The service rename keeps deployment and Models contracts stable. The Gateway

@@ -1,5 +1,5 @@
 import { createExtensionKit } from "@openwork/types/extension-points"
-import type { GatewayAdmissionPolicy } from "../admission.js"
+import type { GatewayAdmissionPolicy, ManagedAdmissionPolicy } from "../admission.js"
 import type { GatewayTranslatorBindingV1 } from "../auto-router/handler.js"
 import type { GatewayPriceBinding } from "../price-bindings.js"
 import type { GatewayChatCodec } from "../chat-codecs.js"
@@ -7,12 +7,14 @@ import type { GatewayTranscription } from "../transcription.js"
 
 export const { defineExtension, compose } = createExtensionKit<{
   "gateway.admission": GatewayAdmissionPolicy
+  "gateway.managedAdmission": ManagedAdmissionPolicy
   "gateway.translator": GatewayTranslatorBindingV1
   "gateway.price": GatewayPriceBinding
   "gateway.chatCodec": GatewayChatCodec
   "gateway.transcription": GatewayTranscription
 }>({
   "gateway.admission": "policy",
+  "gateway.managedAdmission": "policy",
   "gateway.translator": "provider",
   "gateway.price": "provider",
   "gateway.chatCodec": "provider",
