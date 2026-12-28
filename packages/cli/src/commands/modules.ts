@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
-import { moduleRun, moduleSet, moduleView, type ModuleChange, type ModuleManifest } from "#module-schema"
+import { mkdirSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { moduleRun, moduleSet, moduleView, voiceUpstream, composerSources, reviewVoiceUpdate, moduleManifest, type ModuleChange, type ModuleManifest } from "#module-schema"
 import { api, ApiError } from "../api.ts"
 import type { Session } from "../config.ts"
 import { confirmDestructive, myOrganizations, noArgs, oneArg, openSession, type Context } from "../context.ts"
 import { CliError } from "../io.ts"
 import { field } from "../json.ts"
-import { packageModule } from "../module-source.ts"
+import { moduleReader, packageModule } from "../module-source.ts"
 import { emit, table } from "../output.ts"
 
 const PATH = "/v1/org/modules"
@@ -229,6 +231,48 @@ export async function remove(context: Context): Promise<void> {
   await confirmDestructive(context, `Remove ${moduleId} from ${session.orgId} at revision ${expectedRevision}?`)
   const revision = await writeChange(context, session, change)
   emit(context.io, context.json, { moduleId, revision }, `Removed ${moduleId} from ${session.orgId} at revision ${revision}.`)
+}
+
+export async function fork(context: Context): Promise<void> {
+  const [target, directory, ...extra] = context.args
+  if (target !== "composer.button.voice" || !directory || extra.length) {
+    throw new CliError("usage", "Usage: openwork modules fork composer.button.voice <new-dir> [--dry-run]")
+  }
+  const unit = voiceUpstream.parse({ target, ...composerSources()[target] })
+  const manifest = moduleManifest.parse({
+    id: "my-microphone", name: "My microphone", version: "1.0.0", reason: "Customize the dictation button in this composer.",
+    permissions: ["composer.style"], actions: [], modifications: { [target]: unit.source },
+  })
+  if (!context.flags.dryRun) {
+    try {
+      mkdirSync(directory, { mode: 0o700 })
+      for (const [name, value] of [["upstream.json", unit], ["openwork.json", manifest]] as const) {
+        writeFileSync(join(directory, name), pretty(value) + "\n", { flag: "wx", mode: 0o600 })
+      }
+    } catch {
+      throw new CliError("local_export", "Choose a new directory under a writable parent. Existing files are never overwritten.")
+    }
+  }
+  const result = { directory, upstream: unit, manifest, dryRun: context.flags.dryRun }
+  emit(context.io, context.json, result, context.flags.dryRun ? pretty(result) :
+    "Edit openwork.json in " + directory + ". Keep upstream.json for comparison after updating OpenWork.")
+}
+
+export async function diff(context: Context): Promise<void> {
+  const directory = oneArg(context, "module directory")
+  const manifest = packageModule(directory)
+  const edited = manifest.modifications?.["composer.button.voice"]
+  if (!edited) throw new CliError("invalid_module_source", "This module has no editable microphone.")
+  const raw = moduleReader(directory)("upstream.json")
+  try {
+    const base = voiceUpstream.parse(JSON.parse(raw))
+    const upstream = composerSources()[base.target]
+    const update = reviewVoiceUpdate(base, edited, upstream)
+    const report = { target: base.target, base, local: edited, upstream, changes: update.changes, proposed: update.source }
+    emit(context.io, context.json, report, pretty(report))
+  } catch {
+    throw new CliError("invalid_module_source", "Check the saved upstream revision and its dependencies before comparing.")
+  }
 }
 
 export async function source(context: Context): Promise<void> {

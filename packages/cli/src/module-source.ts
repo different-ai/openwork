@@ -22,7 +22,7 @@ function sourcePath(value: string): string[] {
   return parts
 }
 
-export function packageModule(directory: string): ModuleManifest {
+export function moduleReader(directory: string) {
   const selected = resolve(directory)
   let root: string
   let rootStats: Stats
@@ -87,6 +87,11 @@ export function packageModule(directory: string): ModuleManifest {
     }
   }
 
+  return read
+}
+
+export function packageModule(directory: string): ModuleManifest {
+  const read = moduleReader(directory)
   const text = read("openwork.json")
   let source: unknown
   try {

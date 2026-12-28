@@ -389,6 +389,13 @@ export function clientModuleSchema() {
 export type ComposerView = z.infer<typeof composerView>
 export type VoiceSource = z.infer<typeof voiceSource>
 
+export const voiceUpstream = z.strictObject({
+  target: z.literal("composer.button.voice"),
+  version: z.int().positive(),
+  dependencies: z.tuple([z.literal("dictation.toggle")]),
+  source: voiceSource,
+})
+
 export function composerSources() {
   return {
     "composer.button.voice": {

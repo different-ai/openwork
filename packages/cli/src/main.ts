@@ -239,6 +239,8 @@ const COMMANDS: Record<string, Record<string, Command>> = {
   modules: {
     list: { usage: "modules list", summary: "List installed modules", run: async (context) => (await import("./commands/modules.ts")).list(context) },
     show: { usage: "modules show <id>", summary: "Show an installed module's member-visible manifest", run: async (context) => (await import("./commands/modules.ts")).show(context) },
+    fork: { usage: "modules fork composer.button.voice <new-dir> [--dry-run]", summary: "Export the editable voice button and its upstream revision locally", run: async (context) => (await import("./commands/modules.ts")).fork(context) },
+    diff: { usage: "modules diff <dir>", summary: "Compare a local button with this version of OpenWork", run: async (context) => (await import("./commands/modules.ts")).diff(context) },
     source: { usage: "modules source <id>", summary: "Read a complete editable module manifest as a publisher", run: async (context) => (await import("./commands/modules.ts")).source(context) },
     remove: { usage: "modules remove <id> [--dry-run] [--force]", summary: "Remove an installed module", run: async (context) => (await import("./commands/modules.ts")).remove(context) },
     run: { usage: "modules run <id> <action> [text] [--dry-run]", summary: "Run an installed module action with your own permissions", run: async (context) => (await import("./commands/modules.ts")).run(context) },
