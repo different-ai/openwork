@@ -28,7 +28,7 @@ const owner = { organizationId, memberId: createDenTypeId("member"), userId: cre
 const colleague = { organizationId, memberId: createDenTypeId("member"), userId: createDenTypeId("user") }
 const elsewhere = { ...owner, organizationId: createDenTypeId("organization"), memberId: createDenTypeId("member") }
 const runner = { ...owner, runnerId: "test-installation" }
-const desktop = { id: createDenTypeId("remoteDevice"), label: "My desktop", platform: "linux" as const, lastSeenAt: null }
+const desktop = { id: createDenTypeId("remoteDevice"), label: "My desktop", platform: "linux" as const }
 const silent = { ...desktop, id: createDenTypeId("remoteDevice"), label: "Inactive desktop" }
 const shared = { ...desktop, id: createDenTypeId("remoteDevice"), label: "Shared computer" }
 const source = { ...desktop, id: createDenTypeId("remoteDevice"), label: "Chat source" }
@@ -164,6 +164,7 @@ function setup() {
       const scope = ownedByMember.get(actor.memberId)
       if (!connected || scope?.organizationId !== actor.organizationId) return []
       return scope.devices.filter(({ id }) => !disconnectedDevices.has(id) && (ids === undefined || ids.includes(id)))
+        .map(device => ({ ...device, lastSeenAt: null }))
     },
     store: {
       async read(key) {
