@@ -1,5 +1,33 @@
 # Extension actions over MCP
 
+## Connect an agent over stdio
+
+Use a trusted OpenWork source checkout with its dependencies installed.
+Set the agent's working directory to `apps/server`. Supply the caller's
+ordinary client bearer credential through the launcher's secret environment
+as `OPENWORK_EXTENSION_CLIENT_TOKEN`. Keep it out of command arguments,
+source and chat. Start a separate process per caller.
+
+```sh
+node --conditions=development --import tsx scripts/extension-actions-mcp.ts \
+  http://127.0.0.1:8787 \
+  '[{"extensionId":"reading-time","action":"estimate","argumentKeys":["text"]}]'
+```
+
+Use the actual server origin and installed actions. For a remote server
+use HTTPS. Only numeric loopback addresses `127.0.0.1` and `[::1]` allow
+plain HTTP. Redirects are refused. The origin and action list come from
+the operator; the tools cannot change them. A missing selection grants
+nothing. The agent cannot install source or answer approval prompts here.
+
+Ask the agent to list available extension actions, then call the selected
+one. The adapter fetches a fresh catalog on discovery and the server checks
+access on each invocation. The raw catalog is limited to 1 MiB, an action
+response to 64 KiB, and each request to 60 seconds. A cancellation or
+timeout can interrupt delivery after work has started.
+
+## Embed in an SDK server
+
 Register once per caller, before connecting an SDK `Server`. The adapter claims
 `tools/list` and `tools/call` and refuses to replace existing handlers. Only
 expose actions whose HTTP route enforces the required permissions and approvals.
