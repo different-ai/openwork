@@ -13,6 +13,7 @@ import { reports } from "./accounts/export.mjs"
 import { territory, territoryAssets } from "./territory.mjs"
 import { home } from "./home/operations.mjs"
 import { memory, memoryAssets } from "./memory/search.mjs"
+import { visits, deskAssets } from "./desk/visits.mjs"
 import { workspace } from "./workspace.mjs"
 import { forma } from "./sound/forma.mjs"
 import { daybook, soundAssets } from "./sound/notes.mjs"
@@ -27,11 +28,11 @@ import { renderAssets } from "./render/assets.mjs"
 
 export function catalog(rendering, speech = false) {
   const modules = [workspace, sessions, projects, player, inbox, screens, fleet, gateway, territory,
-    home, invoices, reports, memory, daybook, forma, ...(rendering ? [lighting, studio] : [])]
+    home, invoices, reports, memory, daybook, forma, visits, ...(rendering ? [lighting, studio] : [])]
   const all = [...publicNames(modules), recordingAPI.action]
   const assets = new Map()
   for (const provide of [launcherAssets, sessionAssets, projectAssets, screeningAssets, homeAssets,
-    accountAssets, territoryAssets, fleetAssets, memoryAssets, soundAssets, ...(rendering ? [renderAssets] : [])]) {
+    accountAssets, territoryAssets, fleetAssets, memoryAssets, soundAssets, deskAssets, ...(rendering ? [renderAssets] : [])]) {
     for (const [path, file] of provide()) {
       const existing = assets.get(path)
       if (existing && (!existing.body.equals(file.body) || file.type !== existing.type)) throw new Error("Duplicate view " + path)
@@ -40,6 +41,8 @@ export function catalog(rendering, speech = false) {
   }
   const view = (view, ...requires) => ({ view, requires: requires.map(name => name + "@1") })
   const views = [
+    view("frontdesk", "visits.welcome", "visits.arrive", "visits.sign"),
+    view("arrivals", "visits.queue", "visits.open", "visits.receive"),
     view("inbox", "sessions.inbox", "sessions.observe", "sessions.submit", "sessions.propose"),
     view("decisions", "sessions.pending", "sessions.answer"),
     view("board", "projects.open", "projects.edit"),
@@ -57,12 +60,14 @@ export function catalog(rendering, speech = false) {
     ...(rendering ? [view("lighting", "lighting.inspect", "lighting.compare", "lighting.apply"),
       view("studio", "studio.open", "studio.asset")] : []),
   ]
-  const blocked = new Set(["intake.catalog@1", "intake.index@1", "intake.pending@1", "intake.publish@1",
+  const visitor = ["visits.welcome@1", "visits.arrive@1", "visits.sign@1"]
+  const blocked = new Set([...visitor, "intake.catalog@1", "intake.index@1", "intake.pending@1", "intake.publish@1",
     "invoices.import@1", "projects.tested@1", recordingAPI.action, ...(speech ? [] : ["daybook.transcribe@1"])])
   const standard = all.filter(action => !blocked.has(action))
   const selected = names => all.filter(action => names.includes(action.split(".")[0]))
   const work = selected(["workspace", "player", "screens", "territory"])
   const roles = {
+    lobby: ["workspace.open@1", ...visitor],
     owner: standard,
     editor: standard.filter(action => !action.startsWith("lighting.") && !action.startsWith("studio.") && !action.startsWith("reports.") && !["memory.forget@1", "home.schedule@1", "home.cancel@1"].includes(action)),
     reviewer: [...work, "projects.open@1", "projects.approve@1", "intake.queue@1", "intake.accept@1",

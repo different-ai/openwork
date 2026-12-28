@@ -10,9 +10,15 @@ const recipe = z.strictObject({
 const binding = ctx => fingerprint([ctx.identity.actor, ctx.identity.app])
 const catalog = ctx => z.array(placement).max(64).parse(ctx.rules.views ?? [])
 const permitted = (ctx, tool) => tool.requires.every(scope => ctx.can(scope))
+const station = ctx => ctx.rules.startup?.[ctx.identity.app]
 const resolve = ctx => {
   const row = ctx.get("preferences", binding(ctx))
   const available = catalog(ctx).filter(tool => permitted(ctx, tool))
+  const fixed = station(ctx)
+  if (fixed) {
+    const tools = available.filter(item => item.view === fixed)
+    return { revision: 0, start: tools[0]?.view ?? null, layout: "tiles", tools, available: tools, managed: true }
+  }
   const tools = row ? row.value.views.flatMap(view => available.filter(item => item.view === view)) : available
   const start = tools.some(item => item.view === row?.value.start) ? row.value.start : null
   return { revision: row?.revision ?? 0, start, layout: row?.value.layout ?? "tiles", tools, available }
@@ -29,6 +35,7 @@ function compatible(ctx, spec) {
 }
 function update(ctx, revision, layout, views, start) {
   person(ctx)
+  check(!station(ctx), "managed_device", "A manager sets up this device.")
   const preferences = ctx.put("preferences", binding(ctx), revision, { layout, views, start })
   return { revision: preferences.revision, ...preferences.value }
 }

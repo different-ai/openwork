@@ -1,5 +1,7 @@
 import { element, signIn, signOut, fail } from "/access.mjs"
 const labels = {
+  arrivals: ["Front desk", "Arrivals", "Review visitor requests and meet someone at the door."],
+  frontdesk: ["Welcome", "Front desk", "Return to check-in on this device."],
   inbox: ["Support", "Inbox", "Steer a live conversation or request a review."],
   decisions: ["Support", "Decisions", "Review pending batches on any device."],
   board: ["Projects", "Project board", "Move a task and see who edited it."],
@@ -25,7 +27,7 @@ let state, draft
 
 async function show(first = false) {
   state = await client.call("workspace.open@1")
-  const route = expected || state.start
+  const route = state.managed ? state.start : expected || state.start
   if (first && location.pathname === "/" && safe(route) && state.available.some(item => item.view === route)) {
     location.replace("/" + route)
     return
@@ -33,6 +35,8 @@ async function show(first = false) {
   $("login").hidden = true
   $("workspace").hidden = $("actor").hidden = $("logout").hidden = false
   $("actor").textContent = state.actor
+  $("tools").hidden = $("layout").hidden = Boolean(state.managed)
+  if (state.managed) $("settings").hidden = true
   $("layout").textContent = state.layout === "tiles" ? "List view" : "Grid view"
   $("apps").className = state.layout
   $("apps").replaceChildren()
@@ -47,7 +51,7 @@ async function show(first = false) {
     link.append(element("span", group, "eyebrow"), element("strong", title), element("span", body, "subtle"), element("span", "↗", "arrow"))
     $("apps").append(link)
   }
-  if (!$("apps").children.length) $("apps").append(element("p", "No tools are enabled for this account."))
+  if (!$("apps").children.length) $("apps").append(element("p", state.managed ? "The assigned app is unavailable. Sign out to switch accounts." : "No tools are enabled for this account."))
 }
 function attempt(action) {
   return async event => {

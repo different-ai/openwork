@@ -18,7 +18,7 @@ async function demo(t, rendering) {
 }
 
 const ready = {
-  inbox: "#messages article", decisions: "#workspace p", board: "#project h1", counter: "progress",
+  arrivals: "#queue p", inbox: "#messages article", decisions: "#workspace p", board: "#project h1", counter: "progress",
   territory: "#choices input", invoice: "#lines .item", memory: "#health", home: "#rooms button",
   fleet: "form button:enabled", transcript: "#segments button", slides: "#pair:enabled", review: ".review-list article",
   daybook: "#record", mixer: "#tracks .track", lighting: "#produce:enabled", studio: "#produce:enabled",
@@ -102,5 +102,56 @@ test("a reviewer sees only permitted actions and a presenter can pair a restrict
   assert.equal(await screen.locator("button,input,video[controls]").count(), 0)
   await page.getByText("Palette and transition").click()
   await screen.waitForFunction(() => !document.querySelector("video").paused)
+  assert.deepEqual(failures, [])
+})
+
+test("11 — the tablet starts in a restricted lobby, staff can open the exact receipt and sign-in remains recoverable", async t => {
+  const { server, failures } = await demo(t, false)
+  const browser = await browserFor(t)
+  const lobby = await open(browser, server.origin + "/", server.links.lobby)
+  await lobby.setViewportSize({ width: 840, height: 1024 })
+  await lobby.getByText("North Studio").waitFor()
+  const ask = lobby.getByRole("button", { name: "Ask", exact: true })
+  await ask.waitFor()
+  assert.equal(await lobby.getByRole("button").count(), 1)
+  assert.equal(await lobby.locator("aside,nav").count(), 0)
+  assert.equal(lobby.url(), server.origin + "/frontdesk")
+  await shot(lobby, "11-frontdesk")
+  const device = connect(server.origin, server.links.lobby)
+  for (const operation of ["workspace.start@1", "workspace.restore@1", "workspace.install@1", "visits.queue@1", "projects.open@1"]) {
+    await assert.rejects(device.call(operation, {}), { code: "missing_permission" })
+  }
+  const staff = await open(browser, server.origin + "/arrivals", server.links.editor)
+  await staff.getByText("No visitors yet.").waitFor()
+  await ask.click()
+  await lobby.getByText("Your visit is in the queue.").waitFor()
+  const agent = connect(server.origin, server.links.editor)
+  const [old] = await agent.call("visits.queue@1")
+  const canvas = lobby.locator("canvas")
+  const rect = await canvas.boundingBox()
+  await lobby.mouse.move(rect.x + 40, rect.y + 44)
+  await lobby.mouse.down()
+  await lobby.mouse.move(rect.x + 100, rect.y + 92, { steps: 12 })
+  await lobby.mouse.move(rect.x + 190, rect.y + 18, { steps: 18 })
+  await lobby.mouse.up()
+  await lobby.getByRole("button", { name: "Save mark" }).click()
+  await ask.waitFor()
+  await staff.getByText(/Mark saved/).click()
+  await staff.getByText(/Revision 2/).waitFor()
+  await shot(staff, "11-receipt")
+  const [item] = await agent.call("visits.queue@1")
+  assert.equal(item.signed, true)
+  assert.equal(item.drawing, undefined)
+  const pointer = { key: old.key, revision: old.revision }
+  await assert.rejects(agent.call("visits.open@1", pointer), { code: "changed" })
+  await assert.rejects(agent.call("visits.receive@1", pointer), { code: "changed" })
+  await assert.rejects(device.call("visits.open@1", { key: item.key, revision: 2 }), { code: "missing_permission" })
+  await staff.getByRole("button", { name: "Meet visitor" }).click()
+  await staff.getByText("Met by editor").waitFor()
+  await lobby.goto(server.origin + "/apps")
+  await lobby.getByRole("button", { name: "Sign out" }).waitFor()
+  assert.equal(await lobby.getByText("Customize").isVisible(), false)
+  await lobby.getByRole("button", { name: "Sign out" }).click()
+  await lobby.getByLabel("Access key").waitFor()
   assert.deepEqual(failures, [])
 })

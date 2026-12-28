@@ -32,6 +32,8 @@ const models = [
 ].map(model => ({ ...model, purpose: ["chat", "guide", "correct", "voice", "ocr", "embed"] }))
 const roomIds = rooms.map(room => room.id)
 const rules = {
+  startup: { kiosk: "frontdesk" },
+  desk: { devices: ["kiosk"], staff: ["owner", "editor"], brand: "North Studio", location: "Main entrance" },
   gateway: { privateOnly: true, preferEconomyAt: 2000, cap: 5000, routes: models },
   fleet: { actors: { owner: ["west"], editor: ["west"] }, budgetCents: 2000 },
   home: { owner: roomIds, editor: ["kitchen"], helper: ["living"], timer: roomIds },
@@ -52,13 +54,14 @@ export async function startWorkbench({ root, port = 0, rendering = false, speech
     host.policy("attachments", noAttachments)
     if (speech) bindSpeech(host, org, speech)
     const credentials = {}
-    for (const [actor, allowed] of Object.entries(roles)) {
-      const kind = actor === "helper" ? "agent" : actor === "timer" ? "service" : "person"
-      const app = kind === "person" ? actor === "reviewer" ? "phone" : "desk" : "worker"
+    const accounts = Object.entries(roles).map(([actor, allowed]) => {
+      const kind = actor === "helper" ? "agent" : ["timer", "lobby"].includes(actor) ? "service" : "person"
+      const app = actor === "lobby" ? "kiosk" : kind === "person" ? actor === "reviewer" ? "phone" : "desk" : "worker"
       host.account(org, actor, { member: kind === "person" ? actor : "owner", kind, allowed })
       host.install(org, app, { allowed: all })
-      credentials[actor] = host.issue({ org, actor, app, actions: allowed, ttl: 8 * 3600_000 })
-    }
+      return { org, actor, app, actions: allowed, ttl: 8 * 3600_000 }
+    })
+    for (const account of accounts) credentials[account.actor] = host.issue(account)
     host.account(org, "screen", { kind: "service", member: "owner", allowed: screenActions })
     bindScreen(host, org, "screen", "screen")
     host.bind(org, "territory", "route", route)
@@ -99,7 +102,7 @@ export async function startWorkbench({ root, port = 0, rendering = false, speech
     }
     cycle = next()
     stack.defer(async () => { stopped = true; clearTimeout(timer); await cycle })
-    const links = Object.fromEntries(["owner", "editor", "reviewer"].map(actor => [actor, credentials[actor]]))
+    const links = Object.fromEntries(["owner", "editor", "reviewer", "lobby"].map(actor => [actor, credentials[actor]]))
     const destinations = ["workbench", "inbox", "fleet", ...(rendering ? ["studio"] : [])].map(binding => ({
       binding, url: server.origin + "/" + (binding === "workbench" ? "" : binding),
     }))
