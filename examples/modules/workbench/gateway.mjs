@@ -65,7 +65,7 @@ function settle(ctx, operation, reply) {
 
 function model(mode) {
   const input = ["voice", "ocr"].includes(mode)
-    ? { media: z.string().regex(/^[A-Za-z0-9+/]+=*$/).max(300_000) }
+    ? { media: z.string().regex(/^[A-Za-z0-9+/]+=*$/).max(mode === "voice" ? 900_000 : 300_000) }
     : { text: z.string().min(1).max(16_384) }
   return provide("Use " + mode + " with member limits", input, async (ctx, source) => {
     const operation = fingerprint([ctx.identity, ctx.action, ctx.request])

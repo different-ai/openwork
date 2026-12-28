@@ -1,5 +1,5 @@
 // The browser owns the tracks. Release is synchronous, including during permission and worklet startup.
-export function capture() {
+export function capture(tap = "/tap.mjs") {
   let epoch = 0, active = null
   function stop() {
     ++epoch
@@ -30,7 +30,7 @@ export function capture() {
       if (!current()) { stream.getTracks().forEach(track => track.stop()); return }
       session.stream = stream
       stream.getTracks().forEach(track => track.addEventListener("ended", ended, { once: true }))
-      if (clock) await session.context.audioWorklet.addModule("/tap.mjs")
+      if (clock) await session.context.audioWorklet.addModule(tap)
       if (!current()) return
       session.finish = configure({ stream, context: session.context, current, ended })
       if (current()) return session

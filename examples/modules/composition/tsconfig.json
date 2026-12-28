@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "noEmit": true,
+    "skipLibCheck": true,
+    "jsx": "react-jsx",
+    "paths": {
+      "@openwork/ui/modules": ["../../../packages/ui/src/react/modules/index.ts"],
+      "react": ["../../../packages/ui/node_modules/@types/react"],
+      "react/*": ["../../../packages/ui/node_modules/@types/react/*"]
+    }
+  },
+  "include": ["**/*.ts", "**/*.tsx"]
+}

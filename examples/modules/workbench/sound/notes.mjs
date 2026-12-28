@@ -31,8 +31,12 @@ export const daybook = pack("daybook", {
 })
 
 export function bindSpeech(host, org, config) {
+  return host.bind(org, "daybook", "speech", localSpeech(config))
+}
+
+export function localSpeech(config) {
   const { port, token } = z.strictObject({ port: z.int().min(1024).max(65535), token: z.string().regex(/^[\w-]{32,256}$/) }).parse(config)
-  return host.bind(org, "daybook", "speech", async ({ clip }) => {
+  return async ({ clip }) => {
     const bytes = Buffer.from(clip, "base64")
     try {
       check(bytes.length > 40 && bytes.readUInt32BE(0) === 0x1a45dfa3, "invalid_clip")
@@ -45,12 +49,13 @@ export function bindSpeech(host, org, config) {
       check(!value.text.includes(token), "bad_transcript")
       return value
     } finally { bytes.fill(0) }
-  })
+  }
 }
 
 export function soundAssets() {
   return files({
-    "/daybook": "web/daybook.html", "/daybook.mjs": "web/daybook.mjs",
+    "/daybook": "web/daybook.html", "/daybook.mjs": "web/daybook.mjs", "/daybook-view.mjs": "web/daybook-view.mjs",
+    "/sound/input.mjs": "sound/input.mjs", "/sound/gesture.mjs": "sound/gesture.mjs",
     "/forma.mjs": "web/forma.mjs", "/viewers.mjs": "web/viewers.mjs",
     "/readers.mjs": "sound/readers.mjs", "/effects.mjs": "sound/effects.mjs", "/render-mix.mjs": "sound/render.mjs",
     "/mixer": "web/mixer.html", "/mixer.mjs": "web/mixer.mjs", "/sound.css": "web/sound.css",

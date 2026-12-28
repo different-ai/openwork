@@ -40,14 +40,15 @@ export function footControl(target, activate, delay = 120) {
   function cancel() { epoch++; clearTimeout(timer) }
   function stop() { armed = false; cancel() }
   const owner = target.ownerDocument
+  const root = target.getRootNode?.() ?? owner
   function key(event) {
     if (event.key === "Escape") { stop(); return }
-    if (!armed || event.key !== "F8" || event.repeat || event.isComposing || owner.activeElement !== target) return
+    if (!armed || event.key !== "F8" || event.repeat || event.isComposing || root.activeElement !== target) return
     event.preventDefault()
     cancel()
     const token = epoch
     timer = setTimeout(() => {
-      if (armed && epoch === token && target.isConnected && owner.activeElement === target && !target.disabled && !owner.hidden) activate()
+      if (armed && epoch === token && target.isConnected && root.activeElement === target && !target.disabled && !owner.hidden) activate()
     }, delay)
   }
   const lifetime = new AbortController()

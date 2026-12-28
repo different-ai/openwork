@@ -71,7 +71,10 @@ def serve():
 
     with ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("SPEECH_PORT", 0))), Handler) as server:
         print(json.dumps({"port": server.server_port}), flush=True)
-        server.serve_forever()
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
 
 
 if __name__ == "__main__":
