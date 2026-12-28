@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as preview from "../src/engine-v2-preview.js";
-import type { ConfirmServerRequest, ServerPermissionPolicies, ServerRequestFacts } from "../src/permission-policies.js";
+import type { ConfirmServerRequest, ServerManagementFacts, ServerPermissionPolicies, ServerRequestFacts } from "../src/permission-policies.js";
 import { serve } from "../src/serve-node.js";
 import { startServer } from "../src/server.js";
 import { TokenService } from "../src/tokens.js";
@@ -81,6 +81,125 @@ async function blocked(response: Response, code = "permission_denied", status = 
   expect(response.status).toBe(status);
   expect(await response.json()).toMatchObject({ code });
 }
+
+test("management rules protect configuration through host, workspace, legacy and both engine APIs without names or bodies", async () => {
+  const seen: ServerManagementFacts[] = [];
+  const { host, send, calls } = await fixture({
+    "server.management": [{ id: "locked", version: 1, evaluate(facts) {
+      expect(Object.isFrozen(facts)).toBe(true);
+      seen.push(facts);
+      return facts.access === "change" ? "deny" : "pass";
+    } }],
+  });
+  const body = JSON.stringify({ name: "private-name", value: "private-content", approved: true });
+  const cases: [string, string, string, boolean?][] = [
+    ["providers", "PATCH", "/runtime-config/providers", true],
+    ["providers", "POST", "/cloud-provider-sync/providers/private-id/oauth/start", true],
+    ["providers", "POST", `${workspace}/runtime-config/disabled-providers`],
+    ["providers", "PUT", `${workspace}/default-model`],
+    ["plugins", "POST", `${workspace}/plugins`],
+    ["plugins", "DELETE", `${workspace}/cloud-plugins/private-id`],
+    ["skills", "DELETE", `/w/ws_fixture${workspace}/skills/private-id`],
+    ["commands", "POST", `${workspace}/commands`],
+    ["mcp", "POST", `${workspace}/mcp/private-id/enabled`],
+    ["mcp", "DELETE", `${workspace}/mcp/private-id/auth`],
+    ["mcp", "POST", `${workspace}/mcp/openwork-cloud/reconcile`],
+    ["mcp", "GET", "/mcp/oauth/callback?code=private-code"],
+    ["configuration", "PATCH", `${workspace}/config`],
+    ["configuration", "POST", `${workspace}/opencode-config`],
+    ["configuration", "POST", `${workspace}/desktop-cloud-sync`],
+    ["imports", "POST", `${workspace}/opencode-import/connections`],
+    ["environment", "PUT", "/env", true],
+    ["permissions", "PUT", `${workspace}/permissions/mode`],
+    ["permissions", "PUT", `${workspace}/authorized-folders`],
+    ["permissions", "PUT", `${workspace}/sandbox-settings`],
+    ["tokens", "POST", "/tokens", true],
+    ["providers", "PUT", "/opencode/auth/private-id"],
+    ["providers", "POST", `${workspace}/opencode/provider/private-id/oauth/callback`],
+    ["connections", "POST", `${workspace}/opencode2/api/integration/private-id/connect/key`],
+    ["configuration", "PATCH", "/w/ws_fixture/opencode/global/config"],
+    ["configuration", "PATCH", `${workspace}/opencode2/api/config`],
+    ["mcp", "POST", "/opencode/mcp/private-id/connect"],
+    ["mcp", "DELETE", `${workspace}/opencode2/api/mcp/private-id`],
+    ["engine-other", "POST", `${workspace}/opencode2/api/private-endpoint`],
+    ["connections", "DELETE", `${workspace}/opencode2/api/integration/private-id/connections/private-account`],
+    ["mcp", "GET", "/opencode/mcp/private-id/auth/callback?code=private-code"],
+    ["skills", "POST", "/experimental/connect/skills/folder"],
+    ["configuration", "PUT", "/experimental/connect/state", true],
+    ["configuration", "POST", `${workspace}/engine/reload`],
+  ];
+  for (const [resource, method, path, local] of cases) {
+    const payload = method === "GET" ? undefined : body;
+    const response = local ? await host(path, method, payload) : await send(path, payload, method);
+    expect([path, response.status, seen.at(-1)?.resource]).toEqual([path, 403, resource]);
+    await blocked(response);
+  }
+  expect(seen).toHaveLength(cases.length);
+  expect(JSON.stringify(seen)).not.toContain("private");
+  expect(seen[0]).toMatchObject({ surface: "server", actor: "host", workspaceId: null, access: "change" });
+  expect(seen[6]).toMatchObject({ surface: "workspace", ...caller, access: "change" });
+  expect(seen[11]).toMatchObject({ actor: "unresolved", scope: null, access: "change" });
+  expect(calls).toEqual([]);
+  expect((await host("/env/status")).status).toBe(200);
+  expect(seen.at(-1)).toMatchObject({ resource: "environment", access: "read" });
+  expect((await send("/workspaces", undefined, "GET")).status).toBe(200);
+  expect((await send(v1, "{}")).status).toBe(200);
+  expect((await send(v2, "{}")).status).toBe(200);
+  expect(seen).toHaveLength(cases.length + 1);
+});
+
+test("a provider restriction preserves a saved default and cannot confer write access", async () => {
+  let access = true;
+  const { send, config } = await fixture({
+    "server.management": [{ id: "defaults", version: 1, evaluate: f =>
+      !access && f.resource === "providers" && f.access === "change" ? "deny" : "pass" }],
+  });
+  const target = `${workspace}/default-model`;
+  const model = { providerID: "fixture", modelID: "default" };
+  const set = (token?: string) => send(target, '{"model":null}', "PUT", token);
+  const read = async () => (await (await send(target, undefined, "GET")).json()).model;
+  expect((await send(target, JSON.stringify({ model }), "PUT")).status).toBe(200);
+  access = false;
+  await blocked(await set());
+  expect(await read()).toEqual(model);
+  access = true;
+  const viewer = await new TokenService(config).create("viewer");
+  await blocked(await set(viewer.token), "forbidden");
+  config.readOnly = true;
+  await blocked(await set(), "read_only");
+  expect(await read()).toEqual(model);
+  config.readOnly = false;
+  expect((await set()).status).toBe(200);
+  expect(await read()).toBeNull();
+});
+
+test("management and request rules share one trusted confirmation, recheck restrictions and never accept a caller answer", async () => {
+  let closed = false;
+  let stop = false;
+  let asks = 0;
+  const { send, calls } = await fixture({
+    "server.management": [{ id: "review", version: 1, evaluate: f => {
+      if (f.resource === "configuration") throw new Error("private failure");
+      return closed ? "deny" : "ask";
+    } }],
+    "server.request": [{ id: "review", version: 1, evaluate: () => stop ? "deny" : "ask" }],
+  }, async facts => {
+    asks++;
+    expect(facts).toMatchObject({ resource: "mcp", access: "change", route: "/*" });
+    if (asks === 2) closed = true;
+    return true;
+  });
+  const attempt = () => send("/opencode/mcp/private-name/connect", '{"approved":true}');
+  expect((await attempt()).status).toBe(200);
+  await blocked(await attempt());
+  closed = false;
+  await blocked(await send("/opencode/config", "{}", "PATCH"));
+  await blocked(await send("/mcp/oauth/callback?code=private", undefined, "GET"), "permission_required");
+  stop = true;
+  await blocked(await attempt());
+  expect(asks).toBe(2);
+  expect(calls.filter(c => c.path.endsWith("/connect"))).toHaveLength(1);
+});
 
 test("a restricted Environment panel can deny all seven host routes and leave workspace discovery available", async () => {
   const { host, send } = await fixture({

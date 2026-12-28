@@ -1,5 +1,6 @@
 import { createExtensionPolicy, dispatchExtensionAction, type ExtensionPolicy, type PolicyDecision } from "@openwork/types/extension-points";
 import { ApiError } from "./errors.js";
+import { managementAccess, type ManagementAccess } from "./management-access.js";
 import type { AuthMode, MatchedRoute, RequestContext } from "./routes/registry.js";
 import type { TokenService } from "./tokens.js";
 import type { Actor, ServerConfig, TokenScope } from "./types.js";
@@ -26,10 +27,12 @@ export type ServerRequestFacts = Readonly<{
   scope: TokenScope | null;
 }>;
 
-export type ConfirmServerRequest = (facts: ServerRequestFacts, signal: AbortSignal) => Promise<boolean>;
+export type ServerManagementFacts = ServerRequestFacts & ManagementAccess;
+export type ConfirmServerRequest = (facts: ServerRequestFacts & Partial<ManagementAccess>, signal: AbortSignal) => Promise<boolean>;
 
 export type ServerPermissionPolicies = {
   "server.request"?: readonly ExtensionPolicy<ServerRequestFacts>[];
+  "server.management"?: readonly ExtensionPolicy<ServerManagementFacts>[];
   "attachments.add"?: readonly ExtensionPolicy<PermissionFacts>[];
   "workspace.request"?: readonly ExtensionPolicy<RequestFacts>[];
 };
@@ -61,8 +64,11 @@ function hasInlineAttachment(body: unknown): boolean {
   return false;
 }
 
-function proxyRoute(path: string): string {
-  const route = decodeURIComponent(path).replace(/^\/opencode2?(?:\/api)?(?=\/|$)/, "").replace(/\/+$/, "");
+function enginePath(path: string): string {
+  return decodeURIComponent(path).replace(/\/+/g, "/").replace(/^\/opencode2?(?:\/api)?(?=\/|$)/, "").replace(/\/+$/, "");
+}
+
+function proxyRoute(route: string): string {
   if (route === "/session") return "/session";
   if (/^\/session\/[^/]+$/.test(route)) return "/session/:id";
   const operation = /^\/session\/[^/]+\/(message|prompt|prompt_async|command|generate|abort|interrupt|model|agent|permission)$/.exec(route);
@@ -76,6 +82,9 @@ export function createServerPermissions(
   const server = createExtensionPolicy<ServerRequestFacts>(
     { id: "server.request", version: 1, kind: "policy" }, policies["server.request"],
   );
+  const management = createExtensionPolicy<ServerManagementFacts>(
+    { id: "server.management", version: 1, kind: "policy" }, policies["server.management"],
+  );
   const attachments = createExtensionPolicy<PermissionFacts>(
     { id: "attachments.add", version: 1, kind: "policy" }, policies["attachments.add"],
   );
@@ -85,7 +94,8 @@ export function createServerPermissions(
   const checkAttachments = attachments.describe().keys.length > 0;
   const checkRequests = requests.describe().keys.length > 0;
   const checkServer = server.describe().keys.length > 0;
-  if (!checkServer && !checkAttachments && !checkRequests) return;
+  const checkManagement = management.describe().keys.length > 0;
+  if (!checkServer && !checkAttachments && !checkRequests && !checkManagement) return;
 
   function configuredId(id?: string) {
     const key = id?.trim();
@@ -99,13 +109,23 @@ export function createServerPermissions(
   async function admit(
     route: Pick<ServerRequestFacts, "method" | "surface" | "route" | "auth" | "workspaceId">,
     actor: Actor | undefined, signal: AbortSignal, recheck: () => Promise<void>,
+    engine?: string,
   ) {
+    const operation = checkManagement ? managementAccess(route.method, route.route, engine) : undefined;
+    if (!checkServer && !operation) return;
     const scope = actor?.scope;
     const hash = actor?.tokenHash;
     const result = await dispatchExtensionAction<ServerRequestFacts, void>({
-      decide: server.decide, confirm: actor && confirm ? async (facts, signal) => {
+      async decide(facts, signal) {
+        const request = await server.decide(facts, signal);
+        if (!operation || request === "deny") return request;
+        const setting = await management.decide({ ...facts, ...operation }, signal);
+        return setting === "pass" ? request : setting;
+      },
+      confirm: actor && confirm ? async (facts, signal) => {
         try {
-          if (await confirm(facts, signal) !== true || signal.aborted) return false;
+          const prompt = operation ? Object.freeze({ ...facts, ...operation }) : facts;
+          if (await confirm(prompt, signal) !== true || signal.aborted) return false;
           await recheck();
           return true;
         } catch { return false; }
@@ -141,7 +161,7 @@ export function createServerPermissions(
         }, signal));
       }
       if (workspace && checkRequests) await checkWorkspace();
-      if (checkServer) await admit({
+      if (checkServer || checkManagement) await admit({
         method: route.method, surface: workspace ? "workspace" : "server", route: template,
         auth: route.auth, workspaceId: id ?? null,
       }, actor, signal, checkWorkspace);
@@ -151,15 +171,16 @@ export function createServerPermissions(
       const caller = facts(actor, workspaceId);
       const attachment = checkAttachments && hasInlineAttachment(body);
       if (attachment) await assertAttachment(caller, request.signal);
-      if (checkRequests || checkServer) {
+      if (checkRequests || checkServer || checkManagement) {
         const method = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].includes(request.method) ? request.method : "OTHER";
         const surface = path.startsWith("/opencode2") ? "opencode2" : "opencode";
-        const route = proxyRoute(path);
+        const engine = enginePath(path);
+        const route = proxyRoute(engine);
         if (checkRequests) requirePass(await requests.decide({ ...caller, method, surface, route }, request.signal));
-        if (checkServer) await admit({ ...caller, method, surface, route, auth: "client" }, actor, request.signal, async () => {
+        if (checkServer || checkManagement) await admit({ ...caller, method, surface, route, auth: "client" }, actor, request.signal, async () => {
           if (attachment) await assertAttachment(caller, request.signal);
           if (checkRequests) requirePass(await requests.decide({ ...caller, method, surface, route }, request.signal));
-        });
+        }, engine);
       }
     },
   };

@@ -7,7 +7,7 @@ Review it as application code before building or starting a development server.
 
 | Host | Source folder | Accepted contributions |
 | --- | --- | --- |
-| Server | `apps/server/src/mods` | `server.extensionAction`, `extensions.call`, `attachments.add`, `workspace.request`, `server.request`, `computer.executor` |
+| Server | `apps/server/src/mods` | `server.extensionAction`, `extensions.call`, `attachments.add`, `workspace.request`, `server.request`, [`server.management`](extension-settings.md#keep-a-workstation-setup-fixed), `computer.executor` |
 | Desktop | `apps/app/src/react-app/kernel/mods` | `desktop.view`, `desktop.dictation`, [`desktop.settings`](extension-settings.md) |
 | Gateway | `ee/apps/gateway/src/mods` | `gateway.admission`, `gateway.translator` |
 | Den API | `ee/apps/den-api/src/mods` | `tool.permission` |

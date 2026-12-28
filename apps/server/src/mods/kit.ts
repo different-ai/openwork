@@ -14,6 +14,7 @@ export const { defineExtension, compose } = createExtensionKit<Points>({
   "server.extensionAction": "action",
   "extensions.call": "policy",
   "server.request": "policy",
+  "server.management": "policy",
   "attachments.add": "policy",
   "workspace.request": "policy",
   "computer.executor": "provider",

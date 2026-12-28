@@ -798,6 +798,7 @@ export async function startServer(
   const tokens = new TokenService(config);
   const permissions = createServerPermissions(config, tokens, installed.ids.length ? {
     "server.request": installed.get("server.request", options.permissionPolicies?.["server.request"]),
+    "server.management": installed.get("server.management", options.permissionPolicies?.["server.management"]),
     "attachments.add": installed.get("attachments.add", options.permissionPolicies?.["attachments.add"]),
     "workspace.request": installed.get("workspace.request", options.permissionPolicies?.["workspace.request"]),
   } : options.permissionPolicies, options.confirmServerRequest);
