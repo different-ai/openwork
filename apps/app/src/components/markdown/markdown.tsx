@@ -37,7 +37,7 @@ import {
   workspaceDocumentLinks,
   type MarkdownBlockHtml,
 } from "./markdown-primitive";
-import { LinkActionMenu, UnifiedLinkActionMenu, markdownFileActionTarget, type MarkdownFileMenuState } from "./link-action-menu";
+import { LinkActionMenu, markdownFileActionTarget, type MarkdownFileMenuState } from "./link-action-menu";
 import { decorateGitHubReferences } from "./github-references";
 import { useMermaidEnhancer } from "./mermaid";
 import { MermaidZoomPortals } from "./mermaid-zoom-viewport";
@@ -104,9 +104,7 @@ function occurrenceSelector(element: HTMLElement) {
   return "[data-openwork-link-href]";
 }
 
-type LinkMenuState =
-  | { kind: "legacy"; target: OpenTarget; anchor: HTMLElement }
-  | ({ kind: "unified"; id: number } & MarkdownFileMenuState);
+type LinkMenuState = { id: number } & MarkdownFileMenuState;
 
 type RenderedMarkdown =
   | { kind: "document"; html: string; source: string }
@@ -134,7 +132,7 @@ function MarkdownBlockInner({
   const localImageUrls = useRef(new Map<string, Promise<string | null>>());
   const codeCopyResetTimers = useRef(new Map<HTMLButtonElement, number>());
   const codeWrapStates = useMemo(() => new Map<number, boolean>(), [text]);
-  const { openTargets, sessionFileEvidence, onOpenTarget, client, workspaceId, workspaceRoot, sessionId, unifiedFileActionsEnabled, fileActionController } = useOpenTargets();
+  const { openTargets, sessionFileEvidence, onOpenTarget, client, workspaceId, workspaceRoot, sessionId, offersFileActions, fileActionController } = useOpenTargets();
   const mediaRenderer = useContext(MarkdownMediaContext);
   const collectMedia = mediaRenderer?.collect;
   const [media, setMedia] = useState(NO_MEDIA);
@@ -152,14 +150,10 @@ function MarkdownBlockInner({
   const [linkMenu, setLinkMenu] = useState<LinkMenuState | null>(null);
   useEffect(() => setLinkMenu(null), [client, workspaceId, workspaceRoot]);
   const nextMenuId = useRef(0);
-  const menuOwner = unifiedFileActionsEnabled ? JSON.stringify([workspaceId, workspaceRoot, sessionId, fileActionController?.runtime.runtimeKey]) : undefined;
-  if (linkMenu?.kind === "unified" && linkMenu.owner !== menuOwner) setLinkMenu(null);
+  const menuOwner = offersFileActions ? JSON.stringify([workspaceId, workspaceRoot, sessionId, fileActionController?.runtime.runtimeKey]) : undefined;
+  if (linkMenu && linkMenu.owner !== menuOwner) setLinkMenu(null);
   const openLinkMenu = useCallback((target: OpenTarget, element: HTMLElement, reference?: string) => {
-    if (target.kind !== "file") return;
-    if (menuOwner === undefined) {
-      setLinkMenu({ kind: "legacy", target, anchor: element });
-      return;
-    }
+    if (target.kind !== "file" || menuOwner === undefined) return;
     const normalized = markdownFileActionTarget(fileActionController, target, reference);
     if (normalized.kind === "unsupported") return;
     const id = ++nextMenuId.current;
@@ -174,9 +168,9 @@ function MarkdownBlockInner({
     const resolution = normalized.kind === "reference"
       ? fileActionController?.resolveReference(normalized).catch(() => normalized)
       : undefined;
-    setLinkMenu({ kind: "unified", id, target: normalized, anchor, restoreFocus, resolution, owner: menuOwner });
+    setLinkMenu({ id, target: normalized, anchor, restoreFocus, resolution, owner: menuOwner });
     if (resolution) void resolution.then((resolved) => {
-      if (resolved !== normalized) setLinkMenu((current) => current?.kind === "unified" && current.id === id ? { ...current, target: resolved } : current);
+      if (resolved !== normalized) setLinkMenu((current) => current?.id === id ? { ...current, target: resolved } : current);
     });
   }, [fileActionController, menuOwner]);
   const [imagePreview, setImagePreview] = useState<{ items: MediaViewerItem[]; index: number } | null>(null);
@@ -186,8 +180,8 @@ function MarkdownBlockInner({
   const untrusted = useUntrustedMarkdown();
   const officeVisualReview = useOfficeVisualReview();
   const presentFileLists = useFileListPresenter();
-  const presentation = untrusted ? (unifiedFileActionsEnabled ? "remote-file-actions" : "remote")
-    : !unifiedFileActionsEnabled ? "chat" : fileActionController ? "chat-file-actions" : "chat-clientless-file-actions";
+  const presentation = untrusted ? (offersFileActions ? "remote-file-actions" : "remote")
+    : !offersFileActions ? "chat" : fileActionController ? "chat-file-actions" : "chat-clientless-file-actions";
   const runCommand = onRunCommand && !untrusted && !streaming ? onRunCommand : null;
   const resolveReference = sessionReferences && !untrusted ? references?.resolve : undefined;
   const streamingRenderer = useMemo(() => createStreamingMarkdownRenderer(presentation, resolveReference), [presentation, resolveReference]);
@@ -258,8 +252,7 @@ function MarkdownBlockInner({
   const rendered = useSelectionStableValue(rootRef, candidate);
   const renderedSource = onRenderedMarkdown ? rendered.source : null;
   const documentSource = officeVisualReview && finalAssistantReply && !streaming && !untrusted && rendered.kind === "document" ? rendered : null;
-  const documentController = unifiedFileActionsEnabled ? fileActionController : undefined;
-  const canOpenDocument = Boolean(documentController || onOpenTarget);
+  const canOpenDocument = Boolean(fileActionController || onOpenTarget);
   const [documentCards, setDocumentCards] = useState<DocumentCard[]>([]);
   const documentText = documentSource?.source;
   const documentHtml = documentSource?.html;
@@ -566,7 +559,7 @@ function MarkdownBlockInner({
         const href = occurrenceHref(inlineCodePath);
         const decode = inlineCodePath.dataset.openworkPathDecode === "true";
         const target = targetAt(href, inlineCodePath, decode);
-        if (target && unifiedFileActionsEnabled && !fileActionController) openLinkMenu(target, inlineCodePath, openTargetFromLocalPath(href, { decode })?.value);
+        if (target && offersFileActions && !fileActionController) openLinkMenu(target, inlineCodePath, openTargetFromLocalPath(href, { decode })?.value);
         else if (target) onOpenTarget?.(target);
         return;
       }
@@ -602,7 +595,7 @@ function MarkdownBlockInner({
         const href = link.dataset.openworkLinkHref ?? link.getAttribute("href") ?? "";
         const target = targetAt(href, link);
 
-        if (target?.kind === "file" && unifiedFileActionsEnabled && !fileActionController) {
+        if (target?.kind === "file" && offersFileActions && !fileActionController) {
           event.preventDefault();
           event.stopPropagation();
           openLinkMenu(target, link, openTargetFromLocalPath(href, { decode: true })?.value);
@@ -639,7 +632,7 @@ function MarkdownBlockInner({
     };
 
     const handleContextMenu = (event: MouseEvent | KeyboardEvent) => {
-      if (!(event.target instanceof Element) || (!onOpenTarget && !unifiedFileActionsEnabled)) return;
+      if (!(event.target instanceof Element) || (!onOpenTarget && !offersFileActions)) return;
       const link = event.target.closest(FILE_MENU_SELECTOR);
       if (!(link instanceof HTMLElement)) return;
       const href = occurrenceHref(link);
@@ -652,7 +645,7 @@ function MarkdownBlockInner({
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (unifiedFileActionsEnabled && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) {
+      if (offersFileActions && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) {
         handleContextMenu(event);
         return;
       }
@@ -664,7 +657,7 @@ function MarkdownBlockInner({
       const href = occurrenceHref(event.target);
       const decode = event.target.dataset.openworkPathDecode === "true";
       const target = targetAt(href, event.target, decode);
-      if (target && unifiedFileActionsEnabled && !fileActionController) openLinkMenu(target, event.target, openTargetFromLocalPath(href, { decode })?.value);
+      if (target && offersFileActions && !fileActionController) openLinkMenu(target, event.target, openTargetFromLocalPath(href, { decode })?.value);
       else if (target) onOpenTarget?.(target);
     };
 
@@ -701,7 +694,7 @@ function MarkdownBlockInner({
       root.removeEventListener("contextmenu", handleContextMenu);
       root.removeEventListener("keydown", handleKeyDown);
     };
-  }, [codeWrapStates, fileActionController, handleCopy, onOpenTarget, openLinkMenu, targetAt, rendered, references, resolveReference, sessionReferences, runCommand, tableExpand, unifiedFileActionsEnabled]);
+  }, [codeWrapStates, fileActionController, handleCopy, onOpenTarget, openLinkMenu, targetAt, rendered, references, resolveReference, sessionReferences, runCommand, tableExpand, offersFileActions]);
 
   if (isEmpty) {
     return null;
@@ -716,7 +709,7 @@ function MarkdownBlockInner({
   return (
     <>
       {rendered.kind === "blocks" ? (
-        <div key="blocks" ref={setRootRef} className={rootClassName} tabIndex={unifiedFileActionsEnabled ? -1 : undefined} {...props}>
+        <div key="blocks" ref={setRootRef} className={rootClassName} tabIndex={offersFileActions ? -1 : undefined} {...props}>
           {rendered.blocks.map((block, index) => (
             block.__html ? <div key={index} dangerouslySetInnerHTML={block} /> : null
           ))}
@@ -727,7 +720,7 @@ function MarkdownBlockInner({
           ref={setRootRef}
           className={rootClassName}
           dangerouslySetInnerHTML={stableInnerHtml}
-          tabIndex={unifiedFileActionsEnabled ? -1 : undefined}
+          tabIndex={offersFileActions ? -1 : undefined}
           {...props}
         />
       )}
@@ -741,25 +734,16 @@ function MarkdownBlockInner({
             {excerpt ? <span className="mt-0.5 line-clamp-2 wrap-anywhere text-xs text-muted-foreground">{excerpt}</span> : null}
           </span>
           <Button type="button" variant="outline" size="sm" className="shrink-0" aria-label={`Open ${title}`} onClick={() => {
-            if (documentController) void documentController.execute(documentController.normalizeTarget(target), { kind: "preview" });
+            if (fileActionController) void fileActionController.execute(fileActionController.normalizeTarget(target), { kind: "preview" });
             else onOpenTarget?.(target, { intent: "preview" });
           }}>
             Open
           </Button>
         </span>, slot, index,
       )) : null}
-      {unifiedFileActionsEnabled && linkMenu?.kind === "unified" && linkMenu.owner === menuOwner ? (
-        <UnifiedLinkActionMenu key={linkMenu.id} menu={linkMenu} controller={fileActionController}
-          onClose={() => setLinkMenu((current) => current?.kind === "unified" && current.id === linkMenu.id ? null : current)} />
-      ) : null}
-      {!unifiedFileActionsEnabled && linkMenu?.kind === "legacy" && onOpenTarget ? (
-        <LinkActionMenu
-          key={linkMenu.target.value}
-          target={linkMenu.target}
-          anchor={linkMenu.anchor}
-          onOpenTarget={onOpenTarget}
-          onClose={() => setLinkMenu(null)}
-        />
+      {linkMenu && linkMenu.owner === menuOwner ? (
+        <LinkActionMenu key={linkMenu.id} menu={linkMenu} controller={fileActionController}
+          onClose={() => setLinkMenu((current) => current?.id === linkMenu.id ? null : current)} />
       ) : null}
       <MermaidZoomPortals diagrams={mermaidDiagrams} />
       <Dialog

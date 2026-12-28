@@ -1346,7 +1346,6 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const compactActivity = useDesktopFeature("compactChatActivity");
   const inlineQuestionFlowEnabled = useDesktopFeature("inlineQuestionFlow");
   const inlineQuestionFlow = useMemo(() => inlineQuestionFlowEnabled ? { onUsed: () => markFeatureUsed("inlineQuestionFlow") } : undefined, [inlineQuestionFlowEnabled]);
-  const unifiedFileActionsEnabled = useDesktopFeature("unifiedFileActions");
   const officeVisualReview = useOfficeVisualReview();
   const deliveryTracker = useMemo(createMarkdownDeliveryTracker, [sessionOwner, props.client?.baseUrl, props.openworkToken]);
   const observeDelivery = props.client !== null && officeVisualReview && props.isControlTarget && !archived && !archiveHeld && !stopping
@@ -1367,7 +1366,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       || getComposerRevertMessageId(composer, props.sessionId)) return;
     props.onMarkdownDelivery?.(target);
   });
-  const fileActionController = useMemo(() => unifiedFileActionsEnabled ? createFileActionController({
+  const fileActionController = useMemo(() => createFileActionController({
     officeVisualReview,
     runtimeKey: fileActionRuntimeKey(props.client, props.workspaceRoot),
     desktop: isDesktopRuntime(),
@@ -1379,7 +1378,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     sessionId: props.sessionId,
     sessionTargets: sessionFileEvidence,
     onPreview: (target, sourceSessionId) => props.onOpenTarget?.(target, { intent: "preview" }, sourceSessionId ?? props.sessionId),
-  }) : undefined, [unifiedFileActionsEnabled, officeVisualReview, props.client, props.workspaceId, props.workspaceRoot, props.sandboxBackend, props.sessionId, props.onOpenTarget, sessionFileEvidence]);
+  }), [officeVisualReview, props.client, props.workspaceId, props.workspaceRoot, props.sandboxBackend, props.sessionId, props.onOpenTarget, sessionFileEvidence]);
   const pendingSessionLoad = (!hasFullHistory && Boolean(revertMessageId))
     || (!snapshot && renderedMessages.length === 0);
   const assistantOutputAfterAwaitStart = useMemo(() => {
@@ -3384,7 +3383,6 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                   isLocalWorkspace={fileOriginForRuntime({ desktop: isDesktopRuntime(), serverUrl: props.client?.baseUrl, sandboxBackend: props.sandboxBackend }) === "local"}
                   openTargets={verifiedOpenTargets}
                   sessionFileEvidence={sessionFileEvidence}
-                  unifiedFileActionsEnabled={unifiedFileActionsEnabled}
                   fileActionController={fileActionController}
                   onOpenTarget={handleOpenTarget}
                 >
@@ -3394,7 +3392,6 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                     onApplyChanges={props.client ? props.onApplyEnvironmentChanges : undefined}
                   >
                     <MessageListProvider
-                      unifiedFileActionsEnabled={unifiedFileActionsEnabled}
                       fileActionController={fileActionController}
                       uiStateOwner={props.draftScope ? sessionOwner : null}
                       client={props.client ?? undefined}

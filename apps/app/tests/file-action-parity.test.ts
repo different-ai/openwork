@@ -298,8 +298,6 @@ const ownedDom = typeof window === "undefined";
 if (ownedDom) GlobalRegistrator.register({ url: "http://localhost/" });
 const previousAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
-const { LinkActionMenu } = await import("../src/components/markdown/link-action-menu");
-const { PlatformProvider, createDefaultPlatform } = await import("../src/react-app/kernel/platform");
 const { openSessionFile } = await import("../src/react-app/domains/session/artifacts/open-session-file");
 const { FileActionMenu } = await import("../src/components/ui/file-actions/file-action-menu");
 const { DropdownMenuTrigger } = await import("../src/components/ui/dropdown-menu");
@@ -646,23 +644,6 @@ function menu(controller: FileActionController, open: boolean, editorState?: Fil
     trigger: createElement(DropdownMenuTrigger, { children: "File actions" }),
   });
 }
-
-test("flag-off Markdown link menu offers panel preview only for supported file formats", async () => {
-  const anchor = document.body.appendChild(document.createElement("button"));
-  const onOpenTarget = mock(() => {});
-  const platform = createDefaultPlatform();
-  try {
-    for (const [extension, supported] of [["ppt", false], ["key", false], ["odp", false], ["xls", false], ["doc", false], ["pptx", true], ["docx", true], ["xlsx", true]] as const) {
-      const target = openTarget(`report.${extension}`);
-      await render(createElement(PlatformProvider, { value: platform, children: createElement(LinkActionMenu, { target, anchor, onOpenTarget, onClose: () => {} }) }));
-      const buttons = [...document.querySelectorAll("button")];
-      expect(buttons.some((button) => button.textContent?.trim() === "Copy path")).toBe(true);
-      expect(buttons.some((button) => button.textContent?.trim() === "Open in panel")).toBe(supported);
-    }
-  } finally {
-    anchor.remove();
-  }
-});
 
 test("an opened top-level FileActionMenu never needs a QueryClientProvider", async () => {
   const controller = menuController();

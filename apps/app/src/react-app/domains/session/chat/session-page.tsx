@@ -1117,9 +1117,8 @@ export function SessionPage(pageProps: SessionPageProps) {
       props.surface,
   );
   const canRenderSplitSurface = Boolean(canRenderReactSurface && splitSession);
-  const unifiedFileActionsEnabled = useDesktopFeature("unifiedFileActions");
   const runPages = useCloudChatAccess(useRemoteHelperScope()).enabled;
-  const fileActionController = useMemo(() => unifiedFileActionsEnabled ? createFileActionController({
+  const fileActionController = useMemo(() => createFileActionController({
     officeVisualReview,
     runtimeKey: fileActionRuntimeKey(props.openworkServerClient, props.selectedWorkspaceRoot),
     desktop: isElectronRuntime(),
@@ -1130,7 +1129,7 @@ export function SessionPage(pageProps: SessionPageProps) {
     sandboxBackend: props.selectedWorkspaceDisplay.sandboxBackend,
     sessionId: panelSessionId ?? undefined,
     onPreview: (target, sourceSessionId) => openTarget(target, { intent: "preview" }, sourceSessionId),
-  }) : undefined, [unifiedFileActionsEnabled, officeVisualReview, props.openworkServerClient, props.runtimeWorkspaceId, props.selectedWorkspaceRoot, props.selectedWorkspaceDisplay.sandboxBackend, panelSessionId, openTarget]);
+  }), [officeVisualReview, props.openworkServerClient, props.runtimeWorkspaceId, props.selectedWorkspaceRoot, props.selectedWorkspaceDisplay.sandboxBackend, panelSessionId, openTarget]);
   const paneRuntimeFor = (pane: WorkbenchSessionTab): SessionPagePaneRuntime => {
     const paneWorkspaceTitle = pane.workspaceTitle ?? workspaceTitleForId(props.sidebar.workspaceSessionGroups, pane.workspaceId);
     if (pane.workspaceId !== props.selectedWorkspaceId) {
@@ -1154,7 +1153,7 @@ export function SessionPage(pageProps: SessionPageProps) {
         workspaceTitle: paneWorkspaceTitle,
         workspaceRoot: props.selectedWorkspaceRoot,
         workspaceType: props.selectedWorkspaceDisplay.workspaceType,
-        sandboxBackend: unifiedFileActionsEnabled ? props.selectedWorkspaceDisplay.sandboxBackend : undefined,
+        sandboxBackend: props.selectedWorkspaceDisplay.sandboxBackend,
         runtimeWorkspaceId: props.runtimeWorkspaceId,
         opencodeBaseUrl: reactSessionBaseUrl,
         openworkToken: reactSessionToken,
@@ -1662,11 +1661,8 @@ export function SessionPage(pageProps: SessionPageProps) {
       client={props.openworkServerClient}
       workspaceId={props.runtimeWorkspaceId}
       workspaceRoot={props.selectedWorkspaceRoot}
-      onOpenTarget={openTarget}
-      isLocalWorkspace={sessionRunsLocally}
       runPages={runPages}
       fileService={fileService}
-      unifiedFileActionsEnabled={unifiedFileActionsEnabled}
       fileActionController={fileActionController}
       onClose={closeRightPane}
       compactChrome={compactChrome}
@@ -2118,7 +2114,7 @@ export function SessionPage(pageProps: SessionPageProps) {
               <SessionFloatingLayer />
               {props.primarySlot && !props.retainedArtifactSlot?.active ? (
                 <div className="h-full overflow-y-auto" data-workspace-primary-slot>
-                  <OpenTargetProvider sessionId={props.selectedSessionId ?? undefined} onOpenTarget={openTargetFromPrimarySlot} unifiedFileActionsEnabled={unifiedFileActionsEnabled}>
+                  <OpenTargetProvider sessionId={props.selectedSessionId ?? undefined} onOpenTarget={openTargetFromPrimarySlot}>
                     {props.primarySlot}
                   </OpenTargetProvider>
                 </div>
