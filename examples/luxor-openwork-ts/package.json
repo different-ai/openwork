@@ -1,0 +1,22 @@
+{
+  "name": "luxor-openwork-example",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Boot the OpenWork server inside a Luxor sandbox and verify it end to end",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "tsx src/main.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@luxorai/sandbox": "^1.13.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0"
+  }
+}
