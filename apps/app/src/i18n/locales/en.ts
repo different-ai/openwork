@@ -1973,6 +1973,7 @@ export default {
   "projects.remove_folder": "Remove folder",
   "projects.enabled": "Chat and Projects is on",
   "projects.setup_failed": "Couldn’t open Chat and Projects",
+  "projects.web_update_required": "Your web workspace needs an update before it can use Projects. Try again later.",
   "session.open": "Open",
   "session.palette_hint_navigate": "Arrow keys to navigate",
   "session.palette_hint_run": "Enter to run · Esc to close",

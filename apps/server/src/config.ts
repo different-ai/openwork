@@ -1,7 +1,7 @@
 import { dirname, resolve } from "node:path";
 import { openworkServerConfigPath } from "@openwork/paths";
 import type { ApprovalMode, ApprovalConfig, ServerConfig, WorkspaceConfig, LogFormat } from "./types.js";
-import { buildWorkspaceInfos, hasExternalOpencode } from "./workspaces.js";
+import { buildWorkspaceInfos, hasExternalOpencode, keepSavedChatHome } from "./workspaces.js";
 import { parseList, readJsonFile, shortId } from "./utils.js";
 
 export interface CliArgs {
@@ -253,6 +253,7 @@ export async function resolveServerConfig(cli: CliArgs): Promise<ServerConfig> {
       : envWorkspaces.length > 0
         ? envWorkspaces.map((path) => ({ path }))
         : fileConfig.workspaces ?? [];
+  workspaceConfigs = keepSavedChatHome(workspaceConfigs, fileConfig.workspaces ?? [], configDir);
 
   const envOpencodeBaseUrl = process.env.OPENWORK_OPENCODE_BASE_URL;
   const envOpencodeDirectory = process.env.OPENWORK_OPENCODE_DIRECTORY;
