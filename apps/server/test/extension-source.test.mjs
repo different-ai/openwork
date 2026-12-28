@@ -135,6 +135,7 @@ test("discover both sides of a recipe over MCP and follow edits without executin
   ]);
   assert.deepEqual(pair[1].examples, [{ id: "text-only", revision: 2 }]);
   assert.deepEqual((await find({ host: "gateway", kind: "policy", query: "retry" })).points[0].examples, [{ id: "no-retry", revision: 1 }]);
+  assert.deepEqual((await find({ host: "gateway", kind: "policy", query: "provider-only" })).points.map(p => p.id), ["gateway.managedAdmission"]);
   const studio = { id: "studio-hours", revision: 1 };
   const pairForStudio = async () => (await find({ query: studio.id })).points;
   assert.deepEqual((await pairForStudio()).map(p => p.id), ["desktop.command", "server.extensionAction"]);

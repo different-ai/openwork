@@ -1,0 +1,11 @@
+import { defineExtension } from "./kit.js";
+
+export default defineExtension({
+  id: "provider-only", version: 1,
+  contributes: {
+    "gateway.managedAdmission": [{
+      id: "provider-only", version: 1,
+      evaluate: () => "deny",
+    }],
+  },
+});
