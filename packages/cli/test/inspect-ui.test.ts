@@ -15,9 +15,11 @@ test("inspect ui reads the public composition only from a connected local window
     },
   })
   assert.equal(await cli.run("inspect", "ui", "--json"), 0)
-  assert.deepEqual(JSON.parse(cli.out[0]), { revision: "one", tree })
+  const [output] = cli.out
+  assert.ok(output)
+  assert.deepEqual(JSON.parse(output), { revision: "one", tree })
   assert.equal(cli.calls.length, 1)
-  assert.doesNotMatch(cli.out[0], /local-window-fixture/)
+  assert.doesNotMatch(output, /local-window-fixture/)
   for (const url of ["https://other.example", "http://127.0.0.1:8808/other", "https://person@127.0.0.1"]) {
     const remote = harness({ env: { OPENWORK_SERVER_URL: url, OPENWORK_SERVER_TOKEN: token } })
     assert.equal(await remote.run("inspect", "ui"), 1)
