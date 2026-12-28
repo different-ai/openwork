@@ -40,5 +40,5 @@ export function operation(action, title, input, handler, options = {}) {
   const visibility = options.visibility ?? "internal"
   check(["internal", "external"].includes(visibility), "invalid_visibility")
   return { description: { action, title, schema, permission: action, effect, visibility },
-    input, handler, policy: options.policy, authorize: options.authorize, effect, visibility }
+    input, handler, policy: options.policy, authorize: options.authorize, cache: options.cache !== false, effect, visibility }
 }

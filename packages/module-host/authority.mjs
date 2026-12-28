@@ -5,6 +5,7 @@ const actions = z.array(name).max(512)
 const organization = z.strictObject({
   active: z.boolean().default(true),
   defaults: actions.default([]),
+  reviewers: z.array(id).default([]),
   permitted: actions,
   hours: z.strictObject({ from: z.int().min(0).max(23), until: z.int().min(1).max(24) }).optional(),
   required: z.record(name, z.array(id)).default({}),
@@ -96,6 +97,27 @@ export function authority(store, clock) {
       const data = parse(install, { active: true, allowed: settings.defaults, ...input })
       check(!data.active || data.allowed.every(action => settings.permitted.includes(action)), "excess_authority")
       return set("app", install, org, app, data)
+    },
+    propose(secret, app, allowed) {
+      const { identity, settings } = resolve(secret)
+      const { org, member } = identity
+      check(identity.kind === "person", "human_required")
+      const scopes = parse(actions, allowed ?? settings.defaults)
+      check(scopes.every(action => settings.permitted.includes(action)), "excess_authority")
+      const draft = { author: member, allowed: scopes, base: read("app", org, app)?.revision ?? 0, state: "pending" }
+      return { ...draft, revision: configure("pending", org, parse(id, app), draft) }
+    },
+    review(secret, app, revision, approve) {
+      const { identity, settings } = resolve(secret)
+      const { org, member } = identity
+      const draft = read("pending", org, parse(id, app))
+      check(settings.reviewers.includes(member) && identity.kind === "person" && draft?.author !== member, "independent_review")
+      check(draft && draft.revision === revision && draft.state === "pending" && draft.base === (read("app", org, app)?.revision ?? 0),
+        "review_changed", "Review the latest request.", 409)
+      check(draft.allowed.every(action => settings.permitted.includes(action)), "excess_authority")
+      check(typeof approve === "boolean", "invalid")
+      configure("pending", org, app, { state: approve ? "approved" : "declined", reviewer: member })
+      if (approve) return set("app", install, org, app, { active: true, allowed: draft.allowed })
     },
     revoke: secret => db.prepare("DELETE FROM credentials WHERE token=?").run(digest(secret)).changes > 0,
   }

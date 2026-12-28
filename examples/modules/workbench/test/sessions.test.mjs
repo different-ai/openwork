@@ -2,6 +2,9 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
+import { createInterface } from "node:readline"
+import { browserFor, open, shot } from "./browser.mjs"
+import { sessionAssets } from "../session-assets.mjs"
 import { fileURLToPath } from "node:url"
 import { sessions, decisionInput, noAttachments } from "../sessions.mjs"
 import { fixture, rejected } from "./fixture.mjs"
@@ -10,6 +13,7 @@ const thread = { key: "alpha", customer: "Store 12", participants: ["editor", "r
 const batch = { destination: "ledger", items: [{ line: "l1", cents: 540 }, { line: "l2", cents: 540 }], lifetime: 10 }
 const setup = t => fixture(t, [sessions], {
   config: { rules: { attachments: "deny" } },
+  assets: sessionAssets(),
   register: host => host.policy("attachments", noAttachments),
 })
 async function start(f) {
@@ -128,4 +132,59 @@ test("39 — upload, drop, agent, queue, steer and terminal fail at the same man
   remove()
   await assert.rejects(owner.call("sessions.submit@1", { ...request, via: "queue" }), rejected("policy_denied"))
   assert.equal((await owner.call("sessions.observe@1", { key: "alpha" })).value.messages.length, 1)
+})
+
+test("12–14, 39, 48 — a live terminal watches the browser, survives a closed view and receives exactly one approval", { timeout: 25_000 }, async t => {
+  const f = await setup(t)
+  const { owner, run } = await start(f)
+  const watch = spawn(process.execPath, [
+    fileURLToPath(new URL("../../../../packages/module-host/cli.mjs", import.meta.url)), "watch", "sessions.observe@1",
+  ], { env: { OPENWORK_MODULE_ORIGIN: f.origin, OPENWORK_MODULE_CREDENTIAL: f.issue("owner", "terminal") } })
+  const rows = createInterface({ input: watch.stdout })[Symbol.asyncIterator]()
+  const read = async () => JSON.parse((await rows.next()).value)
+  t.after(() => { if (watch.exitCode === null) watch.kill() })
+  watch.stdin.end(JSON.stringify({ key: thread.key }))
+  const head = await read()
+  assert.equal(head.value.run.id, run)
+  const browser = await browserFor(t)
+  const desk = await open(browser, f.origin + "/inbox", f.issue())
+  await desk.getByText("Prepare the batch.").waitFor()
+  assert.match(await desk.locator("#run").textContent(), new RegExp(run))
+  await desk.locator("input[type=file]").setInputFiles({ name: "note.txt", mimeType: "text/plain", buffer: Buffer.from("Door code") })
+  await desk.getByRole("alert").getByText(/organization rule/).or(desk.getByText(/organization rule/)).first().waitFor()
+  const input = { key: thread.key, filename: "note.txt", content: "Door code" }
+  assert.equal((await terminal(f, "sessions.upload@1", input)).body.code, "policy_denied")
+  const direct = await fetch(f.origin + "/v1/call", {
+    method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + f.issue() },
+    body: JSON.stringify({ action: "sessions.upload@1", input, request: "direct" }),
+  })
+  assert.equal(direct.status, 403)
+  await shot(desk, "39-inbox")
+  await desk.getByLabel("Message", { exact: true }).fill("Check the delivery window first.")
+  await desk.getByRole("button", { name: "Steer" }).click()
+  const event = await read()
+  assert.equal(event.value.run.id, run)
+  assert.deepEqual(event.events.map(e => e.detail.kind), ["steer"])
+  await desk.getByText("Check the delivery window first.").waitFor()
+  await desk.getByRole("button", { name: "Request review" }).click()
+  await desk.getByText("Needs review").waitFor()
+  const review = (await read()).value.review
+  await desk.close()
+  const [phone, other] = await Promise.all(["reviewer", "editor"].map(name => open(browser, f.origin + "/decisions", f.issue(name, "phone"), true)))
+  const approve = page => page.getByRole("button", { name: "Approve $12.50" })
+  await Promise.all([phone, other].map(page => approve(page).waitFor()))
+  await shot(phone, "13-decisions")
+  const replies = [phone, other].map(page => page.waitForResponse(response =>
+    response.url().endsWith("/v1/call") && response.request().postDataJSON().action === "sessions.answer@1"))
+  await Promise.all([phone, other].map(page => approve(page).click()))
+  assert.deepEqual((await Promise.all(replies)).map(reply => reply.status()).sort(), [200, 409])
+  const answered = await read()
+  assert.deepEqual(answered.value.run, { id: run, status: "working", resumptions: 1 })
+  await assert.rejects(owner.call("sessions.deliver@1", { ...decisionInput(review), destination: "other" }), rejected("changed"))
+  const reopened = await open(browser, f.origin + "/inbox", f.issue())
+  await reopened.getByRole("button", { name: "Post to local ledger" }).click()
+  await reopened.getByText(/Batch delivered/).waitFor()
+  const resume = await terminal(f, "sessions.observe@1", { key: thread.key, cursor: event.cursor })
+  assert.deepEqual(resume.body.events.map(entry => entry.detail.kind), ["review", "approved", "delivered"])
+  assert.equal(resume.body.value.messages.length, 2)
 })

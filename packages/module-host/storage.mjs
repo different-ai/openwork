@@ -21,6 +21,10 @@ export function openStorage(filename) {
       revision INTEGER, actor TEXT, app TEXT, occurred INTEGER, detail TEXT
     );
     CREATE INDEX IF NOT EXISTS replay ON history(org,package,collection,key,cursor);
+    CREATE TABLE IF NOT EXISTS intents (
+      org TEXT, actor TEXT, app TEXT, operation TEXT, request TEXT, input TEXT,
+      PRIMARY KEY(org,actor,app,operation,request)
+    );
     CREATE TABLE IF NOT EXISTS results (
       org TEXT, actor TEXT, app TEXT, operation TEXT, request TEXT, input TEXT, output TEXT,
       PRIMARY KEY(org,actor,app,operation,request)

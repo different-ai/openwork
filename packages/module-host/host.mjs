@@ -64,6 +64,7 @@ export function createHost({ filename = ":memory:", clock = Date.now } = {}) {
       } finally { live = false }
     }
     const replay = () => {
+      if (!op.cache) return
       const record = db.prepare("SELECT * FROM results WHERE org=? AND actor=? AND app=? AND operation=? AND request=?").get(...key)
       if (!record) return
       check(record.input === hash, "request_conflict", "Use a new request ID after changing an input.", 409)
@@ -71,7 +72,7 @@ export function createHost({ filename = ":memory:", clock = Date.now } = {}) {
     }
     const commit = (value, now) => {
       check(value !== undefined && !(value instanceof Promise), "invalid_result", "The operation did not return a result.", 500)
-      db.prepare("INSERT INTO results VALUES(?,?,?,?,?,?,?)").run(...key, hash, json(value))
+      if (op.cache) db.prepare("INSERT INTO results VALUES(?,?,?,?,?,?,?)").run(...key, hash, json(value))
       audit(identity, action, request, "succeeded", now)
       return value
     }
@@ -90,11 +91,14 @@ export function createHost({ filename = ":memory:", clock = Date.now } = {}) {
       const start = transact(() => context(false, ctx => {
         const result = replay()
         if (result) return result
+        db.prepare("INSERT OR IGNORE INTO intents VALUES(?,?,?,?,?,?)").run(...key, hash)
+        const intent = db.prepare("SELECT input FROM intents WHERE org=? AND actor=? AND app=? AND operation=? AND request=?").get(...key)
+        check(intent.input === hash, "request_conflict", "Retry with the original input or start a new request.", 409)
         audit(identity, action, request, "started", ctx.now)
       }))
       if (start) return start.value
       const invokeProvider = (binding, payload) => {
-        const { now } = authorize()
+        const now = context(false, ctx => ctx.now)
         const service = services.get(json([org, op.owner, binding]))
         check(service, "binding_missing", "A required service is unavailable.", 503)
         return service(structuredClone(payload), Object.freeze({ ...identity, action, request, now }))
@@ -116,6 +120,8 @@ export function createHost({ filename = ":memory:", clock = Date.now } = {}) {
     register, discover, invoke, close: store.close, drainAudit: store.drainAudit,
     configure: access.organization, account: access.account, install: access.install,
     issue: access.issue, revoke: access.revoke,
+    propose: (...args) => transact(() => access.propose(...args)),
+    review: (...args) => transact(() => access.review(...args)),
     policy(key, rule) {
       parse(id, key)
       policies.set(key, rule)

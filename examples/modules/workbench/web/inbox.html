@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Support · OpenWork</title>
+  <link rel="stylesheet" href="/base.css"><link rel="stylesheet" href="/inbox.css">
+  <script type="module" src="/inbox.mjs"></script>
+</head>
+<body>
+  <header><a class="brand" href="/">OpenWork</a><span class="crumb">Support</span><span class="status" id="identity">Connecting</span></header>
+  <main class="wrap">
+    <div class="title"><h1>Inbox</h1><a href="/decisions">Review decisions</a></div>
+    <p role="alert" hidden></p>
+    <div id="workspace">
+      <aside aria-label="Threads"></aside>
+      <section id="thread" class="panel" hidden>
+        <div class="row"><h2></h2><span id="status" class="pill"></span></div>
+        <p class="subtle" id="run"></p>
+        <div id="messages" aria-live="polite"></div>
+        <form id="reply">
+          <textarea placeholder="Write a message" aria-label="Message" maxlength="12000" required></textarea>
+          <div class="row">
+            <label class="upload">Attach text file<input type="file" accept="text/plain,.txt"></label>
+            <button class="primary">Send</button>
+          </div>
+          <p id="attachment" class="subtle"></p>
+        </form>
+        <div id="summary"></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

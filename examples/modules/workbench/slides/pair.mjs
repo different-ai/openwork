@@ -6,7 +6,7 @@ export const screens = pack("screens", {
   invite: provide("Open a separate playback screen", {}, async ctx => {
     person(ctx)
     return ctx.invoke("pair", { player: randomUUID() })
-  }),
+  }, { cache: false }),
 })
 
 export function bindScreen(host, org, actor, app) {
