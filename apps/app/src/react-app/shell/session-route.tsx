@@ -42,6 +42,7 @@ import { downloadTextAsFile } from "@/app/lib/download";
 import { canCreateWorkspaces } from "@/app/lib/workspace-creation-policy";
 import { proxyFailure, sandboxTransitionNote } from "@/react-app/kernel/sandbox-transition";
 import { createClient, isPromptAdmissionUnknown, unwrap } from "@/app/lib/opencode";
+import { assertEngineHasModel, ENGINE_MODEL_LIST_MAX_AGE_MS, modelNotFoundError } from "./engine-model-check";
 import { sendWithModelUnavailableRetry } from "@/react-app/domains/session/sync/model-unavailable-retry";
 import { cloudPermissionChildId, useCloudPermissionChildTitle } from "@/react-app/domains/session/sync/cloud-delegation-permission";
 import { createClientV2, isOpencodeV2BaseUrl, isOpencodeV2Client, v2AcknowledgementText } from "@/app/lib/opencode-v2-adapter";
@@ -257,7 +258,7 @@ import { assignedModelOptions, mergeModelOptions } from "@/react-app/domains/con
 import { runtimeModelOptions } from "@/react-app/domains/models/catalog";
 import { CloudEngineCatalogContext, cloudEngineCatalogStatus } from "@/react-app/kernel/cloud-catalog-state";
 import { pickerFallbackModels } from "@/react-app/domains/connections/provider-auth/live-provider-sync";
-import { withImportedModelMetadata, isAutoModel, shouldSelectInitialAuto, starterModel, openWorkModelsLunaReplacement, EXPLICIT_MODEL_CHOICE_KEY } from "@/react-app/domains/models/model-catalog";
+import { withImportedModelMetadata, isAutoModel, isRetiredStarterModel, shouldSelectInitialAuto, starterModel, openWorkModelsLunaReplacement, EXPLICIT_MODEL_CHOICE_KEY } from "@/react-app/domains/models/model-catalog";
 import {
   filterEntitledModelOptions,
   keylessProviderIds,
@@ -2123,8 +2124,22 @@ export function SessionRoute() {
           const sendModel = sessionModelSelection?.model ?? local.prefs.defaultModel;
           const sendVariant = sessionModelSelection ? sessionModelSelection.variant : modelVariantValue;
           const sendAgent = agent === undefined ? getSessionAgentSelection(targetSessionId, newTaskAgent) : agent;
-          if (resolveModelAvailability(sendModel ?? null).status === "unavailable") {
-            throw new Error("Selected model is unavailable. Choose another model before sending.");
+          if (sendModel && resolveModelAvailability(sendModel).status === "unavailable") {
+            throw modelNotFoundError(sendModel);
+          }
+          if (draft.mode === "prompt" && !draft.command && !cloudEngine) {
+            await assertEngineHasModel({
+              model: sendModel,
+              checkRestriction: checkDesktopRestriction,
+              readModels: ({ force }) => ensureProviderListQuery(getReactQueryClient(), {
+                client: opencodeClient,
+                baseUrl: opencodeBaseUrl,
+                directory: selectedWorkspaceRoot || undefined,
+                force,
+                maxAgeMs: ENGINE_MODEL_LIST_MAX_AGE_MS,
+              }),
+              assertCurrent,
+            });
           }
 
           return submitWithCloudMcpReadiness({
@@ -2391,6 +2406,7 @@ export function SessionRoute() {
     listAgents,
     listSlashCommands,
     modelBehaviorOptions,
+    checkDesktopRestriction,
     cloudMcpSubmissionState,
     developerMode,
     modelLabel,
@@ -2533,6 +2549,20 @@ export function SessionRoute() {
           const sendModel = sessionModelSelection?.model ?? local.prefs.defaultModel;
           const sendVariant = sessionModelSelection ? sessionModelSelection.variant : modelVariantValue;
           const sendAgent = agent === undefined ? getSessionAgentSelection(targetSessionId, newTaskAgent) : agent;
+          if (draft.mode === "prompt" && !draft.command && !isCloudEngineBaseUrl(endpoint.opencodeBaseUrl)) {
+            await assertEngineHasModel({
+              model: sendModel,
+              checkRestriction: checkDesktopRestriction,
+              readModels: ({ force }) => ensureProviderListQuery(getReactQueryClient(), {
+                client: workspaceOpencodeClient,
+                baseUrl: endpoint.opencodeBaseUrl,
+                directory: workspaceRoot || undefined,
+                force,
+                maxAgeMs: ENGINE_MODEL_LIST_MAX_AGE_MS,
+              }),
+              assertCurrent,
+            });
+          }
           return submitWithCloudMcpReadiness({
             skipGate: true,
             send: async () => {
@@ -2721,6 +2751,7 @@ export function SessionRoute() {
       surface: scopedSurface,
     };
   }, [
+    checkDesktopRestriction,
     client,
     endpointForSessionWorkspace,
     engineReloadVersion,
@@ -3025,7 +3056,7 @@ export function SessionRoute() {
       orgDefault: orgDefaultModelForEngine(orgConfiguredDefaultModel, endpoint.opencodeBaseUrl),
       appDefault: { model: local.prefs.defaultModel, variant: local.prefs.modelVariant ?? null } });
     const availableModel = modelForNewTask(model, observedAutoStatus, autoChecking);
-    if (availableModel?.providerID && availableModel.modelID) useSessionModelStore.getState().setModel(sessionId, availableModel, variant);
+    if (availableModel?.providerID && availableModel.modelID && !isRetiredStarterModel(availableModel)) useSessionModelStore.getState().setModel(sessionId, availableModel, variant);
   }, [local.prefs.defaultModel, local.prefs.modelVariant, modelProfileId, observedAutoStatus, autoChecking, orgConfiguredDefaultModel]);
 
   const handleCreateTaskInWorkspaceWithOpenMode = useCallback(async (
