@@ -2,7 +2,7 @@ import { denSessionUpdatedEvent, denSettingsChangedEvent, type DenSessionUpdated
 import { readDenSettings } from "./den";
 import { readDesktopDistributionInfo } from "./desktop";
 import { externalTelemetryAllowed } from "./enterprise-activation";
-import { analyticsLaunchProperties, analyticsRuntimeProperties, recordAnalyticsLaunch, createRunQualityTracker, createFeatureAnalytics, createFeatureToolObserver, recordDesktopAutomationLifecycle, createUpdateAnalytics, isFirstSubmitDetail } from "@openwork/product-analytics";
+import { analyticsLaunchProperties, analyticsRuntimeProperties, recordAnalyticsLaunch, createRunQualityTracker, createFeatureAnalytics, createFeatureToolObserver, recordDesktopAutomationLifecycle, createUpdateAnalytics, isFirstSubmitDetail, isFirstLaunchActivity, watchFirstLaunchActivity, type FirstLaunchActivity } from "@openwork/product-analytics";
 import { recordInspectorEvent } from "./app-inspector";
 import { resolvePosthogKey } from "./analytics-key";
 
@@ -241,10 +241,19 @@ export type StarterVariant = "default" | "organization" | "library" | "none";
 let firstComposer: "hidden" | "readonly" | "editable" = "hidden";
 let firstAttempt: { id: string; submitted: boolean; blocked: boolean; disabled: string | null; turns: Set<string>; acceptedTurn?: string } | undefined;
 let firstTaskAccepted = false;
+const firstActivities = new Set<FirstLaunchActivity>();
+let stopActivityWatch: (() => void) | undefined;
 const FIRST_TASK_STORAGE_KEY = "openwork.analytics.firstTask";
 let firstTaskLaunch: boolean | undefined;
 
+function endActivityWatch() {
+  stopActivityWatch?.();
+  stopActivityWatch = undefined;
+}
+
 function clearFirstTaskFunnel() {
+  endActivityWatch();
+  firstActivities.clear();
   firstAttempt = undefined;
   firstComposer = "hidden";
   try { window.sessionStorage.removeItem(FIRST_TASK_STORAGE_KEY); } catch { }
@@ -259,7 +268,7 @@ function saveFirstTaskFunnel() {
   if (!launchId) return;
   const attempt = firstAttempt && { id: firstAttempt.id, submitted: firstAttempt.submitted, blocked: firstAttempt.blocked };
   try {
-    window.sessionStorage.setItem(FIRST_TASK_STORAGE_KEY, JSON.stringify({ launchId, attempt, composer: firstComposer, accepted: firstTaskAccepted }));
+    window.sessionStorage.setItem(FIRST_TASK_STORAGE_KEY, JSON.stringify({ launchId, attempt, composer: firstComposer, accepted: firstTaskAccepted, activities: [...firstActivities] }));
   } catch { }
 }
 
@@ -275,6 +284,9 @@ function firstTaskEligible() {
         firstTaskLaunch = true;
         firstTaskAccepted = stored.accepted === true;
         if (stored.composer === "readonly" || stored.composer === "editable") firstComposer = stored.composer;
+        if (Array.isArray(stored.activities)) {
+          for (const activity of stored.activities) if (isFirstLaunchActivity(activity)) firstActivities.add(activity);
+        }
         const attempt = stored.attempt;
         if (typeof attempt?.id === "string" && /^[0-9a-f-]{36}$/i.test(attempt.id)) {
           firstAttempt = { id: attempt.id, submitted: attempt.submitted === true, blocked: attempt.blocked === true, disabled: null, turns: new Set() };
@@ -285,8 +297,22 @@ function firstTaskEligible() {
   return firstTaskLaunch && !firstTaskAccepted && taskRunQuality.isFirstRun();
 }
 
+function windowInView() {
+  return document.visibilityState !== "hidden" && window.__OPENWORK_ELECTRON__?.windowInView?.get?.() !== false;
+}
+
+function recordFirstActivity(activity: FirstLaunchActivity) {
+  if (!firstTaskEligible() || firstAttempt) return endActivityWatch();
+  if (firstActivities.has(activity)) return;
+  firstActivities.add(activity);
+  saveFirstTaskFunnel();
+  captureAnalyticsEvent("first_launch_activity", { activity });
+}
+
 export function observeFirstComposer(editable: boolean, modelState: "ready" | "pending" | "unavailable", starterVariant: StarterVariant) {
-  if (!firstTaskEligible() || firstComposer === "editable" || (firstComposer === "readonly" && !editable)) return;
+  if (!firstTaskEligible()) return;
+  if (!firstAttempt && typeof document !== "undefined") stopActivityWatch ??= watchFirstLaunchActivity(recordFirstActivity, windowInView);
+  if (firstComposer === "editable" || (firstComposer === "readonly" && !editable)) return;
   firstComposer = editable ? "editable" : "readonly";
   saveFirstTaskFunnel();
   captureOnboardingEvent("onboarding_composer_shown", { editable, model_state: modelState, starter_variant: starterVariant });
@@ -296,6 +322,7 @@ export function startFirstTask(source: FirstTaskSource, restoredDraft = false) {
   if (!firstTaskEligible() || firstAttempt) return;
   const id = globalThis.crypto?.randomUUID?.();
   if (!id) return;
+  endActivityWatch();
   firstAttempt = { id, submitted: false, blocked: false, disabled: null, turns: new Set() };
   saveFirstTaskFunnel();
   captureAnalyticsEvent("first_task_started", { attempt_id: id, source, restored_draft: restoredDraft });
