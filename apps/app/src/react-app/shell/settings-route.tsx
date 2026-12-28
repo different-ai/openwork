@@ -157,6 +157,7 @@ import { useBootState } from "./boot-state";
 import { SettingsShell } from "@/react-app/domains/settings/shell/settings-shell";
 import { createExtensionsStore, useExtensionsStoreSnapshot } from "@/react-app/domains/settings/state/extensions-store";
 import { usePlatform } from "@/react-app/kernel/platform";
+import { useSettingsAccess } from "@/react-app/kernel/desktop-settings";
 import { useLocal } from "@/react-app/kernel/local-provider";
 import {
   openworkServerInfo,
@@ -519,11 +520,13 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       index: current.index + 1,
     });
   }, []);
-  const route = props.embedded
+  const settingsAccess = useSettingsAccess();
+  const requested = props.embedded
     ? parseSettingsPath(`/settings/${embeddedPath}`)
     : props.standaloneExtensions
       ? parseExtensionsPath(location.pathname)
       : parseSettingsPath(location.pathname);
+  const route = settingsAccess(requested.tab) ? requested : parseSettingsPath(`/settings/${SETTINGS_TAB_WITHOUT_CONTROL}`);
   const navigationWorkspaceId = readNavigationWorkspaceId(location.state);
   const navigationSessionId = readNavigationSessionId(location.state);
   const onboardingImprovement = useDesktopFeature("onboardingImprovement");
@@ -3134,6 +3137,17 @@ export function SettingsRoute() {
 }
 
 export function SettingsSurface(props: SettingsSurfaceProps) {
+  const access = useSettingsAccess();
+  const location = useLocation();
+  const params = useParams<{ workspaceId?: string }>();
+  if (!props.embedded) {
+    const tab = props.standaloneExtensions ? "extensions" : parseSettingsPath(location.pathname).tab;
+    if (!access(tab)) {
+      const workspace = props.workspaceId?.trim() || params.workspaceId;
+      const target = workspace ? workspaceSettingsRoute(workspace, SETTINGS_TAB_WITHOUT_CONTROL) : `/settings/${SETTINGS_TAB_WITHOUT_CONTROL}`;
+      return <Navigate to={target} replace state={location.state} />;
+    }
+  }
   return (
     <CloudSessionProvider>
       <SettingsRouteContent {...props} />

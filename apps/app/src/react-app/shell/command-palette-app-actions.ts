@@ -9,6 +9,7 @@ import {
 } from "@/react-app/kernel/app-actions";
 import { formatChord, resolveShortcutOs } from "@/react-app/domains/shortcuts/shortcut-keys";
 import { usePlatform } from "@/react-app/kernel/platform";
+import { useSettingsAccess } from "@/react-app/kernel/desktop-settings";
 
 import type { PaletteItem } from "./command-palette-search";
 
@@ -25,6 +26,7 @@ export function useAppActionPaletteItems(input: {
   close: () => void;
 }): PaletteItem[] {
   const platform = usePlatform();
+  const allowed = useSettingsAccess();
   const overrides = useActionShortcutsStore((state) => state.overrides);
   const skills = useActionShortcutsStore((state) => state.skills);
   const { run, close } = input;
@@ -37,6 +39,7 @@ export function useAppActionPaletteItems(input: {
       run(target);
     };
     const actions = APP_ACTIONS.filter((definition) => !ALREADY_IN_PALETTE.has(definition.id) && definition.mode !== "hold")
+      .filter(definition => definition.id !== "settings.computer" || allowed("computer"))
       .map<PaletteItem>((definition) => {
         const keys = actionKeys(state, definition.id) ?? definition.fixedKeys?.chord ?? null;
         const shortcut = keys ? formatChord(keys, os) : undefined;
@@ -60,5 +63,5 @@ export function useAppActionPaletteItems(input: {
       action: trigger({ type: "skill", name: skill.name }),
     }));
     return [...actions, ...skillItems];
-  }, [close, overrides, platform.os, run, skills]);
+  }, [allowed, close, overrides, platform.os, run, skills]);
 }

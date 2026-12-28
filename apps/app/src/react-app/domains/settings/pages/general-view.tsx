@@ -17,6 +17,7 @@ import {
 
 import { t } from "../../../../i18n";
 import type { SettingsTab } from "../../../../app/types";
+import { useSettingsAccess } from "../../../kernel/desktop-settings";
 import { Button } from "@/components/ui/button";
 
 export type GeneralSettingsViewProps = {
@@ -79,14 +80,17 @@ function SettingsCard(props: {
 }
 
 export function GeneralSettingsView(props: GeneralSettingsViewProps) {
+  const allowed = useSettingsAccess();
+  const workspace = workspaceCards.filter(card => allowed(card.tab));
+  const global = globalCards.filter(card => allowed(card.tab));
   return (
     <div className="w-full max-w-3xl space-y-8">
-      <div className="space-y-3">
+      {workspace.length > 0 && <div className="space-y-3">
         <div className="text-[11px] font-semibold uppercase tracking-[0.15em] text-dls-secondary">
           Workspace
         </div>
         <div className="grid grid-cols-2 gap-2">
-          {workspaceCards.map((card) => (
+          {workspace.map((card) => (
             <SettingsCard
               key={card.tab}
               icon={card.icon}
@@ -96,14 +100,14 @@ export function GeneralSettingsView(props: GeneralSettingsViewProps) {
             />
           ))}
         </div>
-      </div>
+      </div>}
 
       <div className="space-y-3">
         <div className="text-[11px] font-semibold uppercase tracking-[0.15em] text-dls-secondary">
           Global
         </div>
         <div className="grid grid-cols-2 gap-2">
-          {globalCards.map((card) => (
+          {global.map((card) => (
             <SettingsCard
               key={card.tab}
               icon={card.icon}

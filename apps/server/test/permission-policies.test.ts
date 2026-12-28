@@ -82,6 +82,20 @@ async function blocked(response: Response, code = "permission_denied", status = 
   expect(await response.json()).toMatchObject({ code });
 }
 
+test("a restricted Environment panel can deny all seven host routes and leave workspace discovery available", async () => {
+  const { host, send } = await fixture({
+    "server.request": [{ id: "sealed-environment", version: 1, evaluate: ({ route }) =>
+      route === "/env" || route.startsWith("/env/") ? "deny" : "pass" }],
+  });
+  for (const path of ["/env?includeValues=false", "/env/keys", "/env/status", "/env/EXAMPLE"]) {
+    await blocked(await host(path));
+  }
+  for (const path of ["/env", "/env/status"]) await blocked(await host(path, "PUT", "{}"));
+  await blocked(await host("/env/EXAMPLE", "DELETE"));
+  expect((await host("/w/ws_fixture/env/keys")).status).toBe(404);
+  expect((await send("/workspaces", undefined, "GET")).status).toBe(200);
+});
+
 test("one server rule covers API, workspace, host, anonymous and engine routes without exposing inputs", async () => {
   const seen: ServerRequestFacts[] = [];
   const { send, host, calls } = await fixture({

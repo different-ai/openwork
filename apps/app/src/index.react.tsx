@@ -13,7 +13,8 @@ import { isDesktopRuntime } from "./app/utils";
 import { initLocale } from "./i18n";
 import { getReactQueryClient } from "./react-app/infra/query-client";
 import { DesktopViewProvider } from "./react-app/kernel/desktop-views";
-import { desktopViews, desktopSpeech, selectedSpeech } from "./react-app/kernel/desktop-customizations";
+import { desktopSettingsRules, desktopViews, desktopSpeech, selectedSpeech } from "./react-app/kernel/desktop-customizations";
+import { DesktopSettings, resolveDesktopSettings } from "./react-app/kernel/desktop-settings";
 import { DesktopSpeechProvider } from "./react-app/domains/session/surface/composer/desktop-speech-dictation";
 import {
   createDefaultPlatform,
@@ -38,6 +39,7 @@ const startup = Promise.resolve().then(async () => {
   initLocale();
   startDeepLinkBridge();
   await initializeDenBootstrapConfig();
+  const settings = await resolveDesktopSettings(desktopSettingsRules);
 
   root.dataset.openworkDeployment = getOpenWorkDeployment();
   const platform = createDefaultPlatform();
@@ -52,7 +54,9 @@ const startup = Promise.resolve().then(async () => {
           <Router>
             <DesktopViewProvider bindings={desktopViews}>
               <DesktopSpeechProvider bindings={desktopSpeech} selected={selectedSpeech}>
-                <AppRoot />
+                <DesktopSettings.Provider value={settings}>
+                  <AppRoot />
+                </DesktopSettings.Provider>
               </DesktopSpeechProvider>
             </DesktopViewProvider>
           </Router>

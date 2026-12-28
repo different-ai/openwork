@@ -35,6 +35,7 @@ import { ChevronLeftIcon } from "lucide-react";
 import type { ModelOption, ModelRef } from "@/app/types";
 import { useModelChoice } from "@/react-app/domains/models/use-model-catalog";
 import { useCheckDesktopRestriction } from "../domains/cloud/desktop-config-provider";
+import { useSettingsAccess } from "../kernel/desktop-settings";
 import { usePlatform } from "../kernel/platform";
 import { formatChord, resolveShortcutOs } from "@/react-app/domains/shortcuts/shortcut-keys";
 import { ModelPickerList } from "@/react-app/domains/models/model-picker-list";
@@ -208,6 +209,7 @@ function CommandPaletteDialog(props: CommandPaletteProps) {
   const currentModelOption = props.modelOptions?.find((option) => option.providerID === props.selectedModel?.providerID && option.modelID === props.selectedModel.modelID);
   const currentModelTitle = currentModelOption ? publicModelTitle(currentModelOption) : undefined;
   const checkDesktopRestriction = useCheckDesktopRestriction();
+  const settingsAccess = useSettingsAccess();
 
   const rootItems = useMemo<PaletteItem[]>(() => [
     {
@@ -355,6 +357,7 @@ function CommandPaletteDialog(props: CommandPaletteProps) {
       developerMode: props.developerMode,
       capabilities: platform.capabilities,
       checkRestriction: checkDesktopRestriction,
+      access: settingsAccess,
       onOpenSettings: (route) => {
         props.onClose();
         props.onOpenSettings(route);
@@ -367,6 +370,7 @@ function CommandPaletteDialog(props: CommandPaletteProps) {
     [
       organization,
       checkDesktopRestriction,
+      settingsAccess,
       platform.capabilities,
       props.developerMode,
       props.onClose,
