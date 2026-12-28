@@ -24,7 +24,24 @@ export async function registerFleet(host, org, operator, { provider, origin, cre
         return result
       }
       check(body.operation === input.body.operation, "wrong_lease")
-      if (input.method === "connect") return { ...parse(ticket, body), origin }
+      if (input.method === "connect") {
+        const session = parse(ticket, body)
+        if (context.action !== "fleet.preview@1") return { ...session, origin }
+        const response = await fetch(origin + "/session", {
+          method: "POST", headers: { Authorization: "Bearer " + session.credential },
+          redirect: "error", signal: AbortSignal.timeout(4500),
+        })
+        check(response.ok, "preview_unavailable")
+        const result = parse(z.strictObject({
+          project: id, revision: id, profile, boot: z.int(), device: id, expires: z.int(), operation: id,
+          preview: z.strictObject({
+            id, instance: id, boot: z.int(), opens: z.int(), name: z.string().max(100), variant: id,
+            permissions: z.array(z.string().max(80)).max(64), reason: z.string().max(1000),
+          }),
+        }), await response.json())
+        check(result.operation === session.operation && result.boot === result.preview.boot, "wrong_lease")
+        return result
+      }
       const result = parse(status, body)
       check(result.org === org && result.actor === context.actor, "wrong_owner")
       return result
@@ -60,6 +77,8 @@ function reserve(ctx, operation, spec, provider, inventory) {
   check(routes(ctx)[0] === provider && inventory.provider === provider, "route_changed")
   check(spec.seconds <= inventory.maxSeconds &&
     inventory.profiles.some(offered => fingerprint(offered) === fingerprint(spec.profile)), "unsupported_profile")
+  if (inventory.previews) check(inventory.previews.some(item => item.project === spec.project && item.revision === spec.revision),
+    "unknown_revision", "Choose an available revision.", 409)
   const ceiling = Math.ceil(spec.seconds / 60) * inventory.centsPerMinute
   const ledger = ctx.get("ledger", "usage")
   const usage = ledger?.value ?? { reserved: 0, spent: 0 }
@@ -133,6 +152,17 @@ export const fleet = pack("fleet", {
   restart: transition("restart", "Restart the preview"),
   close: transition("release", "Release the preview and reset the computer"),
   cancel: transition("cancel", "Cancel allocation and settle measured use"),
+  preview: provide("Open an isolated revision preview", ref, async (ctx, { operation }) => {
+    const order = ctx.atomic(tx => {
+      const order = current(tx, "orders", operation).value
+      providerAccess(tx, order)
+      check(order.state === "active" && order.status.expires > tx.now, "inactive")
+      return order
+    })
+    const session = await ctx.invoke(order.provider, { method: "connect", body: reference(order, operation) })
+    check(session.revision === order.revision && session.project === order.project && session.boot === order.status.boot, "stale_preview")
+    return session
+  }, { only: belongs, cache: false }),
   connect: provide("Issue a short-lived connection", ref, async (ctx, { operation }) => {
     const order = ctx.atomic(tx => {
       const order = current(tx, "orders", operation).value

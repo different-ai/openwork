@@ -2,6 +2,9 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { join } from "node:path"
 import { fixture, rejected } from "./fixture.mjs"
+import { previewPool } from "../fleet/preview.mjs"
+import { fleetAssets } from "../fleet/assets.mjs"
+import { browserFor, open, shot } from "./browser.mjs"
 import { fleet, registerFleet } from "../fleet/broker.mjs"
 import { createController, serveController, sixMacs } from "../fleet/controller.mjs"
 
@@ -9,13 +12,13 @@ const spec = { project: "pr-22", revision: "abc11", profile: { kind: "mac", tool
 const policy = (first = "west", budgetCents = 2000) => ({
   fleet: { actors: { owner: [first, first === "west" ? "east" : "west"], editor: ["west"] }, budgetCents },
 })
-async function setup(t, { busy = 5, lose, reset, budget } = {}) {
-  const f = await fixture(t, [fleet], { config: { rules: policy("west", budget) } })
+async function setup(t, { busy = 5, lose, reset, budget, previews } = {}) {
+  const f = await fixture(t, [fleet], { assets: previews ? fleetAssets() : undefined, config: { rules: policy("west", budget) } })
   const controllers = new Map()
   const services = new Map()
   for (const provider of ["west", "east"]) {
     const controller = createController({ filename: join(f.root, provider + ".sqlite"), provider,
-      devices: sixMacs(provider === "west" ? busy : 0), clock: () => f.now, reset })
+      previews: provider === "west" ? previews : undefined, devices: sixMacs(provider === "west" ? busy : 0), clock: () => f.now, reset })
     const server = await serveController(controller, { loseReply: provider === "west" ? lose : undefined })
     t.after(async () => { await server.close(); controller.close() })
     controllers.set(provider, controller)
@@ -116,4 +119,29 @@ test("57 — wrong version, expired ticket, budget and failed reset cannot silen
   assert.equal(west.inspect().devices.at(-1).state, "quarantined")
   assert.equal(west.inspect().settlements[0].cents, 120)
   assert.equal(east.inspect().leases.length, 0)
+})
+
+test("56 — a real preview worker survives pause, restarts with fresh state and is reclaimed after release", async t => {
+  const previews = previewPool()
+  const { f } = await setup(t, { previews })
+  const page = await open(await browserFor(t), f.origin + "/fleet", f.issue())
+  const click = name => page.getByRole("button", { name, exact: true }).click()
+  await click("Reserve")
+  await click("Open preview")
+  await page.getByText(/Boot 1 · Visit 1/).waitFor()
+  await click("Pause")
+  await click("Resume")
+  await click("Open preview")
+  await page.getByText(/Boot 1 · Visit 2/).waitFor()
+  assert.equal(previews.launches, 1)
+  await shot(page, "56-fleet")
+  await click("Restart")
+  await page.getByText("Open an active reservation", { exact: false }).waitFor()
+  await click("Open preview")
+  await page.getByText(/Boot 2 · Visit 1/).waitFor()
+  assert.equal(previews.launches, 2)
+  await click("Release")
+  await page.getByText("released", { exact: true }).waitFor()
+  assert.equal(previews.size, 0)
+  await assert.rejects(f.client().call("fleet.obtain@1", spec), rejected("unknown_revision"))
 })

@@ -10,7 +10,7 @@ export function sixMacs(busy = 0) {
   }))
 }
 
-export function createController({ provider, filename, devices, clock = Date.now, reset = () => true, centsPerMinute = 12 }) {
+export function createController({ provider, filename, devices, previews, clock = Date.now, reset = () => true, centsPerMinute = 12 }) {
   const db = new DatabaseSync(filename)
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -29,7 +29,7 @@ export function createController({ provider, filename, devices, clock = Date.now
     db.prepare("INSERT OR IGNORE INTO devices(id,profile,state) VALUES (?,?,?)").run(device, hash, occupied ? "external" : "free")
   }
   const inventory = parse(capabilities, { contract: version, provider, profiles: [...profiles.values()],
-    maxSeconds: 3600, centsPerMinute, resetBeforeReuse: true, lookupByOperation: true, resumable: true })
+    ...(previews ? { previews: previews.revisions } : {}), maxSeconds: 3600, centsPerMinute, resetBeforeReuse: true, lookupByOperation: true, resumable: true })
   const lookup = operation => db.prepare("SELECT * FROM leases WHERE operation=?").get(operation)
   function summary(row) {
     const { operation, org, actor, state, device, expires, boot, reset, cents } = row
@@ -40,6 +40,7 @@ export function createController({ provider, filename, devices, clock = Date.now
     const seconds = Math.max(0, Math.ceil((Math.min(now, row.expires) - row.start) / 1000))
     const cents = Math.ceil(seconds / 60) * row.rate
     let clean = false
+    previews?.discard(row.operation)
     try { clean = reset(row.device, row.operation) === true } catch {}
     db.prepare("DELETE FROM tickets WHERE operation=?").run(row.operation)
     db.prepare("UPDATE devices SET state=?, resets=resets+1 WHERE id=?").run(clean ? "free" : "quarantined", row.device)
@@ -74,6 +75,7 @@ export function createController({ provider, filename, devices, clock = Date.now
         check(profiles.has(hash) && body.seconds <= inventory.maxSeconds, "unsupported")
         check(Math.ceil(body.seconds / 60) * inventory.centsPerMinute <= body.ceiling, "budget")
         const slot = db.prepare("SELECT id FROM devices WHERE profile=? AND state='free' ORDER BY id LIMIT 1").get(hash)
+        if (slot) previews?.ensure(operation, 1, body)
         if (slot) db.prepare("UPDATE devices SET state='assigned' WHERE id=?").run(slot.id)
         db.prepare("INSERT INTO leases VALUES(?,?,?,?,?,?,?,?,?,?,NULL,NULL,?)").run(
           operation, org, actor, fingerprint(body), JSON.stringify(body), slot ? "active" : "capacity",
@@ -104,6 +106,7 @@ export function createController({ provider, filename, devices, clock = Date.now
         db.prepare("DELETE FROM tickets WHERE operation=?").run(operation)
       } else if (method === "resume") db.prepare("UPDATE leases SET state='active' WHERE operation=?").run(operation)
       else if (method === "restart") {
+        previews?.ensure(operation, current.boot + 1, JSON.parse(current.body))
         db.prepare("UPDATE leases SET state='active', boot=boot+1 WHERE operation=?").run(operation)
         db.prepare("DELETE FROM tickets WHERE operation=?").run(operation)
       }
@@ -117,16 +120,26 @@ export function createController({ provider, filename, devices, clock = Date.now
     const lease = lookup(grant.operation)
     check(lease.state === "active" && lease.boot === grant.boot, "inactive")
     const { project, revision, profile } = JSON.parse(lease.body)
-    return { project, revision, profile, boot: lease.boot, device: lease.device, expires: lease.expires }
+    return { project, revision, profile, boot: lease.boot, device: lease.device, expires: lease.expires, operation: lease.operation }
   })
   return {
-    execute, redeem,
+    execute, async redeem(secret) {
+      const session = redeem(secret)
+      if (!previews) return session
+      const preview = await previews.visit(session.operation, session.boot, session)
+      return transaction(() => {
+        const live = lookup(session.operation)
+        check(live?.state === "active" && live.boot === session.boot, "inactive")
+        return { ...session, preview }
+      })
+    },
+    sweep: () => transaction(() => {}),
     inspect: () => transaction(() => ({
       devices: db.prepare("SELECT id,state,resets FROM devices ORDER BY id").all(),
       leases: db.prepare("SELECT * FROM leases").all().map(summary),
       settlements: db.prepare("SELECT * FROM settlements").all(),
     })),
-    close: () => db.close(),
+    close: () => { previews?.close(); db.close() },
   }
 }
 
@@ -139,7 +152,7 @@ export async function serveController(controller, { credential = issueSecret(), 
       if (req.url === "/session") {
         const secret = req.headers.authorization?.match(/^Bearer ([a-zA-Z0-9_-]{43})$/)?.[1]
         check(secret, "ticket_required")
-        res.end(JSON.stringify(controller.redeem(secret)))
+        res.end(JSON.stringify(await controller.redeem(secret)))
         return
       }
       check(req.url === "/dispatch" && req.headers.authorization === "Bearer " + credential, "credential")
@@ -157,5 +170,10 @@ export async function serveController(controller, { credential = issueSecret(), 
   server.listen(0, "127.0.0.1")
   await once(server, "listening")
   const origin = "http://127.0.0.1:" + server.address().port
-  return { origin, credential, close: () => new Promise(resolve => { server.close(resolve); server.closeAllConnections() }) }
+  const sweep = setInterval(() => controller.sweep(), 5000).unref()
+  return { origin, credential, close: () => new Promise(resolve => {
+    clearInterval(sweep)
+    server.close(resolve)
+    server.closeAllConnections()
+  }) }
 }

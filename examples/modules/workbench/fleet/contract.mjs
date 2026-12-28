@@ -6,6 +6,7 @@ export const profile = z.strictObject({
 })
 export const capabilities = z.strictObject({
   contract: z.literal(version), provider: id, profiles: z.array(profile).min(1).max(64),
+  previews: z.array(z.strictObject({ project: id, revision: id })).max(100).optional(),
   maxSeconds: z.int().min(30).max(86_400), centsPerMinute: z.int().positive(),
   resetBeforeReuse: z.literal(true), lookupByOperation: z.literal(true), resumable: z.boolean(),
 })
