@@ -78,7 +78,20 @@ test("the native editor, a one-button composer and the palette share an independ
     await agent.run("modules.discard", { moduleId: "one-button" });
     await user.see(button("Dictate message"));
     await add("attach-files");
+    await user.notSee(button("Add files, skills, connectors, and more"));
     await user.see(button("Attach files"));
+    await user.click(button("Attach files"));
+    await user.attachFiles('[data-composer-toolbar] input[type="file"]:not([data-composer-folder-input])', [world.file]);
+    await user.see(button("Remove openwork.json"));
+    await user.screenshot();
+    await user.click(button("Remove openwork.json"));
+    await user.notSee(button("Remove openwork.json"));
+    await expect(agent.run("modules.preview", { manifest: {
+      id: "attach-files", name: "Attach files", version: "2", reason: "An unsupported modification.",
+      permissions: [], actions: [], modifications: { "composer.button.plus": "hidden" },
+    } })).rejects.toThrow();
+    await user.see(button("Attach files"));
+    expect(await world.inspect()).toMatchObject({ pending: null, preview: { id: "attach-files", version: "1.0.0" } });
     await agent.run("modules.preview", { manifest: {
       id: "attach-files", name: "Attach files", version: "2", reason: "Hide the file picker.",
       permissions: ["composer.replace"], actions: [], modifications: { "composer.button.plus": "hidden" },
@@ -95,6 +108,7 @@ test("the native editor, a one-button composer and the palette share an independ
     await user.see(button("Attach files"));
     await agent.run("modules.discard");
     expect(await world.inspect()).toMatchObject({ preview: null, previews: [] });
+    await user.see(button("Add files, skills, connectors, and more"));
     expect((await probe.composer()).draftText).toBe(draft);
     evidence.recordAssertionEvidence("Five gestures sent five bounded clips and no chat messages",
       world.mode + " · WebM bytes " + world.clips.join(", ") + " · " + draft, world.clips.length === 5);
@@ -102,14 +116,32 @@ test("the native editor, a one-button composer and the palette share an independ
   });
   await step("only a separately allowed correction receives transcript text", async () => {
     expect(world.corrections).toHaveLength(0);
+    expect(await world.usage()).toMatchObject({ spent: 0, reserved: 0, charges: [] });
     await clear();
     await world.propose("polished-dictation");
     await user.see({ text: /Send the transcript to the approved correction service/ });
     await user.screenshot();
     await user.click(button("Allow module"));
     expect(await dictate()).toContain("by tomorrow morning");
-    expect(world.corrections).toEqual([{ action: "gateway.correct@1", input: { text: expect.stringMatching(/project notes/i) }, request: expect.any(String) }]);
+    expect(world.corrections).toEqual([{ mode: "correct", payload: { text: expect.stringMatching(/project notes/i),
+      operation: expect.any(String), ceiling: 4 } }]);
+    expect(await world.usage()).toMatchObject({ spent: 4, reserved: 0, charges: [
+      { actor: "writer", app: "composer", mode: "correct", cents: 4, status: "settled" },
+    ] });
     expect(world.clips).toHaveLength(6);
     await agent.run("modules.discard");
+  });
+  await step("one Send gesture on the combined control sends the editable message once", async () => {
+    await clear();
+    await add("one-button");
+    await user.see(button("Dictate message"));
+    await user.type("composer", "Review these notes");
+    await user.notSee(button("Dictate message"));
+    await user.click(button("Run task"));
+    await user.see({ text: "The notes are ready for review." }, { timeoutMs: 35_000 });
+    expect((await probe.composer()).userMessageCount).toBe(1);
+    expect(world.clips).toHaveLength(6);
+    await agent.run("modules.discard");
+    await user.screenshot();
   });
 });
