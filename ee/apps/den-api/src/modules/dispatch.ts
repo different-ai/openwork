@@ -67,7 +67,7 @@ export async function runModule(actor: Actor, request: ModuleRun, signal: AbortS
     const runnerLifetime = new AbortController()
     const runnerSignal = AbortSignal.any([runSignal, runnerLifetime.signal])
     const invoke = createPrimitive(currentActor, manifest, runnerSignal, check, {
-      moduleId: manifest.id, revision: run.revision, action: action.id,
+      moduleId: manifest.id, revision: run.revision, action: action.id, text,
       pending: () => lifetime.abort(new ModuleApprovalRequired()),
     })
     let result: string

@@ -62,7 +62,8 @@ import { AGENT_SOURCE_BLOCKED_MESSAGE, agentMayUseExternalTool, agentReadAllowli
 import { AGENT_TOOL_WITHHELD_MESSAGE, connectionsWithheld, toolsWithheld, WORKBOT_CONNECTION_WITHHELD_MESSAGE } from "./workbot-turn-limits.js"
 import { DEN_MCP_WRITE_SCOPE } from "./scopes.js"
 import { personalAgentExecution } from "./workbot-turn-limits.js"
-import { toolPermissionRefusal } from "../tool-permissions/dispatch.js"
+import { toolPermissionRefusal, type ToolPermissionDispatchInput } from "../tool-permissions/dispatch.js"
+import { evaluateToolPermission, loadApplicableToolPermissionRules } from "../tool-permissions/evaluate.js"
 import { personalAgentCredentialMember } from "../personal-agents/shared-logins.js"
 import {
   codemodeScriptPath,
@@ -1467,6 +1468,28 @@ export async function unavailableExternalCapabilityStatus(input: {
   }
 }
 
+export async function revalidateModuleRead(input: {
+  organizationId: string; member: McpMemberIdentity; connectionId: string; toolName: string
+  scopes: ReadonlySet<string>; redirectUriBase: string; approved: boolean; signal: AbortSignal
+}) {
+  const prepared = await prepareExternalCapability({ ...input, bindWriteCredential: true })
+  if (!prepared.ok || !prepared.writeIdentity) return null
+  const { connection, member } = prepared
+  const deadline = createExternalMcpLifecycleDeadline(EXTERNAL_MCP_TOOL_LIFECYCLE_TIMEOUT_MS)
+  const tools = await listExternalMcpTools(connection, redirectUriFor(input.redirectUriBase, connection.id), member, undefined,
+    { ...deadline, signal: AbortSignal.any([deadline.signal, input.signal]) })
+  const tool = tools.find(candidate => candidate.name === input.toolName)
+  const allowlist = agentReadAllowlist(input.scopes)
+  if (!tool || !providerMarksReadOnly(tool.annotations) || !allowlist || !agentMayUseExternalTool(allowlist, connection, tool)) return null
+  const rules = await loadApplicableToolPermissionRules({
+    mode: "ordinary", organizationId: input.organizationId, memberId: input.member.orgMembershipId,
+    teamIds: input.member.teamIds, connectionId: connection.id, toolName: tool.name,
+  })
+  const access = evaluateToolPermission(rules.map(({ rule }) => rule), { kind: "ordinary" })
+  if (access === "block" || (access === "ask" && !input.approved)) return null
+  return { identity: prepared.writeIdentity, schema: externalMcpToolSchemaDigest(tool.inputSchema) }
+}
+
 export async function executeExternalCapability(input: {
   threadRun?: { runTokenId: string; userId: string; organizationId: DenTypeId<"organization"> }
   organizationId: string
@@ -1483,7 +1506,7 @@ export async function executeExternalCapability(input: {
   preapprovedRead?: {
     signal: AbortSignal
     resolveMember: () => Promise<McpMemberIdentity | null>
-    approvalFor?: (destination: string) => { id: `module:${string}`; label: string }
+    approvalFor?: (identity: string, schema: string) => ToolPermissionDispatchInput["moduleApproval"]
   }
   cloudWrite?: {
     signal: AbortSignal
@@ -1508,7 +1531,7 @@ async function executeExternalConnector(input: Parameters<typeof executeExternal
     return { ok: false, error: "forbidden", message: "This read-only call cannot use an interactive execution context." }
   }
   preapprovedRead?.signal.throwIfAborted()
-  const prepared = await prepareExternalCapability({ ...input, bindWriteCredential: Boolean(cloudWrite) })
+  const prepared = await prepareExternalCapability({ ...input, bindWriteCredential: Boolean(cloudWrite || preapprovedRead?.approvalFor) })
   preapprovedRead?.signal.throwIfAborted()
   if (!prepared.ok) return prepared
   const { connection, member, catalogKey, writeIdentity } = prepared
@@ -1612,7 +1635,7 @@ async function executeExternalConnector(input: Parameters<typeof executeExternal
 
     const permissionRefusal = async (tool: ExternalMcpTool): Promise<ExternalCapabilityFailure | null> => {
       const refusal = await toolPermissionRefusal({ scopes: input.scopes, connection, tool, requirePreapproved: Boolean(preapprovedRead),
-        moduleApproval: preapprovedRead?.approvalFor?.(connection.url),
+        moduleApproval: writeIdentity ? preapprovedRead?.approvalFor?.(writeIdentity, externalMcpToolSchemaDigest(tool.inputSchema)) : undefined,
         actingMemberId: input.member?.orgMembershipId, teamIds: input.member?.teamIds, browserApprovalUserId: input.browserApprovalUserId })
       return refusal ? { ok: false, capability: buildExternalCapabilityName(connection.id, input.toolName), ...refusal } : null
     }
@@ -1652,9 +1675,10 @@ async function executeExternalConnector(input: Parameters<typeof executeExternal
           if (preapprovedRead) {
             const current = await withRequestReads(async () => {
               const liveMember = await preapprovedRead.resolveMember()
-              return prepareExternalCapability({ ...input, member: liveMember?.orgMembershipId === input.member?.orgMembershipId ? liveMember : null })
+              return prepareExternalCapability({ ...input, bindWriteCredential: Boolean(preapprovedRead.approvalFor),
+                member: liveMember?.orgMembershipId === input.member?.orgMembershipId ? liveMember : null })
             })
-            if (!current.ok || current.connection.url !== connection.url || current.connection.authType !== connection.authType ||
+            if (!current.ok || current.writeIdentity !== writeIdentity || current.connection.url !== connection.url || current.connection.authType !== connection.authType ||
               current.connection.credentialMode !== connection.credentialMode || current.member?.orgMembershipId !== member?.orgMembershipId) {
               refusal = current.ok ? { ok: false, error: "forbidden", message: "The connector changed before dispatch." } : current
               throw new Error("OpenWork refused the call before it reached the provider.")

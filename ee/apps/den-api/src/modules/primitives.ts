@@ -1,5 +1,6 @@
 import { modulePrimitive, type ModuleManifest, type ModulePrimitive } from "@openwork/types/modules"
-import { callConnection, type ModuleApproval } from "./connections.js"
+import { callConnection } from "./connections.js"
+import type { ModuleApproval } from "./read-sequence.js"
 import { currentUser, listAgents, listComputers } from "./inventory.js"
 import { listModels, requestModel } from "./models.js"
 import type { Actor } from "./registry.js"
@@ -99,6 +100,7 @@ export function createPrimitive(
   const connections = (manifest.connections ?? []).map(({ connectionId, tool }) => ({ connectionId, tool }))
   let remainingCalls = MAX_CALLS
   let remainingBytes = MAX_TOTAL_BYTES
+  let orderedDispatch = Promise.resolve()
 
   function copy(value: unknown, limit: number) {
     const { data, bytes } = boundedJson(value, Math.min(limit, remainingBytes))
@@ -139,9 +141,16 @@ export function createPrimitive(
         if (keys.length > 0) throw new Error("Unexpected module primitive arguments")
     }
 
-    await requireCurrent()
-    const result = await handlers[primitive.data](actor, input, signal, requireCurrent, approval)
-    await requireCurrent()
-    return copy(result, MAX_RESPONSE_BYTES)
+    const run = async () => {
+      await requireCurrent()
+      if (name === "models.request") approval = undefined
+      const result = await handlers[primitive.data](actor, input, signal, requireCurrent, approval)
+      await requireCurrent()
+      return copy(result, MAX_RESPONSE_BYTES)
+    }
+    if (!approval || (name !== "connections.call" && name !== "models.request")) return run()
+    const next = orderedDispatch.then(run)
+    orderedDispatch = next.then(() => {}, () => {})
+    return next
   }
 }

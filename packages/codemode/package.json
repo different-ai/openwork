@@ -12,7 +12,13 @@
     }
   },
   "exports": {
-    "./local": "./src/local.ts",
+    "./local": {
+      "types": {
+        "openwork-build": "./dist/types/src/local.d.ts",
+        "default": "./src/local.ts"
+      },
+      "default": "./src/local.ts"
+    },
     ".": {
       "types": {
         "openwork-build": "./dist/types/src/index.d.ts",

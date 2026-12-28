@@ -66,6 +66,7 @@ test("Cloud enforces worker policy and one-time approvals for the reviewed modul
     expectedRevision: 2, moduleId: reader.id, manifest: { ...reader, version: "2" },
   })).status, 200)
   assert.equal((await lookup("original")).status, 409)
+  assert.deepEqual(field((await user("GET", "/v1/tool-approvals")).body, "items"), [])
   assert.equal((await lookup("original", 3)).status, 428)
   assert.equal(worker.steps(), 1, "neither denial nor a stale approval authorized another dispatch")
 
@@ -75,4 +76,51 @@ test("Cloud enforces worker policy and one-time approvals for the reviewed modul
   const report = await user("POST", path, { moduleId: "studio", revision: 4, action: "check-access" })
   assert.equal(report.status, 200, summary(report))
   assert.match(text(field(report.body, "text"), "inventory"), /^Current member: verified\nAgents listed: \d+\nComputers listed: \d+$/)
+
+  const call = (label: string) => `await tools.connections.call(${JSON.stringify({
+    ...read, args: { ...args, input: { action: "summarize", text: label } },
+  })})`
+  const pair = { ...reader, server: { lookup: `const a = ${call("first")}; const b = ${call("second")}; return a.kind + ":" + b.kind` } }
+  assert.equal((await admin("PUT", "/v1/org/modules", { expectedRevision: 4, moduleId: pair.id, manifest: pair })).status, 200)
+  const cards = async () => list(field((await user("GET", "/v1/tool-approvals")).body, "items"))
+  const allow = (id: unknown) => user("POST", `/v1/tool-approvals/${id}/decision`, { decision: "allow_once" })
+  const run = (value = "two reads") => lookup(value, 5)
+  await t.test("review two reads once each, even when the caller retries before the second decision", async () => {
+    const initial = worker.steps()
+    assert.equal((await run()).status, 428)
+    const [first] = await cards()
+    assert.equal((await allow(first.id)).status, 200)
+    assert.equal((await run()).status, 428)
+    const [second] = await cards()
+    assert.notEqual(field(first, "context", "id"), field(second, "context", "id"))
+    assert.equal((await run()).status, 428)
+    assert.deepEqual(await cards(), [second])
+    assert.equal(worker.steps(), initial + 1)
+    assert.equal((await allow(second.id)).status, 200)
+    assert.deepEqual((await run()).body, { text: "invoke:invoke" })
+    assert.equal(worker.steps(), initial + 2)
+    assert.deepEqual(await cards(), [])
+  })
+  await t.test("turning Modules off retires both pending and granted requests, but keeps ordinary chat approvals", async () => {
+    const initial = worker.steps()
+    assert.equal((await run()).status, 428)
+    const [granted] = await cards()
+    assert.equal((await allow(granted.id)).status, 200)
+    assert.equal((await run("other input")).status, 428)
+    const [stale] = await cards()
+    const { createOrReuseToolApproval } = await import("../../src/tool-permissions/approvals.js")
+    await createOrReuseToolApproval({ organizationId: orgId, memberId: member.memberId, connectionId, connectionName: "Reader",
+      context: { kind: "chat", id: null, label: null, runId: null }, toolName: read.tool, toolTitle: "Read" })
+    assert.equal((await den.setFeature(orgId, "openworkModules", false)).status, 200)
+    const ordinary = await cards()
+    assert.equal(ordinary.length, 1)
+    assert.equal(field(ordinary[0], "context", "id"), null)
+    assert.equal((await allow(stale.id)).status, 404)
+    assert.equal((await run()).status, 404)
+    assert.equal((await den.setFeature(orgId, "openworkModules", true)).status, 200)
+    assert.deepEqual(await cards(), ordinary)
+    assert.equal((await allow(stale.id)).status, 404)
+    assert.equal((await run()).status, 428)
+    assert.equal(worker.steps(), initial)
+  })
 })
