@@ -26,12 +26,12 @@ import { accountAssets } from "./accounts/assets.mjs"
 import { fleetAssets } from "./fleet/assets.mjs"
 import { renderAssets } from "./render/assets.mjs"
 
-export function catalog(rendering, speech = false) {
+export function catalog(rendering, speech = false, sample) {
   const modules = [workspace, sessions, projects, player, inbox, screens, fleet, gateway, territory,
     home, invoices, reports, memory, daybook, forma, visits, ...(rendering ? [lighting, studio] : [])]
   const all = [...publicNames(modules), recordingAPI.action]
   const assets = new Map()
-  for (const provide of [launcherAssets, sessionAssets, projectAssets, screeningAssets, homeAssets,
+  for (const provide of [launcherAssets, sessionAssets, projectAssets, () => screeningAssets(sample), homeAssets,
     accountAssets, territoryAssets, fleetAssets, memoryAssets, soundAssets, deskAssets, ...(rendering ? [renderAssets] : [])]) {
     for (const [path, file] of provide()) {
       const existing = assets.get(path)

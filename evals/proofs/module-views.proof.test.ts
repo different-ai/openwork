@@ -27,9 +27,10 @@ test("the Library launches only an approved view after a separate review and sen
     await user.click(inbox);
     await user.see({ text: world.url });
     await user.click({ text: "Open app" });
-    await probe.eventually(async () => world.requests, { within: 8_000, label: "only the reviewed path was opened",
-      until: value => value.some(item => item.url === "/inbox") });
+    await probe.eventually(async () => world.requests, { within: 8_000, label: "the inbox opens its own sign-in page",
+      until: value => value.some(item => item.url === "/launcher.mjs") });
     expect(world.requests.filter(item => item.url === "/inbox")).toEqual([{ url: "/inbox", hasCredentials: false }]);
+    expect(world.requests.some(item => item.hasCredentials || item.url?.startsWith("/v1/"))).toBe(false);
     await agent.run("modules.discard");
     await user.notSee(inbox);
     await user.screenshot();

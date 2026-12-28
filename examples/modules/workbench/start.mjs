@@ -41,13 +41,13 @@ const rules = {
   tests: { runners: ["timer"], required: ["unique-card-ids", "has-deliverables"] },
 }
 
-export async function startWorkbench({ root, port = 0, rendering = false, speech, mixAgent = false, onError = error => console.error(error.message) }) {
+export async function startWorkbench({ root, port = 0, rendering = false, speech, sample, mixAgent = false, onError = error => console.error(error.message) }) {
   mkdirSync(root, { recursive: true, mode: 0o700 })
   const stack = new AsyncDisposableStack()
   const use = service => { stack.defer(() => service.close()); return service }
   const file = name => join(root, name + ".sqlite")
   try {
-    const { all, modules, roles, assets, views } = catalog(rendering, Boolean(speech))
+    const { all, modules, roles, assets, views } = catalog(rendering, Boolean(speech), sample)
     const host = use(createHost({ filename: file("workspace") }))
     for (const pack of modules) host.register(pack)
     host.configure(org, { defaults: [], permitted: all, reviewers: ["reviewer"], rules: { ...rules, views, localSpeech: Boolean(speech) } })
@@ -111,13 +111,13 @@ export async function startWorkbench({ root, port = 0, rendering = false, speech
   } catch (error) { await stack.disposeAsync(); throw error }
 }
 
-if (import.meta.main) {
+export async function runWorkbench(sample) {
   const { values } = parseArgs({ options: {
     port: { type: "string", default: "45837" }, data: { type: "string", default: fileURLToPath(new URL(".data", import.meta.url)) },
     blender: { type: "boolean" }, "mix-agent": { type: "boolean" }, "show-keys": { type: "boolean" },
   } })
   const speech = process.env.OPENWORK_DAYBOOK_SPEECH
-  const demo = await startWorkbench({ root: values.data, port: Number(values.port), rendering: values.blender, mixAgent: values["mix-agent"],
+  const demo = await startWorkbench({ sample, root: values.data, port: Number(values.port), rendering: values.blender, mixAgent: values["mix-agent"],
     speech: speech ? JSON.parse(speech) : undefined })
   console.log("Workbench is listening at " + demo.origin)
   console.log("For the local OpenWork server, set OPENWORK_MODULE_VIEWS='" + JSON.stringify(demo.destinations) + "'")
@@ -130,3 +130,4 @@ if (import.meta.main) {
   process.once("SIGINT", stop)
   process.once("SIGTERM", stop)
 }
+if (import.meta.main) await runWorkbench()

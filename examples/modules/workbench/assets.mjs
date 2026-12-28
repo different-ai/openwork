@@ -21,7 +21,7 @@ export function sampleMovie() {
   return { type: "video/mp4", body: silent }
 }
 
-export function playerAssets() {
+export function playerAssets(sample) {
   const assets = files({
     "/client.mjs": "../../../packages/module-host/client.mjs",
     "/player.mjs": "player/adapter.mjs",
@@ -31,6 +31,6 @@ export function playerAssets() {
     "/access.mjs": "web/access.mjs",
     "/base.css": "web/base.css",
   })
-  assets.set("/recording.mp4", sampleMovie())
+  assets.set("/recording.mp4", sample ? { type: "video/mp4", body: sample } : sampleMovie())
   return assets
 }
