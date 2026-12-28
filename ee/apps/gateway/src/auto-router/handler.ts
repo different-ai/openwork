@@ -24,9 +24,11 @@ import type { AutoRouterConfigModel, LoadAutoRouterConfig } from "./config.js"
 import { decideAutoRoute, type AutoCandidate, type SharedTurnChoices } from "./decide.js"
 import type { AutoRouterConfig } from "./config.js"
 import type { AskJev } from "./jev.js"
+import { selectSmartRoute, type ResolveSmartSelector } from "./selector.js"
 
 
 export type AutoTarget = {
+  checkSmartRoute?: (modelId: string | null) => Promise<boolean>
   inferenceProviderId: string
   family: ProtocolFamily
   request: Request
@@ -37,6 +39,7 @@ export type AutoTarget = {
 }
 
 export type AutoRouterDependencies = {
+  resolveSelector?: ResolveSmartSelector
   fundedAccess?: () => Promise<Response | null> | undefined
   loadConfig: LoadAutoRouterConfig
   loadMemberGatewayAccess: (identity: GatewayContext) => Promise<GatewayMemberAccessRow[]>
@@ -323,19 +326,28 @@ export async function handleAutoRequest(input: {
   const { request, body, routerId, identity, dependencies } = input
   const denied = await dependencies.fundedAccess?.()
   if (denied) return denied
-  if (!dependencies.routingConfigured) {
+  const selector = dependencies.resolveSelector?.(routerId)
+  if (!selector && !dependencies.routingConfigured) {
     return autoRouterError("notConfigured")
   }
-  const config = identity.orgMembershipId
-    ? await dependencies.loadConfig({ organizationId: identity.organizationId, routerId, memberId: identity.orgMembershipId })
-    : null
-  if (!config) return autoRouterError("unavailable")
+  const load = () => identity.orgMembershipId
+    ? dependencies.loadConfig({ organizationId: identity.organizationId, routerId, memberId: identity.orgMembershipId,
+      ...(selector ? { consistency: "primary" } : {}) })
+    : Promise.resolve(null)
+  const config = selector ? await load().catch(() => null) : await load()
+  if (!config || config.id !== routerId) return autoRouterError("unavailable")
   const candidates = autoCandidates(config, await dependencies.loadMemberGatewayAccess(identity), dependencies.catalog, dependencies.resolveTranslator)
   if (!candidates.length) return autoError(403, "auto_router_no_models", "None of this Smart model's models are available to you. Choose another model, or ask your administrator for access.")
 
   const prompt = readAutoPrompt(body)
   const session = request.headers.get("x-opencode-session-id") ?? request.headers.get("x-openwork-session-id")
-  const decision = await decideAutoRoute({
+  const shared = sharedTurns(dependencies.reasoningStore, identity.organizationId)
+  const local = selector && await selectSmartRoute(selector, {
+    candidates, signal: request.signal, continuation: prompt.continuation, shared,
+    turn: JSON.stringify([identity.gatewayKeyId, identity.orgMembershipId, config.id, session, prompt.turnFingerprint]),
+    shape: { promptLength: prompt.prompt.length, stream: body.stream === true, hasTools: Array.isArray(body.tools) && body.tools.length > 0 },
+  })
+  const decision = selector ? local : await decideAutoRoute({
     candidates,
     prompt: prompt.prompt,
     context: prompt.context,
@@ -344,7 +356,7 @@ export async function handleAutoRequest(input: {
     askJev: dependencies.askJev,
     signal: request.signal,
     onJevError: dependencies.onJevError,
-    shared: sharedTurns(dependencies.reasoningStore, identity.organizationId),
+    shared,
   })
   const chosen = decision ? candidates.find((candidate) => candidate.routeId === decision.candidate.routeId) : undefined
   if (!decision || !chosen?.row.model) return autoError(503, "auto_router_no_decision", "Smart couldn't choose a model. Try again, or choose a model yourself.")
@@ -381,6 +393,12 @@ export async function handleAutoRequest(input: {
     signal: request.signal,
   })
   const response = await dependencies.forward({
+    checkSmartRoute: selector ? async modelId => {
+      if (request.signal.aborted || modelId !== chosen.route.modelId) return false
+      const current = await load().catch(() => null)
+      return current?.id === routerId && current.models.some(route => route.id === chosen.routeId
+        && route.providerId === chosen.row.provider.id && route.modelId === modelId)
+    } : undefined,
     inferenceProviderId: chosen.row.provider.id,
     family: chosen.family,
     request: forwarded,
@@ -389,6 +407,7 @@ export async function handleAutoRequest(input: {
     search: translated.search,
     protocol: translated.protocol,
   })
+  if (local && response.ok && !request.signal.aborted) await local.remember().catch(() => undefined)
   return translateResponse(response, chosen.translator, {
     route,
     stream: body.stream === true,
