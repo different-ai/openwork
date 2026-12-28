@@ -38,6 +38,7 @@
   "headlessRunnerCallbackToken": "<undefined>",
   "agentEvaluationApiKey": "<undefined>",
   "gatewayKey": "<undefined>",
+  "gatewaySharedAwsRoles": "<undefined>",
   "gatewayOrigin": "<undefined>",
   "planGatingEnabled": false,
   "generatedArtifactViewsEnabled": false,

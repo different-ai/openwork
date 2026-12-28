@@ -13,7 +13,7 @@ test("an owner replaces shared Bedrock keys with a cross-account role", async ({
   });
   await step("the owner selects the role and saves the provider", async () => {
     await user.click({ text: "Cross-account role" });
-    await user.see({ testId: "gateway-role-external-id" });
+    await user.see({ testId: "gateway-role-external-id" }, { timeoutMs: 20_000 });
     await user.type({ testId: "gateway-federated-target" }, "arn:aws:iam::123456789012:role/BedrockInference");
     await user.click({ testId: "gateway-provider-save" });
     await user.see({ text: BEDROCK_NAME }, { timeoutMs: 60_000 });
@@ -32,7 +32,7 @@ test("an owner replaces shared Bedrock keys with a cross-account role", async ({
     const generatedId = /^owx_[a-z0-9]{32}$/;
     expect(externalId).toMatch(generatedId);
     await user.see({ text: externalId });
-    evidence.recordAssertionEvidence("The saved role has its own external ID", "The reopened editor shows the provider's generated external ID, not the organization ID.", generatedId.test(externalId));
+    evidence.recordAssertionEvidence("The saved role has its own external ID", "The reopened editor shows the provider's external ID that Den issued to this organization.", generatedId.test(externalId));
     await user.screenshot();
   });
 });

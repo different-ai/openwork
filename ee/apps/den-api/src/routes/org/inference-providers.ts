@@ -22,6 +22,7 @@ import { markFeaturesUsed } from "../../feature-usage.js"
 import { gatewayManagementUnavailable, gatewayManagementUnavailableSchema } from "../../gateway-deployment.js"
 import { ensureMemberGatewayKey } from "../../gateway-keys.js"
 import { gatewayMemberConnections } from "../../llm/gateway-member-connections.js"
+import { awsRoleRefusal, issueAwsExternalId } from "../../llm/gateway-aws-roles.js"
 import { requestGatewayProviderTest } from "../../llm/gateway-provider-test.js"
 import { checkRateLimit } from "../../utils/rate-limit.js"
 import { GatewayWriteError, providerVertexAiScope, normalizeCredential, reusableAwsCredential, enableGatewayGroupModels, gatewayCatalog, effectiveGatewaySummaryGrants, gatewayGrantSummary, gatewaySummary, readGatewaySummaries, refreshGatewayCatalog, resolveGatewayCatalog, trustedProviderCatalog, validateGatewaySettings, writeGatewayGrant, writeGatewayGroup, writeGatewayModels, writeGatewaySet, type GatewayMemberId, type GatewayProvider, type GatewaySet, type GatewayTx } from "../../llm/gateway-matrix.js"
@@ -125,6 +126,7 @@ const patchSchema = z.object({ name: nameSchema.optional(), providerId: nameSche
   }
 })
 const testConnectionSchema = z.object({ providerId: nameSchema, model: nameSchema, settings: settingsSchema.optional(), credential: credentialSchema.optional(), apiKeys: apiKeysSchema.optional(), reuseCredentialFrom: reuseCredentialFromSchema.optional() }).strict().superRefine(singleCredential)
+const awsExternalIdSchema = z.object({ externalId: z.string() }).meta({ ref: "GatewayAwsExternalId" })
 const testConnectionResultSchema = z.object({ ok: z.boolean(), model: z.string(), status: z.number().int().nullable(), code: z.string().nullable(), message: z.string().nullable() }).meta({ ref: "GatewayProviderTestResult" })
 const TEST_CONNECTION_WINDOW_MS = 10 * 60_000
 const oauthQuery = z.object({ credentialSetId: denTypeIdSchema("gatewayCredentialSet").optional(), redirectTo: z.string().trim().min(1).max(2048).optional() }).strict()
@@ -267,6 +269,13 @@ const managementWrite: MiddlewareHandler<{ Variables: OrgRouteVariables }> = asy
     providerAuditRequests.delete(c.req.raw)
     await recordProviderAttempt(db, capture, status)
   }
+}
+const awsExternalIdAccess: MiddlewareHandler<{ Variables: OrgRouteVariables }> = async (c, next) => {
+  const permission = await requirePermission(c, MANAGE)
+  if (!permission.ok) return c.json(permission.response, orgAccessFailureStatus(permission.response), permissionFailureHeaders(permission.response))
+  const unavailable = gatewayManagementUnavailable()
+  if (unavailable) return c.json(unavailable, 403)
+  await next()
 }
 const testConnectionAccess: MiddlewareHandler<{ Variables: OrgRouteVariables }> = async (c, next) => {
   const permission = await requirePermission(c, MANAGE)
@@ -629,6 +638,15 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
     } catch (error) { return respond(c, error) }
   })
 
+  app.post("/v1/inference-providers/aws-external-id", route("Create an external ID for a cross-account AWS role", "Returns a new external ID for one Amazon Bedrock cross-account role. Put it in the role's trust policy, then send it with the role ARN when testing or saving the provider. Only this organization can save it; external IDs OpenWork did not create are rejected. Nothing is stored until the provider is saved. Requires the Manage Gateway providers permission.", awsExternalIdSchema, 201), orgMemberRoute(), awsExternalIdAccess, async (c) => {
+    try {
+      c.header("Cache-Control", "no-store")
+      const organizationId = c.get("organizationContext").organization.id
+      if (!await organizationFeatureEnabled(organizationId, "gatewayCloudFederation")) throw new GatewayWriteError(403, "federation_disabled", "Federated inference credentials are disabled.")
+      return c.json({ externalId: issueAwsExternalId(organizationId) }, 201)
+    } catch (error) { return respond(c, error) }
+  })
+
   app.post("/v1/inference-providers/test-connection", route("Test an inference gateway provider before adding it", "Sends one short test prompt through AI Gateway to the trusted catalog provider with an unsaved organization credential (credential, apiKeys, or reuseCredentialFrom for Amazon Bedrock), the destination settings and one catalog model. Nothing is stored and no usage is recorded. ok=false carries a message for the admin that never contains the key. May consume a few tokens on the provider account. Requires the Manage Gateway providers permission and enabled Gateway management; a person must send it, never the agent or an API key. Limited to 20 tests per member and 60 per organization every ten minutes.", testConnectionResultSchema, 200, true, { responses: { 429: jsonResponse("Too many tests. Try again later.", z.object({ error: z.literal("rate_limited"), retryAfterSeconds: z.number() })) } }), orgMemberRoute(), testConnectionAccess, jsonValidator(testConnectionSchema), async (c) => {
     try {
       c.header("Cache-Control", "no-store")
@@ -653,6 +671,8 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
         ? normalizeCredential({ credential: input.credential, apiKeys: input.apiKeys }, draft)
         : await db.transaction((tx) => reusableAwsCredential(tx, draft, reuseFrom))
       if (!credential) throw new GatewayWriteError(400, "credential_required", "Paste a key to test.")
+      const refusal = credential.kind === "aws_assume_role" ? await awsRoleRefusal(db.$primary, actor.organization.id, credential.secret) : null
+      if (refusal) throw new GatewayWriteError(refusal.status, refusal.code, refusal.message)
       const signingSecret = env.dbEncryptionKey
       if (!signingSecret) throw new GatewayWriteError(409, "provider_test_unavailable", "Provider tests need DEN_DB_ENCRYPTION_KEY, shared with AI Gateway.")
       const gatewayKey = await ensureMemberGatewayKey({ organizationId: actor.organization.id, memberId: actor.currentMember.id })
