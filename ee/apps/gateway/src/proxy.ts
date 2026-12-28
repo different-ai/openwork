@@ -20,7 +20,9 @@ import {
   safeAccessUrl,
 } from "./inference-reporting.js"
 import type { InferenceReporter } from "./inference-reporting.js"
-import { inferenceAuth, readOpenWorkKey } from "./middleware/inference-auth.js"
+import { inferenceAuth, readInferenceBearerKey, readOpenWorkKey } from "./middleware/inference-auth.js"
+import { createManagedAdmission, type ManagedAdmissionPolicy } from "./admission.js"
+import installed from "./mods/installed.js"
 import { gatewayAuth } from "./middleware/gateway-auth.js"
 import type { findActiveGatewayKey, findActiveMemberGatewayKey } from "./keys.js"
 import type { InferenceAuthEnv, InferenceAuthVariables } from "./middleware/inference-auth.js"
@@ -52,7 +54,7 @@ type PreparedBody = {
   body: JsonObject & { trace: JsonObject }
   incomingModel: string
   modelAlias: string
-  upstreamModel: string | null
+  upstreamModel: string
   stream: boolean
 }
 type PreparedBodyResult = PreparedBody | {
@@ -107,9 +109,9 @@ const defaultProxyDependencies: ProxyDependencies = {
     },
   },
   fundedModelGuard: async (identity, route) => (await import("./funded-model-access.js")).checkFundedModelAccess(identity, route),
-  async findActiveInferenceKey(key) {
+  async findActiveInferenceKey(key, options) {
     const keys = await import("./keys.js")
-    return keys.findActiveInferenceKey(key)
+    return keys.findActiveInferenceKey(key, options)
   },
   async assertOrganizationManagedModelsAllowed(organizationId) {
     const keys = await import("./keys.js")
@@ -139,6 +141,7 @@ const defaultProxyDependencies: ProxyDependencies = {
 let freeMemberHandler: FreeMemberHandler | undefined
 
 type ProxyDependencies = {
+  managedAdmissionPolicies?: readonly ManagedAdmissionPolicy[]
   fundedModelGuard?: FundedModelGuard
   findActiveGatewayKey?: typeof findActiveGatewayKey
   findActiveMemberGatewayKey?: typeof findActiveMemberGatewayKey
@@ -538,6 +541,7 @@ function localRouteRejection(path: string, method: string) {
 }
 
 export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies = defaultProxyDependencies) {
+  const admission = createManagedAdmission(installed.get("gateway.managedAdmission", dependencies.managedAdmissionPolicies))
   const reporter = safeInferenceReporter(dependencies.reporter ?? sentryInferenceReporter)
   const insertRequestLog = dependencies.insertRequestLog ?? insertRequestLogIntoDb
   const api = new Hono<InferenceEnv>()
@@ -666,6 +670,41 @@ export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies =
       return reject(openAiError(503, "request_log_unavailable", REQUEST_LOG_UNAVAILABLE_MESSAGE), "request_log_unavailable")
     }
 
+    const checkManaged = admission && (async () => {
+      const signal = c.req.raw.signal
+      const refuse = (status: number, code: string, message: string) => {
+        const response = openAiError(status, code, message)
+        response.headers.set("x-openwork-error-code", code)
+        response.headers.set("x-should-retry", "false")
+        return reject(response, code)
+      }
+      if (prepared.body.stream !== undefined && typeof prepared.body.stream !== "boolean") {
+        return refuse(400, "invalid_stream", "Set stream to true or false.")
+      }
+      const refusal = await admission({
+        organizationId: identity.organizationId, orgMembershipId: identity.orgMembershipId,
+        modelId: prepared.modelAlias, upstreamModel: prepared.upstreamModel, stream: prepared.stream,
+      }, signal)
+      if (refusal) return refuse(403, refusal.code, refusal.message)
+      try {
+        const bearer = readInferenceBearerKey(c.req.raw)
+        const current = bearer && await dependencies.findActiveInferenceKey(bearer, { primary: true })
+        if (!current || current.id !== identity.inferenceKeyId || current.organization_id !== identity.organizationId
+          || current.org_membership_id !== identity.orgMembershipId || current.status !== "active") {
+          return refuse(403, "invalid_api_key", "OpenWork Models access changed. Check your account.")
+        }
+        const suspended = await dependencies.fundedModelGuard?.(identity, { kind: "managed" })
+        if (suspended) return reject(suspended, "funded_model_account_suspended")
+        if (signal.aborted) return refuse(403, "request_cancelled", "Request cancelled.")
+      } catch {
+        return refuse(503, "managed_access_unavailable", "Could not verify OpenWork Models access.")
+      }
+      return null
+    })
+    if (checkManaged) {
+      const refusal = await checkManaged()
+      if (refusal) return refusal
+    }
     const limits = await dependencies.ensureUsableBuckets(inferenceKey.organization_id)
     if (!limits.ok) return reject(openWorkModelsAllowanceResponse(limits), "rate_limit_exceeded")
 
@@ -712,6 +751,13 @@ export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies =
     const finishAnalytics = (status: Parameters<AnalyticsObserver["finish"]>[0]) => {
       try { analytics?.finish(clientAborted() ? "cancelled" : status) } catch {}
     }
+    if (checkManaged) {
+      const refusal = await checkManaged()
+      if (refusal) {
+        finishAnalytics("failed")
+        return refusal
+      }
+    }
     const abort = new AbortController()
     const abortError = () => clientAborted()
       ? inferenceError("request_cancelled", "Request cancelled.")
@@ -741,6 +787,7 @@ export function registerProxyRoutes(app: Hono, dependencies: ProxyDependencies =
           finishAnalytics("failed")
           return reject(dispatchRejection, "managed_models_policy_rejected")
         }
+        abort.signal.throwIfAborted()
         upstream = await dependencies.fetch(upstreamUrl, upstreamInit)
       } catch (error) {
         clearTimeout(headerTimeout)

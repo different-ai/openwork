@@ -24,7 +24,7 @@ async function firstOrPrimary<T>(lookup: (database: SelectDb) => PromiseLike<T[]
   return rows.length > 0 ? rows : lookup(db.$primary)
 }
 
-export async function findActiveInferenceKey(key: InferenceBearerKey) {
+export async function findActiveInferenceKey(key: InferenceBearerKey, options?: { primary: true }) {
   if (process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID || key.value.startsWith("ow_gw_")) return null
   const keyHashes = await inferenceBearerKeyLookupDigests(key)
   const lookup = (database: SelectDb) => database
@@ -38,7 +38,7 @@ export async function findActiveInferenceKey(key: InferenceBearerKey) {
       isNull(MemberTable.removedAt),
     ))
     .limit(1)
-  const [row] = await firstOrPrimary(lookup)
+  const [row] = await (options?.primary ? lookup(db.$primary) : firstOrPrimary(lookup))
   if (!row) {
     return null
   }
