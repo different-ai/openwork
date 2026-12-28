@@ -9,7 +9,7 @@ function isTerminalSpawn(value: unknown): value is TerminalPtySpawn {
   return typeof value === "function"
 }
 
-async function loadSpawn(): Promise<TerminalPtySpawn> {
+export async function loadSpawn(): Promise<TerminalPtySpawn> {
   const nativeModule = "node-pty"
   try {
     const spawn = field(await import(nativeModule), "spawn")
@@ -92,12 +92,18 @@ export async function join(context: Context, dependencies = defaults): Promise<v
   })
   if (from !== undefined && !sourceId) throw new CliError("unknown_source", "No source desktop was approved for native shell access.")
   const chatSourceId = from === undefined ? undefined : sourceId
+  return shareTerminal(io, label, spawn, request, chatSourceId, dependencies.runTerminalHost)
+}
+
+export async function shareTerminal(io: Context["io"], label: string, spawn: TerminalPtySpawn,
+  request: Awaited<ReturnType<typeof registerTerminalHost>>["request"], chatSourceId: string | undefined,
+  run: typeof runTerminalHost) {
   const controller = new AbortController()
   const stop = () => controller.abort()
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const
   for (const signal of signals) process.on(signal, stop)
   try {
-    await dependencies.runTerminalHost({
+    await run({
       request,
       spawn,
       cwd: process.cwd(),
@@ -110,7 +116,7 @@ export async function join(context: Context, dependencies = defaults): Promise<v
           `Sharing terminal on ${label}.`,
           `Computer ID: ${computerId}`,
           `Access code: ${code}`,
-          `On a device signed in to the same account and organization, run \`openwork computers terminal ${computerId}\`.`,
+          `On the signed-in owner’s device, run \`openwork computers terminal ${computerId}\`.`,
           ...(chatSourceId ? ["On the approved source desktop, choose this computer’s Native shell entry in the chat computer picker."] : []),
           "Keep the code private. Press Ctrl+C to stop sharing.",
         ].join("\n"))

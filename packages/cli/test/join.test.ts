@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { join } from "../src/commands/join.ts"
+import { enroll } from "../src/commands/enroll.ts"
+import { readdirSync } from "node:fs"
 import type { Context } from "../src/context.ts"
 import { CliError } from "../src/io.ts"
 import { field } from "../src/json.ts"
@@ -129,6 +131,34 @@ function joinContext(cli: ReturnType<typeof harness>): Context {
     },
   }
 }
+
+test("pair needs a member; enroll never uses or saves account credentials", async () => {
+  const code = "a".repeat(32)
+  const token = "b".repeat(64)
+  const computerId = `rdv_${"0".repeat(26)}`
+  const owner = harness({ interactive: true, confirm: true, env: { OPENWORK_API_TOKEN: "member" },
+    routes: () => ({ body: { code } }) })
+  assert.equal(await owner.run("computers", "pair", "--name", "Workshop"), 0)
+  assert.equal(owner.calls[0]?.headers.get("authorization"), "Bearer member")
+  assert.deepEqual(owner.calls[0]?.body, { label: "Workshop" })
+  const cli = harness({ interactive: true, hidden: code, confirm: true,
+    env: { OPENWORK_API_TOKEN: "never-send", OPENWORK_API_KEY: "never-send" },
+    routes: ({ path }) => path.endsWith("/enroll")
+      ? { body: { label: "Workshop", token, computerId, memberId: "mem_1", organizationId: "org_1" } }
+      : { body: { computerId } } })
+  await enroll(joinContext(cli), {
+    loadSpawn: async () => () => assert.fail("no PTY requested"),
+    runTerminalHost: async ({ request, signal }) => { await request({ ack: 0, code: "c".repeat(32) }, signal) },
+  })
+  assert.deepEqual(cli.calls.map(c => [c.path, c.headers.get("authorization"), c.headers.has("x-api-key")]), [
+    ["/v1/computer-terminals/enroll", `Pair ${code}`, false],
+    ["/v1/computer-terminals/machine", `Machine ${token}`, false],
+  ])
+  assert.deepEqual(readdirSync(cli.configDir), [])
+  for (const secret of [code, token, "never-send"]) assert.ok(![...cli.err, ...cli.out].join("").includes(secret))
+  assert.equal(await cli.run("computers", "enroll", "--base-url", "http://unsafe.test"), 1)
+  assert.equal(cli.calls.length, 2)
+})
 
 test("join uses the chosen sign-in, prints the code after readiness, and stops on Ctrl+C", async () => {
   const cli = harness({ interactive: true })

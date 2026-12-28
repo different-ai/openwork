@@ -295,6 +295,24 @@ pnpm --dir apps/server build
 node packages/cli/scripts/pack-target.mjs
 ```
 
+## Pair a computer without signing in on it
+
+On a trusted computer, sign in and run `openwork computers pair --name "Windows PC"`.
+For native commands from one of your desktops' chats, add `--from <desktop-id>` using its exact ID.
+On the PC, install the [native runner archive](#build-the-native-runner-archive) and run
+`openwork computers enroll` (for self-hosted Den, add `--base-url https://den.example.org`).
+Enter the one-use code at the hidden prompt within five minutes. Check the owner and any
+chat source before confirming. Never enter a pairing code sent by someone you don't trust.
+
+Only the pairing owner can attach using `openwork computers terminal <id>` and the
+separate terminal access code printed on the PC. The PC receives an in-memory host
+credential, not your OpenWork sign-in. It cannot use that credential to access your
+account or other computers. **The shell still has the local Windows user's permissions.**
+Use a separate standard Windows account without personal files or saved sign-ins.
+
+Press Ctrl+C on the PC or disconnect it from Devices to stop. Pair again after
+exiting or after eight hours. The same organization features and policies as `join` apply.
+
 ## Sharing a terminal on your computer
 
 Computer terminals require the `computers` and `computerTerminals` features
