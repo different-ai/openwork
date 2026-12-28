@@ -12,6 +12,7 @@ const labels = {
   lighting: ["Design", "Scene lighting", "Compare three lights on the selected object."],
   studio: ["Design", "Vessel workshop", "Render a measured design and compare versions."],
   fleet: ["Infrastructure", "Computer pool", "Reserve a matching development device."],
+  memory: ["Knowledge", "Company memory", "Find an approved passage and verify its source."],
   home: ["Devices", "Home", "Inspect rooms and control the lights."],
 }
 const $ = id => document.getElementById(id)

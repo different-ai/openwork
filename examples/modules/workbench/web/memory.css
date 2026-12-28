@@ -1,0 +1,9 @@
+main.wrap{max-width:830px}
+form{display:flex;gap:8px;margin-bottom:9px}
+form input{flex:1}
+#results{display:grid;gap:15px;margin-top:28px}
+.panel>p{font-size:17px;margin:10px 0 16px;line-height:1.6}
+.panel .row{margin-bottom:0}
+.panel .status{margin-left:0}
+.panel footer{font-size:14px;margin-top:15px}
+.panel button{font-size:14px}
