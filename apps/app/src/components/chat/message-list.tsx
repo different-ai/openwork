@@ -11,7 +11,6 @@ import {
   Copy,
   Download,
   FileIcon,
-  FolderOpen,
   LoaderCircle,
   MoreHorizontal,
   Pencil,
@@ -507,16 +506,13 @@ interface FileMessageProps {
 
 export function FileMessage({ part, tone }: FileMessageProps) {
   const openArtifactPath = useOpenArtifactPath()
-  const { unifiedFileActionsEnabled, fileActionController } = useMessageList()
-  const controller = unifiedFileActionsEnabled ? fileActionController : undefined
+  const { fileActionController: controller } = useMessageList()
   const { target, actions: descriptors, handlers, menu, boundController } = useAttachmentActionMenu(part, controller)
   const title = getFileTitle(part, target)
   const badge = getMediaBadge(part)
   const revealPath = getSafeFileRevealPath(part)
   const isImage = part.mediaType.startsWith("image/") && Boolean(part.url) && !revealPath
   const downloadUrl = getSafeFileDownloadUrl(part)
-  const { isLocalWorkspace } = useOpenTargets()
-  const canReveal = isLocalWorkspace && isElectronRuntime() && Boolean(revealPath)
 
   const handleDownload = React.useCallback(() => {
     if (!downloadUrl) return
@@ -528,11 +524,6 @@ export function FileMessage({ part, tone }: FileMessageProps) {
     anchor.click()
     anchor.remove()
   }, [downloadUrl, title])
-
-  const handleReveal = React.useCallback(() => {
-    if (!revealPath) return
-    openArtifactPath(revealPath, { external: true, reveal: true })
-  }, [openArtifactPath, revealPath])
 
   const fileContent = (
     <>
@@ -553,7 +544,7 @@ export function FileMessage({ part, tone }: FileMessageProps) {
   const renderActions = (overflow: boolean, className?: string) => boundController && target && descriptors.length ? (
     <FileActionMenu {...menu} target={target} controller={boundController} actions={descriptors} trigger={overflow ? fileActionOverflow(target, className) : undefined} />
   ) : null
-  const actions = controller ? renderActions(true) : downloadUrl || canReveal ? (
+  const actions = controller ? renderActions(true) : downloadUrl ? (
     <DropdownMenu>
       <DropdownMenuTrigger
         render={
@@ -568,18 +559,10 @@ export function FileMessage({ part, tone }: FileMessageProps) {
         }
       />
       <DropdownMenuContent align="end" className="min-w-44">
-        {downloadUrl ? (
-          <DropdownMenuItem onClick={handleDownload}>
-            <Download />
-            Download
-          </DropdownMenuItem>
-        ) : null}
-        {canReveal ? (
-          <DropdownMenuItem onClick={handleReveal}>
-            <FolderOpen />
-            Reveal in Finder
-          </DropdownMenuItem>
-        ) : null}
+        <DropdownMenuItem onClick={handleDownload}>
+          <Download />
+          Download
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   ) : null

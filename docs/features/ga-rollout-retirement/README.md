@@ -11,6 +11,8 @@ Cloud now includes 22 more features. Existing permissions, approvals, account re
 - The seven Cloud-only switches were removed from the registry. Older clients receive fixed availability values for `adminComputerSetup`, `agentSlackDm`, `browserToolApprovals`, `clientAccessControls`, `computerGrants`, `durableDesktopAnalytics`, `toolActivityHistory`.
 - These 15 features remain opt-in on self-hosted deployments with their existing controls. Cloud ignores stored rollout settings for `artifactsCli`, `artifactWindows`, `conversationMentions`, `dictationPushToTalk`, `eventListeners`, `mediaUnderstanding`, `notify`, `officeVisualReview`, `onboardingImprovement`, `orgSettingsNavigation`, `pluginAgents`, `privateValues`, `providerAudience`, `toolInputSearch`, `workbotAdminPane`.
 
+`unifiedFileActions` is standard on Cloud and self-hosted deployments. `gatewayIpNotifications` is standard on Cloud and stays unavailable on self-hosted deployments, where older clients receive a fixed `false`.
+
 The December pass folds 11 nested child flags under their parent flags and graduates 15 additional rollouts to GA:
 
 - Nested under parent flags: `agentChatArtifacts`, `agentChatDesktop`, `agentConnectorChanges`, `agentSlackChannels` (under `personalAgents`), `agentCloudCoding` (under `personalAgents` + `cloudCoding`), `eventOnlyAgentRoutines` (under `personalAgents` + `eventListeners`), `cloudCodingSyncApprove` (under `cloudCoding`), `managedOpencodeConfigLock` (under `managedOpencodeConfig`), `managedGoogleCloudDeployments` (under `managedDeployments`), `computerSizes` (under `computerGrants` / `adminComputerSetup`), and `portableWorkbotWorkspaces` (under `workbotDifferently`).
