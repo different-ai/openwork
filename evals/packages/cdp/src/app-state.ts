@@ -108,9 +108,14 @@ const PROBE_EXPRESSION = browserScript((value) => {
   const activitySurface = Boolean(document.querySelector("[data-activity-page] button"));
   const artifactsSurface = [...document.querySelectorAll("[data-artifacts-workspace] :is(input, button):enabled")]
     .some(control => control.getClientRects().length > 0 && !control.closest("[hidden], [inert]"));
+  const moduleSurface = [...document.querySelectorAll("[data-source-page]")].some(page => {
+    const root = page.firstElementChild?.shadowRoot ?? page;
+    return [...root.querySelectorAll(":is(input, textarea, button):enabled, a[href]")]
+      .some(control => control.getClientRects().length > 0 && !control.closest("[hidden], [inert]"));
+  });
   const surface = welcome
     ? "welcome"
-    : (taskUi || settingsSurface || activitySurface || artifactsSurface) && workspaceId && !needsWorkspace
+    : (taskUi || settingsSurface || activitySurface || artifactsSurface || moduleSurface) && workspaceId && !needsWorkspace
       ? "workspace"
       : taskUi || needsWorkspace || activitySurface || artifactsSurface
         ? "no-workspace"

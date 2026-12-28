@@ -9,14 +9,14 @@ import { isRecord } from "./library.ts";
 
 export const localModulePreview = (seed: Seed) => previewWorkspace(seed);
 
-export async function previewWorkspace(seed: Seed, speech?: { binding: string; correctors: string; wav: true | string }, views?: string) {
+export async function previewWorkspace(seed: Seed, speech?: { binding: string; correctors: string; wav: true | string }, views?: string, env?: Record<string, string>) {
   const token = crypto.randomUUID();
   const host = crypto.randomUUID();
   const workspacePath = seed.tmpPath("local-preview");
   const app = await seed.appWeb({
     name: "local-module-preview", workspacePath, engine: "v2", headless: true, mouse: true,
     fakeMicrophone: speech?.wav,
-    env: { ...(views ? { OPENWORK_MODULE_VIEWS: views } : {}), ...(speech ? { OPENWORK_LOCAL_TRANSCRIBERS: speech.binding, OPENWORK_TRANSCRIPT_CORRECTORS: speech.correctors } : {}), OPENWORK_TOKEN: token, VITE_OPENWORK_MODULES_DEV: "1", OPENWORK_HOST_TOKEN: host, VITE_OPENWORK_HOST_TOKEN: host },
+    env: { ...env, ...(views ? { OPENWORK_MODULE_VIEWS: views } : {}), ...(speech ? { OPENWORK_LOCAL_TRANSCRIBERS: speech.binding, OPENWORK_TRANSCRIPT_CORRECTORS: speech.correctors } : {}), OPENWORK_TOKEN: token, VITE_OPENWORK_MODULES_DEV: "1", OPENWORK_HOST_TOKEN: host, VITE_OPENWORK_HOST_TOKEN: host },
     mocks: { agent: seed.mock({ isolatedProcessEnv: true, agentWorkloads: [{
       promptMarker: "Review these notes", latestUserTurn: true, finalReply: "The notes are ready for review.", steps: [],
     }] }) },
@@ -56,10 +56,16 @@ export async function previewWorkspace(seed: Seed, speech?: { binding: string; c
       ], { env: { OPENWORK_SERVER_URL: app.openworkUrl, OPENWORK_SERVER_TOKEN: token } });
       return JSON.parse(stdout);
     },
-    async inspect() {
+    async inspectCLI() {
+      const { stdout } = await promisify(execFile)(process.execPath, [
+        fileURLToPath(new URL("../../packages/cli/bin/openwork.mjs", import.meta.url)), "inspect", "ui", "--json",
+      ], { env: { OPENWORK_SERVER_URL: app.openworkUrl, OPENWORK_SERVER_TOKEN: token } });
+      return JSON.parse(stdout);
+    },
+    async inspect(id = "modules.inspect") {
       const response = await fetch(`${app.openworkUrl}/experimental/ui-control/request`, {
         method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ kind: "query", input: { id: "modules.inspect" } }),
+        body: JSON.stringify({ kind: "query", input: { id } }),
       });
       const reply: unknown = await response.json();
       if (!response.ok || !isRecord(reply) || !reply.ok) throw new Error("Could not inspect the local module catalog.");

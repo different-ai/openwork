@@ -55,6 +55,14 @@ test("the native editor, a one-button composer and the palette share an independ
   await step("the editable button changes from Dictate to Send", async () => {
     await add("one-button");
     await user.notSee(button("Run task"));
+    expect(await world.inspectCLI()).toMatchObject({
+      release: null, registry: expect.arrayContaining([expect.objectContaining({ owner: "registry/one-button" })]),
+      tree: { children: expect.arrayContaining([expect.objectContaining({
+        id: "composer", children: expect.arrayContaining([expect.objectContaining({
+          id: "composer.button.voice", mounted: true, owners: expect.objectContaining({ when: "registry/one-button" }),
+        })]),
+      })]) },
+    });
     await user.screenshot();
     await dictate();
     await user.notSee(button("Dictate message"));
