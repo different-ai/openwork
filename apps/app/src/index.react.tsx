@@ -13,8 +13,9 @@ import { isDesktopRuntime } from "./app/utils";
 import { initLocale } from "./i18n";
 import { getReactQueryClient } from "./react-app/infra/query-client";
 import { DesktopViewProvider } from "./react-app/kernel/desktop-views";
-import { desktopViews, desktopSpeech, desktopPermissionRules, selectedSpeech } from "./react-app/kernel/desktop-customizations";
+import { desktopViews, desktopSpeech, desktopPermissionRules, desktopSettingsRules, selectedSpeech } from "./react-app/kernel/desktop-customizations";
 import { DesktopPermissions, resolveDesktopPermissions } from "./react-app/kernel/desktop-permissions";
+import { DesktopSettings, resolveDesktopSettings } from "./react-app/kernel/desktop-settings";
 import { DesktopSpeechProvider } from "./react-app/domains/session/surface/composer/desktop-speech-dictation";
 import { refreshGatewayUsageAfterCompletion } from "./react-app/domains/cloud/gateway-usage-refresh";
 import {
@@ -40,7 +41,10 @@ const startup = Promise.resolve().then(async () => {
   initLocale();
   startDeepLinkBridge();
   await initializeDenBootstrapConfig();
-  const permissions = await resolveDesktopPermissions(desktopPermissionRules);
+  const [permissions, settings] = await Promise.all([
+    resolveDesktopPermissions(desktopPermissionRules),
+    resolveDesktopSettings(desktopSettingsRules),
+  ]);
 
   root.dataset.openworkDeployment = getOpenWorkDeployment();
   const platform = createDefaultPlatform();
@@ -56,7 +60,9 @@ const startup = Promise.resolve().then(async () => {
             <DesktopViewProvider bindings={desktopViews}>
               <DesktopSpeechProvider bindings={desktopSpeech} selected={selectedSpeech} refreshUsage={refreshGatewayUsageAfterCompletion}>
                 <DesktopPermissions.Provider value={permissions}>
-                  <AppRoot />
+                  <DesktopSettings.Provider value={settings}>
+                    <AppRoot />
+                  </DesktopSettings.Provider>
                 </DesktopPermissions.Provider>
               </DesktopSpeechProvider>
             </DesktopViewProvider>

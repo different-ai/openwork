@@ -722,24 +722,26 @@ export function useControlActions(actions: readonly OpenworkControlAction[]) {
   }, [registerAction, ids]);
 }
 
-import { SETTINGS_TAB_VALUES } from "../../../app/types";
+import { SETTINGS_TAB_VALUES, type SettingsTab } from "../../../app/types";
+import { useSettingsAccess } from "../../kernel/desktop-settings";
 import { settingsNavigationFromPathname } from "../workspace-routes";
 import { useViewHistory } from "../view-history";
 
-const SETTINGS_TABS: ReadonlySet<string> = new Set<string>(
-  SETTINGS_TAB_VALUES.filter((tab) => tab !== "extensions"),
-);
+const SETTINGS_TABS = SETTINGS_TAB_VALUES.filter(tab => tab !== "extensions");
 
 export function OpenworkRouteControlActions() {
+  const access = useSettingsAccess();
   const history = useViewHistory();
   const navigate = useNavigate();
   const location = useLocation();
   const pathnameRef = useRef(location.pathname);
   pathnameRef.current = location.pathname;
-  const openSettingsTab = useCallback((tab: string) => {
+  const openSettingsTab = useCallback((tab: SettingsTab) => {
+    if (!access(tab)) return { ok: false, error: "This settings panel is disabled." };
     const target = settingsNavigationFromPathname(pathnameRef.current, tab);
     navigate(target.to, { state: target.state });
-  }, [navigate]);
+    return { ok: true, panel: tab };
+  }, [access, navigate]);
 
   const actions = useMemo<OpenworkControlAction[]>(() => [
     {
@@ -761,7 +763,7 @@ export function OpenworkRouteControlActions() {
       label: "Open extensions",
       description: "Browse the skills and MCPs available to this agent.",
       sideEffect: "navigation",
-      execute: () => navigate("/extensions/skills"),
+      execute: () => access("extensions") ? navigate("/extensions/skills") : { ok: false, error: "Library is disabled." },
     },
     {
       id: "route.settings.providers",
@@ -803,14 +805,14 @@ export function OpenworkRouteControlActions() {
       execute: (args) => {
         const requested = (args as { panel?: unknown } | undefined)?.panel;
         const panel = typeof requested === "string" ? requested.trim() : "";
-        if (!SETTINGS_TABS.has(panel)) {
+        const tab = SETTINGS_TABS.find(candidate => candidate === panel);
+        if (!tab) {
           return {
             ok: false,
-            error: `Unknown settings panel: ${panel || "(empty)"}. Expected one of ${Array.from(SETTINGS_TABS).join(", ")}.`,
+            error: `Unknown settings panel: ${panel || "(empty)"}. Expected one of ${SETTINGS_TABS.join(", ")}.`,
           };
         }
-        openSettingsTab(panel);
-        return { ok: true, panel };
+        return openSettingsTab(tab);
       },
     },
     {
@@ -848,7 +850,7 @@ export function OpenworkRouteControlActions() {
         hint: "Use settings.panel.open for settings such as AI providers, and route.extensions.skills to browse Library.",
       }),
     },
-  ], [history, navigate, openSettingsTab]);
+  ], [access, history, navigate, openSettingsTab]);
 
   useControlActions(actions);
   return null;

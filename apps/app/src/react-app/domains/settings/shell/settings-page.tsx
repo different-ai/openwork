@@ -53,6 +53,7 @@ import type { SettingsTab } from "../../../../app/types";
 import { isElectronRuntime } from "../../../../app/utils";
 import { cn } from "@/lib/utils";
 import { usePlatform } from "../../../kernel/platform";
+import { useSettingsAccess, type SettingsAccess } from "../../../kernel/desktop-settings";
 import { useCheckDesktopRestriction } from "../../cloud/desktop-config-provider";
 import {
   SettingsContent,
@@ -278,9 +279,10 @@ export function getSettingsNavGroups(input: {
   developerMode: boolean;
   capabilities: Pick<PlatformCapabilities, "autoUpdate">;
   checkRestriction: DesktopAppRestrictionChecker;
+  access?: SettingsAccess;
 }): SettingsNavGroups {
   const allowed = (tabs: SettingsTab[]) =>
-    tabs.filter((tab) => isSettingsTabAllowed({ tab, checkRestriction: input.checkRestriction }));
+    tabs.filter(tab => input.access?.(tab) !== false && isSettingsTabAllowed({ tab, checkRestriction: input.checkRestriction }));
   return {
     hub: allowed(["general"]),
     workspace: allowed(getWorkspaceSettingsTabs()),
@@ -292,7 +294,7 @@ export function getSettingsNavGroups(input: {
 export function useSettingsNavGroups(developerMode: boolean): SettingsNavGroups {
   const platform = usePlatform();
   const checkRestriction = useCheckDesktopRestriction();
-  return getSettingsNavGroups({ developerMode, capabilities: platform.capabilities, checkRestriction });
+  return getSettingsNavGroups({ developerMode, capabilities: platform.capabilities, checkRestriction, access: useSettingsAccess() });
 }
 
 type SettingsPageProps = {

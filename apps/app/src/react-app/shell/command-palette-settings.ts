@@ -3,6 +3,7 @@ import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import type { PlatformCapabilities } from "@/app/lib/platform-capabilities";
 import type { DesktopAppRestrictionChecker } from "@/app/cloud/desktop-app-restrictions";
 import type { SettingsTab } from "@/app/types";
+import type { SettingsAccess } from "../kernel/desktop-settings";
 import {
   getSettingsNavGroups,
   getSettingsTabDescription,
@@ -44,12 +45,13 @@ export function buildCommandPaletteSettingsItems(input: {
   developerMode: boolean;
   capabilities: Pick<PlatformCapabilities, "autoUpdate">;
   checkRestriction?: DesktopAppRestrictionChecker;
+  access?: SettingsAccess;
   onOpenOrganization?: () => void;
   onOpenSettings: (route: string) => void;
   onOpenExtensions: (section?: string) => void;
 }): PaletteItem[] {
   const checkRestriction = input.checkRestriction ?? (() => false);
-  const nav = getSettingsNavGroups({ developerMode: input.developerMode, capabilities: input.capabilities, checkRestriction });
+  const nav = getSettingsNavGroups({ developerMode: input.developerMode, capabilities: input.capabilities, checkRestriction, access: input.access });
   const tabs: SettingsTab[] = [
     ...nav.hub,
     ...nav.workspace,
@@ -81,7 +83,7 @@ export function buildCommandPaletteSettingsItems(input: {
     action: input.onOpenOrganization,
   });
 
-  const libraryItems = LIBRARY_SECTIONS.map((section): PaletteItem => ({
+  const libraryItems = input.access?.("extensions") === false ? [] : LIBRARY_SECTIONS.map((section): PaletteItem => ({
     id: `settings:extensions/${section.slug}`,
     title: section.title,
     detail: section.detail,
