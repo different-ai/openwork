@@ -89,6 +89,35 @@ for (const modules of [[alpha, beta], [beta, alpha]]) {
   });
 }
 
+test("a full composer view reports its own prompt and voice without dormant control choices", () => {
+  const [form] = installed({
+    id: "form", name: "Form", version: "1", reason: "Customize the draft",
+    permissions: ["composer.replace"], actions: [],
+    surfaces: { composer: { view: {
+      editor: "composer.draft", layout: "row", placeholder: "From Form", submit: "composer.send",
+      voice: { action: "dictation.toggle", appearance: "icon", when: "always" },
+    } } },
+  });
+  for (const styles of [[alpha], [alpha, beta]]) {
+    const modules = [form, ...styles];
+    for (const previews of [undefined, new Map([["alpha", 1]])]) {
+      const branch = inspectionBranch(inspect(modules, previews), "composer");
+      const composer = branch.tree.children.find(item => item.id === "composer");
+      expect(composer?.props.placeholder).toBe("From Form");
+      expect(composer?.owners.placeholder).toBe("registry/form");
+      const mic = composer?.children.find(item => item.id === "composer.button.voice");
+      expect(mic?.owners).toMatchObject({ appearance: "registry/form", when: "registry/form" });
+      expect(branch.registryChoices?.map(item => item.target).sort()).toEqual([
+        "composer.button.voice.provider", "composer.render", "composer.tone",
+      ]);
+      expect(branch.registryChoices?.find(item => item.target === "composer.render")?.selected).toBe("registry/form");
+      expect(composerDeclarations(modules, { previews }).placeholder).toBe(
+        styles.length === 1 || previews ? "Write for alpha" : undefined,
+      );
+    }
+  }
+});
+
 test("two full composer views fall back together without suppressing independent controls", () => {
   const views = installed(...["row", "stack"].map(layout => ({
     ...writer(layout), modifications: {}, surfaces: { composer: { view: {
@@ -103,7 +132,13 @@ test("two full composer views fall back together without suppressing independent
     const report = inspect(modules);
     expect(report.tree.children[2].owner).toBe("openwork");
     expect(report.registryChoices.find(c => c.target === "composer.render")).toMatchObject({ conflict: true });
-    expect(inspect(modules, new Map([["stack", 1]])).tree.children[2].props.layout).toBe("stack");
+    const fallback = inspect([...modules, alpha]);
+    expect(fallback.tree.children[2].owners.placeholder).toBe("registry/alpha");
+    expect(fallback.registryChoices.find(c => c.target === "composer.placeholder")?.selected).toBe("registry/alpha");
+    const preview = inspect([...modules, alpha], new Map([["stack", 1]]));
+    expect(preview.tree.children[2].props.layout).toBe("stack");
+    expect(preview.tree.children[2].owners.placeholder).toBe("registry/stack");
+    expect(preview.registryChoices.some(c => c.target === "composer.placeholder")).toBe(false);
   }
 });
 
