@@ -396,6 +396,7 @@ export type V2MappedMessage = {
     };
     error?: UnknownError | ApiError;
     stopped?: true;
+    compacted?: true;
     model?: ModelBinding & { variant?: string };
     modelID?: string;
     providerID?: string;
@@ -1988,6 +1989,13 @@ export function translateV2Event(
     ];
   }
 
+  if (type === "session.step.ended") {
+    const messageID = readMessageID(properties);
+    const usage = mapV2ReplyUsage(properties);
+    if (!sessionID || !messageID || !usage.tokens || isRetiredV2Event(state, value, properties)) return null;
+    return [{ type: "message.updated", properties: { info: { id: messageID, sessionID, role: "assistant", ...usage } } }];
+  }
+
   const kind = type.startsWith("session.reasoning.") || type.startsWith("session.next.reasoning.") ? "reasoning" : "text";
   if (type === `session.${kind}.started` || type === `session.next.${kind}.started`) {
     const messageID = readMessageID(properties);
@@ -3243,13 +3251,18 @@ export function createClientV2(
         if (typeof next === "string" && seen.has(next)) {
           return failedResult({ ...result, payload: { name: "InvalidV2MessagePageResponse", message: "Session history pagination cursor did not advance." } });
         }
-        const page = items.flatMap((item) => {
+        const page: V2MappedMessage[] = [];
+        for (const item of hasCursor ? items.toReversed() : items) {
           const mapped = mapV2Message(item, parameters.sessionID, taskSessions, cloudEngine);
-          return mapped ? [mapped] : [];
-        });
+          const previous = page.at(-1);
+          if (mapped) page.push(mapped);
+          else if (previous && readString(item, "type") === "compaction" && readString(item, "status") === "completed") {
+            page.splice(-1, 1, { ...previous, info: { ...previous.info, compacted: true } });
+          }
+        }
         await Promise.all(page.map(message => verifyMessageBudgetReceipt(message, options?.signal)));
         options?.signal?.throwIfAborted();
-        data.push(...page);
+        data.push(...(hasCursor ? page.toReversed() : page));
         if (limit !== undefined) {
           return {
             ...successfulResult(result, hasCursor ? data.toReversed() : data),
@@ -3540,10 +3553,17 @@ export function createClientV2(
       return result.response.ok ? getSession(parameters, options) : failedResult(result);
     },
     summarize: async (
-      parameters: SessionParameters,
+      parameters: SessionParameters & { providerID?: string; modelID?: string },
       options?: RequestOptions,
     ): Promise<FieldsResult<boolean>> => {
-      const result = await request("POST", `/api/session/${encodeURIComponent(parameters.sessionID)}/compact${locationQuery}`, {}, options?.signal);
+      const path = `/api/session/${encodeURIComponent(parameters.sessionID)}`;
+      if (parameters.providerID && parameters.modelID) {
+        const selected = await request("POST", `${path}/model`, {
+          model: { providerID: parameters.providerID, id: parameters.modelID },
+        }, options?.signal);
+        if (!selected.response.ok) return failedResult(selected);
+      }
+      const result = await request("POST", `${path}/compact${locationQuery}`, {}, options?.signal);
       return result.response.ok ? successfulResult(result, true) : failedResult(result);
     },
     shell: async (

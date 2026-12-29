@@ -8,7 +8,7 @@ import {
 import { isOpaqueProviderId } from "@openwork/ui/provider-icon";
 import { AUTO_MODEL_ID, modelMakerId, SMART_MODEL_FALLBACK_NAME } from "@/react-app/domains/models/model-catalog";
 
-function field(value: unknown, key: string): unknown {
+export function field(value: unknown, key: string): unknown {
   return value && typeof value === "object" ? Reflect.get(value, key) : undefined;
 }
 function text(value: unknown) { return typeof value === "string" && value.trim() ? value.trim() : undefined; }

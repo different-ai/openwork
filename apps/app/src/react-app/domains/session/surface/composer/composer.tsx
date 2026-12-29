@@ -189,6 +189,7 @@ type ComposerProps = CloudCatalogControls & {
   };
   sandboxModeControl?: ReactNode;
   contextControl?: ReactNode;
+  contextMeter?: ReactNode;
 };
 
 const FLUSH_PROMPT_EVENT = "openwork:flushPromptDraft";
@@ -2073,6 +2074,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               </div>
 
               <div data-composer-actions className="col-start-2 row-start-2 ml-auto flex shrink-0 items-center gap-1.5">
+                {props.contextMeter}
                 <NativeDictationControl dictation={dictation} disabled={props.disabled} text={props.draft} />
                 <ComposerSendButton
                   mode={props.stopping ? "stopping" : showStop ? "stop" : sendPreparing ? "preparing" : "send"}
