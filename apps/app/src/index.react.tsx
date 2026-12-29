@@ -21,6 +21,7 @@ import { AppRoot } from "./react-app/shell/app-root";
 import { setWebNotificationHandler } from "./react-app/shell/desktop-notifications";
 import { startDeepLinkBridge } from "./react-app/shell/startup-deep-links";
 import { StartupApp, StartupScreen } from "./react-app/shell/startup-screen";
+import { startInSystemLanguage } from "./react-app/shell/system-language";
 import "./app/index.css";
 
 const root = document.getElementById("root");
@@ -40,6 +41,7 @@ const startup = Promise.resolve().then(async () => {
   const platform = createDefaultPlatform();
   setWebNotificationHandler(platform.notify);
   const queryClient = getReactQueryClient();
+  await startInSystemLanguage(queryClient);
   const Router = isDesktopRuntime() ? HashRouter : BrowserRouter;
 
   return (
