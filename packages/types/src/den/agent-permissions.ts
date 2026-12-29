@@ -984,7 +984,7 @@ export function decideAgentPermission(
 }
 
 const BLOCKED_SUBJECT: Record<AgentPermissionAction, (resource: string) => string> = {
-  shell: (resource) => resource === "*" ? "running commands" : `the command \`${resource}\``,
+  shell: (resource) => resource === "*" ? "running commands" : "this command",
   edit: () => "editing files",
   external_directory: (resource) => resource === "*" ? "folders outside the workspace" : `the folder ${resource}`,
   computer: () => "using apps on this computer",
@@ -1009,6 +1009,8 @@ const BLOCKED_SUBJECT: Record<AgentPermissionAction, (resource: string) => strin
 
 /** The sentence a member or an agent sees when a rule blocks something: what, which rule, and who set it. */
 export function agentPermissionDenialMessage(rule: AgentPermissionRule, resource: string): string {
-  const by = rule.resource === "*" ? `set for ${rule.source}` : `"${rule.resource}" is blocked for ${rule.source}`;
+  const by = rule.resource === "*" || (rule.action === "shell" && rule.resource === resource)
+    ? `set for ${rule.source}`
+    : `"${rule.resource}" is blocked for ${rule.source}`;
   return `Your organization's agent permissions block ${BLOCKED_SUBJECT[rule.action](resource)} (${by}).`;
 }
