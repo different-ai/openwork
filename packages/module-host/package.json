@@ -9,13 +9,16 @@
   "exports": {
     ".": "./index.mjs",
     "./client": "./client.mjs",
+    "./backend": "./backend/index.mjs",
     "./server": "./server.mjs",
     "./rpc": "./rpc.mjs",
     "./source/server": "./source/server.mjs"
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "source": "node source/cli.mjs"
+    "source": "node source/cli.mjs",
+    "test:backend": "node --test --test-concurrency=1 backend/test/*.test.mjs backend/workerd/*.test.mjs",
+    "test:backend:blood": "cd backend/examples/blood && node build.mjs && node service.mjs && node broker.mjs && node http.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
