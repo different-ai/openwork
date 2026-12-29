@@ -340,7 +340,7 @@ function spawnDetached(command: string, args: string[], { cwd, env, logPath }: S
   return { child, pid: child.pid, exit };
 }
 
-function chromeArgs(cdpPort: number, profileDir: string, startUrl: string, headless: boolean, mouse: boolean, hostRules?: string): string[] {
+function chromeArgs(cdpPort: number, profileDir: string, startUrl: string, headless: boolean, mouse: boolean, hostRules?: string, mic?: true | string): string[] {
   const args = [
     `--remote-debugging-port=${cdpPort}`,
     `--user-data-dir=${profileDir}`,
@@ -352,6 +352,8 @@ function chromeArgs(cdpPort: number, profileDir: string, startUrl: string, headl
     // Avoid the Daytona preview h2 stall when ~28 dev chunks multiplex; h1.1 loads them, while plain-http local Den never negotiates h2.
     "--disable-http2",
     ...(mouse ? [MOUSE_POINTER_CHROME_ARG] : []),
+    ...(mic && headless ? ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] : []),
+    ...(typeof mic === "string" && headless ? ["--use-file-for-fake-audio-capture=" + resolve(mic)] : []),
     ...(hostRules ? [`--host-resolver-rules=${hostRules}`] : []),
     // Recordings: a real 2x display, so screencast frames carry device pixels (an emulated
     // deviceScaleFactor alone still yields 1x screencast frames).
@@ -360,7 +362,8 @@ function chromeArgs(cdpPort: number, profileDir: string, startUrl: string, headl
   ];
   // Match Linux/Windows' classic gutter on headless macOS too, without changing
   // windowed previews. Never hide scrollbars: narrow proof must include their width.
-  return headless ? ["--headless=new", "--lang=en-US", "--disable-features=OverlayScrollbar,FluentOverlayScrollbar", ...args] : args;
+  return headless ? ["--headless=new", "--lang=en-US", // On macOS Chrome's separate audio process cannot read an arbitrary WAV.
+    "--disable-features=OverlayScrollbar,FluentOverlayScrollbar" + (typeof mic === "string" && process.platform === "darwin" ? ",AudioServiceOutOfProcess" : ""), ...args] : args;
 }
 
 async function waitForCdpOrExit(label: string, cdpUrl: string, spawned: SpawnedDetached, logPath: string, requirePageTarget = false): Promise<void> {
@@ -1018,7 +1021,7 @@ async function ensureDisplay(repoRoot: string, env: NodeJS.ProcessEnv, log: (mes
           await mkdir(join(profileDir, "Default"), { recursive: true });
           await writeFile(join(profileDir, "Default", "Preferences"), JSON.stringify({ intl: { accept_languages: "en-US,en", selected_languages: "en-US,en" } }), "utf8");
         }
-        const spawned = spawnDetached(binary, chromeArgs(cdpPort, profileDir, startUrl, headless, opts.mouse === true, opts.hostRules), { cwd: profileRoot, env, logPath });
+        const spawned = spawnDetached(binary, chromeArgs(cdpPort, profileDir, startUrl, headless, opts.mouse === true, opts.hostRules, opts.fakeMicrophone), { cwd: profileRoot, env, logPath });
         await writeFile(join(profileDir, "openwork-eval-chrome.pid"), `${spawned.pid}\n`, "utf8");
         try {
           await waitForCdpOrExit("Chrome", cdpUrl, spawned, logPath);

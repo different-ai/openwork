@@ -1,4 +1,6 @@
 import { startupPhase } from "./startup-phase.js";
+import { takePreviewProviders } from "./module-dev-gateway.js";
+import { PREVIEW_MCP_NAME, previewMcpMap, previewMcpUnavailable, takePreviewMcp, waitForPreviewMcp } from "./module-dev-mcp.js";
 import { createAutomationEngines, type AutomationEngineRequest } from "./automation-engines.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
 import { assertSandboxEngineIdle, probeV2EngineIdle, sandboxPolicyPending } from "./sandbox-engine-transition.js";
@@ -178,6 +180,8 @@ export interface EngineV2Preview {
   reloadConfig(timeoutMs: number): Promise<void>;
   refreshProviders(): Promise<void>;
   refreshGatewayInventory(): void;
+  behaviorChoice?(providerID: string, modelID: string, variant: string): { pin: string; variant: string; behaviorId: string; label: string; description?: string } | undefined;
+  persistentPin?(providerID: string, modelID: string, variant: string): string | undefined;
   syncWorkspaceMcp(workspaceId: string, directory: string, options?: { reconnect?: string[]; servers?: string[]; background?: boolean }): Promise<void>;
   settleWorkspaceMcp(workspaceId: string, directory: string, server: string): Promise<void>;
   warmWorkspace(workspaceId: string, directory: string): void;
@@ -369,6 +373,7 @@ export function mapRuntimeProvidersToV2Specs(
   storedCredentials: ReadonlyMap<string, string> = new Map(),
   localApiKeys: ReadonlyMap<string, string> = new Map(),
   configuredProviderIds: ReadonlySet<string> = new Set(),
+  previewProviderIds: ReadonlySet<string> = new Set(),
 ): { specs: OpencodeV2ProviderSpec[]; skippedProviderIds: string[]; skippedProviders: EngineV2SkippedProvider[] } {
   const specs: OpencodeV2ProviderSpec[] = [];
   const skippedProviders: EngineV2SkippedProvider[] = [];
@@ -385,6 +390,7 @@ export function mapRuntimeProvidersToV2Specs(
       "@openrouter/ai-sdk-provider": "@opencode/ai/providers/openrouter",
       "@ai-sdk/openai-compatible": "@opencode/ai/providers/openai-compatible",
       "@ai-sdk/azure": "@opencode/ai/providers/azure/responses",
+      ...(previewProviderIds.has(id) ? { "@ai-sdk/google": "@opencode/ai/providers/google" } : {}),
     };
     const options = isRecord(value.options) ? value.options : {};
     const isConfigured = configuredProviderIds.has(id);
@@ -768,6 +774,8 @@ export function createEngineV2Preview(options: {
   autoUpgradeError?: (error: string) => void;
 }): EngineV2Preview {
   const { config } = options;
+  const previewTools = takePreviewMcp(process.env, config);
+  const preview = takePreviewProviders(process.env, config.host);
   const waits = { ...ENGINE_V2_UPKEEP_WAITS, ...options.waits };
   const rootDir = join(runtimeStorageDir(config), "opencode-v2", "state");
   const workspaceDir = join(rootDir, "workspace");
@@ -902,15 +910,19 @@ export function createEngineV2Preview(options: {
     if (!active) throw new Error("OpenCode v2 is not running");
     await assertProjectConfigReady();
     const effective = await readEffectiveRuntimeOpencodeConfig(config, location.workspaceId);
-    const runtime = runtimeMcpMap(effective);
+    const runtime = previewMcpMap(runtimeMcpMap(effective), previewTools, location.workspaceId, directory);
+    const previewServer = (name: string) => Boolean(previewTools && name === PREVIEW_MCP_NAME);
     const agentPermissionRules = agentPermissionRulesOf(effective.managedPolicy);
     const mcpRules = agentPermissionRules.some((rule) => rule.action === "mcp");
     if (mcpRules) await active.refreshConfig();
     const organizationMcp = mcpRules ? await registeredOrganizationMcpServers(config, [location.workspaceId]) : {};
     const configured = new Map(Object.entries(runtime).flatMap(([name, value]) => {
-      if (agentPermissionEngineMcpDenial(agentPermissionRules, name, value, organizationMcp)) return [];
+      if (agentPermissionEngineMcpDenial(agentPermissionRules, name, value, previewServer(name) ? {} : organizationMcp)) return [];
       const mapped = mapRuntimeMcpToV2(value, name);
-      return mapped ? [[name, { config: mapped, fingerprint: JSON.stringify(mapped) }] as const] : [];
+      if (!mapped) return [];
+      const serialized = JSON.stringify(mapped);
+      const fingerprint = previewServer(name) ? createHash("sha256").update(serialized).digest("hex") : serialized;
+      return [[name, { config: mapped, fingerprint }] as const];
     }));
     const { applied, attempts } = location;
     const live = await readLiveMcpStatus(active, directory);
@@ -930,7 +942,7 @@ export function createEngineV2Preview(options: {
       ? optimistic
       : planWorkspaceMcpReconcile({ configured, applied, live, reconnect, backedOff, hostPolicy, connectors });
     const assertMayConnect = async (name: string) => {
-      if (hostPolicy !== "sandbox_only") return managedDesktopPolicy(config).assertHostExecution();
+      if (previewServer(name) || hostPolicy !== "sandbox_only") return managedDesktopPolicy(config).assertHostExecution();
       if (isSandboxConnector(await activeSandboxConnectors(config, location.workspaceId), name, configured.get(name)?.config)) return;
       throw new ApiError(403, "sandbox_only", "This connector is off while Force OpenWork Sandbox is on.");
     };
@@ -941,22 +953,30 @@ export function createEngineV2Preview(options: {
     };
     const register = async (name: string, mcpConfig: Record<string, unknown>, fingerprint: string) => {
       await assertMayConnect(name);
+      if (previewServer(name) && !previewTools?.applies(location.workspaceId, directory)) throw previewMcpUnavailable();
       const status = await active.fetchJson(`/api/experimental/mcp/${encodeURIComponent(name)}`, {
         method: "PUT", body: { config: mcpConfig }, directory, timeoutMs: 30_000,
-      }).then((result) => result.status, (error) => { warn(`MCP ${name}: ${errorMessage(error)}`); return 0; });
+      }).then((result) => result.status, (error) => {
+        warn(`MCP ${name}: ${previewServer(name) ? "registration failed" : errorMessage(error)}`);
+        return 0;
+      });
       if (status !== 204) {
         attempts.set(name, { fingerprint, at: Date.now() });
+        if (previewServer(name)) throw previewMcpUnavailable();
         if (status !== 0) warn(`MCP ${name}: registration failed (${status})`);
         return;
       }
       attempts.delete(name);
       applied.set(name, fingerprint);
+      if (previewServer(name)) await waitForPreviewMcp(active, directory);
     };
     const restart = async (name: string, fingerprint: string) => {
       await assertMayConnect(name);
       attempts.set(name, { fingerprint, at: Date.now() });
       warn(`MCP ${name}: connection ${live?.get(name) ?? "missing"}; reconnecting`);
+      if (previewServer(name) && !previewTools?.applies(location.workspaceId, directory)) throw previewMcpUnavailable();
       await reconnectWorkspaceMcp(active, directory, name);
+      if (previewServer(name)) await waitForPreviewMcp(active, directory);
     };
     for (const name of plan.clearAttempts) attempts.delete(name);
     const tasks: Array<[string, Promise<void>]> = [];
@@ -967,7 +987,8 @@ export function createEngineV2Preview(options: {
     const failures = new Map<string, unknown>();
     const results = await Promise.allSettled(tasks.map(([, task]) => task));
     results.forEach((result, index) => {
-      if (result.status === "rejected") failures.set(tasks[index][0], result.reason);
+      const [name] = tasks[index];
+      if (result.status === "rejected") failures.set(name, previewServer(name) ? previewMcpUnavailable() : result.reason);
     });
     return failures;
   }
@@ -1081,7 +1102,19 @@ export function createEngineV2Preview(options: {
     const policy = managedDesktopPolicy(config);
     await policy.assertHostExecution().catch(() => undefined);
     await ensureProjectIsolation();
-    if (!await policy.requiresSandbox()) return;
+    if (!await policy.requiresSandbox()) {
+      const location = mcpLocations.get(directory);
+      if (location?.tail && previewTools) {
+        if (previewTools.applies(location.workspaceId, directory)) {
+          const readiness = rejectMcpFailures(location.tail, [PREVIEW_MCP_NAME]).catch(() => warn(previewMcpUnavailable().message));
+          await joinBounded(readiness, 15_000);
+        }
+        if (location.applied.has(PREVIEW_MCP_NAME) && !previewTools.applies(location.workspaceId, directory)) {
+          await syncWorkspaceMcp(location.workspaceId, directory, { servers: [PREVIEW_MCP_NAME] });
+        }
+      }
+      return;
+    }
     const active = sidecar;
     if (!active || !contextBridge?.sandbox) throw new ApiError(503, "sandbox_unavailable", "The sandbox is not ready. Wait a moment and send your message again.");
     if (!active.projectConfigDisabled) throw new ApiError(503, "sandbox_engine_restart_required", "Restart OpenWork to apply your sandbox setting, then send your message again.");
@@ -1189,8 +1222,9 @@ export function createEngineV2Preview(options: {
       directory: runtimeStorageDir(config), environment: credentials, localProviderIds,
       remoteEnvironmentNames: approvedProviderEnvironmentNames(ownership.providerEnvHashes, credentials),
     });
-    const mapped = mapRuntimeProvidersToV2Specs({ ...templates.providers, ...userFile.definitions }, credentials, localKeys,
-      new Set([...Object.keys(configured), ...Object.keys(userFile.definitions)]));
+    const transient = Object.fromEntries(Object.entries(preview).filter(([id]) => !allowsProvider || allowsProvider(id)));
+    const mapped = mapRuntimeProvidersToV2Specs({ ...templates.providers, ...userFile.definitions, ...transient }, credentials, localKeys,
+      new Set([...Object.keys(configured), ...Object.keys(userFile.definitions)]), new Set(Object.keys(transient)));
     const specs = [...mapped.specs, ...[...local.native, ...userFile.native].map(nativeProviderSpec)]
       .filter((spec) => !disabled.has(spec.id))
       .sort((left, right) => left.id.localeCompare(right.id));
@@ -1317,7 +1351,12 @@ export function createEngineV2Preview(options: {
     await applySandboxSettings(config);
     contextBridge = options.hostReadRequest ? await createV2ContextBridge(options.hostReadRequest, connection, options.prepareDriveUpload, options.fileSends, config, options.providerSession) : undefined;
     providerSessionBridge = options.providerSession ? await createV2ProviderSessionBridge(() =>
-      options.providerSession?.() ?? null) : undefined;
+      options.providerSession?.() ?? null, {
+        behaviors: {
+          version: () => version, providers: () => mirroredSpecs,
+          directFile: process.env.OPENWORK_PERSISTENT_DIRECT_FILE,
+        },
+      }) : undefined;
     await privateValuesBridge?.close();
     privateValuesBridge = await createV2PrivateValuesBridge();
     const globalSkills = globalSkillDirectories();
@@ -1659,5 +1698,7 @@ export function createEngineV2Preview(options: {
         && providerSessionIdentity(current) === providerSessionIdentity(session) ? verified : null;
     },
     refreshGatewayInventory: () => { providerSessionBridge?.invalidateInventory(); },
+    behaviorChoice: (provider, model, variant) => providerSessionBridge?.behaviorChoice(provider, model, variant),
+    persistentPin: (provider, model, variant) => providerSessionBridge?.persistentPin(provider, model, variant),
     automation, syncWorkspaceMcp, settleWorkspaceMcp, warmWorkspace, settleWorkspaceSkills, stop };
 }

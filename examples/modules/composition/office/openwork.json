@@ -1,0 +1,7 @@
+{
+  "id": "office",
+  "name": "Sales desk",
+  "version": "1.0.0",
+  "client": "client.ts",
+  "permissions": ["sales.board@1", "sales.approve@1"]
+}

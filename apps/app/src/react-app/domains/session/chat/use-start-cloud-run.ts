@@ -42,7 +42,7 @@ export async function cloudTurnDigest({ prompt, files, agent, model, promptConte
   for (const { name, mime, data } of files ?? []) {
     attachments.push([name, mime, await digest(data)])
   }
-  const hash = await digest(JSON.stringify([prompt, attachments, agent, model?.providerId, model?.modelId, promptContext]))
+  const hash = await digest(JSON.stringify([prompt, attachments, agent, model?.providerId, model?.modelId, promptContext, ...(model?.variant ? [model.variant] : [])]))
   return `turn:${hash}`
 }
 
@@ -67,7 +67,7 @@ export function createCloudRunStarter() {
         ...(promptContext ? { promptContext } : {}),
         ...(files?.length ? { files: files.map(({ name, mime, data }) => ({ name, mime, data })) } : {}),
         ...(agent ? { agent } : {}),
-        ...(model ? { model: { providerId: model.providerId, modelId: model.modelId } } : {}),
+        ...(model ? { model: { providerId: model.providerId, modelId: model.modelId, ...(model.variant ? { variant: model.variant } : {}) } } : {}),
       }
       const key = JSON.stringify([draft, computerId, Boolean(noComputer), await cloudTurnDigest(turn)])
       assertCurrent()

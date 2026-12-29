@@ -101,6 +101,7 @@ export const PLUGIN_PARITY: Record<string, PluginParity> = {
     cloud: "gap", reason: "Office attachment previews do not replace the structured workbook read, edit, and verification tools.",
     planned: "Cloud needs workbook tooling backed by authorized Computer files, with the same bounded read and verified edit operations.",
   },
+  "openwork-persistent-v2": { cloud: "shared", reason: "Desktop and Cloud register the same HTTP Responses hooks with their own route grants." },
   "openwork-title-recovery": { cloud: "shared-logic", reason: "Cloud titles come from the first prompt and do not use the shared provider title-recovery logic." },
   "openwork-ui-bridge": { cloud: "desktop-only", reason: "The bridge discovers the running Desktop app from a local file and sends commands to its loopback server." },
   "openwork-visible-reasoning-v2": { cloud: "shared", reason: "The Cloud engine registers the whole shared plugin through plugins/shared.mjs." },

@@ -2,6 +2,7 @@ import type { PersonalAgentAccess, PersonalAgentTool } from "@openwork/types/den
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -26,9 +27,13 @@ export function AgentSlackPosting(props: PostingProps) {
     <section className="space-y-2 border-t border-border/60 py-2 text-xs">
       <div className="flex items-center justify-between gap-2">
         <h4 className="font-medium">{t("agents.slack_posting")}</h4>
-        <Button type="button" variant="outline" size="xs" aria-expanded={open} onClick={() => setOpen(!open)}>
-          {open ? t("agents.slack_close") : t("agents.slack_add")}
-        </Button>
+        <PublicPart path="agents.settings.posting.toggle" value={{ label: open ? t("agents.slack_close") : t("agents.slack_add"), expanded: open, invoke: () => setOpen(!open) }}>
+          {({ label, invoke }) => (
+            <Button type="button" variant="outline" size="xs" aria-expanded={open} onClick={invoke}>
+              {label}
+            </Button>
+          )}
+        </PublicPart>
       </div>
       <p className="text-muted-foreground">{t("agents.slack_posting_hint")}</p>
       {open && <PostingForm {...props} />}
@@ -68,12 +73,20 @@ function PostingForm({ runtime, agentId, tools, saving, onChange }: PostingProps
           </SelectTrigger>
           <SelectContent>{teams.map((team) => <SelectItem key={team} value={team}>{team}</SelectItem>)}</SelectContent>
         </Select>
-        <Input className="h-8 min-w-28 flex-1 sm:text-xs" aria-label={t("agents.slack_channel")} placeholder={t("agents.slack_channel")}
-          value={channel} onChange={(event) => { setChannel(event.target.value); check.reset(); }} />
-        <Button type="button" variant="secondary" size="sm" disabled={!teams.includes(teamId) || !valid || check.isPending}
-          onClick={() => check.mutate({ teamId, channelId })}>
-          {check.isPending ? t("agents.slack_checking") : t("agents.slack_check")}
-        </Button>
+        <PublicPart path="agents.settings.posting.channel" value={{ placeholder: t("agents.slack_channel") }}>
+          {({ placeholder }) => (
+            <Input className="h-8 min-w-28 flex-1 sm:text-xs" aria-label={t("agents.slack_channel")} placeholder={placeholder}
+              value={channel} onChange={(event) => { setChannel(event.target.value); check.reset(); }} />
+          )}
+        </PublicPart>
+        <PublicPart path="agents.settings.posting.check" value={{ disabled: !teams.includes(teamId) || !valid || check.isPending }}>
+          {({ disabled }) => (
+            <Button type="button" variant="secondary" size="sm" disabled={disabled}
+              onClick={() => check.mutate({ teamId, channelId })}>
+              {check.isPending ? t("agents.slack_checking") : t("agents.slack_check")}
+            </Button>
+          )}
+        </PublicPart>
       </div>
       {channelId && !valid && <p className="text-muted-foreground">{t("agents.slack_invalid")}</p>}
       {check.isError && <p role="alert">{t("agents.slack_failed")}</p>}

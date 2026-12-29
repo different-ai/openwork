@@ -414,8 +414,6 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
   // Active proxy for the built-in browser session: { rules, username, password }.
   let browserProxy = null;
   let browserControlEnabled = true;
-  let throttleIdle = false;
-  let saveMemory = false;
   let menuRequest = null;
   let menuShowSerial = 0;
   let linkChoiceRequest = null;
@@ -692,13 +690,20 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
 
   function tabMenuRequest(tab, point) {
     const url = browserTabUrl(tab);
+    const handback = taskHost.handoffFor(tab.tabId);
     return {
       source: "tab",
+      handback,
       tabId: tab.tabId,
       ownerSessionId: registry.ownerOf(tab.tabId),
       url,
       point: normalizeMenuPoint(point),
       items: [
+        ...(browserControlEnabled && browserTabVisible(tab.tabId) && registry.ownerOf(tab.tabId) ? [
+          handback ? { type: "item", id: "hand-back", label: "Return control to agent" }
+            : { type: "item", id: "private-entry", label: "Take private control" },
+          { type: "separator" },
+        ] : []),
         { type: "item", id: "copy-url", label: "Copy URL", enabled: !!url },
         { type: "item", id: "open-external", label: "Open in Browser", enabled: !!url && isHttpUrl(url) },
         { type: "separator" },
@@ -870,6 +875,12 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     }
 
     switch (itemId) {
+      case "private-entry":
+        if (tab && browserTabVisible(tab.tabId)) taskHost.handoff(tab.tabId);
+        return;
+      case "hand-back":
+        if (tab && request.handback) taskHost.resume(tab.tabId, request.handback);
+        return;
       case "copy-url":
         if (request.url) await writeClipboardText(request.url, "link address");
         break;
@@ -955,7 +966,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     // Only the person can finish this, so an agent working here stops and waits.
     onRequested: (tabId) => {
       if (getBrowserTab(tabId)?.agentTurn || taskHost.stateFor(tabId).controller) {
-        taskHost.pause(tabId, "Finish signing in with your phone, then send your next message");
+        taskHost.handoff(tabId);
       }
     },
     onShown: () => sendToRenderer("openwork:browser:state", { ...browserStatePayload(), phonePasskeyShown: true }),
@@ -1541,7 +1552,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
 
   function canUnloadLookup(tab) {
     const contents = tab.view.webContents;
-    return saveMemory && tab.lookupUrl && !tab.agentTurn && !tab.agentTab && !tab.pageSize
+    return tab.lookupUrl && !tab.agentTurn && !tab.agentTab && !tab.pageSize
       && !tab.loadError && tab.domReady && !tab.rendererGone && getBrowserTab(tab.tabId) === tab
       && !contents.isDestroyed() && !contents.isDevToolsOpened()
       && !contents.navigationHistory.canGoBack() && !contents.navigationHistory.canGoForward()
@@ -1579,14 +1590,12 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
   function updateTabActivity(tab) {
     const contents = tab.view.webContents;
     if (getBrowserTab(tab.tabId) !== tab || contents.isDestroyed() || tab.rendererGone) return;
-    if ((!throttleIdle && !saveMemory) || !idleTab(tab)) return wakeTab(tab);
-    if (!throttleIdle && (tab.throttled || tab.idleTimer)) wakeTab(tab);
+    if (!idleTab(tab)) return wakeTab(tab);
     scheduleMemorySaver(tab);
-    if (!throttleIdle) return;
     if (tab.throttled || tab.idleTimer) return;
     tab.idleTimer = setTimeout(() => {
       tab.idleTimer = null;
-      if (getBrowserTab(tab.tabId) !== tab || contents.isDestroyed() || tab.rendererGone || !throttleIdle || !idleTab(tab)) return;
+      if (getBrowserTab(tab.tabId) !== tab || contents.isDestroyed() || tab.rendererGone || !idleTab(tab)) return;
       tab.throttled = true;
       contents.setBackgroundThrottling(true);
       exitBackgroundMode(tab);
@@ -2029,7 +2038,9 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     if (!tab) {
       placeOffscreenBrowserViews();
       const id = registry.onScreenTabId();
-      if (suspendedTabs.get(id)?.automatic) runDetachedTask("restore idle browser tab", () => resumeLookup(id));
+      if (suspendedTabs.get(id)?.automatic) runDetachedTask("restore idle browser tab", async () => {
+        if (browserViewVisible && registry.onScreenTabId() === id && suspendedTabs.get(id)?.automatic) await resumeLookup(id);
+      });
       return;
     }
     wakeTab(tab, true);
@@ -2665,13 +2676,6 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       }
       return false;
     });
-    ipcMain.handle("openwork:browser:throttleIdle", (event, enabled, memorySaver) => {
-      if (!isMainRenderer(event)) return false;
-      throttleIdle = enabled === true;
-      saveMemory = memorySaver === true;
-      for (const tab of browserTabs.values()) updateTabActivity(tab);
-      return throttleIdle;
-    });
     ipcMain.handle("openwork:browser:setControlEnabled", (event, enabled) => {
       if (event.sender !== window()?.webContents || event.senderFrame !== window()?.webContents.mainFrame) return false;
       browserControlEnabled = enabled === true;
@@ -2700,8 +2704,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
       }
       const paused = tabs.find((item) => taskHost.stateFor(item.tabId).status === "paused");
       if (!paused) return false;
-      taskHost.resume(paused.tabId);
-      return true;
+      return taskHost.resume(paused.tabId);
     });
     ipcMain.handle("openwork:browser:endAgentTurn", (event, sessionId) => {
       const owner = normalizeSessionId(sessionId);

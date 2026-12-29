@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
+import { allowStructuredAttachments } from "@openwork/types/modules"
 import { createHeadlessThreadClient, isRunning, toTranscript, type AgentSessionClient, type HeadlessThreadClient, type HeadlessThreadModel } from "@openwork/headless-threads"
 import { and, eq, isNull } from "@openwork-ee/den-db/drizzle"
 import { MemberTable } from "@openwork-ee/den-db/schema/org"
@@ -1527,6 +1528,9 @@ async function sendCloudChatTurn(input: RemoteSessionExecuteInput, body: unknown
   }
   const { sessionId, messageId } = parsed.data
   const identity = { target: "cloud", sessionId, messageId }
+  if (parsed.data.files?.length && !allowStructuredAttachments(process.env.OPENWORK_REQUIRED_ATTACHMENT_RULES, organizationId)) {
+    return errorResult({ ...identity, error: "attachments_denied", message: "Your organization does not allow attachments here.", retryable: false })
+  }
   if (!deps.sendCloudChatTurn) {
     return errorResult({ ...identity, error: "cloud_not_available", message: "Cloud chats are not configured on this deployment.", retryable: false })
   }
@@ -1561,7 +1565,8 @@ async function sendCloudChatTurn(input: RemoteSessionExecuteInput, body: unknown
     const rawReceipt: unknown = await response.json().catch(() => null)
     if (response.status === 202) {
       const delivery = cloudChatDeliveryReceiptSchema.safeParse(rawReceipt)
-      if (delivery.success && delivery.data.messageId === messageId && parsed.data.delivery === ("queued" in delivery.data ? "queue" : "steer")) {
+      if (delivery.success && delivery.data.messageId === messageId && parsed.data.delivery !== undefined
+        && ("queued" in delivery.data || (parsed.data.delivery === "steer" && !parsed.data.model?.variant))) {
         return jsonResult(delivery.data)
       }
     }

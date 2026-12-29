@@ -1,6 +1,7 @@
 /** @jsxImportSource react */
 import { documentExcerpt, documentTitle } from "@openwork/artifacts/artifact";
 import { FileText } from "lucide-react";
+import { PublicPart } from "@openwork/ui/modules";
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
@@ -725,22 +726,34 @@ function MarkdownBlockInner({
         />
       )}
       {!streaming && media.length > 0 ? mediaRenderer?.render?.(media) : null}
-      {documentSource ? documentCards.map(({ slot, target, href, title, excerpt }, index) => createPortal(
-        <span data-openwork-document-path={target.value} data-openwork-link-href={href}
-          className="my-2 flex w-full min-w-0 max-w-xl items-start gap-3 rounded-lg border border-border bg-background px-3 py-2.5">
-          <FileText aria-hidden="true" className="mt-1 size-4 shrink-0 text-muted-foreground" />
-          <span className="min-w-0 flex-1">
-            <span className="line-clamp-2 wrap-anywhere text-sm font-medium text-foreground">{title}</span>
-            {excerpt ? <span className="mt-0.5 line-clamp-2 wrap-anywhere text-xs text-muted-foreground">{excerpt}</span> : null}
-          </span>
-          <Button type="button" variant="outline" size="sm" className="shrink-0" aria-label={`Open ${title}`} onClick={() => {
-            if (fileActionController) void fileActionController.execute(fileActionController.normalizeTarget(target), { kind: "preview" });
-            else onOpenTarget?.(target, { intent: "preview" });
-          }}>
-            Open
-          </Button>
-        </span>, slot, index,
-      )) : null}
+      {documentSource && documentCards.length > 0 ? (
+        <PublicPart path="chat.message.documents" value={{ count: documentCards.length }}>
+          {documentCards.map(({ slot, target, href, title, excerpt }, index) => createPortal(
+            <PublicPart path="chat.message.documents.card" value={{ Icon: FileText, hasExcerpt: Boolean(excerpt) }}>
+              {({ Icon }) => (
+                <span data-openwork-document-path={target.value} data-openwork-link-href={href}
+                  className="my-2 flex w-full min-w-0 max-w-xl items-start gap-3 rounded-lg border border-border bg-background px-3 py-2.5">
+                  <Icon aria-hidden="true" className="mt-1 size-4 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1">
+                    <span className="line-clamp-2 wrap-anywhere text-sm font-medium text-foreground">{title}</span>
+                    {excerpt ? <span className="mt-0.5 line-clamp-2 wrap-anywhere text-xs text-muted-foreground">{excerpt}</span> : null}
+                  </span>
+                  <PublicPart path="chat.message.documents.card.open" value={{ label: "Open" }}>
+                    {({ label }) => (
+                      <Button type="button" variant="outline" size="sm" className="shrink-0" aria-label={`${label} ${title}`} onClick={() => {
+                        if (fileActionController) void fileActionController.execute(fileActionController.normalizeTarget(target), { kind: "preview" });
+                        else onOpenTarget?.(target, { intent: "preview" });
+                      }}>
+                        {label}
+                      </Button>
+                    )}
+                  </PublicPart>
+                </span>
+              )}
+            </PublicPart>, slot, index,
+          ))}
+        </PublicPart>
+      ) : null}
       {linkMenu && linkMenu.owner === menuOwner ? (
         <LinkActionMenu key={linkMenu.id} menu={linkMenu} controller={fileActionController}
           onClose={() => setLinkMenu((current) => current?.id === linkMenu.id ? null : current)} />

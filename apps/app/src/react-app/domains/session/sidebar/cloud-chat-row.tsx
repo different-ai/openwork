@@ -1,3 +1,4 @@
+import { PublicPart } from "@/react-app/kernel/modules/public-part"
 import { useState } from "react"
 import { Copy, ExternalLink, Mail, MailOpen, Pin } from "lucide-react"
 import type { CloudChat } from "@openwork/types/den/remote-sessions"
@@ -6,7 +7,6 @@ import { SidebarMenuSubButton, SidebarMenuSubItem } from "@/components/ui/sideba
 import { toast } from "@/components/ui/sonner"
 import { cn } from "@/lib/utils"
 import { useRemoteThreadStore } from "../remote-threads/remote-thread-store"
-import { COMPACT_MENU_CONTENT_CLASS } from "./compact-menu-style"
 import { useSessionManagementStore } from "./session-management-store"
 import { buildSessionMenuActions } from "./session-menu-actions"
 import { SESSION_ROW_BUTTON_CLASS, SessionActionsDropdown, SessionStatusIndicator } from "./session-row-controls"
@@ -50,28 +50,44 @@ export function CloudChatRow({ chat, org, scope, selected, pinned, standalone, a
       catch { toast.error("Couldn’t copy the link.") }
     } })
   }
+  const rowState = { selected, pinned, archived, unread }
   return <SidebarMenuSubItem>
-    <ActionContextMenu actions={actions} contentClassName={cn("w-56", COMPACT_MENU_CONTENT_CLASS)} render={<div className="relative min-w-0" />}>
-      <SidebarMenuSubButton render={<button type="button" />} title={title} aria-label={title} isActive={selected}
-        aria-current={selected ? "page" : undefined} data-session-tab-active={selected ? "true" : undefined}
-        data-session-row-layout="list" className={cn(SESSION_ROW_BUTTON_CLASS, "w-full text-start pointer-coarse:min-h-11", !relativeTime && "pe-8")}
-        onPointerEnter={event => {
-          if (event.pointerType !== "touch" && event.buttons === 0) {
-            setIntent("hover")
-            queueWarm(event.currentTarget, sessionId)
-          }
-        }}
-        onPointerLeave={event => { setIntent(null); cancelWarm(event.currentTarget) }}
-        onPointerCancel={event => { setIntent(null); cancelWarm(event.currentTarget) }}
-        onFocus={event => { if (isKeyboardFocus(event.currentTarget)) setIntent("focus"); warm(sessionId) }}
-        onBlur={() => setIntent(null)}
-        onPointerDown={event => { if (event.button === 0) warm(sessionId) }}
-        onClick={() => { warm(sessionId); onOpen(chat) }}>
-        {pinned && !unread && (!status || status === "idle") ? <Pin className="size-3.5 text-muted-foreground" /> :
-          <SessionStatusIndicator status={status} isUnread={unread} isStarting={status === "starting"} isActiveWork={status === "running"} />}
-        <SessionTitle intent={intent} title={title} tooltip={title} />
-        {relativeTime ? <span data-session-activity-time className="min-w-[1.25rem] shrink-0 text-end text-[11px] tabular-nums text-muted-foreground/80 transition-opacity duration-75 group-hover/menu-sub-item:opacity-0 group-focus-within/menu-sub-item:opacity-0 group-has-data-popup-open/menu-sub-item:opacity-0 pointer-coarse:opacity-0">{relativeTime}</span> : null}
-      </SidebarMenuSubButton>
+    <ActionContextMenu actions={actions} render={<div className="relative min-w-0" />}>
+      <PublicPart path="sidebar.chats.row" value={{ ...rowState, surface: "cloud", invoke: () => { warm(sessionId); onOpen(chat) } }}>
+        {({ invoke }) => (
+          <SidebarMenuSubButton render={<button type="button" />} title={title} aria-label={title} isActive={selected}
+            aria-current={selected ? "page" : undefined} data-session-tab-active={selected ? "true" : undefined}
+            data-session-row-layout="list" className={cn(SESSION_ROW_BUTTON_CLASS, "w-full text-start pointer-coarse:min-h-11", !relativeTime && "pe-8")}
+            onPointerEnter={event => {
+              if (event.pointerType !== "touch" && event.buttons === 0) {
+                setIntent("hover")
+                queueWarm(event.currentTarget, sessionId)
+              }
+            }}
+            onPointerLeave={event => { setIntent(null); cancelWarm(event.currentTarget) }}
+            onPointerCancel={event => { setIntent(null); cancelWarm(event.currentTarget) }}
+            onFocus={event => { if (isKeyboardFocus(event.currentTarget)) setIntent("focus"); warm(sessionId) }}
+            onBlur={() => setIntent(null)}
+            onPointerDown={event => { if (event.button === 0) warm(sessionId) }}
+            onClick={invoke}>
+            {pinned && !unread && (!status || status === "idle") ? (
+              <PublicPart path="sidebar.chats.row.pin" value={{ Icon: Pin, selected }}>
+                {({ Icon }) => <Icon className="size-3.5 text-muted-foreground" />}
+              </PublicPart>
+            ) : (
+              <SessionStatusIndicator status={status} isUnread={unread} isStarting={status === "starting"} isActiveWork={status === "running"} />
+            )}
+            <PublicPart path="sidebar.chats.row.name" value={{ ...rowState, surface: "cloud" }}>
+              <SessionTitle intent={intent} title={title} tooltip={title} />
+            </PublicPart>
+            {relativeTime ? (
+              <span data-session-activity-time className="min-w-[1.25rem] shrink-0 text-end text-[11px] tabular-nums text-muted-foreground/80 transition-opacity duration-75 group-hover/menu-sub-item:opacity-0 group-focus-within/menu-sub-item:opacity-0 group-has-data-popup-open/menu-sub-item:opacity-0 pointer-coarse:opacity-0">
+                <PublicPart path="sidebar.chats.row.time" value={{ surface: "cloud", selected }}>{relativeTime}</PublicPart>
+              </span>
+            ) : null}
+          </SidebarMenuSubButton>
+        )}
+      </PublicPart>
       <SessionActionsDropdown actions={actions} sessionId={sessionId} compact className="absolute end-1.5 top-1/2 -translate-y-1/2 pointer-coarse:size-8" />
     </ActionContextMenu>
   </SidebarMenuSubItem>

@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { Dialog } from "@base-ui/react/dialog";
+import { PublicPart } from "@openwork/ui/modules";
 import { Laptop, Lock, Sparkles, Users } from "lucide-react";
 import { DenButton, buttonVariants } from "../../_components/ui/button";
 import { DenChip } from "../../_components/ui/chip";
@@ -77,12 +78,24 @@ export function GatewayWhoCanUseModels() {
   return (
     <>
       <div className={`${AUTOMATION_CARD_CLASS} flex min-h-12 items-center gap-3 px-4 py-1.5`} data-testid="gateway-model-policy-row">
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[var(--dls-hover)] text-[color:var(--dls-text-secondary)]"><Users size={16} strokeWidth={1.5} aria-hidden="true" /></span>
-        <p className="min-w-0 flex-1 truncate text-[13px] font-medium leading-5 text-[color:var(--dls-text-primary)]">Who can use models</p>
-        {busy ? <span className="text-[12px] text-[color:var(--dls-text-secondary)]">Loading…</span> : (
+        <PublicPart path="dashboard.gateway.modelAccess.heading" value={{ label: "Who can use models", Icon: Users }}>
+          {({ label, Icon }) => <>
+            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[var(--dls-hover)] text-[color:var(--dls-text-secondary)]"><Icon size={16} strokeWidth={1.5} aria-hidden="true" /></span>
+            <p className="min-w-0 flex-1 truncate text-[13px] font-medium leading-5 text-[color:var(--dls-text-primary)]">{label}</p>
+          </>}
+        </PublicPart>
+        {busy ? (
+          <PublicPart path="dashboard.gateway.modelAccess.loading" value={{ label: "Loading…" }}>
+            {({ label }) => <span className="text-[12px] text-[color:var(--dls-text-secondary)]">{label}</span>}
+          </PublicPart>
+        ) : (
           <>
-            <DenChip size="xs" data-testid="gateway-model-policy-state">{managed ? "Only models you provide" : "Any model"}</DenChip>
-            <span className="hidden text-[12px] text-[color:var(--dls-text-secondary)] md:inline">{consequence}</span>
+            <PublicPart path="dashboard.gateway.modelAccess.summary" value={{}}>
+              <DenChip size="xs" data-testid="gateway-model-policy-state">{managed ? "Only models you provide" : "Any model"}</DenChip>
+            </PublicPart>
+            <PublicPart path="dashboard.gateway.modelAccess.details" value={{}}>
+              <span className="hidden text-[12px] text-[color:var(--dls-text-secondary)] md:inline">{consequence}</span>
+            </PublicPart>
           </>
         )}
         {canChange ? (

@@ -1,0 +1,104 @@
+import { posix } from "node:path"
+import { build } from "esbuild"
+import ts from "typescript"
+import { generateClient } from "../backend/generate.mjs"
+import { activation } from "../source/bridge.mjs"
+import { namedRoots } from "../source/roots.generated.mjs"
+import { checkBackend } from "./release.mjs"
+import { modelVariants } from "./variants.mjs"
+
+const peers = ["react", "react/jsx-runtime", "react-dom", "@openwork/ui/modules"]
+const extensions = [".tsx", ".ts", ".jsx", ".js"]
+
+function staticImports(path, contents) {
+  const source = ts.createSourceFile(path, contents, ts.ScriptTarget.Latest)
+  function visit(node) {
+    if (node.kind === ts.SyntaxKind.ImportKeyword || ts.isMetaProperty(node) ||
+        ts.isIdentifier(node) && node.text === "require") {
+      throw new Error("Use static ES imports in extension clients.")
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+}
+
+function localFiles(read) {
+  const files = new Map()
+  let size = 0
+  function resolve(importer, name) {
+    const relative = posix.join(posix.dirname(importer), name)
+    if (posix.isAbsolute(name) || relative.split("/").some(part =>
+      !part || part.startsWith(".") || part === "node_modules" || /[:\\?#\p{Cc}\p{Cf}]/u.test(part))) {
+      throw new Error("Only local source files inside this extension are supported.")
+    }
+    const ext = posix.extname(relative)
+    const candidates = ext ? [relative] : [relative, relative + "/index"].flatMap(base => extensions.map(suffix => base + suffix))
+    for (const path of candidates) {
+      const extension = posix.extname(path)
+      if (!extensions.includes(extension) || path.endsWith(".d.ts")) break
+      if (files.has(path)) return { path, namespace: "source" }
+      const contents = read(path, true)
+      if (contents === undefined) continue
+      size += Buffer.byteLength(contents)
+      if (files.size >= 96 || size > 4 * 1024 * 1024) throw new Error("A client can use up to 96 local source files and 4 MiB.")
+      staticImports(path, contents)
+      files.set(path, { contents, loader: extension.slice(1) })
+      return { path, namespace: "source" }
+    }
+    throw new Error("Expected a local .ts, .tsx, .js or .jsx file.")
+  }
+  return { files, resolve }
+}
+
+function bundlePlugin({ files, resolve }, backend) {
+  return { name: "openwork-client", setup(engine) {
+    engine.onResolve({ filter: /.*/ }, ref => {
+      if (ref.kind === "entry-point") return resolve("", ref.path)
+      if (ref.kind !== "import-statement") throw new Error("Use static imports.")
+      if (ref.namespace === "backend" && ref.path === "openwork:generated") return { path: ref.path, namespace: "generated" }
+      if (peers.includes(ref.path)) return { path: ref.path, namespace: "host" }
+      if (ref.path === "openwork:backend" && backend) return { path: ref.path, namespace: "backend" }
+      if (/^\.\.?\//.test(ref.path)) return resolve(ref.importer, ref.path)
+      throw new Error("Import only local client files, host peers or the declared openwork:backend.")
+    })
+    engine.onLoad({ filter: /.*/, namespace: "source" }, ref => files.get(ref.path))
+    engine.onLoad({ filter: /.*/, namespace: "host" }, ref => ({
+      contents: "module.exports = __openworkPeers[" + JSON.stringify(ref.path) + "]",
+    }))
+    engine.onLoad({ filter: /.*/, namespace: "generated" }, () => ({
+      contents: generateClient(backend.descriptor), loader: "ts",
+    }))
+    engine.onLoad({ filter: /.*/, namespace: "backend" }, () => ({
+      contents: [
+        'import { createClient as $create } from "openwork:generated"',
+        "const $client = $create({ call: __openworkCall })",
+        'const $tag = (fn, action) => Object.defineProperty(fn, Symbol.for("@openwork/module-host/action/1"), { value: action })',
+        ...backend.descriptor.functions.map((fn, index) =>
+          "export const " + fn.name + " = $tag($client." + fn.name + ", " + JSON.stringify(backend.actions[index]) + ")"),
+      ].join("\n"),
+    }))
+  } }
+}
+
+export async function compileClient(read, manifest, entry) {
+  const sources = localFiles(read)
+  const bundle = await build({
+    bundle: true, write: false, metafile: true, format: "esm", platform: "browser", target: "es2022",
+    jsx: "automatic", keepNames: true, charset: "utf8", legalComments: "inline", logLevel: "silent",
+    tsconfigRaw: {}, entryPoints: [entry], plugins: [bundlePlugin(sources, checkBackend(manifest))],
+  })
+  const [output] = Object.values(bundle.metafile.outputs)
+  if (output.exports.includes("variants")) {
+    const source = sources.files.get(posix.normalize(entry))
+    if (output.exports.length !== 1 || !source) throw new Error("Install model variants separately from native UI.")
+    return { variants: modelVariants(entry, source.contents) }
+  }
+  if (bundle.outputFiles.length !== 1 || output.imports.length || !output.exports.length ||
+      output.exports.some(root => root !== "default" && !namedRoots.includes(root))) {
+    throw new Error("Export a default feature group or named OpenWork UI roots.")
+  }
+  return activation(bundle.outputFiles[0].text, {
+    parameter: "__openworkPeers,__openworkCall",
+    result: entry => "return (({default:features={},...exports})=>({features,exports}))(" + entry + ")",
+  })
+}

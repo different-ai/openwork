@@ -1,0 +1,358 @@
+[
+  {
+    "file": "packages/ui/src/react/modules/part-host.tsx",
+    "owner": "PublicParts",
+    "reviewer": "UI platform",
+    "reason": "The public host provides the composition context. Installing it through itself would recurse."
+  },
+  {
+    "file": "packages/ui/src/react/modules/part-host.tsx",
+    "owner": "PublicPart",
+    "reviewer": "UI platform",
+    "reason": "This boundary invokes reviewed components and restores native output. Contributors cannot replace the resolver or its error containment."
+  },
+  {
+    "file": "apps/app/src/react-app/kernel/modules/view-link.tsx",
+    "owner": "ViewConfirmation",
+    "reviewer": "UI platform",
+    "reason": "The host must show the operator-approved destination and recheck access when the member confirms opening another app."
+  },
+  {
+    "file": "apps/app/src/react-app/kernel/modules/composition-review.tsx",
+    "owner": "Preview",
+    "reviewer": "UI platform",
+    "reason": "Source review, conflict resolution and restore must stay available even when every chosen component fails."
+  },
+  {
+    "file": "apps/app/src/react-app/kernel/modules/composition-review.tsx",
+    "owner": "CompositionReview",
+    "reviewer": "UI platform",
+    "reason": "Source review, conflict resolution and restore must stay available even when every chosen component fails."
+  },
+  {
+    "file": "packages/ui/src/react/modules/required-slots.tsx",
+    "owner": "RequiredSlots",
+    "reviewer": "UI platform",
+    "reason": "Layout recovery and slot validation have to survive a broken replacement and must stay under host control."
+  },
+  {
+    "file": "packages/ui/src/react/modules/part-host.tsx",
+    "owner": "Guard",
+    "reviewer": "UI platform",
+    "reason": "Only the host may scope service access, abort detached requests and restore a failing contribution."
+  },
+  {
+    "file": "ee/apps/den-web/app/(den)/dashboard/_providers/dashboard-parts.tsx",
+    "owner": "DashboardParts",
+    "reviewer": "Dashboard platform",
+    "reason": "Routing and Suspense must recover the untouched dashboard even when the approved manifest is unavailable."
+  },
+  {
+    "file": "apps/app/src/react-app/design-system/composer-approval-panel.tsx",
+    "owner": "ComposerApprovalActions",
+    "reviewer": "Approvals",
+    "reason": "The request, its status, error recovery and decision must remain recognizable and reachable, including when an extension fails."
+  },
+  {
+    "file": "apps/app/src/react-app/design-system/composer-approval-panel.tsx",
+    "owner": "ApprovalLoadError",
+    "reviewer": "Approvals",
+    "reason": "The request, its status, error recovery and decision must remain recognizable and reachable, including when an extension fails."
+  },
+  {
+    "file": "apps/app/src/react-app/design-system/composer-approval-panel.tsx",
+    "owner": "ComposerApprovalPanel",
+    "reviewer": "Approvals",
+    "reason": "The request, its status, error recovery and decision must remain recognizable and reachable, including when an extension fails."
+  },
+  {
+    "file": "apps/app/src/react-app/design-system/composer-approval-panel.tsx",
+    "owner": "ComposerApprovalHeader",
+    "reviewer": "Approvals",
+    "reason": "The request, its status, error recovery and decision must remain recognizable and reachable, including when an extension fails."
+  },
+  {
+    "file": "apps/app/src/react-app/design-system/tool-approval-card.tsx",
+    "owner": "ToolApprovalCard",
+    "reviewer": "Approvals",
+    "reason": "The trustworthy prompt displays the requesting tool, risk, permission duration and the native decision controls."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/chat/connector-approval.tsx",
+    "owner": "ApprovalRequestDetails",
+    "reviewer": "Approvals",
+    "reason": "The host renders the verified connector and the scope of the requested access."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/chat/permission-approval-modal.tsx",
+    "owner": "PermissionApprovalPanel",
+    "reviewer": "Approvals",
+    "reason": "Only the authenticated host may render the pending grant, allow or deny it, and return focus."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/modals/question-modal.tsx",
+    "owner": "QuestionPanel",
+    "reviewer": "Approvals",
+    "reason": "Private answers, choice labels, skip, dismiss, keyboard capture and confirm stay in the host. Public headings and progress have separate paths.",
+    "approvedParts": [
+      "session.question.back",
+      "session.question.progress",
+      "session.question.customAnswerHelp",
+      "session.question.fallbackHeading",
+      "session.question.disclosure"
+    ]
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/remote-threads/cloud-approval.tsx",
+    "owner": "CloudApproval",
+    "reviewer": "Approvals",
+    "reason": "The member must be able to verify the cloud request before making a decision."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/remote-threads/remote-thread-answer-card.tsx",
+    "owner": "CloudRequestApproval",
+    "reviewer": "Approvals",
+    "reason": "A private cloud request, answer, receipt or retry is bound to the authenticated member and pending request."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/remote-threads/remote-thread-answer-card.tsx",
+    "owner": "RemoteAnswerFeedback",
+    "reviewer": "Approvals",
+    "reason": "A private cloud request, answer, receipt or retry is bound to the authenticated member and pending request."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/remote-threads/remote-thread-answer-card.tsx",
+    "owner": "RemoteThreadAnswerCard",
+    "reviewer": "Approvals",
+    "reason": "A private cloud request, answer, receipt or retry is bound to the authenticated member and pending request."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/remote-threads/remote-thread-answer-card.tsx",
+    "owner": "RemoteThreadAnswerSlot",
+    "reviewer": "Approvals",
+    "reason": "A private cloud request, answer, receipt or retry is bound to the authenticated member and pending request."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/tool-approvals/run-approval-slot.tsx",
+    "owner": "RunApprovalSlot",
+    "reviewer": "Approvals",
+    "reason": "The decision and retry retain the original run receipt. The follow-up link is a separate public child."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/tool-approvals/tool-approvals-stack.tsx",
+    "owner": "PendingChatApproval",
+    "reviewer": "Approvals",
+    "reason": "The queue pairs each protected request with its decision independently of the selected app."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/tool-approvals/tool-approvals-stack.tsx",
+    "owner": "ChatApprovalDock",
+    "reviewer": "Approvals",
+    "reason": "The queue pairs each protected request with its decision independently of the selected app."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/models/model-picker-list.tsx",
+    "owner": "ModelPickerRows",
+    "control": "CommandItem",
+    "reviewer": "Models",
+    "reason": "Base UI owns the direct option ref, roving focus, selection and disabled keys. The option body and selectable parts expose separate typed paths."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/dashboard/mcp-app-tile.tsx",
+    "owner": "McpAppTileContent",
+    "control": "createPortal",
+    "reviewer": "Apps",
+    "reason": "The host owns the target DOM node. Toolbar additions go inside the existing portal through catalog.tile.refreshStatus and artifacts.gallery.detail.refresh."
+  },
+  {
+    "file": "ee/apps/den-web/app/(den)/dashboard/_providers/dashboard-parts.tsx",
+    "owner": "ReviewedDashboard",
+    "reviewer": "Dashboard platform",
+    "reason": "Checks the signed-in user, active organization, release, native recovery option and current member before providing a dashboard composition."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/computer/computer-request-panel.tsx",
+    "owner": "ScriptCode",
+    "reviewer": "Computer access",
+    "reason": "The script preview must show the exact code awaiting approval."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/computer/computer-request-panel.tsx",
+    "owner": "ScriptRequest",
+    "reviewer": "Computer access",
+    "reason": "Only the host may present the target and the script approval decision."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/computer/computer-request-panel.tsx",
+    "owner": "FilesRequest",
+    "reviewer": "Computer access",
+    "reason": "Only the host may present the file scope, affected paths and grant duration."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/computer/computer-request-panel.tsx",
+    "owner": "CredentialRequest",
+    "reviewer": "Computer access",
+    "reason": "The credential form and keyboard shortcuts belong to the verified prompt."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/computer/computer-request-panel.tsx",
+    "owner": "SecretRequest",
+    "reviewer": "Computer access",
+    "reason": "Only the host may ask to reuse a saved secret or show its issuer."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/computer/computer-request-panel.tsx",
+    "owner": "ValuesRequest",
+    "reviewer": "Computer access",
+    "reason": "The private values form has a dedicated keyboard scope and clears its inputs on revocation."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/computer/private-value-split-button.tsx",
+    "owner": "PrivateValueSplitButton",
+    "reviewer": "Computer access",
+    "reason": "Keep the grant duration and its confirmation under the native disclosure and keyboard handlers."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/computer/private-value-why.tsx",
+    "owner": "PrivateValueWhy",
+    "reviewer": "Computer access",
+    "reason": "The host must present the actual decision and policy trace in the consent card."
+  },
+  {
+    "file": "apps/app/src/components/chat/computer-session-history.tsx",
+    "owner": "ActionMarks",
+    "reviewer": "Computer access",
+    "reason": "Only the host can align raw pointer coordinates with the private screen capture."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/automations/automation-share-button.tsx",
+    "owner": "AddAudienceMenu",
+    "reviewer": "Automations",
+    "reason": "The host must show the exact audience, permission changes and confirmation for sharing."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/automations/automation-share-button.tsx",
+    "owner": "AutomationSharingForm",
+    "reviewer": "Automations",
+    "reason": "The host must show the exact audience, permission changes and confirmation for sharing."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/automations/automation-share-button.tsx",
+    "owner": "AutomationShareButton",
+    "control": "Dialog",
+    "reviewer": "Automations",
+    "reason": "The native dialog owns focus and blocks closing while the grant is being saved."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/automations/automations-page.tsx",
+    "owner": "AutomationsPage",
+    "control": "createPortal",
+    "reviewer": "Automations",
+    "reason": "The destination of the create button portal belongs to the page. The action has a separate path."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/automations/automations-page.tsx",
+    "owner": "AutomationsPage",
+    "control": "AutomationShareButton",
+    "reviewer": "Automations",
+    "reason": "The page checks the owner and deployment before the composed trigger can mount."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/sidebar/app-sidebar.tsx",
+    "owner": "WorkspaceActionsMenu",
+    "control": "DropdownMenuItem",
+    "reviewer": "Workspaces",
+    "reason": "The host must name the workspace removal action and handle the disconnection."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/sidebar/app-sidebar.tsx",
+    "owner": "ProjectsOffer",
+    "reviewer": "Projects",
+    "reason": "The private folder preview and layout switch decision must stay together. Only the offer outside the confirmation is public.",
+    "approvedParts": [
+      "sidebar.projects.offer",
+      "sidebar.projects.offer.description",
+      "sidebar.projects.offer.preview",
+      "sidebar.projects.offer.later"
+    ]
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/sidebar/app-sidebar.tsx",
+    "owner": "SessionGroupActions",
+    "reviewer": "Sessions",
+    "reason": "Group removal, destination and confirmation use the original folder list and native keyboard focus. Public edits are limited to pinning, creating a task and renaming.",
+    "approvedParts": [
+      "sidebar.groupMenu.pin",
+      "sidebar.groupMenu.newTask",
+      "sidebar.groupMenu.rename",
+      "sidebar.groupMenu.rename.heading",
+      "sidebar.groupMenu.rename.name",
+      "sidebar.groupMenu.rename.cancel",
+      "sidebar.groupMenu.rename.save"
+    ]
+  },
+  {
+    "file": "apps/app/src/react-app/domains/settings/pages/connector-access-request.tsx",
+    "owner": "SendAccessRequest",
+    "control": "Dialog",
+    "reviewer": "Connectors",
+    "reason": "Remount the request dialog when the verified principal, deployment or organization changes."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/settings/pages/connector-access-request.tsx",
+    "owner": "CopyAccessRequest",
+    "control": "Dialog",
+    "reviewer": "Connectors",
+    "reason": "Remount the request dialog when the verified principal, deployment or organization changes."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/surface/composer/native-command-access.tsx",
+    "owner": "AccessOptions",
+    "reviewer": "Computer approvals",
+    "reason": "The host must control the actual permission mode, duration and confirmation for running native commands."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/surface/composer/native-command-access.tsx",
+    "owner": "AccessHeading",
+    "reviewer": "Computer approvals",
+    "reason": "Show the actual computer identity and security state before allowing a permission change."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/surface/composer/native-command-access.tsx",
+    "owner": "NativeCommandAccess",
+    "reviewer": "Computer approvals",
+    "reason": "The consent dialog must keep the target, warnings and cancellation under host control."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/surface/composer/native-command-access.tsx",
+    "owner": "NativeApprovalControl",
+    "reviewer": "Computer approvals",
+    "reason": "The execution policy and the control for revoking it must stay visible and trustworthy."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/surface/composer/native-command-access.tsx",
+    "owner": "NativeCommandDecision",
+    "reviewer": "Computer approvals",
+    "reason": "The requested command, denial and one-time approval must stay bound to the same host request."
+  },
+  {
+    "file": "apps/app/src/react-app/shell/providers.tsx",
+    "owner": "OfficeVisualReviewProvider",
+    "reviewer": "UI platform",
+    "reason": "This context sets feature access and selects a file renderer before the application mounts. Extensions customize the rendered document cards."
+  },
+  {
+    "file": "apps/app/src/react-app/shell/control/composition-provider.tsx",
+    "owner": "CompositionProvider",
+    "control": "Navigate",
+    "reviewer": "UI platform",
+    "reason": "The host must clear the active extension URL on withdrawal. An extension cannot redirect a revoked page or reopen it after a refresh."
+  },
+  {
+    "file": "apps/app/src/react-app/shell/settings-route.tsx",
+    "owner": "SettingsRouteContent",
+    "control": "Navigate",
+    "reviewer": "Settings routing",
+    "reason": "Only the router may redirect a missing or inaccessible project to an authorized workspace."
+  }
+]

@@ -14,6 +14,7 @@ import { usePendingComputerStore } from "../surface/composer/pending-computer-st
 import { useRemoteHelperScope } from "../remote-threads/use-remote-helper-scope";
 import { useCloudChatAccess, useDesktopFeature } from "../status/use-desktop-feature";
 import { cloudEngineScope } from "@/react-app/kernel/cloud-engine";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { cloudComputerDirectory, newChatComputer } from "./cloud-computer-preference";
 
 export type CloudRunComputerChoice = { id: string; label: string; registered?: true };
@@ -21,18 +22,26 @@ export type CloudRunComputerChoice = { id: string; label: string; registered?: t
 export function CloudRunControl({ cloud, available, busy, onChange }: {
   cloud: boolean; available: boolean; busy: boolean; onChange: (cloud: boolean) => void;
 }) {
-  const label = cloud ? "Run in Cloud" : "This device";
+  const location = cloud ? "Run in Cloud" : "This device";
   const Icon = cloud ? Cloud : Monitor;
   if (!available && !cloud) return null;
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger render={<Button variant="ghost" size="xs" aria-label="Run in" aria-description={label} title={label} disabled={busy} className="text-muted-foreground @max-[560px]/composer:size-6 @max-[560px]/composer:px-0" />}>
-        <Icon aria-hidden="true" /><span className="@max-[560px]/composer:sr-only">{label}</span>
-      </DropdownMenuTrigger>
+      <PublicPart path="session.newTask.run.trigger" value={{ label: "Run in", Icon, cloud, disabled: busy }}>
+        {({ label, Icon }) => (
+          <DropdownMenuTrigger render={<Button variant="ghost" size="xs" aria-label={label} aria-description={location} title={location} disabled={busy} className="text-muted-foreground @max-[560px]/composer:size-6 @max-[560px]/composer:px-0" />}>
+            <Icon aria-hidden="true" /><span className="@max-[560px]/composer:sr-only">{location}</span>
+          </DropdownMenuTrigger>
+        )}
+      </PublicPart>
       <DropdownMenuContent side="top" className={COMPACT_MENU_CONTENT_CLASS}>
         <DropdownMenuRadioGroup value={cloud ? "cloud" : "device"} onValueChange={value => onChange(value === "cloud")}>
-          <DropdownMenuRadioItem value="device" closeOnClick>This device</DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value="cloud" closeOnClick disabled={!available}>Run in Cloud</DropdownMenuRadioItem>
+          <PublicPart path="session.newTask.run.device" value={{ label: "This device", selected: !cloud, disabled: busy }}>
+            {({ label }) => <DropdownMenuRadioItem value="device" closeOnClick disabled={busy}>{label}</DropdownMenuRadioItem>}
+          </PublicPart>
+          <PublicPart path="session.newTask.run.cloud" value={{ label: "Run in Cloud", selected: cloud, disabled: busy || !available }}>
+            {({ label }) => <DropdownMenuRadioItem value="cloud" closeOnClick disabled={busy || !available}>{label}</DropdownMenuRadioItem>}
+          </PublicPart>
         </DropdownMenuRadioGroup>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -67,15 +76,19 @@ export function CloudRunComputerPicker({ client, org, scope, selected, busy, onS
   const current = fallback ?? computers.find(computer => computer.id === selected?.id);
   const status = selected?.registered ? "Remote session" : selected && (directory.isError || (!directory.isFetching && !current)) ? "Unavailable"
     : current?.online === false ? "Offline" : null;
-  return <CloudComputerControl client={client} org={org} scope={scope} computers={computers}
-    selectedId={selected?.registered ? `registered:${selected.id}` : selected?.id ?? fallback?.id ?? null} label={selected?.label ?? fallback?.label ?? "No computer"} status={status}
-    onRegistered={workspace ? undefined : target => { if (!busy) onSelect(target); }}
-    loading={directory.isPending} pending={false} lockedReason={busy ? "Wait for this message to send before changing computers." : null}
-    error={directory.isError ? "Couldn’t verify the available computers." : null}
-    refresh={() => { if (!directory.isFetching) void directory.refetch(); }}
-    clear={() => { if (!busy) onSelect(null); }}
-    onSelect={id => {
-      const computer = computers.find(entry => entry.id === id && entry.online);
-      if (computer && !busy) onSelect({ id: computer.id, label: computer.label });
-    }} />;
+  return (
+    <PublicPart path="session.newTask.cloud.computer" value={{ workspace: Boolean(workspace), loading: directory.isPending, disabled: busy }}>
+      <CloudComputerControl client={client} org={org} scope={scope} computers={computers}
+        selectedId={selected?.registered ? `registered:${selected.id}` : selected?.id ?? fallback?.id ?? null} label={selected?.label ?? fallback?.label ?? "No computer"} status={status}
+        onRegistered={workspace ? undefined : target => { if (!busy) onSelect(target); }}
+        loading={directory.isPending} pending={false} lockedReason={busy ? "Wait for this message to send before changing computers." : null}
+        error={directory.isError ? "Couldn’t verify the available computers." : null}
+        refresh={() => { if (!directory.isFetching) void directory.refetch(); }}
+        clear={() => { if (!busy) onSelect(null); }}
+        onSelect={id => {
+          const computer = computers.find(entry => entry.id === id && entry.online);
+          if (computer && !busy) onSelect({ id: computer.id, label: computer.label });
+        }} />
+    </PublicPart>
+  );
 }

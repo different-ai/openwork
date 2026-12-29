@@ -214,6 +214,18 @@ export async function createCloudComputer({ directory, display = ":99", enabled,
     generation++; current?.controller.abort(); dismissApprovals(); browser.pause(); browser.invalidate();
     if (owner) await control.halt({ sessionId: owner });
   }
+  async function browserTask(body, signal, recovery) {
+    assertActive();
+    const result = await browser.request(body, { signal, recovery });
+    assertActive();
+    if (body.operation === "handoff" && result.ok) {
+      // Browser and computer share the same screen. Stop both paths before
+      // inviting the person to type. Only interact("resume") hands it back.
+      paused = true;
+      await halt();
+    }
+    return result;
+  }
   const authorityTimer = setInterval(() => { void authorize().catch(() => {}); }, 30_000);
   authorityTimer.unref?.();
   return {
@@ -246,17 +258,11 @@ export async function createCloudComputer({ directory, display = ":99", enabled,
               const result = await control.execute({ sessionId: body.sessionId, name, args }, { signal, includePostImage: false });
               assertActive(); return result;
             },
-            browser: async (operation, args, signal) => {
-              assertActive();
-              const result = await browser.request({ sessionId: body.sessionId, operation, args }, { signal, recovery: body.browserRecovery === true });
-              assertActive(); return result;
-            },
+            browser: (operation, args, signal) => browserTask({ sessionId: body.sessionId, operation, args }, signal, body.browserRecovery === true),
           }, signal);
         }
         if (path === "/browser/task") {
-          const result = await browser.request(body, { signal: current.signal, recovery: body.browserRecovery === true });
-          assertActive();
-          return result;
+          return await browserTask(body, current.signal, body.browserRecovery === true);
         }
         if (path !== "/computer/task") throw failure("not_found", "Unknown computer operation.");
         if (applications && ["computer_apps", "computer_launch", "computer_app_script"].includes(body.name)) {
@@ -389,7 +395,7 @@ export async function createCloudComputer({ directory, display = ":99", enabled,
       if (input.action === "resume") {
         if (busy) throw failure("busy", "Wait for the interrupted operation to finish before Continue.");
         if (owner) await control.endTurn({ sessionId: owner });
-        generation++; paused = false; browser.resume(); browser.invalidate();
+        generation++; paused = false; browser.resume({ fromPerson: true }); browser.invalidate();
         onActivity();
         return { ok: true, paused };
       }

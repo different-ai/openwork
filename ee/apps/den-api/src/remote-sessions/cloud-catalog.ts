@@ -1,6 +1,6 @@
 import { parseGatewayModelAlias, type GatewayModelSelection } from "@openwork-ee/gateway-catalog"
 import { catalogThinkingBlockBinding } from "@openwork/agent-rules/models/compatibility"
-import { cloudChatModelIdSchema, cloudChatModelSchema, cloudChatVariantIdSchema, type CloudChatModel } from "@openwork/types/den/remote-sessions"
+import { cloudChatModelIdSchema, cloudChatModelSchema, cloudChatVariantIdSchema, persistentModelSchema, type CloudChatModel } from "@openwork/types/den/remote-sessions"
 import { CLOUD_FREE_MODEL_ID } from "./cloud-free-id.js"
 import { cloudAgentGatewayCatalogModels, type CloudAgentGatewayActor } from "../workbot/gateway-model.js"
 
@@ -48,6 +48,7 @@ function catalogVariants(protocol: CloudChatModel["protocol"], config: ModelConf
   const variants = new Map<string, string>()
   const explicit = record(config.variants)
   const add = (id: string, effort: unknown) => {
+    if (id.startsWith("ow_persist_") || id.startsWith("ow_behavior_")) return
     if (cloudChatVariantIdSchema.safeParse(id).success && typeof effort === "string" && efforts.has(effort) && (protocol !== "anthropic" || effort !== "minimal")) {
       variants.set(id, effort)
     }
@@ -82,7 +83,9 @@ function modelMetadata(protocol: CloudChatModel["protocol"], config: ModelConfig
   }
 }
 
-type CatalogModel = Omit<CloudChatModel, "variants"> & { gatewayProviderId?: string } & ReturnType<typeof modelMetadata>
+type CatalogModel = Omit<CloudChatModel, "variants" | "behaviors" | "persistent"> & {
+  gatewayProviderId?: string; behaviors?: GatewayModel["behaviors"]; persistent?: GatewayModel["persistent"]
+} & ReturnType<typeof modelMetadata>
 type LoadModelConfigs = (scope: CloudAgentGatewayActor, ids: ModelRowId[]) => Promise<ReadonlyMap<ModelRowId, ModelConfig>>
 
 async function loadGatewayModelConfigs(scope: CloudAgentGatewayActor, ids: ModelRowId[]) {
@@ -103,16 +106,31 @@ class CloudChatCatalogError extends Error {
 
 const gatewayProviderIdPattern = /^ipr_[0-9a-z]{26}$/
 
+export function publicCatalogModel({ behaviors, persistent, ...model }: CatalogModel) {
+  return { ...model, ...(persistent && { persistent: { pin: persistent.pin, variant: persistent.variant } }), ...(behaviors?.length ? {
+    behaviors: behaviors.map(({ pin, variant, behaviorId, label, description }) =>
+      ({ pin, variant, behaviorId, label, ...(description && { description }) })),
+  } : {}) }
+}
+
 function projectCatalogModel(row: GatewayModel, config?: ModelConfig): CatalogModel | undefined {
   if (config !== undefined && (!config || typeof config !== "object" || Array.isArray(config))) return undefined
   try {
     const { id, name, provider, protocol, upstreamModelId, gatewayProviderId } = row
+    const { scheduled, ...approval } = row.persistent ?? {}
+    const persistent = persistentModelSchema.safeParse(approval)
     const model: CatalogModel = {
       id, name, provider, protocol,
       ...(typeof gatewayProviderId === "string" && gatewayProviderIdPattern.test(gatewayProviderId) ? { gatewayProviderId } : {}),
+      ...(persistent.success && !row.modelProfile && protocol === "openai-responses" && provider === "openai"
+        && gatewayProviderIdPattern.test(gatewayProviderId) && upstreamModelId === "gpt-6.3-astra"
+        ? { persistent: { ...persistent.data, ...(scheduled && { scheduled }) } } : {}),
+      ...(row.behaviors?.length && !row.modelProfile && protocol === "openai-responses" && provider === "openai"
+        && gatewayProviderIdPattern.test(gatewayProviderId) && config?.reasoning !== false && config?.tool_call !== false
+        ? { behaviors: row.behaviors } : {}),
       ...modelMetadata(protocol, config, upstreamModelId),
     }
-    return cloudChatModelSchema.safeParse(model).success ? model : undefined
+    return cloudChatModelSchema.safeParse(publicCatalogModel(model)).success ? model : undefined
   } catch {
     return undefined
   }

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Two-track recorder · OpenWork</title><link rel="stylesheet" href="/base.css"><link rel="stylesheet" href="/sound.css">
+<script type="module" src="/mixer.mjs"></script></head>
+<body>
+<header><a class="brand" href="/apps">OpenWork</a><span class="crumb">FORMA</span><span id="status" role="status" class="status">Microphone off</span></header>
+<main class="wrap">
+  <div class="title"><div><span class="eyebrow">FORMA · Local audio at 48 kHz</span><h1>Two-track recorder</h1></div>
+    <div class="row"><button id="undo" disabled>Undo take</button><button id="save-file" disabled>Save .forma</button><button class="primary" id="export" disabled>Export WAV</button></div></div>
+  <p role="alert" hidden></p>
+  <section class="panel" id="transport">
+    <button id="play" disabled>Play mix</button><button id="stop" disabled>Stop</button>
+    <label><input id="monitor" type="checkbox"> Monitor mic with headphones</label>
+  </section>
+  <div id="tracks"></div>
+  <p class="subtle">Both tracks start at zero. Use headphones to hear the other track during recording. Takes stop after 60 seconds and stay in this tab until you export them. Escape stops audio.</p>
+  <div class="split" id="project">
+    <section class="panel" id="sharing" hidden>
+      <h2>Shared mix</h2>
+      <p class="subtle">Share track IDs, lengths and effects only. Save a .forma file to keep your audio. Pitch changes playback speed.</p>
+      <label><input type="checkbox" id="delegate"> Allow my agent to edit these settings</label>
+      <div class="transport">
+        <button class="primary" id="publish" disabled>Save settings</button>
+        <button id="check" disabled>Check for edits</button>
+      </div>
+      <p id="sync" role="status">Local project</p>
+      <p id="reference" class="subtle" hidden></p>
+      <div id="changes" hidden>
+        <p id="comparison"></p>
+        <div class="transport"><button id="merge">Use reviewed settings</button><button id="fork">Keep as new project</button></div>
+      </div>
+    </section>
+    <section class="panel" id="readers">
+      <div class="row"><h2>Open with</h2><button id="installed">Remove FORMA viewer</button></div>
+      <p class="subtle">Files open locally. An imported mix starts as a new project. Browser links require a separate click.</p>
+      <label>Local file<input id="file" type="file"></label>
+      <label>Or paste an HTTPS link<input id="address" type="url" placeholder="https://example.org"></label>
+      <div id="options" hidden>
+        <div class="transport"><label>Viewer<select id="viewer"></select></label><button id="open">Open</button></div>
+        <label><input id="default" type="checkbox"> Remember for <span id="filetype"></span> on this device</label>
+      </div>
+      <div id="reader-output" role="status"></div>
+    </section>
+  </div>
+</main>
+</body>
+</html>

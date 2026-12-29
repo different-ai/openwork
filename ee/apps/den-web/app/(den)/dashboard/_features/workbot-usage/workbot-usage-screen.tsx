@@ -2,6 +2,7 @@
 
 import { RefreshButton } from "../computers/computer-parts";
 import type { ReactNode } from "react";
+import { PublicPart } from "@openwork/ui/modules";
 import { RefreshCw } from "lucide-react";
 import { DenButton } from "../../../_components/ui/button";
 import { DenNotice } from "../../../_components/ui/notice";
@@ -20,7 +21,9 @@ function CostList({ title, rows, total, testId, footer }: {
 }) {
   const max = Math.max(1, ...rows.map((row) => row.costMicroUsd));
   return <section className={`${analyticsSurfaceClass} p-4`} data-testid={testId}>
-    <h3 className={CARD_TITLE_CLASS}>{title}</h3>
+    <PublicPart path="dashboard.usage.workbot.breakdownHeading" value={{ heading: title }}>
+      <h3 className={CARD_TITLE_CLASS}>{title}</h3>
+    </PublicPart>
     <ul className="mt-4 space-y-3">
       {rows.map((row) => <li key={row.key}>
         <div className="flex items-baseline justify-between gap-3 text-[12px]">
@@ -82,10 +85,12 @@ export function WorkbotUsageScreen() {
       {totals.unpricedRequests > 0 ? <DenNotice tone="neutral" presentation="inline"
         message={`${formatWorkbotCount(totals.unpricedRequests)} ${totals.unpricedRequests === 1 ? "request has" : "requests have"} no known price and ${totals.unpricedRequests === 1 ? "is" : "are"} not in the cost.`} /> : null}
 
-      <TrendChart title="Cost per day" subtitle="US dollars" intervalLabel=""
-        weeks={data.daily.map((day) => ({ weekStart: day.day }))}
-        series={[{ label: "Cost", values: data.daily.map((day) => day.costMicroUsd) }]}
-        formatValue={formatWorkbotCost} emptyLabel="No cost recorded yet" />
+      <PublicPart path="dashboard.usage.workbot.chart" value={{ title: "Cost per day" }}>
+        {({ title }) => <TrendChart title={title} subtitle="US dollars" intervalLabel=""
+          weeks={data.daily.map((day) => ({ weekStart: day.day }))}
+          series={[{ label: "Cost", values: data.daily.map((day) => day.costMicroUsd) }]}
+          formatValue={formatWorkbotCost} emptyLabel="No cost recorded yet" />}
+      </PublicPart>
 
       <div className="grid gap-3 lg:grid-cols-2">
         <CostList testId="workbot-usage-surfaces" title="Where it ran"

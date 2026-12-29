@@ -1,6 +1,8 @@
 /** @jsxImportSource react */
 import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import { Cpu, RefreshCcw, Server } from "lucide-react";
+import type { Glyph } from "@openwork/ui/modules";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -256,7 +258,8 @@ export function AdvancedOrganizationServerSection(props: AdvancedOrganizationSer
 }
 
 interface RuntimeStatusCardProps {
-  icon: ReactNode;
+  service: "server" | "engine";
+  icon: Glyph;
   title: string;
   description: string;
   statusLabel: string;
@@ -267,16 +270,25 @@ interface RuntimeStatusCardProps {
 function RuntimeStatusCard(props: RuntimeStatusCardProps) {
   return (
     <SettingsInset className="space-y-3">
-      <div className="flex items-start gap-3">
-        <div className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-gray-6/60 bg-gray-1/70 text-gray-12">
-          {props.icon}
-        </div>
-        <div>
-          <div className="text-sm font-medium text-gray-12">{props.title}</div>
-          <div className="text-xs text-gray-9">{props.description}</div>
-        </div>
-      </div>
-      <SettingsStatusBadge className="inline-flex min-h-0 justify-start px-0 py-0" tone={props.tone} label={props.statusLabel} />
+      <PublicPart
+        path="settings.diagnostics.runtime.service.heading"
+        value={{ service: props.service, tone: props.tone, label: props.title, Icon: props.icon }}
+      >
+        {({ label, Icon }) => (
+          <div className="flex items-start gap-3">
+            <div className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-gray-6/60 bg-gray-1/70 text-gray-12">
+              <Icon size={18} />
+            </div>
+            <div>
+              <div className="text-sm font-medium text-gray-12">{label}</div>
+              <div className="text-xs text-gray-9">{props.description}</div>
+            </div>
+          </div>
+        )}
+      </PublicPart>
+      <PublicPart path="settings.diagnostics.runtime.service.status" value={{ service: props.service, tone: props.tone }}>
+        <SettingsStatusBadge className="inline-flex min-h-0 justify-start px-0 py-0" tone={props.tone} label={props.statusLabel} />
+      </PublicPart>
       {props.detailLines?.length ? (
         <div className="space-y-1 border-t border-gray-6/50 pt-2 text-[11px] text-gray-9">
           {props.detailLines.map((line) => (
@@ -303,13 +315,16 @@ export function AdvancedRuntimeSection(props: AdvancedRuntimeSectionProps) {
   return (
     <LayoutSection id="advanced-runtime">
       <LayoutSectionHeader>
-        <LayoutSectionTitle>{t("settings.runtime_title")}</LayoutSectionTitle>
+        <PublicPart path="settings.diagnostics.runtime.heading" value={{ label: t("settings.runtime_title") }}>
+          {({ label }) => <LayoutSectionTitle>{label}</LayoutSectionTitle>}
+        </PublicPart>
         <LayoutSectionDescription>{t("settings.runtime_desc")}</LayoutSectionDescription>
       </LayoutSectionHeader>
 
       <div className="grid gap-3 sm:grid-cols-2">
         <RuntimeStatusCard
-          icon={<Cpu size={18} />}
+          service="engine"
+          icon={Cpu}
           title={t("settings.opencode_engine_label")}
           description={t("settings.opencode_engine_desc")}
           statusLabel={props.clientStatusLabel}
@@ -317,7 +332,8 @@ export function AdvancedRuntimeSection(props: AdvancedRuntimeSectionProps) {
           detailLines={props.clientDetailLines}
         />
         <RuntimeStatusCard
-          icon={<Server size={18} />}
+          service="server"
+          icon={Server}
           title={t("settings.openwork_server_label")}
           description={t("settings.openwork_server_desc")}
           statusLabel={props.openworkStatusLabel}
@@ -406,6 +422,7 @@ function RuntimeConfigSummary(props: { config: Record<string, unknown> }) {
 }
 
 function RuntimeConfigSourceBlock(props: {
+  source: "project" | "global" | "database" | "injected";
   title: string;
   description: string;
   path?: string;
@@ -424,17 +441,22 @@ function RuntimeConfigSourceBlock(props: {
         <div className="text-[11px] text-gray-9">Keys: {formatKeys(props.keys)}</div>
       </div>
       <RuntimeConfigSummary config={safeConfig} />
-      <details className="rounded-lg bg-gray-3 p-2">
-        <summary className="cursor-pointer text-[11px] font-medium text-gray-11">Show raw JSON</summary>
-        <pre className="mt-2 max-h-56 overflow-auto font-mono text-[11px] text-gray-11">
-          {JSON.stringify(safeConfig, null, 2)}
-        </pre>
-      </details>
+      <PublicPart path="settings.diagnostics.config.sourceJson" value={{ source: props.source, label: "Show raw JSON" }}>
+        {({ label }) => (
+          <details className="rounded-lg bg-gray-3 p-2">
+            <summary className="cursor-pointer text-[11px] font-medium text-gray-11">{label}</summary>
+            <pre className="mt-2 max-h-56 overflow-auto font-mono text-[11px] text-gray-11">
+              {JSON.stringify(safeConfig, null, 2)}
+            </pre>
+          </details>
+        )}
+      </PublicPart>
     </div>
   );
 }
 
 export function AdvancedRuntimeConfigSourcesSection(props: AdvancedRuntimeConfigSourcesSectionProps) {
+  const refreshDisabled = props.busy || props.configStatusBusy || !props.canInspect;
   const effectiveRuntimeConfig = props.configStatus
     ? sanitizedConfig(props.configStatus.effectiveRuntime ?? props.configStatus.runtime)
     : null;
@@ -442,7 +464,9 @@ export function AdvancedRuntimeConfigSourcesSection(props: AdvancedRuntimeConfig
   return (
     <LayoutSection id="advanced-config-sources">
       <LayoutSectionHeader>
-        <LayoutSectionTitle>OpenCode config sources</LayoutSectionTitle>
+        <PublicPart path="settings.diagnostics.config.heading" value={{ label: "OpenCode config sources" }}>
+          {({ label }) => <LayoutSectionTitle>{label}</LayoutSectionTitle>}
+        </PublicPart>
         <LayoutSectionDescription>
           Inspect what OpenWork controls at runtime versus what belongs to your workspace config. This works through the OpenWork server and does not require the OpenCode engine to be healthy.
         </LayoutSectionDescription>
@@ -450,21 +474,30 @@ export function AdvancedRuntimeConfigSourcesSection(props: AdvancedRuntimeConfig
 
       <LayoutSectionItem>
         <LayoutSectionItemHeader>
-          <LayoutSectionItemTitle>Config source snapshot</LayoutSectionItemTitle>
+          <PublicPart path="settings.diagnostics.config.snapshot" value={{ label: "Config source snapshot" }}>
+            {({ label }) => <LayoutSectionItemTitle>{label}</LayoutSectionItemTitle>}
+          </PublicPart>
           <LayoutSectionItemDescription>
             Shows the OpenWork runtime database, the injected runtime config, and the workspace-owned OpenCode config files.
           </LayoutSectionItemDescription>
           <LayoutSectionItemHeaderActions>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => void props.onRefresh()}
-              disabled={props.busy || props.configStatusBusy || !props.canInspect}
+            <PublicPart
+              path="settings.diagnostics.config.refresh"
+              value={{ label: "Refresh", Icon: RefreshCcw, busy: props.configStatusBusy, disabled: refreshDisabled }}
             >
-              <RefreshCcw size={14} className={props.configStatusBusy ? "animate-spin" : ""} />
-              Refresh
-            </Button>
+              {({ label, Icon }) => (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void props.onRefresh()}
+                  disabled={refreshDisabled}
+                >
+                  <Icon size={14} className={props.configStatusBusy ? "animate-spin" : ""} />
+                  {label}
+                </Button>
+              )}
+            </PublicPart>
           </LayoutSectionItemHeaderActions>
         </LayoutSectionItemHeader>
         {props.configStatusError ? <SettingsNotice>{props.configStatusError}</SettingsNotice> : null}
@@ -476,12 +509,16 @@ export function AdvancedRuntimeConfigSourcesSection(props: AdvancedRuntimeConfig
                 This is the OpenWork-built config object requested for the runtime database and injected safely by the server. Sensitive headers are redacted here.
               </div>
               <RuntimeConfigSummary config={effectiveRuntimeConfig ?? {}} />
-              <details className="rounded-lg bg-gray-3 p-2">
-                <summary className="cursor-pointer text-[11px] font-medium text-gray-11">Show desired JSON</summary>
-                <pre className="mt-2 max-h-72 overflow-auto font-mono text-[11px] text-gray-11">
-                  {JSON.stringify(effectiveRuntimeConfig, null, 2)}
-                </pre>
-              </details>
+              <PublicPart path="settings.diagnostics.config.desiredJson" value={{ label: "Show desired JSON" }}>
+                {({ label }) => (
+                  <details className="rounded-lg bg-gray-3 p-2">
+                    <summary className="cursor-pointer text-[11px] font-medium text-gray-11">{label}</summary>
+                    <pre className="mt-2 max-h-72 overflow-auto font-mono text-[11px] text-gray-11">
+                      {JSON.stringify(effectiveRuntimeConfig, null, 2)}
+                    </pre>
+                  </details>
+                )}
+              </PublicPart>
             </div>
             {props.configStatus.sources ? (
               <div className="space-y-3">
@@ -492,6 +529,7 @@ export function AdvancedRuntimeConfigSourcesSection(props: AdvancedRuntimeConfig
                   </div>
                 </div>
                 <RuntimeConfigSourceBlock
+                  source="project"
                   title="Project opencode config"
                   description="Workspace-level OpenCode config owned by the user/project."
                   path={props.configStatus.sources.projectOpencode.path}
@@ -500,6 +538,7 @@ export function AdvancedRuntimeConfigSourcesSection(props: AdvancedRuntimeConfig
                   config={props.configStatus.sources.projectOpencode.config}
                 />
                 <RuntimeConfigSourceBlock
+                  source="global"
                   title="Global opencode config"
                   description="User-level OpenCode config under ~/.config/opencode."
                   path={props.configStatus.sources.globalOpencode.path}
@@ -508,12 +547,14 @@ export function AdvancedRuntimeConfigSourcesSection(props: AdvancedRuntimeConfig
                   config={props.configStatus.sources.globalOpencode.config}
                 />
                 <RuntimeConfigSourceBlock
+                  source="database"
                   title="OpenWork runtime DB"
                   description="OpenWork-managed runtime values stored outside workspace files."
                   keys={props.configStatus.sources.runtimeDatabase.keys}
                   config={props.configStatus.sources.runtimeDatabase.config}
                 />
                 <RuntimeConfigSourceBlock
+                  source="injected"
                   title="OpenWork injected config"
                   description="The object OpenWork injects into OpenCode at runtime."
                   keys={props.configStatus.sources.injected.keys}
@@ -547,6 +588,7 @@ export function AdvancedRuntimeConfigSourcesSection(props: AdvancedRuntimeConfig
 export function AdvancedWorkspaceRunModeSection() {
   const { workspaceRunModeEnabled, toggleWorkspaceRunMode } = useFeatureFlagsPreferences();
   const restricted = useDesktopRestriction("allowControlSettings");
+  const disabled = restricted || !isDesktopRuntime();
   return (
     <LayoutSection id="advanced-workspace-run-mode">
       <LayoutSectionHeader>
@@ -560,13 +602,15 @@ export function AdvancedWorkspaceRunModeSection() {
             Choose when OpenWork asks before acting, using the icon beside attachments. Off by default. Available with the standard desktop engine.
           </LayoutSectionItemDescription>
           <LayoutSectionItemHeaderActions>
-            <Switch
-              data-testid="workspace-run-mode-flag"
-              aria-label="Show workspace run mode"
-              checked={workspaceRunModeEnabled}
-              disabled={restricted || !isDesktopRuntime()}
-              onCheckedChange={toggleWorkspaceRunMode}
-            />
+            <PublicPart path="settings.diagnostics.developer.runMode" value={{ disabled }}>
+              <Switch
+                data-testid="workspace-run-mode-flag"
+                aria-label="Show workspace run mode"
+                checked={workspaceRunModeEnabled}
+                disabled={disabled}
+                onCheckedChange={toggleWorkspaceRunMode}
+              />
+            </PublicPart>
           </LayoutSectionItemHeaderActions>
         </LayoutSectionItemHeader>
         <LayoutSectionItemFootnote>
@@ -589,20 +633,27 @@ export function AdvancedEngineV2PreviewSection(props: { client: OpenworkServerCl
         <LayoutSectionItemHeader>
           <LayoutSectionItemTitle>Chat engine</LayoutSectionItemTitle>
           <LayoutSectionItemHeaderActions>
-            <ToggleGroup aria-label="Chat engine" value={[engine.selected]} variant="outline" disabled={engine.disabled}
-              onValueChange={(value) => { if (value[0] === "v1" || value[0] === "v2") engine.select(value[0]); }}>
-              <ToggleGroupItem value="v1" data-engine="v1" disabled={Boolean(engine.v1Locked)}>OpenCode v1</ToggleGroupItem>
-              <ToggleGroupItem value="v2" data-engine="v2">OpenCode v2 (preview)</ToggleGroupItem>
-            </ToggleGroup>
+            <PublicPart path="settings.diagnostics.developer.engine" value={{ disabled: engine.disabled }}>
+              <ToggleGroup aria-label="Chat engine" value={[engine.selected]} variant="outline" disabled={engine.disabled}
+                onValueChange={(value) => { if (value[0] === "v1" || value[0] === "v2") engine.select(value[0]); }}>
+                <ToggleGroupItem value="v1" data-engine="v1" disabled={Boolean(engine.v1Locked)}>OpenCode v1</ToggleGroupItem>
+                <ToggleGroupItem value="v2" data-engine="v2">OpenCode v2 (preview)</ToggleGroupItem>
+              </ToggleGroup>
+            </PublicPart>
           </LayoutSectionItemHeaderActions>
         </LayoutSectionItemHeader>
         {engineNote ? <p className="text-xs text-muted-foreground">{engineNote}</p> : null}
         {engine.status?.enabled && !engine.status.running && !engine.status.lastError ? <p role="status" className="text-xs text-muted-foreground">OpenCode v2 is starting…</p> : null}
         {engine.error || runtimeError ? <p role="alert" className="text-xs text-destructive">{engine.error ?? runtimeError}</p> : null}
       </LayoutSectionItem>
-      <details className="text-xs text-muted-foreground"><summary>Engine details</summary>
-        {engine.status?.running ? <p>OpenCode {engine.status.version} · {engine.status.mirroredProviderIds.length} providers · {engine.status.catalogModelIds.length} models</p> : null}
-      </details>
+      <PublicPart path="settings.diagnostics.developer.engineDetails" value={{ label: "Engine details" }}>
+        {({ label }) => (
+          <details className="text-xs text-muted-foreground">
+            <summary>{label}</summary>
+            {engine.status?.running ? <p>OpenCode {engine.status.version} · {engine.status.mirroredProviderIds.length} providers · {engine.status.catalogModelIds.length} models</p> : null}
+          </details>
+        )}
+      </PublicPart>
     </LayoutSection>
   );
 }
@@ -622,24 +673,28 @@ interface AdvancedDeveloperSectionProps {
 }
 
 export function AdvancedDeveloperSection(props: AdvancedDeveloperSectionProps) {
+  const toggleDisabled = props.busy || props.deepLinkBusy;
+  const submitDisabled = toggleDisabled || !props.deepLinkInput.trim();
   return (
     <LayoutSection id="advanced-developer">
       <LayoutSectionHeader>
-        <LayoutSectionTitle>{t("settings.developer")}</LayoutSectionTitle>
+        <PublicPart path="settings.diagnostics.developer.heading" value={{ label: t("settings.developer") }}>
+          {({ label }) => <LayoutSectionTitle>{label}</LayoutSectionTitle>}
+        </PublicPart>
       </LayoutSectionHeader>
 
       <LayoutSectionItem>
-        <LayoutSectionItemHeader>
-          <LayoutSectionItemTitle>{t("settings.developer_mode_title")}</LayoutSectionItemTitle>
-          <LayoutSectionItemDescription>{t("settings.developer_mode_desc")}</LayoutSectionItemDescription>
-          <LayoutSectionItemHeaderActions>
-            <Switch
-              aria-label={t("settings.developer_mode_title")}
-              checked={props.developerMode}
-              onCheckedChange={props.onToggleDeveloperMode}
-            />
-          </LayoutSectionItemHeaderActions>
-        </LayoutSectionItemHeader>
+        <PublicPart path="settings.diagnostics.developer.mode" value={{ label: t("settings.developer_mode_title") }}>
+          {({ label }) => (
+            <LayoutSectionItemHeader>
+              <LayoutSectionItemTitle>{label}</LayoutSectionItemTitle>
+              <LayoutSectionItemDescription>{t("settings.developer_mode_desc")}</LayoutSectionItemDescription>
+              <LayoutSectionItemHeaderActions>
+                <Switch aria-label={label} checked={props.developerMode} onCheckedChange={props.onToggleDeveloperMode} />
+              </LayoutSectionItemHeaderActions>
+            </LayoutSectionItemHeader>
+          )}
+        </PublicPart>
       </LayoutSectionItem>
 
       <ComputerUseRecordingItem />
@@ -650,15 +705,21 @@ export function AdvancedDeveloperSection(props: AdvancedDeveloperSectionProps) {
             <LayoutSectionItemTitle>{t("settings.open_deeplink_title")}</LayoutSectionItemTitle>
             <LayoutSectionItemDescription>{t("settings.open_deeplink_desc")}</LayoutSectionItemDescription>
             <LayoutSectionItemHeaderActions>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={props.onToggleDeepLink}
-                disabled={props.busy || props.deepLinkBusy}
+              <PublicPart
+                path="settings.diagnostics.developer.deepLink.toggle"
+                value={{
+                  label: props.deepLinkOpen ? t("common.hide") : t("settings.open_deeplink_button"),
+                  expanded: props.deepLinkOpen,
+                  disabled: toggleDisabled,
+                  invoke: () => { if (!toggleDisabled) props.onToggleDeepLink(); },
+                }}
               >
-                {props.deepLinkOpen ? t("common.hide") : t("settings.open_deeplink_button")}
-              </Button>
+                {({ label, invoke }) => (
+                  <Button type="button" variant="outline" size="sm" onClick={invoke} disabled={toggleDisabled}>
+                    {label}
+                  </Button>
+                )}
+              </PublicPart>
             </LayoutSectionItemHeaderActions>
           </LayoutSectionItemHeader>
 
@@ -666,24 +727,30 @@ export function AdvancedDeveloperSection(props: AdvancedDeveloperSectionProps) {
             <div className="space-y-3">
               <Field>
                 <FieldLabel htmlFor="advanced-debug-deep-link">{t("settings.open_deeplink_title")}</FieldLabel>
-                <Textarea
-                  id="advanced-debug-deep-link"
-                  value={props.deepLinkInput}
-                  onChange={(event) => props.onDeepLinkInput(event.currentTarget.value)}
-                  rows={3}
-                  placeholder="openwork://..."
-                  className="font-mono text-xs"
-                />
+                <PublicPart path="settings.diagnostics.developer.deepLink.field" value={{ placeholder: "openwork://..." }}>
+                  {({ placeholder }) => (
+                    <Textarea
+                      id="advanced-debug-deep-link"
+                      value={props.deepLinkInput}
+                      onChange={(event) => props.onDeepLinkInput(event.currentTarget.value)}
+                      rows={3}
+                      placeholder={placeholder}
+                      className="font-mono text-xs"
+                    />
+                  )}
+                </PublicPart>
               </Field>
               <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => void props.onSubmitDeepLink()}
-                  disabled={props.busy || props.deepLinkBusy || !props.deepLinkInput.trim()}
-                >
-                  {props.deepLinkBusy ? t("settings.opening") : t("settings.open_deeplink_action")}
-                </Button>
+                <PublicPart path="settings.diagnostics.developer.deepLink.open" value={{ disabled: submitDisabled }}>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void props.onSubmitDeepLink()}
+                    disabled={submitDisabled}
+                  >
+                    {props.deepLinkBusy ? t("settings.opening") : t("settings.open_deeplink_action")}
+                  </Button>
+                </PublicPart>
                 <div className="text-xs text-gray-8">{t("settings.deeplink_hint")}</div>
               </div>
             </div>
@@ -725,13 +792,15 @@ function ComputerUseRecordingItem() {
           The agent's cursor, frame and controls appear in screen recordings and screen sharing, for demos. Starts with the next app the agent uses and turns off when OpenWork quits. The agent's own screenshots never include them.
         </LayoutSectionItemDescription>
         <LayoutSectionItemHeaderActions>
-          <Switch
-            aria-label="Show computer use in screen recordings"
-            data-testid="settings-computer-recordable-overlay"
-            checked={enabled === true}
-            disabled={enabled === null}
-            onCheckedChange={change}
-          />
+          <PublicPart path="settings.diagnostics.developer.recording" value={{ disabled: enabled === null }}>
+            <Switch
+              aria-label="Show computer use in screen recordings"
+              data-testid="settings-computer-recordable-overlay"
+              checked={enabled === true}
+              disabled={enabled === null}
+              onCheckedChange={change}
+            />
+          </PublicPart>
         </LayoutSectionItemHeaderActions>
       </LayoutSectionItemHeader>
       {error ? <SettingsNotice tone="error">{error}</SettingsNotice> : null}

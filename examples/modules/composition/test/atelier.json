@@ -1,0 +1,8 @@
+{
+  "organizationId": "local",
+  "apps": [{
+    "id": "studio", "name": "Atelier", "version": "1.0.0",
+    "modules": ["../atelier", "../quiet", "fault"],
+    "defaults": { "disabled": ["fault/blank"] }
+  }]
+}

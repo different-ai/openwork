@@ -7,6 +7,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { MarkdownBlock } from "@/components/markdown/markdown"
 import { UntrustedMarkdown } from "@/components/markdown/untrusted-markdown"
 import { ClientlessFileActionProvider } from "@/react-app/design-system/clientless-file-action-provider"
+import { PublicPart } from "@/react-app/kernel/modules/public-part"
 
 import { formatAutomationTime } from "./automation-format"
 import { runMarkdownText, runOutcomeWords, runResultData, runSteps, runTextPreview, runToolPreview, runToolSummary } from "./automation-run-summary"
@@ -44,11 +45,15 @@ export function AutomationRunDetails({ events, pending, result, children, transc
   return <>
     {transcript}
     {result && <section data-run-result className="min-w-0 space-y-1 text-sm">
-      <h3 className="font-medium">Result</h3>
+      <PublicPart path="automations.detail.history.receipt.result" value={{ label: "Result", structured: resultData !== null }}>
+        {({ label }) => <h3 className="font-medium">{label}</h3>}
+      </PublicPart>
       {resultData !== null ? <p>Finished with structured results.</p> : <TextPreview text={result} limit={1200} markdown />}
     </section>}
     {visible.length > 0 && <section className="space-y-1">
-      <h3 className="text-sm font-medium">What it did</h3>
+      <PublicPart path="automations.detail.history.receipt.tools" value={{ label: "What it did", count: visible.length + remaining }}>
+        {({ label }) => <h3 className="text-sm font-medium">{label}</h3>}
+      </PublicPart>
       <ul data-run-did className="space-y-1 text-sm">
         {visible.map(({ tool, connectionName, label, count, outcome }) => (
           <li key={tool ? `${connectionName ?? ""}\0${tool}` : label} data-run-did-item={tool ?? "generic"} className="flex flex-wrap items-baseline justify-between gap-x-3 wrap-anywhere">
@@ -66,11 +71,12 @@ export function AutomationRunDetails({ events, pending, result, children, transc
     </section>}
     {children}
     <Collapsible open={open} onOpenChange={setOpen}>
-      <CollapsibleTrigger render={<Button size="xs" variant="ghost" className="px-0 text-muted-foreground" />}
-        data-run-steps-toggle aria-expanded={open} aria-controls={panelId}>
-        <ChevronRight aria-hidden="true" className={open ? "size-4 rotate-90" : "size-4"} />
-        {open ? "Hide steps" : "Show steps"}
-      </CollapsibleTrigger>
+      <PublicPart path="automations.detail.history.receipt.steps" value={{ Icon: ChevronRight, expanded: open, label: open ? "Hide steps" : "Show steps" }}>
+        {({ label, Icon }) => <CollapsibleTrigger render={<Button size="xs" variant="ghost" className="px-0 text-muted-foreground" />}
+          data-run-steps-toggle aria-expanded={open} aria-controls={panelId}>
+          <Icon aria-hidden="true" className={open ? "size-4 rotate-90" : "size-4"} />{label}
+        </CollapsibleTrigger>}
+      </PublicPart>
       <CollapsibleContent id={panelId} keepMounted>
         {open && <>
           <ol data-run-steps className="mt-2 space-y-3 border-s border-border ps-3">

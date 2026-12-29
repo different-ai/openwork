@@ -1,0 +1,28 @@
+{
+  "protocol": "openwork.backend.v1",
+  "id": "echo",
+  "revision": "1",
+  "functions": [
+    {
+      "name": "echo",
+      "description": "Echo a message",
+      "input": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "output": {
+        "type": "string"
+      },
+      "permissions": [],
+      "tool": true
+    }
+  ]
+}

@@ -1,0 +1,398 @@
+import { and, asc, count, eq, gt, inArray, isNotNull, isNull, sql } from "@openwork-ee/den-db/drizzle"
+import { customerModelRoute, persistentApproval, requestBehaviorApprovals } from "@openwork-ee/den-db/persistent-approval"
+import { lockFeatureForMutation } from "@openwork-ee/den-db/organization-features"
+import { AuthSessionTable, ExtensionInstallationsTable as installs, ExtensionWriteReservationsTable as reservations, MemberTable, OrganizationTable } from "@openwork-ee/den-db/schema"
+import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
+import { readOrganizationMetadata } from "@openwork/types/den/managed-models-policy"
+import {
+  extensionAssigned, extensionAudience, extensionCatalog, extensionManifest, extensionPin, extensionSourceCatalog, extensionStatus,
+  MAX_EXTENSIONS, modelBehaviorCatalog, sha256, verifyExtensionRelease, type ExtensionAudience, type ExtensionAudienceChange,
+  type ExtensionChange, type ExtensionInvocation, type ExtensionManifest, type ExtensionPin, type ExtensionSnapshot,
+} from "@openwork/types/extensions"
+import { db } from "../db.js"
+import { env } from "../env.js"
+import { ORGANIZATION_DELETION_METADATA_KEY } from "../organization-metadata.js"
+import { checkMemberPermission } from "../permissions/check.js"
+import { resolvePermissionsForMember, type MemberPermissions } from "../permissions/resolve.js"
+import { checkFreshPrivilegedSession } from "../privileged-session.js"
+import { withPrimaryReads } from "../read-routing.js"
+import { adminReauthMaxAgeMs } from "../session-security-settings.js"
+import { sessionTokenMatches } from "../session-token.js"
+import { backendActions, invokeBackend, validateBackend } from "./extension-backend.js"
+import { InvalidExtensionInput } from "./extension-service.js"
+import { lockModuleAdministrator, moduleAccess, normalizeActor, type Actor } from "./registry.js"
+
+export type Principal = { actor: Actor; sessionId: string; sessionToken: string }
+type Reference = Pick<ExtensionPin, "id" | "digest" | "revision">
+type Transaction = Parameters<typeof lockFeatureForMutation>[0]
+
+export class InstallationError extends Error {
+  constructor(readonly status: 400 | 403 | 409 | 502 | 503, readonly code: string) {
+    super(code)
+  }
+}
+
+async function activeSession(principal: Principal, tx?: Transaction) {
+  const { organizationId, userId } = normalizeActor(principal.actor)
+  const query = (tx ?? db.$primary).select({ createdAt: AuthSessionTable.createdAt, metadata: OrganizationTable.metadata })
+    .from(AuthSessionTable).innerJoin(OrganizationTable, eq(OrganizationTable.id, organizationId))
+    .where(and(
+      eq(AuthSessionTable.id, normalizeDenTypeId("session", principal.sessionId)),
+      eq(AuthSessionTable.userId, userId), sessionTokenMatches(principal.sessionToken),
+      gt(AuthSessionTable.expiresAt, new Date()),
+    )).limit(1)
+  const [session] = await (tx ? query.for("share") : query)
+  if (!session || ORGANIZATION_DELETION_METADATA_KEY in readOrganizationMetadata(session.metadata)) {
+    throw new InstallationError(403, "forbidden")
+  }
+  return { session, apiKey: null, maxAgeMs: adminReauthMaxAgeMs(session.metadata) }
+}
+
+async function access(principal: Principal, source = false, write = false) {
+  const session = await activeSession(principal)
+  if (!await moduleAccess(principal.actor, source ? "source" : "use")) throw new InstallationError(403, "forbidden")
+  const { maxAgeMs } = session
+  if (source) {
+    if (write && !checkFreshPrivilegedSession(session, maxAgeMs).ok) throw new InstallationError(403, "forbidden")
+    return () => true
+  }
+  let granted: MemberPermissions | undefined
+  return async (release: ExtensionManifest) => {
+    if (release.requiredPermissions.length === 0) return true
+    const permissions = granted ??= await withPrimaryReads(() => resolvePermissionsForMember(normalizeActor(principal.actor)))
+    return release.requiredPermissions.every(key => checkMemberPermission(session, permissions, key, { maxAgeMs }).ok)
+  }
+}
+
+function pinFor(organizationId: string, reference: Reference, manifest: ExtensionManifest, client: boolean, source = false) {
+  if (reference.id !== manifest.id || (!client && !manifest.backend && !manifest.variants && !manifest.behaviors)) throw new InstallationError(503, "invalid_installation")
+  let actions: string[] = []
+  try {
+    actions = backendActions(manifest, organizationId)
+  } catch {
+    if (!source) throw new InstallationError(403, "forbidden")
+  }
+  const pin = extensionPin.safeParse({ ...reference, name: manifest.name, version: manifest.version, client, actions })
+  if (!pin.success) throw new InstallationError(503, "invalid_installation")
+  return pin.data
+}
+
+export async function listInstallations(principal: Principal, source = false) {
+  const { actor } = principal
+  const allowed = await access(principal, source)
+  const rows = await db.$primary.select({
+    id: installs.extensionId, digest: installs.digest, revision: installs.revision, manifest: installs.manifest,
+    audience: installs.audience, audienceRevision: installs.audienceRevision,
+    client: sql<number>`${installs.client} IS NOT NULL`.mapWith(Number),
+  }).from(installs).where(and(
+    eq(installs.organizationId, normalizeActor(actor).organizationId), isNotNull(installs.digest),
+  )).orderBy(asc(installs.extensionId)).limit(MAX_EXTENSIONS)
+  const installations: ExtensionPin[] = []
+  for (const { id, digest, revision, manifest, client, audience, audienceRevision } of rows) {
+    if (!source && !extensionAssigned(audience, actor.memberId)) continue
+    const parsed = extensionManifest.safeParse(manifest)
+    if (!digest || !parsed.success || !await allowed(parsed.data)) continue
+    try {
+      const pin = pinFor(actor.organizationId, { id, digest, revision }, parsed.data, Boolean(client), source)
+      const { permissions, requiredPermissions } = parsed.data
+      const entry = source ? { ...pin, audience, audienceRevision, permissions, requiredPermissions } : pin
+      installations.push(entry)
+    } catch (error) {
+      if (!(error instanceof InstallationError)) throw error
+    }
+  }
+  return (source ? extensionSourceCatalog : extensionCatalog).parse({ ...actor, installations })
+}
+
+export async function modelBehaviors(principal: Principal, signal: AbortSignal) {
+  await access(principal)
+  const actor = normalizeActor(principal.actor)
+  const { organizationId, userId, memberId } = actor
+  const approve = () => persistentApproval(db, env.features, { organizationId, orgMembershipId: memberId, userId })
+  const ordinary = () => requestBehaviorApprovals(db, env.features, { organizationId, orgMembershipId: memberId, userId })
+  const [selected, plans] = await Promise.all([approve(), ordinary()])
+  if (!selected && !plans.length) return modelBehaviorCatalog.parse(actor)
+  const { cloudAgentGatewayCatalogModels } = await import("../workbot/gateway-model.js")
+  const models = env.gatewayEnabled
+    ? await withPrimaryReads(() => cloudAgentGatewayCatalogModels({ organizationId, userId })).catch(() => [])
+    : []
+  signal.throwIfAborted()
+  const behaviors = plans.map(({ pin, variant, plan }) => ({
+    pin, variant, plan,
+    gateways: models.flatMap(model => model.behaviors?.some(entry => entry.pin === pin && entry.variant === variant)
+      ? [{ providerID: model.gatewayProviderId, modelID: model.id }] : []),
+  })).filter(item => item.gateways.length)
+  const result = { ...actor, ...(behaviors.length && { behaviors }) }
+  await access(principal)
+  if (behaviors.length && JSON.stringify(await ordinary()) !== JSON.stringify(plans)) throw new InstallationError(403, "forbidden")
+  if (!selected) return modelBehaviorCatalog.parse(result)
+  const gateways = models.flatMap(model => model.protocol === "openai-responses" &&
+    model.persistent?.pin === selected.pin && model.persistent.variant === selected.variant
+    ? [{ providerID: model.gatewayProviderId, modelID: model.id }] : [])
+  if ((await approve())?.pin !== selected.pin) throw new InstallationError(403, "forbidden")
+  const { pin, variant, modelRoute, scheduled } = selected
+  return modelBehaviorCatalog.parse({ ...result, persistent: { pin, variant, gateways, ...(scheduled && { scheduled }), ...(modelRoute ? { gatewayOnly: true } : {}) } })
+}
+
+function atPin(actor: Actor, ref: Reference) {
+  return and(
+    eq(installs.organizationId, normalizeActor(actor).organizationId), eq(installs.extensionId, ref.id),
+    eq(installs.revision, ref.revision), eq(installs.digest, ref.digest),
+  )
+}
+
+async function currentPin(actor: Actor, ref: Reference) {
+  const [row] = await db.$primary.select({ audience: installs.audience }).from(installs).where(atPin(actor, ref)).limit(1)
+  if (row && !extensionAssigned(row.audience, actor.memberId)) throw new InstallationError(403, "forbidden")
+  return Boolean(row)
+}
+
+async function loadInstallation(principal: Principal, ref: Reference, activate?: AbortSignal): Promise<ExtensionSnapshot> {
+  const { actor } = principal
+  const allowed = await access(principal)
+  const [row] = await db.$primary.select({ manifest: installs.manifest, client: installs.client, audience: installs.audience })
+    .from(installs).where(atPin(actor, ref)).limit(1)
+  if (!row) throw new InstallationError(409, "revision_conflict")
+  if (!extensionAssigned(row.audience, actor.memberId)) throw new InstallationError(403, "forbidden")
+  const manifest = extensionManifest.parse(row.manifest)
+  if (!await allowed(manifest)) throw new InstallationError(403, "forbidden")
+  const release = await verifyExtensionRelease({ ...manifest, client: row.client ?? undefined }, ref.digest)
+  const pin = pinFor(actor.organizationId, ref, release, Boolean(release.client))
+  if (activate) {
+    if (release.client && release.backend) {
+      await validateBackend(release, actor.organizationId, activate).catch(() => {
+        throw new InstallationError(502, "backend_unavailable")
+      })
+    }
+    const authorized = await access(principal)
+    if (!await authorized(release)) throw new InstallationError(403, "forbidden")
+  }
+  if (!await currentPin(actor, ref)) throw new InstallationError(409, "revision_conflict")
+  return { ...actor, release, pin }
+}
+
+export function readInstallation(principal: Principal, ref: Reference, signal: AbortSignal) {
+  return loadInstallation(principal, ref, signal)
+}
+
+async function reserveWrite(principal: Principal, ref: Reference, call: ExtensionInvocation) {
+  const { organizationId, memberId } = normalizeActor(principal.actor)
+  const requestHash = await sha256(call.request)
+  try {
+    await db.transaction(async tx => {
+      await activeSession(principal, tx)
+      const [pin] = await tx.select({ audience: installs.audience }).from(installs)
+        .where(atPin(principal.actor, ref)).limit(1).for("share")
+      if (!pin) throw new InstallationError(409, "revision_conflict")
+      if (!extensionAssigned(pin.audience, memberId)) throw new InstallationError(403, "forbidden")
+      await tx.insert(reservations).values({
+        organizationId, extensionId: ref.id, memberId, requestHash,
+        revision: ref.revision, digest: ref.digest, action: call.action,
+      })
+    })
+  } catch (error) {
+    if (error instanceof InstallationError) throw error
+    const [existing] = await db.$primary.select({ revision: reservations.revision }).from(reservations).where(and(
+      eq(reservations.organizationId, organizationId), eq(reservations.extensionId, ref.id),
+      eq(reservations.memberId, memberId), eq(reservations.requestHash, requestHash),
+    )).limit(1)
+    if (existing) throw new InstallationError(409, "request_already_reserved")
+    throw new InstallationError(503, "reservation_unavailable")
+  }
+}
+
+export async function callInstallation(principal: Principal, ref: Reference, call: ExtensionInvocation, signal: AbortSignal) {
+  const { release, pin } = await loadInstallation(principal, ref)
+  if (!pin.actions.includes(call.action)) throw new InstallationError(403, "forbidden")
+  const { actor } = principal
+  const recheck = async () => {
+    if (signal.aborted) return false
+    const allowed = await access(principal)
+    if (!await allowed(release) || !backendActions(release, actor.organizationId).includes(call.action)) return false
+    return await currentPin(actor, ref) && !signal.aborted
+  }
+  const active = () => recheck().catch(error => {
+    if (error instanceof InstallationError) throw error
+    throw new InstallationError(503, "extension_unavailable")
+  })
+  const reserve = () => reserveWrite(principal, ref, call)
+  const result = await invokeBackend({ release, pin, actor, call, signal, recheck: active, reserve }).catch(async error => {
+    if (error instanceof InstallationError) throw error
+    if (error instanceof InvalidExtensionInput) throw new InstallationError(400, "invalid_request")
+    if (!await active()) throw new InstallationError(403, "forbidden")
+    throw new InstallationError(502, "backend_unavailable")
+  })
+  if (!await active()) throw new InstallationError(403, "forbidden")
+  return { result }
+}
+
+export async function installationStatus(principal: Principal, id: string, signal: AbortSignal) {
+  const { organizationId, memberId } = normalizeActor(principal.actor)
+  const allowed = await access(principal)
+  const [row] = await db.$primary.select({
+    digest: installs.digest, revision: installs.revision, audience: installs.audience, manifest: installs.manifest,
+  }).from(installs).where(and(eq(installs.organizationId, organizationId), eq(installs.extensionId, id))).limit(1)
+  if (!row?.digest || !extensionAssigned(row.audience, memberId)) return extensionStatus.parse({ id, status: "not_assigned" })
+  const manifest = extensionManifest.safeParse(row.manifest)
+  if (!manifest.success) return extensionStatus.parse({ id, status: "invalid_release" })
+  if (!await allowed(manifest.data)) return extensionStatus.parse({ id, status: "permission_required" })
+  const ref = { id, revision: row.revision, digest: row.digest }
+  try {
+    const { release } = await loadInstallation(principal, ref)
+    if (release.backend) await validateBackend(release, organizationId, signal)
+    const eligible = await access(principal)
+    if (!await eligible(release) || !await currentPin(principal.actor, ref)) throw new InstallationError(403, "forbidden")
+    return extensionStatus.parse({ id, status: "available", version: release.version,
+      client: Boolean(release.client), backend: Boolean(release.backend) })
+  } catch {
+    const eligible = await access(principal)
+    if (!await currentPin(principal.actor, ref)) throw new InstallationError(409, "revision_conflict")
+    if (!await eligible(manifest.data)) return extensionStatus.parse({ id, status: "permission_required" })
+    return extensionStatus.parse({ id, status: manifest.data.backend ? "service_unavailable" : "invalid_release" })
+  }
+}
+
+async function reviewedRelease(input: ExtensionChange, signal: AbortSignal, existing?: string | null) {
+  if (!input.release) return null
+  const release = await verifyExtensionRelease(input.release, input.approvedDigest).catch(() => {
+    throw new InstallationError(400, "invalid_release")
+  })
+  if (existing === input.approvedDigest) return release
+  try {
+    extensionPin.shape.actions.parse(backendActions(release, input.organizationId))
+    if (release.backend) await validateBackend(release, input.organizationId, signal)
+  } catch {
+    throw new InstallationError(400, "invalid_backend")
+  }
+  return release
+}
+
+async function lockAccess(tx: Transaction, principal: Principal) {
+  const subject = normalizeActor(principal.actor)
+  await lockModuleAdministrator(tx, subject)
+  const session = await activeSession(principal, tx)
+  if (!checkFreshPrivilegedSession(session, session.maxAgeMs).ok ||
+      !await lockFeatureForMutation(tx, subject.organizationId, subject.userId, "openworkModules", env.features)) {
+    throw new InstallationError(403, "forbidden")
+  }
+}
+
+async function approveModelRoute(tx: Transaction, principal: Principal, route: NonNullable<ExtensionManifest["modelRoute"]>) {
+  const subject = normalizeActor(principal.actor)
+  const grants = await resolvePermissionsForMember({ ...subject, database: tx })
+  if (!env.gatewayEnabled || !grants.has("gateway_providers.manage")) throw new InstallationError(403, "forbidden")
+  const { supportsGatewayPersistentResponses } = await import("@openwork-ee/gateway-upstreams/upstream")
+  const current = await customerModelRoute(tx, subject.organizationId, route)
+  if (!current || !supportsGatewayPersistentResponses(current, route.endpoint)) {
+    throw new InstallationError(400, "invalid_model_route")
+  }
+}
+
+function expandsAudience(previous: unknown, next: ExtensionAudience) {
+  const before = extensionAudience.parse(previous)
+  if (before.mode === "everyone") return false
+  if (next.mode === "everyone") return true
+  const assigned = new Set(before.members)
+  return next.members.some(id => !assigned.has(id))
+}
+
+async function checkedAudience(tx: Transaction, organizationId: ReturnType<typeof normalizeActor>["organizationId"], audience: ExtensionAudience, previous?: unknown) {
+  if (audience.mode === "everyone" || !audience.members.length) return audience
+  const ids = audience.members.map(id => normalizeDenTypeId("member", id)).sort()
+  const members = await tx.select({ id: MemberTable.id }).from(MemberTable).where(and(
+    eq(MemberTable.organizationId, organizationId), inArray(MemberTable.id, ids),
+    isNull(MemberTable.removedAt), isNotNull(MemberTable.userId), isNotNull(MemberTable.joinedAt), eq(MemberTable.isSetupAgent, false),
+  )).for("share")
+  if (members.length !== ids.length) {
+    const last = extensionAudience.safeParse(previous)
+    const retained = new Set(last.success && last.data.mode === "members" ? last.data.members : [])
+    const active = new Set(members.map(member => member.id))
+    if (ids.some(id => !active.has(id) && !retained.has(id))) throw new InstallationError(400, "invalid_members")
+    return { mode: "members", members: ids.filter(id => active.has(id)) } as const
+  }
+  return { mode: "members", members: ids } as const
+}
+
+export async function changeAudience(principal: Principal, id: string, input: ExtensionAudienceChange, signal: AbortSignal) {
+  const { organizationId, memberId } = normalizeActor(principal.actor)
+  if (input.organizationId !== organizationId) throw new InstallationError(403, "forbidden")
+  await access(principal, true, true)
+  const key = and(eq(installs.organizationId, organizationId), eq(installs.extensionId, id))
+  return db.transaction(async tx => {
+    await lockAccess(tx, principal)
+    const [current] = await tx.select({
+      revision: installs.revision, digest: installs.digest, manifest: installs.manifest, audience: installs.audience, audienceRevision: installs.audienceRevision,
+    }).from(installs).where(key).limit(1).for("update")
+    if (!current || current.digest !== input.approvedDigest || current.revision !== input.expectedRevision ||
+        current.audienceRevision !== input.expectedAudienceRevision) throw new InstallationError(409, "revision_conflict")
+    const audience = await checkedAudience(tx, organizationId, input.audience, current.audience)
+    const { revision, audienceRevision } = current
+    if (JSON.stringify(extensionAudience.parse(current.audience)) === JSON.stringify(audience)) {
+      return { revision, audienceRevision, unchanged: true }
+    }
+    if (expandsAudience(current.audience, audience)) {
+      const { modelRoute } = extensionManifest.parse(current.manifest)
+      if (modelRoute) await approveModelRoute(tx, principal, modelRoute)
+    }
+    if (audienceRevision >= 0xffff_ffff) throw new InstallationError(409, "revision_limit")
+    signal.throwIfAborted()
+    await tx.update(installs).set({ audience, audienceRevision: audienceRevision + 1, updatedBy: memberId }).where(key)
+    return { revision, audienceRevision: audienceRevision + 1 }
+  })
+}
+
+const installationVersion = {
+  revision: installs.revision, digest: installs.digest, audienceRevision: installs.audienceRevision,
+}
+
+function checkVersion(input: ExtensionChange, row?: { revision: number; digest: string | null; audienceRevision: number }) {
+  const active = row?.digest ? row : undefined
+  if ((active?.revision ?? 0) !== input.expectedRevision ||
+      (input.release ? active?.audienceRevision !== input.expectedAudienceRevision : active?.digest !== input.approvedDigest)) {
+    throw new InstallationError(409, "revision_conflict")
+  }
+}
+
+export async function changeInstallation(principal: Principal, input: ExtensionChange, signal: AbortSignal) {
+  const subject = normalizeActor(principal.actor)
+  const { organizationId, memberId } = subject
+  if (input.organizationId !== organizationId) throw new InstallationError(403, "forbidden")
+  await access(principal, true, true)
+  const key = and(eq(installs.organizationId, organizationId), eq(installs.extensionId, input.id))
+  let existing: string | null | undefined
+  if (input.release?.backend) {
+    const [active] = await db.$primary.select(installationVersion).from(installs)
+      .where(and(key, isNotNull(installs.digest))).limit(1)
+    checkVersion(input, active)
+    existing = active?.digest
+  }
+  const release = await reviewedRelease(input, signal, existing)
+  signal.throwIfAborted()
+  return db.transaction(async tx => {
+    await lockAccess(tx, principal)
+    const [previous] = await tx.select(installationVersion).from(installs)
+      .where(key).limit(1).for("update")
+    checkVersion(input, previous)
+    if (release && !previous?.digest) {
+      const [current] = await tx.select({ total: count() }).from(installs)
+        .where(and(eq(installs.organizationId, organizationId), isNotNull(installs.digest)))
+      if (!current || current.total >= MAX_EXTENSIONS) throw new InstallationError(409, "extension_limit")
+    }
+    if (release && previous?.digest === input.approvedDigest) return { revision: previous.revision, unchanged: true }
+    if (release?.modelRoute) await approveModelRoute(tx, principal, release.modelRoute)
+    const selected = input.audience ? await checkedAudience(tx, organizationId, input.audience) : undefined
+    if (release && !previous?.digest && !selected) throw new InstallationError(400, "audience_required")
+    const revision = (previous?.revision ?? 0) + 1
+    if (revision > 0xffff_ffff) throw new InstallationError(409, "revision_limit")
+    const { client, ...manifest } = release ?? { client: null }
+    const values = {
+      revision, updatedBy: memberId, digest: release ? input.approvedDigest : null,
+      manifest: release ? manifest : null, client: client ?? null,
+      ...(!release || selected ? { audience: selected ?? null, audienceRevision: 1 } : {}),
+    }
+    signal.throwIfAborted()
+    if (previous) await tx.update(installs).set(values).where(key)
+    else await tx.insert(installs).values({ ...values, organizationId, extensionId: input.id })
+    return { revision }
+  })
+}

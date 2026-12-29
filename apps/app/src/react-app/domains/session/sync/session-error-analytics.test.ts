@@ -66,7 +66,7 @@ test("names provider HTTP failures without a code, and says the status is the ev
   ] as const;
   for (const [status, provider, reason, responsible] of cases) {
     const result = analytics(apiError(status), provider);
-    assert.equal(result.error_kind, "generic");
+    assert.equal(result.error_kind, status === 402 ? "provider-payment-required" : "generic");
     assert.equal(result.http_status, status);
     assert.equal(result.reason, reason);
     assert.equal(result.reason_source, "http_status");

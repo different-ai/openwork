@@ -1,5 +1,6 @@
 import * as React from "react";
 import { cn } from "@/lib/utils";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { moveSessionInOrder } from "./session-order";
 
 export const SESSION_DRAG_TYPE = "application/x-openwork-session-id";
@@ -53,24 +54,26 @@ export function SessionDropZone({ accepts, onDropSession, className, ...props }:
   };
 
   return (
-    <div
-      {...props}
-      className={cn("rounded transition-colors", dragOver && "bg-accent/40 ring-1 ring-accent/60", className)}
-      data-session-drop-target={dragOver ? "true" : undefined}
-      onDragEnter={allowDrop}
-      onDragOver={allowDrop}
-      onDragLeave={(event) => {
-        if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setOver(null);
-      }}
-      onDrop={(event) => {
-        setOver(null);
-        if (!session || event.dataTransfer.getData(SESSION_DRAG_TYPE) !== session.id) return;
-        event.preventDefault();
-        event.stopPropagation();
-        onDropSession(session);
-        drag.setSession(null);
-      }}
-    />
+    <PublicPart path="sidebar.session.dropZone" value={{ accepting: session !== null, dragOver }}>
+      <div
+        {...props}
+        className={cn("rounded transition-colors", dragOver && "bg-accent/40 ring-1 ring-accent/60", className)}
+        data-session-drop-target={dragOver ? "true" : undefined}
+        onDragEnter={allowDrop}
+        onDragOver={allowDrop}
+        onDragLeave={(event) => {
+          if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setOver(null);
+        }}
+        onDrop={(event) => {
+          setOver(null);
+          if (!session || event.dataTransfer.getData(SESSION_DRAG_TYPE) !== session.id) return;
+          event.preventDefault();
+          event.stopPropagation();
+          onDropSession(session);
+          drag.setSession(null);
+        }}
+      />
+    </PublicPart>
   );
 }
 

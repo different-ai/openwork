@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { GatewayProviderQuota } from "./gateway-provider-quota";
 import { useChatEngineClient } from "@/react-app/domains/models/use-chat-engine-client";
 import { cloudMcpModelContext } from "@/react-app/domains/connections/cloud-mcp-model-context";
 import { newChatDefaultModel, orgDefaultModelForEngine } from "@/react-app/domains/models/org-default-model";
@@ -160,6 +161,7 @@ import { useDeviceProviderShareFlow } from "@/react-app/domains/settings/provide
 import { useControlAction, type OpenworkControlAction } from "./control/control-provider";
 import { useBootState } from "./boot-state";
 import { SettingsShell } from "@/react-app/domains/settings/shell/settings-shell";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { createExtensionsStore, useExtensionsStoreSnapshot } from "@/react-app/domains/settings/state/extensions-store";
 import { usePlatform } from "@/react-app/kernel/platform";
 import { useLocal } from "@/react-app/kernel/local-provider";
@@ -1003,6 +1005,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     onConnectGatewayProvider: (provider: GatewayConnectProvider) => { void handleConnectGatewayProvider(provider); },
     onCancelGatewayConnect: cancelGatewayConnect,
     liveGatewayProviders,
+    renderProviderQuota: (connectionId: string) => <GatewayProviderQuota connectionId={connectionId} providerScope={providerAuthSnapshot.gatewayUsageProviderScope ?? null} />,
     liveGatewaySyncedAt: providerAuthSnapshot.liveGatewaySyncedAt,
     runCloudProviderSync: syncGatewayProvidersManually,
   };
@@ -3047,7 +3050,16 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             })),
           } : undefined}
         >
-          {settingsView}
+          {route.tab === "project" ? (
+            <PublicPart path="settings.project.body" active={!settingsTabBlocked} value={{ embedded: Boolean(props.embedded) }}>
+              {settingsView}
+            </PublicPart>
+          ) : (
+            <PublicPart path="settings.page.body" active={!settingsTabBlocked && route.tab !== "recovery"}
+              value={{ tab: route.tab, embedded: Boolean(props.embedded) }}>
+              {settingsView}
+            </PublicPart>
+          )}
         </SettingsShell>
       )}
 
@@ -3194,37 +3206,39 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         onMcpAuthenticated={(name) => connectionsStore.recordMcpAuthenticated(name)}
         onCompleteMcpAuthModal={() => connectionsStore.completeMcpAuthModal()}
       />
-      <ModelPickerModal
-        open={modelPicker.open}
-        options={modelPicker.options}
-        knownOptions={modelPicker.knownOptions}
-        disabledProviders={disabledProviders}
-        gatewayProviderIds={gatewayProviderIds}
-        gatewayConnectProviders={gatewayConnectProviders}
-        onConnectGatewayProvider={(provider) => { void handleConnectGatewayProvider(provider); }}
-        query={modelPicker.query}
-        setQuery={modelPicker.setQuery}
-        target="default"
-        currentBehaviorValue={defaultModel.variant}
-        current={defaultModel.model ?? { providerID: "", modelID: "" }}
-        onSelect={(next: ModelRef) => {
-          changeDefaultModel(next);
-          modelPicker.setOpen(false);
-        }}
-        onBehaviorChange={project && route.tab === "project" ? changeDefaultModel
-          : (_model, value) => local.setPrefs((previous) => ({ ...previous, modelVariant: value }))}
-        catalogState={modelPicker.catalogState}
-        onRefreshOrganizationModels={async () => { await providerAuthStore.refreshCloudOrgProviders({ force: true }); }}
-        onOpenSettings={() => {
-          modelPicker.setOpen(false);
-          if (!providerAudience) return navigateSettingsPath("ai");
-          setReturnToModels(true);
-          markFeatureUsed("providerAudience");
-          handleOpenProviderAuth();
-        }}
-        onOpenProviderSettings={() => navigateSettingsPath("ai")}
-        onClose={() => modelPicker.setOpen(false)}
-      />
+      <PublicPart path="settings.page.modelPicker" active={modelPicker.open} value={{ project: route.tab === "project" }}>
+        <ModelPickerModal
+          open={modelPicker.open}
+          options={modelPicker.options}
+          knownOptions={modelPicker.knownOptions}
+          disabledProviders={disabledProviders}
+          gatewayProviderIds={gatewayProviderIds}
+          gatewayConnectProviders={gatewayConnectProviders}
+          onConnectGatewayProvider={(provider) => { void handleConnectGatewayProvider(provider); }}
+          query={modelPicker.query}
+          setQuery={modelPicker.setQuery}
+          target="default"
+          currentBehaviorValue={defaultModel.variant}
+          current={defaultModel.model ?? { providerID: "", modelID: "" }}
+          onSelect={(next: ModelRef) => {
+            changeDefaultModel(next);
+            modelPicker.setOpen(false);
+          }}
+          onBehaviorChange={project && route.tab === "project" ? changeDefaultModel
+            : (_model, value) => local.setPrefs((previous) => ({ ...previous, modelVariant: value }))}
+          catalogState={modelPicker.catalogState}
+          onRefreshOrganizationModels={async () => { await providerAuthStore.refreshCloudOrgProviders({ force: true }); }}
+          onOpenSettings={() => {
+            modelPicker.setOpen(false);
+            if (!providerAudience) return navigateSettingsPath("ai");
+            setReturnToModels(true);
+            markFeatureUsed("providerAudience");
+            handleOpenProviderAuth();
+          }}
+          onOpenProviderSettings={() => navigateSettingsPath("ai")}
+          onClose={() => modelPicker.setOpen(false)}
+        />
+      </PublicPart>
     </GatewayModelAccessProvider>
   );
 }

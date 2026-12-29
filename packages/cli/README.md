@@ -783,6 +783,86 @@ with the other commands. Never give the token to a job a pull request can change
 The file format, areas and rules are described in
 [Export and import organization configuration](../docs/self-host/export-import-configuration.mdx).
 
+## OpenWork modules
+
+**ALPHA · Experimental.** Extensions are off by default on Cloud and self-hosted deployments. A connected preview requires the hosted profile's effective `openworkModules` grant. See [setup and offline review](../docs/extensions/overview.mdx).
+
+### Install a reviewed release for a pilot
+
+An organization owner or administrator with Manage Agent Permissions can assign a release. Use a direct member session and the immutable organization ID. Inspect the entire release, including any backend descriptor and generated client code. The client runs with full page privileges. Set `DIGEST` to the exact reviewed release digest. Do not use an unreviewed digest printed by a mutable source.
+
+```sh
+openwork extensions review ./notes --out notes-release.json
+openwork members list --org "$ORG"
+openwork extensions install notes-release.json --org "$ORG" --approve "$DIGEST" --members "$PILOT" --dry-run
+openwork extensions install notes-release.json --org "$ORG" --approve "$DIGEST" --members "$PILOT"
+openwork extensions list --org "$ORG"
+openwork extensions audience field-notes --org "$ORG"
+```
+
+Replace `field-notes` with the reviewed extension ID. For `PILOT`, use comma-separated membership IDs, email addresses or exact, unambiguous names. Prefix matches only suggest candidates. These commands never invite people. A first installation requires one of `--members`, `--none` or `--everyone`. Everyone includes future members. Assignment does not grant permissions or enable feature flags.
+
+```sh
+openwork extensions audience field-notes --org "$ORG" --add "$MEMBER" --dry-run
+openwork extensions audience field-notes --org "$ORG" --add "$MEMBER"
+openwork extensions audience field-notes --org "$ORG" --remove "$MEMBER"
+openwork extensions why field-notes --org "$ORG" --json
+```
+
+Use `--members` to replace a selection and `--none` to withdraw access without removing the release. Use `--add` or `--remove` for a named audience. If everyone is assigned, replace the audience before making individual changes. The CLI checks both the audience and release revisions. If another admin changes either during an edit, review the new audience before trying again.
+
+Members can run `extensions why` to check their own access. Restart Desktop or refresh Web to load a newly assigned release. To update or roll back, review the chosen release and repeat `extensions install` with its approved digest, omitting the audience flags. Assignments stay in place. Installing the same digest leaves the release revision intact. To uninstall, run `openwork extensions remove field-notes --org "$ORG" --approve "$INSTALLED_DIGEST"`. You can preview these changes with `--dry-run` and get structured output with `--json`.
+
+### Author a model behavior
+
+The alpha CLI can [build typed model behaviors](../docs/extensions/model-behaviors.mdx) outside the OpenWork repository. Generate type declarations in your extension directory with `openwork extensions sdk --out openwork.d.ts`. Build and inspect a portable release before choosing an audience.
+
+```sh
+openwork extensions build . --out release.json
+openwork extensions review release.json --json
+```
+
+For [Persistent reasoning](../docs/extensions/persistent.mdx) with the organization's own OpenAI key, use `openwork extensions review release.json --org "$ORG" --provider openai --out approved.json`. Review the 24-hour cost warning and the exact account connection. Install the approved file using its new digest. An administrator can specify a grant ID in place of `openai` if multiple grants match. No key belongs in the release. This flow requires matching alpha builds and current access.
+
+### Develop locally
+
+From a workspace checkout, run `node packages/cli/bin/openwork.mjs dev ./my-app --account current --once` for an offline review of a typed deployment. Omit `--once` to approve the digest and start the local app. Extension inference and the native chat picker use the current CLI member's granted Gateway models. Real requests can incur charges. Use `--grant-tools notes.search,notes.get` to give native chat read-only access through specifically approved `@tool` exports. The default grants none. Read the [account preview guide](../../docs/features/openwork-modules/DEV.md) for storage, model selection, permissions, optional dictation and reload behavior.
+
+For the separate declarative format, start with an `openwork.json` module directory. `dev` watches for changes. `--once` validates a single revision. A client-only preview asks for review in the local OpenWork window. A sync writes to the selected organization. Choose one of `--preview` and `--sync`.
+
+```sh
+openwork dev ./my-module --once --json
+openwork dev ./my-module --preview
+openwork dev ./my-module --sync --org my-test-org
+openwork publish ./my-module --dry-run
+openwork publish ./my-module --org my-test-org
+openwork modules list
+openwork modules show my-module
+openwork modules source my-module --json
+openwork modules run my-module my-action "Text for the action"
+openwork modules remove my-module
+```
+
+Publishing, reading full source and removing a module require an owner or administrator with Manage Agent Permissions. Hosted actions run with the calling member's own access. See the [module guide](../../docs/features/openwork-modules/README.md) for the preview environment, permissions and hosting options.
+
+### Inspect a window and propose a UI change
+
+Use the local app's loopback `OPENWORK_SERVER_URL` and `OPENWORK_SERVER_TOKEN` with Modules enabled. With one window, run `openwork inspect ui --json`. For multiple windows, run `openwork inspect surfaces --json` and copy one row's `surfaceId` and `epoch` into `SURFACE` and `EPOCH`. Keep the pair together, even when two windows share a workspace.
+
+```sh
+openwork inspect ui --surface "$SURFACE" --epoch "$EPOCH" --json
+openwork inspect ui --surface "$SURFACE" --epoch "$EPOCH" --path settings.providers.row.usage --json
+```
+
+For a reviewed UI release, copy the selected window's `revision` into `REVISION` and choose a target from its `choices`. This example restores only the microphone icon when that target has an override.
+
+```sh
+openwork preview ui --surface "$SURFACE" --epoch "$EPOCH" --revision "$REVISION" \
+  --edit '{"target":"composer.button.voice.icon","owner":"openwork"}' --json
+```
+
+Pass one [edit](../../docs/features/openwork-modules/SOURCE.md) per preview. Use `owner: null` for automatic selection, a feature or item ID with `enabled` to toggle it, or `{"restore":true}` to propose restoring the native UI. `--dry-run` prints the request offline. Only a person can apply or cancel in the app. If the window or revision changed, check for pending review and inspect again. The CLI never retries a preview. `openwork dev ./my-module --preview` also accepts the selector pair for client manifest previews.
+
 ## Development
 
 Node runs the TypeScript sources directly, so there is no build step.

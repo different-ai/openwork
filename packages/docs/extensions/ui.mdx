@@ -1,0 +1,109 @@
+---
+title: "Add a dashboard to the sidebar"
+sidebarTitle: "UI only"
+description: "Build a React page with a native sidebar link, then try a smaller change to the composer."
+---
+
+This UI-only extension adds **Dashboard** to the sidebar. Selecting it opens a page inside OpenWork. It needs no server or model calls.
+
+<Warning>
+  **Alpha.** A React extension runs inside the OpenWork page. Only load source and dependencies you trust, even when the manifest requests no permissions.
+</Warning>
+
+## Create the extension
+
+From the [checkout root](/extensions/overview#set-up-the-examples), create the following files.
+
+```text
+my-dashboard/
+├── deployment.json
+└── dashboard/
+    ├── openwork.json
+    └── client.tsx
+```
+
+### 1. Point to the client
+
+Save this as `my-dashboard/dashboard/openwork.json`.
+
+```json
+{
+  "name": "Dashboard",
+  "client": "client.tsx"
+}
+```
+
+### 2. Add the link and page
+
+Save this as `my-dashboard/dashboard/client.tsx`. The link and page use the same local route, `@dashboard`. OpenWork scopes it to this extension and app.
+
+```tsx
+import type { ClientExports } from "@openwork/ui/modules"
+
+function Dashboard() {
+  return (
+    <main style={{ padding: 24 }}>
+      <h1>Company dashboard</h1>
+      <p>Welcome to the team.</p>
+    </main>
+  )
+}
+
+export const sidebar = {
+  top: { label: "Dashboard", href: "@dashboard" }
+} satisfies ClientExports["sidebar"]
+
+export const content = {
+  "@dashboard": { label: "Dashboard", render: Dashboard }
+} satisfies ClientExports["content"]
+```
+
+You can also import an existing React component from another file and use it as `render`. The rest of the app keeps its native layout.
+
+### 3. Choose the app
+
+Save this as `my-dashboard/deployment.json`. Each entry in `modules` is a directory relative to the deployment file. Here only **Office** loads the dashboard.
+
+```json
+{
+  "organizationId": "local",
+  "apps": [
+    { "id": "office", "name": "Office", "version": "1.0.0", "modules": ["dashboard"] }
+  ]
+}
+```
+
+## Preview the dashboard
+
+Review the build offline. Expect one client and no services.
+
+```sh
+node packages/cli/bin/openwork.mjs dev ./my-dashboard --account current --once --json
+```
+
+With [connected preview access](/extensions/overview#run-a-connected-preview), launch it and approve the reviewed digest.
+
+```sh
+node packages/cli/bin/openwork.mjs dev ./my-dashboard --account current
+```
+
+Open the printed local URL, select **Dashboard** and look for **Company dashboard**. Edit the greeting and approve the next build to see the change. Stop with Ctrl+C.
+
+## Change just one control
+
+You can change the composer microphone without writing a page. Replace the contents of `client.tsx` with this one export to try it on its own.
+
+```tsx
+export const composer = { microphone: { icon: "waveform" } } as const
+```
+
+After approval the dashboard disappears and the microphone icon changes. The shortcut, recording behavior and selected provider stay in place. Restore the previous file and approve again to undo the change.
+
+Find other public controls and print a typed example with the following commands.
+
+```sh
+pnpm ui:path composer.microphone
+pnpm ui:path settings.providers.row.usage --example after
+```
+
+See [Deployment](/extensions/services) to distribute a reviewed build or [the composition guide](https://github.com/different-ai/openwork/blob/dev/docs/features/openwork-modules/SOURCE.md#own-only-the-change) to make edits independently reversible.

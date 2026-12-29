@@ -1,0 +1,101 @@
+---
+title: "What are OpenWork extensions?"
+sidebarTitle: "Overview"
+description: "Change one control, give chat a new tool, or build a page that uses OpenWork services."
+---
+
+<Warning>
+  **Alpha.** Extensions are experimental and off by default on Cloud and self-hosted installations. Start with trusted code and synthetic data. [Understand the security implications](/extensions/security) before you approve a build.
+</Warning>
+
+An extension adds functionality to OpenWork. You can change the microphone icon, add a dashboard to the sidebar, or let chat look up the latest version of a saved note. People in the same organization can use different layouts while sharing the same authorized services.
+
+## What do you want to build?
+
+<CardGroup cols={3}>
+  <Card title="UI only" icon="window-maximize" href="/extensions/ui">
+    Add a dashboard with a sidebar link and a React page.
+  </Card>
+  <Card title="Backend only" icon="server" href="/extensions/backend">
+    Give chat a TypeScript tool without adding a screen.
+  </Card>
+  <Card title="Full stack" icon="layer-group" href="/extensions/build">
+    Save a note in a React page and let chat read the latest edit.
+  </Card>
+</CardGroup>
+
+For example, a meeting notebook could add a **Meetings** page, save notes in member-scoped storage, and summarize them with an approved Gateway model. You could grant chat a reader while keeping editing and raw transcripts private.
+
+To deliver a trusted React page to members on Desktop and Web, [install a reviewed release](/extensions/install). The organization stores the approved bytes. Members restart Desktop or refresh Web to pick up an update.
+
+To add a one-message option to the native Effort picker, [author a model behavior](/extensions/model-behaviors). An organization can also [approve Persistent reasoning](/extensions/persistent) for its own eligible OpenAI connection.
+
+## How an extension fits together
+
+For local development, a source extension is a directory with an `openwork.json` file. It names the client, the server, or both, and requests any services it needs. You organize the rest of the code.
+
+| File | What it controls |
+| --- | --- |
+| `client.tsx` | React components and changes to public UI controls, such as the sidebar or composer. |
+| `server.ts` | Named functions that can use authorized identity, storage, file and model services. |
+| `deployment.json` | Which extensions an app loads. One deployment can include Office and Field Sales layouts for the same organization. |
+
+OpenWork generates typed calls between the client and server. You decide which functions are eligible for chat and which ones to grant. Switching layouts never gives a member access to more records.
+
+## Set up the examples
+
+Use a [source checkout](https://github.com/different-ai/openwork/tree/dev) with Node.js 24.24 or later in the 24.x series, pnpm 11.4.0 and Bun 1.3.10. Run the examples from the checkout root. They use the checkout's CLI because an older installed CLI may lack the alpha commands.
+
+```sh
+git clone --branch dev --single-branch https://github.com/different-ai/openwork.git
+cd openwork
+pnpm install --frozen-lockfile
+```
+
+## Review a working example
+
+The checkout includes a Shift handoff extension. You can inspect it without signing in or calling a model.
+
+```sh
+node packages/cli/bin/openwork.mjs dev examples/modules/composition/handoff.json \
+  --account current --once --json
+```
+
+Look for the two apps, the client, named server functions, permissions and build digest. Compare them with [the source](https://github.com/different-ai/openwork/tree/dev/examples/modules/composition/handoff). The digest identifies the exact build that you will approve. The CLI uses the term *modules* for extensions in some files and commands.
+
+## Run without an account
+
+Use the [local example launcher](https://github.com/different-ai/openwork/tree/dev/examples/modules/composition#start-a-local-release) with OpenCode v2 from the desktop sidecar or set `OPENWORK_OPENCODE_BIN` to the executable. This example uses a local model fixture and temporary data.
+
+```sh
+source_cli=packages/module-host/source/cli.mjs
+example=examples/modules/composition
+node "$source_cli" review "$example/functions.json"
+```
+
+This deployment differs from the connected example. Read the review and enter the digest for `functions.json` in the same shell.
+
+```sh
+printf 'Approved digest > '
+read -r digest
+release="$(mktemp -d)/release"
+node "$source_cli" build "$example/functions.json" --approve "$digest" --out "$release"
+node "$example/start.mjs" "$release" --approve "$digest" --demo-model
+```
+
+Open the printed loopback URL in a fresh browser profile. In **Office**, open **Shift handoff** and save a test note. Switch to **Field Sales** and reopen it. Stop with Ctrl+C.
+
+## Run a connected preview
+
+Use a [saved hosted CLI login](/cloud/cli), an active membership with the `openworkModules` feature enabled, and a usable Gateway text model. Even a UI-only connected preview checks these requirements. Ask an administrator to confirm the grant for the selected organization. Unset `OPENWORK_API_KEY` and `OPENWORK_API_TOKEN` overrides.
+
+```sh
+node packages/cli/bin/openwork.mjs auth whoami
+node packages/cli/bin/openwork.mjs org list
+node packages/cli/bin/openwork.mjs dev examples/modules/composition/handoff.json \
+  --account current
+```
+
+Review the digest before approving it. Open the printed local URL and save a synthetic handoff. **Summarize** uses the server's model. Chat has its own **OpenWork Gateway** picker. Model requests, including automatic titles, can incur charges.
+
+The preview stays on your computer. See [Deployment](/extensions/services) to share an extension with an organization or run a service on your own infrastructure.

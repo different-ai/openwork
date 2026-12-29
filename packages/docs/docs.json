@@ -171,6 +171,20 @@
         ]
       },
       {
+        "tab": "Extensions",
+        "pages": [
+          "extensions/overview",
+          "extensions/ui",
+          "extensions/backend",
+          "extensions/build",
+          "extensions/services",
+          "extensions/install",
+          "extensions/model-behaviors",
+          "extensions/persistent",
+          "extensions/security"
+        ]
+      },
+      {
         "tab": "Integrations",
         "pages": [
           "integrations/overview",

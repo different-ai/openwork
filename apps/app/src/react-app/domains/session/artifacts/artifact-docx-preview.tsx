@@ -15,6 +15,7 @@ import {
 } from "@openwork/workbook";
 
 import { t } from "@/i18n";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 
 import { OfficePreviewLoading, PreviewError } from "./preview";
 
@@ -685,7 +686,11 @@ export function ArtifactDocxPreview({ bytes }: { bytes: ArrayBuffer }) {
     );
   }
   if (doc.pages.length === 0) {
-    return <PreviewError message={t("artifact.office_empty")} role="status" />;
+    return (
+      <PublicPart path="artifacts.editor.office.empty" value={{ format: "docx", label: t("artifact.office_empty") }}>
+        {({ label }) => <PreviewError message={label} role="status" />}
+      </PublicPart>
+    );
   }
 
   const showPageLabels = doc.pages.length > 1;
@@ -697,7 +702,9 @@ export function ArtifactDocxPreview({ bytes }: { bytes: ArrayBuffer }) {
           <li key={page.index} className="flex flex-col gap-1.5">
             {showPageLabels ? (
               <div className="flex items-center justify-between px-0.5 text-xs tabular-nums text-muted-foreground">
-                <span>Page {page.index + 1}</span>
+                <PublicPart path="artifacts.editor.office.pageNumber" value={{ number: page.index + 1, count: doc.pages.length }}>
+                  <span>Page {page.index + 1}</span>
+                </PublicPart>
               </div>
             ) : null}
             <DocxPageSheet

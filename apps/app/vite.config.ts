@@ -5,6 +5,7 @@ import os from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
+import { readRelease } from "../../packages/module-host/source/release.mjs";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { devOpenworkProxy } from "./dev-openwork-proxy";
@@ -79,6 +80,8 @@ const shortBuildSha = buildSha ? buildSha.slice(0, 7) : "";
 const isElectronPackagedBuild = process.env.OPENWORK_ELECTRON_BUILD === "1";
 
 export default defineConfig(({ command, isPreview }) => {
+  const release = process.env.OPENWORK_UI_RELEASE
+    ? readRelease(resolve(process.env.OPENWORK_UI_RELEASE), process.env.OPENWORK_UI_DIGEST) : null;
   const denProxy = devDenProxy(command === "serve" && !isPreview ? process.env : {});
   const openworkProxy = devOpenworkProxy(command === "serve" && !isPreview ? process.env : {});
   const headlessBrowserHostSuffix = Object.keys(openworkProxy).length > 0
@@ -91,12 +94,21 @@ export default defineConfig(({ command, isPreview }) => {
     base: isElectronPackagedBuild ? "./" : "/",
     ...(process.env.OPENWORK_VITE_CACHE_DIR ? { cacheDir: process.env.OPENWORK_VITE_CACHE_DIR } : {}),
     define: {
+      "import.meta.env.OPENWORK_UI_ORGANIZATION": JSON.stringify(release?.review.organizationId ?? ""),
+      "import.meta.env.OPENWORK_UI_DIGEST": JSON.stringify(release?.digest ?? ""),
       "import.meta.env.VITE_OPENWORK_APP_VERSION": JSON.stringify(buildAppVersion),
       "import.meta.env.VITE_OPENWORK_BUILD_SHA": JSON.stringify(shortBuildSha),
       "import.meta.env.VITE_OPENWORK_MCP_APP_SANDBOX_VERSION": JSON.stringify(MCP_APP_SANDBOX_PROXY_VERSION),
     },
-    optimizeDeps: { include: ["react/compiler-runtime"], esbuildOptions: { target: "esnext" } },
+    optimizeDeps: { include: ["react/compiler-runtime", "@openwork/codemode/local"], esbuildOptions: { target: "esnext" } },
     plugins: [
+      {
+        name: "reviewed-openwork-ui",
+        enforce: "pre",
+        load(id) {
+          if (release && id.split("?")[0] === resolve(appRoot, "src/react-app/kernel/modules/reviewed.ts")) return release.client;
+        },
+      },
       {
         name: "openwork-dev-server-id",
         configureServer(server) {

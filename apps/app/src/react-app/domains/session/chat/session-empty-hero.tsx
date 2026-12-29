@@ -1,18 +1,13 @@
 /** @jsxImportSource react */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowRight, ChevronRight, FileText, Folder, Layers, NotebookPen, Plug, Settings, Table2, X, Zap, type LucideIcon } from "lucide-react";
+import { ArrowRight, FileText, NotebookPen, Plug, Table2, X, Zap, type LucideIcon } from "lucide-react";
+import type { Glyph } from "@openwork/ui/modules";
 
 import { DEFAULT_MODEL } from "@/app/constants";
-import { getDisplaySessionTitle } from "@/app/lib/session-title";
 import { cn } from "@/lib/utils";
-import { formatSessionRelativeTime, type SessionListItem } from "../sidebar/utils";
-import { sessionActivityAt } from "../sidebar/session-activity";
-import type { projectHistory } from "../sidebar/chat-projects";
-import { t } from "@/i18n";
+import { ProjectChatList, ProjectInfo, type ProjectDetails } from "./project-details";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { DescriptiveButton, DescriptiveButtonTitle } from "@/components/descriptive-button";
-import { Button } from "@/components/ui/button";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import type { ComposerAttachment } from "@/app/types";
 import { resolveOrganizationPromptCardContent } from "@/components/chat/task-suggestions";
 import { useCheckDesktopRestriction, useOrgRestrictions } from "@/react-app/domains/cloud/desktop-config-provider";
@@ -25,6 +20,7 @@ import {
   useOpenWorkModelsPromoEligibility,
 } from "@/react-app/domains/cloud/openwork-models-promo";
 import { usePlatform } from "@/react-app/kernel/platform";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { SignInHandoffNotice } from "@/react-app/domains/cloud/sign-in-handoff-notice";
 import { RemoteAccessAsk } from "@/react-app/domains/devices/remote-access-ask";
 import { useCloudSignIn } from "@/react-app/domains/cloud/sign-in-return";
@@ -50,26 +46,34 @@ type HeroSuggestion = {
   icon?: LucideIcon;
   logo?: string;
   sample?: boolean;
-};
+} & (
+  | { kind: "summary" | "spreadsheet" | "document" | "browser" }
+  | { kind: "organization" | "connectedApp" }
+  | { kind: "connection" | "skill"; icon: LucideIcon; open: () => void }
+);
 
 const DEFAULT_SUGGESTIONS: HeroSuggestion[] = [
   {
+    kind: "summary",
     title: "Summarize my week",
     description: "Pull highlights from email and calendar.",
     prompt: "Summarize my week: pull the highlights from my connected email and calendar and give me a short digest of what happened and what needs my attention.",
   },
   {
+    kind: "spreadsheet",
     title: "Clean up a spreadsheet",
     description: "Drop in a CSV and describe the result you want.",
     sample: true,
     prompt: "Create a sample CSV file with 20 rows of fake customer data (name, email, company, revenue). Then show me a summary of the data.",
   },
   {
+    kind: "document",
     title: "Draft a document",
     description: "Reports, emails, or briefs from a few bullet points.",
     prompt: "Draft a one-page project brief. Ask me for the bullet points you need, then turn them into a clear, well-structured document.",
   },
   {
+    kind: "browser",
     title: "Automate a web task",
     description: "Use the built-in browser for repetitive steps.",
     prompt: "Open craigslist.org in the browser and search for couches for sale. Show me the top 5 results with prices.",
@@ -77,15 +81,7 @@ const DEFAULT_SUGGESTIONS: HeroSuggestion[] = [
 ];
 
 export type SessionEmptyHeroProps = {
-  project?: {
-    name: string;
-    folder?: string;
-    chats: ReturnType<typeof projectHistory>;
-    archived: SessionListItem[];
-    open: (id: string) => void;
-    restore?: (id: string) => void;
-    openSettings?: () => void;
-  };
+  project?: ProjectDetails;
   providerCount: number;
   busy?: boolean;
   onRunTask: (
@@ -99,64 +95,6 @@ export type SessionEmptyHeroProps = {
   composer?: NewTaskComposerContext | null;
   onOpenCloudChat?: NonNullable<NewTaskComposerContext["onOpenCloudChat"]>;
 };
-
-function ProjectArchivedChats({ project }: { project: NonNullable<SessionEmptyHeroProps["project"]> }) {
-  const [limit, setLimit] = useState(50);
-  const { restore } = project;
-  return (
-    <Collapsible data-project-archive className="mt-4">
-      <CollapsibleTrigger className="group/archive flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground">
-        {t("recent.archived")}
-        <ChevronRight aria-hidden="true" className="size-3.5 transition-transform group-data-panel-open/archive:rotate-90 motion-reduce:transition-none" />
-      </CollapsibleTrigger>
-      <CollapsibleContent>
-        <ul className="mt-2">
-          {project.archived.slice(0, limit).map(chat => {
-            const title = getDisplaySessionTitle(chat.title);
-            return <li key={chat.id} className="flex items-center gap-1 border-t border-border/60 py-0.5">
-              <Button variant="ghost" className="h-11 min-w-0 flex-1 justify-start rounded-md px-1 text-sm font-normal" onClick={() => project.open(chat.id)}>
-                <span className="min-w-0 truncate" title={title}>{title}</span>
-              </Button>
-              {restore && <Button variant="ghost" size="sm" className="shrink-0 text-muted-foreground" onClick={() => restore(chat.id)}
-                aria-label={t("session_management.restore_session") + ": " + title}>{t("session_management.restore_session")}</Button>}
-            </li>;
-          })}
-        </ul>
-        {project.archived.length > limit && <Button variant="ghost" size="sm" onClick={() => setLimit(limit + 50)}>{t("text_activity.show_more")}</Button>}
-      </CollapsibleContent>
-    </Collapsible>
-  );
-}
-
-function ProjectChatList({ project }: { project: NonNullable<SessionEmptyHeroProps["project"]> }) {
-  const row = (chat: SessionListItem, side = false) => {
-    const title = getDisplaySessionTitle(chat.title);
-    return (
-      <Button variant="ghost" className={cn("w-full justify-start gap-3 rounded-md px-1 font-normal", side ? "h-9 text-[13px] text-muted-foreground" : "h-11 text-sm")}
-        onClick={() => project.open(chat.id)}>
-        {side && <span className="sr-only">{t("session_tree.side_chat")}: </span>}
-        <span className="min-w-0 truncate" title={title}>{title}</span>
-        <span className="ms-auto shrink-0 text-xs tabular-nums text-muted-foreground">{formatSessionRelativeTime(sessionActivityAt(chat))}</span>
-      </Button>
-    );
-  };
-  return (
-    <section data-project-history className="min-w-0 max-lg:shrink-0">
-      <h3 className="mb-2 text-xs font-medium text-muted-foreground">{t("projects.chats")}</h3>
-      {project.chats.length ? <ul>
-        {project.chats.map(({ chat, children }) => (
-          <li key={chat.id} className="border-t border-border/60 py-0.5">
-            {row(chat)}
-            {children.length > 0 && <ul className="ms-3 mb-2 border-s border-border ps-3">
-              {children.map(child => <li key={child.id}>{row(child, true)}</li>)}
-            </ul>}
-          </li>
-        ))}
-      </ul> : <p className="text-sm text-muted-foreground">{t("projects.empty")}</p>}
-      {project.archived.length > 0 && <ProjectArchivedChats project={project} />}
-    </section>
-  );
-}
 
 export function SessionEmptyHero(props: SessionEmptyHeroProps) {
   const persistedDraft = useNewTaskDraftState(props.composer?.draftScope, props.composer?.workspaceId, props.composer?.draftSessionId);
@@ -238,22 +176,23 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
 
   const organizationPrompts = orgRestrictions.onboardingPrompts;
   const useOrganizationStarters = organizationPrompts !== undefined && (!props.onLibraryStart || hasOrganizationStarterPrompts(organizationPrompts));
+  const starterSource = useOrganizationStarters ? "organization" : props.onLibraryStart ? "library" : "default";
   const suggestions: HeroSuggestion[] = useOrganizationStarters
-    ? organizationPrompts.map((orgPrompt, index) => {
+    ? organizationPrompts.map<HeroSuggestion>((orgPrompt, index) => {
       const card = resolveOrganizationPromptCardContent({
         prompt: orgPrompt,
         description: orgRestrictions.onboardingPromptDescriptions?.[index],
         index,
       });
-      return { title: card.title, description: card.description, prompt: card.selectionPrompt };
+      return { kind: "organization", title: card.title, description: card.description, prompt: card.selectionPrompt };
     })
-    : props.onLibraryStart ? [
-      ...(props.connectedAppSuggestions ?? []).map(suggestion => ({ ...suggestion, logo: onboardingConnectorLogo(suggestion.title), icon: Plug, requiresEmptyDraft: true })),
-      { title: "Connect an app", icon: Plug, description: "Choose a connector from your Library.", prompt: "", open: () => props.onLibraryStart?.("connection") },
-      { title: "Create a skill", icon: NotebookPen, description: "Save reusable instructions in your Library.", prompt: "", open: () => props.onLibraryStart?.("skill") },
+    : props.onLibraryStart ? ([
+      ...(props.connectedAppSuggestions ?? []).map<HeroSuggestion>(suggestion => ({ ...suggestion, kind: "connectedApp", logo: onboardingConnectorLogo(suggestion.title), icon: Plug, requiresEmptyDraft: true })),
+      { kind: "connection", title: "Connect an app", icon: Plug, description: "Choose a connector from your Library.", prompt: "", open: () => props.onLibraryStart?.("connection") },
+      { kind: "skill", title: "Create a skill", icon: NotebookPen, description: "Save reusable instructions in your Library.", prompt: "", open: () => props.onLibraryStart?.("skill") },
       { ...DEFAULT_SUGGESTIONS[1], icon: Table2 },
       { ...DEFAULT_SUGGESTIONS[2], icon: FileText },
-    ].slice(0, 4) : DEFAULT_SUGGESTIONS;
+    ] satisfies HeroSuggestion[]).slice(0, 4) : DEFAULT_SUGGESTIONS;
 
   const submit = async (
     resolvedPrompt: string,
@@ -285,21 +224,13 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
     <div data-chat-empty-hero className={cn("mx-auto flex w-full min-w-0 flex-col px-4 max-lg:h-full max-lg:min-h-0 max-lg:gap-4 max-lg:overflow-y-auto max-lg:px-3 max-lg:pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-6", props.project ? "max-w-[684px] gap-8" : "max-w-[640px] gap-6")}>
       {props.project ? (
         <div data-empty-greeting hidden={hideIntroduction} className="shrink-0 max-lg:pt-6">
-          <h2 className="flex min-w-0 items-center gap-3 text-xl font-medium tracking-tight text-foreground">
-            {props.project.folder ? <Folder aria-hidden className="size-5 shrink-0 text-muted-foreground" /> : <Layers aria-hidden className="size-5 shrink-0 text-muted-foreground" />}
-            <span className="truncate" title={props.project.name}>{props.project.name}</span>
-            {props.project.openSettings ? <Button variant="ghost" size="icon-sm" className="ms-auto shrink-0 text-muted-foreground"
-              aria-label={t("project_settings.title")} title={t("project_settings.title")} onClick={props.project.openSettings}>
-              <Settings aria-hidden />
-            </Button> : null}
-          </h2>
-          <p className="mt-1 truncate ps-8 text-xs text-muted-foreground" title={props.project.folder}>
-            {t(props.project.folder ? "projects.folder_connected" : "projects.chats_only")}
-          </p>
+          <ProjectInfo project={props.project} />
         </div>
       ) : (
         <div data-empty-greeting hidden={hideIntroduction} className="text-center max-lg:pt-6">
-          <h2 className="text-lg font-medium tracking-tight text-foreground">What do you need done?</h2>
+          <PublicPart path="session.newTask.greeting" value={{ label: "What do you need done?" }} active={!hideIntroduction}>
+            {({ label }) => <h2 className="text-lg font-medium tracking-tight text-foreground">{label}</h2>}
+          </PublicPart>
         </div>
       )}
 
@@ -311,7 +242,7 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
         onDraftChange={setPrompt}
         onRunTask={submit}
         busy={props.busy ?? false}
-        firstTaskStarter={props.project || !suggestions.length ? "none" : useOrganizationStarters ? "organization" : props.onLibraryStart ? "library" : "default"}
+        firstTaskStarter={props.project || !suggestions.length ? "none" : starterSource}
         context={props.composer && openCloudChat ? {
           ...props.composer,
           onOpenCloudChat: (threadKey) => {
@@ -326,67 +257,105 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
           className="flex items-center justify-center gap-2 text-[12px] text-muted-foreground"
           data-testid="openwork-models-hint"
         >
-          <span>Using the free starter model.</span>
-          <button
-            type="button"
-            className="flex items-center gap-1 font-medium text-blue-10 transition-colors hover:text-blue-11"
-            onClick={() => {
-              const url = getOpenWorkModelsActionUrl(denAuth.isSignedIn, "sign-up");
-              if (denAuth.isSignedIn) platform.openLink(url);
-              else signIn({ url, workspaceId: props.composer?.workspaceId, fallback: () => platform.openLink(url) });
-            }}
-          >
-            Get frontier models with no API keys
-            <ArrowRight className="size-3" />
-          </button>
-          <button
-            type="button"
-            className="flex size-5 items-center justify-center rounded text-muted-foreground/70 transition-colors hover:text-foreground"
-            onClick={hideOpenWorkModelsPromo}
-            aria-label="Hide OpenWork Models hint"
-          >
-            <X className="size-3" />
-          </button>
+          <PublicPart path="session.newTask.models.hint" value={{ label: "Using the free starter model." }}>
+            {({ label }) => <span>{label}</span>}
+          </PublicPart>
+          <PublicPart path="session.newTask.models.upgrade" value={{ label: "Get frontier models with no API keys", Icon: ArrowRight }}>
+            {({ label, Icon }) => (
+              <button
+                type="button"
+                className="flex items-center gap-1 font-medium text-blue-10 transition-colors hover:text-blue-11"
+                onClick={() => {
+                  const url = getOpenWorkModelsActionUrl(denAuth.isSignedIn, "sign-up");
+                  if (denAuth.isSignedIn) platform.openLink(url);
+                  else signIn({ url, workspaceId: props.composer?.workspaceId, fallback: () => platform.openLink(url) });
+                }}
+              >
+                {label}
+                <Icon className="size-3" />
+              </button>
+            )}
+          </PublicPart>
+          <PublicPart path="session.newTask.models.dismiss" value={{ label: "Hide OpenWork Models hint", Icon: X, invoke: hideOpenWorkModelsPromo }}>
+            {({ label, Icon, invoke }) => (
+              <button
+                type="button"
+                className="flex size-5 items-center justify-center rounded text-muted-foreground/70 transition-colors hover:text-foreground"
+                onClick={invoke}
+                aria-label={label}
+              >
+                <Icon className="size-3" />
+              </button>
+            )}
+          </PublicPart>
         </div>
       ) : null}
 
       {!showModelsHint && canAddProviders && props.providerCount === 0 && props.onOpenProviderAuth ? (
-        <button
-          type="button"
-          className="flex w-full items-start gap-3 rounded-xl border border-blue-7/50 bg-blue-2/40 p-3.5 text-left transition-colors hover:bg-blue-3/50"
-          onClick={props.onOpenProviderAuth}
-        >
-          <Zap className="mt-0.5 size-4 shrink-0 text-blue-10" />
-          <div>
-            <div className="text-[13px] font-medium text-foreground">Connect a model provider</div>
-            <div className="mt-0.5 text-[12px] text-muted-foreground">
-              Add an API key for Anthropic, OpenAI, Google, or other providers so tasks can run.
-            </div>
-          </div>
-        </button>
+        <PublicPart path="session.newTask.models.connect" value={{ label: "Connect a model provider", Icon: Zap }}>
+          {({ label, Icon }) => (
+            <button
+              type="button"
+              className="flex w-full items-start gap-3 rounded-xl border border-blue-7/50 bg-blue-2/40 p-3.5 text-left transition-colors hover:bg-blue-3/50"
+              onClick={props.onOpenProviderAuth}
+            >
+              <Icon className="mt-0.5 size-4 shrink-0 text-blue-10" />
+              <div>
+                <div className="text-[13px] font-medium text-foreground">{label}</div>
+                <div className="mt-0.5 text-[12px] text-muted-foreground">
+                  Add an API key for Anthropic, OpenAI, Google, or other providers so tasks can run.
+                </div>
+              </div>
+            </button>
+          )}
+        </PublicPart>
       ) : null}
 
       {props.project ? !hideIntroduction && <ProjectChatList project={props.project} /> : <div data-empty-suggestions hidden={hideIntroduction} className={hideIntroduction ? "hidden" : "grid gap-2 sm:grid-cols-2"}>
-        {suggestions.map((suggestion) => (
-          <DescriptiveButton
-            key={suggestion.title}
-            className="min-h-10 items-center rounded-xl bg-background px-3 py-2 text-foreground hover:border-foreground/20 hover:bg-muted/60 max-lg:min-h-11"
-            aria-label={`${suggestion.title}: ${suggestion.description}`}
-            disabled={suggestion.requiresEmptyDraft && Boolean(prompt)}
-            title={suggestion.requiresEmptyDraft && prompt ? "Clear the draft to use this starter." : undefined}
-            onClick={suggestion.open ?? (() => {
-              if (!suggestion.requiresEmptyDraft || !promptRef.current) {
-                if (suggestion.prompt) startFirstTask(suggestion.sample ? "sample" : "starter");
-                fillPrompt(suggestion.prompt);
-              }
-            })}
-          >
-            {suggestion.logo ? <img src={suggestion.logo} alt="" className="size-4 shrink-0 object-contain" />
-              : suggestion.icon && <suggestion.icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground group-hover/button:text-foreground" strokeWidth={1.5} />}
-            <DescriptiveButtonTitle>{suggestion.title}</DescriptiveButtonTitle>
-            {suggestion.icon && <ArrowRight aria-hidden="true" className="ml-auto size-4 shrink-0 text-muted-foreground/70 transition-transform duration-150 ease-out motion-safe:group-hover/button:translate-x-0.5 motion-reduce:transition-none" strokeWidth={1.5} />}
-          </DescriptiveButton>
-        ))}
+        <PublicPart path="session.newTask.starters" active={!hideIntroduction} value={{ count: suggestions.length, source: starterSource }}>
+          {suggestions.map((suggestion) => {
+            const disabled = suggestion.requiresEmptyDraft && Boolean(prompt);
+            const activate = suggestion.open ?? (() => {
+              if (suggestion.requiresEmptyDraft && promptRef.current) return;
+              if (suggestion.prompt) startFirstTask(suggestion.sample ? "sample" : "starter");
+              fillPrompt(suggestion.prompt);
+            });
+            const button = (label: string, onClick: () => void, Icon: Glyph | undefined = suggestion.icon) => (
+              <DescriptiveButton
+                className="min-h-10 items-center rounded-xl bg-background px-3 py-2 text-foreground hover:border-foreground/20 hover:bg-muted/60 max-lg:min-h-11"
+                aria-label={`${label}: ${suggestion.description}`}
+                disabled={disabled}
+                title={disabled ? "Clear the draft to use this starter." : undefined}
+                onClick={onClick}
+              >
+                {suggestion.logo ? <img src={suggestion.logo} alt="" className="size-4 shrink-0 object-contain" />
+                  : Icon && <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground group-hover/button:text-foreground" strokeWidth={1.5} />}
+                <DescriptiveButtonTitle>{label}</DescriptiveButtonTitle>
+                {Icon && <ArrowRight aria-hidden="true" className="ml-auto size-4 shrink-0 text-muted-foreground/70 transition-transform duration-150 ease-out motion-safe:group-hover/button:translate-x-0.5 motion-reduce:transition-none" strokeWidth={1.5} />}
+              </DescriptiveButton>
+            );
+            const kind = suggestion.kind;
+            if (kind === "organization" || kind === "connectedApp") {
+              return (
+                <PublicPart key={suggestion.title} path="session.newTask.starters.custom" active={!hideIntroduction} value={{ source: kind, disabled: Boolean(disabled) }}>
+                  {button(suggestion.title, activate)}
+                </PublicPart>
+              );
+            }
+            if (kind === "connection" || kind === "skill") {
+              return (
+                <PublicPart key={kind} path="session.newTask.starters.library" active={!hideIntroduction} value={{ kind, label: suggestion.title, Icon: suggestion.icon, invoke: activate }}>
+                  {({ label, invoke, Icon }) => button(label, invoke, Icon)}
+                </PublicPart>
+              );
+            }
+            return (
+              <PublicPart key={kind} path="session.newTask.starters.prompt" active={!hideIntroduction} value={{ kind, label: suggestion.title, invoke: activate }}>
+                {({ label, invoke }) => button(label, invoke)}
+              </PublicPart>
+            );
+          })}
+        </PublicPart>
       </div>}
     </div>
   );

@@ -10,7 +10,7 @@ export type DashboardPageTemplateProps = {
     className?: string;
     strokeWidth?: number;
   }>;
-  title: string;
+  title: ReactNode;
   description: ReactNode;
   state?: ReactNode;
   action?: ReactNode;

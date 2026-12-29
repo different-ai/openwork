@@ -2,6 +2,7 @@ import type { PersonalAgentConnectionTools, PersonalAgentSkill } from "@openwork
 import { ChevronRight } from "lucide-react";
 import type { ReactNode } from "react";
 
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { currentLocale, t } from "@/i18n";
@@ -74,14 +75,18 @@ export function AgentCanUse({ runtime, agentId, onOpen }: {
         onRetry={retry}
         footer={<>
           {offComputer && (
-            <Button type="button" variant="ghost" data-agent-computer-access className="h-auto min-h-11 w-full justify-start gap-2.5 rounded-lg px-1.5 py-1.5 text-start hover:bg-muted/50" onClick={() => onOpen("connectors")}>
-              <AgentConnectionLogo connectionId={offComputer.connectionId} name={offComputer.name} muted />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[13px] font-medium text-foreground">{offComputer.name}</span>
-                <span className="block text-xs font-normal text-muted-foreground">{toolAccessSummary(offComputer)}</span>
-              </span>
-              <ChevronRight aria-hidden="true" className="size-3.5 text-muted-foreground" />
-            </Button>
+            <PublicPart path="agents.panel.access.computer" value={{ Icon: ChevronRight, invoke: () => onOpen("connectors") }}>
+              {({ Icon, invoke }) => (
+                <Button type="button" variant="ghost" data-agent-computer-access className="h-auto min-h-11 w-full justify-start gap-2.5 rounded-lg px-1.5 py-1.5 text-start hover:bg-muted/50" onClick={invoke}>
+                  <AgentConnectionLogo connectionId={offComputer.connectionId} name={offComputer.name} muted />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13px] font-medium text-foreground">{offComputer.name}</span>
+                    <span className="block text-xs font-normal text-muted-foreground">{toolAccessSummary(offComputer)}</span>
+                  </span>
+                  <Icon aria-hidden="true" className="size-3.5 text-muted-foreground" />
+                </Button>
+              )}
+            </PublicPart>
           )}
           {usable.length > 0 && off > 0 && <p className="px-1.5 pt-1 text-xs text-muted-foreground">{t("agents.can_use_off", { count: off })}</p>}
         </>}
@@ -143,18 +148,22 @@ function CanUseList({ section, summary, loading, failed, empty, onManage, onRetr
   const manage = t(section === "connectors" ? "agents.can_use_manage_connectors" : "agents.can_use_manage_skills");
   return (
     <section data-agent-can-use-section={section} className={cn("flex flex-col", className)}>
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        data-agent-can-use={section}
-        aria-label={summary ? `${manage}: ${summary}` : manage}
-        className="h-8 w-full min-w-0 justify-between gap-1 rounded-lg px-1.5 text-muted-foreground hover:bg-muted/50 hover:text-foreground"
-        onClick={onManage}
-      >
-        <span className="text-xs font-medium">{title}</span>
-        <span className="flex items-center gap-0.5 text-xs font-normal">{t("agents.can_use_manage")}<ChevronRight aria-hidden="true" className="size-3.5" /></span>
-      </Button>
+      <PublicPart path="agents.panel.access.manage" value={{ label: t("agents.can_use_manage"), title, Icon: ChevronRight, scope: section, invoke: onManage }}>
+        {({ title, label, Icon, invoke }) => (
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            data-agent-can-use={section}
+            aria-label={summary ? `${manage}: ${summary}` : manage}
+            className="h-8 w-full min-w-0 justify-between gap-1 rounded-lg px-1.5 text-muted-foreground hover:bg-muted/50 hover:text-foreground"
+            onClick={invoke}
+          >
+            <span className="text-xs font-medium">{title}</span>
+            <span className="flex items-center gap-0.5 text-xs font-normal">{label}<Icon aria-hidden="true" className="size-3.5" /></span>
+          </Button>
+        )}
+      </PublicPart>
       {loading ? (
         <div className="px-1.5 py-1.5" aria-hidden="true">
           <Skeleton className="h-7 w-full rounded-lg" />
@@ -162,7 +171,11 @@ function CanUseList({ section, summary, loading, failed, empty, onManage, onRetr
       ) : failed ? (
         <div className="flex min-h-9 items-center justify-between gap-2 px-1.5">
           <p role="status" data-agent-can-use-failed={section} className="text-xs text-muted-foreground">{summary}</p>
-          <Button type="button" variant="ghost" size="xs" data-agent-can-use-retry onClick={onRetry}>{t("common.retry")}</Button>
+          <PublicPart path="agents.panel.access.retry" value={{ label: t("common.retry"), scope: section, invoke: onRetry }}>
+            {({ label, invoke }) => (
+              <Button type="button" variant="ghost" size="xs" data-agent-can-use-retry onClick={invoke}>{label}</Button>
+            )}
+          </PublicPart>
         </div>
       ) : empty ? (
         <p data-agent-can-use-empty={section} className="px-1.5 py-1.5 text-xs leading-5 text-muted-foreground">{summary}</p>

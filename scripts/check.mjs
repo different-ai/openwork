@@ -219,6 +219,36 @@ export const CHECKS = [
     fix: "Add the missing key to apps/app/src/i18n/locales/en.ts, or remove the unused one.",
   },
   {
+    name: "module-broker",
+    command: ["pnpm", "--dir", "apps/server", "exec", "node", "--conditions=development", "--import", "tsx", "--test", "test/module-boundaries.test.ts", "test/module-dev-gateway.test.ts", "test/module-dev-mcp.test.ts", "test/module-tool-mcp.test.ts", "test/module-tool-delegated.test.mjs", "test/module-service-retry.test.ts", "test/ui-control-surfaces.test.ts"],
+    fix: "Check module broker grants, receipt replay and selected UI surfaces in the local server.",
+  },
+  {
+    name: "module-account",
+    command: ["node", "--test", "--test-concurrency=2", "packages/module-host/test/dev-gateway.test.mjs", "packages/module-host/test/dev-preview.test.mjs", "packages/module-host/test/delegated-tools.test.mjs"],
+    fix: "Check current account preview, membership, native chat relay and reviewed source reload.",
+  },
+  {
+    name: "module-inventory",
+    command: ["pnpm", "--dir", "ee/apps/den-api", "exec", "node", "--conditions=development", "--experimental-test-module-mocks", "--import", "tsx", "--test", "test/provider-inventory-list.test.ts"],
+    fix: "Check that reading usable models with provision disabled does not provision providers.",
+  },
+  {
+    name: "module-functions",
+    command: ["node", "--test", "--test-concurrency=2", "packages/module-host/test/boundary.test.mjs", "packages/module-host/test/signatures.test.mjs", "packages/module-host/test/source.test.mjs", "packages/module-host/test/wire.test.mjs", "packages/module-host/test/rpc-client.test.mjs", "packages/module-host/test/rpc-install.test.mjs", "packages/module-host/test/rpc-resources.test.mjs", "examples/modules/composition/test/functions.test.mjs"],
+    fix: "Check the compiled server functions, argument and result validation, approvals, app lifetimes and scoped services.",
+  },
+  {
+    name: "ui-examples",
+    command: ["node", "scripts/check-ui-examples.mjs"],
+    fix: "Align the typed author examples with the supported public UI contract. Run pnpm ui:examples.",
+  },
+  {
+    name: "ui-composition",
+    command: ["node", "scripts/check-ui-composition.mjs"],
+    fix: "Give each new product decision a typed path or a reviewed host-only reason. Run pnpm ui:generate, then pnpm ui:check --prune.",
+  },
+  {
     name: "app-structure",
     command: ["node", "scripts/check-app-structure.mjs"],
     fix: "Move the code to the folder the message names. Do not add the violation to the baseline.",

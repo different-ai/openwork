@@ -4,6 +4,7 @@ import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { EditorState } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers } from "@codemirror/view";
+import { PublicPart, type PartProps } from "@openwork/ui/modules";
 import { ActionContextMenu } from "@/components/ui/action-context-menu";
 import type { MenuAction } from "@/components/ui/action-menu-model";
 import { cn } from "@/lib/utils";
@@ -47,6 +48,16 @@ type ArtifactTextEditorProps = {
   language: "markdown" | "text";
   onChange: (value: string) => void;
 };
+
+function formatItem(command: PartProps<"artifacts.editor.text.formatMenu.item">["command"], name: string, onSelect: () => void): MenuAction {
+  return {
+    type: "item",
+    id: command,
+    label: name,
+    webContent: <PublicPart path="artifacts.editor.text.formatMenu.item" value={{ command, name }}>{name}</PublicPart>,
+    onSelect,
+  };
+}
 
 export function ArtifactTextEditor(props: ArtifactTextEditorProps) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -130,7 +141,11 @@ export function ArtifactTextEditor(props: ArtifactTextEditorProps) {
     view.dispatch({ changes: { from: 0, to: current.length, insert: props.value } });
   }, [props.value]);
 
-  const editor = <div ref={rootRef} className={cn("h-full min-h-0 overflow-hidden", props.className)} />;
+  const editor = (
+    <PublicPart path="artifacts.editor.text" value={{ language: props.language }}>
+      <div ref={rootRef} className={cn("h-full min-h-0 overflow-hidden", props.className)} />
+    </PublicPart>
+  );
 
   if (props.language !== "markdown") {
     return editor;
@@ -145,19 +160,19 @@ export function ArtifactTextEditor(props: ArtifactTextEditorProps) {
   };
 
   const actions: MenuAction[] = [
-    { type: "item", id: "heading-1", label: "Heading 1", onSelect: () => format((view) => setLinePrefix(view, "# ")) },
-    { type: "item", id: "heading-2", label: "Heading 2", onSelect: () => format((view) => setLinePrefix(view, "## ")) },
-    { type: "item", id: "heading-3", label: "Heading 3", onSelect: () => format((view) => setLinePrefix(view, "### ")) },
-    { type: "item", id: "paragraph", label: "Paragraph", onSelect: () => format((view) => setLinePrefix(view, "")) },
+    formatItem("heading-1", "Heading 1", () => format((view) => setLinePrefix(view, "# "))),
+    formatItem("heading-2", "Heading 2", () => format((view) => setLinePrefix(view, "## "))),
+    formatItem("heading-3", "Heading 3", () => format((view) => setLinePrefix(view, "### "))),
+    formatItem("paragraph", "Paragraph", () => format((view) => setLinePrefix(view, ""))),
     { type: "separator" },
-    { type: "item", id: "bold", label: "Bold", onSelect: () => format((view) => wrapSelection(view, "**")) },
-    { type: "item", id: "italic", label: "Italic", onSelect: () => format((view) => wrapSelection(view, "*")) },
-    { type: "item", id: "strikethrough", label: "Strikethrough", onSelect: () => format((view) => wrapSelection(view, "~~")) },
-    { type: "item", id: "inline-code", label: "Inline code", onSelect: () => format((view) => wrapSelection(view, "`")) },
+    formatItem("bold", "Bold", () => format((view) => wrapSelection(view, "**"))),
+    formatItem("italic", "Italic", () => format((view) => wrapSelection(view, "*"))),
+    formatItem("strikethrough", "Strikethrough", () => format((view) => wrapSelection(view, "~~"))),
+    formatItem("inline-code", "Inline code", () => format((view) => wrapSelection(view, "`"))),
     { type: "separator" },
-    { type: "item", id: "bullet-list", label: "Bullet list", onSelect: () => format((view) => setLinePrefix(view, "- ")) },
-    { type: "item", id: "numbered-list", label: "Numbered list", onSelect: () => format((view) => setLinePrefix(view, (index) => `${index + 1}. `)) },
-    { type: "item", id: "quote", label: "Quote", onSelect: () => format((view) => setLinePrefix(view, "> ")) },
+    formatItem("bullet-list", "Bullet list", () => format((view) => setLinePrefix(view, "- "))),
+    formatItem("numbered-list", "Numbered list", () => format((view) => setLinePrefix(view, (index) => `${index + 1}. `))),
+    formatItem("quote", "Quote", () => format((view) => setLinePrefix(view, "> "))),
   ];
   return <ActionContextMenu actions={actions} includeEditing className="block h-full min-h-0">{editor}</ActionContextMenu>;
 }

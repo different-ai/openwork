@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { AUTOMATION_CLOUD_DEFAULT_MODEL, type AutomationDetail, type AutomationRun } from "@openwork/types/automations"
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import type { QueryClient as AutomationCache } from "@tanstack/react-query"
 import type { DynamicToolUIPart, UIMessage } from "ai"
 import { act } from "react"
 import { MemoryRouter, useLocation } from "react-router"
@@ -16,6 +16,7 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister()
 })
 
+const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query")
 const { createRoot } = await import("react-dom/client")
 const { readDenSettings, writeDenSettings } = await import("../src/app/lib/den")
 const { MessageList } = await import("../src/components/chat/message-list")
@@ -102,7 +103,7 @@ function ExtendedTranscript(props: Omit<Parameters<typeof Transcript>[0], "autom
 
 async function withTranscript(
   content: UIMessage[],
-  options: { automationPrompt?: AutomationPromptRef; highlightQuery?: string; cards?: boolean; seed?: (cache: QueryClient) => void },
+  options: { automationPrompt?: AutomationPromptRef; highlightQuery?: string; cards?: boolean; seed?: (cache: AutomationCache) => void },
   check: (container: HTMLElement) => void | Promise<void>,
 ) {
   const container = document.createElement("div")
@@ -114,7 +115,8 @@ async function withTranscript(
     const props = { content, automationPrompt: options.automationPrompt, highlightQuery: options.highlightQuery }
     if (options.cards) {
       writeDenSettings({ ...savedSettings, authToken: "fixture-token", activeOrgId: organizationId }, { persistBootstrap: false })
-      options.seed?.(cache)
+      if (options.seed) options.seed(cache)
+      else cache.setQueryData(["den", "automations", organizationId, "list"], { items: [], nextCursor: null })
     }
     await act(async () => root.render(!options.cards ? <Transcript {...props} /> : (
       <QueryClientProvider client={cache}>
@@ -140,11 +142,14 @@ const run: AutomationRun = {
   id: "run_sample", automationId: automation.automation.id, revisionId: automation.revision.id, trigger: "scheduled",
   scheduledFor: scheduleAt, idempotencyKey: "occurrence_sample", status: "succeeded", leaseOwner: null, leaseExpiresAt: null,
   heartbeatAt: null, attemptCount: 1, executionTarget: "desktop",
-  executionThread: { id: "thread_sample", executionLocation: "desktop", workspaceId: "workspace_sample", nativeThreadId: "session_sample", state: "completed" },
+  executionThread: {
+    id: "thread_sample", threadKind: "automation", executionLocation: "desktop", engineKind: "opencode",
+    automationId: automation.automation.id, automationRunId: "run_sample", workspaceId: "workspace_sample", nativeThreadId: "session_sample",
+  },
   providerId: "provider_sample", modelId: "model_sample", modelVariant: null, startedAt: scheduleAt, finishedAt: scheduleAt, error: null,
   resultSummary: "Two messages need a reply.", usage: { inputTokens: null, outputTokens: null, costMicros: null }, createdAt: scheduleAt, updatedAt: scheduleAt,
 }
-function seedRun(cache: QueryClient) {
+function seedRun(cache: AutomationCache) {
   const root = ["den", "automations", organizationId]
   cache.setQueryData([...root, "list"], { items: [{ ...automation, latestRun: run }], nextCursor: null })
   cache.setQueryData([...root, "runs", automation.automation.id], { items: [run], nextCursor: null })
@@ -177,7 +182,7 @@ test("a scheduled prompt stays visible when its run is not known or cards are no
 
 test("a nested creation is pinned once after the reply even when the same result was recorded twice", async () => {
   await withTranscript(creationTurn(nestedCreation, recordedCreation), { cards: true }, async (container) => {
-    const links = [...container.querySelectorAll("button")].filter((button) => button.textContent?.trim() === "Scheduled message")
+    const links = [...container.querySelectorAll("button")].filter((button) => button.matches('[data-automation-schedule-card="scheduled"]'))
     expect(links).toHaveLength(1)
     const [link] = links
     expect(container.textContent).toContain(name)

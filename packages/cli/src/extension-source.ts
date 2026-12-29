@@ -1,0 +1,142 @@
+import { lstatSync, readFileSync, writeFileSync } from "node:fs"
+import { basename, dirname } from "node:path"
+import {
+  EXTENSION_ABI, extensionManifest, extensionDigest, sha256, verifyExtensionRelease,
+  type ExtensionManifest, type ExtensionRelease,
+} from "#extension-schema"
+import { downloadRelease } from "./extension-https.ts"
+import { CliError } from "./io.ts"
+import { isRecord } from "./json.ts"
+import { moduleReader } from "./module-source.ts"
+
+type Runtime = {
+  parseJSON(text: string): unknown
+  checkBackend(release: ExtensionManifest): { digest: string, actions: string[], tools: string[] } | undefined
+  declarations(release: ExtensionManifest): string
+}
+type Compiler = {
+  compileClient(read: ReturnType<typeof moduleReader>, manifest: ExtensionManifest, client: string): Promise<string | { variants: unknown }>
+}
+
+const packaged = import.meta.resolve("#extension-schema") === new URL("./extension-schema.ts", import.meta.url).href
+const directory = new URL(packaged ? "../module-host/runtime/" : "../../module-host/runtime/", import.meta.url)
+const runtime: Runtime = await import(new URL("release.mjs", directory).href)
+
+export function modelBehaviorTypes() {
+  const file = new URL(packaged ? "./model-behavior-api.ts" : "../../types/src/model-behavior-api.ts", import.meta.url)
+  return 'declare module "@openwork/sdk" {\n' + readFileSync(file, "utf8").trimEnd().split("\n")
+    .map(line => line ? "  " + line : "").join("\n") + "\n}\n"
+}
+
+function invalid(message: string): never {
+  throw new CliError("invalid_extension", message)
+}
+
+function parse(text: string) {
+  try {
+    return runtime.parseJSON(text)
+  } catch {
+    invalid("Expected UTF-8 JSON without duplicate keys.")
+  }
+}
+
+async function build(read: ReturnType<typeof moduleReader>, text: string, typesOnly: boolean) {
+  const raw = parse(text)
+  if (!isRecord(raw) || Object.hasOwn(raw, "backend") || Object.hasOwn(raw, "format") || ["variants", "behaviors", "modelRoute", "behaviorPermissions"].some(key => Object.hasOwn(raw, key))) {
+    invalid("Use openwork.json for metadata, the client export for variants and backend.json for an optional reviewed binding.")
+  }
+  const { client, server, ...metadata } = raw
+  const backend = read("backend.json", true)
+  if (server !== undefined) {
+    if (typeof server !== "string" || !server.endsWith(".ts") || client !== undefined || backend !== undefined || typesOnly) {
+      invalid("Use a standalone TypeScript server entry for model behaviors.")
+    }
+    const source = read(server)
+    try {
+      const { compileModelBehaviors } = await import("./model-behavior.ts")
+      const behaviors = compileModelBehaviors(source, server)
+      const scheduled = behaviors.some(plan => plan.persistent)
+      const result = extensionManifest.safeParse({
+        id: metadata.name, requiredPermissions: [], ...metadata, format: 1, permissions: [],
+        behaviorPermissions: metadata.permissions ?? [], behaviors,
+        ...(scheduled ? { variants: [{
+          id: "persistent", behavior: "openai.responses.persistent", model: "gpt-6.3-astra", deadline: "24h",
+        }] } : {}),
+      })
+      if (!result.success) invalid("Check the extension identity, version and model behavior permissions.")
+      return result.data
+    } catch (error) {
+      if (error instanceof CliError) throw error
+      const reason = error instanceof Error ? error.message.slice(0, 380).replace(/[\p{Cc}\p{Cf}]/gu, " ") : "Check the server entry."
+      invalid("Behavior compilation failed. " + reason)
+    }
+  }
+  const result = extensionManifest.safeParse({ ...metadata, format: 1, ...(backend && { backend: parse(backend) }) })
+  if (!result.success || backend === "" || (client !== undefined && (typeof client !== "string" || !client))) {
+    invalid("Check the id, name, version, client, permissions and requiredPermissions in openwork.json and any backend.json.")
+  }
+  const manifest = result.data
+  runtime.checkBackend(manifest)
+  if (!client || typesOnly) return manifest
+  if (packaged) {
+    throw new CliError("checkout_required", "Build TSX in an OpenWork source checkout and review or install the resulting release.json here.")
+  }
+  const compiler: Compiler = await import(new URL("build.mjs", directory).href)
+  try {
+    const code = await compiler.compileClient(read, manifest, client)
+    if (typeof code !== "string") {
+      const result = extensionManifest.safeParse({ ...manifest, variants: code.variants })
+      if (!result.success || manifest.backend || manifest.permissions.length || manifest.requiredPermissions.length) {
+        invalid("Use the supported standalone Persistent variant without backend, resource or member permissions.")
+      }
+      return result.data
+    }
+    return { ...manifest, client: { abi: EXTENSION_ABI, sha256: await sha256(code), code } }
+  } catch (error) {
+    if (error instanceof CliError) throw error
+    const reason = error instanceof Error ? error.message.slice(0, 480).replace(/[\p{Cc}\p{Cf}]/gu, " ") : "Check the client entry."
+    invalid("Client compilation failed. " + reason)
+  }
+}
+
+async function resolveSource(source: string, mode: "build" | "review" | "types") {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(source) && !/^[a-z]:[\\/]/i.test(source)) {
+    if (mode === "build") invalid("Build from a local source directory.")
+    return parse(await downloadRelease(source))
+  }
+  if (source.startsWith("//") || source.startsWith("\\\\")) invalid("Use a local source path or HTTPS.")
+  const info = lstatSync(source)
+  if (info.isDirectory()) {
+    const read = moduleReader(source)
+    const text = read("openwork.json", true)
+    if (text !== undefined) return build(read, text, mode === "types")
+    if (mode !== "build") return parse(read("release.json"))
+  } else if (info.isFile() && mode !== "build") {
+    return parse(moduleReader(dirname(source))(basename(source)))
+  }
+  invalid("Use a local directory with openwork.json or a regular release file.")
+}
+
+export async function loadExtension(source: string, mode: "build" | "review" | "types" = "review") {
+  try {
+    const release = await verifyExtensionRelease(await resolveSource(source, mode))
+    const backend = runtime.checkBackend(release)
+    return { release, backend, digest: await extensionDigest(release) }
+  } catch (error) {
+    if (error instanceof CliError) throw error
+    invalid("Check the extension source, format, integrity, size, backend contract and exact resource permissions.")
+  }
+}
+
+export function clientTypes(release: ExtensionRelease) {
+  if (!release.backend) invalid("A backend descriptor is required to generate a client.")
+  return runtime.declarations(release)
+}
+
+export function saveExtension(path: string, contents: string) {
+  try {
+    writeFileSync(path, contents, { flag: "wx", mode: 0o600 })
+  } catch {
+    throw new CliError("extension_output", "Select a new writable file with --out. Existing files are never overwritten.")
+  }
+}

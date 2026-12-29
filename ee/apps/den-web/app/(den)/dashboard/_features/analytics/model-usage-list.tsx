@@ -4,7 +4,8 @@ import type { TelemetryAnalyticsModels } from "@openwork-ee/telemetry-contracts"
 import { CARD_TITLE_CLASS } from "../../../_components/ui/dashboard-styles";
 import { analyticsSurfaceClass, AnalyticsEmptyState } from "./analytics-layout";
 
-export function ModelUsageList({ models, isLoading }: {
+export function ModelUsageList({ models, isLoading, title = "Sessions by model" }: {
+  title?: string;
   models: TelemetryAnalyticsModels["usage30d"];
   isLoading: boolean;
 }) {
@@ -12,7 +13,7 @@ export function ModelUsageList({ models, isLoading }: {
 
   return (
     <div className={`${analyticsSurfaceClass} p-4`}>
-      <h3 className={CARD_TITLE_CLASS}>Sessions by model</h3>
+      <h3 className={CARD_TITLE_CLASS}>{title}</h3>
       <p className="mt-0.5 text-[12px] text-[var(--dls-text-secondary)]">Distinct sessions, last 30 days</p>
       <div className="mt-4 space-y-3">
         {isLoading ? <p className="text-[12px] text-[var(--dls-text-secondary)]">Loading model usage…</p> : null}

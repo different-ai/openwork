@@ -7,11 +7,16 @@ import type { Root } from "react-dom/client";
 import type { UIMessage } from "ai";
 import type { ComposerDraft, ModelRef } from "../src/app/types";
 import type { OpenworkSessionHistory } from "../src/app/lib/openwork-server";
+import type { PartHost } from "@openwork/ui/modules";
 
+const runtimeQueueMicrotask = globalThis.queueMicrotask;
 GlobalRegistrator.register({ url: "https://web.example/" });
+globalThis.queueMicrotask = runtimeQueueMicrotask;
 const previousAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 const { createRoot } = await import("react-dom/client");
+const { createPartHost, PublicParts } = await import("@openwork/ui/modules");
+const { sessionLayoutPlan } = await import("./session-layout-plan");
 const { MemoryRouter } = await import("react-router");
 const { TooltipProvider } = await import("../src/components/ui/tooltip");
 const { createOpenworkServerClient } = await import("../src/app/lib/openwork-server");
@@ -38,6 +43,7 @@ mock.module("../src/app/lib/opencode-session-native", () => ({
   getNativeSession: async (_: unknown, id: string) => nativeSnapshot(id).session,
   getNativeSessionMessages: async () => [],
 }));
+const { useProviderCredentialHealth } = await import("../src/react-app/domains/connections/provider-auth/credential-health");
 const { SessionSurface } = await import("../src/react-app/domains/session/surface/session-surface");
 const { sessionHistoryCredential, sessionJobsKey, transcriptKey } = await import("../src/react-app/domains/session/sync/session-sync");
 const { sessionHistoryIdentity } = await import("../src/react-app/domains/session/surface/session-history");
@@ -58,16 +64,17 @@ afterEach(async () => {
     host.remove();
     mounted = undefined;
   }
+  useProviderCredentialHealth.setState({ entries: {}, revisions: {}, modelDenials: {} });
   setSystemTime();
   globalThis.fetch = originalFetch;
   useComposerStateStore.setState({ sessions: {}, failedDrafts: {}, pendingMessages: {}, queuedDrafts: {} });
 });
 // React Query reports cache changes on a timer by default, which can fire after act() has returned.
 notifyManager.setScheduler(queueMicrotask);
-afterAll(() => {
+afterAll(async () => {
   notifyManager.setScheduler((notify) => setTimeout(notify, 0));
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previousAct);
-  GlobalRegistrator.unregister();
+  await GlobalRegistrator.unregister();
 });
 
 const draftText = "Retry this message exactly once";
@@ -77,7 +84,9 @@ const sendSelector = 'button[aria-label="Run task"]';
 
 const fixtureModel: ModelRef = { providerID: "fixture", modelID: "fixture" };
 
-async function openSurface(initialModel = fixtureModel, retired: "pending" | "unavailable" = "pending") {
+async function openSurface(
+  initialModel = fixtureModel, retired: "pending" | "unavailable" = "pending", layout?: { host: PartHost; approval?: boolean },
+) {
   globalThis.fetch = async () => Response.json({ pendingChanges: false });
   const sessionId = `ses_retry_surface_${++nextSession}`;
   const baseUrl = "https://fixture.example";
@@ -92,10 +101,15 @@ async function openSurface(initialModel = fixtureModel, retired: "pending" | "un
   const attempts: ComposerDraft[] = [];
   type Sent = { outcome: "sent"; bypassed: boolean };
   const submissions: ReturnType<typeof Promise.withResolvers<Sent>>[] = [];
+  const environment = layout ? { host: layout.host } : null;
+  const respond = mock(noop);
   const render = (archived: boolean, selectedModel = initialModel, shownSession = sessionId) => act(async () => root.render(<MemoryRouter><QueryClientProvider client={queries}>
     <PlatformProvider value={platform}><DenAuthProvider><DesktopConfigProvider><LocalProvider><ShellConfigProvider><TooltipProvider>
     <WorkspaceProvider client={null} workspaceId="workspace_fixture" selectedWorkspaceRoot="/fixture" openworkServerClient={client}>
+      <PublicParts environment={environment}>
       <SessionSurface key={shownSession} client={client} workspaceId="workspace_fixture" workspaceRoot="/fixture" sessionId={shownSession} draftScope="fixture-scope"
+        activePermission={layout?.approval ? { id: "per_fixture", sessionID: shownSession, permission: "read", patterns: ["notes.md"], always: [], metadata: {}, receivedAt: 1, protocol: "v2" } : undefined}
+        respondPermission={respond}
         isControlTarget={false} archived={archived} opencodeBaseUrl={opencodeBaseUrl} openworkToken={openworkToken}
         developerMode={false} modelLabel="Fixture model" modelPickerOpen={false} selectedModel={selectedModel}
         resolveModelAvailability={(model) => model?.providerID !== DEFAULT_MODEL.providerID ? { status: "available" }
@@ -105,6 +119,7 @@ async function openSurface(initialModel = fixtureModel, retired: "pending" | "un
         cloudMcpSubmissionState={IDLE_CLOUD_MCP_SUBMISSION_GATE_STATE} attachmentsEnabled attachmentsDisabledReason={null}
         modelVariantLabel="Default" modelVariant={null} onModelVariantChange={noop} agentLabel="Default" selectedAgent={null}
         listAgents={async () => []} onSelectAgent={noop} listCommands={async () => []} recentFiles={[]} searchFiles={async () => []} />
+      </PublicParts>
     </WorkspaceProvider>
     </TooltipProvider></ShellConfigProvider></LocalProvider></DesktopConfigProvider></DenAuthProvider></PlatformProvider>
   </QueryClientProvider></MemoryRouter>));
@@ -117,6 +132,7 @@ async function openSurface(initialModel = fixtureModel, retired: "pending" | "un
       id: "msg_job_owner", role: "user", parts: [{ type: "text", text: "Review notes" }],
     }] satisfies UIMessage[]);
     queries.setQueryData(jobsKey, [{ id: "job_helper", kind: "subagent", childSessionId: "ses_helper", agent: "general", label: "Review notes", startedAt: 1 }]);
+    await new Promise(resolve => setTimeout(resolve, 0));
   });
   const edit = async (text: string) => { await act(async () => useComposerStateStore.getState().setDraft(sessionId, text)); };
   const click = async (selector: string) => {
@@ -142,11 +158,171 @@ async function openSurface(initialModel = fixtureModel, retired: "pending" | "un
     return { composer: value.sessions[sessionId]?.draft ?? "", failed: Object.values(value.failedDrafts).flat().map((entry) => entry.draft) };
   };
   const owner = sessionHistoryIdentity({ draftScope: "fixture-scope", opencodeBaseUrl, runtimeWorkspaceId: "workspace_fixture", sessionId }).owner;
-  const waitForFirstSend = () => act(async () => markComposerAutoSend(sessionId, { scopeKey: owner, composer: {
+  const waitForFirstSend = (persistent?: ComposerDraft["persistent"]) => act(async () => markComposerAutoSend(sessionId, { scopeKey: owner, persistent, composer: {
     draft: draftText, plainTextOnly: true, attachments: [], mentions: {}, pasteParts: [], revertMessageId: null,
   } }));
-  return { sessionId, waitForFirstSend, host, attempts, edit, click, finish, state, seedFailedTurn, seedRunningJob, render, cachedJobs: () => queries.getQueryData(jobsKey) };
+  return { sessionId, waitForFirstSend, host, attempts, edit, click, finish, state, seedFailedTurn, seedRunningJob, render, respond, cachedJobs: () => queries.getQueryData(jobsKey) };
 }
+
+test("a rejected provider keeps the draft until the user explicitly sends anyway", async () => {
+  const surface = await openSurface();
+  useProviderCredentialHealth.getState().observe("workspace_fixture", fixtureModel.providerID, "rejected", Date.now());
+  await surface.edit(draftText);
+  await surface.click(sendSelector);
+  expect(surface.attempts).toHaveLength(0);
+  expect(surface.state()).toEqual({ composer: draftText, failed: [] });
+  expect(surface.host.querySelector('[data-testid="session-error-gateway-connect"]')).toBeTruthy();
+  expect(surface.host.querySelector(retrySelector)?.getAttribute("aria-label")).toBe("Send anyway");
+  await surface.click(retrySelector);
+  expect(surface.attempts.map(item => item.text)).toEqual([draftText]);
+  await surface.finish(true);
+});
+
+test("reconnecting allows the preserved draft to send normally", async () => {
+  const surface = await openSurface();
+  const health = useProviderCredentialHealth.getState();
+  health.observe("workspace_fixture", fixtureModel.providerID, "rejected", Date.now());
+  await surface.edit(draftText);
+  await surface.click(sendSelector);
+  expect(surface.attempts).toHaveLength(0);
+  health.changed("workspace_fixture", fixtureModel.providerID);
+  await surface.click(sendSelector);
+  expect(surface.attempts.map(item => item.text)).toEqual([draftText]);
+  await surface.finish(true);
+});
+
+test("a denied model offers Change model and leaves other models on that provider usable", async () => {
+  const surface = await openSurface();
+  useProviderCredentialHealth.getState().denyModel("workspace_fixture", fixtureModel.providerID, fixtureModel.modelID, Date.now());
+  await surface.edit(draftText);
+  await surface.click(sendSelector);
+  expect(surface.attempts).toHaveLength(0);
+  expect(surface.host.querySelector('[data-testid="session-error-card"]')?.textContent).toContain("Change model");
+  expect(surface.state().composer).toBe(draftText);
+  await act(async () => useSessionModelStore.getState().setModel(surface.sessionId, { ...fixtureModel, modelID: "other" }));
+  await surface.click(sendSelector);
+  expect(surface.attempts.map(item => item.text)).toEqual([draftText]);
+  await surface.finish(true);
+});
+
+test("an interrupted task warns before resuming and preserves the continuation", async () => {
+  const surface = await openSurface();
+  await surface.seedFailedTurn();
+  useProviderCredentialHealth.getState().observe("workspace_fixture", fixtureModel.providerID, "rejected", Date.now());
+  await surface.click('[data-testid="session-error-resume"]');
+  expect(surface.attempts).toHaveLength(0);
+  await surface.click(retrySelector);
+  expect(surface.attempts.map(item => item.text)).toEqual([interruptedTaskRecoveryPrompt]);
+  await surface.finish(true);
+});
+
+test("a held first message can be sent once without replacing a newer draft", async () => {
+  const surface = await openSurface();
+  useProviderCredentialHealth.getState().observe("workspace_fixture", fixtureModel.providerID, "rejected", Date.now());
+  await surface.edit(otherText);
+  await surface.waitForFirstSend();
+  await surface.render(false);
+  expect(surface.attempts).toHaveLength(0);
+  expect(surface.state()).toEqual({ composer: otherText, failed: [draftText] });
+  await surface.click(retrySelector);
+  expect(surface.attempts.map(item => item.text)).toEqual([draftText]);
+  await surface.finish(true);
+  expect(surface.state()).toEqual({ composer: otherText, failed: [] });
+});
+
+test("Send anyway does not confirm a newer rejection", async () => {
+  const surface = await openSurface();
+  const health = useProviderCredentialHealth.getState();
+  health.observe("workspace_fixture", fixtureModel.providerID, "rejected", Date.now());
+  await surface.edit(draftText);
+  await surface.click(sendSelector);
+  setSystemTime(new Date(Date.now() + 1_000));
+  health.observe("workspace_fixture", fixtureModel.providerID, "rejected", Date.now());
+  await surface.click(retrySelector);
+  expect(surface.attempts).toHaveLength(0);
+  expect(surface.state().composer).toBe(draftText);
+  await surface.click(retrySelector);
+  expect(surface.attempts.map(item => item.text)).toEqual([draftText]);
+  await surface.finish(true);
+});
+
+test("gateway credentials stay on their own recovery path", async () => {
+  const surface = await openSurface({ ...fixtureModel, providerID: "ipr_fixture" });
+  useProviderCredentialHealth.getState().observe("workspace_fixture", "ipr_fixture", "rejected", Date.now());
+  await surface.edit(draftText);
+  await surface.click(sendSelector);
+  expect(surface.attempts.map(item => item.text)).toEqual([draftText]);
+  await surface.finish(true);
+});
+
+test("session layout can move and restore the live composer without losing the draft or disconnecting transcript scroll", async () => {
+  const host = createPartHost();
+  const surface = await openSurface(fixtureModel, "pending", { host });
+  const viewport = () => surface.host.querySelector<HTMLDivElement>("[data-thread-scroll]");
+  const initial = viewport();
+  const shell = surface.host.querySelector("[data-session-surface-id]");
+  await surface.edit(draftText);
+  const editor = surface.host.querySelector("[data-composer-editor]");
+  expect(editor).toBeTruthy();
+  const plan = sessionLayoutPlan({ session: { layout: {
+    render: ({ slots, pane, readOnly }) => (
+      <section data-layout={pane} data-read-only={readOnly}>
+        <div data-input>{slots.composer}</div>
+        <div data-history>{slots.transcript}</div>
+      </section>
+    ),
+  } } });
+  await act(async () => host.commit(plan, true));
+  expect(host.deferred("session.layout")).toBe(true);
+  expect(surface.host.querySelector("[data-composer-editor]")).toBe(editor);
+  expect(viewport()).toBe(initial);
+  await act(async () => host.commit(plan));
+  expect(host.deferred("session.layout")).toBe(false);
+  expect(host.errors("session.layout")).toBe(0);
+  expect(surface.host.querySelector("[data-session-surface-id]")).toBe(shell);
+  expect(surface.host.querySelector('[data-layout="primary"][data-read-only="false"] [data-input] [data-composer-editor]')).toBeTruthy();
+  expect(surface.host.querySelector("[data-history] [data-thread-scroll]")).toBe(viewport());
+  expect(viewport()?.style.overflowAnchor).toBe("none");
+  expect(initial?.isConnected).toBe(false);
+  expect(surface.state().composer).toBe(draftText);
+  const { useSessionFindStore } = await import("../src/react-app/domains/session/surface/find-store");
+  const focusNonce = useSessionFindStore.getState().focusNonce;
+  const mac = /Mac/i.test(navigator.platform);
+  await act(async () => {
+    viewport()?.focus();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: !mac, metaKey: mac }));
+  });
+  expect(useSessionFindStore.getState().sessionId).toBe(surface.sessionId);
+  expect(useSessionFindStore.getState().focusNonce).toBe(focusNonce + 1);
+  await act(async () => useSessionFindStore.getState().closeFind());
+  await act(async () => host.commit(new Map()));
+  expect(surface.host.querySelector("[data-layout]")).toBeNull();
+  expect(viewport()?.style.overflowAnchor).toBe("none");
+  expect(surface.state().composer).toBe(draftText);
+  await surface.click(sendSelector);
+  await surface.finish(true);
+  expect(surface.attempts.map(item => item.text)).toEqual([draftText]);
+});
+
+test("a session layout that omits the composer falls back to one actionable native approval", async () => {
+  const host = createPartHost();
+  const surface = await openSurface(fixtureModel, "pending", { host, approval: true });
+  const plan = sessionLayoutPlan({ session: { layout: {
+    render: ({ slots }) => <div data-incomplete>{slots.transcript}</div>,
+  } } });
+  await act(async () => host.commit(plan));
+  expect(host.errors("session.layout")).toBe(1);
+  expect(surface.host.querySelector("[data-incomplete]")).toBeNull();
+  const requests = surface.host.querySelectorAll('[data-composer-interaction="permission"]');
+  expect(requests).toHaveLength(1);
+  const deny = [...requests[0].querySelectorAll("button")].find(button => button.textContent === "Deny");
+  if (!deny) throw new Error("Missing native denial");
+  await act(async () => deny.click());
+  expect(surface.respond).toHaveBeenCalledTimes(1);
+  expect(surface.attempts).toHaveLength(0);
+  await act(async () => host.commit(new Map()));
+  expect(host.errors("session.layout")).toBe(0);
+});
 
 test("archiving hides the transcript's background-agent banner without clearing cached jobs", async () => {
   const surface = await openSurface();
@@ -175,6 +351,36 @@ for (const newerDraft of [false, true]) for (const retrySucceeds of [false, true
     expect(surface.attempts).toHaveLength(2);
     expect(surface.state()).toEqual({ composer: newerDraft ? otherText : retrySucceeds ? "" : draftText,
       failed: newerDraft && !retrySucceeds ? [draftText] : [] });
+  });
+}
+
+for (const change of ["none", "newer draft", "revoked", "model", "provider"] as const) {
+  test(`Retry sending preserves Persistent and checks the original route and approval (change: ${change})`, async () => {
+    const surface = await openSurface();
+    let approved = true;
+    const persistent = { ...fixtureModel, current: () => approved, pin: "research:1:" + "f".repeat(64), variant: "ow_persist_" + "e".repeat(24) };
+    await surface.waitForFirstSend(persistent);
+    await surface.render(false);
+    expect(surface.attempts[0]?.persistent).toBe(persistent);
+    if (change === "newer draft") await surface.edit(otherText);
+    await surface.finish(false, new Error("Could not load models."));
+    expect(surface.attempts).toHaveLength(1);
+    expect(surface.host.querySelector(retrySelector)?.getAttribute("aria-label")).toBe("Retry with Persistent");
+    if (change === "revoked") approved = false;
+    if (change === "model" || change === "provider") {
+      await surface.render(false, { ...fixtureModel, [change === "model" ? "modelID" : "providerID"]: "other" });
+    }
+    await surface.click(retrySelector);
+    if (change === "none" || change === "newer draft") {
+      expect(surface.attempts[1]?.persistent).toBe(persistent);
+      expect(surface.attempts[1]?.text).toBe(draftText);
+      await surface.finish(true);
+      expect(surface.state()).toEqual({ composer: change === "newer draft" ? otherText : "", failed: [] });
+    } else {
+      expect(surface.attempts).toHaveLength(1);
+      expect([surface.state().composer, ...surface.state().failed].filter(Boolean)).toEqual([draftText]);
+      expect(surface.host.querySelector('[data-testid="session-error-card"]')?.textContent).toContain("Choose another effort");
+    }
   });
 }
 

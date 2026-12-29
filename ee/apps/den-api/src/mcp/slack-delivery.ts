@@ -18,7 +18,7 @@ export function slackDeliveryHint(tool: string, tools: readonly string[]): strin
       return `Use target me for self-notifications. ${member} Ask before changing sender. Keep bot-only instructions in force.`
     }
     case "slack_send_message":
-      return "Posts as the member. Confirm the intended sender and recipient and verify the message receipt. For self-notifications look for slack_send_as_bot."
+      return "Posts as the member. In Automations, write compact Markdown tables with outer pipes and no code fences. OpenWork aligns them in a single post. Confirm the intended sender and recipient and verify the message receipt. For self-notifications look for slack_send_as_bot."
     case "slack_send_message_draft":
       return "Draft only. Tell the member that nothing was sent."
     case "slack_upload_files":
