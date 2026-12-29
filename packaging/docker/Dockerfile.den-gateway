@@ -55,6 +55,7 @@ COPY packages/artifacts /app/packages/artifacts
 COPY packages/remote-desktop /app/packages/remote-desktop
 COPY packages/computers /app/packages/computers
 COPY packages/managed-deployments /app/packages/managed-deployments
+COPY packages/module-host/source/release.mjs /app/packages/module-host/source/release.mjs
 COPY packages/free-auto /app/packages/free-auto
 COPY packages/ui /app/packages/ui
 COPY packages/install-config /app/packages/install-config
