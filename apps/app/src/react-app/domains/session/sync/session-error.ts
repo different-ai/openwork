@@ -13,7 +13,7 @@ import { GATEWAY_USAGE_LIMIT_ERROR_CODE, GATEWAY_USAGE_LIMIT_MESSAGE } from "@op
 import { safeStringify } from "../../../../app/utils";
 import { normalizeErrorText } from "../../../../lib/error-text";
 
-export type OpencodeSessionErrorKind = "aborted" | "provider-timeout" | "provider-incomplete" | "provider-unavailable" | "provider-access-denied" | "provider-credentials" | "rate-limited" | "gateway-usage-limit" | "provider-payment-required" | "provider-budget-exceeded" | "conversation-too-long" | "output-invalid" | "output-limit" | "attachment-unsupported" | "network-unavailable" | "provider-unreachable" | "provider-connection-dropped" | "model-unavailable" | "workspace-unavailable" | "free-model-limit" | "disk-full" | "database-error" | "gateway-auth-required" | "sandbox-trial-ended" | "gateway-provider-authentication-failed" | "gateway-provider-permission-denied" | "gateway-selection-required" | "session-group-assignment" | "config-invalid" | "generic";
+export type OpencodeSessionErrorKind = "aborted" | "provider-timeout" | "provider-incomplete" | "provider-unavailable" | "provider-access-denied" | "provider-credentials" | "rate-limited" | "gateway-usage-limit" | "provider-request-rejected" | "provider-request-too-large" | "provider-payment-required" | "provider-budget-exceeded" | "conversation-too-long" | "output-invalid" | "output-limit" | "attachment-unsupported" | "network-unavailable" | "provider-unreachable" | "provider-connection-dropped" | "model-unavailable" | "workspace-unavailable" | "free-model-limit" | "disk-full" | "database-error" | "gateway-auth-required" | "sandbox-trial-ended" | "gateway-provider-authentication-failed" | "gateway-provider-permission-denied" | "gateway-selection-required" | "session-group-assignment" | "config-invalid" | "generic";
 
 export function sessionErrorAnalyticsProperties(
   kind: OpencodeSessionErrorKind,
@@ -28,6 +28,7 @@ export function sessionErrorAnalyticsProperties(
 
 const reasonsByKind = {
   aborted: "interrupted", "provider-timeout": "provider_timeout", "provider-incomplete": "provider_incomplete",
+  "provider-request-rejected": "request_rejected", "provider-request-too-large": "request_rejected",
   "provider-payment-required": "provider_payment_required",
   "provider-unavailable": "provider_unavailable", "provider-access-denied": "provider_access_denied",
   "provider-credentials": "provider_credentials", "rate-limited": "rate_limited", "gateway-usage-limit": "gateway_usage_limit", "provider-budget-exceeded": "provider_budget_exceeded",
@@ -155,6 +156,36 @@ function errorBody(value: string | null): unknown {
   try { return JSON.parse(value.slice(start)); } catch { return null; }
 }
 
+function requestIssue(body: unknown) {
+  const nested = recordValue(body, "error");
+  const param = recordValue(nested, "param") ?? recordValue(body, "param");
+  const message = typeof nested === "string" ? nested : recordValue(nested, "message") ?? recordValue(body, "message");
+  if (typeof message === "string" && /\bdoes not support tools[.!]?$/i.test(message.trim())) return "tools";
+  if (typeof param !== "string") return null;
+  switch (param.split(/[.\[]/, 1)[0]) {
+    case "tool_choice":
+    case "parallel_tool_calls":
+    case "tools": return "tools";
+    case "max_completion_tokens":
+    case "max_output_tokens":
+    case "max_tokens": return "output_limit";
+    case "response_format": return "response_format";
+    case "temperature":
+    case "top_p": return "sampling";
+    default: return null;
+  }
+}
+
+function requestAdvice(body: unknown): string {
+  switch (requestIssue(body)) {
+    case "tools": return "The provider rejected the tool settings for this chat. Choose a model that supports tools.";
+    case "output_limit": return "The provider rejected the reply length setting. Choose a model with a larger output limit.";
+    case "response_format": return "The provider rejected the requested response format. Choose a model that supports it.";
+    case "sampling": return "The provider rejected the sampling settings. Check the model configuration or choose another model.";
+    default: return "Edit your message or choose a model that supports the tools and files in this chat.";
+  }
+}
+
 function runErrorResponsible(reason: ManagedReason, code: NormalizedCode | null, routeProvider: string | null | undefined): Responsible {
   if (["gateway_usage_limit", "gateway_failure", "gateway_auth_required", "sandbox_trial_ended", "gateway_selection_required", "auto_access_wall", "free_model_limit",
     "gateway_provider_authentication_failed", "gateway_provider_permission_denied", "session_group_assignment"].includes(reason)) return "openwork";
@@ -206,7 +237,8 @@ export function taskRunErrorAnalytics(error: unknown, presentation: OpencodeSess
     : status === 413 && (!error_code || error_code === "rate_limit_exceeded") ? ["request_rejected", "http_status"]
     : status === 429 && presentation.kind === "rate-limited" && dailyQuota(body) && (!error_code || error_code === "rate_limit_exceeded") ? ["allowance_exhausted", "http_status_and_message"]
     : error_code ? [normalizedCodes[error_code], "error_code"]
-    : presentation.kind === "provider-payment-required" ? [reasonsByKind[presentation.kind], "http_status"]
+    : presentation.kind === "provider-request-rejected" && typeReason ? [typeReason, "provider_error_type"]
+    : presentation.kind === "provider-request-rejected" || presentation.kind === "provider-payment-required" ? [reasonsByKind[presentation.kind], "http_status"]
     : status === 504 && presentation.kind === "provider-unavailable" ? ["provider_timeout", "http_status"]
     : presentation.kind !== "generic" ? [reasonsByKind[presentation.kind], "error_kind"]
     : typeReason ? [typeReason, "provider_error_type"]
@@ -218,6 +250,7 @@ export function taskRunErrorAnalytics(error: unknown, presentation: OpencodeSess
   const requestId = fields.requestId ?? safeRequestId(recordValue(nested, "request_id"));
   return {
     ...sessionErrorAnalyticsProperties(presentation.kind, model), reason, reason_source, responsible, error_code, provider_error_type,
+    request_issue: reason !== "request_rejected" ? null : status === 413 ? "request_size" : requestIssue(body),
     http_status: Number.isInteger(status) && status >= 100 && status <= 599 ? status : null,
     gateway_request_id: requestId && /^[0-9a-f]{32}$/i.test(requestId) ? requestId : null,
   };
@@ -293,6 +326,7 @@ function sessionErrorKind(
   if (searchable.includes("gateway_selection_required")) return "gateway-selection-required";
   if (searchable.includes("openwork:desktop") && /\bECONNREFUSED\b/.test(searchable)
     && /127\.0\.0\.1|localhost|\[::1\]/.test(searchable)) return "workspace-unavailable";
+  if (name === "APIError" && status === 413) return "provider-request-too-large";
   if (name === "APIError" && status === 402) return "provider-payment-required";
   if (name === "APIError" && status === 403) return "provider-access-denied";
   if (/\b(?:ENOSPC|EDQUOT|SQLITE_FULL)\b|no space left on device|database or disk is full|disk quota exceeded/i.test(searchable)) {
@@ -316,6 +350,7 @@ function sessionErrorKind(
   if (/^Model unavailable:/i.test(message ?? "")) return "model-unavailable";
   const httpStatus = Number(/Provider request failed with HTTP (\d{3})\b/i.exec(message ?? "")?.[1] ?? NaN);
   if (Number.isFinite(httpStatus)) {
+    if (status === null && httpStatus === 413) return "provider-request-too-large";
     if (httpStatus === 429) return "rate-limited";
     if (httpStatus === 401) return "provider-credentials";
     if (httpStatus === 402) return "provider-payment-required";
@@ -347,6 +382,12 @@ function sessionErrorKind(
   if (responseBody?.includes("FreeUsageLimitError") || message?.includes("FreeUsageLimitError")) {
     return "free-model-limit";
   }
+  if ((name === "APIError" && status === 400) || (status === null && httpStatus === 400)) {
+    const body = errorBody(responseBody) ?? errorBody(message);
+    const providerCode = recordValue(recordValue(body, "error"), "code") ?? recordValue(body, "code") ?? code;
+    if (providerCode === "context_length_exceeded") return "provider-request-too-large";
+    return "provider-request-rejected";
+  }
   if (name === "APIError" && (status === 429 || /^(?:too many requests|rate limit(?:ed| exceeded)?)[.!]?$/i.test(message ?? ""))) return "rate-limited";
   if (name === "APIError" && ((status !== null && status >= 500 && status < 600)
     || /^(?:internal server error|bad gateway|service unavailable|provider is overloaded)[.!]?$/i.test(message ?? ""))) return "provider-unavailable";
@@ -366,6 +407,8 @@ function errorTitle(kind: OpencodeSessionErrorKind, fallback: string) {
   if (kind === "workspace-unavailable") return "Can’t reach this workspace";
   if (kind === "provider-credentials") return "Check your model connection";
   if (kind === "rate-limited") return "This model is receiving too many requests";
+  if (kind === "provider-request-rejected") return "The provider rejected this request";
+  if (kind === "provider-request-too-large") return "This request is too large for the model";
   if (kind === "provider-payment-required") return "Your model provider requires payment";
   if (kind === "provider-budget-exceeded") return "Your model provider’s spending budget has been reached";
   if (kind === "gateway-usage-limit") return "You’ve reached your AI Gateway usage limit";
@@ -407,6 +450,7 @@ function errorDescription(kind: OpencodeSessionErrorKind, gatewayAuth: GatewayAu
   if (kind === "workspace-unavailable") return "Check the connection, then try again.";
   if (kind === "provider-credentials") return "Update your connection in model settings.";
   if (kind === "rate-limited") return "Wait a moment, then try again or choose another model.";
+  if (kind === "provider-request-too-large") return "The limit can include chat history, tools and files. Start a shorter chat, remove large files or choose another model.";
   if (kind === "provider-payment-required") return "Check your credits or billing with this provider, or choose a model from another provider.";
   if (kind === "provider-budget-exceeded") return "Check your usage or choose a model from another provider. Contact your admin if you need more budget.";
   if (kind === "gateway-usage-limit") return "Wait for your limit to reset, or ask your admin for more.";
@@ -512,7 +556,8 @@ export function sessionErrorRemediationFirst(kind: OpencodeSessionErrorKind): bo
 }
 
 function allowsRecoveryPrompt(kind: OpencodeSessionErrorKind, wall?: AutoAccessWall): boolean {
-  return kind !== "session-group-assignment" && kind !== "provider-budget-exceeded" && (!wall || canRetryAutoAccessWall(wall));
+  return kind !== "provider-request-rejected" && kind !== "provider-request-too-large"
+    && kind !== "session-group-assignment" && kind !== "provider-budget-exceeded" && (!wall || canRetryAutoAccessWall(wall));
 }
 
 export function latestSessionErrorMessage(messages: readonly UIMessage[]): UIMessage | undefined {
@@ -546,6 +591,8 @@ export function sessionErrorAction({ kind, gatewayAuthorization }: OpencodeSessi
     case "model-unavailable":
     case "rate-limited":
     case "gateway-usage-limit":
+    case "provider-request-rejected":
+    case "provider-request-too-large":
     case "provider-payment-required":
     case "provider-budget-exceeded":
     case "gateway-provider-authentication-failed":
@@ -745,6 +792,7 @@ export function presentOpencodeSessionError(
     kind,
     title: tooLarge ? "This request is too large for the model" : dailyLimit ? "This model’s daily limit has been reached" : openworkModelsLimit ? "Your workspace used its OpenWork Models allowance" : unexpected ? UNEXPECTED_STOP_TITLE : credentialCopy?.title ?? errorTitle(kind, fallbackTitle),
     description: gatewayProviderAuth?.message ?? gatewayAuth?.message ?? (authorization ? "Select Connect to sign in, then retry." : credentialCopy?.description)
+      ?? (kind === "provider-request-rejected" ? requestAdvice(errorBody(fields.responseBody) ?? errorBody(fields.message)) : null)
       ?? (tooLarge ? "Try a shorter message, remove large attachments or choose another model." : null)
       ?? (dailyLimit ? "Choose another model or wait for the daily limit to reset." : null)
       ?? (gatewayUsageLimit?.providerLimit ? "Your limit for this provider is used up. Choose a model from another provider, or wait for it to reset." : null)

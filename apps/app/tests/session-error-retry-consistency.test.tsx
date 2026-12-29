@@ -107,6 +107,8 @@ const fixtures = {
   "aborted": [named("MessageAbortedError"), "status"],
   "provider-timeout": [named("TimeoutError"), "status"],
   "provider-incomplete": ["stream idle timeout", "status"],
+  "provider-request-rejected": [apiError(400), "alert", "Change model"],
+  "provider-request-too-large": [apiError(413), "alert", "Change model"],
   "provider-payment-required": [apiError(402), "alert", "Change model"],
   "provider-unavailable": [apiError(503), "alert", "Change model"],
   "provider-access-denied": [apiError(403), "alert", "Change model"],
@@ -142,7 +144,8 @@ for (const [kind, fixture] of Object.entries(fixtures)) {
     const [error, role, action] = fixture;
     const display = kind === "provider-budget-exceeded" ? classifyManagedBudget(error) : presentOpencodeSessionError(error);
     expect(display.kind).toBe(kind);
-    const resendOnly = kind === "session-group-assignment" || kind === "provider-budget-exceeded";
+    const resendOnly = kind === "provider-request-rejected" || kind === "provider-request-too-large"
+      || kind === "session-group-assignment" || kind === "provider-budget-exceeded";
     expect(display.recoveryPrompt).toBe(resendOnly ? null : interruptedTaskRecoveryPrompt);
     const resumed: string[] = [];
     const container = await render(transcript([createSessionErrorUIMessage("turn", display)], { onResume: (prompt) => resumed.push(prompt) }));
@@ -162,6 +165,23 @@ for (const [kind, fixture] of Object.entries(fixtures)) {
     expect(resumed).toEqual(resendOnly ? [] : [interruptedTaskRecoveryPrompt]);
   });
 }
+
+test("native and wrapped request failures explain how to change the next send", async () => {
+  const { mapV2SessionError } = await import("../src/app/lib/opencode-v2-adapter");
+  for (const status of [400, 413]) {
+    for (const error of [new Error(`Provider request failed with HTTP ${status}: private detail`),
+      mapV2SessionError({ response: { status }, message: "private detail" })]) {
+      const display = presentOpencodeSessionError(error);
+      expect(display.kind).toBe(status === 413 ? "provider-request-too-large" : "provider-request-rejected");
+      expect(display.description).toContain(status === 413 ? "chat history" : "Edit");
+      const container = await render(transcript([createSessionErrorUIMessage("turn", display)]));
+      expect(container.textContent).not.toContain("private detail");
+      expect(container.textContent).toContain("Change model");
+      expect(container.querySelector(selector)).toBeNull();
+    }
+    expect(presentOpencodeSessionError({ status, message: "Workspace operation" }).kind).toBe("generic");
+  }
+});
 
 test("wrapped and native payment failures offer a model switch without exposing provider text", async () => {
   const { mapV2SessionError } = await import("../src/app/lib/opencode-v2-adapter");
