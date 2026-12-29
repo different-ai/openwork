@@ -53,12 +53,12 @@ export function resolveOpenWorkConnectStateSummary(
 
 export type OpenWorkConnectStatus = {
   state: "checking" | "ready" | "needs_attention";
-  label: "Checking" | "Ready" | "Needs attention";
+  label: string;
   description: string;
 };
 
 export function openWorkConnectAttentionTitle(description: string): string {
-  return `One possible issue: ${description}`;
+  return t("connections.one_possible_issue", { description });
 }
 
 export function resolveOpenWorkConnectStatus(
@@ -70,33 +70,33 @@ export function resolveOpenWorkConnectStatus(
   if (!maintenance || maintenance.status === "idle") {
     return {
       state: "ready",
-      label: "Ready",
-      description: "Signed in to OpenWork Cloud. Connected service tools will be checked when a workspace is active.",
+      label: t("connect.row_chip_ready"),
+      description: t("connections.signed_in_to_openwork_cloud_connected_service"),
     };
   }
 
   if (maintenance.status === "ready") {
     return {
       state: "ready",
-      label: "Ready",
-      description: "Connected service tools are available.",
+      label: t("connect.row_chip_ready"),
+      description: t("connections.connected_service_tools_are_available"),
     };
   }
 
   if (maintenance.status === "failed" || maintenance.status === "skipped") {
     return {
       state: "needs_attention",
-      label: "Needs attention",
+      label: t("connections.needs_attention"),
       description: maintenance.issue?.message
-        ?? "OpenWork Connect could not verify connected service tools. Run diagnostics for details.",
+        ?? t("connections.openwork_connect_could_not_verify_connected"),
     };
   }
 
   return {
     state: "checking",
-    label: "Checking",
+    label: t("settings.checking"),
     description: maintenance.status === "retrying"
-      ? `Restoring connected service tools (${maintenance.attempt}/${maintenance.maxAttempts}).`
-      : "Checking connected service tools in the background.",
+      ? t("connections.restoring_connected_service_tools", { attempt: maintenance.attempt, max_attempts: maintenance.maxAttempts })
+      : t("connections.checking_connected_service_tools_in_the"),
   };
 }

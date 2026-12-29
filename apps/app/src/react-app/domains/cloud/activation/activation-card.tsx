@@ -13,6 +13,7 @@ import { usePlatform } from "../../../kernel/platform";
 import { useOrgFeature } from "../use-org-feature";
 import { activationCardModel, type ActivationRow, type ActivationRowAction } from "./activation-model";
 import { useActivation } from "./use-activation";
+import { t } from "@/i18n";
 
 export function ActivationCard({ onOpenExtensions, onOpenArtifacts, onOpenAutomations }: {
   onOpenExtensions: () => void;
@@ -40,7 +41,7 @@ export function ActivationCard({ onOpenExtensions, onOpenArtifacts, onOpenAutoma
     else onOpenExtensions();
   };
 
-  const label = model.presentation === "next" && model.next ? `Get set up, next: ${model.next}` : `Get set up, ${model.done} of ${model.total}`;
+  const label = model.presentation === "next" && model.next ? t("cloud.get_set_up_next", { next: model.next }) : t("cloud.get_set_up_of", { done: model.done, total: model.total });
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
@@ -54,30 +55,30 @@ export function ActivationCard({ onOpenExtensions, onOpenArtifacts, onOpenAutoma
         {model.presentation === "full" ? (
           <>
             <span className="flex items-center gap-2 text-[13px] font-medium leading-4">
-              <span className="flex-1 truncate">Get set up</span>
-              <span className="text-xs font-normal tabular-nums text-muted-foreground">{model.done} of {model.total}</span>
+              <span className="flex-1 truncate">{t("cloud.get_set_up")}</span>
+              <span className="text-xs font-normal tabular-nums text-muted-foreground">{t("cloud.of", { done: model.done, total: model.total })}</span>
             </span>
-            <ProgressPrimitive.Root value={model.done} max={model.total} aria-label="Setup progress">
+            <ProgressPrimitive.Root value={model.done} max={model.total} aria-label={t("cloud.setup_progress")}>
               <ProgressTrack className="h-1 bg-sidebar-border">
                 <ProgressIndicator className="rounded-full" />
               </ProgressTrack>
             </ProgressPrimitive.Root>
-            {!onboardingImprovement && model.next ? <span className="truncate text-xs leading-4 text-muted-foreground">Next: {model.next}</span> : null}
+            {!onboardingImprovement && model.next ? <span className="truncate text-xs leading-4 text-muted-foreground">{t("cloud.next", { next: model.next })}</span> : null}
           </>
         ) : (
-          <span className="truncate text-xs leading-4 text-muted-foreground">Next: {model.next}</span>
+          <span className="truncate text-xs leading-4 text-muted-foreground">{t("cloud.next", { next: model.next ?? "" })}</span>
         )}
       </PopoverTrigger>
       <PopoverContent side="right" align="end" sideOffset={8} collisionPadding={12} className="w-80 gap-0 rounded-2xl p-1.5" data-testid="activation-popover">
         <div className="flex items-center gap-2 px-2 pb-1.5 pt-1">
-          <PopoverTitle className="flex-1 text-sm font-semibold">Get set up</PopoverTitle>
-          <span className="text-xs tabular-nums text-muted-foreground">{model.done} of {model.total}</span>
+          <PopoverTitle className="flex-1 text-sm font-semibold">{t("cloud.get_set_up")}</PopoverTitle>
+          <span className="text-xs tabular-nums text-muted-foreground">{t("cloud.of", { done: model.done, total: model.total })}</span>
           <DropdownMenu>
-            <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Setup options" />}>
+            <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={t("cloud.setup_options")} />}>
               <MoreHorizontal className="size-4" />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onClick={() => { setOpen(false); hide(); }}>Hide setup</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => { setOpen(false); hide(); }}>{t("plugins.hide_setup")}</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -85,10 +86,10 @@ export function ActivationCard({ onOpenExtensions, onOpenArtifacts, onOpenAutoma
           {model.rows.map((row) => <ActivationStepRow key={row.id} row={row} onAction={act} />)}
         </ol>
         {onboardingImprovement && (onOpenArtifacts || onOpenAutomations) ? (
-          <div aria-label="Optional destinations" role="group" className="flex flex-wrap items-center gap-x-1 border-t border-border px-2 pt-1">
-            <span className="mr-1 text-xs text-muted-foreground">Optional</span>
-            {onOpenArtifacts ? <Button variant="ghost" size="xs" onClick={() => openDestination(onOpenArtifacts)}>Artifacts</Button> : null}
-            {onOpenAutomations ? <Button variant="ghost" size="xs" onClick={() => openDestination(onOpenAutomations)}>Automations</Button> : null}
+          <div aria-label={t("cloud.optional_destinations")} role="group" className="flex flex-wrap items-center gap-x-1 border-t border-border px-2 pt-1">
+            <span className="mr-1 text-xs text-muted-foreground">{t("cloud.optional")}</span>
+            {onOpenArtifacts ? <Button variant="ghost" size="xs" onClick={() => openDestination(onOpenArtifacts)}>{t("extensions.filter_apps")}</Button> : null}
+            {onOpenAutomations ? <Button variant="ghost" size="xs" onClick={() => openDestination(onOpenAutomations)}>{t("common.automations")}</Button> : null}
           </div>
         ) : null}
       </PopoverContent>
@@ -105,11 +106,11 @@ function ActivationStepRow({ row, onAction }: { row: ActivationRow; onAction: (a
       className="flex min-h-11 items-center gap-2.5 border-t border-border px-2 py-1.5 first:border-t-0"
     >
       {row.state === "done" ? (
-        <span className="grid size-4 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground" aria-label="Done"><Check className="size-3" strokeWidth={2.5} /></span>
+        <span className="grid size-4 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground" aria-label={t("mcp.auth.done")}><Check className="size-3" strokeWidth={2.5} /></span>
       ) : row.state === "locked" ? (
-        <Lock className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} aria-label="Locked" />
+        <Lock className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} aria-label={t("common.locked")} />
       ) : (
-        <span className="size-4 shrink-0 rounded-full border-[1.5px] border-muted-foreground/60" aria-label="Not done" />
+        <span className="size-4 shrink-0 rounded-full border-[1.5px] border-muted-foreground/60" aria-label={t("cloud.not_done")} />
       )}
       <div className="min-w-0 flex-1">
         <p className={cn("truncate text-[13px] leading-[18px]", row.state === "done" ? "text-muted-foreground" : "font-medium text-foreground")}>{row.title}</p>

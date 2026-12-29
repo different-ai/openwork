@@ -42,7 +42,7 @@ export function SidebarToggle({ surface }: { surface: "sidebar" | "main" }) {
       className="size-8! rounded-lg text-muted-foreground transition-colors hover:bg-muted titlebar-no-drag"
       aria-expanded={isMobile ? openMobile : open}
       aria-keyshortcuts={isMacPlatform() ? "Meta+B" : "Control+B"}
-      title={`Toggle sidebar (${isMacPlatform() ? "⌘B" : "Ctrl+B"})`}
+      title={(isMacPlatform() ? t("session.toggle_sidebar_b") : t("session.toggle_sidebar_ctrl_b"))}
       onClick={() => {
         if (isMobile) return;
         requestAnimationFrame(() => {
@@ -66,7 +66,7 @@ export function SidebarTitlebar({ history }: { history?: HistoryControls }) {
 export function HistoryArrows({ history }: { history?: HistoryControls }) {
   if (!history) return null;
   return (
-        <div className="ml-auto flex shrink-0 gap-0.5 titlebar-no-drag" role="group" aria-label="Navigation history">
+        <div className="ml-auto flex shrink-0 gap-0.5 titlebar-no-drag" role="group" aria-label={t("shell.navigation_history")}>
           <Button variant="ghost" size="icon-sm" className="rounded-lg text-muted-foreground transition-colors hover:bg-muted"
             aria-label={t("common.back")} title={t("common.back")}
             data-conversation-history-control="back" disabled={!history.canGoBack} onClick={() => history.onNavigate("back")}>

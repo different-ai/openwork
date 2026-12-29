@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import { HOSTED_DEFAULT_DEN_BASE_URL, isHostedDenHost, readDenBootstrapConfig, readDenSettings, resolveDenBaseUrls } from "@/app/lib/den";
 import { denSettingsChangedEvent } from "@/app/lib/den-session-events";
 import { readDesktopDistributionInfo } from "@/app/lib/desktop";
+import { t } from "@/i18n";
 
 
 export function formatControlPlaneHost(value: string) {
@@ -26,7 +27,7 @@ export function resolveControlPlaneDisplay({ baseUrl, brandAppName, distribution
   const serviceName = isHosted ? "OpenWork Cloud"
     : brand && brand !== "OpenWork" ? brand
     : enterprise ? "OpenWork Enterprise" : host;
-  const deploymentLabel = isHosted ? "Hosted" : enterprise ? "Enterprise" : "Self-hosted";
+  const deploymentLabel = isHosted ? t("app.hosted") : enterprise ? "Enterprise" : "Self-hosted";
   return { origin, host, isHosted, serviceName, deploymentLabel };
 }
 

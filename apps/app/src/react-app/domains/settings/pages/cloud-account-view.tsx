@@ -115,7 +115,7 @@ export function DenSignedOutPanel({
 
   return (
     <SettingsSection>
-      {teamReturnPath ? <p className="text-pretty text-muted-foreground">Sign in to add a provider for your organization. You’ll return here before entering an API key.</p> : <SettingsSectionHeader>
+      {teamReturnPath ? <p className="text-pretty text-muted-foreground">{t("settings.sign_in_to_add_a_provider_for")}</p> : <SettingsSectionHeader>
         <SettingsSectionHeaderContent>
           <SettingsSectionHeaderTitle>{display.isHosted ? t("den.signin_title") : t("den.service_signin", { service: display.serviceName })}</SettingsSectionHeaderTitle>
           {display.isHosted ? (
@@ -198,15 +198,15 @@ export function DenSignedOutPanel({
 }
 
 const permissionLabels = {
-  allowCustomProviders: "Add AI providers",
-  allowLocalModels: "Use local models",
-  allowZenModel: "Use the free starter model",
-  allowMultipleWorkspaces: "Create more workspaces",
-  allowControlSettings: "Change app settings",
-  allowManageExtensions: "Add tools, skills & MCP servers",
-  allowBuiltInExtensions: "Use built-in extensions",
-  allowAlphaUpdates: "Try experimental updates",
-  showWelcomePage: "Show welcome page",
+  get allowCustomProviders() { return t("settings.add_ai_providers"); },
+  get allowLocalModels() { return t("settings.use_local_models"); },
+  get allowZenModel() { return t("settings.use_the_free_starter_model"); },
+  get allowMultipleWorkspaces() { return t("settings.create_more_workspaces"); },
+  get allowControlSettings() { return t("settings.change_app_settings"); },
+  get allowManageExtensions() { return t("settings.add_tools_skills_mcp_servers"); },
+  get allowBuiltInExtensions() { return t("settings.use_built_in_extensions"); },
+  get allowAlphaUpdates() { return t("settings.try_experimental_updates"); },
+  get showWelcomePage() { return t("settings.show_welcome_page"); },
 };
 
 function AppPermissionsView() {
@@ -217,9 +217,9 @@ function AppPermissionsView() {
       <SettingsSection>
         <SettingsSectionHeader>
           <SettingsSectionHeaderContent>
-            <SettingsSectionHeaderTitle>Your app permissions</SettingsSectionHeaderTitle>
+            <SettingsSectionHeaderTitle>{t("settings.your_app_permissions")}</SettingsSectionHeaderTitle>
             <SettingsSectionHeaderDescription>
-              These are your current permissions for this organization.
+              {t("settings.these_are_your_current_permissions_for_this")}
             </SettingsSectionHeaderDescription>
           </SettingsSectionHeaderContent>
         </SettingsSectionHeader>
@@ -232,7 +232,7 @@ function AppPermissionsView() {
                   <SettingsListItemContent>
                     <SettingsListItemTitle>{permissionLabels[entry.id]}</SettingsListItemTitle>
                   </SettingsListItemContent>
-                  <SettingsStatusBadge label={allowed ? "Allowed" : "Blocked"} tone={allowed ? "ready" : "neutral"} />
+                  <SettingsStatusBadge label={allowed ? t("connect.diagnostics_permission_allowed") : t("context_panel.permission_action_deny")} tone={allowed ? "ready" : "neutral"} />
                 </SettingsListItem>
               </div>
             );
@@ -242,19 +242,19 @@ function AppPermissionsView() {
           <SettingsList>
             <SettingsListItem>
               <SettingsListItemContent>
-                <SettingsListItemTitle>OS commands</SettingsListItemTitle>
+                <SettingsListItemTitle>{t("settings.os_commands")}</SettingsListItemTitle>
               </SettingsListItemContent>
-              <SettingsStatusBadge label={config.execution.commands === "deny" ? "Blocked" : config.execution.blockedCommands.length ? "Some commands restricted" : "Allowed"} tone="neutral" />
+              <SettingsStatusBadge label={config.execution.commands === "deny" ? t("context_panel.permission_action_deny") : config.execution.blockedCommands.length ? t("settings.some_commands_restricted") : t("connect.diagnostics_permission_allowed")} tone="neutral" />
             </SettingsListItem>
             {config.execution.browserOrigins !== undefined ? <SettingsListItem>
               <SettingsListItemContent>
-                <SettingsListItemTitle>Approved websites</SettingsListItemTitle>
-                <SettingsSectionHeaderDescription>{config.execution.browserOrigins.length ? config.execution.browserOrigins.join(", ") : "Browsing is blocked."}</SettingsSectionHeaderDescription>
+                <SettingsListItemTitle>{t("settings.approved_websites")}</SettingsListItemTitle>
+                <SettingsSectionHeaderDescription>{config.execution.browserOrigins.length ? config.execution.browserOrigins.join(", ") : t("settings.browsing_is_blocked")}</SettingsSectionHeaderDescription>
               </SettingsListItemContent>
             </SettingsListItem> : null}
             {config.execution.blockBrowserUploads ? <SettingsListItem>
-              <SettingsListItemContent><SettingsListItemTitle>Browser uploads and form submissions</SettingsListItemTitle></SettingsListItemContent>
-              <SettingsStatusBadge label="Blocked" tone="neutral" />
+              <SettingsListItemContent><SettingsListItemTitle>{t("settings.browser_uploads_and_form_submissions")}</SettingsListItemTitle></SettingsListItemContent>
+              <SettingsStatusBadge label={t("context_panel.permission_action_deny")} tone="neutral" />
             </SettingsListItem> : null}
           </SettingsList>
         ) : null}
@@ -362,9 +362,9 @@ export function CloudAccountView({ developerMode, session }: CloudAccountViewPro
 
   return (
     <Tabs defaultValue="account" className="w-full max-w-3xl gap-y-6">
-      <TabsList variant="line" aria-label="Account pages">
-        <TabsTrigger value="account">Account</TabsTrigger>
-        <TabsTrigger value="permissions">App permissions</TabsTrigger>
+      <TabsList variant="line" aria-label={t("settings.account_pages")}>
+        <TabsTrigger value="account">{t("den.account_title")}</TabsTrigger>
+        <TabsTrigger value="permissions">{t("settings.app_permissions")}</TabsTrigger>
       </TabsList>
       <TabsContent value="account">{accountContent}</TabsContent>
       <TabsContent value="permissions"><AppPermissionsView /></TabsContent>

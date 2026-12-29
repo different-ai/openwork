@@ -18,30 +18,31 @@ import {
   LayoutSectionItemTitle,
   LayoutSectionTitle,
 } from "./settings-layout";
+import { t } from "@/i18n";
 
 function statusDescription(status: DesktopIntegrationStatus) {
   if (status.state === "integrated") {
-    return "OpenWork is in your application launcher and handles openwork:// browser callbacks.";
+    return t("settings.openwork_is_in_your_application_launcher_and");
   }
   if (status.state === "managed_externally") {
-    return "This AppImage is integrated by another app. OpenWork will leave its launcher untouched.";
+    return t("settings.this_appimage_is_integrated_by_another_app");
   }
   if (status.state === "needs_repair" && status.ownership === "external") {
     return status.issues.includes("desktop-entry")
-      ? "The manager-owned launcher cannot accept browser callbacks. Re-integrate this AppImage with its manager."
-      : "Another app manages this AppImage. Select its launcher for OpenWork browser callbacks.";
+      ? t("settings.the_manager_owned_launcher_cannot_accept")
+      : t("settings.another_app_manages_this_appimage_select_its");
   }
   if (status.state === "needs_repair") {
-    return "The AppImage moved or its launcher, icon, or browser callback needs repair.";
+    return t("settings.the_appimage_moved_or_its_launcher_icon");
   }
-  return "Add this AppImage to your application launcher and enable browser sign-in callbacks.";
+  return t("settings.add_this_appimage_to_your_application_launcher");
 }
 
 function statusLabel(status: DesktopIntegrationStatus) {
-  if (status.state === "integrated") return "Integrated";
-  if (status.state === "managed_externally") return "Managed by another app";
-  if (status.state === "needs_repair") return "Needs repair";
-  return "Not integrated";
+  if (status.state === "integrated") return t("settings.integrated");
+  if (status.state === "managed_externally") return t("settings.managed_by_another_app");
+  if (status.state === "needs_repair") return t("settings.needs_repair");
+  return t("settings.not_integrated");
 }
 
 export function DesktopIntegrationSection() {
@@ -68,7 +69,7 @@ export function DesktopIntegrationSection() {
     try {
       const result = await action();
       setStatus(result.status);
-      if (!result.ok) setError(result.error ?? "Desktop integration failed.");
+      if (!result.ok) setError(result.error ?? t("settings.desktop_integration_failed"));
     } catch (actionError) {
       setError(actionError instanceof Error ? actionError.message : String(actionError));
     } finally {
@@ -84,9 +85,9 @@ export function DesktopIntegrationSection() {
   return (
     <LayoutSection>
       <LayoutSectionHeader>
-        <LayoutSectionTitle>AppImage desktop integration</LayoutSectionTitle>
+        <LayoutSectionTitle>{t("settings.appimage_desktop_integration")}</LayoutSectionTitle>
         <LayoutSectionDescription>
-          Control the launcher, icon, and openwork:// callback for this AppImage.
+          {t("settings.control_the_launcher_icon_and_openwork")}
         </LayoutSectionDescription>
       </LayoutSectionHeader>
 
@@ -101,7 +102,7 @@ export function DesktopIntegrationSection() {
                 disabled={busy}
                 onClick={() => void run(() => desktopBridge.desktopIntegrationInstall())}
               >
-                Integrate
+                {t("settings.integrate")}
               </Button>
             ) : null}
             {openworkManaged ? (
@@ -111,7 +112,7 @@ export function DesktopIntegrationSection() {
                   disabled={busy}
                   onClick={() => void run(() => desktopBridge.desktopIntegrationInstall())}
                 >
-                  Repair
+                  {t("settings.repair")}
                 </Button>
                 <Button
                   size="sm"
@@ -119,7 +120,7 @@ export function DesktopIntegrationSection() {
                   disabled={busy}
                   onClick={() => void run(() => desktopBridge.desktopIntegrationRemove())}
                 >
-                  Remove
+                  {t("action.remove")}
                 </Button>
               </>
             ) : null}
@@ -131,12 +132,12 @@ export function DesktopIntegrationSection() {
                   desktopBridge.desktopIntegrationInstall({ useExternalLauncher: true })
                 ))}
               >
-                Use manager launcher
+                {t("settings.use_manager_launcher")}
               </Button>
             ) : null}
             {externallyManaged ? (
               <Button size="sm" variant="outline" disabled={busy} onClick={() => void refresh()}>
-                Recheck
+                {t("settings.recheck")}
               </Button>
             ) : null}
           </LayoutSectionItemHeaderActions>

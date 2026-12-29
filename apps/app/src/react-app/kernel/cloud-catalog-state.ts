@@ -1,5 +1,6 @@
 import { createContext } from "react";
 import { getConnectedProviderItems } from "@/react-app/infra/provider-list-query";
+import { t } from "@/i18n";
 
 export type CloudCatalogState = "loading" | "ready" | "empty" | "error";
 
@@ -29,10 +30,10 @@ export function canRetryCloudCatalog(error: unknown) {
 
 export function cloudCatalogStatus({ hasModels, error }: { hasModels?: boolean; error?: unknown }): CloudCatalogStatus {
   if (catalogErrorCode(error) === "no_models_available" || (!error && hasModels === false)) {
-    return { state: "empty", message: "No models are available to you for Cloud chats. Ask an admin for model access.", retryable: !error };
+    return { state: "empty", message: t("common.no_models_are_available_to_you_for"), retryable: !error };
   }
   if (error) {
-    return { state: "error", message: "Couldn’t load models. Try again.", retryable: canRetryCloudCatalog(error) };
+    return { state: "error", message: t("common.couldnt_load_models_try_again"), retryable: canRetryCloudCatalog(error) };
   }
   return { state: hasModels === undefined ? "loading" : "ready", message: null, retryable: false };
 }

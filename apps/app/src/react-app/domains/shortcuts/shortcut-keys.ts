@@ -5,6 +5,7 @@ import {
   type ModifierHoldBinding,
   type ShortcutOs,
 } from "@/react-app/kernel/app-actions";
+import { t } from "@/i18n";
 
 export {
   MODIFIER_HOLD_BINDINGS,
@@ -140,11 +141,11 @@ const MAC_SYMBOLS: Record<string, string> = { Ctrl: "⌃", Alt: "⌥", Shift: "�
 const MAC_SYMBOL_ORDER = ["Ctrl", "Alt", "Shift", "Mod"];
 
 export function formatChord(chord: string, os: ShortcutOs): string {
-  if (chord === "Hold:AltRight") return os === "macos" ? "Right ⌥" : "Right Alt";
-  if (chord === "Hold:AltLeft") return os === "macos" ? "Left ⌥" : "Left Alt";
-  if (chord === "Hold:MetaRight") return os === "macos" ? "Right ⌘" : "Right Meta";
-  if (chord === "Hold:ControlLeft") return os === "macos" ? "Left ⌃" : "Left Ctrl";
-  if (chord === "Hold:ControlRight") return os === "macos" ? "Right ⌃" : "Right Ctrl";
+  if (chord === "Hold:AltRight") return os === "macos" ? t("shortcuts.right") : t("shortcuts.right_alt");
+  if (chord === "Hold:AltLeft") return os === "macos" ? t("shortcuts.left") : t("shortcuts.left_alt");
+  if (chord === "Hold:MetaRight") return os === "macos" ? t("shortcuts.right_2") : t("shortcuts.right_meta");
+  if (chord === "Hold:ControlLeft") return os === "macos" ? t("shortcuts.left_2") : t("shortcuts.left_ctrl");
+  if (chord === "Hold:ControlRight") return os === "macos" ? t("shortcuts.right_3") : t("shortcuts.right_ctrl");
   const { modifiers, key } = splitChord(chord);
   if (os === "macos") {
     return `${MAC_SYMBOL_ORDER.filter((modifier) => modifiers.has(modifier)).map((modifier) => MAC_SYMBOLS[modifier]).join("")}${key}`;
@@ -154,17 +155,17 @@ export function formatChord(chord: string, os: ShortcutOs): string {
 }
 
 const BUILT_IN_CHORDS: ReadonlyArray<{ chord: string; label: string; os?: ShortcutOs }> = [
-  { chord: "Mod+Shift+F", label: "Search sessions" },
-  { chord: "Mod+Shift+T", label: "Previous tab" },
-  { chord: "Mod+Shift+E", label: "Archive session" },
-  { chord: "Ctrl+Shift+M", label: "Next saved model", os: "macos" },
-  { chord: "Mod+Shift+M", label: "Next saved model", os: "other" },
-  { chord: "Ctrl+Shift+T", label: "Cycle reasoning backward", os: "macos" },
-  { chord: "Mod+Alt+T", label: "Cycle reasoning", os: "other" },
-  { chord: "Mod+Alt+Shift+T", label: "Cycle reasoning backward", os: "other" },
-  { chord: "Mod+Alt+/", label: "Change model" },
-  { chord: "Ctrl+Shift+F", label: "Toggle Fast", os: "macos" },
-  { chord: "Mod+Alt+F", label: "Toggle Fast", os: "other" },
+  { chord: "Mod+Shift+F", get label() { return t("session.cmd_sessions_title"); } },
+  { chord: "Mod+Shift+T", get label() { return t("shortcuts.previous_tab"); } },
+  { chord: "Mod+Shift+E", get label() { return t("session_management.archive_session"); } },
+  { chord: "Ctrl+Shift+M", get label() { return t("common.next_saved_model"); }, os: "macos" },
+  { chord: "Mod+Shift+M", get label() { return t("common.next_saved_model"); }, os: "other" },
+  { chord: "Ctrl+Shift+T", get label() { return t("shortcuts.cycle_reasoning_backward"); }, os: "macos" },
+  { chord: "Mod+Alt+T", get label() { return t("common.cycle_reasoning"); }, os: "other" },
+  { chord: "Mod+Alt+Shift+T", get label() { return t("shortcuts.cycle_reasoning_backward"); }, os: "other" },
+  { chord: "Mod+Alt+/", get label() { return t("common.change_model"); } },
+  { chord: "Ctrl+Shift+F", get label() { return t("common.toggle_fast"); }, os: "macos" },
+  { chord: "Mod+Alt+F", get label() { return t("common.toggle_fast"); }, os: "other" },
 ];
 
 export function builtInChords(os: ShortcutOs): Array<{ chord: string; label: string }> {

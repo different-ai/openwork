@@ -13,6 +13,7 @@ import {
 import { failStartup, markStartupStep } from "../../app/lib/startup-diagnostics";
 import { isDesktopRuntime } from "../../app/utils";
 import { captureAnalyticsEvent, captureOnboardingEvent } from "../../app/lib/analytics";
+import { t } from "@/i18n";
 
 export type StartupFailureReason =
   | "bootstrap_failed"
@@ -77,12 +78,12 @@ const DEFAULT_STATE: BootStateSnapshot = {
 
 const PHASE_MESSAGES: Record<BootPhaseId, string> = {
   idle: "",
-  "bootstrapping-workspaces": "Loading your workspaces",
-  "starting-openwork-server": "Starting the OpenWork server",
-  "starting-engine": "Preparing workspace",
-  "activating-workspace": "Activating your workspace",
-  ready: "Ready",
-  error: "Something went wrong",
+  get "bootstrapping-workspaces"() { return t("shell.loading_your_workspaces"); },
+  get "starting-openwork-server"() { return t("shell.starting_the_openwork_server"); },
+  get "starting-engine"() { return t("session.preparing_workspace"); },
+  get "activating-workspace"() { return t("shell.activating_your_workspace"); },
+  get ready() { return t("connect.row_chip_ready"); },
+  get error() { return t("common.something_went_wrong"); },
 };
 
 const BootStateContext = createContext<BootStateContextValue | null>(null);

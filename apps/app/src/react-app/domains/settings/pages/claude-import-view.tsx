@@ -18,7 +18,7 @@ import {
 } from "@/app/lib/claude-import";
 import { openDesktopUrl } from "@/app/lib/desktop";
 import type { OpenworkServerClient } from "@/app/lib/openwork-server";
-import { t } from "@/i18n";
+import { currentLocale, t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { SettingsNotice } from "../settings-section";
 import {
@@ -322,7 +322,7 @@ function ImportListSkeleton() {
   );
 }
 
-const dateFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
+const formatDate = (at: Date) => new Intl.DateTimeFormat(currentLocale(), { month: "short", day: "numeric", year: "numeric" }).format(at);
 
 function ImportList(props: {
   items: ClaudeImportItem[];
@@ -369,7 +369,7 @@ function ImportList(props: {
                 <SettingsListItemContent>
                   <SettingsListItemTitle>{item.title}</SettingsListItemTitle>
                   <SettingsListItemDescription>
-                    {t("claude_import.item_meta", { count: item.messageCount, date: dateFormat.format(new Date(item.updatedAt)) })}
+                    {t("claude_import.item_meta", { count: item.messageCount, date: formatDate(new Date(item.updatedAt)) })}
                   </SettingsListItemDescription>
                 </SettingsListItemContent>
               </label>

@@ -59,6 +59,7 @@ import type {
   ProviderAuthProvider,
   ProviderOAuthStartResult,
 } from "./store";
+import { t } from "@/i18n";
 
 type ProviderAuthEntry = {
   id: string;
@@ -292,7 +293,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     const query = searchQuery.trim().toLowerCase();
     const matched = query
       ? entries.filter((entry) => {
-          const methodText = entry.methods.map((method) => method.label || (method.type === "oauth" ? "OAuth" : "API key")).join(" ");
+          const methodText = entry.methods.map((method) => method.label || (method.type === "oauth" ? "OAuth" : t("extensions.add_mcp_api_key_label"))).join(" ");
           return `${entry.name} ${entry.id} ${methodText}`.toLowerCase().includes(query);
         })
       : entries;
@@ -328,7 +329,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
   }, [oauthInstructions]);
 
   const methodLabel = (method: ProviderAuthMethod) =>
-    method.label || (method.type === "oauth" ? "OAuth" : "API key");
+    method.label || (method.type === "oauth" ? "OAuth" : t("extensions.add_mcp_api_key_label"));
 
   const actionDisabled = props.loading || props.submitting;
 
@@ -522,7 +523,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     const code = oauthDisplayCode.trim();
     if (!code) return;
     if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
-      setLocalError("Clipboard is unavailable in this environment.");
+      setLocalError(t("connections.clipboard_is_unavailable_in_this_environment"));
       return;
     }
     await navigator.clipboard.writeText(code);
@@ -543,7 +544,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     try {
       return await props.onSubmitOAuth(providerId, methodIndex, trimmedCode || undefined);
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Failed to complete OAuth";
+      const message = error instanceof Error ? error.message : t("providers.oauth_failed");
       setLocalError(message);
       throw error instanceof Error ? error : new Error(message);
     }
@@ -583,7 +584,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
   const startOauth = async (entry: ProviderAuthEntry, methodIndex?: number, answer?: ProviderAnswers) => {
     if (actionDisabled) return;
     if (!Number.isInteger(methodIndex) || methodIndex === undefined) {
-      setLocalError(`No OAuth flow available for ${entry.name}.`);
+      setLocalError(t("connections.no_oauth_flow_available_for", { name: entry.name }));
       return;
     }
     setLocalError(null);
@@ -598,7 +599,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
       if (generation !== startGeneration.current) { started.cancel?.(); return; }
       const selectedMethod = entry.methods.find((method) => method.methodIndex === methodIndex);
       if (!selectedMethod) {
-        throw new Error(`Selected auth method is unavailable for ${entry.name}.`);
+        throw new Error(t("connections.selected_auth_method_is_unavailable_for", { name: entry.name }));
       }
       const nextSession: ProviderOAuthSession = {
         providerId: entry.id,
@@ -625,7 +626,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
 
       setView("oauth-auto");
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Failed to start OAuth";
+      const message = error instanceof Error ? error.message : t("connections.failed_to_start_oauth");
       setLocalError(message);
     }
   };
@@ -665,7 +666,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
       return;
     }
 
-    setLocalError(`No authentication methods available for ${entry.name}.`);
+    setLocalError(t("connections.no_authentication_methods_available_for", { name: entry.name }));
   };
 
   const handleApiSubmit = async () => {
@@ -673,7 +674,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
 
     const trimmed = (apiKeyField.current?.take() ?? "").trim();
     if (!trimmed) {
-      setLocalError("API key is required.");
+      setLocalError(t("connections.api_key_is_required"));
       return;
     }
 
@@ -681,27 +682,27 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     try {
       await props.onSubmitApiKey(selectedEntry.id, trimmed, selectedMethod?.form ? form.answer : undefined);
       void reportActivationEvent("own_provider");
-      toast.success(props.replacing !== undefined ? "Key replaced" : `${selectedEntry.name} connected`, {
-        description: props.renderPicker ? "API key saved on this device." : "API key saved locally by OpenCode.",
+      toast.success(props.replacing !== undefined ? t("connections.key_replaced") : t("common.connected", { name: selectedEntry.name }), {
+        description: props.renderPicker ? t("connections.api_key_saved_on_this_device") : t("connections.api_key_saved_locally_by_opencode"),
       });
       props.onClose();
       props.onConnected?.(selectedEntry.id);
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Failed to save API key";
+      const message = error instanceof Error ? error.message : t("providers.save_api_key_failed");
       setLocalError(message);
     }
   };
 
   const copyClaudeCommand = async () => {
     if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
-      setLocalError(`Clipboard is unavailable. Run ${CLAUDE_CODE_SIGN_IN_COMMAND} in your terminal.`);
+      setLocalError(t("connections.clipboard_is_unavailable_run_in_your_terminal", { claude_code_sign_in_command: CLAUDE_CODE_SIGN_IN_COMMAND }));
       return;
     }
     try {
       await navigator.clipboard.writeText(CLAUDE_CODE_SIGN_IN_COMMAND);
       setClaudeCommandCopied(true);
     } catch {
-      setLocalError(`Could not copy the command. Run ${CLAUDE_CODE_SIGN_IN_COMMAND} in your terminal.`);
+      setLocalError(t("connections.could_not_copy_the_command_run_in", { claude_code_sign_in_command: CLAUDE_CODE_SIGN_IN_COMMAND }));
     }
   };
 
@@ -727,7 +728,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
 
     const trimmed = oauthCodeInput.trim();
     if (!trimmed) {
-      setLocalError("Authorization code is required.");
+      setLocalError(t("connections.authorization_code_is_required"));
       return;
     }
 
@@ -768,10 +769,10 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
 
   const submittingLabel = () => {
     if (!props.submitting) return null;
-    if (resolvedView === "api") return "Saving API key...";
-    if (resolvedView === "oauth-code") return "Verifying authorization code...";
-    if (resolvedView === "oauth-auto") return "Waiting for OAuth confirmation...";
-    return "Opening authentication...";
+    if (resolvedView === "api") return t("connections.saving_api_key");
+    if (resolvedView === "oauth-code") return t("connections.verifying_authorization_code");
+    if (resolvedView === "oauth-auto") return t("connections.waiting_for_oauth_confirmation");
+    return t("connections.opening_authentication");
   };
 
   const stepEntryIndex = (delta: number) => {
@@ -818,18 +819,18 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
   const methodDescription = (entry: ProviderAuthEntry, method: ProviderAuthMethod) => {
     const label = methodLabel(method).toLowerCase();
     if (isOpenAiProvider(entry.id, entry.name) && (label.includes("headless") || label.includes("device"))) {
-      return "Use OpenAI's device flow when the local browser callback is unreliable.";
+      return t("connections.use_openais_device_flow_when_the_local");
     }
-    if (method.methodID === "chatgpt-token-sharing") return "Use your ChatGPT subscription.";
+    if (method.methodID === "chatgpt-token-sharing") return t("connections.use_your_chatgpt_subscription");
     if (method.type === "oauth") {
-      return "Continue in the browser and let OpenWork finish the connection automatically.";
+      return t("connections.continue_in_the_browser_and_let_openwork");
     }
-    if (method.type === "cloud") return "Managed by your organization.";
-    if (method.type === "external") return "Use your Claude plan through Claude Code on this computer.";
+    if (method.type === "cloud") return t("connections.managed_by_your_organization");
+    if (method.type === "external") return t("connections.use_your_claude_plan_through_claude_code");
     if (isOpencodeZenProvider(entry.id)) {
-      return "Sign in to OpenCode Zen with an API key to unlock paid models alongside the free tier.";
+      return t("connections.sign_in_to_opencode_zen_with_an");
     }
-    return "Paste a secret key that OpenWork stores locally on this device.";
+    return t("connections.paste_a_secret_key_that_openwork_stores");
   };
 
   const isFallback = (entry: ProviderAuthEntry, method: ProviderAuthMethod) =>
@@ -866,15 +867,15 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     if (entry.connected) {
       const access = props.accounts?.get(entry.id);
       const active = access?.accounts[0];
-      if (active) return active.needsAuth ? "Connection needs attention" : accountMethod(entry.id, active);
-      return access?.environment ? "Environment credential" : "Configured on this device";
+      if (active) return active.needsAuth ? t("connections.connection_needs_attention") : accountMethod(entry.id, active);
+      return access?.environment ? t("common.environment_credential") : t("common.configured_on_this_device");
     }
     const oauth = entry.methods.some((method) => method.type === "oauth");
     const apiKey = entry.methods.some((method) => method.type === "api");
     const external = entry.methods.some((method) => method.type === "external");
-    const signIn = external ? `Sign in with ${CLAUDE_CODE_NAME}` : isOpenAiProvider(entry.id, entry.name) ? "Sign in with ChatGPT" : isAnthropicProvider(entry.id, entry.name) ? "Sign in with Claude" : "Sign in";
-    const how = (oauth || external) && apiKey ? `${signIn} or paste an API key` : external ? signIn : oauth ? `${signIn} in the browser` : "Paste an API key";
-    return props.organizationProviderIds?.has(entry.id) ? `${how} · also available from ${props.organizationName || "your organization"}` : how;
+    const signIn = external ? t("connections.sign_in_with", { claude_code_name: CLAUDE_CODE_NAME }) : isOpenAiProvider(entry.id, entry.name) ? t("connections.sign_in_with_chatgpt") : isAnthropicProvider(entry.id, entry.name) ? t("connections.sign_in_with_claude") : t("den.signin_button");
+    const how = (oauth || external) && apiKey ? t("connections.or_paste_an_api_key", { sign_in: signIn }) : external ? signIn : oauth ? t("connections.in_the_browser", { sign_in: signIn }) : t("connections.paste_an_api_key");
+    return props.organizationProviderIds?.has(entry.id) ? t("connections.also_available_from", { how, organization_name: props.organizationName || t("common.your_organization_2") }) : how;
   };
 
   const renderEntry = (entry: ProviderAuthEntry, index: number) => {
@@ -902,7 +903,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
         </div>
         {entry.connected ? null : (
           <span className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${active ? "bg-dls-text text-dls-surface" : "text-muted-foreground"}`}>
-            Connect
+            {t("composer.plus_connect")}
           </span>
         )}
       </button>
@@ -930,22 +931,22 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
         initialFocus={() => isMobile ? titleRef.current : searchInputRef.current ?? titleRef.current}
         className="flex max-h-[min(680px,calc(100dvh-2rem))] min-h-0 w-[calc(100vw-2rem)] max-w-[34rem] flex-col overflow-hidden sm:max-w-[34rem]">
         <DialogHeader className="pr-8">
-          <DialogTitle ref={titleRef} tabIndex={-1}>{props.replacing !== undefined ? "Replace API key" : props.renderPicker ? "Add provider just for me" : "Connect a provider"}</DialogTitle>
+          <DialogTitle ref={titleRef} tabIndex={-1}>{props.replacing !== undefined ? t("connections.replace_api_key") : props.renderPicker ? t("connections.add_provider_just_for_me") : t("models.connect_provider")}</DialogTitle>
           {props.replacing === undefined && !props.renderPicker ? <DialogDescription className="text-pretty">
-            Connects a provider on this device only.{props.organizationName ? ` Providers from ${props.organizationName} are already included and managed in Den.` : ""}
+            {props.organizationName ? t("connections.connects_a_provider_on_this_device_only", { organization_name: props.organizationName }) : t("connections.connects_a_provider_on_this_device_only_2")}
           </DialogDescription> : null}
         </DialogHeader>
 
         <div className="flex min-h-0 flex-1 flex-col gap-4">
           {props.replacing !== undefined && entries.length === 0 && !errorMessage && !props.loading ? (
-            <p role="alert">This key is no longer available. Close this window and choose the account again.</p>
+            <p role="alert">{t("connections.this_key_is_no_longer_available_close")}</p>
           ) : errorMessage ? (
             <div className="rounded-xl border border-red-7/30 bg-red-1/40 px-3 py-2 text-xs text-red-11">
               {errorMessage}
             </div>
           ) : props.loading ? (
             <div className="rounded-xl border border-gray-6 bg-gray-1/60 px-4 py-3 text-sm text-gray-10 animate-pulse">
-              Loading providers…
+              {t("connections.loading_providers")}
             </div>
           ) : null}
 
@@ -958,8 +959,8 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                     <input
                       ref={searchInputRef}
                       type="search"
-                      aria-label="Search providers"
-                      placeholder="Filter providers by name or ID"
+                      aria-label={t("common.search_providers")}
+                      placeholder={t("connections.filter_providers_by_name_or_id")}
                       value={searchQuery}
                       onChange={(event) => {
                         setSearchQuery(event.currentTarget.value);
@@ -975,7 +976,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
 
                   {showIncludedAuto || connectedCount ? (
                     <div role="group" aria-labelledby="connect-provider-device">
-                      <ProviderSectionLabel id="connect-provider-device" count={connectedCount + Number(showIncludedAuto)}>On this device</ProviderSectionLabel>
+                      <ProviderSectionLabel id="connect-provider-device" count={connectedCount + Number(showIncludedAuto)}>{t("common.on_this_device")}</ProviderSectionLabel>
                       {showIncludedAuto ? (
                         <div className="flex items-center gap-3 rounded-xl px-2 py-2" data-testid="included-openwork-provider">
                           <ProviderTile providerId="openwork" size="sm" />
@@ -984,7 +985,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                             <div className="line-clamp-2 text-xs text-muted-foreground">{autoProviderSubtitle()}</div>
                           </div>
                           {props.openWorkModelsState === "off" || props.openWorkModelsState === "unavailable" ? (
-                            <ProviderStatus tone="neutral">{props.openWorkModelsState === "off" ? "Turned off" : "Unavailable"}</ProviderStatus>
+                            <ProviderStatus tone="neutral">{props.openWorkModelsState === "off" ? t("common.turned_off") : t("composer.computer_picker_status_unavailable")}</ProviderStatus>
                           ) : null}
                         </div>
                       ) : null}
@@ -994,7 +995,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
 
                   {filteredEntries.length > connectedCount ? (
                     <div role="group" aria-labelledby="connect-provider-available">
-                      <ProviderSectionLabel id="connect-provider-available" count={filteredEntries.length - connectedCount}>Available to add</ProviderSectionLabel>
+                      <ProviderSectionLabel id="connect-provider-available" count={filteredEntries.length - connectedCount}>{t("connections.available_to_add")}</ProviderSectionLabel>
                       {filteredEntries.slice(connectedCount).map((entry, offset) => renderEntry(entry, connectedCount + offset))}
                     </div>
                   ) : null}
@@ -1004,15 +1005,15 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                       <ProviderTile providerId="opencode" name="OpenCode Zen" size="sm" />
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-sm font-medium text-dls-text">OpenCode Zen</div>
-                        <div className="line-clamp-2 text-xs text-muted-foreground">Use OpenCode Go with your OpenCode key</div>
+                        <div className="line-clamp-2 text-xs text-muted-foreground">{t("connections.use_opencode_go_with_your_opencode_key")}</div>
                       </div>
-                      <ProviderStatus tone="locked">No longer offered</ProviderStatus>
+                      <ProviderStatus tone="locked">{t("common.no_longer_offered")}</ProviderStatus>
                     </div>
                   ) : null}
 
                   {!filteredEntries.length && !showIncludedAuto && !showRetiredZen ? (
                     <div className="px-2 py-6 text-center text-sm text-muted-foreground">
-                      {entries.length ? "No providers match your search." : "No providers available."}
+                      {entries.length ? t("connections.no_providers_match_your_search") : t("connections.no_providers_available")}
                     </div>
                   ) : null}
                 </div>
@@ -1023,17 +1024,17 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                   <div className="flex items-center justify-between gap-4">
                     <div>
                       <div className="text-sm font-medium text-gray-12">{selectedEntry.name}</div>
-                      <div className="text-xs text-gray-10 mt-1">Choose how you'd like to connect.</div>
+                      <div className="text-xs text-gray-10 mt-1">{t("connections.choose_how_youd_like_to_connect")}</div>
                     </div>
                     <Button variant="outline" onClick={handleBack} disabled={actionDisabled}>
-                      Back
+                      {t("common.back")}
                     </Button>
                   </div>
                   <div className="grid gap-2">
                     {selectedEntry.methods.filter(method => !isFallback(selectedEntry, method)).map(renderMethod)}
                     {selectedEntry.methods.some(method => isFallback(selectedEntry, method)) && (
                       <details className="text-sm">
-                        <summary className="cursor-pointer py-2 text-muted-foreground">Having trouble signing in?</summary>
+                        <summary className="cursor-pointer py-2 text-muted-foreground">{t("connections.having_trouble_signing_in")}</summary>
                         <div className="grid gap-2">{selectedEntry.methods.filter(method => isFallback(selectedEntry, method)).map(renderMethod)}</div>
                       </details>
                     )}
@@ -1049,44 +1050,44 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                     </div>
                     <div className="min-w-0">
                       <div className="text-sm font-medium text-gray-12 truncate">{CLAUDE_CODE_NAME}</div>
-                      <div className="text-xs text-gray-10">{claudeCanSignIn ? "Uses your Claude plan through Claude Code on this computer." : "Uses your Claude plan. Sign in to Claude Code first, then connect."}</div>
+                      <div className="text-xs text-gray-10">{claudeCanSignIn ? t("connections.uses_your_claude_plan_through_claude_code") : t("connections.uses_your_claude_plan_sign_in_to")}</div>
                     </div>
                   </div>
                   {claudeSigningIn ? (
                     <div className="rounded-xl border border-gray-6/70 bg-gray-2/40 p-3 flex items-center gap-3" role="status" data-testid="claude-code-waiting">
                       <Loader2 className="size-4 shrink-0 animate-spin text-gray-10" aria-hidden />
                       <div className="flex-1 min-w-0">
-                        <div className="text-sm text-gray-12">Continue in your browser</div>
-                        <div className="text-xs text-gray-10 text-pretty">Sign in to Claude there. OpenWork connects by itself when you're done.</div>
+                        <div className="text-sm text-gray-12">{t("connections.continue_in_your_browser")}</div>
+                        <div className="text-xs text-gray-10 text-pretty">{t("connections.sign_in_to_claude_there_openwork_connects")}</div>
                       </div>
                       <Button variant="outline" size="sm" className="shrink-0" onClick={() => void props.onCancelClaudeAgentSignIn?.()}>
-                        Cancel
+                        {t("common.cancel")}
                       </Button>
                     </div>
                   ) : claudeMissing ? (
                     <div className="rounded-xl border border-gray-6/70 bg-gray-2/40 p-3" role="status" data-testid="claude-code-missing">
-                      <div className="text-sm text-gray-12">Claude Code is not on this computer yet</div>
-                      <div className="text-xs text-gray-10 text-pretty">Install it from Anthropic. OpenWork finds it by itself once it's installed.</div>
+                      <div className="text-sm text-gray-12">{t("connections.claude_code_is_not_on_this_computer")}</div>
+                      <div className="text-xs text-gray-10 text-pretty">{t("connections.install_it_from_anthropic_openwork_finds_it")}</div>
                     </div>
                   ) : claudeCanSignIn ? (claudeFound && !claudeChecking ? (
                     <div className="flex items-center gap-2 text-xs text-gray-10" role="status" data-testid="claude-code-found">
                       <Check className="size-3.5 text-green-11" aria-hidden />
-                      Claude Code is installed
+                      {t("connections.claude_code_is_installed")}
                     </div>
                   ) : null) : (
                     <div className="rounded-xl border border-gray-6/70 bg-gray-2/40 p-3 flex items-center gap-3">
                       <div className="flex-1 min-w-0">
-                        <div className="text-xs text-gray-9">Sign-in command</div>
+                        <div className="text-xs text-gray-9">{t("connections.sign_in_command")}</div>
                         <div className="text-sm text-gray-12 font-mono break-all">{CLAUDE_CODE_SIGN_IN_COMMAND}</div>
                       </div>
                       <Button variant="outline" size="sm" className="shrink-0" onClick={() => void copyClaudeCommand()}>
-                        {claudeCommandCopied ? "Copied" : "Copy"}
+                        {claudeCommandCopied ? t("composer.computer_setup_copied") : t("config.copy")}
                       </Button>
                     </div>
                   )}
                   {claudeMissing || (claudeCanSignIn && claudeInstalled === true) ? null : (
                     <Button variant="link" className="h-auto gap-1 p-0 text-xs" onClick={() => void openClaudeInstall()}>
-                      Install Claude Code
+                      {t("connections.install_claude_code")}
                       <ArrowUpRight className="size-3.5" aria-hidden />
                     </Button>
                   )}
@@ -1106,28 +1107,28 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                   </div>
                   <div className="text-xs text-gray-10">
                     {isOpencodeZenProvider(selectedEntry.id)
-                      ? "Sign in to OpenCode Zen with an API key from opencode.ai/auth."
-                      : props.replacing !== undefined ? `Replace ${props.replacing || selectedEntry.name} on this device. The previous key will be removed.`
-                      : "Paste your API key to connect."}
+                      ? t("connections.sign_in_to_opencode_zen_with_an_2")
+                      : props.replacing !== undefined ? t("connections.replace_on_this_device_the_previous_key", { replacing: props.replacing || selectedEntry.name })
+                      : t("connections.paste_your_api_key_to_connect")}
                   </div>
                   {isOpencodeZenProvider(selectedEntry.id) ? (
                     <div className="rounded-lg border border-indigo-5/30 bg-indigo-3/15 px-3 py-2.5 text-xs text-indigo-12 space-y-1.5">
                       <div>
-                        OpenCode Zen gives you access to the best coding models. Free models keep working without a key.
+                        {t("connections.opencode_zen_gives_you_access_to_the")}
                       </div>
                       <button
                         type="button"
                         className="text-indigo-11 hover:text-indigo-12 underline underline-offset-2 font-medium"
                         onClick={() => void openExternalUrl(OPENCODE_ZEN_KEY_URL)}
                       >
-                        Get an API key →
+                        {t("connections.get_an_api_key")}
                       </button>
                     </div>
                   ) : null}
                   {formFields}
                   <SecretTextInput
                     id="provider-auth-api-key"
-                    label="API key"
+                    label={t("extensions.add_mcp_api_key_label")}
                     placeholder={isOpencodeZenProvider(selectedEntry.id) ? "ock_..." : "sk-..."}
                     handleRef={apiKeyField}
                     onValueChange={(next) => {
@@ -1139,7 +1140,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                   />
                   {selectedEntry.env.length > 0 ? (
                     <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-gray-9">
-                      Env vars:
+                      {t("connections.env_vars")}
                       {selectedEntry.env.map((envVar) => (
                         <span
                           key={envVar}
@@ -1159,7 +1160,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                 if (form.ready) void startOauth(selectedEntry, selectedMethod.methodIndex, form.answer);
               }}>
                 {formFields}
-                <Button type="submit" disabled={!form.ready || actionDisabled}>Continue to sign in</Button>
+                <Button type="submit" disabled={!form.ready || actionDisabled}>{t("connections.continue_to_sign_in")}</Button>
               </form>}
               {isOauthView && selectedEntry && oauthSession?.attemptID && <NativeOAuthPanel key={oauthSession.attemptID}
                 name={selectedEntry.name} session={oauthSession}
@@ -1171,14 +1172,14 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                   <div className="flex items-center justify-between gap-4">
                     <div>
                       <div className="text-sm font-medium text-gray-12">{selectedEntry.name}</div>
-                      <div className="text-xs text-gray-10 mt-1">Finish OAuth by pasting the authorization code.</div>
+                      <div className="text-xs text-gray-10 mt-1">{t("connections.finish_oauth_by_pasting_the_authorization_code")}</div>
                     </div>
                     <Button variant="outline" onClick={handleBack} disabled={actionDisabled}>
-                      Back
+                      {t("common.back")}
                     </Button>
                   </div>
                   <div className="text-xs text-gray-9">
-                    Complete sign-in in your browser, then paste the code here.
+                    {t("connections.complete_sign_in_in_your_browser_then")}
                   </div>
                   {oauthInstructions ? (
                     <div className="rounded-lg border border-gray-6/60 bg-gray-1/60 px-3 py-2 text-[11px] text-gray-9 font-mono break-all">
@@ -1187,9 +1188,9 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                   ) : null}
                   <TextInput
                     className="text-base lg:text-sm"
-                    label="Authorization code"
+                    label={t("connections.authorization_code")}
                     type="text"
-                    placeholder="Paste code"
+                    placeholder={t("connections.paste_code")}
                     value={oauthCodeInput}
                     onChange={(event) => {
                       setOauthCodeInput(event.currentTarget.value);
@@ -1212,13 +1213,13 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                         void openOauthUrl(oauthSession.authorization.url ?? "");
                       }}
                     >
-                      Open browser again
+                      {t("connections.open_browser_again")}
                     </Button>
                     <Button
                       onClick={() => void handleOauthCodeSubmit()}
                       disabled={actionDisabled || !oauthCodeInput.trim()}
                     >
-                      {props.submitting ? "Verifying..." : "Complete connection"}
+                      {props.submitting ? t("connections.verifying") : t("connections.complete_connection")}
                     </Button>
                   </div>
                 </div>
@@ -1229,43 +1230,43 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                   <div className="flex items-center justify-between gap-4">
                     <div>
                       <div className="text-sm font-medium text-gray-12">{selectedEntry.name}</div>
-                      <div className="text-xs text-gray-10 mt-1">Waiting for browser confirmation.</div>
+                      <div className="text-xs text-gray-10 mt-1">{t("connections.waiting_for_browser_confirmation")}</div>
                     </div>
                     <Button variant="outline" onClick={handleBack} disabled={actionDisabled}>
-                      Back
+                      {t("common.back")}
                     </Button>
                   </div>
                   {isOpenAiHeadlessSession ? (
                     <div className="space-y-2 text-xs text-gray-9">
-                      <div>You'll need to sign in to your OpenAI account and provide the code below.</div>
-                      <div>The first time you do this you'll need to enable Device auth in your account settings.</div>
-                      <div>ChatGPT &gt; Account Settings &gt; Security &gt; Enable device code authorization</div>
-                      <div>When you're ready, copy the code below, and click &quot;Open Browser&quot;.</div>
+                      <div>{t("connections.youll_need_to_sign_in_to_your")}</div>
+                      <div>{t("connections.the_first_time_you_do_this_youll")}</div>
+                      <div>{t("connections.chatgpt_account_settings_security_enable")}</div>
+                      <div>{t("connections.when_youre_ready_copy_the_code_below")}</div>
                     </div>
                   ) : (
                     <div className="text-xs text-gray-9">
-                      Sign in in the browser tab we just opened. We will complete the connection automatically.
+                      {t("connections.sign_in_in_the_browser_tab_we")}
                     </div>
                   )}
                   {oauthDisplayCode ? (
                     <div className="rounded-xl border border-gray-6/70 bg-gray-2/40 p-3 flex items-center gap-3">
                       <div className="flex-1 min-w-0">
-                        <div className="text-[10px] uppercase tracking-wide text-gray-8">Confirmation code</div>
+                        <div className="text-[10px] uppercase tracking-wide text-gray-8">{t("connections.confirmation_code")}</div>
                         <div className="text-sm text-gray-12 font-mono break-all">{oauthDisplayCode}</div>
                       </div>
                       <Button variant="outline" size="sm" className="shrink-0" onClick={() => void copyOauthDisplayCode()}>
-                        {oauthCodeCopied ? "Copied" : "Copy"}
+                        {oauthCodeCopied ? t("composer.computer_setup_copied") : t("config.copy")}
                       </Button>
                     </div>
                   ) : null}
                   {isOpenAiHeadlessSession && !oauthBrowserOpened ? (
                     <div className="flex items-center gap-2 text-xs text-gray-9">
-                      <span>Authorization checks will start after you click Open Browser.</span>
+                      <span>{t("connections.authorization_checks_will_start_after_you")}</span>
                     </div>
                   ) : (
                     <div className="flex items-center gap-2 text-xs text-gray-9">
                       <Loader2 size={14} className={props.submitting || pollingBusy || oauthAutoBusy ? "animate-spin" : ""} />
-                      <span>Checking connection status automatically…</span>
+                      <span>{t("connections.checking_connection_status_automatically")}</span>
                     </div>
                   )}
                   <div className="flex items-center justify-between gap-3">
@@ -1277,12 +1278,12 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                     >
                       {isOpenAiHeadlessSession
                         ? oauthBrowserOpened
-                          ? "Reopen Browser"
-                          : "Open Browser"
-                        : "Open browser again"}
+                          ? t("connections.reopen_browser")
+                          : t("connections.open_browser")
+                        : t("connections.open_browser_again")}
                     </Button>
                     <div className="text-[11px] text-gray-9 text-right">
-                      This window will close once the provider is connected.
+                      {t("connections.this_window_will_close_once_the_provider")}
                     </div>
                   </div>
                 </div>
@@ -1296,10 +1297,10 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
             {props.organizationProviderCount !== undefined ? (
               <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
                 {props.organizationName ? <OrganizationMark name={props.organizationName} size="sm" /> : null}
-                <span className="truncate" title={`${props.organizationProviderCount === 1 ? "1 provider" : `${props.organizationProviderCount} providers`} already included by ${props.organizationName || "your organization"}`}>{props.organizationProviderCount} included by {props.organizationName || "your organization"}</span>
-                {props.onOpenDen ? <><span aria-hidden>·</span><button type="button" className="shrink-0 font-medium text-dls-text underline-offset-2 hover:underline" onClick={props.onOpenDen}>Manage in Den</button></> : null}
+                <span className="truncate" title={t("connections.providers_already_included_by", { count: props.organizationProviderCount, organization_name: props.organizationName || t("common.your_organization_2") })}>{t("connections.included_by", { organization_provider_count: props.organizationProviderCount, organization_name: props.organizationName || t("common.your_organization_2") })}</span>
+                {props.onOpenDen ? <><span aria-hidden>·</span><button type="button" className="shrink-0 font-medium text-dls-text underline-offset-2 hover:underline" onClick={props.onOpenDen}>{t("connections.manage_in_den")}</button></> : null}
               </div>
-            ) : <span className="text-xs text-muted-foreground">{props.submitting ? submittingLabel() : "Keys stay on this device."}</span>}
+            ) : <span className="text-xs text-muted-foreground">{props.submitting ? submittingLabel() : t("connections.keys_stay_on_this_device")}</span>}
             <div className="hidden shrink-0 items-center gap-1 sm:flex" aria-hidden>
               {["↑↓", "↵", "esc"].map((key) => <kbd key={key} className="rounded-md border border-dls-border bg-dls-surface px-1.5 py-0.5 font-sans text-[11px] text-muted-foreground">{key}</kbd>)}
             </div>
@@ -1313,7 +1314,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
             {props.replacing === undefined && (resolvedView === "api" || resolvedView === "fields" || resolvedView === "external") && selectedEntry ? (
               <Button variant="outline" onClick={handleBack} disabled={actionDisabled || (resolvedView === "external" && (claudeChecking || claudeSigningIn))}>
                 <ChevronLeft className="size-4" />
-                Back
+                {t("common.back")}
               </Button>
             ) : null}
             <div className="flex-1" />
@@ -1321,33 +1322,33 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
               disabled={actionDisabled}
               render={<Button variant="outline" disabled={actionDisabled} />}
             >
-              Close
+              {t("common.close")}
             </DialogClose>
             {resolvedView === "api" && selectedEntry ? (
               <Button onClick={handleApiSubmit} disabled={actionDisabled || !hasApiKey || !form.ready}>
                 {props.submitting ? (
                   <>
                     <Loader2 className="size-4 animate-spin" />
-                    Saving…
+                    {t("settings.environment.saving")}
                   </>
                 ) : (
-                  props.replacing !== undefined ? "Replace key" : "Save key"
+                  props.replacing !== undefined ? t("common.replace_key") : t("common.save_key")
                 )}
               </Button>
             ) : null}
             {resolvedView === "external" && selectedEntry && props.claudeAgent && claudeMissing ? (
               <Button data-testid="claude-code-install" onClick={() => void openClaudeInstall()}>
-                Get Claude Code
+                {t("connections.get_claude_code")}
                 <ArrowUpRight className="size-4" aria-hidden />
               </Button>
             ) : resolvedView === "external" && selectedEntry && props.claudeAgent ? (
               <Button data-testid="claude-code-connect" onClick={() => void handleClaudeConnect()} disabled={actionDisabled || claudeBusy || !(claudeCanSignIn || props.onConnectClaudeAgent)} aria-busy={claudeChecking || claudeSigningIn}>
-                {claudeSigningIn ? "Waiting for sign-in…" : claudeChecking ? (
+                {claudeSigningIn ? t("common.waiting_for_sign_in") : claudeChecking ? (
                   <>
                     <Loader2 className="size-4 animate-spin" />
-                    Checking Claude Code…
+                    {t("connections.checking_claude_code")}
                   </>
-                ) : claudeCanSignIn && claudeError ? "Sign in again" : claudeAgentConnected(props.claudeAgent) ? "Check again" : "Connect"}
+                ) : claudeCanSignIn && claudeError ? t("common.sign_in_again") : claudeAgentConnected(props.claudeAgent) ? t("composer.computer_setup_check_again") : t("composer.plus_connect")}
               </Button>
             ) : null}
           </div>

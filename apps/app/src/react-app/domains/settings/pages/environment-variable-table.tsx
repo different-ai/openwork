@@ -21,7 +21,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { t } from "@/i18n";
+import { currentLocale, t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { Spinner } from "../settings-section";
 
@@ -36,7 +36,7 @@ const MASKED_VALUE_DISPLAY = "••••••••";
 
 function formatUpdatedAt(ms: number): string {
   try {
-    return new Date(ms).toLocaleString();
+    return new Date(ms).toLocaleString(currentLocale());
   } catch {
     return "";
   }

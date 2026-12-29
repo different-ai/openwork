@@ -4,6 +4,7 @@ import type { ChatToolReconnectCallbacks } from "@/components/tools/use-chat-too
 import { createDenClient, readDenSettings } from "@/app/lib/den";
 import { openDesktopUrl } from "@/app/lib/desktop";
 import { isChatMcpReconnectScopeCurrent, waitForFreshMcpAuthorization } from "../session/surface/mcp-chat-reconnect";
+import { t } from "@/i18n";
 
 export function DashboardConnectionCard({ toolName, toolCallId, output, onConnected, subject, connectorIdentities }: {
   toolName: string;
@@ -18,7 +19,7 @@ export function DashboardConnectionCard({ toolName, toolCallId, output, onConnec
       const settings = readDenSettings();
       const token = settings.authToken?.trim() ?? "";
       const organizationId = settings.activeOrgId?.trim() ?? "";
-      if (!token || !organizationId) throw new Error("Sign in to OpenWork to connect your account.");
+      if (!token || !organizationId) throw new Error(t("dashboard.sign_in_to_openwork_to_connect_your"));
       const scope = { baseUrl: settings.baseUrl, token, organizationId };
       const isCurrent = () => {
         const current = readDenSettings();
@@ -26,19 +27,19 @@ export function DashboardConnectionCard({ toolName, toolCallId, output, onConnec
           baseUrl: current.baseUrl, token: current.authToken?.trim() ?? "", organizationId: current.activeOrgId?.trim() ?? "",
         }) && current.apiBaseUrl === settings.apiBaseUrl;
       };
-      const assertCurrent = () => { if (!isCurrent()) throw new Error("Your OpenWork account changed. Try connecting again."); };
+      const assertCurrent = () => { if (!isCurrent()) throw new Error(t("dashboard.your_openwork_account_changed_try_connecting")); };
       const client = createDenClient({ baseUrl: settings.baseUrl, apiBaseUrl: settings.apiBaseUrl, token });
       const connections = await client.listMcpConnections(organizationId, "usable");
       assertCurrent();
       const available = connections.find((item) => item.id === target.connectionId);
       if (!available || available.authType !== "oauth" || available.credentialMode !== "per_member") {
-        throw new Error(`${target.connectionName} is no longer available to connect.`);
+        throw new Error(t("dashboard.is_no_longer_available_to_connect", { connection_name: target.connectionName }));
       }
       onProgress({ phase: "opening" });
       const result = await client.startMcpConnectionConnect(organizationId, target.connectionId);
       assertCurrent();
       if (result.status !== "connected") {
-        if (!result.authorizeUrl) throw new Error("Could not start sign-in.");
+        if (!result.authorizeUrl) throw new Error(t("dashboard.could_not_start_sign_in"));
         await openDesktopUrl(result.authorizeUrl);
         assertCurrent();
         onProgress({ phase: "authorization_opened", authorizeUrl: result.authorizeUrl });

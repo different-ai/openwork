@@ -9,15 +9,16 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { gatewayConnectProviderKey, pendingGatewayModelOptions, type GatewayConnectProvider } from "./cloud-provider-config";
 import { beginPendingGatewayModelSelection } from "./pending-gateway-model-selection";
 import { markDisabledModelOptions } from "./assigned-model-options";
+import { t } from "@/i18n";
 
 const noDisabledProviders: readonly string[] = [];
 
 export function gatewaySignInLabel(provider: Pick<GatewayConnectProvider, "sourceProviderId">) {
   switch (provider.sourceProviderId ? gatewayMemberSignInMethod(provider.sourceProviderId) : null) {
-    case "google": return "Sign in with Google";
-    case "microsoft": return "Sign in with Microsoft";
-    case "aws_sso": return "Sign in with AWS";
-    default: return "Sign in";
+    case "google": return t("connections.sign_in_with_google");
+    case "microsoft": return t("connections.sign_in_with_microsoft");
+    case "aws_sso": return t("connections.sign_in_with_aws");
+    default: return t("den.signin_button");
   }
 }
 
@@ -137,10 +138,10 @@ export function GatewayModelAccessProvider(props: {
         cancel();
         pending.commit();
       } else {
-        setError("Sign-in wasn't confirmed. Sign in again, or cancel.");
+        setError(t("connections.sign_in_wasnt_confirmed_sign_in_again"));
       }
     } catch {
-      if (!pending.controller.signal.aborted && pending.isCurrent()) setError("Sign-in failed. Sign in again, or cancel.");
+      if (!pending.controller.signal.aborted && pending.isCurrent()) setError(t("connections.sign_in_failed_sign_in_again_or"));
     } finally {
       if (selectionRef.current === pending) setBusy(false);
     }
@@ -156,7 +157,7 @@ export function GatewayModelAccessProvider(props: {
               <DialogHeader>
                 <DialogTitle className="flex items-center gap-2.5">
                   <ProviderIcon providerId={selection.provider.sourceProviderId ?? selection.provider.providerId} providerName={selection.provider.name} size={20} />
-                  <span className="min-w-0 truncate">Sign in to {gatewayProviderDisplayName(selection.provider)}</span>
+                  <span className="min-w-0 truncate">{t("connections.sign_in_to", { gateway_provider_display_name: gatewayProviderDisplayName(selection.provider) })}</span>
                 </DialogTitle>
               </DialogHeader>
               <div className="flex min-h-10 items-center justify-between gap-3 border-y border-border text-sm">
@@ -164,18 +165,18 @@ export function GatewayModelAccessProvider(props: {
                 {busy ? (
                   <span role="status" className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
                     <Loader2 aria-hidden className="size-3.5 animate-spin" />
-                    Waiting for your browser
+                    {t("connections.waiting_for_your_browser")}
                   </span>
                 ) : error ? null : (
                   <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
                     <Lock aria-hidden className="size-3.5" strokeWidth={1.5} />
-                    Sign-in required
+                    {t("common.sign_in_required")}
                   </span>
                 )}
               </div>
               {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
               <DialogFooter>
-                <Button variant="outline" onClick={cancel}>Cancel</Button>
+                <Button variant="outline" onClick={cancel}>{t("common.cancel")}</Button>
                 <Button disabled={busy} onClick={() => void login()}>{gatewaySignInLabel(selection.provider)}</Button>
               </DialogFooter>
             </>

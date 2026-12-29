@@ -69,52 +69,52 @@ function TechnicalDetails(props: { health: OpenworkCloudMcpHealth }) {
     <details className="group">
       <summary className="flex w-fit cursor-pointer items-center gap-1 text-xs text-muted-foreground">
         <ChevronRight className="size-3 transition-transform group-open:rotate-90 motion-reduce:transition-none" />
-        Technical details
+        {t("mcp.technical_details")}
       </summary>
       <div className="mt-3 grid gap-2">
-        <DiagnosticRow label="Active workspace" value={`${health.workspace.id} (${health.workspace.directory ?? "no directory"})`} />
-        <DiagnosticRow label="Desired revision" value={health.desired.revision ?? "none"} />
-        <DiagnosticRow label="Applied revision" value={health.delivery.appliedRevision ?? "none"} />
-        <DiagnosticRow label="Delivery" value={`${health.delivery.state}${health.delivery.trigger ? ` / ${health.delivery.trigger}` : ""}`} />
-        <DiagnosticRow label="Engine status" value={health.engine.status} />
+        <DiagnosticRow label={t("settings.active_workspace")} value={`${health.workspace.id} (${health.workspace.directory ?? "no directory"})`} />
+        <DiagnosticRow label={t("settings.desired_revision")} value={health.desired.revision ?? "none"} />
+        <DiagnosticRow label={t("settings.applied_revision")} value={health.delivery.appliedRevision ?? "none"} />
+        <DiagnosticRow label={t("common.delivery")} value={`${health.delivery.state}${health.delivery.trigger ? ` / ${health.delivery.trigger}` : ""}`} />
+        <DiagnosticRow label={t("settings.engine_status")} value={health.engine.status} />
         {health.engineInspection?.checked ? (
           <DiagnosticRow
-            label="Engine MCP servers"
+            label={t("common.engine_mcp_servers")}
             value={(health.engineInspection.servers ?? []).length
               ? (health.engineInspection.servers ?? []).map((server) => `${server.name} ${server.status}${server.error ? ` (${server.error})` : ""}`).join("; ")
               : "none tracked"}
           />
         ) : null}
         <DiagnosticRow label="Provider/model" value={projection?.checked ? `${projection.provider ?? "unknown"}/${projection.model ?? "unknown"}; source ${projection.source ?? "unknown"}; tool calling ${formatMaybe(projection.toolCalling)}; present ${joinList(projection.present)}; missing ${joinList(projection.missing)}${projection.limitation ? `; limitation: ${projection.limitation}` : ""}` : "not checked"} />
-        <DiagnosticRow label="Cloud tools" value={`derived present ${joinList(health.tools.present)}; missing ${joinList(health.tools.missing)}`} />
-        <DiagnosticRow label="Direct tools/list" value={`checked ${health.tools.direct.checked ? "yes" : "no"}; present ${joinList(health.tools.direct.present)}; missing ${joinList(health.tools.direct.missing)}`} />
+        <DiagnosticRow label={t("settings.cloud_tools")} value={`derived present ${joinList(health.tools.present)}; missing ${joinList(health.tools.missing)}`} />
+        <DiagnosticRow label={t("settings.direct_tools_list")} value={`checked ${health.tools.direct.checked ? "yes" : "no"}; present ${joinList(health.tools.direct.present)}; missing ${joinList(health.tools.direct.missing)}`} />
         {health.tools.direct.trace ? (
           <DiagnosticRow
-            label="Direct probe"
+            label={t("settings.direct_probe")}
             value={`${health.tools.direct.trace.endpoint ?? "unknown endpoint"} · ${health.tools.direct.trace.latencyMs} ms · ${health.tools.direct.trace.steps.map((step) => `${step.step} ${step.ok ? "ok" : "failed"}${step.httpStatus !== undefined ? ` (HTTP ${step.httpStatus})` : ""} ${Math.max(0, Math.round(step.latencyMs))}ms`).join(" → ") || "no steps"}`}
           />
         ) : null}
         {health.firstFailure ? (
           <DiagnosticRow
-            label="First failure"
+            label={t("settings.first_failure")}
             value={`${health.firstFailure.code} (stage ${health.firstFailure.stage}; ${health.firstFailure.retryable ? "retryable" : "not retryable"}): ${health.firstFailure.message}`}
           />
         ) : null}
-        <DiagnosticRow label="Plugin canaries" value={`present ${joinList(health.pluginCanaries.present)}; missing ${joinList(health.pluginCanaries.missing)}`} />
-        <DiagnosticRow label="Safe capabilities" value={`schema v${health.schemaVersion}; connect catalog ${health.connectCatalogEnabled ? "enabled" : "disabled"}`} />
+        <DiagnosticRow label={t("settings.plugin_canaries")} value={`present ${joinList(health.pluginCanaries.present)}; missing ${joinList(health.pluginCanaries.missing)}`} />
+        <DiagnosticRow label={t("settings.safe_capabilities")} value={`schema v${health.schemaVersion}; connect catalog ${health.connectCatalogEnabled ? "enabled" : "disabled"}`} />
         {compatibility ? (
           <>
-            <DiagnosticRow label="OpenWork versions" value={`server ${formatMaybe(compatibility.openwork.serverVersion)}; app ${formatMetadataRecord(compatibility.openwork.app)}`} />
-            <DiagnosticRow label="OpenCode compatibility" value={`expected ${formatMaybe(compatibility.opencode.expectedVersion)}; actual ${formatMaybe(compatibility.opencode.actualVersion)}; probe ${compatibility.opencode.probe}`} />
-            <DiagnosticRow label="Feature probes" value={formatSupportedFeatures(compatibility.supportedFeatures)} />
-            <DiagnosticRow label="Experimental tool IDs" value={formatMcpToolExposure(compatibility.experimentalToolIds)} />
-            <DiagnosticRow label="Experimental provider tools" value={formatMcpToolExposure(compatibility.experimentalProviderTools)} />
-            <DiagnosticRow label="Plugin hashes" value={formatPluginHashes(compatibility.pluginFileHashes)} />
+            <DiagnosticRow label={t("settings.openwork_versions")} value={`server ${formatMaybe(compatibility.openwork.serverVersion)}; app ${formatMetadataRecord(compatibility.openwork.app)}`} />
+            <DiagnosticRow label={t("settings.opencode_compatibility")} value={`expected ${formatMaybe(compatibility.opencode.expectedVersion)}; actual ${formatMaybe(compatibility.opencode.actualVersion)}; probe ${compatibility.opencode.probe}`} />
+            <DiagnosticRow label={t("settings.feature_probes")} value={formatSupportedFeatures(compatibility.supportedFeatures)} />
+            <DiagnosticRow label={t("settings.experimental_tool_ids")} value={formatMcpToolExposure(compatibility.experimentalToolIds)} />
+            <DiagnosticRow label={t("settings.experimental_provider_tools")} value={formatMcpToolExposure(compatibility.experimentalProviderTools)} />
+            <DiagnosticRow label={t("settings.plugin_hashes")} value={formatPluginHashes(compatibility.pluginFileHashes)} />
           </>
         ) : null}
-        <DiagnosticRow label="Live verification" value={health.checkedAt} />
+        <DiagnosticRow label={t("settings.live_verification")} value={health.checkedAt} />
         <details className="rounded-lg bg-gray-3 p-2">
-          <summary className="cursor-pointer text-[11px] font-medium text-gray-11">Show sanitized health JSON</summary>
+          <summary className="cursor-pointer text-[11px] font-medium text-gray-11">{t("settings.show_sanitized_health_json")}</summary>
           <pre className="mt-2 max-h-72 overflow-auto font-mono text-[11px] text-gray-11">
             {JSON.stringify(sanitizeCloudMcpHealthDiagnostic(health), null, 2)}
           </pre>
@@ -147,7 +147,7 @@ export function AdvancedDiagnosticsSection(props: AdvancedDiagnosticsSectionProp
     try {
       await props.onRefresh();
     } catch (error) {
-      setCheckError(error instanceof Error ? error.message : "Could not run the check.");
+      setCheckError(error instanceof Error ? error.message : t("settings.could_not_run_the_check"));
     } finally {
       setChecking(false);
     }
@@ -184,7 +184,7 @@ export function AdvancedDiagnosticsSection(props: AdvancedDiagnosticsSectionProp
   return (
     <LayoutSection id="advanced-agent-access">
       <LayoutSectionHeader>
-        <LayoutSectionTitle>Diagnostics</LayoutSectionTitle>
+        <LayoutSectionTitle>{t("settings.diagnostics")}</LayoutSectionTitle>
       </LayoutSectionHeader>
 
       <LayoutSectionItem>
@@ -204,17 +204,17 @@ export function AdvancedDiagnosticsSection(props: AdvancedDiagnosticsSectionProp
           </div>
           <div className="flex shrink-0 items-center gap-1">
             <RefreshButton busy={checking} disabled={checking || !props.canCheck} onRefresh={check}>
-              Check again
+              {t("composer.computer_setup_check_again")}
             </RefreshButton>
             <Button
               type="button"
               size="sm"
-              title="Copies a report to send to OpenWork support. Passwords and tokens are removed."
+              title={t("settings.copies_a_report_to_send_to_openwork")}
               onClick={() => void copy()}
               disabled={copying}
             >
               <Copy size={14} />
-              Copy report
+              {t("connect.diagnostics_copy")}
             </Button>
           </div>
         </SettingsInset>

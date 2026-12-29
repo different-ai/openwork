@@ -1,3 +1,4 @@
+import { t } from "@/i18n";
 export const WORKSPACE_AVATAR_COLORS = [
   "#E23B4C",
   "#D44A7A",
@@ -57,7 +58,7 @@ export async function readWorkspaceAvatarImage(file: File): Promise<string> {
     canvas.width = size;
     canvas.height = size;
     const context = canvas.getContext("2d");
-    if (!context) throw new Error("Could not prepare avatar image");
+    if (!context) throw new Error(t("common.could_not_prepare_avatar_image"));
 
     const minSide = Math.min(image.width, image.height);
     const sourceX = (image.width - minSide) / 2;
@@ -73,7 +74,7 @@ function loadImage(src: string) {
   return new Promise<HTMLImageElement>((resolve, reject) => {
     const image = new Image();
     image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error("Could not read image"));
+    image.onerror = () => reject(new Error(t("common.could_not_read_image")));
     image.src = src;
   });
 }

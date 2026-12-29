@@ -260,7 +260,7 @@ function usePreparedBootstrap() {
   return useMemo<PreparedBootstrapSummary | null>(() => {
     if (!bootstrap.prepared?.skillTitle) return null;
     return {
-      orgName: bootstrap.prepared.orgName || "Your workspace",
+      orgName: bootstrap.prepared.orgName || t("cloud.your_workspace_2"),
       skillTitle: bootstrap.prepared.skillTitle,
       claimLinks: bootstrap.claimLinks ?? [],
     };
@@ -279,7 +279,7 @@ function PreparedWorkspacePage({ prepared }: { prepared: PreparedBootstrapSummar
   const submitSignInCode = useCallback(async () => {
     const parsed = parseManualAuthInput(signInCode);
     if (!parsed || signInBusy) {
-      if (!parsed) setSignInError("Paste a valid one-time sign-in code.");
+      if (!parsed) setSignInError(t("cloud.paste_a_valid_one_time_sign_in"));
       return;
     }
 
@@ -309,7 +309,7 @@ function PreparedWorkspacePage({ prepared }: { prepared: PreparedBootstrapSummar
             className="mx-auto flex w-fit items-center gap-2 rounded-full border border-green-6/30 bg-green-2/30 px-3 py-1 text-xs font-semibold text-green-11"
           >
             <CheckCircle2 className="size-3.5" />
-            Setup complete — OpenWork is ready
+            {t("cloud.setup_complete_openwork_is_ready")}
           </div>
           <PageTitle>{prepared.orgName}</PageTitle>
         </PageHeader>
@@ -320,7 +320,7 @@ function PreparedWorkspacePage({ prepared }: { prepared: PreparedBootstrapSummar
               data-openwork-prepared-skill="true"
               className="flex min-h-10 items-center justify-between gap-3 border-y border-dls-border py-2 text-sm"
             >
-              <span className="text-muted-foreground">First skill ready</span>
+              <span className="text-muted-foreground">{t("cloud.first_skill_ready")}</span>
               <span className="flex min-w-0 items-center gap-1.5 font-medium text-foreground">
                 <Check className="size-4 shrink-0 text-green-11" />
                 <span className="truncate">{prepared.skillTitle}</span>
@@ -337,7 +337,7 @@ function PreparedWorkspacePage({ prepared }: { prepared: PreparedBootstrapSummar
                 onClick={() => platform.openLink(ownerClaim.url)}
                 className="w-full sm:w-auto"
               >
-                Claim workspace and continue
+                {t("cloud.claim_workspace_and_continue")}
                 <ArrowUpRightIcon data-icon="inline-end" />
               </Button>
 
@@ -349,16 +349,16 @@ function PreparedWorkspacePage({ prepared }: { prepared: PreparedBootstrapSummar
                   setSignInError(null);
                 }}
               >
-                {showSignInCode ? "Hide sign-in code" : "Paste sign-in code"}
+                {showSignInCode ? t("den.hide_signin_code") : t("den.paste_signin_code")}
               </Button>
 
               {showSignInCode ? (
                 <div className="grid gap-3 rounded-2xl border border-dls-border bg-dls-surface p-4">
                   <Input
-                    aria-label="One-time sign-in code"
+                    aria-label={t("cloud.one_time_sign_in_code")}
                     value={signInCode}
                     onChange={(event) => setSignInCode(event.currentTarget.value)}
-                    placeholder="Paste the code from your browser"
+                    placeholder={t("cloud.paste_the_code_from_your_browser")}
                     disabled={signInBusy}
                   />
                   <Button
@@ -366,7 +366,7 @@ function PreparedWorkspacePage({ prepared }: { prepared: PreparedBootstrapSummar
                     onClick={() => void submitSignInCode()}
                     disabled={signInBusy || !signInCode.trim()}
                   >
-                    {signInBusy ? "Signing in..." : "Sign in to this workspace"}
+                    {signInBusy ? t("cloud.signing_in") : t("cloud.sign_in_to_this_workspace")}
                   </Button>
                 </div>
               ) : null}
@@ -388,7 +388,7 @@ function PreparedWorkspacePage({ prepared }: { prepared: PreparedBootstrapSummar
             className="mx-auto"
             onClick={() => navigate("/signin")}
           >
-            Sign in with an existing account
+            {t("cloud.sign_in_with_an_existing_account")}
           </Button>
         </PageFooter>
       </PageContainer>
@@ -533,17 +533,17 @@ export function OrgOnboardingPage() {
         <PageTitlebarRegion />
         <PageContainer>
           <PageHeader>
-            <PageTitle>Your organization</PageTitle>
+            <PageTitle>{t("common.your_organization")}</PageTitle>
           </PageHeader>
           <PageContent>
             <PageLoading>
               <PageLoadingSpinner />
-              <PageLoadingDescription>Loading organizations...</PageLoadingDescription>
+              <PageLoadingDescription>{t("common.loading_organizations")}</PageLoadingDescription>
             </PageLoading>
           </PageContent>
           {cancelSwitch ? (
             <PageFooter>
-              <Button type="button" variant="ghost" onClick={cancelSwitch}>Cancel</Button>
+              <Button type="button" variant="ghost" onClick={cancelSwitch}>{t("common.cancel")}</Button>
             </PageFooter>
           ) : null}
         </PageContainer>
@@ -557,16 +557,16 @@ export function OrgOnboardingPage() {
         <PageTitlebarRegion />
         <PageContainer>
           <PageHeader>
-            <PageTitle>Choose your organization</PageTitle>
+            <PageTitle>{t("common.choose_your_organization")}</PageTitle>
             <Alert variant="destructive">
               <CircleAlert />
               <AlertDescription>
-                {error instanceof Error ? error.message : "Unable to load organizations."}
+                {error instanceof Error ? error.message : t("cloud.unable_to_load_organizations")}
               </AlertDescription>
             </Alert>
           </PageHeader>
           <PageFooter>
-            <Button type="button" onClick={() => void refetch()}>Retry</Button>
+            <Button type="button" onClick={() => void refetch()}>{t("common.retry")}</Button>
             <Button
               type="button"
               variant="outline"
@@ -575,10 +575,10 @@ export function OrgOnboardingPage() {
                 navigate("/signin", { replace: true });
               }}
             >
-              Sign out
+              {t("den.sign_out")}
             </Button>
             {cancelSwitch ? (
-              <Button type="button" variant="ghost" onClick={cancelSwitch}>Cancel</Button>
+              <Button type="button" variant="ghost" onClick={cancelSwitch}>{t("common.cancel")}</Button>
             ) : null}
           </PageFooter>
         </PageContainer>
@@ -592,12 +592,12 @@ export function OrgOnboardingPage() {
         <PageTitlebarRegion />
         <PageContainer>
           <PageHeader>
-            <PageTitle>Your organization</PageTitle>
+            <PageTitle>{t("common.your_organization")}</PageTitle>
           </PageHeader>
           <PageContent>
             <PageLoading>
               <PageLoadingSpinner />
-              <PageLoadingDescription>Loading organizations...</PageLoadingDescription>
+              <PageLoadingDescription>{t("common.loading_organizations")}</PageLoadingDescription>
             </PageLoading>
           </PageContent>
         </PageContainer>
@@ -743,19 +743,19 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
 
       let stagedUpdate: BrandingRestartState["stagedUpdate"] = null;
       let warning = desktopConfig.brandIconUrl && !iconResult.ok
-        ? "The workspace app icon could not be prepared."
+        ? t("cloud.the_workspace_app_icon_could_not_be")
         : null;
       try {
         stagedUpdate = await stageOnboardingUpdate(desktopConfig);
       } catch (error) {
-        warning ??= error instanceof Error ? error.message : "The application update could not be prepared.";
+        warning ??= error instanceof Error ? error.message : t("cloud.the_application_update_could_not_be_prepared");
       }
       setBrandingRestart({ fingerprint, stagedUpdate, warning });
     } catch (error) {
       setBrandingRestart({
         fingerprint: workspaceBrandingFingerprint(orgId, {}),
         stagedUpdate: null,
-        warning: error instanceof Error ? error.message : "Workspace branding could not be prepared.",
+        warning: error instanceof Error ? error.message : t("cloud.workspace_branding_could_not_be_prepared"),
       });
     } finally {
       setPreparingBranding(false);
@@ -812,15 +812,15 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
         <PageTitlebarRegion />
         <PageContainer>
           <PageHeader>
-            <PageTitle>Preparing workspace identity</PageTitle>
+            <PageTitle>{t("cloud.preparing_workspace_identity")}</PageTitle>
             <PageDescription>
-              Applying {orgName || "your workspace"}&apos;s branding and checking for an application update.
+              {t("cloud.applying_s_branding_and_checking_for_an", { org_name: orgName || t("cloud.your_workspace") })}
             </PageDescription>
           </PageHeader>
           <PageContent>
             <PageLoading>
               <PageLoadingSpinner />
-              <PageLoadingDescription>Preparing workspace...</PageLoadingDescription>
+              <PageLoadingDescription>{t("cloud.preparing_workspace")}</PageLoadingDescription>
             </PageLoading>
           </PageContent>
         </PageContainer>
@@ -834,39 +834,39 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
         <PageTitlebarRegion />
         <PageContainer>
           <PageHeader>
-            <PageTitle>Workspace identity is ready</PageTitle>
+            <PageTitle>{t("cloud.workspace_identity_is_ready")}</PageTitle>
             <PageDescription>
-              Restart OpenWork once to finish applying {orgName || "your workspace"}&apos;s name and app icon everywhere.
+              {t("cloud.restart_openwork_once_to_finish_applying_s", { org_name: orgName || t("cloud.your_workspace") })}
             </PageDescription>
             {brandingRestart.stagedUpdate ? (
               <div className="mx-auto flex w-fit items-center gap-2 rounded-full border border-green-6/30 bg-green-2/30 px-3 py-1 text-xs font-semibold text-green-11">
                 <CheckCircle2 className="size-3.5" />
-                Application update downloaded
+                {t("cloud.application_update_downloaded")}
               </div>
             ) : null}
             {brandingRestart.warning ? (
               <Alert>
                 <CircleAlert />
                 <AlertDescription>
-                  {brandingRestart.warning} You can still continue to the workspace.
+                  {t("cloud.you_can_still_continue_to_the_workspace", { warning: brandingRestart.warning })}
                 </AlertDescription>
               </Alert>
             ) : null}
           </PageHeader>
           <PageContent>
             <details className="mx-auto w-full max-w-md rounded-xl border border-dls-border bg-dls-surface px-4 py-3 text-sm">
-              <summary className="cursor-pointer font-medium">Why restart?</summary>
+              <summary className="cursor-pointer font-medium">{t("cloud.why_restart")}</summary>
               <p className="mt-2 text-muted-foreground">
-                Restarting refreshes the workspace name and icon across your operating system and installs the prepared application update.
+                {t("cloud.restarting_refreshes_the_workspace_name_and")}
               </p>
             </details>
           </PageContent>
           <PageFooter>
             <Button type="button" variant="outline" onClick={continueWithoutRestart}>
-              Continue without restarting
+              {t("cloud.continue_without_restarting")}
             </Button>
             <Button type="button" size="lg" onClick={() => void restartWithBranding()}>
-              Restart OpenWork
+              {t("cloud.restart_openwork")}
               <ArrowRight data-icon="inline-end" />
             </Button>
           </PageFooter>
@@ -881,12 +881,12 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
         <PageTitlebarRegion />
         <PageContainer>
           <PageHeader>
-            <PageTitle>{orgName || "Your organization"}</PageTitle>
+            <PageTitle>{orgName || t("common.your_organization")}</PageTitle>
           </PageHeader>
           <PageContent>
             <PageLoading>
               <PageLoadingSpinner />
-              <PageLoadingDescription>Loading available resources...</PageLoadingDescription>
+              <PageLoadingDescription>{t("cloud.loading_available_resources")}</PageLoadingDescription>
             </PageLoading>
           </PageContent>
         </PageContainer>
@@ -906,11 +906,11 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
               className="mx-auto flex w-fit items-center gap-2 rounded-full border border-green-6/30 bg-green-2/30 px-3 py-1 text-xs font-semibold text-green-11"
             >
               <CheckCircle2 className="size-3.5" />
-              Setup complete — OpenWork prepared this workspace
+              {t("cloud.setup_complete_openwork_prepared_this")}
             </div>
           ) : null}
           <PageTitle>
-            {orgName || "Your organization"}
+            {orgName || t("common.your_organization")}
           </PageTitle>
           {loading ? (
             null
@@ -921,7 +921,7 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
             </Alert>
           ) : hasResources ? (
             <PageDescription>
-              You have access to the following resources.
+              {t("cloud.you_have_access_to_the_following_resources")}
             </PageDescription>
           ) : null}
         </PageHeader>
@@ -930,14 +930,14 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
           <PageContent>
             <PageLoading>
               <PageLoadingSpinner />
-              <PageLoadingDescription>Loading available resources...</PageLoadingDescription>
+              <PageLoadingDescription>{t("cloud.loading_available_resources")}</PageLoadingDescription>
             </PageLoading>
           </PageContent>
         ) : error && !hasResources ? null : !hasResources ? (
           <PageContent>
             <Empty className="h-fit flex-none">
               <EmptyHeader>
-                <EmptyTitle>No resources have been configured for this organization yet.</EmptyTitle>
+                <EmptyTitle>{t("cloud.no_resources_have_been_configured_for_this")}</EmptyTitle>
                 <EmptyDescription>
                   {t("den.organization_dashboard_resources", { service: display.serviceName })}
                 </EmptyDescription>
@@ -965,7 +965,7 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
                     <Section
                       icon={<CloudIcon className="size-5 text-foreground/60" />}
                       title="OpenWork Models"
-                      description="Managed models available through your organization."
+                      description={t("cloud.managed_models_available_through_your")}
                     >
                       {openworkProviders.map((provider) => (
                         <ProviderAccessCard key={provider.id} provider={provider} />
@@ -976,9 +976,9 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
                   {gatewayProviders.length > 0 ? (
                     <Section
                       icon={<CloudIcon className="size-5 text-foreground/60" />}
-                      title="AI Gateway"
-                      description="AI providers you have access to through your organization."
-                      count={`${gatewayProviders.length} AI provider${gatewayProviders.length === 1 ? "" : "s"}`}
+                      title={t("common.ai_gateway")}
+                      description={t("cloud.ai_providers_you_have_access_to_through")}
+                      count={t("cloud.ai_providers", { count: gatewayProviders.length })}
                     >
                       {gatewayProviders.map((provider) => (
                         <ProviderAccessCard key={provider.id} provider={provider} />
@@ -989,9 +989,9 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
                   {legacyProviders.length > 0 ? (
                     <Section
                       icon={<CloudIcon className="size-5 text-foreground/60" />}
-                      title="AI Providers"
-                      description="Models you can use in your workspace."
-                      count={`${totalModels} model${totalModels === 1 ? "" : "s"}`}
+                      title={t("common.ai_providers")}
+                      description={t("cloud.models_you_can_use_in_your_workspace")}
+                      count={t("cloud.model_count", { count: totalModels })}
                     >
                       {legacyProviders.map((provider) => (
                         <ProviderCard
@@ -1007,9 +1007,9 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
                   {marketplaces.length > 0 ? (
                     <Section
                       icon={<Square3Stack3DIcon className="size-5 text-foreground/60" />}
-                      title="Collections"
-                      description="App stores with extensions and plugins for your workspace."
-                      count={`${marketplaces.length} marketplace${marketplaces.length === 1 ? "" : "s"}`}
+                      title={t("settings.tab_cloud_marketplaces")}
+                      description={t("cloud.app_stores_with_extensions_and_plugins_for")}
+                      count={t("cloud.marketplace_count", { count: marketplaces.length })}
                     >
                       {marketplaces.map((mp) => (
                         <MarketplaceCard key={mp.id} marketplace={mp} />
@@ -1023,7 +1023,7 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
             {selectedDefault ? (
               <div className="rounded-xl border border-green-6/30 bg-green-2/30 px-4 py-3 text-center text-sm text-green-11">
                 <Check size={14} className="mr-1 inline" />
-                {selectedDefault.label} will be set as your default model.
+                {t("cloud.will_be_set_as_your_default_model", { label: selectedDefault.label })}
               </div>
             ) : null}
           </PageContent>
@@ -1043,10 +1043,10 @@ export function ResourceSelectionPage({ autoContinue = false, previousOrgId = ""
             disabled={loading || preparingBranding}
           >
             {preparingBranding
-              ? "Preparing workspace..."
+              ? t("cloud.preparing_workspace")
               : hasResources
-                ? "Continue to workspace"
-                : "Continue"}
+                ? t("cloud.continue_to_workspace")
+                : t("extensions.add_picker_continue")}
             <ArrowRight data-icon="inline-end" />
           </Button>
         </PageFooter>
@@ -1087,7 +1087,7 @@ function MarketplaceCard({ marketplace }: MarketplaceCardProps) {
         ) : null}
       </div>
         <span className="shrink-0 text-xs text-muted-foreground">
-        {marketplace.pluginCount} plugin{marketplace.pluginCount === 1 ? "" : "s"}
+        {t("cloud.plugins", { count: marketplace.pluginCount })}
       </span>
     </div>
   );
@@ -1172,8 +1172,8 @@ function ProviderCard({ provider, selectedDefault, onSelectDefault }: ProviderCa
           </div>
           <div className="mt-0.5 text-xs text-muted-foreground">
             {provider.models.length === 1
-              ? "1 model"
-              : `${provider.models.length} models`}
+              ? t("common.1_model")
+              : t("common.models", { total: provider.models.length })}
           </div>
         </div>
         {firstModel ? (
@@ -1187,7 +1187,7 @@ function ProviderCard({ provider, selectedDefault, onSelectDefault }: ProviderCa
             )}
             onClick={handleUseAsDefault}
           >
-            {isSelected ? "Default" : "Use as default"}
+            {isSelected ? t("settings.default_label") : t("cloud.use_as_default")}
           </button>
         ) : (
           <Check size={16} className="shrink-0 text-green-11" />
@@ -1205,7 +1205,7 @@ function ProviderCard({ provider, selectedDefault, onSelectDefault }: ProviderCa
           ))}
           {provider.models.length > 5 ? (
             <span className="inline-flex items-center rounded-md px-2 py-0.5 text-xs text-muted-foreground">
-              +{provider.models.length - 5} more
+              {t("cloud.more", { total: provider.models.length - 5 })}
             </span>
           ) : null}
         </div>
@@ -1244,17 +1244,17 @@ function OrganizationSelectionPage({
       <PageTitlebarRegion />
       <PageContainer>
         <PageHeader>
-          <PageTitle>Choose your organization</PageTitle>
+          <PageTitle>{t("common.choose_your_organization")}</PageTitle>
           {error ? (
             <Alert variant="destructive">
               <CircleAlert />
               <AlertDescription>
-                {error instanceof Error ? error.message : "Unable to select organization."}
+                {error instanceof Error ? error.message : t("cloud.unable_to_select_organization")}
               </AlertDescription>
             </Alert>
           ) : (
             <PageDescription>
-              Select the organization whose cloud resources should be connected to this workspace.
+              {t("cloud.select_the_organization_whose_cloud_resources")}
             </PageDescription>
           )}
         </PageHeader>
@@ -1275,7 +1275,7 @@ function OrganizationSelectionPage({
             onClick={() => mutate(selected)}
             disabled={isPending}
           >
-            {isPending ? "Connecting..." : "Continue with organization"}
+            {isPending ? t("workspace_list.connecting") : t("cloud.continue_with_organization")}
             <ArrowRight data-icon="inline-end" />
           </Button>
           {onCancel ? (
@@ -1285,7 +1285,7 @@ function OrganizationSelectionPage({
               disabled={isPending}
               onClick={onCancel}
             >
-              Cancel
+              {t("common.cancel")}
             </Button>
           ) : null}
         </PageFooter>
@@ -1308,8 +1308,8 @@ export function OrganizationList({ orgs, value, onValueChange }: OrganizationLis
     <div className="flex flex-col gap-3">
       {orgs.length > 10 ? (
         <Input
-          aria-label="Search organizations"
-          placeholder="Search organizations..."
+          aria-label={t("common.search_organizations")}
+          placeholder={t("common.search_organizations_2")}
           value={query}
           onChange={(event) => updateQuery(event.target.value)}
         />
@@ -1321,7 +1321,7 @@ export function OrganizationList({ orgs, value, onValueChange }: OrganizationLis
           const nextOrg = orgs.find((org) => org.id === nextOrgId);
           if (nextOrg) onValueChange(nextOrg);
         }}
-        aria-label="Organizations"
+        aria-label={t("cloud.organizations")}
       >
         {visible.map((org) => {
           const fieldId = `organization-${org.id}`;
@@ -1357,17 +1357,17 @@ export function OrganizationList({ orgs, value, onValueChange }: OrganizationLis
 
       {filtered.length === 0 && query.trim() ? (
         <div className="text-sm text-muted-foreground">
-          No organizations match your search.
+          {t("common.no_organizations_match_your_search")}
         </div>
       ) : null}
 
       {hasMore ? (
         <div className="flex flex-col items-start gap-2">
           <Button type="button" variant="outline" size="sm" onClick={showMore}>
-            Show more
+            {t("text_activity.show_more")}
           </Button>
           <div className="text-xs text-muted-foreground">
-            Showing {visible.length} of {filtered.length} organizations
+            {t("common.showing_of_organizations", { total: visible.length, total_b: filtered.length })}
           </div>
         </div>
       ) : null}

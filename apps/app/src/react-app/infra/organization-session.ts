@@ -8,6 +8,7 @@ import {
   type DenUser,
 } from "@/app/lib/den"
 import { readOrgSelectionPending } from "@/app/lib/den-sign-in-intent"
+import { t } from "@/i18n"
 
 export type OrganizationSession = {
   scopeKey: string
@@ -41,7 +42,7 @@ export function organizationAccessKey(context: DenOrganizationContext) {
 }
 
 function staleScope() {
-  return new DOMException("Your organization access changed.", "AbortError")
+  return new DOMException(t("app.your_organization_access_changed"), "AbortError")
 }
 
 function requiresVerification(value: unknown) {
@@ -150,7 +151,7 @@ export function createOrganizationScope(input: {
       const nextClient = await verify(signal, location)
       check(signal)
       if (!nextClient || location !== window.location.href) {
-        return Response.json({ error: "verification_cancelled", message: "Verification cancelled. Your change was not saved." }, { status: 403 })
+        return Response.json({ error: "verification_cancelled", message: t("app.verification_cancelled_your_change_was_not") }, { status: 403 })
       }
       verifiedClient = nextClient
       response = await send(nextClient)
@@ -163,14 +164,14 @@ export function createOrganizationScope(input: {
         if (failure && typeof failure === "object" && "error" in failure && failure.error === "sso_session_required") {
           const slug = input.organizationSlug
           if (!slug || !("signInPath" in failure) || failure.signInPath !== "/sso/" + encodeURIComponent(slug)) {
-            return Response.json({ error: "invalid_sso", message: "The sign-in address did not match your organization." }, { status: 409 })
+            return Response.json({ error: "invalid_sso", message: t("app.the_sign_in_address_did_not_match") }, { status: 409 })
           }
           const approved = await verify(signal, location, slug)
           check(signal)
           if (approved && location === window.location.href) verifiedClient = approved
           return Response.json({
             error: "sso_confirmation",
-            message: approved ? "Signed in with SSO. Review your settings and save again." : "Sign-in was cancelled. Your settings did not change.",
+            message: approved ? t("app.signed_in_with_sso_review_your_settings") : t("app.sign_in_was_cancelled_your_settings_did"),
           }, { status: 409 })
         }
       }

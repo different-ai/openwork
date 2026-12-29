@@ -17,6 +17,7 @@ import {
   describeAutomationSharingError,
 } from "./automation-sharing"
 import { useAutomationSharingContextQuery, useAutomationSharingQuery, type AutomationsDenContext } from "./use-automations"
+import { t } from "@/i18n"
 
 export function AutomationShareButton(props: {
   context: AutomationsDenContext
@@ -38,15 +39,15 @@ export function AutomationShareButton(props: {
       </Button>
       <Dialog open={open} onOpenChange={(next) => { if (!busy) setOpen(next) }}>
         <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
-          <DialogHeader><DialogTitle>Share {props.automation.name}</DialogTitle></DialogHeader>
-          <p className="text-sm text-muted-foreground">They can add their own copy. It runs with their connections and models, not yours. They never see your runs.</p>
+          <DialogHeader><DialogTitle>{t("common.share", { name: props.automation.name })}</DialogTitle></DialogHeader>
+          <p className="text-sm text-muted-foreground">{t("automations.they_can_add_their_own_copy_it")}</p>
           {sharingQuery.isError || audienceContext.isError ? (
             <div className="space-y-3">
-              <p role="alert" className="text-sm">Sharing could not be loaded. Check your connection and try again.</p>
-              <Button variant="outline" onClick={() => void Promise.all([sharingQuery.refetch(), audienceContext.refetch()])}>Try again</Button>
+              <p role="alert" className="text-sm">{t("automations.sharing_could_not_be_loaded_check_your")}</p>
+              <Button variant="outline" onClick={() => void Promise.all([sharingQuery.refetch(), audienceContext.refetch()])}>{t("common.try_again")}</Button>
             </div>
           ) : !sharingQuery.data || !data ? (
-            <div role="status" aria-label="Checking sharing" className="space-y-3">
+            <div role="status" aria-label={t("common.checking_sharing")} className="space-y-3">
               <Skeleton className="h-12 w-full" /><Skeleton className="h-12 w-full" /><Skeleton className="h-9 w-40" />
             </div>
           ) : open ? (
@@ -100,11 +101,11 @@ function AutomationSharingForm(props: {
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-4 border-b border-border py-3">
         <div className="min-w-0 space-y-1">
-          <label htmlFor="automation-sharing-everyone" className="text-sm font-medium">Everyone in the organization</label>
+          <label htmlFor="automation-sharing-everyone" className="text-sm font-medium">{t("common.everyone_in_the_organization")}</label>
           {!props.canShareOrgWide ? (
             <p id="automation-sharing-permission" className="flex items-start gap-2 text-xs text-muted-foreground">
               <LockKeyhole className="size-4 shrink-0" aria-hidden="true" />
-              An organization owner or admin can give you permission to share with everyone.
+              {t("automations.an_organization_owner_or_admin_can_give")}
             </p>
           ) : null}
         </div>
@@ -119,25 +120,25 @@ function AutomationSharingForm(props: {
       <div className="max-h-64 overflow-y-auto divide-y divide-border">
         {draft.teams.map((team) => (
           <div key={team.id} className="flex min-h-12 items-center justify-between gap-3 py-2">
-            <span className="min-w-0 truncate text-sm">{team.name}<span className="ml-2 text-xs text-muted-foreground">Team</span></span>
-            <Button variant="ghost" size="sm" disabled={props.busy} aria-label={`Remove ${team.name}`} onClick={() => setDraft((current) => ({ ...current, teams: current.teams.filter((entry) => entry.id !== team.id) }))}>Remove</Button>
+            <span className="min-w-0 truncate text-sm">{team.name}<span className="ml-2 text-xs text-muted-foreground">{t("automations.team")}</span></span>
+            <Button variant="ghost" size="sm" disabled={props.busy} aria-label={t("context_panel.remove_folder", { name: team.name })} onClick={() => setDraft((current) => ({ ...current, teams: current.teams.filter((entry) => entry.id !== team.id) }))}>{t("action.remove")}</Button>
           </div>
         ))}
         {draft.people.map((person) => (
           <div key={person.id} className="flex min-h-12 items-center justify-between gap-3 py-2">
             <span className="min-w-0 truncate text-sm">{person.name}</span>
-            <Button variant="ghost" size="sm" disabled={props.busy} aria-label={`Remove ${person.name}`} onClick={() => setDraft((current) => ({ ...current, people: current.people.filter((entry) => entry.id !== person.id) }))}>Remove</Button>
+            <Button variant="ghost" size="sm" disabled={props.busy} aria-label={t("context_panel.remove_folder", { name: person.name })} onClick={() => setDraft((current) => ({ ...current, people: current.people.filter((entry) => entry.id !== person.id) }))}>{t("action.remove")}</Button>
           </div>
         ))}
       </div>
       <div className="flex flex-wrap gap-2">
-        <AddAudienceMenu label="Add people" empty="Everyone has been added" disabled={props.busy} options={peopleLeft} onPick={(person) => setDraft((current) => ({ ...current, people: [...current.people, person] }))} />
-        <AddAudienceMenu label="Add teams" empty="No more teams to add" disabled={props.busy} options={teamsLeft} onPick={(team) => setDraft((current) => ({ ...current, teams: [...current.teams, team] }))} />
+        <AddAudienceMenu label={t("automations.add_people")} empty={t("automations.everyone_has_been_added")} disabled={props.busy} options={peopleLeft} onPick={(person) => setDraft((current) => ({ ...current, people: [...current.people, person] }))} />
+        <AddAudienceMenu label={t("automations.add_teams")} empty={t("automations.no_more_teams_to_add")} disabled={props.busy} options={teamsLeft} onPick={(team) => setDraft((current) => ({ ...current, teams: [...current.teams, team] }))} />
       </div>
       {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
       <div className="flex justify-end gap-2">
-        <Button variant="outline" disabled={props.busy} onClick={props.onCancel}>Cancel</Button>
-        <Button disabled={props.busy || unchanged} onClick={() => void save()}>{error ? "Try again" : "Save changes"}</Button>
+        <Button variant="outline" disabled={props.busy} onClick={props.onCancel}>{t("common.cancel")}</Button>
+        <Button disabled={props.busy || unchanged} onClick={() => void save()}>{error ? t("common.try_again") : t("common.save_changes")}</Button>
       </div>
     </div>
   )

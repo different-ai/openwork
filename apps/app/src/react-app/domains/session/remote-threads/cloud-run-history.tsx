@@ -11,6 +11,7 @@ import { useCloudChatAccess } from "../status/use-desktop-feature"
 import { cloudRunsQuery } from "./cloud-runs-query"
 import { useRemoteHelperScope } from "./use-remote-helper-scope"
 import type { RemoteThreadEntry } from "./remote-thread-store"
+import { currentLocale } from "@/i18n"
 
 const runStatus: Record<CloudRun["status"], string> = {
   queued: "Queued",
@@ -24,7 +25,7 @@ const runStatus: Record<CloudRun["status"], string> = {
 
 const emptyModels: readonly CloudChatModel[] = []
 const emptyRuns: readonly CloudRun[] = []
-const runTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" })
+const runTime = (at: Date) => new Intl.DateTimeFormat(currentLocale(), { dateStyle: "medium", timeStyle: "short" }).format(at)
 
 export { cloudRunHistoryKey } from "./cloud-runs-query"
 
@@ -97,7 +98,7 @@ export function CloudRunHistoryList({ runs, models = emptyModels }: { runs: read
               <div className="truncate font-medium" title={computer}>{computer}</div>
               <div className="flex flex-wrap items-baseline gap-x-2 text-muted-foreground">
                 {model ? <span className="min-w-0 truncate" title={model}>{model}</span> : null}
-                <time dateTime={run.createdAt}>{runTime.format(new Date(run.createdAt))}</time>
+                <time dateTime={run.createdAt}>{runTime(new Date(run.createdAt))}</time>
               </div>
             </div>
             <span className={`max-w-1/2 text-right ${run.status === "failed" ? "text-destructive" : "text-muted-foreground"}`}>{runStatus[run.status]}</span>

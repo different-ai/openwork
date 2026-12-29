@@ -7,6 +7,7 @@ import {
   isInferenceWindowType,
   type InferenceWindowType,
 } from "@openwork/types/den/inference";
+import { currentLocale, t } from "@/i18n";
 
 export const openWorkModelsLimitSchema = z.object({
   windowType: z.enum(INFERENCE_WINDOW_TYPES).nullable(),
@@ -66,21 +67,21 @@ export function usageLimitResetPhrase(resetAt: string | null | undefined, now = 
   const at = resetAt ? Date.parse(resetAt) : NaN;
   if (!Number.isFinite(at) || at <= now) return null;
   const minutes = Math.ceil((at - now) / 60_000);
-  if (minutes < 60) return `in ${minutes} minute${minutes === 1 ? "" : "s"}`;
+  if (minutes < 60) return t("common.in_minutes", { count: minutes });
   const hours = Math.round(minutes / 60);
-  if (hours < 24) return `in ${hours} hour${hours === 1 ? "" : "s"}`;
-  return `on ${new Date(at).toLocaleDateString(undefined, { weekday: "long" })}`;
+  if (hours < 24) return t("common.in_hours", { count: hours });
+  return t("common.on_2", { to_locale_date_string: new Date(at).toLocaleDateString(currentLocale(), { weekday: "long" }) });
 }
 
 const windowNames: Record<InferenceWindowType, string> = {
-  five_hour: "5-hour allowance", weekly: "Weekly allowance", monthly: "Monthly allowance",
+  get five_hour() { return t("cloud.five_hour_allowance"); }, get weekly() { return t("cloud.weekly_allowance"); }, get monthly() { return t("cloud.monthly_allowance"); },
 };
 
 export function openWorkModelsLimitCopy(limit: OpenWorkModelsLimit, workspaceName: string | null, now = Date.now()) {
   const back = usageLimitResetPhrase(limit.resetAt, now);
   return {
-    title: `${workspaceName?.trim() || "Your workspace"} used its OpenWork Models allowance`,
-    reset: back ? `${limit.windowType ? windowNames[limit.windowType] : "Allowance"} resets ${back}` : null,
+    title: t("cloud.used_its_openwork_models_allowance", { workspace_name: workspaceName?.trim() || t("cloud.your_workspace_2") }),
+    reset: back ? t("cloud.allowance_resets", { allowance: limit.windowType ? windowNames[limit.windowType] : t("cloud.allowance"), when: back }) : null,
   };
 }
 
@@ -100,28 +101,28 @@ export type UsageLimitViewer = {
   planUpgrade?: boolean;
 };
 
-const useAnotherModel: UsageLimitAction = { id: "use_another_model", label: "Use another model", emphasis: "tertiary" };
+const useAnotherModel: UsageLimitAction = { id: "use_another_model", get label() { return t("cloud.use_another_model"); }, emphasis: "tertiary" };
 
 export function usageLimitActions(kind: UsageLimitKind, viewer: UsageLimitViewer): UsageLimitAction[] {
   if (kind === "free_auto") {
     if (!viewer.signedIn) {
       return [
-        { id: "sign_in", label: "Sign in for more free use", emphasis: "primary" },
-        ...(viewer.modelsOffered ? [{ id: "get_models", label: "Get OpenWork Models", emphasis: "secondary" } satisfies UsageLimitAction] : []),
+        { id: "sign_in", label: t("cloud.sign_in_for_more_free_use"), emphasis: "primary" },
+        ...(viewer.modelsOffered ? [{ id: "get_models", label: t("cloud.get_openwork_models"), emphasis: "secondary" } satisfies UsageLimitAction] : []),
         useAnotherModel,
       ];
     }
     if (!viewer.modelsOffered) return [{ ...useAnotherModel, emphasis: "primary" }];
     return viewer.canBuy
-      ? [{ id: "get_models", label: "Get OpenWork Models", emphasis: "primary" }, useAnotherModel]
-      : [{ id: "ask_admin", label: "Ask an admin for OpenWork Models", emphasis: "primary", lockedReason: "Only owners and admins can get OpenWork Models" }, useAnotherModel];
+      ? [{ id: "get_models", label: t("cloud.get_openwork_models"), emphasis: "primary" }, useAnotherModel]
+      : [{ id: "ask_admin", label: t("cloud.ask_an_admin_for_openwork_models"), emphasis: "primary", lockedReason: t("cloud.only_owners_and_admins_can_get_openwork") }, useAnotherModel];
   }
   if (!viewer.canBuy) {
-    return [{ id: "ask_admin", label: "Ask an admin for more", emphasis: "primary", lockedReason: "Owners and admins can add a team provider or upgrade the plan" }, useAnotherModel];
+    return [{ id: "ask_admin", label: t("cloud.ask_an_admin_for_more"), emphasis: "primary", lockedReason: t("cloud.owners_and_admins_can_add_a_team") }, useAnotherModel];
   }
   return [
-    { id: "add_team_provider", label: "Add a team provider", emphasis: "primary" },
-    ...(viewer.planUpgrade ? [{ id: "upgrade_plan", label: "Upgrade plan", emphasis: "secondary" } satisfies UsageLimitAction] : []),
+    { id: "add_team_provider", label: t("cloud.add_a_team_provider"), emphasis: "primary" },
+    ...(viewer.planUpgrade ? [{ id: "upgrade_plan", label: t("cloud.upgrade_plan"), emphasis: "secondary" } satisfies UsageLimitAction] : []),
     useAnotherModel,
   ];
 }

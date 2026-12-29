@@ -6,8 +6,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useDenAuth } from "./den-auth-provider";
 import { tryOpenBrowserAuthUrl } from "./open-browser-auth";
+import { t } from "@/i18n";
 
-export function DenReauthNotice({ organizationSettings = false, ssoSlug, onVerified, onCancel, title = "Confirm your identity to share artifacts", description = "Verify in your browser, then return here. Your selected artifacts and teammate’s email will be kept." }: {
+export function DenReauthNotice({ organizationSettings = false, ssoSlug, onVerified, onCancel, title = t("cloud.confirm_your_identity_to_share_artifacts"), description = t("cloud.verify_in_your_browser_then_return_here") }: {
   onVerified: (client: ReturnType<typeof createDenClient>, commitSession: () => void, token: string) => Promise<void>;
   onCancel: () => void;
   organizationSettings?: boolean;
@@ -44,16 +45,16 @@ export function DenReauthNotice({ organizationSettings = false, ssoSlug, onVerif
 
   async function finish(value: string) {
     if (exchanging.current || !active.current) return;
-    if (!user) { setError("Your account could not be confirmed. Cancel and try again."); return; }
+    if (!user) { setError(t("cloud.your_account_could_not_be_confirmed_cancel")); return; }
     let returned: URL;
     try { returned = new URL(value.trim()); }
-    catch { setError("Paste the verification link from your browser."); return; }
+    catch { setError(t("cloud.paste_the_verification_link_from_your_browser")); return; }
     if (returned.protocol !== "openwork:" || returned.hostname !== "den-reauth" || returned.searchParams.get("nonce") !== nonce) {
-      setError("This link belongs to another security check. Open verification again for a new link.");
+      setError(t("cloud.this_link_belongs_to_another_security_check"));
       return;
     }
     const grant = returned.searchParams.get("grant");
-    if (!grant) { setError("This verification link is incomplete. Open verification again."); return; }
+    if (!grant) { setError(t("cloud.this_verification_link_is_incomplete_open")); return; }
     exchanging.current = true;
     setBusy(true);
     setError(null);
@@ -64,24 +65,24 @@ export function DenReauthNotice({ organizationSettings = false, ssoSlug, onVerif
     };
     const ensureCurrent = () => {
       if (!active.current || !isCurrentSession()) {
-        throw new Error("Your account or workspace changed. Cancel and try again.");
+        throw new Error(t("cloud.your_account_or_workspace_changed_cancel_and"));
       }
     };
     try {
       ensureCurrent();
       const exchange = await createDenClient(settings).exchangeDesktopHandoff(grant);
       if (!exchange.token || exchange.user?.id !== user.id) {
-        throw new Error(`Sign in as ${user.email} to continue.`);
+        throw new Error(t("cloud.sign_in_as_to_continue", { email: user.email }));
       }
       const client = createDenClient({ ...settings, token: exchange.token });
       const verifiedUser = await client.getSession();
-      if (verifiedUser.id !== user.id) throw new Error(`Sign in as ${user.email} to continue.`);
+      if (verifiedUser.id !== user.id) throw new Error(t("cloud.sign_in_as_to_continue", { email: user.email }));
       ensureCurrent();
       await completeRef.current(client, () => {
         if (isCurrentSession()) writeDenSettings({ ...readDenSettings(), authToken: exchange.token }, { persistBootstrap: false });
       }, exchange.token);
     } catch (cause) {
-      if (active.current) setError(cause instanceof Error ? cause.message : "Could not confirm your identity. Try again.");
+      if (active.current) setError(cause instanceof Error ? cause.message : t("cloud.could_not_confirm_your_identity_try_again"));
     } finally {
       exchanging.current = false;
       if (active.current) setBusy(false);
@@ -131,25 +132,25 @@ export function DenReauthNotice({ organizationSettings = false, ssoSlug, onVerif
       if (web) {
         popup.current?.close();
         popup.current = window.open(url.toString(), "_blank", "popup,width=520,height=720");
-        if (!popup.current) setError("Allow pop-ups for this site and try again.");
+        if (!popup.current) setError(t("cloud.allow_pop_ups_for_this_site_and"));
         return;
       }
       void tryOpenBrowserAuthUrl(url.toString()).then((opened) => {
-        if (!opened) setError("Your browser could not open. Copy the verification address below into your browser.");
+        if (!opened) setError(t("cloud.your_browser_could_not_open_copy_the"));
       });
-    }}>Verify in browser</Button>
+    }}>{t("cloud.verify_in_browser")}</Button>
     {!web && <><details className="text-sm">
-      <summary className="cursor-pointer">Browser didn’t open?</summary>
-      <Input aria-label="Verification address" readOnly value={url.toString()} onFocus={(event) => event.target.select()} className="mt-2" />
+      <summary className="cursor-pointer">{t("cloud.browser_didnt_open")}</summary>
+      <Input aria-label={t("cloud.verification_address")} readOnly value={url.toString()} onFocus={(event) => event.target.select()} className="mt-2" />
     </details>
     <label className="block space-y-2 text-sm">
-      <span>Or paste your verification link</span>
+      <span>{t("cloud.or_paste_your_verification_link")}</span>
       <Input value={link} onChange={(event) => setLink(event.target.value)} disabled={busy} autoComplete="off" />
     </label></>}
     {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
     <div className="flex justify-end gap-2">
-      <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>Cancel verification</Button>
-      {!web && <Button type="button" disabled={busy || !link.trim()} onClick={() => void finish(link)}>{busy ? "Confirming…" : organizationSettings ? "Confirm and continue" : "Confirm and share"}</Button>}
+      <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>{t("cloud.cancel_verification")}</Button>
+      {!web && <Button type="button" disabled={busy || !link.trim()} onClick={() => void finish(link)}>{busy ? t("cloud.confirming") : organizationSettings ? t("cloud.confirm_and_continue") : t("cloud.confirm_and_share")}</Button>}
     </div>
   </div>;
 }

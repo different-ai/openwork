@@ -34,22 +34,22 @@ type SettingsCardDefinition = { tab: SettingsTab; icon: typeof Sparkles }
   & ({ desc: string } | { descKey: string });
 
 const workspaceCards: SettingsCardDefinition[] = [
-  { tab: "preferences", icon: Cog, title: "Preferences", desc: "Default model, reasoning, and compaction." },
-  { tab: "permissions", icon: FolderLock, title: "Permissions", desc: "Authorized folders and file access." },
-  { tab: "advanced", icon: Wrench, title: "Advanced", desc: "Runtime, engine, recovery, and developer options." },
+  { tab: "preferences", icon: Cog, get title() { return t("settings.preferences"); }, get desc() { return t("settings.default_model_reasoning_and_compaction"); } },
+  { tab: "permissions", icon: FolderLock, get title() { return t("settings.permissions"); }, get desc() { return t("settings.authorized_folders_and_file_access"); } },
+  { tab: "advanced", icon: Wrench, get title() { return t("mcp.advanced"); }, get desc() { return t("settings.runtime_engine_recovery_and_developer_options"); } },
 ];
 
 const globalCards: SettingsCardDefinition[] = [
-  { tab: "ai", icon: Sparkles, title: "AI Providers", desc: "Connect services that provide AI models." },
+  { tab: "ai", icon: Sparkles, get title() { return t("common.ai_providers"); }, get desc() { return t("settings.connect_services_that_provide_ai_models"); } },
   { tab: "cloud-account", icon: Cloud, titleKey: "den.account_title", descKey: "den.account_description" },
-  { tab: "appearance", icon: Paintbrush, title: "Appearance", desc: "Theme, font size, and display." },
-  { tab: "shortcuts", icon: Keyboard, title: "Keyboard shortcuts", desc: "Keys that switch to your saved models." },
-  { tab: "environment", icon: Terminal, title: "Environment", desc: "Environment variables and paths." },
-  { tab: "updates", icon: RefreshCcw, title: "Updates", desc: "App version and update channel." },
+  { tab: "appearance", icon: Paintbrush, get title() { return t("settings.appearance_title"); }, get desc() { return t("settings.theme_font_size_and_display"); } },
+  { tab: "shortcuts", icon: Keyboard, get title() { return t("settings.keyboard_shortcuts"); }, get desc() { return t("settings.keys_that_switch_to_your_saved_models"); } },
+  { tab: "environment", icon: Terminal, get title() { return t("settings.provider_source_env"); }, get desc() { return t("settings.environment_variables_and_paths"); } },
+  { tab: "updates", icon: RefreshCcw, get title() { return t("settings.tab_updates"); }, get desc() { return t("settings.app_version_and_update_channel"); } },
 ];
 
 const projectAppCards = [...workspaceCards, ...globalCards].map((card): SettingsCardDefinition =>
-  card.tab === "preferences" ? { tab: card.tab, icon: card.icon, title: "Preferences", descKey: "project_settings.preferences_desc" } : card);
+  card.tab === "preferences" ? { tab: card.tab, icon: card.icon, titleKey: "settings.preferences", descKey: "project_settings.preferences_desc" } : card);
 
 function cardTitle(card: SettingsCardDefinition) {
   return "titleKey" in card ? t(card.titleKey) : card.title;
@@ -97,7 +97,7 @@ export function GeneralSettingsView(props: GeneralSettingsViewProps) {
         </div>
       ) : null : <div className="space-y-3">
         <div className="text-[11px] font-semibold uppercase tracking-[0.15em] text-dls-secondary">
-          Workspace
+          {t("session.workspace_fallback")}
         </div>
         <div className="grid grid-cols-2 gap-2">
           {workspaceCards.map((card) => (
@@ -114,7 +114,7 @@ export function GeneralSettingsView(props: GeneralSettingsViewProps) {
 
       <div className="space-y-3">
         <div className="text-[11px] font-semibold uppercase tracking-[0.15em] text-dls-secondary">
-          {props.projects ? t("project_settings.app") : "Global"}
+          {props.projects ? t("project_settings.app") : t("plugins.scope_global")}
         </div>
         <div className="grid grid-cols-2 gap-2">
           {(props.projects ? projectAppCards : globalCards).map((card) => (
@@ -131,7 +131,7 @@ export function GeneralSettingsView(props: GeneralSettingsViewProps) {
 
       <div className="space-y-3">
         <div className="text-[11px] font-semibold uppercase tracking-[0.15em] text-dls-secondary">
-          Help
+          {t("settings.help")}
         </div>
         <div className="rounded-2xl border border-dls-border bg-dls-surface p-4">
           <div className="space-y-3">

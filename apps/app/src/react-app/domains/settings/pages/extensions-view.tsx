@@ -4,6 +4,7 @@ import { Cpu } from "lucide-react";
 
 import type { ExtensionInventoryFilter, ExtensionInventoryState } from "../extension-taxonomy";
 import { PluginsView, type PluginsExtensionsStore } from "./plugins-view";
+import { t } from "@/i18n";
 
 export type ExtensionsSection =
   | "all"
@@ -130,7 +131,7 @@ export function ExtensionsView(props: ExtensionsViewProps) {
       <details className="group" open>
         <summary className="flex cursor-pointer items-center gap-2 rounded-lg px-1 py-2 text-sm font-medium text-dls-secondary transition-colors hover:text-dls-text">
           <Cpu size={14} />
-          <span>OpenCode Plugins</span>
+          <span>{t("settings.opencode_plugins")}</span>
           <span className="text-[11px] text-dls-secondary">({pluginCount})</span>
         </summary>
         <div className="mt-3">

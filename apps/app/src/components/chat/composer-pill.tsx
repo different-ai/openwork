@@ -28,6 +28,7 @@ import type { ComposerPill } from "@/react-app/domains/session/surface/composer/
 import { sessionReferenceHref, type SessionReferenceIdentity } from "./session-reference"
 import { useSessionReferencesMaybe } from "./session-reference-context"
 import { cn } from "@/lib/utils"
+import { currentLocale } from "@/i18n"
 
 export function ChipIconSvg(props: { icon: ChipIcon; className?: string }) {
   return (
@@ -150,7 +151,7 @@ export function PastedTextChip(props: { text: string; renderText?: (text: string
         <span className="my-1.5 block w-full rounded-lg border border-border bg-background px-3 py-2 text-left" data-pasted-text-preview>
           <span className="flex items-center justify-between gap-3">
             <span className="text-[11px] text-muted-foreground">
-              {total} line{total === 1 ? "" : "s"} · {props.text.length.toLocaleString()} characters
+              {total} line{total === 1 ? "" : "s"} · {props.text.length.toLocaleString(currentLocale())} characters
             </span>
             <Button
               type="button"

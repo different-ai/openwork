@@ -59,7 +59,7 @@ import {
   type ExtensionTaxonomy,
 } from "../extension-taxonomy";
 import { RefreshButton } from "../settings-section";
-import { recordedConnectorState, recordedConnectorNote } from "../connector-readiness";
+import { recordedConnectorLabel, recordedConnectorState, recordedConnectorNote } from "../connector-readiness";
 import { SettingsListSearchInput } from "../settings-list";
 import {
   openDesktopUrl,
@@ -579,7 +579,7 @@ export function McpView(props: McpViewProps) {
     try {
       await cloudSession.client.checkMcpConnection(activeOrganizationId, connectionId);
     } catch {
-      toast.error("Could not check this connection. Try again.");
+      toast.error(t("settings.could_not_check_this_connection_try_again"));
     } finally {
       props.onRefresh?.();
       setCheckingConnections((current) => new Set([...current].filter((id) => id !== connectionId)));
@@ -636,7 +636,7 @@ export function McpView(props: McpViewProps) {
     canAddPersonal: verifiedOrganization && props.allowManageExtensions && Boolean(props.createLibraryItem),
     request: {
       baseUrl: denBaseUrl,
-      organization: cloudSession.activeOrganization?.name ?? props.organizationName ?? "your organization",
+      organization: cloudSession.activeOrganization?.name ?? props.organizationName ?? t("common.your_organization_2"),
       ownerName: libraryDirectory?.ownerName,
       requests: memberRequests,
     },
@@ -1385,10 +1385,10 @@ export function McpView(props: McpViewProps) {
             breadcrumbs={detailBreadcrumbs}
             backLabel={t("extensions.title")}
             name={detailSkill.name}
-            description={detailSkill.description ?? "Installed skill"}
+            description={detailSkill.description ?? t("extensions.row_skill_fallback")}
             taxonomy="skill"
             connected={true}
-            connectedLabel={detailSkill.origin === "openwork-connect" ? "Available through OpenWork Connect" : undefined}
+            connectedLabel={detailSkill.origin === "openwork-connect" ? t("settings.available_through_openwork_connect") : undefined}
             hidden={hidden}
             path={detailSkill.origin === "openwork-connect" ? undefined : detailSkill.path}
             sourceLabel={
@@ -1474,15 +1474,15 @@ export function McpView(props: McpViewProps) {
           name={detailConnectMcp.name}
           description={
             detailConnectMcp.pluginName
-              ? `Provided by ${detailConnectMcp.pluginName}${detailConnectMcp.marketplaceName ? ` · ${detailConnectMcp.marketplaceName}` : ""}.`
+              ? (detailConnectMcp.marketplaceName ? t("settings.provided_by", { plugin_name: detailConnectMcp.pluginName, marketplace_name: detailConnectMcp.marketplaceName }) : t("settings.provided_by_2", { plugin_name: detailConnectMcp.pluginName }))
               : detailConnectMcp.marketplaceName
-                ? `Provided by ${detailConnectMcp.marketplaceName}.`
-                : "Available through OpenWork Connect."
+                ? t("settings.provided_by_3", { marketplace_name: detailConnectMcp.marketplaceName })
+                : t("settings.available_through_openwork_connect_2")
           }
           taxonomy="connection"
           connected={(props.availableConnectMcpStatuses?.[detailConnectMcp.id ?? detailConnectMcp.name]?.status) === "connected"}
-          connectedLabel="Available through OpenWork Connect"
-          disconnectedLabel="Setup required"
+          connectedLabel={t("settings.available_through_openwork_connect")}
+          disconnectedLabel={t("settings.setup_required")}
           url={detailConnectMcp.config.type === "remote" ? detailConnectMcp.config.url : undefined}
           oauth={detailConnectMcp.config.type === "remote"}
           facts={[
@@ -1613,7 +1613,7 @@ export function McpView(props: McpViewProps) {
             breadcrumbs={detailBreadcrumbs}
             backLabel={plugin.name}
             name={libraryPluginFileDisplayName(file)}
-            description={file.description ?? (file.connectCapabilityName ? `Provided by ${plugin.name}.` : `From ${plugin.name}.`)}
+            description={file.description ?? (file.connectCapabilityName ? t("settings.provided_by_4", { name: plugin.name }) : t("settings.from_2", { name: plugin.name }))}
             contentPreview={file.agentInstructions}
             taxonomy={taxonomy}
             connected={kind !== "agent" || Boolean(chat.agent)}
@@ -1659,9 +1659,9 @@ export function McpView(props: McpViewProps) {
             description={recordedState ? recordedConnectorNote(connection, recordedView) : (!ready && addedByMe ? ownPlugin?.description : null) ?? detailOrgMcpItem.description ?? orgMcpConnectionActionLabel(connection)}
             taxonomy="connection"
             connected={recordedState ? recordedState === "Ready" : ready}
-            connectedLabel={recordedState ?? orgMcpConnectionActionLabel(connection)}
+            connectedLabel={recordedState ? recordedConnectorLabel(recordedState) : orgMcpConnectionActionLabel(connection)}
             savedKeyOnly={connection.authType === "apikey" && connection.credentialMode === "per_member"}
-            disconnectedLabel={recordedState ?? (connection.authType === "apikey" && connection.credentialMode === "per_member" ? t("extensions.detail_no_key") : undefined)}
+            disconnectedLabel={recordedState ? recordedConnectorLabel(recordedState) : (connection.authType === "apikey" && connection.credentialMode === "per_member" ? t("extensions.detail_no_key") : undefined)}
             connecting={connectingBusy || disconnectingBusy}
             connectingLabel={disconnectingBusy ? t("mcp.org_connection_disconnecting_action") : t("mcp.org_connection_waiting_browser")}
             beta
@@ -1682,7 +1682,7 @@ export function McpView(props: McpViewProps) {
                 : []),
             ]}
             connectLabel={orgMcpConnectionActionLabel(connection)}
-            reconnectLabel={connection.authType === "apikey" && connection.credentialMode === "per_member" ? "Replace key" : t("mcp.org_connection_reconnect_action")}
+            reconnectLabel={connection.authType === "apikey" && connection.credentialMode === "per_member" ? t("common.replace_key") : t("mcp.org_connection_reconnect_action")}
             onConnect={!ready && canAuthorize && props.connectOrgMcp ? () => connectExisting(connection.id) : undefined}
             onReconnect={ready && canAuthorize && props.reconnectOrgMcp ? () => props.reconnectOrgMcp?.(connection.id) : undefined}
             onUninstall={canDisconnect && props.disconnectOrgMcp ? () => props.disconnectOrgMcp?.(connection.id) : undefined}
@@ -1695,7 +1695,7 @@ export function McpView(props: McpViewProps) {
               <div className="flex flex-col gap-3">
                 <div className="flex flex-wrap gap-2">
                   <span className="rounded-full border border-dls-border bg-dls-hover px-2 py-1 text-xs text-dls-secondary">{addedByMe ? t("extensions.detail_chip_added_by_you") : t("extensions.detail_chip_shared_by_org")}</span>
-                  <span className="rounded-full border border-dls-border bg-dls-hover px-2 py-1 text-xs text-dls-secondary">{connection.credentialMode === "shared" ? "Org account" : "Your account"}</span>
+                  <span className="rounded-full border border-dls-border bg-dls-hover px-2 py-1 text-xs text-dls-secondary">{connection.credentialMode === "shared" ? t("settings.org_account") : t("settings.your_account")}</span>
                 </div>
                 {providerSettings ? (
                   <Button variant="outline" size="sm" className="w-fit" onClick={() => openProviderSettings(providerSettings.url)}>
@@ -1705,7 +1705,7 @@ export function McpView(props: McpViewProps) {
                 ) : null}
                 {guided && canConfigureConnectors && (recordedState === "Ready" || recordedState === "Checking…") && (
                   <Button variant="outline" size="sm" className="w-fit" disabled={recordedState === "Checking…"} onClick={() => void checkAgain(connection.id)}>
-                    {recordedState === "Checking…" ? "Checking…" : "Check again"}
+                    {recordedState === "Checking…" ? t("extensions.mcp_check_pending") : t("composer.computer_setup_check_again")}
                   </Button>
                 )}
                 {openInDenAction({ id: detailOrgMcpItem.id })}
@@ -1990,19 +1990,19 @@ export function McpView(props: McpViewProps) {
         <ExtensionCard
           name={item.name}
           iconSrc={guided ? onboardingConnectorLogo(item.name) : undefined}
-          description={recordedState ? `${recordedConnectorNote(connection, recordedView)}${!canManageCloudConnections && (recordedState === "Couldn't verify" || recordedState === "Not checked") ? " An admin can check it." : ""}` : item.description?.trim() || t("extensions.row_shared_connection")}
+          description={recordedState ? (!canManageCloudConnections && (recordedState === "Couldn't verify" || recordedState === "Not checked") ? t("settings.an_admin_can_check_it", { recorded_connector_note: recordedConnectorNote(connection, recordedView) }) : `${recordedConnectorNote(connection, recordedView)}`) : item.description?.trim() || t("extensions.row_shared_connection")}
           taxonomy="connection"
           url={connection.url}
           connected={recordedState ? recordedState === "Ready" : group === "ready"}
           statusChip={attention.statusChip}
-          nextActionLabel={adminRepair ? undefined : providerSettings ? providerSettings.label : retryAfterSetting ? "Try again" : personalSignIn ? "Sign in" : recordedState === "Set up" ? "Set up" : recordedState ? undefined : attention.actionLabel}
+          nextActionLabel={adminRepair ? undefined : providerSettings ? providerSettings.label : retryAfterSetting ? t("settings.try_again") : personalSignIn || recordedState === "Set up" ? recordedConnectorLabel(recordedState) : recordedState ? undefined : attention.actionLabel}
           onNextAction={providerSettings
             ? () => openProviderSettings(providerSettings.url)
             : personalSignIn || retryAfterSetting ? () => connectExisting(connection.id) : undefined}
           trailing={adminRepair && discoveryAccess ? (
             <ConnectorAccessRequest context={discoveryAccess.request} name={item.name} presetId={connection.nativeProviderKey ?? connectorPresets.find(preset => preset.url === connection.url)?.presetId} />
           ) : showCheck ? (
-            <Button size="sm" variant="outline" disabled={!canConfigureConnectors || recordedState === "Checking…"} title={!canConfigureConnectors ? "An admin can check this connection." : undefined} onClick={() => void checkAgain(connection.id)}>{recordedState === "Checking…" ? "Checking…" : recordedState === "Not checked" ? "Check now" : "Check again"}</Button>
+            <Button size="sm" variant="outline" disabled={!canConfigureConnectors || recordedState === "Checking…"} title={!canConfigureConnectors ? t("settings.an_admin_can_check_this_connection") : undefined} onClick={() => void checkAgain(connection.id)}>{recordedState === "Checking…" ? t("extensions.mcp_check_pending") : recordedState === "Not checked" ? t("settings.check_now") : t("composer.computer_setup_check_again")}</Button>
           ) : undefined}
           onClick={() => openDetail({ kind: "org-mcp", item })}
         />
@@ -2262,9 +2262,9 @@ export function McpView(props: McpViewProps) {
           data-testid="manage-extensions-policy-notice"
           className="mb-5 rounded-xl border border-dls-border bg-dls-hover px-4 py-4 text-xs leading-5 text-dls-secondary"
         >
-          <p className="text-sm font-medium text-foreground">Your team’s tool access</p>
+          <p className="text-sm font-medium text-foreground">{t("settings.your_teams_tool_access")}</p>
           <p className="mt-1">{manageExtensionsDisabledReason()}</p>
-          <p className="mt-2">Need an MCP server or skill? Ask your admin to share it with your team or allow local tools in Team → Access. You can still sign in to available connections below.</p>
+          <p className="mt-2">{t("settings.need_an_mcp_server_or_skill_ask")}</p>
           {props.builtInExtensionsDisabled ? <p className="mt-2">{t("extensions.builtins_disabled_notice")}</p> : null}
         </div>
       )}
@@ -2607,9 +2607,9 @@ function LibrarySectionHeader(props: { section: LibrarySection; label: string; m
 }
 
 const lockedLibraryPreviews: Array<{ name: string; description: string; iconSrc: string }> = [
-  { name: "Google Workspace", description: "Gmail, Calendar and Drive", iconSrc: "/ext-google-workspace.svg" },
-  { name: "Slack", description: "Read and post in your channels", iconSrc: "/ext-slack.svg" },
-  { name: "Linear", description: "Issues and projects", iconSrc: "/ext-linear.svg" },
+  { name: "Google Workspace", get description() { return t("settings.gmail_calendar_and_drive"); }, iconSrc: "/ext-google-workspace.svg" },
+  { name: "Slack", get description() { return t("settings.read_and_post_in_your_channels"); }, iconSrc: "/ext-slack.svg" },
+  { name: "Linear", get description() { return t("settings.issues_and_projects"); }, iconSrc: "/ext-linear.svg" },
 ];
 
 function LibrarySignUpBanner(props: { onSignUp?: () => void }) {

@@ -8,33 +8,34 @@ import { Field, FieldContent, FieldDescription, FieldLabel, FieldTitle } from "@
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { ConfirmModal } from "@/react-app/design-system/modals/confirm-modal";
 import { LayoutSection, LayoutSectionHeader, LayoutSectionTitle } from "../settings/settings-layout";
+import { t } from "@/i18n";
 
 export const sessionAccessQueryKey = ["desktop", "remote-session-access"] as const;
 const SESSION_ACCESS_REFRESH_MS = 5_000;
-const HEADING = "What other devices can do on this computer";
-const NOT_CONNECTED = "Available once this computer is connected to your organization.";
+const HEADING = () => t("devices.session_access_heading");
+const NOT_CONNECTED = () => t("devices.session_access_not_connected");
 
 const CHOICES: ReadonlyArray<{ mode: RemoteSessionAccessMode; title: string; description: string }> = [
-  { mode: "off", title: "Nothing", description: "Your other devices, Workbot and agents can't start or reach anything on this computer." },
-  { mode: "created", title: "Start tasks here", description: "Your other devices, Workbot and agents working for you can start tasks here and follow, continue and answer the ones they started." },
-  { mode: "all", title: "Also open sessions I started here", description: "They can also open sessions you started on this computer, continue them, stop them and answer their questions and permission requests." },
+  { mode: "off", get title() { return t("common.nothing"); }, get description() { return t("devices.your_other_devices_workbot_and_agents_cant"); } },
+  { mode: "created", get title() { return t("devices.start_tasks_here"); }, get description() { return t("devices.your_other_devices_workbot_and_agents_working"); } },
+  { mode: "all", get title() { return t("devices.also_open_sessions_i_started_here"); }, get description() { return t("devices.they_can_also_open_sessions_you_started"); } },
 ];
 
 export function lockedReason(mode: RemoteSessionAccessMode, state: RemoteSessionAccessState): string | null {
-  if (!state.connected) return NOT_CONNECTED;
+  if (!state.connected) return NOT_CONNECTED();
   if (mode === "off") return null;
-  if (state.ceiling === "off") return "Your organization has turned this off.";
+  if (state.ceiling === "off") return t("devices.your_organization_has_turned_this_off");
   if (mode === "created") return null;
-  if (!state.supported) return "Sign in again or update OpenWork to use this.";
-  if (state.ceiling === null) return NOT_CONNECTED;
-  if (state.ceiling === "created") return "Your organization only allows tasks started remotely.";
+  if (!state.supported) return t("devices.sign_in_again_or_update_openwork_to");
+  if (state.ceiling === null) return NOT_CONNECTED();
+  if (state.ceiling === "created") return t("devices.your_organization_only_allows_tasks_started");
   return null;
 }
 
 function unchosenNote(state: RemoteSessionAccessState): string | null {
   if (!state.connected || state.mode !== null) return null;
-  if (state.optIn) return "You haven't allowed this computer yet, so nothing reaches it.";
-  return state.effective === "created" ? "You haven't chosen. Tasks started from your other devices are allowed, as before." : null;
+  if (state.optIn) return t("devices.you_havent_allowed_this_computer_yet_so");
+  return state.effective === "created" ? t("devices.you_havent_chosen_tasks_started_from_your") : null;
 }
 
 function describeChoices(state: RemoteSessionAccessState) {
@@ -42,7 +43,7 @@ function describeChoices(state: RemoteSessionAccessState) {
   return CHOICES.map(choice => {
     const reason = lockedReason(choice.mode, state);
     const stored = state.mode === choice.mode;
-    const note = reason === null ? null : stored ? `Not in effect. ${reason}` : reason === written ? null : reason;
+    const note = reason === null ? null : stored ? t("devices.not_in_effect", { reason }) : reason === written ? null : reason;
     if (note !== null) written = reason;
     return { ...choice, locked: reason !== null, note };
   });
@@ -78,10 +79,10 @@ function SessionAccessChoices({ read, write }: {
     setSaving(false);
   }
   return <LayoutSection>
-    <LayoutSectionHeader><LayoutSectionTitle>{HEADING}</LayoutSectionTitle></LayoutSectionHeader>
-    {query.isPending ? <div aria-label="Checking this computer's choice" className="h-12 animate-pulse rounded bg-muted motion-reduce:animate-none" /> : null}
-    {query.isError && !state ? <div role="alert" className="flex flex-wrap items-center gap-3 text-sm"><span>Couldn't read this computer's choice.</span><Button size="sm" variant="outline" onClick={() => void query.refetch()}>Try again</Button></div> : null}
-    {state ? <RadioGroup aria-label={HEADING} value={shown ?? ""} onValueChange={next => { if (next === "all") setConfirming(true); else if (next === "off" || next === "created") void choose(next); }}>
+    <LayoutSectionHeader><LayoutSectionTitle>{HEADING()}</LayoutSectionTitle></LayoutSectionHeader>
+    {query.isPending ? <div aria-label={t("devices.checking_this_computers_choice")} className="h-12 animate-pulse rounded bg-muted motion-reduce:animate-none" /> : null}
+    {query.isError && !state ? <div role="alert" className="flex flex-wrap items-center gap-3 text-sm"><span>{t("devices.couldnt_read_this_computers_choice")}</span><Button size="sm" variant="outline" onClick={() => void query.refetch()}>{t("common.try_again")}</Button></div> : null}
+    {state ? <RadioGroup aria-label={HEADING()} value={shown ?? ""} onValueChange={next => { if (next === "all") setConfirming(true); else if (next === "off" || next === "created") void choose(next); }}>
       {describeChoices(state).map(choice => <FieldLabel key={choice.mode} htmlFor={`session-access-${choice.mode}`}><Field orientation="horizontal">
         <RadioGroupItem
           id={`session-access-${choice.mode}`}
@@ -97,13 +98,13 @@ function SessionAccessChoices({ read, write }: {
       </Field></FieldLabel>)}
     </RadioGroup> : null}
     {note ? <p role="status" data-testid="session-access-unchosen" className="text-sm text-muted-foreground">{note}</p> : null}
-    {failed ? <p role="alert" className="text-sm text-destructive">Couldn't change this. Try again.</p> : null}
+    {failed ? <p role="alert" className="text-sm text-destructive">{t("devices.couldnt_change_this_try_again")}</p> : null}
     <ConfirmModal
       open={confirming}
-      title="Let other devices reach all sessions?"
-      message="Your other devices, Workbot and agents working for you will be able to open any session on this computer, continue it, stop it and answer its questions and permission requests. You can turn this off here at any time."
-      confirmLabel="Allow all sessions"
-      cancelLabel="Cancel"
+      title={t("devices.let_other_devices_reach_all_sessions")}
+      message={t("devices.your_other_devices_workbot_and_agents_working_2")}
+      confirmLabel={t("devices.allow_all_sessions")}
+      cancelLabel={t("common.cancel")}
       onConfirm={() => void choose("all")}
       onCancel={() => setConfirming(false)}
     />

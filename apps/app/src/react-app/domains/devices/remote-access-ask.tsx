@@ -9,19 +9,20 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenu
 import { toast } from "@/components/ui/sonner";
 import { ComposerNoticeCard } from "../cloud/gateway-usage-panel";
 import { lockedReason, sessionAccessQueryKey } from "./session-access-section";
+import { t } from "@/i18n";
 
 export type RemoteAccessAskLevel = Exclude<RemoteSessionAccessMode, "off">;
 export type RemoteAccessAskOption = { mode: RemoteAccessAskLevel; label: string; description: string; locked: string | null };
 
 const LEVELS: ReadonlyArray<Omit<RemoteAccessAskOption, "locked">> = [
-  { mode: "all", label: "Allow all tasks", description: "Start tasks here and open, continue, stop and answer any session on this computer, including ones you started." },
-  { mode: "created", label: "Allow starting tasks", description: "Start tasks here and follow, continue and answer only the ones they start." },
+  { mode: "all", get label() { return t("devices.allow_all_tasks"); }, get description() { return t("devices.start_tasks_here_and_open_continue_stop"); } },
+  { mode: "created", get label() { return t("devices.allow_starting_tasks"); }, get description() { return t("devices.start_tasks_here_and_follow_continue_and"); } },
 ];
 
 const SAVED: Record<RemoteSessionAccessMode, string> = {
-  all: "All tasks allowed on this computer",
-  created: "Starting tasks allowed on this computer",
-  off: "This computer stays off for other devices",
+  get all() { return t("devices.all_tasks_allowed_on_this_computer"); },
+  get created() { return t("devices.starting_tasks_allowed_on_this_computer"); },
+  get off() { return t("devices.this_computer_stays_off_for_other_devices"); },
 };
 
 const ASK_REFRESH_MS = 60_000;
@@ -60,9 +61,9 @@ export function RemoteAccessAskCard({ read, write }: {
     setSaving(true);
     try {
       client.setQueryData(sessionAccessQueryKey, await write(mode));
-      toast.success(`${SAVED[mode]}. Change it in Settings › Devices.`);
+      toast.success(t("devices.change_it_in_settings_devices", { saved: SAVED[mode] }));
     } catch {
-      toast.error("Couldn't save this choice. Try again.");
+      toast.error(t("devices.couldnt_save_this_choice_try_again"));
     }
     setSaving(false);
   }
@@ -72,13 +73,13 @@ export function RemoteAccessAskCard({ read, write }: {
       <ComposerNoticeCard
         testId="remote-access-ask"
         icon={<Laptop />}
-        title="Let Workbot and your other devices work on this computer?"
+        title={t("devices.let_workbot_and_your_other_devices_work")}
         actions={<>
-          <Button size="sm" variant="ghost" disabled={saving} onClick={() => void choose("off")}>Keep it off</Button>
+          <Button size="sm" variant="ghost" disabled={saving} onClick={() => void choose("off")}>{t("devices.keep_it_off")}</Button>
           <div className="flex items-center rounded-xl shadow-xs/5">
             <Button size="sm" className="rounded-e-none border-e-0 pe-1.5 shadow-none before:rounded-e-none" disabled={saving} data-testid="remote-access-ask-allow" onClick={() => void choose(level.mode)}>{level.label}</Button>
             <DropdownMenu>
-              <DropdownMenuTrigger render={<Button size="sm" className="rounded-s-none border-s-0 pe-2.5 ps-1 shadow-none before:rounded-s-none" disabled={saving} aria-label="Choose what to allow" />}>
+              <DropdownMenuTrigger render={<Button size="sm" className="rounded-s-none border-s-0 pe-2.5 ps-1 shadow-none before:rounded-s-none" disabled={saving} aria-label={t("devices.choose_what_to_allow")} />}>
                 <Triangle aria-hidden="true" fill="currentColor" strokeWidth={0} className="size-1.5 rotate-180 opacity-55" />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-80">

@@ -2,6 +2,7 @@ import { useMemo } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { ORG_FEATURE_STALE_MS, orgFeatureRefetchInterval } from "./org-feature-polling"
 import { createDenClient, isDenSessionSnapshotCurrent, readDenSettings, type DenClient } from "@/app/lib/den"
+import { t } from "@/i18n"
 
 export const ORG_FEATURES_QUERY_PREFIX = ["den", "org-features"] as const
 
@@ -16,7 +17,7 @@ export function readOrgFeatureSnapshot(client: DenClient, organizationId: string
 export function currentOrgFeatureReader(client: DenClient | null, organizationId: string | null, memberScope?: string) {
   const snapshot = client && organizationId ? readDenSettings() : null
   function changed() {
-    return new DOMException("Organization changed", "AbortError")
+    return new DOMException(t("app.organization_changed_2"), "AbortError")
   }
   async function readReplacement() {
     if (memberScope) throw changed()
@@ -29,7 +30,7 @@ export function currentOrgFeatureReader(client: DenClient | null, organizationId
     return features
   }
   return async () => {
-    if (!snapshot || !client || !organizationId) throw new Error("Organization is not ready")
+    if (!snapshot || !client || !organizationId) throw new Error(t("common.organization_is_not_ready"))
     if (!isDenSessionSnapshotCurrent(snapshot)) return readReplacement()
     try {
       const features = await readOrgFeatureSnapshot(client, organizationId)

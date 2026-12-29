@@ -60,6 +60,7 @@ import { fastModeShortcutLabel } from "@/react-app/shell/fast-mode-shortcut";
 import { resolveThinkingModeShortcutOs, thinkingModeShortcutLabel } from "@/react-app/shell/thinking-mode-shortcut";
 
 import { LayoutSection, LayoutStack } from "../settings-layout";
+import { t } from "@/i18n";
 
 type CatalogModel = ModelRef & {
   title: string;
@@ -107,14 +108,14 @@ function FastTag({ offered }: { offered: boolean }) {
     <span
       data-testid="fast-tag"
       data-offered={offered ? "true" : "false"}
-      title={offered ? "Fast when switching" : "Fast isn't offered for this model right now"}
+      title={offered ? t("settings.fast_when_switching") : t("settings.fast_isnt_offered_for_this_model_right")}
       className={cn(
         "inline-flex h-5 shrink-0 items-center gap-0.5 rounded-full border px-1.5 text-[11px] font-medium",
         offered ? "border-dls-border text-dls-text" : "border-dls-border text-dls-secondary line-through",
       )}
     >
       <Zap className="size-3" fill="currentColor" aria-hidden />
-      Fast
+      {t("model_behavior.label_fast")}
     </span>
   );
 }
@@ -125,16 +126,16 @@ function RowState({ state, onOpenProviders }: { state: ShortcutRowState; onOpenP
       return (
         <span className="flex items-center gap-1.5 text-xs text-dls-secondary">
           <Lock className="size-3" aria-hidden />
-          Blocked by your organization
+          {t("common.blocked_by_your_organization")}
         </span>
       );
     case "provider_disconnected":
       return (
         <span className="flex items-center gap-1.5 text-xs text-dls-secondary">
           <span aria-hidden className="size-1.5 rounded-full bg-amber-9" />
-          {state.providerName ?? "Provider"} disconnected
+          {t("settings.disconnected", { provider_name: state.providerName ?? t("settings.provider") })}
           <button type="button" className="font-medium text-dls-text underline underline-offset-2" onClick={onOpenProviders}>
-            Reconnect
+            {t("common.reconnect")}
           </button>
         </span>
       );
@@ -142,7 +143,7 @@ function RowState({ state, onOpenProviders }: { state: ShortcutRowState; onOpenP
       return (
         <span className="flex items-center gap-1.5 text-xs text-dls-secondary">
           <span aria-hidden className="size-1.5 rounded-full bg-red-9" />
-          No longer offered
+          {t("common.no_longer_offered")}
         </span>
       );
     default:
@@ -213,16 +214,16 @@ function ShortcutEditor(props: {
     if (!chord) return;
     const problem = chordProblem(chord, os);
     if (problem?.kind === "needs_modifier") {
-      setRecordError(os === "macos" ? "Use ⌘ or ⌃ with ⌥ or ⇧, like ⌥⌘1." : "Use Ctrl with Alt or Shift, like Ctrl+Alt+1.");
+      setRecordError(os === "macos" ? t("settings.use_or_with_or_like_1") : t("settings.use_ctrl_with_alt_or_shift_like"));
       return;
     }
     if (problem?.kind === "built_in") {
-      setRecordError(`${formatChord(chord, os)} is used for ${problem.label.toLowerCase()}.`);
+      setRecordError(t("settings.is_used_for", { chord: formatChord(chord, os), label: problem.label.toLowerCase() }));
       return;
     }
     const action = props.actionChords.find((entry) => entry.chord === chord);
     if (action) {
-      setRecordError(`${formatChord(chord, os)} is used for ${action.label.toLowerCase()}.`);
+      setRecordError(t("settings.is_used_for", { chord: formatChord(chord, os), label: action.label.toLowerCase() }));
       return;
     }
     setKeys(chord);
@@ -259,12 +260,12 @@ function ShortcutEditor(props: {
       }}
     >
       <div className="flex min-h-10 items-center gap-3">
-        <span className="w-24 shrink-0 text-sm text-dls-secondary">Model</span>
+        <span className="w-24 shrink-0 text-sm text-dls-secondary">{t("extensions.badge_model")}</span>
         <Popover open={pickerOpen} onOpenChange={(open) => { setPickerOpen(open); if (!open) setPickerQuery(""); }}>
-          <PopoverTrigger render={<Button variant="outline" className="min-w-0 flex-1 justify-between font-normal" aria-label="Model" />}>
+          <PopoverTrigger render={<Button variant="outline" className="min-w-0 flex-1 justify-between font-normal" aria-label={t("extensions.badge_model")} />}>
             <span className="flex min-w-0 items-center gap-2">
               {modelRef ? <ProviderIcon providerId={modelRef.providerID} providerName={model?.providerName} size={16} /> : null}
-              <span className={cn("truncate", !modelLabel && "text-dls-secondary")}>{modelLabel ?? "Choose a model"}</span>
+              <span className={cn("truncate", !modelLabel && "text-dls-secondary")}>{modelLabel ?? t("common.choose_a_model")}</span>
             </span>
             <ChevronDown className="size-4 shrink-0 text-dls-secondary" />
           </PopoverTrigger>
@@ -278,9 +279,9 @@ function ShortcutEditor(props: {
       </div>
 
       <div className="flex min-h-10 items-center gap-3">
-        <span className="w-24 shrink-0 text-sm text-dls-secondary">Reasoning</span>
+        <span className="w-24 shrink-0 text-sm text-dls-secondary">{t("common.reasoning")}</span>
         {efforts.length > 1 ? (
-          <div role="group" aria-label="Reasoning" className="flex flex-wrap gap-0.5 rounded-lg bg-dls-hover p-0.5">
+          <div role="group" aria-label={t("common.reasoning")} className="flex flex-wrap gap-0.5 rounded-lg bg-dls-hover p-0.5">
             {efforts.map((option) => (
               <button
                 key={option.value ?? "default"}
@@ -297,18 +298,18 @@ function ShortcutEditor(props: {
             ))}
           </div>
         ) : (
-          <span className="text-xs text-dls-secondary">Default</span>
+          <span className="text-xs text-dls-secondary">{t("settings.default_label")}</span>
         )}
       </div>
 
       <div className="flex min-h-10 items-center gap-3">
-        <label htmlFor="model-shortcut-fast" className="w-24 shrink-0 text-sm text-dls-secondary">Fast</label>
+        <label htmlFor="model-shortcut-fast" className="w-24 shrink-0 text-sm text-dls-secondary">{t("model_behavior.label_fast")}</label>
         <span className="flex-1 text-xs text-dls-secondary">
-          {fastOffered ? "Higher pricing" : "Not offered for this model"}
+          {fastOffered ? t("settings.higher_pricing") : t("settings.not_offered_for_this_model")}
         </span>
         <Switch
           id="model-shortcut-fast"
-          aria-label="Fast"
+          aria-label={t("model_behavior.label_fast")}
           size="sm"
           checked={fastOffered && fast}
           disabled={!fastOffered}
@@ -317,11 +318,11 @@ function ShortcutEditor(props: {
       </div>
 
       <div className="flex min-h-10 items-center gap-3">
-        <span className="w-24 shrink-0 text-sm text-dls-secondary">Key</span>
+        <span className="w-24 shrink-0 text-sm text-dls-secondary">{t("settings.key")}</span>
         <button
           type="button"
           {...{ [SHORTCUT_RECORDER_ATTRIBUTE]: recording ? "recording" : "idle" }}
-          aria-label={recording ? "Press the new key" : keys ? `Key ${formatChord(keys, os)}. Change key` : "Record a key"}
+          aria-label={recording ? t("settings.press_the_new_key") : keys ? t("settings.key_change_key", { keys: formatChord(keys, os) }) : t("settings.record_a_key")}
           className={cn(
             "inline-flex h-8 min-w-24 items-center justify-center gap-1 rounded-lg border px-2 font-mono text-xs transition-colors",
             recording ? "border-dls-accent ring-2 ring-dls-accent/15 text-dls-secondary" : "border-dls-border text-dls-text hover:bg-dls-hover",
@@ -330,17 +331,17 @@ function ShortcutEditor(props: {
           onKeyDown={handleRecordKey}
           onBlur={() => setRecording(false)}
         >
-          {recording ? "Press keys…" : keys ? formatChord(keys, os) : "Record key"}
+          {recording ? t("settings.press_keys") : keys ? formatChord(keys, os) : t("settings.record_key")}
         </button>
         <span role="status" className="min-w-0 flex-1 truncate text-xs text-dls-secondary">
-          {recordError ?? (conflictTitle && keys ? `${formatChord(keys, os)} opens ${conflictTitle}` : "")}
+          {recordError ?? (conflictTitle && keys ? t("settings.opens", { keys: formatChord(keys, os), conflict_title: conflictTitle }) : "")}
         </span>
       </div>
 
       <div className="flex items-center justify-end gap-2 pt-1">
-        <Button variant="ghost" size="sm" onClick={props.onCancel}>Cancel</Button>
+        <Button variant="ghost" size="sm" onClick={props.onCancel}>{t("common.cancel")}</Button>
         <Button size="sm" disabled={!canSave} onClick={save}>
-          {conflict ? "Reassign" : "Save shortcut"}
+          {conflict ? t("settings.reassign") : t("settings.save_shortcut")}
         </Button>
       </div>
     </div>
@@ -445,7 +446,7 @@ function KeyRecorder(props: {
   };
 
   const statusText = recording
-    ? error ?? (pendingModifier ? `Release ${formatChord(pendingModifier, props.os)} to use, or press another key…` : props.recordingHint ?? "")
+    ? error ?? (pendingModifier ? t("settings.release_to_use_or_press_another_key", { pending_modifier: formatChord(pendingModifier, props.os) }) : props.recordingHint ?? "")
     : "";
 
   return (
@@ -455,7 +456,7 @@ function KeyRecorder(props: {
         type="button"
         autoFocus={props.autoRecord}
         {...{ [SHORTCUT_RECORDER_ATTRIBUTE]: recording ? "recording" : "idle" }}
-        aria-label={recording ? `Press the new key for ${props.label}` : props.keys ? `${props.label}: ${formatChord(props.keys, props.os)}. Change key` : `Set a key for ${props.label}`}
+        aria-label={recording ? t("settings.press_the_new_key_for", { label: props.label }) : props.keys ? t("settings.change_key", { label: props.label, keys: formatChord(props.keys, props.os) }) : t("settings.set_a_key_for", { label: props.label })}
         className={cn(
           "inline-flex h-7 min-w-20 shrink-0 items-center justify-center rounded-md border px-2 font-mono text-xs transition-colors",
           recording
@@ -478,7 +479,7 @@ function KeyRecorder(props: {
           stop();
         }}
       >
-        {recording ? "Press keys…" : props.keys ? formatChord(props.keys, props.os) : "Set key"}
+        {recording ? t("settings.press_keys") : props.keys ? formatChord(props.keys, props.os) : t("settings.set_key")}
       </button>
     </span>
   );
@@ -502,14 +503,14 @@ function SkillPicker(props: { client: Client | null; directory: string; taken: S
     <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setQuery(""); }}>
       <PopoverTrigger render={<Button size="sm" disabled={!props.client} />}>
         <Plus data-icon="inline-start" />
-        Add skill shortcut
+        {t("settings.add_skill_shortcut")}
       </PopoverTrigger>
       <PopoverContent align="end" className="flex max-h-[min(var(--available-height),24rem)] w-80 flex-col gap-1 overflow-hidden rounded-xl p-1.5">
-        <Input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search skills" aria-label="Search skills" className="h-8" />
+        <Input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("settings.search_skills")} aria-label={t("settings.search_skills")} className="h-8" />
         <ul aria-label="Skills" className="flex min-h-0 flex-col overflow-y-auto">
-          {commandsQuery.isPending ? <li className="px-2 py-3 text-sm text-dls-secondary">Loading skills…</li> : null}
+          {commandsQuery.isPending ? <li className="px-2 py-3 text-sm text-dls-secondary">{t("settings.loading_skills")}</li> : null}
           {!commandsQuery.isPending && options.length === 0 ? (
-            <li className="px-2 py-3 text-sm text-dls-secondary">{needle ? "No matching skills." : "No skills in this workspace yet."}</li>
+            <li className="px-2 py-3 text-sm text-dls-secondary">{needle ? t("settings.no_matching_skills") : t("settings.no_skills_in_this_workspace_yet")}</li>
           ) : null}
           {options.map((command) => (
             <li key={command.id}>
@@ -558,15 +559,15 @@ function ActionShortcutsSection(props: {
   const clearAction = (definition: AppActionDefinition, previous: string) => {
     const wasOverridden = definition.id in overrides;
     setActionKeys(definition.id, null);
-    toast(`Removed ${formatChord(previous, os)} from ${definition.label}`, {
-      action: { label: "Undo", onClick: () => (wasOverridden ? setActionKeys(definition.id, previous) : resetAction(definition.id)) },
+    toast(t("settings.removed_from", { previous: formatChord(previous, os), label: definition.label }), {
+      action: { label: t("common.undo"), onClick: () => (wasOverridden ? setActionKeys(definition.id, previous) : resetAction(definition.id)) },
     });
   };
 
   const removeSkillShortcut = (skill: SkillShortcut) => {
     removeSkill(skill.id);
-    toast(`Removed ${formatChord(skill.keys, os)} from /${skill.name}`, {
-      action: { label: "Undo", onClick: () => saveSkill(skill) },
+    toast(t("settings.removed_from_2", { keys: formatChord(skill.keys, os), name: skill.name }), {
+      action: { label: t("common.undo"), onClick: () => saveSkill(skill) },
     });
   };
 
@@ -574,8 +575,8 @@ function ActionShortcutsSection(props: {
     <>
       <LayoutSection>
         <div className="flex flex-col">
-          <h2 className="pb-1.5 text-sm font-semibold text-dls-text">Actions</h2>
-          <ul aria-label="Action shortcuts" className="flex flex-col border-t border-dls-border">
+          <h2 className="pb-1.5 text-sm font-semibold text-dls-text">{t("settings.environment.table_actions")}</h2>
+          <ul aria-label={t("settings.action_shortcuts")} className="flex flex-col border-t border-dls-border">
             {props.actions.map((definition) => {
               const keys = actionKeys(state, definition.id);
               const overridden = definition.id in overrides;
@@ -588,20 +589,20 @@ function ActionShortcutsSection(props: {
                     <span className="truncate text-sm text-dls-text">{definition.label}</span>
                     {unsupportedOsBinding ? (
                       <span className="text-xs text-dls-secondary">
-                        Available on macOS — choose a key for this device
+                        {t("settings.available_on_macos_choose_a_key_for")}
                       </span>
                     ) : definition.mode === "hold" ? (
                       <span className="text-xs text-dls-secondary">
                         {os === "macos"
-                          ? "Hold Right ⌥, Left ⌥, Right ⌘, ⌃, or a key combo"
-                          : "Hold Right Ctrl or a key combo"}
+                          ? t("settings.hold_right_left_right_or_a_key")
+                          : t("settings.hold_right_ctrl_or_a_key_combo")}
                       </span>
                     ) : overridden && definition.defaultKeys ? (
-                      <span className="text-xs text-dls-secondary">Default {formatChord(definition.defaultKeys, os)}</span>
+                      <span className="text-xs text-dls-secondary">{t("settings.default", { default_keys: formatChord(definition.defaultKeys, os) })}</span>
                     ) : null}
                   </span>
                   {definition.fixedKeys ? (
-                    <span className="shrink-0 text-xs text-dls-secondary" title={`${definition.fixedKeys.source} key, always on`}>
+                    <span className="shrink-0 text-xs text-dls-secondary" title={t("settings.key_always_on", { source: definition.fixedKeys.source })}>
                       {formatChord(definition.fixedKeys.chord, os)} · {definition.fixedKeys.source}
                     </span>
                   ) : null}
@@ -612,8 +613,8 @@ function ActionShortcutsSection(props: {
                     allowModifierHold={definition.mode === "hold"}
                     recordingHint={definition.mode === "hold"
                       ? (os === "macos"
-                        ? "Press Right ⌥, Left ⌥, Right ⌘, ⌃, or a key combo"
-                        : "Press Right Ctrl or a key combo")
+                        ? t("settings.press_right_left_right_or_a_key")
+                        : t("settings.press_right_ctrl_or_a_key_combo"))
                       : undefined}
                     onRecord={(chord) => {
                       const problem = problemFor(chord, { actionId: definition.id });
@@ -623,12 +624,12 @@ function ActionShortcutsSection(props: {
                   />
                   <span className="flex w-16 shrink-0 justify-end gap-1">
                     {overridden && definition.defaultKeys ? (
-                      <Button variant="ghost" size="icon-xs" aria-label={`Reset ${definition.label} to ${formatChord(definition.defaultKeys, os)}`} title="Reset to default" onClick={() => resetAction(definition.id)}>
+                      <Button variant="ghost" size="icon-xs" aria-label={t("settings.reset_to", { label: definition.label, default_keys: formatChord(definition.defaultKeys, os) })} title={t("settings.reset_to_default")} onClick={() => resetAction(definition.id)}>
                         <RotateCcw />
                       </Button>
                     ) : null}
                     {keys ? (
-                      <Button variant="ghost" size="icon-xs" aria-label={`Clear key for ${definition.label}`} title="Clear key" onClick={() => clearAction(definition, keys)}>
+                      <Button variant="ghost" size="icon-xs" aria-label={t("settings.clear_key_for", { label: definition.label })} title={t("settings.clear_key")} onClick={() => clearAction(definition, keys)}>
                         <X />
                       </Button>
                     ) : null}
@@ -645,7 +646,7 @@ function ActionShortcutsSection(props: {
           <div className="flex min-h-9 items-center justify-between gap-3 pb-1.5">
             <div className="flex items-baseline gap-2">
               <h2 className="text-sm font-semibold text-dls-text">Skills</h2>
-              <span className="text-xs text-dls-secondary">Puts the skill in the message box</span>
+              <span className="text-xs text-dls-secondary">{t("settings.puts_the_skill_in_the_message_box")}</span>
             </div>
             <SkillPicker
               client={props.client}
@@ -654,9 +655,9 @@ function ActionShortcutsSection(props: {
               onPick={setPendingSkill}
             />
           </div>
-          <ul aria-label="Skill shortcuts" className="flex flex-col border-t border-dls-border">
+          <ul aria-label={t("settings.skill_shortcuts")} className="flex flex-col border-t border-dls-border">
             {skills.length === 0 && !pendingSkill ? (
-              <li className="py-4 text-sm text-dls-secondary">No skill shortcuts yet. Add one to start a skill with a key.</li>
+              <li className="py-4 text-sm text-dls-secondary">{t("settings.no_skill_shortcuts_yet_add_one_to")}</li>
             ) : null}
             {skills.map((skill) => (
               <li key={skill.id} data-testid="skill-shortcut-row" className="flex min-h-11 items-center gap-3 border-b border-dls-border px-1">
@@ -672,7 +673,7 @@ function ActionShortcutsSection(props: {
                   }}
                 />
                 <span className="flex w-16 shrink-0 justify-end">
-                  <Button variant="ghost" size="icon-xs" aria-label={`Remove shortcut for /${skill.name}`} onClick={() => removeSkillShortcut(skill)}>
+                  <Button variant="ghost" size="icon-xs" aria-label={t("settings.remove_shortcut_for", { name: skill.name })} onClick={() => removeSkillShortcut(skill)}>
                     <Trash2 />
                   </Button>
                 </span>
@@ -696,7 +697,7 @@ function ActionShortcutsSection(props: {
                   }}
                 />
                 <span className="flex w-16 shrink-0 justify-end">
-                  <Button variant="ghost" size="icon-xs" aria-label="Cancel" onClick={() => setPendingSkill(null)}>
+                  <Button variant="ghost" size="icon-xs" aria-label={t("common.cancel")} onClick={() => setPendingSkill(null)}>
                     <X />
                   </Button>
                 </span>
@@ -773,15 +774,15 @@ export function KeyboardShortcutsView(props: KeyboardShortcutsViewProps) {
   };
   const handleRemove = (shortcut: Shortcut) => {
     removeShortcut(shortcut.id);
-    toast(`Removed ${formatChord(shortcut.keys, os)}`, {
-      action: { label: "Undo", onClick: () => saveShortcut(shortcut) },
+    toast(t("settings.removed", { keys: formatChord(shortcut.keys, os) }), {
+      action: { label: t("common.undo"), onClick: () => saveShortcut(shortcut) },
     });
   };
 
   const chatShortcuts = [
-    { label: "Next saved model", keys: os === "macos" ? "⌃⇧M" : favoriteModelShortcutLabel },
-    { label: "Cycle reasoning", keys: thinkingModeShortcutLabel(thinkingOs) },
-    { label: "Toggle Fast", keys: fastModeShortcutLabel(thinkingOs) },
+    { label: t("common.next_saved_model"), keys: os === "macos" ? "⌃⇧M" : favoriteModelShortcutLabel },
+    { label: t("common.cycle_reasoning"), keys: thinkingModeShortcutLabel(thinkingOs) },
+    { label: t("common.toggle_fast"), keys: fastModeShortcutLabel(thinkingOs) },
   ];
 
   return (
@@ -790,12 +791,12 @@ export function KeyboardShortcutsView(props: KeyboardShortcutsViewProps) {
         <div className="flex flex-col">
           <div className="flex min-h-9 items-center justify-between gap-3 pb-1.5">
             <div className="flex items-baseline gap-2">
-              <h2 className="text-sm font-semibold text-dls-text">Model shortcuts</h2>
-              <span className="text-xs text-dls-secondary">{shortcuts.length} of 9 keys set</span>
+              <h2 className="text-sm font-semibold text-dls-text">{t("settings.model_shortcuts")}</h2>
+              <span className="text-xs text-dls-secondary">{t("settings.of_9_keys_set", { total: shortcuts.length })}</span>
             </div>
             <Button size="sm" onClick={() => setEditor({ shortcut: null, model: null })} disabled={editor !== null && editor.shortcut === null && editor.model === null}>
               <Plus data-icon="inline-start" />
-              Add model shortcut
+              {t("settings.add_model_shortcut")}
             </Button>
           </div>
 
@@ -805,10 +806,10 @@ export function KeyboardShortcutsView(props: KeyboardShortcutsViewProps) {
             </div>
           ) : null}
 
-          <ul aria-label="Model shortcuts" className="flex flex-col border-t border-dls-border">
+          <ul aria-label={t("settings.model_shortcuts")} className="flex flex-col border-t border-dls-border">
             {shortcuts.length === 0 && unassigned.length === 0 ? (
               <li className="py-4 text-sm text-dls-secondary">
-                No model shortcuts yet. Add one to switch models with a key.
+                {t("settings.no_model_shortcuts_yet_add_one_to")}
               </li>
             ) : null}
             {shortcuts.map((shortcut) => {
@@ -842,7 +843,7 @@ export function KeyboardShortcutsView(props: KeyboardShortcutsViewProps) {
                   </span>
                   <span className="flex min-w-0 flex-1 items-center gap-2">
                     <span className={cn("truncate text-sm font-medium", available ? "text-dls-text" : "text-dls-secondary")}>{title}</span>
-                    <span className="shrink-0 text-xs text-dls-secondary">{effort ? `${effort} reasoning` : "Default"}</span>
+                    <span className="shrink-0 text-xs text-dls-secondary">{effort ? t("settings.reasoning", { effort }) : t("settings.default_label")}</span>
                     {shortcut.action.fast ? <FastTag offered={!model || offersFast(model)} /> : null}
                   </span>
                   <RowState state={state} onOpenProviders={props.onOpenProviders} />
@@ -850,10 +851,10 @@ export function KeyboardShortcutsView(props: KeyboardShortcutsViewProps) {
                     <Kbd muted={!available}>{formatChord(shortcut.keys, os)}</Kbd>
                   </span>
                   <span className="flex w-16 shrink-0 justify-end gap-1">
-                    <Button variant="ghost" size="icon-xs" aria-label={`Edit shortcut for ${title}`} onClick={() => setEditor({ shortcut, model: ref })}>
+                    <Button variant="ghost" size="icon-xs" aria-label={t("settings.edit_shortcut_for", { title })} onClick={() => setEditor({ shortcut, model: ref })}>
                       <Pencil />
                     </Button>
-                    <Button variant="ghost" size="icon-xs" aria-label={`Remove shortcut for ${title}`} onClick={() => handleRemove(shortcut)}>
+                    <Button variant="ghost" size="icon-xs" aria-label={t("settings.remove_shortcut_for_2", { title })} onClick={() => handleRemove(shortcut)}>
                       <Trash2 />
                     </Button>
                   </span>
@@ -876,9 +877,9 @@ export function KeyboardShortcutsView(props: KeyboardShortcutsViewProps) {
                     <ProviderIcon providerId={favorite.providerID} providerName={model?.providerName} size={16} />
                   </span>
                   <span className="min-w-0 flex-1 truncate text-sm font-medium text-dls-text">{title}</span>
-                  <span className="flex w-24 shrink-0 text-xs text-dls-secondary">Unassigned</span>
+                  <span className="flex w-24 shrink-0 text-xs text-dls-secondary">{t("settings.unassigned")}</span>
                   <span className="flex w-16 shrink-0 justify-end">
-                    <Button variant="ghost" size="icon-xs" aria-label={`Set a key for ${title}`} onClick={() => setEditor({ shortcut: null, model: favorite })}>
+                    <Button variant="ghost" size="icon-xs" aria-label={t("settings.set_a_key_for_2", { title })} onClick={() => setEditor({ shortcut: null, model: favorite })}>
                       <Pencil />
                     </Button>
                   </span>
@@ -900,8 +901,8 @@ export function KeyboardShortcutsView(props: KeyboardShortcutsViewProps) {
 
       <LayoutSection>
         <div className="flex flex-col">
-          <h2 className="pb-1.5 text-sm font-semibold text-dls-text">Chat</h2>
-          <ul aria-label="Chat shortcuts" className="flex flex-col border-t border-dls-border">
+          <h2 className="pb-1.5 text-sm font-semibold text-dls-text">{t("extensions.detail_chat")}</h2>
+          <ul aria-label={t("settings.chat_shortcuts")} className="flex flex-col border-t border-dls-border">
             {chatShortcuts.map((entry) => (
               <li key={entry.label} className="flex min-h-11 items-center gap-3 border-b border-dls-border px-1">
                 <span className="flex-1 text-sm text-dls-text">{entry.label}</span>

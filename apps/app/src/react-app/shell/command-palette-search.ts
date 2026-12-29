@@ -1,6 +1,7 @@
 import fuzzysort from "fuzzysort";
 
 import { ADVANCED_SETTINGS_SECTIONS } from "@/react-app/domains/settings/advanced-sections";
+import { t } from "@/i18n";
 
 export type PaletteGroup = "recent" | "actions" | "settings" | "sessions";
 
@@ -27,10 +28,10 @@ export type PaletteResultGroup = {
 const GROUP_ORDER: PaletteGroup[] = ["recent", "actions", "settings", "sessions"];
 const SETTINGS_PREVIEW_LIMIT = Math.max(6, ADVANCED_SETTINGS_SECTIONS.length);
 const GROUP_LABELS: Record<PaletteGroup, string> = {
-  recent: "Recent",
-  actions: "Actions",
-  settings: "Settings",
-  sessions: "Sessions",
+  get recent() { return t("composer.plus_recent"); },
+  get actions() { return t("settings.environment.table_actions"); },
+  get settings() { return t("settings.tab_general"); },
+  get sessions() { return t("shell.sessions"); },
 };
 
 function itemGroup(item: PaletteItem): PaletteGroup {

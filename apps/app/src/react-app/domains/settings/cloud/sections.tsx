@@ -108,9 +108,9 @@ function resourceStatusTone(status: string) {
 function cloudProviderStatusLabel(status: CloudProviderRowStatus) {
   switch (status) {
     case "credential_unverified":
-      return "Not checked yet";
+      return t("settings.not_checked_yet_2");
     case "credential_rejected":
-      return "Key not accepted";
+      return t("settings.key_not_accepted");
     case "connected":
       return t("den.cloud_provider_connected");
     case "syncing":
@@ -177,11 +177,11 @@ function MarketplacePluginListItem({
           ))}
         </SettingsListTitle>
         <SettingsListItemDescription>
-          {row.plugin.description || "No description provided."}
+          {row.plugin.description || t("connect.marketplace_no_description")}
         </SettingsListItemDescription>
         {row.imported?.files.length ? (
           <div className="mt-1 truncate text-xs text-muted-foreground">
-            Installed files: {row.imported.files.map((file) => file.path).join(", ")}
+            {t("settings.installed_files", { map: row.imported.files.map((file) => file.path).join(", ") })}
           </div>
         ) : null}
       </SettingsListItemContent>
@@ -212,7 +212,7 @@ interface CloudProviderListItemProps {
 function cloudProviderRowStatus(status: CloudProviderRowStatus) {
   switch (status) {
     case "connected":
-      return <ProviderStatus tone="ready">Ready to use</ProviderStatus>;
+      return <ProviderStatus tone="ready">{t("connect.group_ready")}</ProviderStatus>;
     case "error":
     case "conflict":
       return <ProviderStatus tone="error">{cloudProviderStatusLabel(status)}</ProviderStatus>;
@@ -244,7 +244,7 @@ function CloudProviderListItem({ actionId, row, onRetry, openWorkModelsToggle, o
         tile={<ProviderTile providerId={providerId} name={row.name} />}
         name={row.name}
         status={cloudProviderRowStatus(status)}
-        meta={<ProviderMeta id={row.metaId} parts={[row.detail, organizationName ? `Managed by ${organizationName}` : "Managed by your organization"]} />}
+        meta={<ProviderMeta id={row.metaId} parts={[row.detail, organizationName ? t("settings.managed_by", { organization_name: organizationName }) : t("settings.managed_by_your_organization")]} />}
         aside={aside}
       />
     );
@@ -257,10 +257,10 @@ function CloudProviderListItem({ actionId, row, onRetry, openWorkModelsToggle, o
         scope="organization"
         tile={<ProviderTile providerId={providerId} name={row.name} />}
         name={row.name}
-        status={toggle.turnedOff ? <ProviderStatus tone="neutral">Turned off</ProviderStatus> : cloudProviderRowStatus(status)}
-        meta={<ProviderMeta id={row.metaId} parts={[toggle.turnedOff ? "Turned off on this device" : row.detail]} />}
+        status={toggle.turnedOff ? <ProviderStatus tone="neutral">{t("common.turned_off")}</ProviderStatus> : cloudProviderRowStatus(status)}
+        meta={<ProviderMeta id={row.metaId} parts={[toggle.turnedOff ? t("settings.turned_off_on_this_device") : row.detail]} />}
         aside={aside}
-        actions={<Button variant="ghost" disabled={toggle.busy} onClick={() => void toggle.onToggle(toggle.turnedOff)}>{toggle.turnedOff ? "Turn on" : "Turn off"}</Button>}
+        actions={<Button variant="ghost" disabled={toggle.busy} onClick={() => void toggle.onToggle(toggle.turnedOff)}>{toggle.turnedOff ? t("agents.computer_ask_turn_on") : t("settings.turn_off")}</Button>}
       />
     );
   }
@@ -273,7 +273,7 @@ function CloudProviderListItem({ actionId, row, onRetry, openWorkModelsToggle, o
       status={cloudProviderRowStatus(status)}
       meta={<ProviderMeta id={row.metaId} parts={[row.detail]} />}
       aside={aside}
-      actions={status === "credential_rejected" ? <span className="text-xs text-muted-foreground">Contact your admin</span> : row.status === "error" && row.provider ? (
+      actions={status === "credential_rejected" ? <span className="text-xs text-muted-foreground">{t("settings.contact_your_admin")}</span> : row.status === "error" && row.provider ? (
         <Button
           variant="outline"
           size="sm"
@@ -321,16 +321,16 @@ export function OrganizationShareEmpty({ state, organizationName, onOpenDen }: {
   return <div data-testid="organization-share-empty" data-state={state.kind} className="flex flex-col gap-3 rounded-2xl border border-dashed border-dls-border px-5 py-4 sm:flex-row sm:items-center">
     <p className="min-w-0 flex-1 text-sm text-muted-foreground">
       {state.kind === "share"
-        ? `Nothing shared with ${organizationName} yet. Teammates can't use the keys on this device.`
-        : `Nothing shared with ${organizationName} yet.`}
+        ? t("settings.nothing_shared_with_yet_teammates_cant_use", { organization_name: organizationName })
+        : t("settings.nothing_shared_with_yet", { organization_name: organizationName })}
     </p>
-    {state.kind === "add" && onOpenDen ? <Button variant="outline" className="shrink-0 self-start sm:self-center" onClick={onOpenDen}>Add a provider<ArrowUpRight className="size-3.5" aria-hidden /></Button> : null}
+    {state.kind === "add" && onOpenDen ? <Button variant="outline" className="shrink-0 self-start sm:self-center" onClick={onOpenDen}>{t("settings.add_a_provider")}<ArrowUpRight className="size-3.5" aria-hidden /></Button> : null}
   </div>;
 }
 
 export function CloudProvidersSection({ audience, actionError, actionId, busy, rows, waitingRows = [], onRefresh, onRetry, onOpenDen, onManageGateway = onOpenDen, onManageProvider, onOpenModelConnections, lastVerifiedAt, additionalRows, additionalProviderIds = [], shareEmptyState, openWorkModelsToggle }: CloudProvidersSectionProps) {
   const { hasActiveOrg, activeOrgName } = useCloudSession();
-  const organizationName = activeOrgName || "your organization";
+  const organizationName = activeOrgName || t("common.your_organization_2");
   const verified = lastVerifiedAt ? new Date(lastVerifiedAt) : null;
   const timestamp = verified && Number.isFinite(verified.getTime()) ? formatRelativeTime(verified.getTime()) : null;
   const providerCount = new Set([...rows, ...waitingRows].map((row) => row.cloudProviderId).concat(additionalProviderIds)).size;
@@ -341,26 +341,26 @@ export function CloudProvidersSection({ audience, actionError, actionId, busy, r
     const entireTeam = visible.length > 0 && !additionalProviderIds.length && visible.every(row => row.provider?.access?.allMembers);
     return <section className="space-y-3" aria-labelledby="ai-providers-organization">
       <div className="flex items-center justify-between">
-        <h2 id="ai-providers-organization" className="text-base font-medium">{entireTeam ? "My entire organization" : "My organization"}</h2>
-        <ProviderActions label="organization providers">
-          <DropdownMenuItem disabled={busy || !hasActiveOrg} onClick={() => void onRefresh()}>Sync now</DropdownMenuItem>
-          {onOpenModelConnections ? <DropdownMenuItem onClick={onOpenModelConnections}>My model connections</DropdownMenuItem> : null}
-          {onOpenDen ? <DropdownMenuItem onClick={onManageGateway}>Manage in AI Gateway</DropdownMenuItem> : null}
-          {openWorkModelsToggle && !openWorkModelsToggle.managed ? <DropdownMenuItem disabled={openWorkModelsToggle.busy} onClick={() => void openWorkModelsToggle.onToggle(openWorkModelsToggle.turnedOff)}>{openWorkModelsToggle.turnedOff ? "Turn on OpenWork Models" : "Turn off OpenWork Models"}</DropdownMenuItem> : null}
+        <h2 id="ai-providers-organization" className="text-base font-medium">{entireTeam ? t("common.my_entire_organization") : t("settings.my_organization")}</h2>
+        <ProviderActions label={t("settings.organization_providers")}>
+          <DropdownMenuItem disabled={busy || !hasActiveOrg} onClick={() => void onRefresh()}>{t("den.sync_now")}</DropdownMenuItem>
+          {onOpenModelConnections ? <DropdownMenuItem onClick={onOpenModelConnections}>{t("settings.my_model_connections")}</DropdownMenuItem> : null}
+          {onOpenDen ? <DropdownMenuItem onClick={onManageGateway}>{t("settings.manage_in_ai_gateway")}</DropdownMenuItem> : null}
+          {openWorkModelsToggle && !openWorkModelsToggle.managed ? <DropdownMenuItem disabled={openWorkModelsToggle.busy} onClick={() => void openWorkModelsToggle.onToggle(openWorkModelsToggle.turnedOff)}>{openWorkModelsToggle.turnedOff ? t("settings.turn_on_openwork_models") : t("settings.turn_off_openwork_models")}</DropdownMenuItem> : null}
         </ProviderActions>
       </div>
       {actionError ? <SettingsNotice tone="error">{actionError}</SettingsNotice> : null}
-      {!count ? <p className="text-muted-foreground" role="status">{busy ? "Loading organization providers…" : !hasActiveOrg ? t("den.choose_org_for_providers") : shareEmptyState?.kind === "locked" ? shareLockedLine(shareEmptyState.managerName, organizationName) : "No providers shared with you yet."}</p> : <ProviderList>
+      {!count ? <p className="text-muted-foreground" role="status">{busy ? t("settings.loading_organization_providers") : !hasActiveOrg ? t("den.choose_org_for_providers") : shareEmptyState?.kind === "locked" ? shareLockedLine(shareEmptyState.managerName, organizationName) : t("settings.no_providers_shared_with_you_yet")}</p> : <ProviderList>
         {visible.map(row => {
           const id = row.sourceProviderId ?? row.imported?.sourceProviderId ?? row.provider?.providerId ?? "";
-          const access = row.provider?.access?.allMembers ? `Everyone at ${organizationName}` : row.access || `Managed by ${organizationName}`;
+          const access = row.provider?.access?.allMembers ? t("settings.everyone_at", { organization_name: organizationName }) : row.access || t("settings.managed_by", { organization_name: organizationName });
           const normal = row.status === "connected" || row.status === "credential_unverified";
           return <AudienceRow key={row.key} team id={id} name={row.name} state={normal ? access : cloudProviderStatusLabel(row.status)}>
-            {row.status === "error" && row.provider ? <Button variant="outline" size="sm" disabled={actionId !== null} onClick={() => void onRetry(row.cloudProviderId)}>Retry</Button> : null}
+            {row.status === "error" && row.provider ? <Button variant="outline" size="sm" disabled={actionId !== null} onClick={() => void onRetry(row.cloudProviderId)}>{t("common.retry")}</Button> : null}
             {onOpenDen ? <ProviderActions label={row.name}>
               {onManageProvider && row.cloudProviderId.startsWith("ipr_")
-                ? <DropdownMenuItem onClick={() => onManageProvider(row.cloudProviderId)}>Manage models and access</DropdownMenuItem>
-                : <DropdownMenuItem onClick={onManageGateway}>Manage in AI Gateway</DropdownMenuItem>}
+                ? <DropdownMenuItem onClick={() => onManageProvider(row.cloudProviderId)}>{t("settings.manage_models_and_access")}</DropdownMenuItem>
+                : <DropdownMenuItem onClick={onManageGateway}>{t("settings.manage_in_ai_gateway")}</DropdownMenuItem>}
             </ProviderActions> : null}
           </AudienceRow>;
         })}
@@ -374,18 +374,18 @@ export function CloudProvidersSection({ audience, actionError, actionId, busy, r
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
           {activeOrgName ? <OrganizationMark name={activeOrgName} /> : null}
-          <h2 id="ai-providers-organization" className="min-w-0 truncate text-base font-medium text-dls-text">From {organizationName}</h2>
-          <span className="shrink-0 rounded-full bg-blue-3 px-2 py-0.5 text-xs font-medium text-blue-11">Managed in Den</span>
+          <h2 id="ai-providers-organization" className="min-w-0 truncate text-base font-medium text-dls-text">{t("settings.from", { organization_name: organizationName })}</h2>
+          <span className="shrink-0 rounded-full bg-blue-3 px-2 py-0.5 text-xs font-medium text-blue-11">{t("settings.managed_in_den")}</span>
         </div>
         <div className="-mr-2 flex shrink-0 items-center gap-1">
-          {onOpenModelConnections ? <Button variant="ghost" size="sm" onClick={onOpenModelConnections}>My model connections</Button> : null}
-          {onOpenDen ? <Button variant="ghost" size="sm" onClick={onOpenDen}>Open in Den<ArrowUpRight className="size-3.5" aria-hidden /></Button> : null}
+          {onOpenModelConnections ? <Button variant="ghost" size="sm" onClick={onOpenModelConnections}>{t("settings.my_model_connections")}</Button> : null}
+          {onOpenDen ? <Button variant="ghost" size="sm" onClick={onOpenDen}>{t("extensions.open_in_den")}<ArrowUpRight className="size-3.5" aria-hidden /></Button> : null}
         </div>
       </div>
-      <p className="text-sm text-muted-foreground">Your organization pays for and manages these. Members call them through the OpenWork Gateway; upstream credentials never reach this device.</p>
+      <p className="text-sm text-muted-foreground">{t("settings.your_organization_pays_for_and_manages_these")}</p>
     </div>
     {actionError ? <SettingsNotice tone="error">{actionError}</SettingsNotice> : null}
-    {busy && !providerCount ? <div role="status" aria-label="Loading organization providers" className="grid gap-2">{[0, 1].map((key) => <div key={key} className="h-16 animate-pulse rounded-2xl bg-muted" />)}</div> : null}
+    {busy && !providerCount ? <div role="status" aria-label={t("settings.loading_organization_providers_2")} className="grid gap-2">{[0, 1].map((key) => <div key={key} className="h-16 animate-pulse rounded-2xl bg-muted" />)}</div> : null}
     {!busy && !providerCount ? hasActiveOrg && shareEmptyState
       ? <OrganizationShareEmpty state={shareEmptyState} organizationName={organizationName} onOpenDen={onManageGateway} />
       : <SettingsListEmptyState>{hasActiveOrg ? t("den.no_cloud_providers") : t("den.choose_org_for_providers")}</SettingsListEmptyState> : null}
@@ -394,8 +394,8 @@ export function CloudProvidersSection({ audience, actionError, actionId, busy, r
       {additionalRows}
       {waitingRows.map(renderRow)}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-dls-surface-muted px-4 py-2.5 text-xs text-muted-foreground">
-        <span className="inline-flex items-center gap-2"><RefreshCcw className="size-3.5" aria-hidden />{timestamp ? `Synced with Den ${timestamp}` : "Not synced with Den yet"} · {providerCount === 1 ? "1 provider" : `${providerCount} providers`}, {credentialCount === 1 ? "1 credential" : `${credentialCount} credentials`}</span>
-        <Button variant="ghost" size="sm" disabled={busy || !hasActiveOrg} onClick={() => void onRefresh()}>{busy ? "Syncing…" : "Sync now"}</Button>
+        <span className="inline-flex items-center gap-2"><RefreshCcw className="size-3.5" aria-hidden />{timestamp ? t("settings.synced_with_den", { timestamp }) : t("settings.not_synced_with_den_yet")} · {providerCount === 1 ? t("settings.1_provider") : t("settings.providers", { provider_count: providerCount })}, {credentialCount === 1 ? t("settings.1_credential") : t("settings.credentials", { credential_count: credentialCount })}</span>
+        <Button variant="ghost" size="sm" disabled={busy || !hasActiveOrg} onClick={() => void onRefresh()}>{busy ? t("settings.syncing") : t("den.sync_now")}</Button>
       </div>
     </ProviderList> : null}
   </section>;

@@ -1,7 +1,22 @@
 import type { DenExternalMcpConnection } from "../../../app/lib/den";
 import { providerSetupProblem } from "../connections/connection-sign-in-problem";
+import { currentLocale, t } from "@/i18n";
 
 export type RecordedConnectorState = "Set up" | "Change setting" | "Sign in" | "Checking…" | "Ready" | "Couldn't verify" | "Not checked";
+
+const RECORDED_STATE_LABELS: Record<RecordedConnectorState, string> = {
+  "Set up": "extensions.row_action_set_up",
+  "Change setting": "settings.change_setting",
+  "Sign in": "extensions.row_action_sign_in",
+  "Checking…": "extensions.mcp_check_pending",
+  Ready: "connect.row_chip_ready",
+  "Couldn't verify": "settings.couldnt_verify",
+  "Not checked": "updates.not_checked",
+};
+
+export function recordedConnectorLabel(state: RecordedConnectorState): string {
+  return t(RECORDED_STATE_LABELS[state]);
+}
 
 export type RecordedConnectorView = {
   checking?: boolean;
@@ -27,21 +42,21 @@ export function recordedConnectorState(connection: DenExternalMcpConnection, vie
 }
 
 function formatTime(value: string) {
-  return new Date(value).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
+  return new Date(value).toLocaleString(currentLocale(), { dateStyle: "short", timeStyle: "short" });
 }
 
 export function recordedConnectorNote(connection: DenExternalMcpConnection, view: RecordedConnectorView = {}) {
   const state = recordedConnectorState(connection, view);
   const readiness = connection.readiness;
   if (state === "Change setting") return providerSetupProblem(connection)?.reason ?? "";
-  if (state === "Checking…") return "Checking that it connects and its tools can be read.";
-  if (state === "Not checked") return "Not checked yet.";
-  if (state === "Ready" && readiness) return `Checked ${formatTime(readiness.checkedAt)}`;
+  if (state === "Checking…") return t("settings.checking_that_it_connects_and_its_tools");
+  if (state === "Not checked") return t("settings.not_checked_yet");
+  if (state === "Ready" && readiness) return t("settings.checked", { checked_at: formatTime(readiness.checkedAt) });
   if ((state === "Couldn't verify" || (state === "Sign in" && signInFailure(readiness))) && readiness) {
-    const reason = readiness.reason ?? "The last check didn't pass.";
-    return readiness.lastSuccessfulAt ? `${reason} Last ready ${formatTime(readiness.lastSuccessfulAt)}.` : reason;
+    const reason = readiness.reason ?? t("settings.the_last_check_didnt_pass");
+    return readiness.lastSuccessfulAt ? t("settings.last_ready", { reason, last_successful_at: formatTime(readiness.lastSuccessfulAt) }) : reason;
   }
-  if (state === "Sign in") return connection.credentialMode === "per_member" ? "Sign in to use and check this connection." : "An admin needs to reconnect this connection.";
-  if (state === "Set up") return "An admin needs to finish setting this up.";
+  if (state === "Sign in") return connection.credentialMode === "per_member" ? t("settings.sign_in_to_use_and_check_this") : t("settings.an_admin_needs_to_reconnect_this_connection");
+  if (state === "Set up") return t("settings.an_admin_needs_to_finish_setting_this");
   return "";
 }

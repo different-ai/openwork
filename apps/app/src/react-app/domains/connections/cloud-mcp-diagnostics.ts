@@ -4,6 +4,7 @@ import type {
   OpenworkCloudMcpHealth,
   OpenworkCloudMcpProbeTrace,
 } from "../../../app/lib/openwork-server";
+import { t } from "@/i18n";
 
 export type CloudMcpAdvancedRow = {
   label: string;
@@ -137,13 +138,13 @@ export function cloudMcpAdvancedRows(health: OpenworkCloudMcpHealth | null): Clo
       .map((server) => `${server.name} ${server.status}${server.error ? ` — ${compactText(server.error)}` : ""}`)
       .join("; ");
     rows.push({
-      label: "Engine MCP servers",
+      label: t("common.engine_mcp_servers"),
       value: servers.length ? compactText(`${inspection.serverCount ?? servers.length} tracked: ${summary}`) : "none tracked",
       ...(servers.some((server) => server.status !== "connected") ? {} : { tone: "muted" as const }),
     });
   }
   rows.push({
-    label: "Delivery",
+    label: t("common.delivery"),
     value: `${health.delivery.state} · desired ${shortRevision(health.delivery.desiredRevision)} · applied ${shortRevision(health.delivery.appliedRevision)} · last attempt ${formatEpoch(health.delivery.lastAttemptAt)}${health.delivery.trigger ? ` · trigger ${health.delivery.trigger}` : ""}`,
   });
   const direct = health.tools.direct;

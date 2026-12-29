@@ -91,7 +91,7 @@ export function AgentDesktopCards({
   const openDesktop = useOpenAgentDesktop();
   const task: RemoteDesktopTask = {
     id: turnId,
-    title: title.trim() || (activity.views[0] === "browser" ? "Browser task" : "Computer task"),
+    title: title.trim() || (activity.views[0] === "browser" ? t("agents.browser_task") : t("agents.computer_task")),
     status: activity.status,
     ...(activity.reason ? { reason: activity.reason } : {}),
   };
@@ -122,11 +122,11 @@ export function AgentDesktopBar({ agentName }: { agentName: string }) {
         size="sm"
         className="h-7 gap-1.5 rounded-full px-2.5 text-xs text-muted-foreground hover:text-foreground"
         data-agent-open-browser=""
-        aria-label={`Open ${agentName}'s browser`}
+        aria-label={t("agents.open_s_browser", { agent_name: agentName })}
         onClick={() => openDesktop("browser")}
       >
         <Globe aria-hidden="true" className="size-3.5" />
-        Browser
+        {t("settings.browser_title")}
       </Button>
       <Button
         type="button"
@@ -134,11 +134,11 @@ export function AgentDesktopBar({ agentName }: { agentName: string }) {
         size="sm"
         className="h-7 gap-1.5 rounded-full px-2.5 text-xs text-muted-foreground hover:text-foreground"
         data-agent-open-computer=""
-        aria-label={`Open ${agentName}'s computer`}
+        aria-label={t("agents.open_s_computer", { agent_name: agentName })}
         onClick={() => openDesktop("computer")}
       >
         <Monitor aria-hidden="true" className="size-3.5" />
-        Computer
+        {t("composer.computer_type_desktop")}
       </Button>
     </div>
   );
@@ -169,7 +169,7 @@ export function AgentArtifactSurface({
   runtime,
   agentId,
   sessionId,
-  agentName = "Agent",
+  agentName = t("composer.agent_label"),
   turns,
   enabled,
   desktopEnabled = false,
@@ -295,7 +295,7 @@ export function AgentArtifactSurface({
     ? artifactTitle(activeArtifact)
     : activeDesktop
       ? (activeDesktop.view === "browser" ? t("agents.desktop_browser_of", { name: agentName }) : t("agents.desktop_computer_of", { name: agentName }))
-      : "Preview";
+      : t("common.preview");
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (isMobile || !panelOpen || event.key !== "Escape" || event.defaultPrevented) return;

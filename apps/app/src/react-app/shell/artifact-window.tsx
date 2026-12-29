@@ -10,6 +10,7 @@ import { canFloat, openFloatingWindow } from "@/react-app/infra/floating-window"
 import { useOrgFeatureState } from "../domains/cloud/use-org-feature";
 import { useAppsIdentity } from "../domains/apps/use-apps";
 import { useWorkspaceMaybe } from "./workspace-provider";
+import { t } from "@/i18n";
 
 let nextArtifactWindow = 0;
 
@@ -24,7 +25,7 @@ function prepareArtifactWindow(doc: Document): Promise<void> {
       script.onload = script.onerror = null;
       script.remove();
       if (ready) resolve();
-      else reject(new Error("The artifact window could not start."));
+      else reject(new Error(t("shell.the_artifact_window_could_not_start")));
     };
     script.onload = () => {
       const host: ArtifactHostWindow | null = doc.defaultView;
@@ -103,10 +104,10 @@ export function ArtifactWindow({ title, artifactKey, active = true, controlConta
 
   const control = !slot && eligible && feature.resolved ? (
     <Tooltip>
-      <TooltipTrigger render={<Button ref={trigger} variant="ghost" size="icon-sm" aria-label="Open in new window" aria-disabled={!enabled || opening} onClick={open}>
+      <TooltipTrigger render={<Button ref={trigger} variant="ghost" size="icon-sm" aria-label={t("shell.open_in_new_window")} aria-disabled={!enabled || opening} onClick={open}>
         {enabled ? <AppWindow className="size-4" /> : <LockKeyhole className="size-4 text-muted-foreground" />}
       </Button>} />
-      <TooltipContent>{enabled ? "Open in new window" : "Artifact windows are off. Ask your OpenWork administrator about access."}</TooltipContent>
+      <TooltipContent>{enabled ? t("shell.open_in_new_window") : t("shell.artifact_windows_are_off_ask_your_openwork")}</TooltipContent>
     </Tooltip>
   ) : null;
 
@@ -114,8 +115,8 @@ export function ArtifactWindow({ title, artifactKey, active = true, controlConta
     <span hidden ref={lifecycle} />
     {slot ? <>
       <div className="flex h-full min-h-28 flex-col items-center justify-center gap-2 p-4 text-center">
-        <p role="status" className="text-sm text-muted-foreground">{title} is open in its own window.</p>
-        <Button variant="outline" size="sm" onClick={() => slot.ownerDocument.defaultView?.focus()}>Focus window</Button>
+        <p role="status" className="text-sm text-muted-foreground">{t("shell.is_open_in_its_own_window", { title })}</p>
+        <Button variant="outline" size="sm" onClick={() => slot.ownerDocument.defaultView?.focus()}>{t("shell.focus_window")}</Button>
       </div>
       {createPortal(
         <PortalContainerContext.Provider value={slot}>
@@ -123,7 +124,7 @@ export function ArtifactWindow({ title, artifactKey, active = true, controlConta
             <header className="window-titlebar flex shrink-0 items-center justify-between gap-3 border-b border-border px-3 electron:titlebar-drag mac:mac-window-controls-inset">
               <span className="truncate text-sm font-medium">{title}</span>
               <Button variant="ghost" size="sm" className="shrink-0 titlebar-no-drag" onClick={returnToOpenWork}>
-                <PanelRight className="size-4" />Return to OpenWork
+                <PanelRight className="size-4" />{t("shell.return_to_openwork")}
               </Button>
             </header>
             <div className="flex min-h-0 flex-1 flex-col overflow-auto">{children(null, true)}</div>
@@ -131,7 +132,7 @@ export function ArtifactWindow({ title, artifactKey, active = true, controlConta
         </PortalContainerContext.Provider>, slot)}
     </> : <>
       {controlContainer && control ? createPortal(control, controlContainer) : null}
-      {failed ? <p role="status" className="shrink-0 px-3 py-2 text-xs text-muted-foreground">Couldn’t open a window. Try again or use this preview.</p> : null}
+      {failed ? <p role="status" className="shrink-0 px-3 py-2 text-xs text-muted-foreground">{t("shell.couldnt_open_a_window_try_again_or")}</p> : null}
       {children(controlContainer ? null : control, false)}
     </>}
   </>;

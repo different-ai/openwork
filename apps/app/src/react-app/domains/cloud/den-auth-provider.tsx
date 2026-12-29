@@ -320,7 +320,7 @@ export function DenAuthProvider({ children }: DenAuthProviderProps) {
       setError(
         nextError instanceof Error
           ? nextError.message
-          : "Failed to restore OpenWork Cloud session.",
+          : t("cloud.failed_to_restore_openwork_cloud_session"),
       );
       updateStatus(failureStatus);
     }

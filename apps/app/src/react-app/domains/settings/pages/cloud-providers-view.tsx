@@ -37,9 +37,9 @@ import type { OrganizationShareEmptyState } from "@/react-app/domains/settings/p
 
 export function providerAccessLabel(access: DenOrgLlmProviderAccess | undefined): string | null {
   if (!access) return null;
-  if (access.allMembers) return "Everyone";
+  if (access.allMembers) return t("settings.everyone");
   if (access.teamNames.length) return access.teamNames.join(", ");
-  if (access.memberCount) return access.memberCount === 1 ? "1 member" : `${access.memberCount} members`;
+  if (access.memberCount) return access.memberCount === 1 ? t("settings.1_member") : t("settings.members", { member_count: access.memberCount });
   return null;
 }
 
@@ -164,8 +164,8 @@ export function CloudProvidersView({
         reloadPending: serverSync?.reloadPending === true,
       });
       const providerDetail = provider.source === "openwork"
-        ? `Organization credential · ${provider.models.length ? `${provider.models.length} models` : "All models"}`
-        : `${imported?.source === "openwork_gateway" ? "AI Gateway" : "Organization credential"} · ${provider.credentialMode === "per_member" ? "Each member signs in" : "Shared org key"}`;
+        ? (provider.models.length ? t("settings.organization_credential_models", { total: provider.models.length }) : t("settings.organization_credential_all_models"))
+        : (imported?.source === "openwork_gateway" ? (provider.credentialMode === "per_member" ? t("settings.ai_gateway_each_member_signs_in") : t("settings.ai_gateway_shared_org_key")) : (provider.credentialMode === "per_member" ? t("settings.organization_credential_each_member_signs_in") : t("settings.organization_credential_shared_org_key")));
       const detail = status === "blocked"
         ? t("den.cloud_provider_blocked")
         : status === "unavailable"
@@ -224,10 +224,10 @@ export function CloudProvidersView({
           name: provider.name,
           status,
           detail: status === "blocked" ? t("den.cloud_provider_blocked") : isGateway
-            ? `AI Gateway · ${formatGatewayModelPreview(modelNames) ?? "Organization credential"}`
-            : "Managed in Den",
+            ? t("settings.ai_gateway", { model_names: formatGatewayModelPreview(modelNames) ?? t("settings.organization_credential") })
+            : t("settings.managed_in_den"),
           metaId: cleanProviderSlug(sourceProviderId),
-          modelCountLabel: modelCount > 0 ? (modelCount === 1 ? "1 model" : `${modelCount} models`) : null,
+          modelCountLabel: modelCount > 0 ? t("cloud.model_count", { count: modelCount }) : null,
           credentialReady: !isGateway || provider.modelIds.length > 0,
         };
       });
@@ -253,7 +253,7 @@ export function CloudProvidersView({
         status: allowed ? "needs_credential" : "blocked",
         sourceProviderId: provider.sourceProviderId,
         metaId: cleanProviderSlug(provider.sourceProviderId),
-        detail: allowed ? "AI Gateway · Waiting on admin setup" : t("den.cloud_provider_blocked"),
+        detail: allowed ? t("settings.ai_gateway_waiting_on_admin_setup") : t("den.cloud_provider_blocked"),
         credentialReady: false,
       });
     }
@@ -262,7 +262,7 @@ export function CloudProvidersView({
       .map<CloudProviderRow>((row) => {
         if (row.status === "blocked" || (liveGatewayProviders !== null && row.imported?.source === "openwork_gateway")) return row;
         return serverSync?.lastRun?.status === "failed"
-          ? { ...row, status: "unavailable", detail: "Could not verify with Den. Sync again to check access." }
+          ? { ...row, status: "unavailable", detail: t("settings.could_not_verify_with_den_sync_again") }
           : row;
       });
     return { rows, waitingRows };
@@ -285,7 +285,7 @@ export function CloudProvidersView({
     let current = true;
     setBusy(true);
     void refreshCloudOrgProviders().catch(() => {
-      if (current) setActionError("Could not verify organization providers. Sync again to retry.");
+      if (current) setActionError(t("settings.could_not_verify_organization_providers_sync"));
     }).finally(() => { if (current) setBusy(false); });
     return () => { current = false; };
   }, [activeOrganization?.id, isSignedIn, refreshCloudOrgProviders]);
@@ -297,7 +297,7 @@ export function CloudProvidersView({
     try {
       await Promise.all([refreshCloudOrgProviders({ force: true }), runCloudProviderSync("manual")]);
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : t("den.sync_provider_failed", { name: "Cloud providers" }));
+      setActionError(error instanceof Error ? error.message : t("den.sync_provider_failed", { name: t("settings.cloud_providers") }));
     } finally {
       setBusy(false);
     }
@@ -310,7 +310,7 @@ export function CloudProvidersView({
     try {
       await connectCloudProvider(cloudProviderId);
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : t("den.sync_provider_failed", { name: "Cloud provider" }));
+      setActionError(error instanceof Error ? error.message : t("den.sync_provider_failed", { name: t("settings.cloud_provider") }));
     } finally {
       setActionId(null);
     }
@@ -318,14 +318,14 @@ export function CloudProvidersView({
 
   if (!isSignedIn) {
     if (audience) return <section className="space-y-3" aria-labelledby="ai-providers-organization">
-      <h2 id="ai-providers-organization" className="text-base font-medium">My organization</h2>
-      <Button variant="outline" onClick={onOpenAccount}>Sign in to see your organization’s providers</Button>
+      <h2 id="ai-providers-organization" className="text-base font-medium">{t("settings.my_organization")}</h2>
+      <Button variant="outline" onClick={onOpenAccount}>{t("settings.sign_in_to_see_your_organizations_providers")}</Button>
     </section>;
     const notice = (
       <section className="flex flex-col gap-3" aria-labelledby="ai-providers-organization">
         <div className="space-y-1">
-          <h2 id="ai-providers-organization" className="text-base font-medium text-dls-text">From your organization</h2>
-          <p className="text-sm text-muted-foreground">Providers your team pays for, delivered through the OpenWork Gateway. Nothing to set up on this device.</p>
+          <h2 id="ai-providers-organization" className="text-base font-medium text-dls-text">{t("connect.organization_section_title")}</h2>
+          <p className="text-sm text-muted-foreground">{t("settings.providers_your_team_pays_for_delivered_through")}</p>
         </div>
         <div className="flex flex-col gap-4 rounded-2xl border border-dashed border-dls-border px-5 py-5 sm:flex-row sm:items-center">
           <div className="flex shrink-0 items-center -space-x-2" aria-hidden>
@@ -333,10 +333,10 @@ export function CloudProvidersView({
             <span className="flex size-8 items-center justify-center rounded-full border border-dls-border bg-dls-hover text-[11px] font-medium text-muted-foreground">+2</span>
           </div>
           <div className="min-w-0 flex-1 space-y-0.5">
-            <h3 className="text-sm font-medium text-dls-text">No organization yet</h3>
-            <p className="text-sm text-muted-foreground">Sign in to see what your organization already provides. Your keys on this device keep working either way.</p>
+            <h3 className="text-sm font-medium text-dls-text">{t("settings.no_organization_yet")}</h3>
+            <p className="text-sm text-muted-foreground">{t("settings.sign_in_to_see_what_your_organization")}</p>
           </div>
-          <Button variant="outline" className="shrink-0 self-start sm:self-center" onClick={onOpenAccount}>Sign in to OpenWork</Button>
+          <Button variant="outline" className="shrink-0 self-start sm:self-center" onClick={onOpenAccount}>{t("common.sign_in_to_openwork")}</Button>
         </div>
       </section>
     );
@@ -353,7 +353,7 @@ export function CloudProvidersView({
   const section = (
     <CloudProvidersSection
       audience={audience}
-      actionError={actionError ?? (hasLegacyServerFailure ? "Could not verify providers with Den. Sync again to retry." : null)}
+      actionError={actionError ?? (hasLegacyServerFailure ? t("settings.could_not_verify_providers_with_den_sync") : null)}
       actionId={actionId}
       busy={busy}
       rows={rows}

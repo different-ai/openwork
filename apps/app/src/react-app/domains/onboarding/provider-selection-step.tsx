@@ -9,6 +9,7 @@ import {
 } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { KeyRoundIcon, SkipForwardIcon, SparklesIcon } from "lucide-react";
+import { t } from "@/i18n";
 
 type ProviderSelectionStepProps = {
   ref?: Ref<HTMLDivElement>;
@@ -31,9 +32,9 @@ export function ProviderSelectionStep({
 
       <div className="relative z-10 mx-6 w-full max-w-md rounded-3xl border border-border bg-background px-8 py-10">
         <PageHeader className="mb-8 text-center">
-          <PageTitle>Power your first task</PageTitle>
+          <PageTitle>{t("onboarding.power_your_first_task")}</PageTitle>
           <PageDescription>
-            Choose how to connect a model. You can switch models later and keep working in the same workspace.
+            {t("onboarding.choose_how_to_connect_a_model_you")}
           </PageDescription>
         </PageHeader>
 
@@ -47,10 +48,10 @@ export function ProviderSelectionStep({
               <SparklesIcon className="mt-0.5 size-5 shrink-0 text-blue-10" />
               <div>
                 <div className="text-sm font-medium text-foreground">
-                  Use OpenWork Models
+                  {t("onboarding.use_openwork_models")}
                 </div>
                 <div className="mt-0.5 text-xs text-muted-foreground">
-                  Pay through OpenWork Cloud and skip API key setup.
+                  {t("onboarding.pay_through_openwork_cloud_and_skip_api")}
                 </div>
               </div>
             </button>
@@ -64,10 +65,10 @@ export function ProviderSelectionStep({
             <KeyRoundIcon className="mt-0.5 size-5 shrink-0 text-muted-foreground" />
             <div>
               <div className="text-sm font-medium text-foreground">
-                Bring your own API key
+                {t("onboarding.bring_your_own_api_key")}
               </div>
               <div className="mt-0.5 text-xs text-muted-foreground">
-                Connect OpenAI, Anthropic, Google, or another provider, then run your first task.
+                {t("onboarding.connect_openai_anthropic_google_or_another")}
               </div>
             </div>
           </button>
@@ -75,7 +76,7 @@ export function ProviderSelectionStep({
           <div className="pt-1 text-center">
             <Button variant="ghost" size="sm" onClick={onSkip}>
               <SkipForwardIcon className="mr-1.5 size-3.5" />
-              Skip and use the free model
+              {t("onboarding.skip_and_use_the_free_model")}
             </Button>
           </div>
         </div>

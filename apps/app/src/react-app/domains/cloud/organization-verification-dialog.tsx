@@ -1,16 +1,17 @@
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import type { OrganizationVerification } from "@/react-app/infra/organization-session"
 import { DenReauthNotice } from "./den-reauth-notice"
+import { t } from "@/i18n"
 
 export default function OrganizationVerificationDialog({ pending }: { pending: OrganizationVerification }) {
   return <Dialog open onOpenChange={open => { if (!open) pending.cancel() }}>
     <DialogContent>
-      <DialogTitle>Confirm your identity</DialogTitle>
+      <DialogTitle>{t("cloud.confirm_your_identity")}</DialogTitle>
       <DenReauthNotice
         organizationSettings
         ssoSlug={pending.ssoSlug}
-        title={pending.ssoSlug ? "Sign in with SSO" : "Verify in your browser"}
-        description={pending.ssoSlug ? "After signing in, review your SSO settings and save again." : "After verification, OpenWork will retry this change once."}
+        title={pending.ssoSlug ? t("cloud.sign_in_with_sso") : t("cloud.verify_in_your_browser")}
+        description={pending.ssoSlug ? t("cloud.after_signing_in_review_your_sso_settings") : t("cloud.after_verification_openwork_will_retry_this")}
         onVerified={pending.verify}
         onCancel={pending.cancel}
       />

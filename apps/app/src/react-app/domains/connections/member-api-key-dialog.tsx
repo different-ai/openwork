@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { FieldGroup } from "@/components/ui/field";
 import { SecretField, type SecretFieldHandle } from "@/components/secret-field";
+import { t } from "@/i18n";
 
 type Request = { generation: number; connectionId: string; connectionName: string; replacing: boolean; finish: (connected: boolean) => void };
 let requestGeneration = 0;
@@ -21,12 +22,12 @@ export function openMemberApiKeyDialog(connectionId: string, options: { connecti
 
 function errorMessage(error: unknown): string {
   if (error instanceof DenApiError) {
-    if (error.status === 400) return "That key is not accepted. Paste the raw key and try again.";
-    if (error.status === 403) return "You no longer have permission to connect this account. Check your connection access.";
-    if (error.status === 404) return "This connection is no longer available. Reload the connection list.";
-    if (error.status === 409) return "This connection changed. Reload the connection list and try again.";
+    if (error.status === 400) return t("connections.that_key_is_not_accepted_paste_the");
+    if (error.status === 403) return t("connections.you_no_longer_have_permission_to_connect");
+    if (error.status === 404) return t("connections.this_connection_is_no_longer_available_reload");
+    if (error.status === 409) return t("connections.this_connection_changed_reload_the_connection");
   }
-  return "OpenWork could not confirm whether the key was saved. Check the connection status before retrying.";
+  return t("connections.openwork_could_not_confirm_whether_the_key");
 }
 
 function Prompt({ target, close }: { target: Request; close: (connected: boolean) => void }) {
@@ -58,11 +59,11 @@ function Prompt({ target, close }: { target: Request; close: (connected: boolean
     if (pending || !field.current) return;
     const run = generation.current;
     let apiKey = field.current.take();
-    if (!/^[\x21-\x7e]{1,8192}$/.test(apiKey)) { apiKey = ""; setError("Enter only the raw key, without a prefix or spaces."); return; }
+    if (!/^[\x21-\x7e]{1,8192}$/.test(apiKey)) { apiKey = ""; setError(t("connections.enter_only_the_raw_key_without_a")); return; }
     const settings = readDenSettings();
     const organizationId = settings.activeOrgId?.trim() ?? "";
     const token = settings.authToken?.trim() ?? "";
-    if (!token || !organizationId) { apiKey = ""; setError("Sign in to OpenWork Cloud and select an organization first."); return; }
+    if (!token || !organizationId) { apiKey = ""; setError(t("connections.sign_in_to_openwork_cloud_and_select")); return; }
     setPending(true);
     setError(null);
     try {
@@ -82,19 +83,19 @@ function Prompt({ target, close }: { target: Request; close: (connected: boolean
   return <Dialog open onOpenChange={(open) => { if (!open) close(false); }}>
     <DialogContent data-testid="member-api-key-dialog" data-ph-no-capture="true">
       <DialogHeader>
-        <DialogTitle>{`${target.replacing ? "Replace" : "Add"} key for ${target.connectionName}`}</DialogTitle>
-        <DialogDescription className="sr-only">Saved for your requests only.</DialogDescription>
+        <DialogTitle>{(target.replacing ? t("connections.replace_key_for", { connection_name: target.connectionName }) : t("connections.add_key_for", { connection_name: target.connectionName }))}</DialogTitle>
+        <DialogDescription className="sr-only">{t("connections.saved_for_your_requests_only")}</DialogDescription>
       </DialogHeader>
       <FieldGroup>
-        <SecretField id="member-api-key-input" testId="member-api-key-input" label="Personal access token or API key"
+        <SecretField id="member-api-key-input" testId="member-api-key-input" label={t("connections.personal_access_token_or_api_key")}
           handleRef={field} disabled={pending} error={error} autoFocus
           onValueChange={setHasValue} onSubmit={() => void submit()} />
       </FieldGroup>
       <DialogFooter>
-        <Button variant="outline" disabled={pending} onClick={() => close(false)}>Cancel</Button>
+        <Button variant="outline" disabled={pending} onClick={() => close(false)}>{t("common.cancel")}</Button>
         <Button disabled={pending || !hasValue} onClick={() => void submit()}>
           {pending ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
-          Save key
+          {t("common.save_key")}
         </Button>
       </DialogFooter>
     </DialogContent>

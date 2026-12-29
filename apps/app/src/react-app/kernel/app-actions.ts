@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { create } from "zustand";
+import { t } from "@/i18n";
 
 export type ShortcutOs = "macos" | "other";
 
@@ -57,23 +58,23 @@ export type AppActionDefinition = {
 };
 
 export const APP_ACTIONS: readonly AppActionDefinition[] = [
-  { id: "command-palette.toggle", label: "Command palette", keywords: ["cmd k", "search actions"], defaultKeys: "Mod+K" },
-  { id: "session.new", label: "New session", keywords: ["new chat", "new task"], defaultKeys: "Mod+N" },
-  { id: "session-search.open", label: "Search sessions", keywords: ["find sessions", "history"], defaultKeys: "Mod+Shift+F" },
-  { id: "session.archive.toggle", label: "Archive session", keywords: ["archive", "unarchive", "done"], defaultKeys: "Mod+Shift+E" },
-  { id: "terminal.toggle", label: "Show or hide terminal", keywords: ["terminal", "shell", "console"], defaultKeys: "Mod+J" },
-  { id: "sidebar.toggle", label: "Show or hide left sidebar", keywords: ["sidebar", "left panel", "sessions list"], defaultKeys: null, fixedKeys: { chord: "Mod+B", source: "App menu" } },
-  { id: "panel.toggle", label: "Show or hide right panel", keywords: ["right panel", "side panel", "files", "browser", "library"], defaultKeys: null },
-  { id: "browser.open", label: "Open browser", keywords: ["browser", "web", "new tab", "website"], defaultKeys: null },
-  { id: "dictation.toggle", label: "Start or stop dictation", keywords: ["microphone", "mic", "voice", "dictate", "speech", "talk"], defaultKeys: null },
-  { id: "dictation.hold", label: "Hold to dictate", keywords: ["push to talk", "ptt", "hold", "microphone", "mic", "voice", "dictate", "speech"], defaultKeys: null, mode: "hold" },
-  { id: "settings.computer", label: "Computer use settings", keywords: ["computer use", "control apps", "accessibility"], defaultKeys: null },
-  { id: "app.refresh", label: "Refresh OpenWork", keywords: ["refetch", "reload", "sync", "refresh data", "update"], defaultKeys: null },
+  { id: "command-palette.toggle", get label() { return t("app.command_palette"); }, keywords: ["cmd k", "search actions"], defaultKeys: "Mod+K" },
+  { id: "session.new", get label() { return t("session.cmd_new_session_title"); }, keywords: ["new chat", "new task"], defaultKeys: "Mod+N" },
+  { id: "session-search.open", get label() { return t("session.cmd_sessions_title"); }, keywords: ["find sessions", "history"], defaultKeys: "Mod+Shift+F" },
+  { id: "session.archive.toggle", get label() { return t("session_management.archive_session"); }, keywords: ["archive", "unarchive", "done"], defaultKeys: "Mod+Shift+E" },
+  { id: "terminal.toggle", get label() { return t("app.show_or_hide_terminal"); }, keywords: ["terminal", "shell", "console"], defaultKeys: "Mod+J" },
+  { id: "sidebar.toggle", get label() { return t("app.show_or_hide_left_sidebar"); }, keywords: ["sidebar", "left panel", "sessions list"], defaultKeys: null, fixedKeys: { chord: "Mod+B", get source() { return t("app.app_menu"); } } },
+  { id: "panel.toggle", get label() { return t("app.show_or_hide_right_panel"); }, keywords: ["right panel", "side panel", "files", "browser", "library"], defaultKeys: null },
+  { id: "browser.open", get label() { return t("app.open_browser"); }, keywords: ["browser", "web", "new tab", "website"], defaultKeys: null },
+  { id: "dictation.toggle", get label() { return t("app.start_or_stop_dictation"); }, keywords: ["microphone", "mic", "voice", "dictate", "speech", "talk"], defaultKeys: null },
+  { id: "dictation.hold", get label() { return t("app.hold_to_dictate"); }, keywords: ["push to talk", "ptt", "hold", "microphone", "mic", "voice", "dictate", "speech"], defaultKeys: null, mode: "hold" },
+  { id: "settings.computer", get label() { return t("app.computer_use_settings"); }, keywords: ["computer use", "control apps", "accessibility"], defaultKeys: null },
+  { id: "app.refresh", get label() { return t("app.refresh_openwork"); }, keywords: ["refetch", "reload", "sync", "refresh data", "update"], defaultKeys: null },
 ];
 
 export function appActionDefinition(id: AppActionId): AppActionDefinition {
   const definition = APP_ACTIONS.find((entry) => entry.id === id);
-  if (!definition) throw new Error(`Unknown app action ${id}`);
+  if (!definition) throw new Error(t("app.unknown_app_action", { id }));
   return definition;
 }
 
@@ -200,15 +201,15 @@ export function actionChordProblem(
 export function actionChordProblemMessage(problem: ActionChordProblem, os: ShortcutOs): string {
   switch (problem.kind) {
     case "needs_modifier":
-      return os === "macos" ? "Use ⌘ or ⌃ with a key, like ⌥⌘P." : "Use Ctrl with a key, like Ctrl+Alt+P.";
+      return os === "macos" ? t("app.use_or_with_a_key_like_p") : t("app.use_ctrl_with_a_key_like_ctrl");
     case "unsupported_modifier":
       return os === "macos"
-        ? "Use Right ⌥, Left ⌥, Right ⌘, or ⌃ alone, or combine ⌘ or ⌃ with a key."
-        : "Use Right Ctrl alone, or combine Ctrl with a key.";
+        ? t("app.use_right_left_right_or_alone_or")
+        : t("app.use_right_ctrl_alone_or_combine_ctrl");
     case "reserved":
-      return "That key is used for editing or switching sessions. Add ⌥ or ⇧.";
+      return t("app.that_key_is_used_for_editing_or");
     case "taken":
-      return `Already used for ${problem.label}.`;
+      return t("app.already_used_for", { label: problem.label });
   }
 }
 

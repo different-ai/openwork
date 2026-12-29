@@ -17,6 +17,7 @@ import {
   SkipForwardIcon,
   UsersIcon,
 } from "lucide-react";
+import { t } from "@/i18n";
 
 export type AttributionSource =
   | "ai_assistant"
@@ -35,32 +36,32 @@ type AttributionOption = {
 const options: AttributionOption[] = [
   {
     source: "ai_assistant",
-    label: "An AI assistant",
-    description: "ChatGPT, Claude, Gemini, Perplexity...",
+    get label() { return t("onboarding.an_ai_assistant"); },
+    get description() { return t("onboarding.chatgpt_claude_gemini_perplexity"); },
     icon: BotIcon,
   },
   {
     source: "search",
-    label: "Search",
-    description: "Google, Bing, DuckDuckGo...",
+    get label() { return t("onboarding.search"); },
+    get description() { return t("onboarding.google_bing_duckduckgo"); },
     icon: SearchIcon,
   },
   {
     source: "social",
-    label: "Social media",
-    description: "X, LinkedIn, YouTube, Reddit...",
+    get label() { return t("onboarding.social_media"); },
+    get description() { return t("onboarding.x_linkedin_youtube_reddit"); },
     icon: MessageCircleIcon,
   },
   {
     source: "github",
-    label: "GitHub or open source community",
-    description: "Repos, stars, awesome lists...",
+    get label() { return t("onboarding.github_or_open_source_community"); },
+    get description() { return t("onboarding.repos_stars_awesome_lists"); },
     icon: GithubIcon,
   },
   {
     source: "friend_or_colleague",
-    label: "A friend or colleague",
-    description: "Someone recommended it directly.",
+    get label() { return t("onboarding.a_friend_or_colleague"); },
+    get description() { return t("onboarding.someone_recommended_it_directly"); },
     icon: UsersIcon,
   },
 ];
@@ -81,22 +82,22 @@ export function AttributionStep({ ref, onSubmit, onSkip }: AttributionStepProps)
 
       <div className="relative z-10 mx-6 w-full max-w-md rounded-3xl border border-border bg-background px-8 py-10">
         <PageHeader className="mb-8 text-center">
-          <PageTitle>How did you hear about OpenWork?</PageTitle>
+          <PageTitle>{t("onboarding.how_did_you_hear_about_openwork")}</PageTitle>
           <PageDescription>
-            One quick question — it helps us know where to show up.
+            {t("onboarding.one_quick_question_it_helps_us_know")}
           </PageDescription>
         </PageHeader>
 
         {aiSelected ? (
           <div className="space-y-3">
             <div className="text-sm font-medium text-foreground">
-              What did you ask the AI?
+              {t("onboarding.what_did_you_ask_the_ai")}
             </div>
             <Textarea
               autoFocus
               value={aiPrompt}
               onChange={(event) => setAiPrompt(event.target.value)}
-              placeholder={'e.g. "best open source alternative to Claude Cowork"'}
+              placeholder={t("onboarding.e_g_best_open_source_alternative_to")}
               rows={3}
             />
             <div className="flex items-center justify-end gap-2 pt-1">
@@ -105,10 +106,10 @@ export function AttributionStep({ ref, onSubmit, onSkip }: AttributionStepProps)
                 size="sm"
                 onClick={() => onSubmit("ai_assistant")}
               >
-                Skip this part
+                {t("onboarding.skip_this_part")}
               </Button>
               <Button size="sm" onClick={() => onSubmit("ai_assistant", aiPrompt)}>
-                Continue
+                {t("extensions.add_picker_continue")}
               </Button>
             </div>
           </div>
@@ -142,7 +143,7 @@ export function AttributionStep({ ref, onSubmit, onSkip }: AttributionStepProps)
             <div className="pt-1 text-center">
               <Button variant="ghost" size="sm" onClick={onSkip}>
                 <SkipForwardIcon className="mr-1.5 size-3.5" />
-                Skip
+                {t("question_modal.skip")}
               </Button>
             </div>
           </div>

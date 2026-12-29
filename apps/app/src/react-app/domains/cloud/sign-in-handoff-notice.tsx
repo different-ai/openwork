@@ -40,17 +40,17 @@ export function SignInHandoffNotice(props: {
   if (target && sameConversation && target.signedInAt !== null && !target.draftCarried
     && auth.isSignedIn && identity && scope && hasSignedOutDraft(target)) {
     const organization = readDenSettings().activeOrgName?.trim();
-    const account = auth.user?.email ?? auth.user?.name ?? "this account";
+    const account = auth.user?.email ?? auth.user?.name ?? t("cloud.this_account");
     return (
       <div role="status" data-testid="sign-in-draft-consent">
-        <ComposerNoticeCard icon={null} title={`Move the signed-out draft to ${account}${organization ? ` in ${organization}` : ""}? It stays unsent; this move can’t be undone.`}>
+        <ComposerNoticeCard icon={null} title={(organization ? t("cloud.move_the_signed_out_draft_to_it", { account, t: t("cloud.in", { organization }) }) : t("cloud.move_the_signed_out_draft_to_it_2", { account }))}>
           <div className="flex flex-wrap items-center gap-1">
             <Button size="sm" onClick={() => {
               if (!carrySignInReturnDraft(identity, { scope, startedAt: target.startedAt })) {
-                toast.error("Couldn’t move the draft. Your signed-out draft is still on this device.");
+                toast.error(t("cloud.couldnt_move_the_draft_your_signed_out"));
               }
-            }}>Move draft to this account</Button>
-            <Button size="sm" variant="ghost" onClick={() => claimSignInReturnDraft()}>Keep draft signed out</Button>
+            }}>{t("cloud.move_draft_to_this_account")}</Button>
+            <Button size="sm" variant="ghost" onClick={() => claimSignInReturnDraft()}>{t("cloud.keep_draft_signed_out")}</Button>
           </div>
         </ComposerNoticeCard>
       </div>
@@ -67,30 +67,30 @@ export function SignInHandoffNotice(props: {
   if (!visible || !target) return null;
 
   const detail = target.pendingTurn
-    ? "Your message is saved and sends when you’re back"
-    : props.hasDraft ? "Your draft is saved" : undefined;
+    ? t("cloud.your_message_is_saved_and_sends_when")
+    : props.hasDraft ? t("cloud.your_draft_is_saved") : undefined;
   const authUrl = target.authUrl;
   const copyLink = () => {
     if (!authUrl) return;
     void navigator.clipboard.writeText(authUrl)
-      .then(() => toast.success("Sign-in link copied"))
-      .catch(() => toast.error("Couldn’t copy the sign-in link. Use a sign-in code instead."));
+      .then(() => toast.success(t("cloud.sign_in_link_copied")))
+      .catch(() => toast.error(t("cloud.couldnt_copy_the_sign_in_link_use")));
   };
 
   return (
     <div role="status" data-testid="sign-in-handoff-notice">
       <ComposerNoticeCard
         icon={<LoaderCircle className="animate-spin motion-reduce:animate-none" />}
-        title="Finish signing in in your browser"
+        title={t("extensions.models_waiting")}
         detail={detail}
       >
         <div className="flex flex-wrap items-center gap-1 ps-7">
-          {authUrl ? <Button size="sm" variant="outline" onClick={copyLink}>Copy sign-in link</Button> : null}
+          {authUrl ? <Button size="sm" variant="outline" onClick={copyLink}>{t("den.copy_signin_link")}</Button> : null}
           <Button size="sm" variant="outline" aria-expanded={pasteOpen}
             onClick={() => setPasteOpen((open) => !open)}>
             {pasteOpen ? t("den.hide_signin_code") : t("den.paste_signin_code")}
           </Button>
-          <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => clearSignInReturnTarget()}>Cancel</Button>
+          <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => clearSignInReturnTarget()}>{t("common.cancel")}</Button>
         </div>
         {pasteOpen ? (
           <form

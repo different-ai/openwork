@@ -14,6 +14,7 @@ const { TooltipProvider } = await import("../src/components/ui/tooltip");
 const { ModelPickerMediaContext, resolvePickerMediaCapabilities } = await import("../src/react-app/kernel/model-picker-media");
 const { createDefaultPlatform, PlatformProvider } = await import("../src/react-app/kernel/platform");
 const { CommandPalette } = await import("../src/react-app/shell/command-palette");
+const { setLocale, t } = await import("../src/i18n");
 const desktopConfig = await import("../src/react-app/domains/cloud/desktop-config-provider");
 const previousAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
@@ -202,6 +203,17 @@ test("an empty scoped match stays empty after a successful search", async () => 
   expect(onQueryChange).toHaveBeenCalledWith("ow anthropic");
   await render("ow anthropic");
   expect(host.querySelectorAll("[data-model-key]")).toHaveLength(1);
+});
+
+test("clearing a search without matches returns focus to the field in every language", async () => {
+  setLocale("es-419");
+  cleanups.push(async () => setLocale("en"));
+  const { host, onQueryChange } = await mount("zzzz");
+  const clear = [...host.querySelectorAll("button")].find((button) => button.textContent === t("agents.permissions_search_clear"));
+  expect(clear).toBeDefined();
+  await act(async () => clear?.click());
+  expect(onQueryChange).toHaveBeenCalledWith("");
+  expect(document.activeElement?.getAttribute("aria-label")).toBe(t("models.search_all_models"));
 });
 
 test("a provider-only miss never substitutes the unfiltered catalog", async () => {

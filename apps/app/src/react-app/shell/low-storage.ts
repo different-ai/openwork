@@ -1,5 +1,6 @@
 import type { OpenworkDiskSpace } from "@/app/lib/openwork-server"
 import { formatFileSize } from "@/lib/utils"
+import { t } from "@/i18n"
 
 export const LOW_STORAGE_CLEANED_UP_BYTES = 4 * 1024 ** 3
 
@@ -21,10 +22,10 @@ export function lowStorageNotice(input: {
   if (status.level === "ok" || status.freeBytes === null) return null
   const alreadyTold = announced !== null && (announced.level === "critical" || status.level === "low")
   if (alreadyTold && !(saveFailed && now - announced.at >= LOW_STORAGE_SAVE_FAILED_REPEAT_MS)) return null
-  const left = `${formatFileSize(status.freeBytes)} left.`
+  const left = t("shell.left", { free_bytes: formatFileSize(status.freeBytes) })
   return status.level === "critical"
-    ? { level: "critical", title: "Your disk is full", description: `${left} OpenWork can't save changes until you free up space.` }
-    : { level: "low", title: "Your disk is almost full", description: `${left} Free up space so OpenWork can keep saving your work.` }
+    ? { level: "critical", title: t("shell.your_disk_is_full"), description: t("shell.openwork_cant_save_changes_until_you_free", { left }) }
+    : { level: "low", title: t("shell.your_disk_is_almost_full"), description: t("shell.free_up_space_so_openwork_can_keep", { left }) }
 }
 
 export function lowStorageCleanedUp(status: OpenworkDiskSpace): boolean {

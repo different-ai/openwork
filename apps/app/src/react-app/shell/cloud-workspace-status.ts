@@ -1,4 +1,5 @@
 import type { DenCloudInstance, DenCloudInstanceUpdateDeferral, DenCloudStartupFailure } from "@/app/lib/den";
+import { t } from "@/i18n";
 
 export function cloudWorkspaceFailureLogFields(failure: DenCloudStartupFailure) {
   return {
@@ -44,10 +45,10 @@ export function cloudWorkspaceBootIsSlow(elapsedMs: number): boolean {
 
 export function formatCloudWorkspaceElapsed(elapsedMs: number): string {
   const totalSeconds = Math.max(0, Math.floor(elapsedMs / 1000));
-  if (totalSeconds < 60) return `${totalSeconds}s elapsed`;
+  if (totalSeconds < 60) return t("shell.s_elapsed", { total_seconds: totalSeconds });
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
-  return `${minutes}m ${seconds.toString().padStart(2, "0")}s elapsed`;
+  return t("shell.m_s_elapsed", { minutes, pad_start: seconds.toString().padStart(2, "0") });
 }
 
 export function cloudWorkspaceTakeoverCopy(input: {
@@ -58,44 +59,44 @@ export function cloudWorkspaceTakeoverCopy(input: {
 }): { title: string; body: string } {
   if (input.variant === "access-required") {
     return {
-      title: "OpenWork Web needs an active plan",
-      body: "Your organization does not have an active OpenWork Web subscription or complimentary access. Get OpenWork Web in Den to start your cloud workspace.",
+      title: t("shell.openwork_web_needs_an_active_plan"),
+      body: t("shell.your_organization_does_not_have_an_active"),
     };
   }
   if (input.variant === "failed") {
     return {
-      title: "Workspace needs attention",
-      body: "We couldn’t start the sandbox. Retry, or sign out and reconnect.",
+      title: t("shell.workspace_needs_attention"),
+      body: t("shell.we_couldnt_start_the_sandbox_retry_or"),
     };
   }
   if (input.variant === "unavailable") {
     return {
-      title: "Couldn’t check your workspace",
-      body: "OpenWork Cloud didn’t answer. Your sandbox may still be running, so try checking again.",
+      title: t("shell.couldnt_check_your_workspace"),
+      body: t("shell.openwork_cloud_didnt_answer_your_sandbox_may"),
     };
   }
   if (input.slow) {
     return {
-      title: "Your cloud workspace is taking longer than usual",
-      body: "This is taking longer than usual. You can keep waiting or check again.",
+      title: t("shell.your_cloud_workspace_is_taking_longer_than"),
+      body: t("shell.this_is_taking_longer_than_usual_you"),
     };
   }
-  if (input.checking) return { title: "Checking cloud workspace…", body: "" };
-  if (input.connecting) return { title: "Connecting to your workspace…", body: "" };
+  if (input.checking) return { title: t("shell.checking_cloud_workspace"), body: "" };
+  if (input.connecting) return { title: t("shell.connecting_to_your_workspace"), body: "" };
   if (input.variant === "provisioning") {
     return {
-      title: "Creating your cloud workspace…",
+      title: t("shell.creating_your_cloud_workspace"),
       body: "",
     };
   }
   if (input.variant === "updating") {
     return {
-      title: "Updating your cloud workspace…",
+      title: t("shell.updating_your_cloud_workspace"),
       body: "",
     };
   }
   return {
-    title: "Starting your cloud workspace…",
+    title: t("shell.starting_your_cloud_workspace"),
     body: "",
   };
 }
@@ -160,8 +161,8 @@ export function shouldAutoUpdateCloudWorkspace(input: {
 
 export function cloudWorkspaceUpdateDeferredLine(deferral: DenCloudInstanceUpdateDeferral): string {
   return deferral === "busy"
-    ? "Update ready · it applies when your current work finishes"
-    : "Update ready · we couldn’t confirm your workspace is idle yet and will try again";
+    ? t("shell.update_ready_it_applies_when_your_current")
+    : t("shell.update_ready_we_couldnt_confirm_your_workspace");
 }
 
 export function cloudWorkspaceStatusHasReadyContent(variant: CloudWorkspacePillVariant): boolean {
@@ -214,30 +215,30 @@ export function shouldRefetchCloudWorkspaceOnReadyTransition(input: {
 }
 
 function versionDisplay(instance: DenCloudInstance | null) {
-  return formatCloudWorkspaceVersion(instance?.imageVersion ?? null) ?? "Legacy workspace";
+  return formatCloudWorkspaceVersion(instance?.imageVersion ?? null) ?? t("shell.legacy_workspace");
 }
 
 function latestDisplay(instance: DenCloudInstance | null) {
-  return formatCloudWorkspaceVersion(instance?.latestVersion ?? null) ?? "Not available";
+  return formatCloudWorkspaceVersion(instance?.latestVersion ?? null) ?? t("shell.not_available");
 }
 
 function connectedStatusLine(instance: DenCloudInstance, updateAvailable: boolean) {
-  const version = formatCloudWorkspaceVersion(instance.imageVersion) ?? "legacy workspace";
+  const version = formatCloudWorkspaceVersion(instance.imageVersion) ?? t("shell.legacy_workspace_2");
   const latest = formatCloudWorkspaceVersion(instance.latestVersion);
-  if (updateAvailable) return latest ? `Connected · ${version} -> ${latest}` : `Connected · ${version}`;
-  return `Connected · ${version} (latest)`;
+  if (updateAvailable) return latest ? t("shell.connected", { version, latest }) : t("shell.connected_2", { version });
+  return t("shell.connected_latest", { version });
 }
 
 function baseLines(instance: DenCloudInstance | null, updateAvailable: boolean) {
   const version = versionDisplay(instance);
   const latest = latestDisplay(instance);
-  const latestSuffix = !updateAvailable && instance?.latestVersion ? " (up to date)" : "";
+  const latestSuffix = !updateAvailable && instance?.latestVersion ? ` ${t("shell.up_to_date")}` : "";
   const instanceName = instance?.instanceName?.trim() ?? "";
   return {
-    computerLine: instanceName ? `Computer: ${instanceName}` : null,
-    versionLine: `Version: ${version}`,
-    latestLine: `Latest: ${latest}${latestSuffix}`,
-    backupsLine: "Backups on",
+    computerLine: instanceName ? t("shell.computer", { instance_name: instanceName }) : null,
+    versionLine: t("shell.version", { version }),
+    latestLine: t("shell.latest", { latest, latest_suffix: latestSuffix }),
+    backupsLine: t("shell.backups_on"),
   };
 }
 
@@ -254,9 +255,9 @@ export function mapCloudWorkspaceState(input: {
   if (input.accessRequired) {
     return {
       variant: "access-required",
-      label: "OpenWork Web plan required",
+      label: t("shell.openwork_web_plan_required"),
       tone: "amber",
-      statusLine: "OpenWork Web plan required",
+      statusLine: t("shell.openwork_web_plan_required"),
       ...lines,
       updateAvailable,
       showUpdate: false,
@@ -268,9 +269,9 @@ export function mapCloudWorkspaceState(input: {
   if (input.requestFailed) {
     return {
       variant: "unavailable",
-      label: "Couldn’t check workspace",
+      label: t("shell.couldnt_check_workspace"),
       tone: "amber",
-      statusLine: "Couldn’t check workspace status",
+      statusLine: t("shell.couldnt_check_workspace_status"),
       ...lines,
       updateAvailable,
       showUpdate: false,
@@ -282,9 +283,9 @@ export function mapCloudWorkspaceState(input: {
   if (input.instance?.status === "failed") {
     return {
       variant: "failed",
-      label: "Workspace needs attention",
+      label: t("shell.workspace_needs_attention"),
       tone: "amber",
-      statusLine: "Workspace needs attention",
+      statusLine: t("shell.workspace_needs_attention"),
       ...lines,
       updateAvailable,
       showUpdate: false,
@@ -296,9 +297,9 @@ export function mapCloudWorkspaceState(input: {
   if (input.updating) {
     return {
       variant: "updating",
-      label: "Updating your workspace…",
+      label: t("shell.updating_your_workspace"),
       tone: "neutral",
-      statusLine: "Updating your workspace…",
+      statusLine: t("shell.updating_your_workspace"),
       ...lines,
       updateAvailable,
       showUpdate: false,
@@ -310,9 +311,9 @@ export function mapCloudWorkspaceState(input: {
   if (!input.instance || input.instance.status === "waking") {
     return {
       variant: "waking",
-      label: "Waking your workspace…",
+      label: t("shell.waking_your_workspace"),
       tone: "neutral",
-      statusLine: "Waking your workspace…",
+      statusLine: t("shell.waking_your_workspace"),
       ...lines,
       updateAvailable,
       showUpdate: false,
@@ -324,9 +325,9 @@ export function mapCloudWorkspaceState(input: {
   if (input.instance.status === "provisioning") {
     return {
       variant: "provisioning",
-      label: "Provisioning your workspace…",
+      label: t("shell.provisioning_your_workspace"),
       tone: "neutral",
-      statusLine: "Provisioning your workspace…",
+      statusLine: t("shell.provisioning_your_workspace"),
       ...lines,
       updateAvailable,
       showUpdate: false,
@@ -338,7 +339,7 @@ export function mapCloudWorkspaceState(input: {
   if (updateAvailable) {
     return {
       variant: "stale",
-      label: "Update available",
+      label: t("extensions.update_available"),
       tone: "neutral",
       statusLine: input.updateDeferred
         ? cloudWorkspaceUpdateDeferredLine(input.updateDeferred)
@@ -354,7 +355,7 @@ export function mapCloudWorkspaceState(input: {
   const version = formatCloudWorkspaceVersion(input.instance.imageVersion) ?? formatCloudWorkspaceVersion(input.instance.latestVersion);
   return {
     variant: "ready",
-    label: version ? `Cloud · ${version}` : "Cloud",
+    label: version ? t("shell.cloud", { version }) : t("settings.group_cloud"),
     tone: "neutral",
     statusLine: connectedStatusLine(input.instance, false),
     ...lines,

@@ -39,6 +39,7 @@ import {
   writeDashboardTileCache,
 } from "./dashboard-tile-cache";
 import type { DashboardMcpAppEntry } from "./dashboard-mcp-app-entry";
+import { t } from "@/i18n";
 
 export type DashboardLaunchEndpoint = Pick<McpAppOrigin, "client" | "workspaceId">;
 
@@ -119,11 +120,11 @@ function freshnessLabel({ result, cachedAt }: Pick<ReadyTileState, "result" | "c
   const generatedAt = typeof artifact?.generatedAt === "string" ? Date.parse(artifact.generatedAt) : NaN;
   const updatedAt = Number.isFinite(generatedAt) ? generatedAt : cachedAt;
   const ageMinutes = Math.max(0, Math.floor((now - updatedAt) / 60_000));
-  if (ageMinutes < 1) return "Updated just now";
-  if (ageMinutes === 1) return "Updated 1 minute ago";
-  if (ageMinutes < 60) return `Updated ${ageMinutes} minutes ago`;
+  if (ageMinutes < 1) return t("dashboard.updated_just_now");
+  if (ageMinutes === 1) return t("dashboard.updated_1_minute_ago");
+  if (ageMinutes < 60) return t("dashboard.updated_minutes_ago", { age_minutes: ageMinutes });
   const ageHours = Math.floor(ageMinutes / 60);
-  return ageHours === 1 ? "Updated 1 hour ago" : `Updated ${ageHours} hours ago`;
+  return ageHours === 1 ? t("dashboard.updated_1_hour_ago") : t("dashboard.updated_hours_ago", { age_hours: ageHours });
 }
 
 function launchArgumentsSignature(argumentsValue: Record<string, unknown>) {
@@ -327,7 +328,7 @@ function McpAppTileContent({
       if (!lease && attempt?.promise) await attempt.promise.catch(() => undefined);
       const current = stateRef.current;
       if (!document?.active || current.phase !== "ready" || current.lifetime !== document) {
-        throw new Error("This artifact view has closed or changed.");
+        throw new Error(t("common.this_artifact_view_has_closed_or_changed"));
       }
       if (lease) return lease;
       const live = liveTargetOf(current);
@@ -342,7 +343,7 @@ function McpAppTileContent({
         await launched;
         continue;
       }
-      throw new Error("This artifact's workspace is still unavailable. Refresh the tile to reconnect.");
+      throw new Error(t("dashboard.this_artifacts_workspace_is_still_unavailable"));
     }
   }, [requestRefresh]);
   useLayoutEffect(() => {
@@ -386,7 +387,7 @@ function McpAppTileContent({
     if (!ownerRemoved && !pendingOwnerRemoved) return;
     retiredNonceRef.current = nonceRef.current;
     attempt?.controller.abort();
-    clearDocument({ phase: "error", message: "This artifact view is unavailable until its workspace reconnects. Use refresh to launch it again." });
+    clearDocument({ phase: "error", message: t("dashboard.this_artifact_view_is_unavailable_until_its") });
     releaseLaunches();
     updateRefresh("failed");
   }, [launchEndpoints, clearDocument, releaseLaunches, updateRefresh]);
@@ -410,7 +411,7 @@ function McpAppTileContent({
     };
     const isCurrent = () => lifetime.current.active && !attempt.controller.signal.aborted && launchRef.current === attempt && retiredNonceRef.current !== nonce;
     const assertActive = () => {
-      if (!isCurrent()) throw new Error("This artifact launch has closed or changed. Run the tile again.");
+      if (!isCurrent()) throw new Error(t("dashboard.this_artifact_launch_has_closed_or_changed"));
     };
     const endpointIsActive = (endpoint: DashboardLaunchEndpoint) => isCurrent()
       && endpointsRef.current.some(current => sameLaunchEndpoint(current, endpoint));
@@ -430,7 +431,7 @@ function McpAppTileContent({
       attempt.admitted = true;
       credentialRevision = readCloudCredentialRevision();
       discardInvalidDocument();
-      if (attempt.candidates.length === 0) throw new Error("No connected workspace is available to launch this artifact.");
+      if (attempt.candidates.length === 0) throw new Error(t("dashboard.no_connected_workspace_is_available_to_launch"));
       const argumentsSnapshot = snapshotMcpAppArguments(launchArguments);
       const launch = entry.connectionId
         ? { connectionId: entry.connectionId, toolName: entry.toolName, resourceUri: entry.resourceUri, arguments: {} }
@@ -461,7 +462,7 @@ function McpAppTileContent({
               expectedResourceDigest: live.refresh.resourceDigest,
             }, { signal });
             assertActive();
-            if (!current.lifetime.active || current.lifetime.failed) throw new Error("This artifact view has closed or changed. Run the tile again.");
+            if (!current.lifetime.active || current.lifetime.failed) throw new Error(t("dashboard.this_artifact_view_has_closed_or_changed"));
             target = { endpoint: current.endpoint, app: live };
             reused = current;
           } catch (cause) {
@@ -491,10 +492,10 @@ function McpAppTileContent({
             target = null;
           }
           assertActive();
-          if (!target) return { phase: "error", message: "This tool no longer advertises an interactive artifact." };
+          if (!target) return { phase: "error", message: t("dashboard.this_tool_no_longer_advertises_an_interactive") };
           const { endpoint, app } = target;
           attempt.endpoint = endpoint;
-          if (!app.launchId) throw new OpenworkServerError(422, "missing_launch_context", "This artifact has no live launch context. Update OpenWork and run the tile again.");
+          if (!app.launchId) throw new OpenworkServerError(422, "missing_launch_context", t("dashboard.this_artifact_has_no_live_launch_context"));
           acquiredLaunchId = app.launchId;
           ownedLaunches.current.set(app.launchId, endpoint);
           holdLease({ origin: { ...endpoint, sessionId: null, readOnly: false }, app });
@@ -511,20 +512,20 @@ function McpAppTileContent({
             canRetryCredentials = false;
             approvalWasRequired = true;
             if (!userInitiated || fallbackEndpoint) return { phase: "idle", revokeAutoLaunch: true };
-            if (!endpointIsActive(endpoint)) throw new Error("This artifact launch has closed or changed. Run the tile again.");
+            if (!endpointIsActive(endpoint)) throw new Error(t("dashboard.this_artifact_launch_has_closed_or_changed"));
             onAutoLaunchDisabledRef.current?.();
             result = await endpoint.client.callMcpAppTool(endpoint.workspaceId, { ...request, approved: true });
           }
         }
         assertActive();
-        if (!result || !endpointIsActive(target.endpoint)) throw new Error("This artifact launch has closed or changed. Run the tile again.");
+        if (!result || !endpointIsActive(target.endpoint)) throw new Error(t("dashboard.this_artifact_launch_has_closed_or_changed"));
         const connection = tileConnectionState(entry, result, launchArguments);
         if (connection) return connection;
         if (result.isError) return {
           phase: "error", preservePrevious: true, message: launchFailureMessage(result.content)
             ?? (entry.launchArguments
-              ? "This artifact could not start with the saved launch input. Remove the tile and add it again with corrected input."
-              : "This artifact could not start without input, which this tile does not provide."),
+              ? t("dashboard.this_artifact_could_not_start_with_the")
+              : t("dashboard.this_artifact_could_not_start_without_input")),
         };
         const preserved = {
           content: result.content,
@@ -561,7 +562,7 @@ function McpAppTileContent({
       if (next.phase === "ready") {
         if (!next.lifetime.active || !endpointIsActive(next.endpoint)) {
           next.lifetime.active = false;
-          clearDocument({ phase: "error", message: "This artifact view is unavailable until its workspace reconnects. Use refresh to launch it again." });
+          clearDocument({ phase: "error", message: t("dashboard.this_artifact_view_is_unavailable_until_its") });
           releaseLaunches();
           updateRefresh("failed");
           return;
@@ -613,7 +614,7 @@ function McpAppTileContent({
       const current = stateRef.current;
       if (invalidatesTileDocument(cause) || current.phase !== "ready" || !current.lifetime.active || current.lifetime.failed
         || current.argumentsSignature !== argumentsSignature || !appMatchesEntry(current.app, entry)) {
-        clearDocument({ phase: "error", message: cause instanceof Error && cause.message ? cause.message : "The artifact could not be launched." });
+        clearDocument({ phase: "error", message: cause instanceof Error && cause.message ? cause.message : t("dashboard.the_artifact_could_not_be_launched") });
         releaseLaunches();
       }
       updateRefresh("failed");
@@ -680,20 +681,20 @@ function McpAppTileContent({
     && stateRef.current.phase === "ready" && stateRef.current.lifetime === document
     && stateRef.current.argumentsSignature === argumentsRef.current.signature && appMatchesEntry(stateRef.current.app, entry);
   const badge = (() => {
-    if (state.phase === "ready" && !interactiveEndpoint) return "Saved locally · workspace unavailable";
-    if (state.phase === "ready" && origin?.readOnly && !state.live && refreshState !== "refreshing") return "Saved locally · run required";
-    if (state.phase === "ready" && refreshState === "refreshing") return "Saved locally · refreshing";
-    if (state.phase === "ready" && refreshState === "failed") return "Saved locally · refresh failed";
+    if (state.phase === "ready" && !interactiveEndpoint) return t("dashboard.saved_locally_workspace_unavailable");
+    if (state.phase === "ready" && origin?.readOnly && !state.live && refreshState !== "refreshing") return t("dashboard.saved_locally_run_required");
+    if (state.phase === "ready" && refreshState === "refreshing") return t("dashboard.saved_locally_refreshing");
+    if (state.phase === "ready" && refreshState === "failed") return t("dashboard.saved_locally_refresh_failed");
     if (state.phase === "ready" && entry.organizationAutoLaunch === true) {
-      return `Organization auto-run · ${freshnessLabel(state, freshnessNow)}`;
+      return t("dashboard.organization_auto_run", { freshness_label: freshnessLabel(state, freshnessNow) });
     }
-    if (state.phase === "ready" && entry.requiresApproval === true) return "Saved locally · run on request";
+    if (state.phase === "ready" && entry.requiresApproval === true) return t("dashboard.saved_locally_run_on_request");
     if (state.phase === "ready") return freshnessLabel(state, freshnessNow);
-    if (state.phase === "loading") return "Loading";
-    if (state.phase === "error") return "Refresh failed";
-    if (entry.organizationAutoLaunch === true) return "Organization auto-run";
-    if (entry.requiresApproval === true) return "Run on request";
-    if (manualLaunch) return "Run once to enable";
+    if (state.phase === "loading") return t("settings.loading");
+    if (state.phase === "error") return t("dashboard.refresh_failed");
+    if (entry.organizationAutoLaunch === true) return t("dashboard.organization_auto_run_2");
+    if (entry.requiresApproval === true) return t("dashboard.run_on_request");
+    if (manualLaunch) return t("dashboard.run_once_to_enable");
     return null;
   })();
 
@@ -729,11 +730,11 @@ function McpAppTileContent({
             <Play className="size-6 text-muted-foreground" aria-hidden />
             <p className="max-w-xs text-xs text-muted-foreground">
               {entry.requiresApproval === true
-                ? "This artifact modifies data when it runs, so it only runs when you ask."
-                : "Run once to enable automatic loading and refresh for this tile."}
+                ? t("dashboard.this_artifact_modifies_data_when_it_runs")
+                : t("dashboard.run_once_to_enable_automatic_loading_and")}
             </p>
-            <Button variant="outline" size="sm" onClick={run} aria-label={`Run ${entry.title}`}>
-              <Play className="size-4" /> Run
+            <Button variant="outline" size="sm" onClick={run} aria-label={t("dashboard.run", { title: entry.title })}>
+              <Play className="size-4" /> {t("common.run")}
             </Button>
           </div>
         ) : null}
@@ -745,7 +746,7 @@ function McpAppTileContent({
         ) : null}
         {state.phase === "closed" ? (
           <p className="pt-3 text-xs text-muted-foreground" role="status">
-            This artifact closed its view. Use refresh to launch it again.
+            {t("dashboard.this_artifact_closed_its_view_use_refresh")}
           </p>
         ) : null}
         {state.phase === "ready" && measuredGeometryIdentity === geometryIdentity ? (
@@ -762,7 +763,7 @@ function McpAppTileContent({
                 inputArguments={launchArguments}
                 result={state.result}
                 updateMode="notify"
-                unavailableNotice="This artifact view is unavailable."
+                unavailableNotice={t("dashboard.this_artifact_view_is_unavailable")}
                 presentation="dashboard"
                 onRetry={run}
                 onFixChangedTool={onFixChangedTool}
@@ -811,15 +812,15 @@ function McpAppTileContent({
             </div>
           : (
             <p className="pt-3 text-xs text-muted-foreground" role="status">
-              This saved artifact view is unavailable until its workspace reconnects.
+              {t("dashboard.this_saved_artifact_view_is_unavailable_until")}
             </p>
           )
         ) : null}
       </DashboardTileShell>
-      {holdsPlaceholder ? <span className="sr-only" role="status">Loading {entry.title}</span> : null}
+      {holdsPlaceholder ? <span className="sr-only" role="status">{t("dashboard.loading", { title: entry.title })}</span> : null}
       {loadingDocument && !holdsPlaceholder ? (
-        <div className="absolute inset-0 z-10 flex flex-col gap-3 rounded-xl bg-background p-3" role="status" aria-label={`Loading ${entry.title}`} data-dashboard-loading>
-          <span className="text-xs text-muted-foreground">Loading {entry.title}</span>
+        <div className="absolute inset-0 z-10 flex flex-col gap-3 rounded-xl bg-background p-3" role="status" aria-label={t("dashboard.loading", { title: entry.title })} data-dashboard-loading>
+          <span className="text-xs text-muted-foreground">{t("dashboard.loading", { title: entry.title })}</span>
           <Skeleton className="h-4 w-2/3" />
           <Skeleton className="min-h-24 w-full flex-1" />
         </div>
@@ -827,13 +828,13 @@ function McpAppTileContent({
       {chromeTarget === undefined && state.phase === "ready" && !loadingDocument && !state.lifetime.failed && refreshState !== "idle" ? (
         <div className="pointer-events-none absolute right-10 top-1 z-10 rounded bg-background/90 px-2 py-1 text-[11px] text-muted-foreground"
           role="status" aria-live="polite" data-dashboard-cache-state={refreshState}>
-          {refreshState === "refreshing" ? "Updating…" : "Refresh failed · showing last good data"}
+          {refreshState === "refreshing" ? t("dashboard.updating") : t("dashboard.refresh_failed_showing_last_good_data")}
         </div>
       ) : null}
       {chromeTarget ? createPortal(<>
         {state.phase === "ready" && !loadingDocument && !state.lifetime.failed && refreshState !== "idle" ? (
           <span className="whitespace-nowrap px-1 text-xs text-muted-foreground" role="status" aria-live="polite" data-dashboard-cache-state={refreshState}>
-            {refreshState === "refreshing" ? "Updating…" : "Refresh failed · showing last good data"}
+            {refreshState === "refreshing" ? t("dashboard.updating") : t("dashboard.refresh_failed_showing_last_good_data")}
           </span>
         ) : null}
         {renderActions?.({ onRefresh: run, refreshing: refreshState === "refreshing" || loadingDocument })}

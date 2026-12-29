@@ -28,11 +28,11 @@ function subscribeToBootstrap(onStoreChange: () => void) {
   return () => window.removeEventListener(denSettingsChangedEvent, onStoreChange);
 }
 
-const linkingCancelledMessage = "Linking was cancelled.";
+const linkingCancelledMessage = () => t("app.linking_was_cancelled");
 
 function activationErrorMessage(error: unknown, fallback: string): string {
   if (isActivationDeclinedError(error)) {
-    return linkingCancelledMessage;
+    return linkingCancelledMessage();
   }
   return error instanceof Error ? error.message : fallback;
 }
@@ -51,7 +51,7 @@ function handleSessionErrorEvent(event: WindowEventMap[typeof denSessionUpdatedE
   if (detail?.status !== "error") return;
   latestSessionError = {
     seq: latestSessionError.seq + 1,
-    message: detail.message || "Unable to finish OpenWork Enterprise sign-in.",
+    message: detail.message || t("cloud.unable_to_finish_openwork_enterprise_sign_in"),
   };
   for (const listener of sessionErrorListeners) listener();
 }
@@ -111,7 +111,7 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
   );
   const externalAuthError = sessionError.seq > acknowledgedErrorSeq ? sessionError.message : null;
   const activeAuthError = authError ?? externalAuthError;
-  const linkingCancelled = activeAuthError === linkingCancelledMessage;
+  const linkingCancelled = activeAuthError === linkingCancelledMessage();
   const activeServerInput = userInteracted
     ? (serverInput ?? (linkingCancelled ? browserHandoff?.baseUrl : null) ?? "")
     : (seededServer ?? "");
@@ -132,7 +132,7 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
         setPendingConfirmation({ kind: "manual", baseUrl: linkBaseUrl, grant: pastedLink.grant, pasted: activeServerInput });
         setServerError(null);
         setAuthError(null);
-        setStatusMessage(`Confirm ${linkBaseUrl} before continuing.`);
+        setStatusMessage(t("cloud.confirm_before_continuing", { link_base_url: linkBaseUrl }));
         return;
       }
     }
@@ -140,7 +140,7 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
     const baseUrl = normalizeOrganizationServerInput(activeServerInput);
     if (!baseUrl) {
       setServerInput(activeServerInput);
-      setServerError("Enter a valid OpenWork server address.");
+      setServerError(t("common.enter_a_valid_openwork_server_address"));
       return;
     }
 
@@ -148,19 +148,19 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
     setPendingConfirmation({ kind: "browser", baseUrl });
     setServerError(null);
     setAuthError(null);
-    setStatusMessage(`Confirm ${baseUrl} before continuing.`);
+    setStatusMessage(t("cloud.confirm_before_continuing_2", { base_url: baseUrl }));
   };
 
   const exchangeConfirmedGrant = async (grant: string, baseUrl: string) => {
     setAuthBusy(true);
     setAuthError(null);
     setServerError(null);
-    setStatusMessage("Finishing OpenWork Enterprise sign-in…");
+    setStatusMessage(t("cloud.finishing_openwork_enterprise_sign_in"));
     try {
       const result = await exchangeHandoffAndSignIn(grant, {
         baseUrl,
         desktopInitiated: true,
-        fallbackErrorMessage: "OpenWork Enterprise did not return a session token.",
+        fallbackErrorMessage: t("cloud.openwork_enterprise_did_not_return_a_session"),
         bootstrap: {
           requireSignin: true,
           enterpriseActivation: {
@@ -171,18 +171,18 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
       });
       if (!result.ok) {
         setStatusMessage(null);
-        if (result.error === linkingCancelledMessage) setServerInput(baseUrl);
+        if (result.error === linkingCancelledMessage()) setServerInput(baseUrl);
         setAuthError(result.error);
         return;
       }
       if (enterpriseActivationRequired(readDesktopDistributionInfo(), readDenBootstrapConfig())) {
         setStatusMessage(null);
-        setAuthError("Unable to activate OpenWork Enterprise for this organization.");
+        setAuthError(t("common.unable_to_activate_openwork_enterprise_for"));
       }
     } catch (error) {
       setStatusMessage(null);
-      const message = activationErrorMessage(error, "Unable to finish OpenWork Enterprise sign-in.");
-      if (message === linkingCancelledMessage) setServerInput(baseUrl);
+      const message = activationErrorMessage(error, t("cloud.unable_to_finish_openwork_enterprise_sign_in"));
+      if (message === linkingCancelledMessage()) setServerInput(baseUrl);
       setAuthError(message);
     } finally {
       setAuthBusy(false);
@@ -222,16 +222,16 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
       setServerInput(null);
       if (status === "failed") {
         setStatusMessage(null);
-        setAuthError("We couldn't open your browser. Copy the sign-in link below into your browser, sign in, then paste the sign-in code from that page here.");
+        setAuthError(t("cloud.we_couldnt_open_your_browser_copy_the"));
         return;
       }
       setStatusMessage(status === "opening"
-        ? "Your browser is taking a while to open. Sign in when the page appears. If OpenWork doesn't open afterwards, copy the sign-in code from that page and paste it here."
-        : "Finish signing in in your browser. If OpenWork doesn't open afterwards, copy the sign-in code from that page and paste it here.");
+        ? t("cloud.your_browser_is_taking_a_while_to")
+        : t("cloud.finish_signing_in_in_your_browser_if"));
     } catch (error) {
       setStatusMessage(null);
-      const message = activationErrorMessage(error, "Unable to save this OpenWork server.");
-      if (message === linkingCancelledMessage) {
+      const message = activationErrorMessage(error, t("cloud.unable_to_save_this_openwork_server"));
+      if (message === linkingCancelledMessage()) {
         setAuthError(message);
       } else {
         setServerError(message);
@@ -277,10 +277,10 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
 
           <div className="mt-10 flex flex-col gap-2.5 sm:mt-14">
             <h1 className="text-[30px] font-semibold leading-[38px] tracking-[-0.03em] text-foreground sm:text-[38px] sm:leading-[46px]">
-              Link this app to your organization
+              {t("cloud.link_this_app_to_your_organization")}
             </h1>
             <p className="text-[15px] leading-[23px] text-muted-foreground">
-              Enter your workspace address — the page where you downloaded this app. Sign-in finishes in your browser and returns here.
+              {t("cloud.enter_your_workspace_address_the_page_where")}
             </p>
           </div>
 
@@ -291,7 +291,7 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
                   className="text-sm font-medium text-foreground"
                   htmlFor="organization-server-input"
                 >
-                  {browserHandoff ? "Sign-in code or workspace address" : "Workspace address"}
+                  {browserHandoff ? t("cloud.sign_in_code_or_workspace_address") : t("cloud.workspace_address")}
                 </label>
                 <div className="flex flex-col gap-2 sm:flex-row">
                   <Input
@@ -302,7 +302,7 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
                       setUserInteracted(true);
                       setServerInput(event.currentTarget.value);
                     }}
-                    placeholder={browserHandoff ? "Paste the sign-in code from your browser" : "openwork.acme.com"}
+                    placeholder={browserHandoff ? t("cloud.paste_the_sign_in_code_from_your") : "openwork.acme.com"}
                     autoCapitalize="none"
                     autoCorrect="off"
                     spellCheck={false}
@@ -315,12 +315,12 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
                     disabled={browserBusy || authBusy}
                     data-testid="organization-server-continue"
                   >
-                    Continue
+                    {t("extensions.add_picker_continue")}
                   </Button>
                 </div>
                 {browserHandoff ? (
                   <div className="flex flex-wrap items-center gap-2 pt-1 text-xs leading-5 text-muted-foreground">
-                    <span>Browser didn't open?</span>
+                    <span>{t("cloud.browser_didnt_open_2")}</span>
                     <Button
                       type="button"
                       variant="outline"
@@ -333,7 +333,7 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
                         );
                       }}
                     >
-                      {linkCopied ? "Link copied" : "Copy sign-in link"}
+                      {linkCopied ? t("agents.artifact_link_copied") : t("den.copy_signin_link")}
                     </Button>
                   </div>
                 ) : null}
@@ -343,7 +343,7 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
             {activePendingConfirmation ? (
               <section className="space-y-3 rounded-xl border border-border bg-muted/30 p-4">
                 <p className="text-sm leading-6 text-foreground">
-                  Connect this app to <strong className="break-all font-semibold">{activePendingConfirmation.baseUrl}</strong>? This signs you in with that organization and binds OpenWork Enterprise to it.
+                  {t("cloud.connect_this_app_to")} <strong className="break-all font-semibold">{activePendingConfirmation.baseUrl}</strong>{t("cloud.this_signs_you_in_with_that_organization")}
                 </p>
                 <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
                   <Button
@@ -362,7 +362,7 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
                     }}
                     disabled={browserBusy || authBusy}
                   >
-                    Back
+                    {t("common.back")}
                   </Button>
                   <Button
                     type="button"
@@ -371,8 +371,8 @@ function EnterpriseActivationPage({ bootstrap }: { bootstrap: DenBootstrapConfig
                     data-testid="organization-server-confirm"
                   >
                     {activePendingConfirmation.kind === "browser"
-                      ? "Continue in browser"
-                      : "Confirm and finish sign-in"}
+                      ? t("cloud.continue_in_browser")
+                      : t("cloud.confirm_and_finish_sign_in")}
                   </Button>
                 </div>
               </section>

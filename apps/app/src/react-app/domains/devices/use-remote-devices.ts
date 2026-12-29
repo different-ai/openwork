@@ -6,6 +6,7 @@ import type { RemoteDeviceRegisterRequest } from "@openwork/types/den/remote-dev
 import { denSessionUpdatedEvent, denSettingsChangedEvent } from "@/app/lib/den-session-events"
 import type { AutomationsDenContext } from "@/react-app/domains/automations/use-automations"
 import { useComputerConnectionStore } from "./computer-connection-store"
+import { t } from "@/i18n"
 
 const DEVICES_STALE_MS = 30_000
 const DEVICES_REFRESH_MS = 60_000
@@ -21,7 +22,7 @@ export function remoteDevicesContextQueryKey(context: AutomationsDenContext) {
 }
 
 function ready(context: AutomationsDenContext) {
-  if (!context.client || !context.organizationId) throw new Error("Sign in to your organization first.")
+  if (!context.client || !context.organizationId) throw new Error(t("devices.sign_in_to_your_organization_first"))
   return { client: context.client, organizationId: context.organizationId }
 }
 

@@ -51,6 +51,7 @@ import {
   bootstrapBrandingNeedsSync,
   brandIconReconcileAction,
 } from "./workspace-branding-restart";
+import { t } from "@/i18n";
 
 export type DesktopConfigStore = {
   config: DenDesktopConfig;
@@ -210,7 +211,7 @@ async function reconcileShellBranding(latestConfig: DenDesktopConfig): Promise<v
   if (!action) return;
   const result = await applyBrandIcon(action.apply);
   if (!result.ok) {
-    console.warn(`[brand-icon] Desktop icon reconcile was not applied: ${result.reason ?? "unknown failure"}`);
+    console.warn(`[brand-icon] Desktop icon reconcile was not applied: ${result.reason ?? t("cloud.unknown_failure")}`);
   }
 }
 
@@ -278,7 +279,7 @@ export function DesktopConfigProvider({ children }: DesktopConfigProviderProps) 
         typeof brandIconAction.nextValue === "string" ? brandIconAction.nextValue : null,
       ).then((result) => {
         if (!result.ok) {
-          console.warn(`[brand-icon] Desktop icon was not applied: ${result.reason ?? "unknown failure"}`);
+          console.warn(`[brand-icon] Desktop icon was not applied: ${result.reason ?? t("cloud.unknown_failure")}`);
         }
       }).catch((error: unknown) => {
         console.warn("[brand-icon] Desktop icon apply request failed", error);

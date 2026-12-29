@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { ProviderIcon } from "@/react-app/design-system/provider-icon"
 import { findAutomationModelOption, type AutomationModelOption } from "./automation-model-options"
+import { t } from "@/i18n"
 
 export function AutomationModelSummary(props: { model: AutomationModel; options: readonly AutomationModelOption[]; size?: "sm" | "default" }) {
   const option = findAutomationModelOption(props.options, props.model)
@@ -14,7 +15,7 @@ export function AutomationModelSummary(props: { model: AutomationModel; options:
     return (
       <span className="flex min-w-0 items-center gap-2 text-muted-foreground">
         <AlertTriangle className="size-4 shrink-0 text-amber-600" aria-hidden="true" />
-        <span className="truncate">{props.model.providerId}/{props.model.modelId} · no longer available</span>
+        <span className="truncate">{t("automations.no_longer_available", { provider_id: props.model.providerId, model_id: props.model.modelId })}</span>
       </span>
     )
   }

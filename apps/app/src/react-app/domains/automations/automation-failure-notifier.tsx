@@ -12,6 +12,7 @@ import { dispatchAutomationsStateChanged } from "./automation-events"
 import { automationFailureNotices, missedRunBody, missedRunOffer, type AutomationFailureNotice } from "./automation-failure-watch"
 import { automationCloudRunAvailable } from "./automation-placement"
 import { AUTOMATIONS_SLOW_POLL_MS, describeAutomationError, useAutomationsDenContext } from "./use-automations"
+import { t } from "@/i18n"
 
 const WATERMARK_KEY_PREFIX = "openwork.automationFailureWatermark.v1:"
 
@@ -59,7 +60,7 @@ export function AutomationFailureNotifier() {
       `${automationsRoute()}?${new URLSearchParams({ automation: automationId, ...(runId ? { run: runId } : {}) })}`,
     )
     const failed = (error: unknown, automationId: string) => toast.error(describeAutomationError(error), {
-      action: { label: "Open", onClick: () => open(automationId) },
+      action: { label: t("den.open"), onClick: () => open(automationId) },
     })
     const refresh = async () => {
       await queryClient.invalidateQueries({ queryKey: queryRoot })
@@ -69,7 +70,7 @@ export function AutomationFailureNotifier() {
       try {
         const run = await client.runAutomationNow(organizationId, notice.automationId, inCloud ? { executionTarget: "cloud" } : {})
         await refresh()
-        toast.success(queued, { action: { label: "View", onClick: () => open(notice.automationId, run.id) } })
+        toast.success(queued, { action: { label: t("common.view"), onClick: () => open(notice.automationId, run.id) } })
       } catch (error) {
         failed(error, notice.automationId)
       }
@@ -78,9 +79,9 @@ export function AutomationFailureNotifier() {
       try {
         await client.updateAutomation(organizationId, notice.automationId, { executionTarget: "cloud" })
         await refresh()
-        toast.success(`${notice.name} now runs in the cloud`, {
-          description: "Its next runs start there, even when your desktop is offline.",
-          action: { label: "Run now", onClick: () => void runNow(notice, false, `${notice.name} queued in the cloud`) },
+        toast.success(t("automations.now_runs_in_the_cloud", { name: notice.name }), {
+          description: t("automations.its_next_runs_start_there_even_when"),
+          action: { label: t("agents.panel_run_now"), onClick: () => void runNow(notice, false, t("automations.queued_in_the_cloud", { name: notice.name })) },
         })
       } catch (error) {
         failed(error, notice.automationId)
@@ -97,9 +98,9 @@ export function AutomationFailureNotifier() {
         description: body,
         duration: Infinity,
         action: offer.run
-          ? { label: inCloud ? "Run in cloud" : "Run now", onClick: () => void runNow(notice, inCloud, inCloud ? `${notice.name} queued in the cloud` : `${notice.name} queued`) }
-          : { label: "Open", onClick: () => open(notice.automationId, notice.runId) },
-        cancel: offer.moveToCloud ? { label: "Move to cloud", onClick: () => void moveToCloud(notice) } : undefined,
+          ? { label: inCloud ? t("automations.run_in_cloud") : t("agents.panel_run_now"), onClick: () => void runNow(notice, inCloud, inCloud ? t("automations.queued_in_the_cloud", { name: notice.name }) : t("automations.queued", { name: notice.name })) }
+          : { label: t("den.open"), onClick: () => open(notice.automationId, notice.runId) },
+        cancel: offer.moveToCloud ? { label: t("automations.move_to_cloud"), onClick: () => void moveToCloud(notice) } : undefined,
       })
     }
 
@@ -111,7 +112,7 @@ export function AutomationFailureNotifier() {
         id: `automation-failed:${notice.runId}`,
         description: notice.body,
         duration: Infinity,
-        action: { label: "Open", onClick: () => open(notice.automationId, notice.runId) },
+        action: { label: t("den.open"), onClick: () => open(notice.automationId, notice.runId) },
       })
     }
     const missed = notices.flatMap((notice) => notice.missed ? [{ notice, desktopRunsAhead: notice.missed.desktopRunsAhead }] : [])

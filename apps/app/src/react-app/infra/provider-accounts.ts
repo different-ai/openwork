@@ -3,6 +3,7 @@ import { z } from "zod";
 import { isOpencodeV2Client } from "@/app/lib/opencode-v2-adapter";
 import type { Client } from "@/app/types";
 import { getReactQueryClient } from "./query-client";
+import { t } from "@/i18n";
 
 const connection = z.object({
   type: z.literal("credential"),
@@ -46,7 +47,7 @@ export function useProviderAccounts(client: Client | null, workspace: string | n
     gcTime: 0,
     queryFn: async ({ signal }) => {
       const response = await target?.integration.list({ signal });
-      if (!response?.data) throw new Error("Couldn’t load saved accounts.");
+      if (!response?.data) throw new Error(t("app.couldnt_load_saved_accounts"));
       return providerAccounts(response.data);
     },
   });
@@ -59,16 +60,16 @@ export async function refreshDeviceAccounts() {
 }
 
 export function accountMethod(provider: string, account: ProviderAccount) {
-  if (account.method === "key") return "API key";
-  return provider === "openai" ? "ChatGPT" : "Account sign-in";
+  if (account.method === "key") return t("extensions.add_mcp_api_key_label");
+  return provider === "openai" ? "ChatGPT" : t("mcp.cap_signin");
 }
 
 export class ProviderAccessError extends Error {}
 
 export function disconnectError(status: number) {
-  if (status === 403) return "Only a workspace owner can disconnect this account.";
-  if (status === 404) return "This connection is unavailable. Refresh the provider list and try again.";
-  if (status === 409) return "The saved accounts changed. Refresh the provider list and choose again.";
-  if (status === 503 || status === 504) return "Couldn’t reach the provider service. Try again in a moment.";
-  return "Couldn’t confirm removal. Check the provider list before trying again.";
+  if (status === 403) return t("app.only_a_workspace_owner_can_disconnect_this");
+  if (status === 404) return t("app.this_connection_is_unavailable_refresh_the");
+  if (status === 409) return t("app.the_saved_accounts_changed_refresh_the");
+  if (status === 503 || status === 504) return t("app.couldnt_reach_the_provider_service_try_again");
+  return t("app.couldnt_confirm_removal_check_the_provider");
 }

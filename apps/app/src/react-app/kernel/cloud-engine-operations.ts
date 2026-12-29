@@ -18,6 +18,7 @@ import {
   cloudTurnPrompt,
   denRequestFailure,
 } from "./cloud-chat-send"
+import { t } from "@/i18n"
 
 export type CloudEngineDen = Pick<DenClient, "createCloudChat" | "getCloudChatBinding" | "remoteSessionAction">
 
@@ -33,7 +34,7 @@ export function cloudFilesFromParts(parts: readonly V2ExternalPromptFile[]): Clo
   const sources = parts.filter((part) => !part.url.startsWith("file:")).map((part) => ({ part, data: part.url.match(DATA_URL)?.[1] }))
   assertCloudFileLimits(sources.map(({ data }) => data === undefined ? 0 : base64Bytes(data)))
   const files = sources.map(({ part, data }) => {
-    if (data === undefined) throw new Error("Attach these files from your device before sending to Cloud.")
+    if (data === undefined) throw new Error(t("common.attach_these_files_from_your_device_before"))
     return { ...cloudFileInfo(part.filename, part.mime, part.path), data }
   })
   assertCloudFilePaths(files)
@@ -54,7 +55,7 @@ export function createCloudEngineOperations(input: {
       return (await client.getCloudChatBinding(orgId, sessionId, signal)).revision
     } catch (error) {
       if (error instanceof DenApiError && error.code === "feature_disabled") return null
-      throw new Error("Couldn’t verify the computer selection. Check it before sending again.")
+      throw new Error(t("common.couldnt_verify_the_computer_selection_check_it"))
     }
   }
 
@@ -64,8 +65,8 @@ export function createCloudEngineOperations(input: {
     async remove(sessionId, signal) {
       assertActive()
       signal?.throwIfAborted()
-      if (!cloudChatSessionIdSchema.safeParse(sessionId).success) throw new Error("Refresh and select the chat again.")
-      const unconfirmed = "Could not confirm deletion. Refresh your chats and try again."
+      if (!cloudChatSessionIdSchema.safeParse(sessionId).success) throw new Error(t("app.refresh_and_select_the_chat_again"))
+      const unconfirmed = t("app.could_not_confirm_deletion_refresh_your_chats")
       const response = await input.cloudFetch(`${input.baseUrl}/api/session/${sessionId}`, { method: "DELETE", signal }).catch((error: unknown) => {
         signal?.throwIfAborted()
         if (error instanceof DenApiError) throw error
@@ -80,7 +81,7 @@ export function createCloudEngineOperations(input: {
       const sessionId = `ses_${crypto.randomUUID().replaceAll("-", "")}`
       const chat = await client.createCloudChat(orgId, { sessionId, title: cloudChatTitle(title ?? "") || DEFAULT_CHAT_TITLE }, signal)
       assertActive()
-      if (chat.sessionId !== sessionId) throw new Error("Couldn’t confirm the Cloud chat. Try again.")
+      if (chat.sessionId !== sessionId) throw new Error(t("common.couldnt_confirm_the_cloud_chat_try_again"))
       const created = Date.now()
       return { id: chat.sessionId, title: chat.title, time: { created, updated: created } }
     },

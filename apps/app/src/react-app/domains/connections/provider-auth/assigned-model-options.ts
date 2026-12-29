@@ -5,6 +5,7 @@ import {
   getCloudProviderEnv,
   isCloudManagedProviderKey,
 } from "./cloud-provider-config";
+import { t } from "@/i18n";
 
 export function filterCloudManagedModelOptions<T extends Pick<ModelOption, "providerID">>(
   options: readonly T[],
@@ -42,8 +43,8 @@ export function assignedModelOptions(
         modelID,
         title: model.name.trim() || modelID,
         description: provider.name.trim() || provider.providerId.trim() || providerID,
-        behaviorTitle: "Reasoning",
-        behaviorLabel: "Default",
+        behaviorTitle: t("common.reasoning"),
+        behaviorLabel: t("settings.default_label"),
         behaviorDescription: "",
         behaviorValue: null,
         isFree: false,
@@ -63,8 +64,8 @@ export function assignedGatewayModelOptions(
     modelID: model.id,
     title: model.name,
     description: provider.name,
-    behaviorTitle: "Reasoning",
-    behaviorLabel: "Default",
+    behaviorTitle: t("common.reasoning"),
+    behaviorLabel: t("settings.default_label"),
     behaviorDescription: "",
     behaviorValue: null,
     isFree: false,

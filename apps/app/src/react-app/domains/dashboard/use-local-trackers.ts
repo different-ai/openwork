@@ -3,6 +3,7 @@ import { readDenSettings } from "@/app/lib/den";
 import { getVerifiedDenIdentity, useDenAuth } from "@/react-app/kernel/den-auth-context";
 import { useDashboardDeploymentAvailability } from "./dashboard-availability";
 import { deleteLocalTracker, parseLocalTrackers, trackerStorageKey } from "./local-trackers";
+import { t } from "@/i18n";
 
 const changedEvent = "openwork:local-trackers-changed";
 const unavailable = Symbol("local trackers unavailable");
@@ -46,7 +47,7 @@ export function useLocalTrackers(key: string | null) {
 function checkedKey(key: string, workspaceId: string) {
   const settings = readDenSettings();
   if (!settings.authToken || key !== trackerStorageKey({ ...settings, identity: getVerifiedDenIdentity(), workspaceId })) {
-    throw new Error("This workspace is no longer active.");
+    throw new Error(t("dashboard.this_workspace_is_no_longer_active"));
   }
   return key;
 }

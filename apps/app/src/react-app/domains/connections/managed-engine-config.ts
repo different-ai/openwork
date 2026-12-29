@@ -2,6 +2,7 @@ import { unwrap } from "@/app/lib/opencode";
 import { isOpencodeV2Client } from "@/app/lib/opencode-v2-adapter";
 import type { OpenworkServerClient } from "@/app/lib/openwork-server";
 import type { Client } from "@/app/types";
+import { t } from "@/i18n";
 
 type WorkspaceType = string;
 
@@ -93,7 +94,7 @@ export async function updateManagedDisabledProviders(
   }
 
   const client = options.opencodeClient;
-  if (!client) throw new Error("OpenCode client is not connected.");
+  if (!client) throw new Error(t("common.opencode_client_is_not_connected"));
   const currentConfig = options.currentConfig ?? unwrap(await client.config.get());
   await client.config.update({
     config: configWithDisabledProviders(

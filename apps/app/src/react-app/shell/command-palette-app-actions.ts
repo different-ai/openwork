@@ -11,6 +11,7 @@ import { formatChord, resolveShortcutOs } from "@/react-app/domains/shortcuts/sh
 import { usePlatform } from "@/react-app/kernel/platform";
 
 import type { PaletteItem } from "./command-palette-search";
+import { t } from "@/i18n";
 
 const ALREADY_IN_PALETTE = new Set<AppActionId>([
   "command-palette.toggle",
@@ -52,7 +53,7 @@ export function useAppActionPaletteItems(input: {
       });
     const skillItems = skills.map<PaletteItem>((skill) => ({
       id: `app-action.skill.${skill.id}`,
-      title: `Use /${skill.name}`,
+      title: t("shell.use", { name: skill.name }),
       meta: formatChord(skill.keys, os),
       shortcut: formatChord(skill.keys, os),
       keywords: ["skill", skill.name],

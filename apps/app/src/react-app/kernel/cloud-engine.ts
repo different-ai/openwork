@@ -3,6 +3,7 @@ import { desktopStreamFetch, hasDesktopStreamFetch } from "@/app/lib/desktop";
 import { setV2ExternalEngine, type V2ExternalEngineOperations } from "@/app/lib/opencode-v2-adapter";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
 import { createCloudEngineOperations, type CloudEngineDen } from "./cloud-engine-operations";
+import { t } from "@/i18n";
 
 export const CLOUD_ENGINE_PATH = "/v1/cloud/chats/engine/opencode2";
 
@@ -24,7 +25,7 @@ async function requireEngineResponse(response: Response, signal?: AbortSignal | 
   throw Object.assign(new DenApiError(
     response.status,
     "error" in body && typeof body.error === "string" ? body.error : "cloud_engine_request_failed",
-    "message" in body && typeof body.message === "string" ? body.message : "The Cloud engine could not complete the request.",
+    "message" in body && typeof body.message === "string" ? body.message : t("app.the_cloud_engine_could_not_complete_the"),
   ), { response, ...("retryable" in body && typeof body.retryable === "boolean" ? { retryable: body.retryable } : {}) });
 }
 

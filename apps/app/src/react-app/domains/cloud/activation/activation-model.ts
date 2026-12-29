@@ -10,6 +10,7 @@ import {
   type ActivationStep,
   type ActivationStepId,
 } from "@openwork/types/den/activation";
+import { t } from "@/i18n";
 
 export type ActivationRowAction = "invite" | "skill" | "provider" | "gateway" | "connect";
 
@@ -22,11 +23,11 @@ export type ActivationRow = {
 };
 
 const ACTIONS: Partial<Record<ActivationStepId, { kind: ActivationRowAction; label: string }>> = {
-  invite_teammate: { kind: "invite", label: "Invite" },
-  use_skill: { kind: "skill", label: "Try a skill" },
-  own_provider: { kind: "provider", label: "Add key" },
-  gateway_provider: { kind: "gateway", label: "Share" },
-  connector: { kind: "connect", label: "Connect" },
+  invite_teammate: { kind: "invite", get label() { return t("cloud.invite"); } },
+  use_skill: { kind: "skill", get label() { return t("cloud.try_a_skill"); } },
+  own_provider: { kind: "provider", get label() { return t("common.add_key"); } },
+  gateway_provider: { kind: "gateway", get label() { return t("extensions.add_plugin_share"); } },
+  connector: { kind: "connect", get label() { return t("composer.plus_connect"); } },
 };
 
 export type ActivationCardModel =
@@ -55,7 +56,7 @@ function focusedActivationSteps(state: ActivationState): ActivationStep[] {
     ...(invite.applicable === true ? [invite] : []),
     step("connector"),
     ...(gateway.done && (!ownProvider.done || ownProvider.applicable === false)
-      ? [{ id: ownProvider.id, done: true, detail: "Models from your organization" }]
+      ? [{ id: ownProvider.id, done: true, detail: t("cloud.models_from_your_organization") }]
       : ownProvider.applicable !== false ? [ownProvider] : []),
   ];
 }

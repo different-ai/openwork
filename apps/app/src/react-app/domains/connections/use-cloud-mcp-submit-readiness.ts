@@ -31,6 +31,7 @@ import {
   shouldProbeCloudMcpHealth,
   syncCloudControlMcpInBackground,
 } from "./use-session-mcp-maintenance";
+import { t } from "@/i18n";
 
 type CloudMcpSubmitReadinessClient = Pick<
   OpenworkServerClient,
@@ -65,8 +66,8 @@ function missingContextIssue(input: {
       code: "cloud_mcp_submission_context_missing",
       stage: "engine_delivery",
       retryable: true,
-      message: "OpenWork could not resolve the workspace server before checking connected service tools.",
-      recommendedAction: "Retry after the workspace finishes loading.",
+      message: t("connections.openwork_could_not_resolve_the_workspace"),
+      recommendedAction: t("connections.retry_after_the_workspace_finishes_loading"),
     };
   }
   if (!input.providerModel) {
@@ -74,16 +75,16 @@ function missingContextIssue(input: {
       code: "cloud_mcp_submission_model_missing",
       stage: "provider_projection",
       retryable: false,
-      message: "Select a provider and model before using connected service tools.",
-      recommendedAction: "Choose a model, then Retry.",
+      message: t("connections.select_a_provider_and_model_before_using"),
+      recommendedAction: t("connections.choose_a_model_then_retry"),
     };
   }
   return {
     code: "cloud_mcp_submission_context_missing",
     stage: "provider_projection",
     retryable: false,
-    message: "OpenWork could not verify connected service tools for this submission.",
-    recommendedAction: "Retry or open Settings → Connect for diagnostics.",
+    message: t("connections.openwork_could_not_verify_connected_service_2"),
+    recommendedAction: t("connections.retry_or_open_settings_connect_for_diagnostics"),
   };
 }
 

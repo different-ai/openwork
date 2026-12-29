@@ -6,15 +6,16 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { t } from "@/i18n"
 
 const WEEKDAYS = [
-  { value: 1, label: "Mon" },
-  { value: 2, label: "Tue" },
-  { value: 3, label: "Wed" },
-  { value: 4, label: "Thu" },
-  { value: 5, label: "Fri" },
-  { value: 6, label: "Sat" },
-  { value: 0, label: "Sun" },
+  { value: 1, get label() { return t("automations.mon"); } },
+  { value: 2, get label() { return t("automations.tue"); } },
+  { value: 3, get label() { return t("automations.wed"); } },
+  { value: 4, get label() { return t("automations.thu"); } },
+  { value: 5, get label() { return t("automations.fri"); } },
+  { value: 6, get label() { return t("automations.sat"); } },
+  { value: 0, get label() { return t("automations.sun"); } },
 ] as const
 
 function tomorrowAtNine() {
@@ -38,8 +39,8 @@ function timeForSchedule(schedule: Exclude<AutomationSchedule, { kind: "event" }
 
 const MEETING_MINUTES = [0, 5, 10, 15, 30, 60] as const
 const meetingMinutesLabel = (minutes: number, edge: "start" | "end") => minutes === 0
-  ? edge === "start" ? "When it starts" : "When it ends"
-  : `${minutes} min ${edge === "start" ? "before it starts" : "after it ends"}`
+  ? edge === "start" ? t("automations.when_it_starts") : t("automations.when_it_ends")
+  : (edge === "start" ? t("automations.min_before_it_starts", { minutes }) : t("automations.min_after_it_ends", { minutes }))
 
 const INTERVAL_HOURS = [1, 2, 3, 4, 6, 8, 12] as const
 const hourLabel = (hour: number) => `${String(hour).padStart(2, "0")}:00`
@@ -111,23 +112,23 @@ export function AutomationScheduleFields(props: {
     <>
       <div className="grid gap-4 md:grid-cols-2">
         <div className="space-y-2">
-          <Label htmlFor={id("frequency")}>Schedule</Label>
+          <Label htmlFor={id("frequency")}>{t("automations.schedule")}</Label>
           <ScheduleSelect
             id={id("frequency")}
             value={schedule.kind}
             items={[
-              { value: "once", label: "Once" },
-              { value: "daily", label: "Daily" },
-              { value: "weekly", label: "Weekly" },
-              { value: "interval", label: "Every few hours" },
-              { value: "calendar", label: "Around my meetings" },
+              { value: "once", label: t("agents.receipt_outcome_once") },
+              { value: "daily", label: t("automations.daily") },
+              { value: "weekly", label: t("automations.weekly") },
+              { value: "interval", label: t("automations.every_few_hours") },
+              { value: "calendar", label: t("automations.around_my_meetings") },
             ]}
             onChange={changeScheduleKind}
           />
         </div>
         {schedule.kind === "calendar" ? (
           <div className="space-y-2">
-            <Label htmlFor={id("meeting-moment")}>Runs</Label>
+            <Label htmlFor={id("meeting-moment")}>{t("context_panel.permission_action_allow")}</Label>
             <ScheduleSelect
               id={id("meeting-moment")}
               value={`${schedule.edge}:${Math.abs(schedule.offsetMinutes)}`}
@@ -143,18 +144,18 @@ export function AutomationScheduleFields(props: {
           </div>
         ) : schedule.kind === "interval" ? (
           <div className="space-y-2">
-            <Label htmlFor={id("every-hours")}>Every</Label>
+            <Label htmlFor={id("every-hours")}>{t("automations.every_2")}</Label>
             <ScheduleSelect
               id={id("every-hours")}
               value={schedule.everyHours}
               items={[...new Set([...INTERVAL_HOURS, schedule.everyHours])].sort((left, right) => left - right)
-                .map((hours) => ({ value: hours, label: hours === 1 ? "1 hour" : `${hours} hours` }))}
+                .map((hours) => ({ value: hours, label: hours === 1 ? t("automations.1_hour") : t("automations.hours", { hours }) }))}
               onChange={(everyHours) => props.onChange({ ...schedule, everyHours })}
             />
           </div>
         ) : schedule.kind === "once" ? (
           <div className="space-y-2">
-            <Label htmlFor={id("once-at")}>Run at</Label>
+            <Label htmlFor={id("once-at")}>{t("automations.run_at")}</Label>
             <Input
               id={id("once-at")}
               type="datetime-local"
@@ -167,7 +168,7 @@ export function AutomationScheduleFields(props: {
           </div>
         ) : (
           <div className="space-y-2">
-            <Label htmlFor={id("time")}>Time</Label>
+            <Label htmlFor={id("time")}>{t("automations.time")}</Label>
             <Input
               id={id("time")}
               type="time"
@@ -181,7 +182,7 @@ export function AutomationScheduleFields(props: {
       {schedule.kind === "interval" ? (
         <div className="grid gap-4 md:grid-cols-2">
           <div className="space-y-2">
-            <Label htmlFor={id("window-start")}>From</Label>
+            <Label htmlFor={id("window-start")}>{t("common.from")}</Label>
             <ScheduleSelect
               id={id("window-start")}
               value={schedule.startHour}
@@ -190,12 +191,12 @@ export function AutomationScheduleFields(props: {
             />
           </div>
           <div className="space-y-2">
-            <Label htmlFor={id("window-end")}>Until</Label>
+            <Label htmlFor={id("window-end")}>{t("automations.until")}</Label>
             <ScheduleSelect
               id={id("window-end")}
               value={schedule.endHour}
               items={Array.from({ length: 24 - schedule.startHour }, (_, index) => schedule.startHour + index + 1)
-                .map((hour) => ({ value: hour, label: hour === 24 ? "End of day" : hourLabel(hour) }))}
+                .map((hour) => ({ value: hour, label: hour === 24 ? t("automations.end_of_day") : hourLabel(hour) }))}
               onChange={(endHour) => props.onChange({ ...schedule, endHour })}
             />
           </div>
@@ -210,15 +211,15 @@ export function AutomationScheduleFields(props: {
               checked={schedule.rule.withExternalAttendees}
               onCheckedChange={(checked) => props.onChange({ ...schedule, rule: { ...schedule.rule, withExternalAttendees: checked } })}
             />
-            <Label htmlFor={id("meeting-external")}>Only meetings with people outside my organization</Label>
+            <Label htmlFor={id("meeting-external")}>{t("automations.only_meetings_with_people_outside_my")}</Label>
           </div>
-          <p className="text-xs text-muted-foreground">Uses meetings you accepted on your Google Calendar. Runs in OpenWork Cloud.</p>
+          <p className="text-xs text-muted-foreground">{t("automations.uses_meetings_you_accepted_on_your_google")}</p>
         </div>
       ) : null}
 
       {schedule.kind === "weekly" || schedule.kind === "interval" ? (
         <div className="space-y-2">
-          <Label>Days</Label>
+          <Label>{t("automations.days")}</Label>
           <div className="flex flex-wrap gap-2">
             {WEEKDAYS.map((day) => (
               <Button
@@ -246,7 +247,7 @@ export function AutomationTimezoneField(props: {
   const id = `${props.idPrefix ?? "automation"}-timezone`
   return (
     <div className="space-y-2">
-      <Label htmlFor={id}>Timezone</Label>
+      <Label htmlFor={id}>{t("automations.timezone")}</Label>
       <Input id={id} value={props.timezone} onChange={(event) => props.onChange(event.currentTarget.value)} />
     </div>
   )

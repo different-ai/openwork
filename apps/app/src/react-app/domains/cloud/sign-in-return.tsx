@@ -19,6 +19,7 @@ import {
 } from "@/app/lib/den-sign-in-return";
 import { toast } from "@/components/ui/sonner";
 import { usePlatform } from "@/react-app/kernel/platform";
+import { t } from "@/i18n";
 
 export type CloudSignInRequest = {
   pendingTurn?: boolean;
@@ -73,6 +74,6 @@ export function completeSignInReturn(navigate: NavigateFunction): boolean {
   if (!target) return false;
   navigate(target.path, { replace: true });
   const organization = readDenSettings().activeOrgName?.trim();
-  toast.success(organization ? `Signed in to ${organization}` : "Signed in", { id: "sign-in-return" });
+  toast.success(organization ? t("cloud.signed_in_to", { organization }) : t("cloud.signed_in"), { id: "sign-in-return" });
   return true;
 }

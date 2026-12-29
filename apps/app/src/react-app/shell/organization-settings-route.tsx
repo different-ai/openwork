@@ -130,9 +130,9 @@ function OrganizationPage({ children, durable }: { children?: ReactNode; durable
     {!restricted && (isLoading || (session && policy.isLoading)) ? pending :
       !session || !access || !action || (origin && !known) ? <main className="grid h-full place-content-center gap-4 p-6">
         <h1 className="font-semibold">{title}</h1>
-        <p role="status">{isError || policy.isError ? "Couldn’t verify organization access." : "Organization settings are unavailable for this account."}</p>
-        <Button onClick={leave}>Back to OpenWork</Button>
-        {isError || policy.isError ? <Button variant="outline" onClick={() => { void refresh(); void policy.refetch() }}>Try again</Button> : null}
+        <p role="status">{isError || policy.isError ? t("shell.couldnt_verify_organization_access") : t("shell.organization_settings_are_unavailable_for_this")}</p>
+        <Button onClick={leave}>{t("shell.back_to_openwork")}</Button>
+        {isError || policy.isError ? <Button variant="outline" onClick={() => { void refresh(); void policy.refetch() }}>{t("common.try_again")}</Button> : null}
       </main> : <Suspense fallback={pending}>
         {path === "/dashboard" || path === "/dashboard/" || !location.pathname.startsWith(organizationRoot)
           ? <div ref={node => { if (node) go(path === "/dashboard" || path === "/dashboard/" ? access.home : path, true) }} />
@@ -147,7 +147,7 @@ function OrganizationPage({ children, durable }: { children?: ReactNode; durable
             }} />}
             palette={commandPaletteOpen} setPalette={setCommandPaletteOpen}
             drawer={(rail, icon) => <Sheet open={drawer} onOpenChange={setDrawer}>
-              <SheetTrigger aria-label="Organization menu" className="rounded p-2 hover:bg-muted md:hidden">{icon}</SheetTrigger>
+              <SheetTrigger aria-label={t("shell.organization_menu")} className="rounded p-2 hover:bg-muted md:hidden">{icon}</SheetTrigger>
               <SheetContent side="left" className="w-[min(280px,85vw)] p-0" data-organization-settings="">
                 <SheetTitle className="sr-only">{title}</SheetTitle>{rail}
               </SheetContent>

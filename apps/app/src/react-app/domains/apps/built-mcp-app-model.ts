@@ -8,6 +8,7 @@ import {
   cloudArtifactReference,
   hasPreservedMcpAppResult,
 } from "@/components/chat/mcp-app-frame";
+import { t } from "@/i18n";
 
 export function isAppBuilderPart(part: DynamicToolUIPart): boolean {
   return /(?:^|_)(?:create_app|update_app)$/.test(part.toolName);
@@ -61,7 +62,7 @@ export function builtAppPreview(part: DynamicToolUIPart) {
   const cloud = cloudArtifactReference(part);
   if (!cloud) return null;
   const title = part.input && typeof part.input === "object" ? Reflect.get(part.input, "title") : null;
-  return { ...cloud, title: typeof title === "string" && title.trim() ? title.trim().slice(0, 120) : "Artifact" };
+  return { ...cloud, title: typeof title === "string" && title.trim() ? title.trim().slice(0, 120) : t("extensions.badge_app") };
 }
 
 export function latestBuiltAppParts(messages: UIMessage[]) {

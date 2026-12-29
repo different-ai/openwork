@@ -539,7 +539,7 @@ export function useDebugViewModel(options: UseDebugViewModelOptions) {
 
   const electronMigrationArtifactLabel = useMemo(() => {
     if (!electronMigrationArtifact) return null;
-    return `Resolved v${electronMigrationArtifact.version} (${electronMigrationArtifact.arch}) · ${electronMigrationArtifact.path}`;
+    return t("settings.resolved_v", { version: electronMigrationArtifact.version, arch: electronMigrationArtifact.arch, path: electronMigrationArtifact.path });
   }, [electronMigrationArtifact]);
 
   const onResolveElectronAlphaArtifact = useCallback(async () => {
@@ -591,16 +591,16 @@ export function useDebugViewModel(options: UseDebugViewModelOptions) {
 
   const onSetElectronAlphaUpdaterChannel = useCallback(async (channel: ReleaseChannel) => {
     if (!isElectronRuntime()) {
-      setElectronAlphaUpdaterStatus("Electron updater channels are available only in the Electron desktop app.");
+      setElectronAlphaUpdaterStatus(t("settings.electron_updater_channels_are_available_only"));
       return;
     }
     if (channel === "alpha" && !isMacPlatform()) {
-      setElectronAlphaUpdaterStatus("Electron alpha updates are macOS-only for now.");
+      setElectronAlphaUpdaterStatus(t("settings.electron_alpha_updates_are_macos_only_for"));
       return;
     }
     const bridge = window.__OPENWORK_ELECTRON__?.updater;
     if (!bridge?.setChannel) {
-      setElectronAlphaUpdaterStatus("Electron updater bridge is unavailable.");
+      setElectronAlphaUpdaterStatus(t("settings.electron_updater_bridge_is_unavailable"));
       return;
     }
     setElectronAlphaUpdaterBusy(true);
@@ -613,7 +613,7 @@ export function useDebugViewModel(options: UseDebugViewModelOptions) {
       }
       setElectronAlphaUpdaterChannel(state.channel ?? channel);
       setElectronAlphaUpdaterStatus(
-        `Subscribed Electron updater to ${state.channel ?? channel} (${state.feedUrl}).`,
+        t("settings.subscribed_electron_updater_to", { channel: state.channel ?? channel, feed_url: state.feedUrl }),
       );
       pushDeveloperLog(`set Electron updater channel=${state.channel ?? channel}`);
     } catch (error) {
@@ -625,12 +625,12 @@ export function useDebugViewModel(options: UseDebugViewModelOptions) {
 
   const onCheckElectronAlphaUpdates = useCallback(async () => {
     if (!isElectronRuntime()) {
-      setElectronAlphaUpdaterStatus("Electron update checks are available only in the Electron desktop app.");
+      setElectronAlphaUpdaterStatus(t("settings.electron_update_checks_are_available_only_in"));
       return;
     }
     const bridge = window.__OPENWORK_ELECTRON__?.updater;
     if (!bridge?.check) {
-      setElectronAlphaUpdaterStatus("Electron updater bridge is unavailable.");
+      setElectronAlphaUpdaterStatus(t("settings.electron_updater_bridge_is_unavailable"));
       return;
     }
     setElectronAlphaUpdaterBusy(true);
@@ -643,7 +643,7 @@ export function useDebugViewModel(options: UseDebugViewModelOptions) {
         return;
       }
       if (result.reason === "unavailable") {
-        setElectronAlphaUpdaterStatus("Electron updater is available only in packaged Electron builds.");
+        setElectronAlphaUpdaterStatus(t("settings.electron_updater_is_available_only_in_packaged"));
         return;
       }
       if (result.unsupportedOs) {
@@ -656,8 +656,8 @@ export function useDebugViewModel(options: UseDebugViewModelOptions) {
       }
       setElectronAlphaUpdaterStatus(
         result.available
-          ? `Update available: v${result.latestVersion ?? "unknown"} on ${result.channel ?? electronAlphaUpdaterChannel}. Use Settings → Updates to download and install.`
-          : `No Electron update available on ${result.channel ?? electronAlphaUpdaterChannel}.`,
+          ? t("settings.update_available_v_on_use_settings_updates", { latest_version: result.latestVersion ?? "unknown", channel: result.channel ?? electronAlphaUpdaterChannel })
+          : t("settings.no_electron_update_available_on", { channel: result.channel ?? electronAlphaUpdaterChannel }),
       );
     } catch (error) {
       setElectronAlphaUpdaterStatus(error instanceof Error ? error.message : safeStringify(error));
@@ -708,7 +708,7 @@ export function useDebugViewModel(options: UseDebugViewModelOptions) {
     const workspacePath = optionsRef.current.selectedWorkspaceRoot.trim();
     if (!workspacePath) {
       throw new Error(
-        "Select a local workspace before starting the local server/engine.",
+        t("settings.select_a_local_workspace_before_starting_the"),
       );
     }
 
@@ -893,8 +893,8 @@ export function useDebugViewModel(options: UseDebugViewModelOptions) {
       if (!isDesktopRuntime()) return;
       const message =
         mode === "all"
-          ? "Reset ALL OpenWork app data? Open sessions and workspaces will be removed."
-          : "Reset onboarding state only?";
+          ? t("settings.reset_all_openwork_app_data_open_sessions")
+          : t("settings.reset_onboarding_state_only");
       if (typeof window !== "undefined" && !window.confirm(message)) {
         return;
       }
@@ -905,8 +905,8 @@ export function useDebugViewModel(options: UseDebugViewModelOptions) {
           clearOpenworkLocalStorageForReset(mode);
           setResetStatus(
             mode === "all"
-              ? "Reset OpenWork state. Restart the app to see changes."
-              : "Reset onboarding state. Restart the app to see changes.",
+              ? t("settings.reset_openwork_state_restart_the_app_to")
+              : t("settings.reset_onboarding_state_restart_the_app_to"),
           );
           pushDeveloperLog(`reset_openwork_state mode=${mode}`);
         })

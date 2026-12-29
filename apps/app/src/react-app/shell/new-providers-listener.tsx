@@ -120,22 +120,22 @@ export function NewProvidersListener() {
 
     const parts: string[] = [];
     if (state.newProviderCount > 0) {
-      parts.push(`${state.newProviderCount} new ${state.newProviderCount === 1 ? "provider" : "providers"}`);
+      parts.push(t("shell.new_providers", { count: state.newProviderCount }));
     }
     if (state.newModelCount > 0) {
-      parts.push(`${state.newModelCount} new ${state.newModelCount === 1 ? "model" : "models"}`);
+      parts.push(t("shell.new_models", { count: state.newModelCount }));
     }
     const summary =
       parts.join(" & ") ||
       resolveProviderDisplayName(
-        state.providers[0]?.name || state.providers[0]?.providerId || "Models",
+        state.providers[0]?.name || state.providers[0]?.providerId || t("extensions.filter_models"),
       );
 
     notifyEvent({
       kind: "providers",
       severity: "info",
       dedupeKey: NEW_PROVIDERS_DEDUPE_KEY,
-      title: `${summary} available`,
+      title: t("shell.available", { summary }),
       action: {
         type: "open-model-picker",
         providerIds: state.providers.map((p) => p.id),

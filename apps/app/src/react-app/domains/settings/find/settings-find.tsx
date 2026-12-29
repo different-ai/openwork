@@ -10,8 +10,9 @@ import { isMacPlatform } from "@/app/utils";
 import { clearFindHighlights, paintFindHighlights } from "./find-highlights";
 import { FIND_MIN_QUERY_LENGTH, collectFindRanges, wrappedMatchIndex } from "./find-matches";
 import { useSettingsFindStore } from "./settings-find-store";
+import { t } from "@/i18n";
 
-export const SETTINGS_FIND_LABEL = "Find on this page";
+export const SETTINGS_FIND_LABEL = () => t("settings.find_on_this_page");
 const DEBOUNCE_MS = 150;
 const MUTATION_DEBOUNCE_MS = 100;
 
@@ -54,7 +55,7 @@ export function SettingsFindButton(props: { onOpen: () => void }) {
             variant="ghost"
             size="icon-sm"
             className="rounded-xl text-gray-10 transition-colors hover:bg-muted hover:text-foreground"
-            aria-label={SETTINGS_FIND_LABEL}
+            aria-label={SETTINGS_FIND_LABEL()}
             data-testid="settings-find-button"
             onClick={props.onOpen}
           >
@@ -62,7 +63,7 @@ export function SettingsFindButton(props: { onOpen: () => void }) {
           </Button>
         }
       />
-      <TooltipContent>{SETTINGS_FIND_LABEL} ({isMacPlatform() ? "⌘F" : "Ctrl+F"})</TooltipContent>
+      <TooltipContent>{SETTINGS_FIND_LABEL()} ({isMacPlatform() ? "⌘F" : "Ctrl+F"})</TooltipContent>
     </Tooltip>
   );
 }
@@ -142,14 +143,14 @@ export function SettingsFindBar(props: SettingsFindBarProps) {
   const counterText = appliedQuery.length < FIND_MIN_QUERY_LENGTH
     ? ""
     : ranges.length === 0
-      ? "No matches"
+      ? t("common.no_matches")
       : `${activeIndex + 1}/${ranges.length}`;
 
   return (
     <div data-testid="settings-find" className="absolute top-2 right-3 z-30 sm:right-5">
       <FindField
         inputRef={inputRef}
-        label={SETTINGS_FIND_LABEL}
+        label={SETTINGS_FIND_LABEL()}
         query={query}
         onQueryChange={setQuery}
         counterText={counterText}

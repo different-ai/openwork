@@ -1,16 +1,26 @@
 import { z } from "zod";
 import { GATEWAY_USAGE_LIMIT_ERROR_CODE, hasGatewayUsageLimitHttpMarker, gatewayUsageTimeframeSchema, type GatewayUsageBucket, type GatewayUsageStatus } from "@openwork/types/den/gateway-usage-limits";
+import { t } from "@/i18n";
 
 export {
   formatGatewayMoney,
   formatGatewayReset,
   gatewayIncreaseMicroUsd,
   gatewayPercentLeft,
-  gatewayPeriodLabels,
-  gatewayPeriodPossessives,
   gatewayUsageLimitGroups,
   type GatewayUsageLimitGroup,
 } from "@openwork/types/den/gateway-member-usage";
+
+export const gatewayPeriodLabels: Record<GatewayUsageBucket["timeframe"], string> = {
+  get day() { return t("cloud.period_day"); },
+  get week() { return t("cloud.period_week"); },
+  get month() { return t("cloud.period_month"); },
+};
+export const gatewayPeriodPossessives: Record<GatewayUsageBucket["timeframe"], string> = {
+  get day() { return t("cloud.period_day_possessive"); },
+  get week() { return t("cloud.period_week_possessive"); },
+  get month() { return t("cloud.period_month_possessive"); },
+};
 
 export const gatewayUsageQueryPrefix = ["gateway-own-usage"];
 
