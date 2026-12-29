@@ -7,6 +7,7 @@ import {
   ChevronDown,
   CloudCog,
   Cog,
+  FolderCog,
   FolderLock,
   Gauge,
   HardDriveDownload,
@@ -70,6 +71,8 @@ import { SidebarDestination } from "../../session/sidebar/sidebar-destination";
 
 export function getSettingsTabIcon(tab: SettingsTab) {
   switch (tab) {
+    case "project":
+      return FolderCog;
     case "ai":
       return Zap;
     case "preferences":
@@ -116,6 +119,8 @@ export function getSettingsTabIcon(tab: SettingsTab) {
 
 export function getSettingsTabLabel(tab: SettingsTab) {
   switch (tab) {
+    case "project":
+      return t("project_settings.title");
     case "ai":
       return "AI Providers";
     case "ollama":
@@ -165,7 +170,8 @@ export function getSettingsTabLabel(tab: SettingsTab) {
   }
 }
 
-export function getSettingsTabDescription(tab: SettingsTab) {
+export function getSettingsTabDescription(tab: SettingsTab, projects = false) {
+  if (projects && tab === "preferences") return t("project_settings.preferences_desc");
   switch (tab) {
     case "ai":
       return "Connect OpenAI, Anthropic, local models and more";
@@ -232,6 +238,12 @@ export function getGlobalSettingsTabs(
   return tabs;
 }
 
+const PROJECT_SETTINGS_TABS: SettingsTab[] = ["project", "extensions", "import"];
+
+export function isProjectSettingsTab(tab: SettingsTab) {
+  return PROJECT_SETTINGS_TABS.includes(tab);
+}
+
 export const CLOUD_SETTINGS_TABS: SettingsTab[] = [
   "cloud-account",
   "usage",
@@ -278,24 +290,29 @@ export function getSettingsNavGroups(input: {
   developerMode: boolean;
   capabilities: Pick<PlatformCapabilities, "autoUpdate">;
   checkRestriction: DesktopAppRestrictionChecker;
+  projects?: boolean;
 }): SettingsNavGroups {
   const allowed = (tabs: SettingsTab[]) =>
     tabs.filter((tab) => isSettingsTabAllowed({ tab, checkRestriction: input.checkRestriction }));
+  const workspaceTabs = getWorkspaceSettingsTabs();
+  const globalTabs = getGlobalSettingsTabs(input.developerMode, input.capabilities, { desktop: isElectronRuntime() });
+  const sharedTabs = workspaceTabs.filter((tab) => !isProjectSettingsTab(tab));
   return {
     hub: allowed(["general"]),
-    workspace: allowed(getWorkspaceSettingsTabs()),
-    global: allowed(getGlobalSettingsTabs(input.developerMode, input.capabilities, { desktop: isElectronRuntime() })),
+    workspace: allowed(input.projects ? PROJECT_SETTINGS_TABS : workspaceTabs),
+    global: allowed(input.projects ? [...sharedTabs, ...globalTabs] : globalTabs),
     cloud: allowed([...CLOUD_SETTINGS_TABS, "devices"]),
   };
 }
 
-export function useSettingsNavGroups(developerMode: boolean): SettingsNavGroups {
+export function useSettingsNavGroups(developerMode: boolean, projects?: boolean): SettingsNavGroups {
   const platform = usePlatform();
   const checkRestriction = useCheckDesktopRestriction();
-  return getSettingsNavGroups({ developerMode, capabilities: platform.capabilities, checkRestriction });
+  return getSettingsNavGroups({ developerMode, capabilities: platform.capabilities, checkRestriction, projects });
 }
 
 type SettingsPageProps = {
+  projectName?: string;
   activeTab: SettingsTab;
   onSelectTab: (tab: SettingsTab) => void;
   developerMode: boolean;
@@ -311,7 +328,7 @@ type SettingsPageProps = {
   children: React.ReactNode;
 };
 
-type SettingsSidebarProps = Pick<SettingsPageProps, "activeTab" | "onSelectTab" | "developerMode"> & {
+type SettingsSidebarProps = Pick<SettingsPageProps, "projectName" | "activeTab" | "onSelectTab" | "developerMode"> & {
   history?: HistoryControls;
   onClose: () => void;
   selectedWorkspaceId: string;
@@ -330,7 +347,7 @@ function SettingsSidebarGroup(props: {
   if (props.tabs.length === 0) return null;
   return (
     <SidebarGroup>
-      <SidebarGroupLabel>{props.label}</SidebarGroupLabel>
+      <SidebarGroupLabel><span className="truncate">{props.label}</span></SidebarGroupLabel>
       <SidebarGroupContent>
         <SidebarMenu>
           {props.tabs.map((tab) => {
@@ -353,7 +370,9 @@ function SettingsSidebarGroup(props: {
 }
 
 export function SettingsSidebar(props: SettingsSidebarProps) {
-  const groups = useSettingsNavGroups(props.developerMode);
+  const { projectName } = props;
+  const projects = projectName !== undefined;
+  const groups = useSettingsNavGroups(props.developerMode, projects);
   const { open, isMobile } = useSidebar();
 
   return (
@@ -367,7 +386,7 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
               <span>{t("dashboard.back_to_app")}</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
-          <SidebarMenuItem>
+          {projects ? null : <SidebarMenuItem>
             <DropdownMenu>
               <DropdownMenuTrigger
                 render={
@@ -389,7 +408,7 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
                 ))}
               </DropdownMenuContent>
             </DropdownMenu>
-          </SidebarMenuItem>
+          </SidebarMenuItem>}
         </SidebarMenu>
       </SidebarHeader>
       <SidebarContent>
@@ -414,14 +433,14 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
           </SidebarGroup>
         ) : null}
 
-        <SettingsSidebarGroup
-          label={t("settings.group_workspace")}
+        {!projects || isProjectSettingsTab(props.activeTab) ? <SettingsSidebarGroup
+          label={projectName ?? t("settings.group_workspace")}
           tabs={groups.workspace}
           activeTab={props.activeTab}
           onSelectTab={props.onSelectTab}
-        />
+        /> : null}
         <SettingsSidebarGroup
-          label={t("settings.group_global")}
+          label={projects ? t("project_settings.app") : t("settings.group_global")}
           tabs={groups.global}
           activeTab={props.activeTab}
           onSelectTab={props.onSelectTab}
@@ -438,11 +457,11 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
   );
 }
 
-export function SettingsPageHeading({ activeTab }: Pick<SettingsPageProps, "activeTab">) {
+export function SettingsPageHeading({ activeTab, projectName }: Pick<SettingsPageProps, "activeTab" | "projectName">) {
   return (
     <SettingsPanelHeading>
-      <SettingsPanelTitle>{getSettingsTabLabel(activeTab)}</SettingsPanelTitle>
-      {activeTab !== "devices" ? <SettingsPanelDescription>{getSettingsTabDescription(activeTab)}</SettingsPanelDescription> : null}
+      <SettingsPanelTitle>{activeTab === "project" ? projectName : getSettingsTabLabel(activeTab)}</SettingsPanelTitle>
+      {activeTab !== "devices" && activeTab !== "project" ? <SettingsPanelDescription>{getSettingsTabDescription(activeTab, projectName !== undefined)}</SettingsPanelDescription> : null}
     </SettingsPanelHeading>
   );
 }
@@ -451,7 +470,7 @@ export function SettingsPage(props: SettingsPageProps) {
   return (
     <SettingsContent>
       {props.activeTab !== "extensions" && props.activeTab !== "ai" ? <SettingsPanel>
-        <SettingsPageHeading activeTab={props.activeTab} />
+        <SettingsPageHeading activeTab={props.activeTab} projectName={props.projectName} />
 
         {props.showUpdateToolbar && props.activeTab === "general" ? (
           <SettingsPanelToolbar>

@@ -369,6 +369,7 @@ import {
   mergeWorkspaceRouteSession,
   automationsRoute,
   dashboardRoute,
+  projectSettingsPath,
   workspaceExtensionsRoute,
   workspaceSessionRoute,
   workspaceSettingsRoute,
@@ -4816,6 +4817,12 @@ export function SessionRoute() {
         },
         onOpenRenameWorkspace: handleOpenRenameWorkspace,
         onRevealWorkspace: (id) => void handleRevealWorkspace(id),
+        onOpenProjectSettings: projects.active && !checkDesktopRestriction({ restriction: "allowControlSettings" }) ? (workspaceId, groupId) => {
+          navigate(workspaceSettingsRoute(workspaceId, projectSettingsPath(groupId)), { state: {
+            workspaceId: sidebarActiveWorkspaceId, sessionId: connectSessionId, groupId: groupId ?? null,
+            draftGroup: new URLSearchParams(location.search).get("draftGroup"),
+          } });
+        } : undefined,
         onRetryWorkspace: (workspaceId) => reloadWorkspaceSessions(workspaceId),
         onForgetWorkspace: (id) => void handleForgetWorkspace(id),
         onOpenCreateWorkspace: handleOpenCreateWorkspace,
