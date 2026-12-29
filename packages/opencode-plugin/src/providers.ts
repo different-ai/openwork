@@ -1,4 +1,3 @@
-import { catalogReasoning, catalogEffortVariants } from "../../types/src/model-variants.ts"
 import { DenAuthError, DenRequestError, denRequest, isRecord, type DenSession, type Fetch } from "./den.ts"
 import type { ModelCost, ModelInfo, ModelVariant, ProviderInfo } from "./opencode.ts"
 
@@ -208,16 +207,27 @@ function manualClaude(upstreamModelId: string | null): boolean {
  * the id; only explicit catalog metadata and configured variants produce choices.
  */
 export function reasoningVariants(pkg: string, config: JsonRecord, upstreamModelId: string | null): ModelVariant[] {
-  if (pkg === "@opencode/ai/providers/openai") {
-    return catalogEffortVariants(config, "openai-responses").map(({ id, effort }) => ({
-      id, settings: { reasoningEffort: effort, reasoningSummary: "auto", include: ["reasoning.encrypted_content"] },
-    }))
+  // This plugin also loads directly from a sparse Git checkout, without workspace packages.
+  const capabilities = isRecord(config.capabilities) ? config.capabilities : {}
+  const reasoning = isRecord(capabilities.reasoning) ? capabilities.reasoning : {}
+  const v2 = typeof reasoning.supported === "boolean"
+  if ((v2 ? reasoning.supported : config.reasoning) === false) return []
+  const options = Array.isArray(config.reasoning_options) ? config.reasoning_options : []
+  const values = v2 ? reasoning.effort : options.find(option => isRecord(option) && option.type === "effort")?.values
+  const efforts = new Map<string, string>()
+  const explicit = pkg === "@opencode/ai/providers/openai" && isRecord(config.variants) ? config.variants : {}
+  const isEffort = (value: unknown): value is string => typeof value === "string" && /^(none|minimal|low|medium|high|xhigh|max)$/.test(value)
+  if (Array.isArray(values)) for (const value of values) {
+    if (isEffort(value) && !Object.hasOwn(explicit, value)) efforts.set(value, value)
   }
-  const { efforts } = catalogReasoning(config)
-  if (!efforts.length) return []
+  for (const [id, settings] of Object.entries(explicit)) {
+    if (!isRecord(settings) || settings.disabled === true || !isEffort(settings.reasoningEffort)) continue
+    if (/^[a-z0-9_-]{1,40}$/.test(id) && !/^ow_(?:persist|behavior)_/.test(id)) efforts.set(id, settings.reasoningEffort)
+  }
   const spell = (settings: (effort: string) => Record<string, unknown>) =>
-    efforts.map((effort) => ({ id: effort, settings: settings(effort) }))
+    [...efforts].map(([id, effort]) => ({ id, settings: settings(effort) }))
   switch (pkg) {
+    case "@opencode/ai/providers/openai":
     case "@opencode/ai/providers/azure/responses":
     case "@opencode/ai/providers/xai":
       return spell((effort) => ({ reasoningEffort: effort, reasoningSummary: "auto", include: ["reasoning.encrypted_content"] }))
