@@ -107,6 +107,7 @@ const fixtures = {
   "aborted": [named("MessageAbortedError"), "status"],
   "provider-timeout": [named("TimeoutError"), "status"],
   "provider-incomplete": ["stream idle timeout", "status"],
+  "provider-payment-required": [apiError(402), "alert", "Change model"],
   "provider-unavailable": [apiError(503), "alert", "Change model"],
   "provider-access-denied": [apiError(403), "alert", "Change model"],
   "provider-credentials": [apiError(401, "api_key_expired"), "alert", "Connect"],
@@ -161,6 +162,22 @@ for (const [kind, fixture] of Object.entries(fixtures)) {
     expect(resumed).toEqual(resendOnly ? [] : [interruptedTaskRecoveryPrompt]);
   });
 }
+
+test("wrapped and native payment failures offer a model switch without exposing provider text", async () => {
+  const { mapV2SessionError } = await import("../src/app/lib/opencode-v2-adapter");
+  for (const error of [new Error("Provider request failed with HTTP 402: private detail"),
+    mapV2SessionError({ response: { status: 402 }, message: "private detail" })]) {
+    const display = presentOpencodeSessionError(error);
+    expect(display.kind).toBe("provider-payment-required");
+    expect(display.title).toBe("Your model provider requires payment");
+    const container = await render(transcript([createSessionErrorUIMessage("turn", display)]));
+    expect(container.textContent).toContain("billing");
+    expect(container.textContent).not.toContain("private detail");
+    expect(container.textContent).toContain("Change model");
+    expect(container.textContent).not.toContain("See usage");
+  }
+  expect(presentOpencodeSessionError({ status: 402, message: "Workspace subscription" }).kind).toBe("generic");
+});
 
 test("restored transcript errors can retry, but not while active, historical, or read-only", async () => {
   const legacy = createSessionErrorUIMessage("turn", { ...presentOpencodeSessionError(GATEWAY_USAGE_LIMIT_MESSAGE), recoveryPrompt: null });
