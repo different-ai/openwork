@@ -1,5 +1,7 @@
 # Module experiment acceptance map
 
+**ALPHA · Experimental.** [OpenWork extensions](README.md) are off by default. [Developer quickstart](../../../packages/docs/extensions/overview.mdx)
+
 The 60 cases below use the same numbering as the design catalog. Count each case once. The target is 42 new cases. This map distinguishes where each behavior runs and what the test exercises.
 
 | Group | Cases | Evidence boundary |

@@ -1,5 +1,7 @@
 # Import a server function from a reviewed app
 
+**ALPHA · Experimental.** [OpenWork extensions](README.md) are off by default. [Developer quickstart](../../../packages/docs/extensions/overview.mdx) · [Remote service protocol](REMOTE.md)
+
 [Run the handoff](#run-the-example) · [Client](../../../examples/modules/composition/handoff/client.tsx) · [Server](../../../examples/modules/composition/handoff/server.ts) · [Resource types](../../../packages/module-host/server.d.mts) · [Compose the UI](SOURCE.md)
 
 Use an ordinary named import. In the client entry, a function from the approved server entry becomes a typed asynchronous call. In the server entry, calling a sibling function stays local. The compiler leaves ordinary browser helpers alone too.

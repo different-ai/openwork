@@ -1,5 +1,7 @@
 # Extend the composer or launch an independent app
 
+**ALPHA · Experimental.** [OpenWork extensions](README.md) are off by default. [Developer quickstart](../../../packages/docs/extensions/overview.mdx)
+
 Use a reviewed [module manifest](README.md) to change an existing OpenWork surface. A separate service can implement operations for its own clients, with no native component required. The [Workbench](../../../examples/modules/workbench/README.md) shows both paths together. Module contributions in the product use the existing `openworkModules` flag.
 
 ## Own one React child

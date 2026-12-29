@@ -1,0 +1,70 @@
+---
+title: "Extension services and deployment (ALPHA)"
+sidebarTitle: "Services and deployment"
+description: "Choose a deployment, review access, and trace an authorized call from the native app to a local or remote service."
+---
+
+<Warning>
+**ALPHA.** This experimental path is off by default on Cloud and self-hosted installations. A connected installation requires an effective `openworkModules` grant. Use only trusted source. The browser page and local Node process cannot isolate hostile code.
+</Warning>
+
+## Choose a deployment
+
+| Path | What runs today | Who controls access |
+| --- | --- | --- |
+| Offline review | The CLI checks the project and builds a review. No app, server or inference starts. | A developer can inspect local files without a login. |
+| Signed-out development | The [local examples](/extensions/overview#run-without-an-account) run an explicitly approved release, a development app and a loopback service. | The developer chooses the release and test data. |
+| Connected preview | A local app, OpenCode v2, a Node worker and SQLite use a hosted CLI account. | The selected member needs feature access and model grants. Each chat tool needs its own grant. |
+| Operator-managed source | An operator pins the app build and binds the local OpenWork server to an approved operation service. A service can run on separate infrastructure. | The operator owns routing, authentication, storage, isolation and resource policy. The service must recheck the caller and record. |
+| Declarative organization modules | A separate manifest format describes supported slots and actions. Publishing changes the organization registry. | An authorized administrator publishes it. Members review the contributions. Hosted operations enforce the caller's rights. |
+
+The [typed source format](/extensions/build) and [declarative modules](https://github.com/different-ai/openwork/blob/dev/docs/features/openwork-modules/README.md#start-with-a-declarative-openworkjson) both use a file called `openwork.json`. They have different schemas. `openwork dev --account current` previews a local source deployment. It never publishes that deployment. Treat `publish` and `dev --sync` as organization writes for the separate declarative path.
+
+**Current limit.** The source build generates a client from an approved TypeScript entry. The runtime can discover permitted actions at a service the operator already bound. Generating clients from arbitrary remote descriptions, automatically registering language backends and deploying extensions to a managed worker are outside this alpha API.
+
+## Match resources to grants
+
+Import typed resources from `@openwork/module-host/server`. Request just the permissions you use. An operator supplies the implementation and may deny a call. Giving someone access to a resource never gives them the right to install a provider.
+
+| Server call | Permission | Responsibility |
+| --- | --- | --- |
+| `request()` | Active request | Propagate its ID, cancellation signal and deadline. |
+| `identity()` | `identity.read` | Read the verified actor, responsible member, organization and installation. |
+| `storage.get` and `storage.list` | `storage.read` | Read scoped JSON records with revisions. |
+| `storage.put` | `storage.write` | Use revision zero for a new key or pass the revision you read. |
+| `blobs.get` and `blobs.put` | `blobs.read` and `blobs.write` respectively | Read or save bounded binary data. |
+| `models.generate` | `models.generate` | Call the operator's text binding. Gateway requests use the member's model access, limits and metering. |
+
+The SDK gives a function typed calls. Deployment bindings choose the service implementations and keep credentials on the host. A service you operate independently needs its own access controls and metering. OpenWork cannot meter traffic that bypasses its Gateway.
+
+For the connected preview, records live in `~/.local/state/openwork/module-previews/<hash>/modules.sqlite`. The canonical deployment path, organization, user and membership select the installation. A new digest or tool grant keeps that data. A different path or membership selects another installation. The chat workspace and engine home are temporary.
+
+## Trace a remote call
+
+A person clicks a button that imports a server function. The generated client calls the authenticated local broker. The broker uses an operator-configured origin and grant. Choose HTTPS for a separate host. The reference Node listener binds to IPv4 loopback.
+
+1. The app requests `/modules/services/:digest`. The local broker checks the approved release and member scope.
+2. The broker calls `GET /v1/actions` with the service's bearer grant. The service returns the verified identity, expiry and allowed operations. The broker intersects those operations with the approved release.
+3. The broker calls `POST /v1/call` with a scoped request ID and the validated arguments. The service resolves the principal from the grant. Never accept a member ID supplied as an argument as proof of identity.
+
+For the [handoff example](https://github.com/different-ai/openwork/blob/dev/examples/modules/composition/handoff/server.ts), the service receives a body like this.
+
+```json
+{
+  "action": "rpc-handoff.count-words@1",
+  "input": { "text": "Ready for review" },
+  "request": "sample-lookup-01"
+}
+```
+
+It returns `{"words":3}` directly. Application code calls `await countWords("Ready for review")`. The build supplies the action name and schemas. See the [operator guide and full discovery response](https://github.com/different-ai/openwork/blob/dev/docs/features/openwork-modules/REMOTE.md) for binding fields, limits, errors and retries.
+
+## Check failures and recover
+
+- **The preview cannot start.** Verify the saved CLI profile, organization, effective member grant and a usable Gateway text model. Offline review remains available. Do not publish a module to fix a preview.
+- **The service disappears.** Loss of access or an unverifiable decision stops a connected preview. It checks protected operations and checks every ten seconds while idle. A network timeout can delay detection. Confirm access before restarting.
+- **A tool is missing.** Check the bare `@tool` tag, qualified grant, reviewed digest and both principals' rights. The connected agent can use approved identity and record reads. Its delegated credential cannot write records, read blobs or call inference.
+- **A request failed after dispatch.** Reuse the original request ID and arguments for a retry. Reconcile uncertain upstream effects first. Cancellation cannot recall a completed external write, a prompt already sent or earlier chat history.
+- **A UI change breaks the app.** Open the app with `?openwork-ui=native` to recover the native view. Withdraw the release or grant if service access should also stop. Restoring a control leaves saved data intact.
+
+Review the [connected preview limits](https://github.com/different-ai/openwork/blob/dev/docs/features/openwork-modules/DEV.md) before using real data. Even an inventory request can have account effects on older servers. A live inference call can issue or renew a member Gateway credential.

@@ -1,0 +1,87 @@
+---
+title: "OpenWork extensions (ALPHA)"
+sidebarTitle: "Start here"
+description: "Review an extension from source, check access and try it in a local OpenWork workspace."
+---
+
+<Warning>
+**ALPHA.** Extensions are experimental. APIs, commands and file formats can change. The `openworkModules` feature is **off by default** on Cloud and self-hosted installations. Only run code you trust with access to your app and computer.
+</Warning>
+
+An extension can add a page, change one button or let chat read a saved note. For example, two teams can use different layouts and share a service. Switching layouts never grants access to a record.
+
+This guide uses **reviewed source extensions**. You write React and TypeScript. OpenWork builds a review, generates calls to your server functions and shows which extension owns each public UI change. The codebase and some commands use the name *modules*.
+
+## Check access first
+
+| What you want to do | What you need |
+| --- | --- |
+| Compile and inspect a local project | A source checkout with dependencies. Offline review needs no login, feature grant or model. |
+| Run a fully local example | Trusted source, approval of its exact digest and the local development launcher. Use synthetic records. |
+| Preview with your current account | A supported hosted CLI login, an active membership with effective `openworkModules` access, a usable Gateway text model and approval of the build. |
+| Make a function available to chat | All connected preview requirements, a reviewed `@tool` export, an explicit grant by name and an authorized agent. |
+
+Ask your OpenWork administrator to confirm **your membership in the intended organization** is approved for the alpha. An operator can use the existing organization or member override for a test group. A digest only identifies the code you reviewed. It cannot enable a flag or give you a model. If access is missing or cannot be verified, use the offline review below.
+
+## Review a working example
+
+Use a checkout of [OpenWork](https://github.com/different-ai/openwork/tree/dev). Use Node.js 24.24 or later in the 24.x series, pnpm 11.4.0 and Bun 1.3.10. These commands run the CLI from that checkout. A previously installed CLI may lack the source preview.
+
+```sh
+git clone --branch dev --single-branch https://github.com/different-ai/openwork.git
+cd openwork
+pnpm install --frozen-lockfile
+node packages/cli/bin/openwork.mjs dev examples/modules/composition/handoff.json \
+  --account current --once --json
+```
+
+Find the **Office** and **Field Sales** apps, the Handoff client, the named server functions, requested permissions and digest in the result. Check [the source](https://github.com/different-ai/openwork/tree/dev/examples/modules/composition/handoff), including its dependencies. Check which functions are eligible as tools and which, if any, you granted.
+
+With `--once` or `--dry-run`, the command stops after review. It skips account lookup, inference, activation and publishing. The initial dependency installation may need a network connection.
+
+## Run without an account
+
+The checkout includes a [local launcher](https://github.com/different-ai/openwork/tree/dev/examples/modules/composition#start-a-local-release). This example uses a local model fixture. No Gateway key is needed. Use OpenCode v2 from the desktop sidecar or set `OPENWORK_OPENCODE_BIN` to your local executable.
+
+```sh
+source_cli=packages/module-host/source/cli.mjs
+example=examples/modules/composition
+node "$source_cli" review "$example/functions.json"
+```
+
+Read that review. These files differ from the connected example, so use this review's digest. From the same shell, enter the value you checked.
+
+```sh
+printf 'Approved digest > '
+read -r digest
+release="$(mktemp -d)/release"
+node "$source_cli" build "$example/functions.json" --approve "$digest" --out "$release"
+node "$example/start.mjs" "$release" --approve "$digest" --demo-model
+```
+
+Open the printed loopback URL in a fresh browser profile. In **Office**, open **Shift handoff** and save a test note. Switch to **Field Sales** and reopen the note. The launcher uses temporary data by default. Stop it with Ctrl+C.
+
+## Run a connected preview
+
+<Warning>
+**Live usage can cost money.** Chat, automatic titles and the extension can send content to a granted model. Start with synthetic data. Use offline review if you need zero account effects.
+</Warning>
+
+Use a [saved CLI login](/cloud/cli). Check the selected account and organization. Unset `OPENWORK_API_KEY` and `OPENWORK_API_TOKEN` overrides. The connected preview currently accepts hosted OpenWork profiles only. Self-hosted operators can use [reviewed deployments and service bindings](/extensions/services).
+
+```sh
+node packages/cli/bin/openwork.mjs auth whoami
+node packages/cli/bin/openwork.mjs org list
+node packages/cli/bin/openwork.mjs dev examples/modules/composition/handoff.json \
+  --account current
+```
+
+Approve the exact digest in the terminal. In the local app, save a synthetic handoff, then choose **Summarize**. In a chat, use the composer model picker under **OpenWork Gateway**. A server model selected with `--model provider/model` is independent of the chat selection. Both use your existing model grants.
+
+Save open work before accepting a change. The watcher asks you to enter `approve <digest>` for each new build. Declining or failing to compile keeps the last approved build. Stop with Ctrl+C. Restart to renew the one-hour grant, change accounts or refresh the model list.
+
+## Choose your next step
+
+- [Build a typed extension](/extensions/build) with a scoped page, one public UI edit and a read-only chat tool.
+- [Connect a service](/extensions/services) and learn which operations can run on another host.
+- [Inspect and restore one control](https://github.com/different-ai/openwork/blob/dev/docs/features/openwork-modules/SOURCE.md#resolution-and-inspection) without undoing unrelated changes.

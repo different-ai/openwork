@@ -785,9 +785,11 @@ The file format, areas and rules are described in
 
 ## OpenWork modules
 
+**ALPHA · Experimental.** Extensions are off by default on Cloud and self-hosted deployments. A connected preview requires the hosted profile's effective `openworkModules` grant. See [setup and offline review](../docs/extensions/overview.mdx).
+
 From a workspace checkout, run `node packages/cli/bin/openwork.mjs dev ./my-app --account current --once` for an offline review of a typed deployment. Omit `--once` to approve the digest and start the local app. Extension inference and the native chat picker use the current CLI member's granted Gateway models. Real requests can incur charges. Use `--grant-tools notes.search,notes.get` to give native chat read-only access through specifically approved `@tool` exports. The default grants none. Read the [account preview guide](../../docs/features/openwork-modules/DEV.md) for storage, model selection, permissions, optional dictation and reload behavior.
 
-Start with an `openwork.json` module directory. `dev` watches for changes; `--once` validates a single revision. A client-only preview asks for review in the local OpenWork window. A sync writes to the selected organization. Choose one of `--preview` and `--sync`.
+For the separate declarative format, start with an `openwork.json` module directory. `dev` watches for changes. `--once` validates a single revision. A client-only preview asks for review in the local OpenWork window. A sync writes to the selected organization. Choose one of `--preview` and `--sync`.
 
 ```sh
 openwork dev ./my-module --once --json
