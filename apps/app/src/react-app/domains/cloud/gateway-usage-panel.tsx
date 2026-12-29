@@ -24,12 +24,13 @@ import { UsageLimitCard, UsageLimitLocked, UsageLimitRetry, useUsageLimitViewer 
 import { useOpenOrganizationPage } from "@/react-app/infra/organization-navigation";
 import { openAlternativeModelPicker } from "@/app/lib/inference-access";
 import { usePlatform } from "@/react-app/kernel/platform";
+import { currentLocale } from "@/i18n";
 
 export const GATEWAY_USAGE_SETTINGS_PATH = "/settings/usage";
 
 export function GatewayResetTime({ value, midSentence = false }: { value: string; midSentence?: boolean }) {
   const text = formatGatewayReset(value, Date.now());
-  return <time dateTime={value} title={new Date(value).toLocaleString()}>{midSentence ? `r${text.slice(1)}` : text}</time>;
+  return <time dateTime={value} title={new Date(value).toLocaleString(currentLocale())}>{midSentence ? `r${text.slice(1)}` : text}</time>;
 }
 
 function exhausted(bucket: GatewayUsageBucket) {
@@ -261,13 +262,13 @@ function RequestRow({ bucket, providerName, asking, onAsk, onCancel, onSubmit, p
 function TechnicalDetails({ status }: { status: GatewayUsageStatus }) {
   const { coverage } = status;
   const rows: [string, ReactNode][] = [];
-  if (coverage.trackingStartedAt) rows.push(["Counting since", new Date(coverage.trackingStartedAt).toLocaleString()]);
+  if (coverage.trackingStartedAt) rows.push(["Counting since", new Date(coverage.trackingStartedAt).toLocaleString(currentLocale())]);
   if (coverage.historicalCoverage === "unknown" || coverage.historicalUnknownReason != null) rows.push(["Spend before that", "Not counted"]);
   if (coverage.unpricedRequests > 0) rows.push(["Requests without a price yet", String(coverage.unpricedRequests)]);
   if ((coverage.incompleteRequests ?? 0) > 0) rows.push(["Requests still being counted", String(coverage.incompleteRequests)]);
   if (typeof coverage.pendingRequests === "number" && coverage.pendingRequests > 0) rows.push(["Waiting to be counted", String(coverage.pendingRequests)]);
   rows.push(["Chats still running", "Added when they finish"]);
-  if (coverage.lastSettlementAt) rows.push(["Last updated", new Date(coverage.lastSettlementAt).toLocaleString()]);
+  if (coverage.lastSettlementAt) rows.push(["Last updated", new Date(coverage.lastSettlementAt).toLocaleString(currentLocale())]);
   return (
     <details className="group text-xs" data-testid="gateway-usage-technical-details">
       <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 text-muted-foreground [&::-webkit-details-marker]:hidden">

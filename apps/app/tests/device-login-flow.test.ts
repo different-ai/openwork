@@ -98,14 +98,14 @@ describe("desktop-owned device sign-in", () => {
 
   test("flag off fails closed without requesting a device code", async () => {
     const h = harness({ enabled: false });
-    expect(await h.flow.start()).toEqual({ state: "unsupported", message: DEVICE_LOGIN_UNSUPPORTED });
+    expect(await h.flow.start()).toEqual({ state: "unsupported", message: DEVICE_LOGIN_UNSUPPORTED() });
     expect(h.requests).toHaveLength(0);
     expect(h.flow.status().state).toBe("unsupported");
   });
 
   test("old Den does not fall back to another client ID or echo its error", async () => {
     const h = harness({ start: Response.json({ error: "invalid_client", message: "private-device-code" }, { status: 400 }) });
-    expect(await h.flow.start()).toEqual({ state: "unsupported", message: DEVICE_LOGIN_UNSUPPORTED });
+    expect(await h.flow.start()).toEqual({ state: "unsupported", message: DEVICE_LOGIN_UNSUPPORTED() });
     expect(h.requests).toHaveLength(1);
     expect(h.requests[0]?.body).toEqual({ client_id: DESKTOP_DEVICE_CLIENT_ID });
   });
@@ -185,13 +185,13 @@ describe("desktop-owned device sign-in", () => {
     const h = harness({ responses: [Response.json(payload, { status: 403 })] });
     await h.flow.start();
     await h.tick();
-    expect(h.flow.status()).toEqual({ state: "unsupported", message: DEVICE_LOGIN_UNSUPPORTED });
+    expect(h.flow.status()).toEqual({ state: "unsupported", message: DEVICE_LOGIN_UNSUPPORTED() });
     expect(h.enroll).not.toHaveBeenCalled();
   });
 
   test("disabled during code issuance returns only the fixed unsupported message", async () => {
     const h = harness({ start: Response.json({ error: "access_denied", error_description: "Device sign-in is not available on this server. Use the sign-in link instead." }, { status: 403 }) });
-    expect(await h.flow.start()).toEqual({ state: "unsupported", message: DEVICE_LOGIN_UNSUPPORTED });
+    expect(await h.flow.start()).toEqual({ state: "unsupported", message: DEVICE_LOGIN_UNSUPPORTED() });
     expect(h.requests).toHaveLength(1);
   });
 

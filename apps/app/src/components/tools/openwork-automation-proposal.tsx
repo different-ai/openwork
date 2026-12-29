@@ -206,19 +206,19 @@ export function OpenWorkAutomationProposalTool({ part }: { part: DynamicToolUIPa
       : null
 
   if (!proposal || !automationCards) {
-    return <Tool toolPart={part} title="Proposed an Automation" />
+    return <Tool toolPart={part} title={t("chat.proposed_an_automation")} />
   }
 
   const pinnedWorkspaceId = workspaceContext?.workspaceId?.trim() || null
 
   const blocker = !automationsEnabled
-    ? "Automations are disabled for this deployment."
+    ? t("chat.automations_are_disabled_for_this_deployment")
     : !signedIn
-      ? "Sign in to OpenWork Cloud to create this Automation."
+      ? t("chat.sign_in_to_openwork_cloud_to_create")
       : modelLookupFailed && !usesCloudDefault
-        ? "Model availability could not be checked. Try again before creating this Automation."
+        ? t("chat.model_availability_could_not_be_checked_try")
         : proposal.schedule.kind === "calendar" && placement !== "cloud"
-          ? "Automations that run around meetings run in OpenWork Cloud, which isn't available for your account yet."
+          ? t("chat.automations_that_run_around_meetings_run_in")
           : null
 
   const create = async () => {
@@ -248,9 +248,9 @@ export function OpenWorkAutomationProposalTool({ part }: { part: DynamicToolUIPa
       setReviewScope((current) => current === scope ? null : current)
       setCreatedHere({ scope, id })
       featureAnalytics.automationCreated(placement)
-      toast.success("Automation created and active")
+      toast.success(t("common.automation_created_and_active"))
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not create the Automation")
+      toast.error(error instanceof Error ? error.message : t("chat.could_not_create_the_automation"))
     } finally {
       creating.current = false
       setBusy(false)
@@ -259,9 +259,9 @@ export function OpenWorkAutomationProposalTool({ part }: { part: DynamicToolUIPa
 
   const openCreated = () => navigate(`${automationsRoute()}?${new URLSearchParams({ automation: created ?? "" })}`)
   const createDisabled = busy || targetsQuery.isLoading || blocker !== null || !resolved || resolved.resolution === "unavailable"
-  const placementLabel = (choice: AutomationCanUse) => choice === "computer" ? "This computer" : choice === "cloud-computer" ? "Your cloud computer" : "Cloud (connected accounts only)"
+  const placementLabel = (choice: AutomationCanUse) => choice === "computer" ? t("composer.computer_type_this_computer") : choice === "cloud-computer" ? t("chat.your_cloud_computer") : t("chat.cloud_connected_accounts_only")
   const placementPicker = !created && canUseChoices.length > 1 ? (
-    <div className="flex flex-wrap items-center gap-2" role="radiogroup" aria-label="Where it runs" data-automation-placement-choice={placement} data-automation-can-use={canUse ?? undefined}>
+    <div className="flex flex-wrap items-center gap-2" role="radiogroup" aria-label={t("chat.where_it_runs")} data-automation-placement-choice={placement} data-automation-can-use={canUse ?? undefined}>
       {canUseChoices.map((choice) => (
         <Button key={choice} type="button" size="sm" variant={canUse === choice ? "secondary" : "ghost"}
           role="radio" aria-checked={canUse === choice} disabled={busy || readOnly || (choice === "computer" && proposal.schedule.kind === "calendar")}
@@ -271,11 +271,11 @@ export function OpenWorkAutomationProposalTool({ part }: { part: DynamicToolUIPa
       ))}
     </div>
   ) : null
-  const reason = blocker ?? (resolved?.resolution === "unavailable" ? "This model can't run Automations. Ask for a different model before turning this on." : null)
-  const where = targetsQuery.isLoading ? "Checking where this can run…" : canUse === "accounts"
-    ? "In the cloud, using only your connected accounts."
-    : placement === "cloud" ? "On your cloud computer, even when this computer is off."
-      : "On this computer. OpenWork needs to be open and connected at the scheduled time."
+  const reason = blocker ?? (resolved?.resolution === "unavailable" ? t("chat.this_model_cant_run_automations_ask_for") : null)
+  const where = targetsQuery.isLoading ? t("chat.checking_where_this_can_run") : canUse === "accounts"
+    ? t("chat.in_the_cloud_using_only_your_connected")
+    : placement === "cloud" ? t("chat.on_your_cloud_computer_even_when_this")
+      : t("chat.on_this_computer_openwork_needs_to_be")
 
   const revision = createdDetailQuery.data?.revision
   const scheduledChoice = !revision ? null
@@ -311,8 +311,8 @@ export function OpenWorkAutomationProposalTool({ part }: { part: DynamicToolUIPa
           details={placementPicker || modelLabel || workspaceId ? (
             <>
               {placementPicker}
-              {modelLabel ? <p>Model: {modelLabel}</p> : null}
-              {workspaceId ? <p data-automation-pinned-workspace={workspaceId}>Uses this workspace</p> : null}
+              {modelLabel ? <p>{t("chat.model", { model_label: modelLabel })}</p> : null}
+              {workspaceId ? <p data-automation-pinned-workspace={workspaceId}>{t("chat.uses_this_workspace")}</p> : null}
             </>
           ) : null}
           blockedReason={blockedReason}

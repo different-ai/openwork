@@ -6,6 +6,7 @@ import { connectionFromChatToolPart } from "@/components/tools/error-attribution
 import { parseRecord } from "./capability-call"
 import { codeModeToolCalls } from "./code-mode-tools"
 import { isToolPartInFlight } from "./tool-activity"
+import { t } from "@/i18n"
 
 export type SkillRecipient = {
   kind: "person" | "team" | "organization"
@@ -253,27 +254,27 @@ export function collectCreatedSkills(messages: readonly UIMessage[], options: { 
 }
 
 export function shortRecipientName(recipient: SkillRecipient): string | null {
-  if (recipient.kind === "organization") return "your organization"
+  if (recipient.kind === "organization") return t("common.your_organization_2")
   if (!recipient.name) return null
   return recipient.kind === "person" ? recipient.name.split(/\s+/)[0] ?? recipient.name : recipient.name
 }
 
 function recipientLabel(recipient: SkillRecipient): string {
-  if (recipient.kind === "organization") return "your organization"
-  return recipient.name ?? (recipient.kind === "team" ? "a team" : "1 person")
+  if (recipient.kind === "organization") return t("common.your_organization_2")
+  return recipient.name ?? (recipient.kind === "team" ? t("app.a_team") : t("app.1_person"))
 }
 
 function recipientsLabel(recipients: SkillRecipient[]): string {
   const [first, second] = recipients
-  if (!first) return "Only you"
+  if (!first) return t("app.only_you")
   if (!second) return recipientLabel(first)
-  if (recipients.length === 2) return `${recipientLabel(first)} and ${recipientLabel(second)}`
-  return `${recipientLabel(first)} and ${recipients.length - 1} others`
+  if (recipients.length === 2) return t("app.and", { recipient_label: recipientLabel(first), recipient_label_b: recipientLabel(second) })
+  return t("app.and_others_2", { recipient_label: recipientLabel(first), total: recipients.length - 1 })
 }
 
 function confirmedLabel(access: ConfirmedSkillAccess): string | null {
-  if (access.kind === "private") return "Only you"
-  if (access.kind === "shared") return `Shared with ${recipientsLabel(access.recipients)}`
+  if (access.kind === "private") return t("app.only_you")
+  if (access.kind === "shared") return t("app.shared_with", { recipients_label: recipientsLabel(access.recipients) })
   return null
 }
 
@@ -281,12 +282,12 @@ export function createdSkillAccessLabel(card: Extract<CreatedSkillCard, { kind: 
   const confirmed = confirmedLabel(card.access)
   if (card.pending?.state === "running") {
     const short = shortRecipientName(card.pending.recipient)
-    return short ? `Sharing with ${short}…` : "Sharing…"
+    return short ? t("app.sharing_with", { short }) : t("common.sharing")
   }
   if (card.pending?.state === "unverified") {
-    return confirmed ? `Last confirmed: ${confirmed.charAt(0).toLowerCase()}${confirmed.slice(1)}` : "Sharing unconfirmed"
+    return confirmed ? t("app.last_confirmed", { char_at: confirmed.charAt(0).toLowerCase(), confirmed: confirmed.slice(1) }) : t("app.sharing_unconfirmed")
   }
-  return confirmed ?? (card.mode === "updated" ? "New version saved" : "Only you")
+  return confirmed ?? (card.mode === "updated" ? t("app.new_version_saved") : t("app.only_you"))
 }
 
 export function savedSkillSentence(call: DynamicToolUIPart): { present: string; past: string; failure: string } | null {
@@ -297,16 +298,16 @@ export function savedSkillSentence(call: DynamicToolUIPart): { present: string; 
   const frontmatter = text(input?.skillMarkdown) ? /^---\r?\n[\s\S]*?^name:\s*(.+)$/m.exec(String(input?.skillMarkdown))?.[1]?.trim() : null
   const asked = text(input?.pluginName) ?? frontmatter ?? null
   const name = payload?.name ?? asked
-  const target = name ? `the ${name} skill` : "a skill"
+  const target = name ? t("app.the_skill", { name }) : t("app.a_skill")
   return updating
-    ? { present: `Updating ${target}`, past: payload ? `Updated ${target}` : "Saved a skill version", failure: `Couldn't update ${target}` }
-    : { present: `Creating ${target}`, past: payload ? `Created ${target}` : "Created a skill", failure: `Couldn't create ${target}` }
+    ? { present: t("app.updating", { target }), past: payload ? t("app.updated_2", { target }) : t("app.saved_a_skill_version"), failure: t("app.couldnt_update", { target }) }
+    : { present: t("app.creating_2", { target }), past: payload ? t("app.created_2", { target }) : t("app.created_a_skill"), failure: t("app.couldnt_create", { target }) }
 }
 
 export function skillShareSentence(label: SkillShareLabel | null): { present: string; past: string; failure: string } {
-  const skill = label?.skillName ?? "the skill"
-  const to = label?.recipientName ? ` with ${label.recipientName}` : ""
-  return { present: `Sharing ${skill}${to}…`, past: `Shared ${skill}${to}`, failure: `Couldn't share ${skill}` }
+  const skill = label?.skillName ?? t("app.the_skill_2")
+  const to = label?.recipientName ? ` ${t("app.with", { recipient_name: label.recipientName })}` : ""
+  return { present: t("app.sharing", { skill, to }), past: t("app.shared", { skill, to }), failure: t("app.couldnt_share", { skill }) }
 }
 
 export function isOpenWorkSkillCall(call: DynamicToolUIPart): boolean {

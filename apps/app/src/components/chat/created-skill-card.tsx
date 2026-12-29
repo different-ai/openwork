@@ -11,6 +11,7 @@ import {
   type CreatedSkillCard as CreatedSkillCardModel,
   type CreatedSkillsModel,
 } from "@/lib/created-skill"
+import { t } from "@/i18n"
 
 export type CreatedSkillsContextValue = CreatedSkillsModel & {
   onOpenSkill?: (detailId: string) => void
@@ -58,8 +59,8 @@ export function CreatedSkillCard({ card }: { card: CreatedSkillCardModel }) {
           <Skeleton className="h-3 w-28 rounded-sm bg-slate-4" />
           <Skeleton className="h-2 w-44 rounded-sm bg-slate-4" />
         </div>
-        <span className="sr-only">Loading the saved skill</span>
-        <Button type="button" variant="outline" size="sm" className={OPEN_CLASS} disabled>Open</Button>
+        <span className="sr-only">{t("chat.loading_the_saved_skill")}</span>
+        <Button type="button" variant="outline" size="sm" className={OPEN_CLASS} disabled>{t("den.open")}</Button>
       </div>
     )
   }
@@ -84,10 +85,10 @@ export function CreatedSkillCard({ card }: { card: CreatedSkillCardModel }) {
               variant="outline"
               size="sm"
               className={OPEN_CLASS}
-              aria-label={`Share ${card.name}`}
+              aria-label={t("common.share", { name: card.name })}
               onClick={() => sharing.onShareSkill(card, () => onCheckSharing(card.pluginId))}
             >
-              Share
+              {t("extensions.add_plugin_share")}
             </Button>
           ) : null}
           {onOpenSkill ? (
@@ -96,10 +97,10 @@ export function CreatedSkillCard({ card }: { card: CreatedSkillCardModel }) {
               variant="outline"
               size="sm"
               className={OPEN_CLASS}
-              aria-label={`Open ${card.name} in Library`}
+              aria-label={t("chat.open_in_library", { name: card.name })}
               onClick={() => onOpenSkill(createdSkillLibraryDetailId(card))}
             >
-              Open
+              {t("den.open")}
             </Button>
           ) : null}
         </div>
@@ -117,7 +118,7 @@ export function CreatedSkillCard({ card }: { card: CreatedSkillCardModel }) {
             void onCheckSharing(card.pluginId).finally(() => setChecking(false))
           }}
         >
-          {checking ? "Checking…" : "Check status"}
+          {checking ? t("extensions.mcp_check_pending") : t("common.check_status")}
         </Button>
       ) : null}
     </div>

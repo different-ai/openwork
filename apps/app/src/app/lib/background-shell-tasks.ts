@@ -1,3 +1,4 @@
+import { t } from "@/i18n";
 export const SHELL_CREATED_EVENT = "shell.created";
 export const SHELL_EXITED_EVENT = "shell.exited";
 export const SHELL_DELETED_EVENT = "shell.deleted";
@@ -106,14 +107,14 @@ export function readBackgroundShellNotice(value: unknown): BackgroundShellNotice
 }
 
 export function backgroundShellNoticeLabel(notice: Pick<BackgroundShellNotice, "outcome" | "exit">): string {
-  if (notice.outcome === "timed-out") return "Background task timed out";
-  if (notice.outcome === "stopped") return "Background task stopped";
-  if (notice.outcome === "failed") return notice.exit === null ? "Background task failed" : `Background task failed · exit ${notice.exit}`;
-  return "Background task finished";
+  if (notice.outcome === "timed-out") return t("app.background_task_timed_out");
+  if (notice.outcome === "stopped") return t("app.background_task_stopped");
+  if (notice.outcome === "failed") return notice.exit === null ? t("app.background_task_failed") : t("app.background_task_failed_exit", { exit: notice.exit });
+  return t("app.background_task_finished");
 }
 
 export function runningBackgroundTasksLabel(count: number): string {
-  return `${count} running background ${count === 1 ? "task" : "tasks"}`;
+  return t("app.running_background_tasks", { count: count });
 }
 
 export const SESSION_JOB_UPDATED = "experimental.job.updated";
@@ -148,7 +149,7 @@ function readRunningJob(value: Record<string, unknown>): RunningJob | null {
       return typeof value.childSessionID === "string" && typeof value.agent === "string" && typeof value.description === "string"
         ? { ...base, kind: value.kind, childSessionId: value.childSessionID, agent: value.agent, label: value.description } : null;
     case "codemode":
-      return { ...base, kind: value.kind, label: title || "Code Mode script" };
+      return { ...base, kind: value.kind, label: title || t("app.code_mode_script") };
     case "image":
     case "video":
       return { ...base, kind: value.kind, label: title || (typeof value.path === "string" ? value.path : value.kind) };

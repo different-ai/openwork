@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { OpenworkMcpAppResource, OpenworkServerClient } from "@/app/lib/openwork-server";
+import { t } from "@/i18n";
 
 const NO_APP: OpenworkMcpAppResource = {
   serverName: "", toolName: "", resourceUri: "", html: "", prefersBorder: false,
@@ -31,5 +32,5 @@ export function McpAppWarmSandbox({ client }: { client: OpenworkServerClient }) 
       iframe.removeAttribute("src");
     };
   }, [client]);
-  return <iframe ref={frame} title="App sandbox" hidden tabIndex={-1} aria-hidden="true" sandbox="allow-scripts" referrerPolicy="no-referrer" data-mcp-app-warm-sandbox />;
+  return <iframe ref={frame} title={t("chat.app_sandbox")} hidden tabIndex={-1} aria-hidden="true" sandbox="allow-scripts" referrerPolicy="no-referrer" data-mcp-app-warm-sandbox />;
 }

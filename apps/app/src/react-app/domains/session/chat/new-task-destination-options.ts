@@ -1,4 +1,5 @@
 import type { NewSessionDestination } from "./new-session-destination";
+import { t } from "@/i18n";
 
 type Named = { id: string; label: string };
 
@@ -12,7 +13,7 @@ export type DestinationOption = {
   disabled: boolean;
 };
 
-export const UNAVAILABLE_GROUP_LABEL = "Unavailable group";
+export const UNAVAILABLE_GROUP_LABEL = () => t("session.unavailable_group");
 
 export function destinationWorkspaces(destination: NewSessionDestination, workspaces: readonly Named[]): Named[] {
   return workspaces.filter((workspace) => !destination.parent || workspace.id === destination.parent.workspaceId);
@@ -23,10 +24,10 @@ export function destinationLabel(
   workspaces: readonly Named[],
   groupsByWorkspace: Readonly<Record<string, readonly Named[]>>,
 ): string {
-  const workspace = workspaces.find((candidate) => candidate.id === destination.workspaceId)?.label ?? "Workspace";
+  const workspace = workspaces.find((candidate) => candidate.id === destination.workspaceId)?.label ?? t("session.workspace_fallback");
   if (!destination.groupId) return workspace;
   const group = groupsByWorkspace[destination.workspaceId]?.find((candidate) => candidate.id === destination.groupId)?.label;
-  return `${workspace} / ${group ?? UNAVAILABLE_GROUP_LABEL}`;
+  return `${workspace} / ${group ?? UNAVAILABLE_GROUP_LABEL()}`;
 }
 
 export function buildDestinationOptions(input: {

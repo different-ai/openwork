@@ -25,6 +25,7 @@ import {
 } from "../surface/composer/composer-pills";
 import { unknownCommandNoteParts } from "./unknown-command";
 import { decodeComposerMentionValue } from "../surface/composer/mention-encoding";
+import { t } from "@/i18n";
 
 function pastedTextPart(text: string): TextPartInput {
   return { type: "text", text, metadata: { openworkPastedText: true } };
@@ -85,7 +86,7 @@ export async function draftToParts(
     }
   } else if (draft.attachments.length > 0) {
     if (!workspace) {
-      throw new Error("Workspace endpoint is unavailable; attachments could not be copied for tool access.");
+      throw new Error(t("session.workspace_endpoint_is_unavailable_attachments"));
     }
     const uploaded = await composerAttachmentsToWorkspaceFileParts({
       attachments: draft.attachments,

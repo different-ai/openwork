@@ -3,14 +3,15 @@ import type { ComputerCrewMember } from "@openwork/types/desktop-ipc"
 
 import { desktopBridge } from "@/app/lib/desktop"
 import { Button } from "@/components/ui/button"
+import { t } from "@/i18n"
 
 const POLL_MS = 1_500
 
 const STATES: Record<ComputerCrewMember["state"], string> = {
-  working: "Working",
-  waiting: "Waiting for its turn",
-  paused: "Paused for you",
-  done: "Done",
+  get working() { return t("session.subagent_tracker_working_prefix"); },
+  get waiting() { return t("chat.waiting_for_its_turn"); },
+  get paused() { return t("chat.paused_for_you"); },
+  get done() { return t("mcp.auth.done"); },
 }
 
 export function useComputerCrew(sessionId: string, enabled: boolean): ComputerCrewMember[] {
@@ -36,9 +37,9 @@ export function useComputerCrew(sessionId: string, enabled: boolean): ComputerCr
 export function ComputerCrew({ members, onOpen }: { members: readonly ComputerCrewMember[]; onOpen: (member: ComputerCrewMember) => void }) {
   if (!members.length) return null
   return (
-    <ul data-computer-crew="" aria-label="Agents using the computer" className="space-y-1 border-t border-border px-1 py-1">
+    <ul data-computer-crew="" aria-label={t("chat.agents_using_the_computer")} className="space-y-1 border-t border-border px-1 py-1">
       {members.map(member => <li key={member.sessionId}>
-        <Button variant="ghost" data-computer-crew-member={member.state} aria-label={`Watch ${member.name} live`}
+        <Button variant="ghost" data-computer-crew-member={member.state} aria-label={t("chat.watch_live", { name: member.name })}
           className="h-auto w-full min-w-0 justify-start gap-3 px-2 py-1.5 text-left" onClick={() => onOpen(member)}>
           <span aria-hidden="true" className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: member.color }} />
           <span className="min-w-0 flex-1">
@@ -57,8 +58,8 @@ export function ComputerCrew({ members, onOpen }: { members: readonly ComputerCr
 export function ComputerCrewCard({ members, onOpen }: { members: readonly ComputerCrewMember[]; onOpen: (member: ComputerCrewMember) => void }) {
   if (!members.length) return null
   return (
-    <div data-computer-crew-card="" role="group" aria-label="Agents using the computer" className="w-full min-w-0 overflow-hidden rounded-xl border border-border bg-background">
-      <p className="px-3 pt-3 pb-2 text-sm font-medium">{members.some(member => member.state !== "done") ? "Agents using computer" : "Agents used computer"}</p>
+    <div data-computer-crew-card="" role="group" aria-label={t("chat.agents_using_the_computer")} className="w-full min-w-0 overflow-hidden rounded-xl border border-border bg-background">
+      <p className="px-3 pt-3 pb-2 text-sm font-medium">{members.some(member => member.state !== "done") ? t("chat.agents_using_computer") : t("chat.agents_used_computer")}</p>
       <ComputerCrew members={members} onOpen={onOpen} />
     </div>
   )

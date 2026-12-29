@@ -11,6 +11,7 @@ export type PanelTabType = "artifact" | "browser" | "app" | "mcp-app" | "remote-
 
 export type { BrowserPanelTab } from "../../../../app/lib/desktop-types";
 import type { BrowserPanelTab } from "../../../../app/lib/desktop-types";
+import { t } from "@/i18n";
 
 export type ArtifactPanelTab = {
   id: string;
@@ -212,7 +213,7 @@ function mergePersistedSessions(
       .map(({ id }): PanelTab => ({
         id,
         type: "browser",
-        label: "New tab",
+        label: t("session.new_tab"),
         url: "",
         favicon: null,
         status: "ready",

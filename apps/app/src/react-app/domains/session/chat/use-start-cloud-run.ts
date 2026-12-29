@@ -12,6 +12,7 @@ import { useCloudChatAccess } from "../status/use-desktop-feature"
 import { cloudSessionDraftScope } from "../sync/draft-store"
 import { bindFirstTurn } from "./cloud-draft-computer"
 import { rememberCloudComputer, resolveNewChatComputer } from "./cloud-computer-preference"
+import { t } from "@/i18n"
 
 type CloudRunInput = CloudChatTurn & { computerId: string | null; noComputer?: boolean; registered?: boolean }
 type CloudRunClient = Pick<DenClient, "createCloudChat" | "getCloudChatBinding" | "setCloudChatBinding" | "remoteSessionAction">
@@ -28,7 +29,7 @@ type RunIntent = {
 
 const RETRY_WINDOW_MS = 30 * 60 * 1000
 const REGISTERED_RETRY_WINDOW_MS = 10 * 60 * 1000
-const accountChanged = () => new Error("Your OpenWork account changed. Return to the original account to retry.")
+const accountChanged = () => new Error(t("session.your_openwork_account_changed_return_to_the"))
 const compactId = () => crypto.randomUUID().replaceAll("-", "")
 
 async function digest(value: string) {
@@ -57,9 +58,9 @@ export function createCloudRunStarter() {
   }, { prompt, computerId, noComputer, files, agent, model, promptContext }: CloudRunInput) => {
     const assertCurrent = () => { if (!isCurrent()) throw accountChanged() }
     assertCurrent()
-    if (!prompt.trim()) throw new Error("Enter a message to run in Cloud.")
+    if (!prompt.trim()) throw new Error(t("session.enter_a_message_to_run_in_cloud"))
     const draft = JSON.stringify([server, scope, organizationId, draftKey ?? null])
-    if (activeDrafts.has(draft)) throw new Error("This message is already being sent. Wait for it to finish.")
+    if (activeDrafts.has(draft)) throw new Error(t("session.this_message_is_already_being_sent_wait"))
     activeDrafts.add(draft)
     try {
       const turn = {
@@ -85,7 +86,7 @@ export function createCloudRunStarter() {
       try {
         if (!intent.created) {
           const chat = await client.createCloudChat(organizationId, { sessionId, title })
-          if (chat.sessionId !== sessionId) throw new Error("Couldn’t confirm the Cloud chat. Try again.")
+          if (chat.sessionId !== sessionId) throw new Error(t("common.couldnt_confirm_the_cloud_chat_try_again"))
           intent.created = true
         }
         assertCurrent()
@@ -109,7 +110,7 @@ export function createCloudRunStarter() {
         if (error) throw new Error(error.message)
         const receipt = parseRecord(payload)
         if (receipt?.state !== "accepted" || receipt.sessionId !== sessionId || receipt.messageId !== messageId) {
-          throw new Error("Couldn’t confirm your message. Try again.")
+          throw new Error(t("common.couldnt_confirm_your_message_try_again"))
         }
         assertCurrent()
         retries.delete(key)
@@ -133,13 +134,13 @@ export function createRegisteredRunStarter() {
     onOpen: (threadKey: string) => void
   }, { prompt, computerId, files, agent, promptContext }: CloudRunInput) => {
     if (!isCurrent()) throw accountChanged()
-    if (!computerId || computerId !== computerId.trim()) throw new Error("Choose a computer to run this task.")
-    if (!prompt.trim()) throw new Error("Enter a message to run on the selected computer.")
+    if (!computerId || computerId !== computerId.trim()) throw new Error(t("session.choose_a_computer_to_run_this_task"))
+    if (!prompt.trim()) throw new Error(t("session.enter_a_message_to_run_on_the"))
     if (files?.length || promptContext !== undefined || agent === "plan") {
-      throw new Error("This computer only supports text messages in Build mode.")
+      throw new Error(t("session.this_computer_only_supports_text_messages_in"))
     }
     const draft = JSON.stringify([server, scope, organizationId, draftKey ?? null])
-    if (activeDrafts.has(draft)) throw new Error("This message is already being sent. Wait for it to finish.")
+    if (activeDrafts.has(draft)) throw new Error(t("session.this_message_is_already_being_sent_wait"))
     activeDrafts.add(draft)
     try {
       const key = JSON.stringify([draft, computerId, await digest(prompt)])
@@ -177,7 +178,7 @@ export function useStartCloudRun({ onOpen, draftKey }: { onOpen?: (threadKey: st
 
   return {
     start: async (input: CloudRunInput, computersEnabled: boolean) => {
-      if (!onOpen || !scope || !enabled || !client || !organizationId) throw new Error("Cloud chats aren’t available for this account.")
+      if (!onOpen || !scope || !enabled || !client || !organizationId) throw new Error(t("session.cloud_chats_arent_available_for_this_account"))
       let changed = false
       const isCurrent = () => {
         const current = readDenSettings()

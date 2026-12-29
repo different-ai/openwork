@@ -5,6 +5,7 @@ import type { DesktopCommandArgs, PrivateValueSettings } from "@openwork/types/d
 import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { LayoutSectionItemDescription, LayoutSectionItemTitle } from "../settings-layout";
+import { currentLocale } from "@/i18n";
 
 const ASK_TITLE = "Ask before using a private value";
 const ASK_MEANING: Record<PrivateValueMemberDial, string> = {
@@ -108,7 +109,7 @@ export function PrivateValueActivityRow({ entry }: { entry: Activity }) {
   const at = new Date(entry.at);
   return (
     <li data-testid="settings-private-values-activity-row" data-result={entry.result} className="flex min-h-11 flex-wrap items-center gap-x-4 gap-y-1 py-2 text-sm">
-      <time dateTime={at.toISOString()} title={at.toLocaleString()} className="w-16 shrink-0 text-xs tabular-nums text-muted-foreground">{at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time>
+      <time dateTime={at.toISOString()} title={at.toLocaleString(currentLocale())} className="w-16 shrink-0 text-xs tabular-nums text-muted-foreground">{at.toLocaleTimeString(currentLocale(), { hour: "numeric", minute: "2-digit" })}</time>
       <div className="flex min-w-0 flex-1 basis-40 flex-col">
         <bdi className="break-all font-mono font-medium">{entry.secret}</bdi>
         <span className="break-words text-xs text-muted-foreground">{entry.place}</span>

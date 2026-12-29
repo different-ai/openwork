@@ -52,7 +52,7 @@ export function subagentRunActivity(input: {
 
 export function agentName(slug: string): string {
   const words = slug.split(/[-_.\s]+/).filter(Boolean)
-  if (words.length === 0) return "Agent"
+  if (words.length === 0) return t("composer.agent_label")
   return words
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
     .join(" ")
@@ -145,35 +145,35 @@ export function SubagentRunLine({ part, className, parentActive = true }: Subage
   } = useSubagentRunState(part, parentActive, workspaceId, syncDegraded)
   const duration = trackToolCallDuration(part)
   const elapsedSeconds = useElapsedSeconds(inFlight, startedAt, syncDegraded, part.toolCallId)
-  const title = part.input?.description?.trim().slice(0, 160) || "Sub-agent task"
+  const title = part.input?.description?.trim().slice(0, 160) || t("chat.sub_agent_task")
   const stopped = stoppedByPerson.current || stoppedByError
   const agent = agentName(part.input?.subagent_type ?? "")
-  const status = stopping ? "Stopping…" : stopError ? "Could not stop — retry" : stopped && !childRunning ? "Stopped" : permissionPending
+  const status = stopping ? t("composer.stopping") : stopError ? t("chat.could_not_stop_retry") : stopped && !childRunning ? t("session.subagent_tracker_stopped") : permissionPending
     ? t("session.subagent_permission_needed")
     : questionPending ? t("session.subagent_question_pending")
-    : activity === "retrying" ? "Retrying"
-    : activity === "failed" ? (stopped ? "Stopped" : "Task reported an error")
-    : activity === "waiting-result" ? "Waiting for task result"
-    : activity === "waiting-start" ? "Waiting for task update"
-    : activity === "no-new-activity" ? "Still working — waiting for updates"
+    : activity === "retrying" ? t("session.subagent_tracker_retrying")
+    : activity === "failed" ? (stopped ? t("session.subagent_tracker_stopped") : t("chat.task_reported_an_error"))
+    : activity === "waiting-result" ? t("chat.waiting_for_task_result")
+    : activity === "waiting-start" ? t("chat.waiting_for_task_update")
+    : activity === "no-new-activity" ? t("chat.still_working_waiting_for_updates")
     : inFlight
     ? syncDegraded
-      ? "Connection lost — reconnecting…"
-      : `Working ${formatElapsedSeconds(elapsedSeconds)}`
+      ? t("chat.connection_lost_reconnecting")
+      : t("chat.working", { elapsed_seconds: formatElapsedSeconds(elapsedSeconds) })
     : isFailed
-      ? "Task failed"
-      : "Completed"
+      ? t("common.task_failed")
+      : t("session.remote_task_completed")
 
   const latest = inFlight && child?.latestActivity
-    ? `${child.latestActivity}${child.lastProgressAt > 0 ? ` · ${formatElapsedSeconds(Math.max(0, Math.floor((Date.now() - child.lastProgressAt) / 1000)))} ago` : ""}`
+    ? (child.lastProgressAt > 0 ? t("chat.ago", { latest_activity: child.latestActivity, max: formatElapsedSeconds(Math.max(0, Math.floor((Date.now() - child.lastProgressAt) / 1000))) }) : `${child.latestActivity}`)
     : null
   const summary = `${status}${!inFlight && !isFailed && duration ? ` · ${duration}` : ""}`
-  const details = [`${agent} agent`, title, summary, latest].filter(Boolean).join(" · ")
+  const details = [t("chat.agent", { agent }), title, summary, latest].filter(Boolean).join(" · ")
   const rowClass = "group flex w-full min-w-0 cursor-pointer items-baseline gap-3 text-start text-sm text-muted-foreground transition-colors hover:text-foreground"
   const lines = (
     <>
       <span className="min-w-0 truncate">{title}</span>
-      <span role={stopError ? "alert" : undefined} className={cn("max-w-[55%] text-end tabular-nums", status === "Completed" && "sr-only", (permissionPending || questionPending) && "font-medium text-amber-11", activity === "shimmer" && "ow-text-shimmer")}>
+      <span role={stopError ? "alert" : undefined} className={cn("max-w-[55%] text-end tabular-nums", status === t("session.remote_task_completed") && "sr-only", (permissionPending || questionPending) && "font-medium text-amber-11", activity === "shimmer" && "ow-text-shimmer")}>
         {summary}
       </span>
     </>
@@ -191,7 +191,7 @@ export function SubagentRunLine({ part, className, parentActive = true }: Subage
         <button
           type="button"
           className={rowClass} title={details} aria-description={details}
-          aria-label={`${title}. Open sub-agent chat`}
+          aria-label={t("chat.open_sub_agent_chat_3", { title })}
           onClick={() => onOpenSubagentSession(childSessionId)}
         >
           {lines}
@@ -201,13 +201,13 @@ export function SubagentRunLine({ part, className, parentActive = true }: Subage
             type="button"
             data-subagent-stop=""
             disabled={stopping}
-            aria-label={stopping ? `${title}. Stopping sub-agent` : `${title}. Stop sub-agent`}
+            aria-label={stopping ? t("chat.stopping_sub_agent", { title }) : t("chat.stop_sub_agent", { title })}
             className="mt-0.5 shrink-0 cursor-pointer rounded-md px-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-default disabled:opacity-50"
             onClick={() => {
               setStopError(null)
               setStopping(true)
               void Promise.resolve().then(() => onStopSubagentSession(childSessionId)).then(() => { stoppedByPerson.current = true }, error => {
-                setStopError(error instanceof Error ? error.message : "Could not stop")
+                setStopError(error instanceof Error ? error.message : t("session.background_task_stop_failed"))
               }).finally(() => setStopping(false))
             }}
           >
@@ -229,14 +229,14 @@ export function SubagentRunLine({ part, className, parentActive = true }: Subage
     >
       <CollapsibleTrigger
         className={rowClass} title={details} aria-description={details}
-        aria-label={open ? `${title}. Hide details` : `${title}. Show details`}
+        aria-label={open ? t("chat.hide_details", { title }) : t("chat.show_details", { title })}
       >
         {lines}
       </CollapsibleTrigger>
       <CollapsibleContent className="h-(--collapsible-panel-height) overflow-hidden transition-[height] duration-150 ease-out data-starting-style:h-0 data-ending-style:h-0 [&[hidden]:not([hidden='until-found'])]:hidden">
         <div className="mt-2 flex flex-col gap-2 rounded-lg bg-muted p-2 text-xs">
-          <span>{childSessionId ? "Child chat navigation is unavailable." : "The child chat is not available yet."}</span>
-          <span>{part.state === "output-available" ? "Task output received" : isFailed ? "Task reported an error" : "Waiting for task output"}</span>
+          <span>{childSessionId ? t("chat.child_chat_navigation_is_unavailable") : t("chat.the_child_chat_is_not_available_yet")}</span>
+          <span>{part.state === "output-available" ? t("chat.task_output_received") : isFailed ? t("chat.task_reported_an_error") : t("chat.waiting_for_task_output")}</span>
         </div>
       </CollapsibleContent>
     </Collapsible>

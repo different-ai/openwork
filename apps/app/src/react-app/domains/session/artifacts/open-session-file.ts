@@ -24,7 +24,7 @@ export async function openSessionFile(runtime: SessionFileRuntime, target: OpenT
   const copyPath = (path: string) => ({
     label: t("file_actions.copy_path"),
     onClick: () => {
-      void navigator.clipboard.writeText(path).catch(() => toast.info("Select the path in the message to copy it."));
+      void navigator.clipboard.writeText(path).catch(() => toast.info(t("session.select_the_path_in_the_message_to")));
     },
   });
   const showUnavailable = (message = unavailableFileMessage(origin)) => toast.info(message, { action: copyPath(target.value) });

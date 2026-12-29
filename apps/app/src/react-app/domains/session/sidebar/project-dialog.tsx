@@ -17,7 +17,7 @@ export function ProjectDialog(props: {
     setBusy(true);
     setError("");
     try { await action(); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : "Couldn’t create the project. Try again."); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : t("session.couldnt_create_the_project_try_again")); }
     finally { setBusy(false); }
   }
   return (

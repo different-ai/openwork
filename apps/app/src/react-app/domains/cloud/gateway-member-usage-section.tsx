@@ -17,6 +17,7 @@ import { readGatewayUsageScope as readScope, subscribeGatewayUsageScope } from "
 import { usePlatform } from "@/react-app/kernel/platform";
 import { useDenAuth } from "./den-auth-provider";
 import { gatewayUsageQueryPrefix } from "./gateway-usage-state";
+import { currentLocale } from "@/i18n";
 
 export function UsageSettingsSection({ title, detail, children, testId }: { title: string; detail?: ReactNode; children: ReactNode; testId?: string }) {
   return (
@@ -117,15 +118,15 @@ function MemberUsageSections({ memberUsage }: { memberUsage: ReturnType<typeof u
       <UsageSettingsSection title="Past 30 days" detail={`UTC, ${usage.from} to ${usage.to}`} testId="gateway-member-usage">
         <div className="grid grid-cols-2 divide-x divide-border sm:grid-cols-4" data-testid="gateway-member-usage-metrics">
           <Figure label={metrics.spendCoverage === "partial" ? "Partial spend" : "Recorded spend"} value={metrics.spendMicroUsd === null ? "Unknown" : formatGatewaySpend(metrics.spendMicroUsd)}
-            detail={metrics.unpricedRequests ? `${metrics.unpricedRequests.toLocaleString()} without a price yet` : metrics.spendCoverage === "complete" ? "Approximate" : "Some without a price yet"} />
-          <Figure label="Requests" value={metrics.requests === null ? "—" : metrics.requests.toLocaleString()} />
-          <Figure label="Tokens" value={metrics.tokens.toLocaleString()} />
+            detail={metrics.unpricedRequests ? `${metrics.unpricedRequests.toLocaleString(currentLocale())} without a price yet` : metrics.spendCoverage === "complete" ? "Approximate" : "Some without a price yet"} />
+          <Figure label="Requests" value={metrics.requests === null ? "—" : metrics.requests.toLocaleString(currentLocale())} />
+          <Figure label="Tokens" value={metrics.tokens.toLocaleString(currentLocale())} />
           <Figure label="Top model" value={metrics.topModel?.label ?? "None yet"} />
         </div>
         {totals.map((row) => (
           <Row key={row.id} testId="gateway-member-usage-model">
             <span className="min-w-0 flex-1 truncate text-foreground">{row.label}</span>
-            <span className="hidden text-xs tabular-nums text-muted-foreground sm:inline">{row.tokens.toLocaleString()} tokens</span>
+            <span className="hidden text-xs tabular-nums text-muted-foreground sm:inline">{row.tokens.toLocaleString(currentLocale())} tokens</span>
             <span className="w-20 text-right tabular-nums text-foreground">{row.unpriced && !row.costMicroUsd ? "Unknown" : formatGatewaySpend(row.costMicroUsd)}</span>
           </Row>
         ))}

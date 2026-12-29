@@ -26,7 +26,7 @@ export function remoteThreadView(start: RemoteThreadStart, entry: RemoteThreadEn
   const status = entry?.status ?? null
   const state: RemoteSessionThreadState = entry && (remoteThreadAwaitingFollowUp(entry, now) || optimisticRemoteAnswer(entry, now)) ? "running"
     : status?.state ?? (start.target === "cloud" ? "running" : "starting")
-  const computer = start.cloudChat ? "Cloud chat" : start.target === "cloud"
+  const computer = start.cloudChat ? t("common.cloud_chat") : start.target === "cloud"
     ? t("session.remote_task_cloud")
     : status?.computerLabel ?? t("session.remote_task_your_computer")
   const error = status?.error ?? null

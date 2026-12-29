@@ -5,6 +5,7 @@ import { getReactQueryClient } from "@/react-app/infra/query-client";
 import { clearPrivateInput } from "../computer/computer-store";
 import { isReservedConnectionQuestion } from "../surface/mcp-chat-reconnect";
 import { questionKey, settleQuestionState } from "./session-sync";
+import { t } from "@/i18n";
 
 type SessionQuestions = {
   client: Client;
@@ -28,7 +29,7 @@ async function settleAfterQuestionAction(
   assertCurrent?: () => void,
 ) {
   try {
-    if (!await action()) throw new Error("The question could not be updated.");
+    if (!await action()) throw new Error(t("session.the_question_could_not_be_updated"));
   } catch (error) {
     assertCurrent?.();
     const questions = await listSessionQuestions(context, options).catch(() => undefined);

@@ -1,4 +1,5 @@
 import { localPathName, parseLocalPathReference } from "@/react-app/domains/session/artifacts/local-path";
+import { t } from "@/i18n";
 
 export type AssistantProseClipboard = { html: string; text: string };
 
@@ -53,7 +54,7 @@ export function joinAssistantProseClipboard(pieces: readonly AssistantProseClipb
 
 function isTag(tag: string): tag is Tag { return TAGS.has(tag); }
 function element(tag: Tag, children: Content[]): Content { return { kind: "element", tag, children }; }
-function fail(): never { throw new Error("Selection cannot be copied portably"); }
+function fail(): never { throw new Error(t("session.selection_cannot_be_copied_portably")); }
 function escapeHtml(value: string) {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }

@@ -14,6 +14,7 @@ import type { BrowserPanelTab } from "./panel-tab-store";
 import { BrowserPanelContent, BrowserTabIcon } from "./side-panel";
 import { useSidePanelTabs } from "./use-side-panel-tabs";
 import { getElectronBrowser } from "./utils";
+import { t } from "@/i18n";
 
 type BrowserWindowProps = {
   slot: HTMLElement;
@@ -37,7 +38,7 @@ export function BrowserWindow({ slot, sessionId, tab, tabs, onPresent }: Browser
       <TooltipProvider delay={1000}>
         <div data-testid="browser-window" className="flex h-dvh w-dvw flex-col overflow-hidden bg-background text-foreground">
           <header className="window-titlebar flex shrink-0 items-center gap-1 border-b border-border/60 pr-2 electron:titlebar-drag mac:mac-window-controls-inset windows:pr-[max(0.5rem,calc(100vw_-_env(titlebar-area-x,0px)_-_env(titlebar-area-width,100vw)))] linux:pr-[max(0.5rem,calc(100vw_-_env(titlebar-area-x,0px)_-_env(titlebar-area-width,100vw)))]">
-            <div role="tablist" aria-label="Browser tabs" className="no-scrollbar flex min-w-0 items-center gap-1 overflow-x-auto">
+            <div role="tablist" aria-label={t("agents.desktop_tabs")} className="no-scrollbar flex min-w-0 items-center gap-1 overflow-x-auto">
               {tabs.map((entry) => (
                 <div key={entry.id} className="group relative w-44 min-w-20 shrink titlebar-no-drag">
                   <PanelTab
@@ -45,7 +46,7 @@ export function BrowserWindow({ slot, sessionId, tab, tabs, onPresent }: Browser
                     aria-selected={entry.id === tab.id}
                     active={entry.id === tab.id}
                     title={entry.label}
-                    aria-label={`Select tab: ${entry.label}`}
+                    aria-label={t("agents.desktop_select_tab", { label: entry.label })}
                     data-testid="browser-window-tab"
                     onClick={() => selectTab(entry.id)}
                     onAuxClick={(event) => {
@@ -59,7 +60,7 @@ export function BrowserWindow({ slot, sessionId, tab, tabs, onPresent }: Browser
                 </div>
               ))}
             </div>
-            <Button variant="ghost" size="icon-sm" className="titlebar-no-drag" title="New tab" aria-label="New tab" data-testid="browser-window-new-tab" onClick={() => void createTab()}>
+            <Button variant="ghost" size="icon-sm" className="titlebar-no-drag" title={t("session.new_tab")} aria-label={t("session.new_tab")} data-testid="browser-window-new-tab" onClick={() => void createTab()}>
               <Plus />
             </Button>
           </header>

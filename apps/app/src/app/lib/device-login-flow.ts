@@ -1,9 +1,10 @@
 import { DenActivationError } from "./enterprise-activation";
+import { t } from "@/i18n";
 
 const NETWORK_TIMEOUT_MS = 10_000;
 export const DESKTOP_DEVICE_CLIENT_ID = "openwork-desktop-device";
-export const DEVICE_LOGIN_UNSUPPORTED = "This OpenWork server doesn't support device sign-in yet. Use the sign-in link instead.";
-const FAILED = "Device sign-in failed. Try again or use the sign-in link.";
+export const DEVICE_LOGIN_UNSUPPORTED = () => t("app.device_login_unsupported");
+const FAILED = () => t("app.device_login_failed");
 const MAX_LIFETIME_MS = 15 * 60_000;
 const SERVER_DEVICE_UNAVAILABLE = "Device sign-in is not available on this server. Use the sign-in link instead.";
 
@@ -97,11 +98,11 @@ async function withinStartupBudget<T>(signal: AbortSignal, run: () => Promise<T>
 export function createDesktopDeviceLogin(deps: Dependencies) {
   const now = deps.now ?? Date.now;
   const wait = deps.sleep ?? sleep;
-  let status: DeviceLoginStatus = { state: "failed", message: "No device sign-in is pending." };
+  let status: DeviceLoginStatus = { state: "failed", get message() { return t("app.no_device_sign_in_is_pending"); } };
   let current: { attempt: Attempt; controller: AbortController } | null = null;
   let ownerRequestId: string | undefined;
   let admittedAt: number | null = null;
-  const superseded = (): DeviceLoginStatus => ({ state: "failed", message: "Device sign-in was superseded by a newer sign-in." });
+  const superseded = (): DeviceLoginStatus => ({ state: "failed", message: t("app.device_sign_in_was_superseded_by_a") });
   const isOwner = (requestId?: string) => requestId === undefined || requestId === ownerRequestId;
 
   function cancel(requestId?: string): DeviceLoginStatus {
@@ -110,7 +111,7 @@ export function createDesktopDeviceLogin(deps: Dependencies) {
       current.attempt.cancel();
       current.controller.abort();
       current = null;
-      status = { state: "failed", message: "Device sign-in was cancelled." };
+      status = { state: "failed", message: t("app.device_sign_in_was_cancelled") };
     }
     return { ...status };
   }
@@ -154,8 +155,8 @@ export function createDesktopDeviceLogin(deps: Dependencies) {
       if (!live()) throw new Error("superseded");
       startupSignal.throwIfAborted();
       if (!supported) {
-        finish("unsupported", DEVICE_LOGIN_UNSUPPORTED);
-        return { state: "unsupported", message: DEVICE_LOGIN_UNSUPPORTED };
+        finish("unsupported", DEVICE_LOGIN_UNSUPPORTED());
+        return { state: "unsupported", message: DEVICE_LOGIN_UNSUPPORTED() };
       }
       admittedAt = now();
       if (!flow.attempt.activate()) throw new Error("superseded");
@@ -164,8 +165,8 @@ export function createDesktopDeviceLogin(deps: Dependencies) {
       if (!live()) throw new Error("superseded");
       const body = started.payload;
       if (started.response.status === 404 || (record(body) && body.error === "invalid_client") || deviceUnavailable(body)) {
-        finish("unsupported", DEVICE_LOGIN_UNSUPPORTED);
-        return { state: "unsupported", message: DEVICE_LOGIN_UNSUPPORTED };
+        finish("unsupported", DEVICE_LOGIN_UNSUPPORTED());
+        return { state: "unsupported", message: DEVICE_LOGIN_UNSUPPORTED() };
       }
       rejectUnexpectedClientResponse(started.response, destination);
       if (!started.response.ok || !record(body) || typeof body.device_code !== "string" || !body.device_code || typeof body.user_code !== "string" || !body.user_code) throw new Error("invalid response");
@@ -201,7 +202,7 @@ export function createDesktopDeviceLogin(deps: Dependencies) {
             if (now() >= deadline) { finish("expired"); return; }
             const payload = polled.payload;
             const error = record(payload) ? payload.error : null;
-            if (error === "invalid_client" || polled.response.status === 404 || deviceUnavailable(payload)) { finish("unsupported", DEVICE_LOGIN_UNSUPPORTED); return; }
+            if (error === "invalid_client" || polled.response.status === 404 || deviceUnavailable(payload)) { finish("unsupported", DEVICE_LOGIN_UNSUPPORTED()); return; }
             if (error === "access_denied") { finish("denied"); return; }
             if (error === "expired_token") { finish("expired"); return; }
             if (polled.response.ok && record(payload) && typeof payload.access_token === "string" && payload.access_token) {
@@ -223,15 +224,15 @@ export function createDesktopDeviceLogin(deps: Dependencies) {
               continue;
             }
             rejectUnexpectedClientResponse(polled.response, destination);
-            finish("failed", FAILED);
+            finish("failed", FAILED());
             return;
           }
-          if (current === flow) finish(live() ? "expired" : "failed", live() ? undefined : "Device sign-in was superseded by a newer sign-in.");
+          if (current === flow) finish(live() ? "expired" : "failed", live() ? undefined : t("app.device_sign_in_was_superseded_by_a_2"));
         } catch (error) {
           if (current !== flow) return;
           const failure = publicRequestFailure(error);
           if (live() && failure) { finish("failed"); status = failure; }
-          else finish(now() >= deadline ? "expired" : "failed", now() >= deadline ? undefined : FAILED);
+          else finish(now() >= deadline ? "expired" : "failed", now() >= deadline ? undefined : FAILED());
         }
       }
       void poll();
@@ -243,8 +244,8 @@ export function createDesktopDeviceLogin(deps: Dependencies) {
         status = failure;
         return failure;
       }
-      if (current === flow) finish("failed", FAILED);
-      return { ok: false, error: FAILED };
+      if (current === flow) finish("failed", FAILED());
+      return { ok: false, error: FAILED() };
     }
   }
 

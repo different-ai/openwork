@@ -134,7 +134,7 @@ describe("session errors", () => {
   test("raw provider text never becomes the title", () => {
     for (const message of ["Error: upstream returned {\"code\":\"weird\"}", "INTERNAL_PROVIDER_FAULT while decoding", "ZodError: expected string"]) {
       const presentation = presentOpencodeSessionError({ name: "UnknownError", message })
-      expect(presentation.title).toBe(UNEXPECTED_STOP_TITLE)
+      expect(presentation.title).toBe(UNEXPECTED_STOP_TITLE())
       expect(presentation.recoveryPrompt).not.toBeNull()
       expect(presentation.technicalDetails).toContain(message.slice(0, 20))
     }

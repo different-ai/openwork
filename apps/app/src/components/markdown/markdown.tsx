@@ -23,7 +23,7 @@ import { openTargetForHref, openTargetFromLocalPath, planFileOpen, resolveCollec
 
 import { applyTextHighlights } from "./text-highlights";
 import {
-  CODE_RUN_BUTTON_HTML,
+  codeRunButtonHtml,
   createStreamingMarkdownRenderer,
   hasFencedCodeBlock,
   isDocumentOutputPath,
@@ -43,6 +43,7 @@ import { useMermaidEnhancer } from "./mermaid";
 import { MermaidZoomPortals } from "./mermaid-zoom-viewport";
 import { useSelectionStableValue } from "./selection-stability";
 import { enhanceNearViewport } from "./near-viewport";
+import { t } from "@/i18n";
 
 export { renderHighlightedMarkdownHtml, renderMarkdownHtml } from "./markdown-primitive";
 
@@ -53,7 +54,7 @@ function syncCodeRunButtons(root: HTMLElement, runnable: boolean) {
   for (const block of root.querySelectorAll("[data-openwork-code-run]")) {
     const existing = block.querySelector(":scope > [data-openwork-code-run-button]");
     if (!runnable) existing?.remove();
-    else if (!existing) block.insertAdjacentHTML("afterbegin", CODE_RUN_BUTTON_HTML);
+    else if (!existing) block.insertAdjacentHTML("afterbegin", codeRunButtonHtml());
   }
 }
 
@@ -536,10 +537,10 @@ function MarkdownBlockInner({
         runCommand(command);
         runButton.disabled = true;
         const label = runButton.querySelector("[data-openwork-code-run-label]");
-        if (label) label.textContent = "Sent";
+        if (label) label.textContent = t("chat.sent");
         window.setTimeout(() => {
           runButton.disabled = false;
-          if (label) label.textContent = "Run";
+          if (label) label.textContent = t("common.run");
         }, CODE_RUN_RESET_DELAY_MS);
         return;
       }
@@ -626,7 +627,7 @@ function MarkdownBlockInner({
       preview.focus();
       const images = [...root.querySelectorAll<HTMLImageElement>("[data-openwork-image-preview] img")].filter((item) => item.src && !item.closest("[hidden]"));
       setImagePreview({
-        items: images.map((item, index) => ({ key: String(index), name: item.alt || "Image", url: item.src, kind: "image", file: markdownFileName(item.dataset.openworkImagePath ?? "") || undefined })),
+        items: images.map((item, index) => ({ key: String(index), name: item.alt || t("composer.image_kind"), url: item.src, kind: "image", file: markdownFileName(item.dataset.openworkImagePath ?? "") || undefined })),
         index: images.indexOf(image),
       });
     };
@@ -733,11 +734,11 @@ function MarkdownBlockInner({
             <span className="line-clamp-2 wrap-anywhere text-sm font-medium text-foreground">{title}</span>
             {excerpt ? <span className="mt-0.5 line-clamp-2 wrap-anywhere text-xs text-muted-foreground">{excerpt}</span> : null}
           </span>
-          <Button type="button" variant="outline" size="sm" className="shrink-0" aria-label={`Open ${title}`} onClick={() => {
+          <Button type="button" variant="outline" size="sm" className="shrink-0" aria-label={t("common.open", { title })} onClick={() => {
             if (fileActionController) void fileActionController.execute(fileActionController.normalizeTarget(target), { kind: "preview" });
             else onOpenTarget?.(target, { intent: "preview" });
           }}>
-            Open
+            {t("den.open")}
           </Button>
         </span>, slot, index,
       )) : null}
@@ -753,7 +754,7 @@ function MarkdownBlockInner({
         }}
       >
         <DialogContent className="block max-h-[90vh] overflow-auto pt-14 lg:w-[min(96vw,1400px)] lg:max-w-[min(96vw,1400px)] lg:rounded-3xl">
-          <DialogTitle className="sr-only">Table</DialogTitle>
+          <DialogTitle className="sr-only">{t("chat.table")}</DialogTitle>
           {expandedTableMarkdown ? (
             <MarkdownMediaLinksOnly>
               <MarkdownBlock

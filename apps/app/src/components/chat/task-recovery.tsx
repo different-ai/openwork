@@ -3,6 +3,7 @@ import { CodeXml, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
+import { t } from "@/i18n";
 
 export function TaskRecovery(props: {
   title: string;
@@ -28,7 +29,7 @@ export function TaskRecovery(props: {
     return () => window.clearTimeout(timer);
   }, [copied]);
   const details = props.technicalDetails?.trim();
-  const hasDetails = details && details.replace(/^Message:\s*/, "") !== props.title.trim();
+  const hasDetails = details && details !== props.title.trim() && details !== t("common.message", { message: props.title.trim() });
 
   return (
     <Collapsible open={open} onOpenChange={setOpen}
@@ -46,9 +47,9 @@ export function TaskRecovery(props: {
         <div className="flex min-w-0 flex-wrap items-center gap-1 text-foreground">
           {props.beforeRetry}
           {props.onRetry ? (
-            <Button variant="ghost" size="xs" aria-label={props.retryLabel ?? "Retry task"} title={props.retryLabel ?? "Retry task"}
+            <Button variant="ghost" size="xs" aria-label={props.retryLabel ?? t("common.retry_task")} title={props.retryLabel ?? t("common.retry_task")}
               data-testid={props.retryTestId} disabled={props.retryDisabled} onClick={props.onRetry}>
-              Retry
+              {t("common.retry")}
             </Button>
           ) : null}
           {props.actions}
@@ -58,7 +59,7 @@ export function TaskRecovery(props: {
                 "text-muted-foreground transition-opacity duration-150 motion-reduce:transition-none",
                 open ? "opacity-100" : "opacity-0 group-hover/recovery:opacity-100 group-focus-within/recovery:opacity-100 pointer-coarse:opacity-100",
               )}
-              render={<Button variant={open ? "secondary" : "ghost"} size="icon-xs" aria-label="Technical details" title="Technical details" />}>
+              render={<Button variant={open ? "secondary" : "ghost"} size="icon-xs" aria-label={t("mcp.technical_details")} title={t("mcp.technical_details")} />}>
               <CodeXml aria-hidden="true" />
             </CollapsibleTrigger>
           ) : null}
@@ -70,7 +71,7 @@ export function TaskRecovery(props: {
           <pre className="max-h-60 min-w-0 flex-1 overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-5">{details}</pre>
           <Button size="xs" variant="ghost" className="shrink-0" onClick={() => {
             void navigator.clipboard.writeText(details).then(() => setCopied(true)).catch(() => {});
-          }}>{copied ? "Copied" : "Copy"}</Button>
+          }}>{copied ? t("composer.computer_setup_copied") : t("config.copy")}</Button>
         </div>
       </CollapsibleContent> : null}
     </Collapsible>

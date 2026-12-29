@@ -131,13 +131,13 @@ export function useCloudSurfaceProps({ entry, scope, navigation, workspaceId, se
   const workspaceFiles: CloudWorkspaceFiles | null = navigation.cloudFiles?.client && navigation.cloudFiles.workspaceId ? navigation.cloudFiles : null
   const isCurrent = () => mounted.current && isDenSessionSnapshotCurrent(account) && cloudSessionDraftScope(getVerifiedDenIdentity()) === scope
   const assertCurrent = () => {
-    if (!isCurrent()) throw new Error("Your OpenWork account changed. Return to the original account to retry.")
+    if (!isCurrent()) throw new Error(t("session.your_openwork_account_changed_return_to_the"))
   }
   const unavailable = entry.stale || entry.status?.error?.code === "session_access_denied" || entry.status?.error?.code === "unknown_session"
-  const cloudSendBlockedReason = unavailable ? "Can’t reach this chat. Reconnect before sending."
-    : selection.binding.isError ? "Couldn’t verify the computer selection. Refresh computers before sending."
-    : selection.expectedBindingRevision === undefined ? "Wait for Cloud to verify the computer selection."
-    : !cloud.ready ? cloud.error ?? "The Cloud chat model isn’t ready yet. Try again in a moment."
+  const cloudSendBlockedReason = unavailable ? t("session.cant_reach_this_chat_reconnect_before_sending")
+    : selection.binding.isError ? t("session.couldnt_verify_the_computer_selection_refresh")
+    : selection.expectedBindingRevision === undefined ? t("session.wait_for_cloud_to_verify_the_computer")
+    : !cloud.ready ? cloud.error ?? t("session.the_cloud_chat_model_isnt_ready_yet")
     : null
 
   async function revert(messageID: string) {
@@ -170,11 +170,11 @@ export function useCloudSurfaceProps({ entry, scope, navigation, workspaceId, se
     if (target !== sessionId || !isCurrent() || (!draft.text.trim() && !draft.attachments.length)) {
       return { outcome: "cancelled", reason: "context_changed" }
     }
-    if (inFlight.current) throw new Error("This message is already being sent. Wait for it to finish.")
+    if (inFlight.current) throw new Error(t("session.this_message_is_already_being_sent_wait"))
     if (cloudSendBlockedReason) throw new Error(cloudSendBlockedReason)
-    if (draft.mode !== "prompt") throw new Error("Cloud chats accept prompts, not shell commands.")
+    if (draft.mode !== "prompt") throw new Error(t("session.cloud_chats_accept_prompts_not_shell_commands"))
     const expectedRevision = delivery ? delivery.expectedBindingRevision : selection.expectedBindingRevision
-    if (expectedRevision === undefined) throw new Error("Couldn’t verify the computer selection. Check it before sending again.")
+    if (expectedRevision === undefined) throw new Error(t("common.couldnt_verify_the_computer_selection_check_it"))
     const generation = getQueuedSendGeneration(sessionId)
     const assertSendCurrent = () => {
       assertCurrent()
@@ -188,7 +188,7 @@ export function useCloudSurfaceProps({ entry, scope, navigation, workspaceId, se
       const paths = workspaceMentions(submitted, recentFiles)
       let prepared = submitted
       if (paths.length) {
-        if (!workspaceFiles) throw new Error("Attach these files from your device before sending to Cloud.")
+        if (!workspaceFiles) throw new Error(t("common.attach_these_files_from_your_device_before"))
         const confirmed = await new Promise<boolean>((resolve) => {
           pendingReview.current = { paths, resolve }
           setFileReview(pendingReview.current)
@@ -204,10 +204,10 @@ export function useCloudSurfaceProps({ entry, scope, navigation, workspaceId, se
       const turn = await prepareCloudSurfaceTurn(prepared, cloud.resolvePrompt, { agent: cloudTurnAgent(agent ?? cloud.turn.agent), model })
       assertSendCurrent()
       if (latestSelection.current.expectedBindingRevision !== expectedRevision) {
-        throw new Error("The computer selection changed. Check it before sending again.")
+        throw new Error(t("session.the_computer_selection_changed_check_it_before"))
       }
       if (await readCloudChatArchived(baseUrl, sessionId)) {
-        throw new Error("This session is archived. Restore it before sending.")
+        throw new Error(t("common.this_session_is_archived_restore_it_before"))
       }
       await sendWithRevertRollback({
         assertCurrent: assertSendCurrent,
@@ -219,7 +219,7 @@ export function useCloudSurfaceProps({ entry, scope, navigation, workspaceId, se
         prompt: async () => {
           assertSendCurrent()
           if (latestSelection.current.expectedBindingRevision !== expectedRevision) {
-            throw new Error("The computer selection changed. Check it before sending again.")
+            throw new Error(t("session.the_computer_selection_changed_check_it_before"))
           }
           onPrepared?.(turn.prompt)
           const tracked = trackTaskTurn({ baseUrl, sessionId, draft: { ...draft, messageId }, origin,

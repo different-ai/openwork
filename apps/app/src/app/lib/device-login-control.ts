@@ -16,7 +16,7 @@ export function createDeviceLoginControl(input: {
 }) {
   let alternateDestination = false;
   let startingObservation = 0;
-  const unsupported = () => ({ state: "unsupported", message: DEVICE_LOGIN_UNSUPPORTED } satisfies ReturnType<typeof input.flow.status>);
+  const unsupported = () => ({ state: "unsupported", message: DEVICE_LOGIN_UNSUPPORTED() } satisfies ReturnType<typeof input.flow.status>);
   function status(requestId?: string) {
     const current = input.flow.status(requestId);
     if (current.state === "failed" && (requestId !== undefined || current.reason === "activation_recovery")) return current;

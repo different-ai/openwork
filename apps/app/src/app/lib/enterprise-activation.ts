@@ -1,6 +1,7 @@
 import { isHostedDenHost, type DenBootstrapConfig } from "./den";
 import type { DesktopDistributionInfo } from "./desktop";
 import { normalizeOrganizationServerInput } from "./organization-server-input";
+import { t } from "@/i18n";
 
 type ActivationBootstrap = Pick<DenBootstrapConfig, "requireActivation" | "enterpriseActivation">;
 
@@ -60,7 +61,7 @@ export type DenActivationErrorCode = "activation_declined" | "activation_invalid
 
 export class DenActivationError extends Error {
   constructor(readonly code: DenActivationErrorCode, message: string) {
-    super(code === "activation_declined" ? "Linking was cancelled." : message);
+    super(code === "activation_declined" ? t("app.linking_was_cancelled") : message);
   }
 }
 

@@ -3,6 +3,7 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import type { DispatchAction } from "@/components/chat/message-list-provider";
 import { TaskRecovery } from "@/components/chat/task-recovery";
 import { presentOpencodeSessionError, sessionErrorAction, sessionErrorRemediationFirst, type OpencodeSessionErrorPresentation } from "../sync/session-error";
+import { t } from "@/i18n";
 
 export type SessionErrorCardError = {
   message: string;
@@ -11,7 +12,7 @@ export type SessionErrorCardError = {
   suggestions?: Array<{ providerID: string; modelID: string }>;
 };
 
-export function SessionErrorCard({ error, developerMode, onDismiss, onRetry, retryLabel = "Retry sending", onChangeModel, onOpenModelPicker, dispatchAction }: {
+export function SessionErrorCard({ error, developerMode, onDismiss, onRetry, retryLabel = t("session.retry_sending"), onChangeModel, onOpenModelPicker, dispatchAction }: {
   error: SessionErrorCardError;
   developerMode: boolean;
   onDismiss: () => void;
@@ -30,8 +31,8 @@ export function SessionErrorCard({ error, developerMode, onDismiss, onRetry, ret
   const providerBudget = presentation.kind === "provider-budget-exceeded";
   const remedy = error.kind === "model-not-found" && changeModel ? <>
     {onChangeModel && error.suggestions?.map((suggestion) => <Button key={`${suggestion.providerID}/${suggestion.modelID}`} variant="ghost" size="xs"
-      onClick={() => { onChangeModel(suggestion); if (!onRetry) onDismiss(); }}>Use {suggestion.providerID}/{suggestion.modelID}</Button>)}
-    <Button variant="ghost" size="xs" onClick={changeModel}>Change model</Button>
+      onClick={() => { onChangeModel(suggestion); if (!onRetry) onDismiss(); }}>{t("session.use_2", { provider_id: suggestion.providerID, model_id: suggestion.modelID })}</Button>)}
+    <Button variant="ghost" size="xs" onClick={changeModel}>{t("common.change_model")}</Button>
   </> : action && onAction ? <Button variant="ghost" size="xs" data-testid={action.testId}
     onClick={onAction}>{action.label}</Button> : null;
   return (
@@ -39,12 +40,12 @@ export function SessionErrorCard({ error, developerMode, onDismiss, onRetry, ret
       description={presentation.description} technicalDetails={developerMode ? presentation.technicalDetails : null}
       onRetry={providerBudget ? undefined : onRetry} retryLabel={retryLabel} retryTestId="session-error-resume"
       beforeRetry={remediationFirst ? <>
-        {providerBudget ? <Link to="/settings/usage" className={buttonVariants({ variant: "ghost", size: "xs" })}>See usage</Link> : null}
+        {providerBudget ? <Link to="/settings/usage" className={buttonVariants({ variant: "ghost", size: "xs" })}>{t("common.see_usage")}</Link> : null}
         {remedy}
       </> : null}
       actions={<>
         {remediationFirst ? null : remedy}
-        <Button variant="ghost" size="xs" aria-label="Dismiss error" onClick={onDismiss}>Dismiss</Button>
+        <Button variant="ghost" size="xs" aria-label={t("session.dismiss_error")} onClick={onDismiss}>{t("question_modal.dismiss")}</Button>
       </>} />
   );
 }

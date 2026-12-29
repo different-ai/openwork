@@ -4,6 +4,7 @@ import { createDenClient, readDenSettings, type DenExternalMcpConnection } from 
 import { cn } from "@/lib/utils"
 import { DashboardConnectionCard } from "@/react-app/domains/dashboard/dashboard-connection-card"
 import { useOptionalMessageList } from "./message-list-provider"
+import { t } from "@/i18n"
 
 const CONNECTION_TOOL_NAME = "openwork-cloud_connection_action"
 
@@ -35,11 +36,11 @@ export function signInPromptsForConnections(connectionIds: readonly string[], co
     const base = { schemaVersion: "1" as const, connectionId, connectionName: connection.name }
     if (connection.issuerReviewRequired) {
       return [{ ...base, state: "reauth_required" as const, actor: "organization_admin" as const, action: null,
-        message: `${connection.name} is blocked until an organization admin reviews its sign-in.` }]
+        message: t("chat.is_blocked_until_an_admin_reviews", { name: connection.name }) }]
     }
     if (connection.credentialMode === "shared") {
       return connection.connected ? [] : [{ ...base, state: "needs_connection" as const, actor: "organization_admin" as const, action: null,
-        message: `${connection.name} is not connected yet.` }]
+        message: t("chat.is_not_connected_yet", { name: connection.name }) }]
     }
     if (connection.authType !== "oauth") return []
     if (connection.connectedForMe && !(connection.needsReconnect && connection.reconnectActionOwner !== "organization_admin")) return []
@@ -48,8 +49,8 @@ export function signInPromptsForConnections(connectionIds: readonly string[], co
       ...base,
       state: reconnect ? "reauth_required" as const : "needs_connection" as const,
       actor: "member" as const,
-      message: reconnect ? `Your ${connection.name} sign-in expired.` : `You haven't connected your ${connection.name} account yet.`,
-      action: { type: reconnect ? "reconnect" as const : "connect" as const, label: reconnect ? "Sign in again" : "Sign in", surface: "openwork_your_connections" as const },
+      message: reconnect ? t("chat.your_sign_in_expired", { name: connection.name }) : t("chat.you_havent_connected_your_account_yet", { name: connection.name }),
+      action: { type: reconnect ? "reconnect" as const : "connect" as const, label: reconnect ? t("common.sign_in_again") : t("den.signin_button"), surface: "openwork_your_connections" as const },
     }]
   })
 }
@@ -114,7 +115,7 @@ export function McpAppSignInPrompts({ prompts, appTitle, scope, className, onSig
     <div data-testid="mcp-app-sign-in" className={cn("flex flex-col", className)}>
       {prompts.map(prompt => (
         <DashboardConnectionCard key={prompt.connectionId} toolName={CONNECTION_TOOL_NAME}
-          toolCallId={`mcp-app-sign-in:${scope}:${prompt.connectionId}`} output={prompt} subject={appTitle ?? "this App"} connectorIdentities={connectorIdentities}
+          toolCallId={`mcp-app-sign-in:${scope}:${prompt.connectionId}`} output={prompt} subject={appTitle ?? t("chat.this_app")} connectorIdentities={connectorIdentities}
           onConnected={() => onSignedIn(prompt.connectionId)} />
       ))}
     </div>

@@ -282,10 +282,10 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
   const serverLabel = display.serviceName;
   const accountLabel = signedIn
     ? user.name?.trim() || user.email
-    : restoringSession ? serverLabel : "Sign in";
+    : restoringSession ? serverLabel : t("den.signin_button");
   const accountDetail = signedIn
     ? serverLabel
-    : restoringSession ? "Restoring your session" : t("den.service_sync", { service: display.serviceName });
+    : restoringSession ? t("session.restoring_your_session") : t("den.service_sync", { service: display.serviceName });
 
   const runtimeStatus = props.showConnectionStatus
     ? resolveRuntimeStatus({
@@ -344,7 +344,7 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
             <OpenWorkMark className="size-4" />
           </span>
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-[12px] font-medium text-sidebar-foreground">Sign in</span>
+            <span className="block truncate text-[12px] font-medium text-sidebar-foreground">{t("den.signin_button")}</span>
             <span className="block truncate text-[10.5px] leading-tight text-muted-foreground">{serverLabel}</span>
           </span>
           <ArrowRight size={13} className="shrink-0 text-muted-foreground opacity-0 transition-all group-hover:translate-x-0.5 group-hover:opacity-100 group-focus-visible:opacity-100" aria-hidden="true" />
@@ -358,7 +358,7 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
             data-runtime-state={runtimeStatus?.variant}
             data-connect-state={connectStatus?.state}
             className="flex min-w-0 flex-1 items-center gap-2 rounded-lg ps-1.5 pe-2 py-1.5 text-left transition-colors hover:bg-sidebar-accent max-lg:min-h-11"
-            aria-label={signedIn ? `${accountLabel} — account and status` : "Account and status"}
+            aria-label={signedIn ? t("session.account_and_status", { account_label: accountLabel }) : t("session.account_and_status_2")}
             title={connectNeedsAttention
               ? openWorkConnectAttentionTitle(connectStatus.description)
               : connectStatus
@@ -390,7 +390,7 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
           </button>
         }
       />}
-      <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Account menu"><MoreHorizontal size={14} /></Button>} />
+      <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={t("session.account_menu")}><MoreHorizontal size={14} /></Button>} />
       <DropdownMenuContent side="top" align="start" className={props.directSignIn ? cn("w-60", COMPACT_MENU_CONTENT_CLASS) : "w-72"}>
         {signedIn ? (
           <div className="px-2 py-1.5 text-[11px] text-muted-foreground">{user.email}</div>
@@ -470,7 +470,7 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
               : navigate(props.developerMode ? "/settings/debug" : "/settings/advanced/agent-access")}
           >
             <Stethoscope className="size-3.5" />
-            Run diagnostics
+            {t("session.run_diagnostics")}
           </DropdownMenuItem>
         ) : null}
         {promoVisible ? (
@@ -488,14 +488,14 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
             {props.directSignIn ? "OpenWork Models" : (
               <span className="flex min-w-0 flex-col">
                 <span>OpenWork Models</span>
-                <span className="text-[10.5px] text-muted-foreground">hosted frontier models</span>
+                <span className="text-[10.5px] text-muted-foreground">{t("session.hosted_frontier_models")}</span>
               </span>
             )}
           </DropdownMenuItem>
         ) : null}
         {(connectNeedsAttention && !controlSettingsBlocked) || promoVisible ? <DropdownMenuSeparator /> : null}
 
-        {props.onOpenComputers ? <DropdownMenuItem onClick={props.onOpenComputers}><Monitor className="size-3.5" />My Computers</DropdownMenuItem> : null}
+        {props.onOpenComputers ? <DropdownMenuItem onClick={props.onOpenComputers}><Monitor className="size-3.5" />{t("session.my_computers")}</DropdownMenuItem> : null}
         {props.showSettingsButton !== false ? (
           <DropdownMenuItem onClick={openSettings}>
             <Settings className="size-3.5" />
@@ -523,7 +523,7 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
         {signedIn ? (
           <DropdownMenuItem onClick={props.onSignOut ?? logOut}>
             <LogOut className="size-3.5" />
-            Log out
+            {t("mcp.logout_action")}
           </DropdownMenuItem>
         ) : restoringSession ? null : props.directSignIn ? (
           <>

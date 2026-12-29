@@ -5,6 +5,7 @@ import { isToolPartInFlight } from "@/lib/tool-activity"
 import { commandGroup, currentActionLabel, thoughtHeading, turnRecap } from "./folded-activity"
 import { commandIntent } from "./command-intent"
 import { type UIMessageWithIndex } from "@/components/chat/utils"
+import { t } from "@/i18n"
 
 const describeCommand = (command: string) => commandIntent({ command }, false)
 
@@ -58,6 +59,6 @@ export function compactLiveSteps(items: UIMessageWithIndex[], tracked: ReadonlyS
     else if (parts.length) visible.push({ ...item, message: { ...message, parts } })
   }
   const done = calls.filter(part => !failed(part))
-  const label = turnRecap(done, describe) ?? (calls.length ? `${calls.length} ${calls.length === 1 ? "step" : "steps"} failed` : undefined)
+  const label = turnRecap(done, describe) ?? (calls.length ? t("session.steps_failed", { count: calls.length }) : undefined)
   return { steps: calls, visible, count: calls.length, label, current: currentActionLabel(calls, describe) }
 }

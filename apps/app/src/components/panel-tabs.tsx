@@ -4,6 +4,7 @@ import { Reorder } from "motion/react";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { t } from "@/i18n";
 
 type PanelTabListProps<Value> = Omit<
   React.ComponentProps<typeof Reorder.Group<Value, "div">>,
@@ -83,8 +84,8 @@ function PanelTabClose({
         active && "text-foreground hover:bg-muted hover:text-foreground",
         className,
       )}
-      title="Close tab"
-      aria-label={`Close tab: ${label}`}
+      title={t("common.close_tab")}
+      aria-label={t("common.close_tab_2", { label })}
       onClick={(event) => {
         event.stopPropagation();
         onClick?.(event);

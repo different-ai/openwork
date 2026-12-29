@@ -7,13 +7,14 @@ import type { MenuAction } from "@/components/ui/action-menu-model";
 import type { PortableReplyCopyAdapter } from "@/components/chat/message-list-provider";
 import { copyAssistantProseSelection } from "./assistant-prose-clipboard";
 import { copyMessage, type MessageCopyRequest } from "./message-clipboard";
+import { t } from "@/i18n";
 
 export function messageCopyActions(request: MessageCopyRequest, onPortableCopy?: () => void): MenuAction[] {
   if (!request.markdown) return [];
   return [{
     type: "item",
     id: "copy",
-    label: "Copy",
+    label: t("config.copy"),
     icon: <Copy className="size-4" />,
     onSelect: async () => {
       if (request.enabled) await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
@@ -36,8 +37,8 @@ export function MessageCopyButton({ request, onPortableCopy }: { request: Messag
   }, [request, onPortableCopy]);
   if (!request.markdown) return null;
   return (
-    <MessageAction tooltip={copied ? "Copied!" : "Copy"}>
-      <Button variant="ghost" size="icon" aria-label="Copy message" onClick={() => void onCopy()}>
+    <MessageAction tooltip={copied ? t("common.copied") : t("config.copy")}>
+      <Button variant="ghost" size="icon" aria-label={t("common.copy_message")} onClick={() => void onCopy()}>
         {copied ? <Check /> : <Copy />}
       </Button>
     </MessageAction>

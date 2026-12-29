@@ -3,25 +3,26 @@ import { desktopBridge } from "@/app/lib/desktop"
 import { Button } from "@/components/ui/button"
 import { usePrivateValueAction } from "./private-value-chat"
 import { revealHidden } from "./private-value-why"
+import { currentLocale, t } from "@/i18n"
 
-const actionLabels = { stop: "Stop allowing", ask_next_time: "Ask me next time", request_access: "Request access", undo: "Undo" }
-const results = { stopped: "Stopped. You will be asked next time.", asking: "You will be asked next time.", requested: "Access requested." }
-const verbs = { run: "run", send: "send a request to", fill: "fill a field on" }
-const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" })
+const actionLabels = { get stop() { return t("settings.stop_allowing"); }, get ask_next_time() { return t("session.ask_me_next_time"); }, get request_access() { return t("extensions.request_access"); }, get undo() { return t("common.undo"); } }
+const results = { get stopped() { return t("session.stopped_you_will_be_asked_next_time"); }, get asking() { return t("session.you_will_be_asked_next_time"); }, get requested() { return t("session.access_requested"); } }
+const verbs = { get run() { return t("session.run_verb"); }, get send() { return t("session.send_a_request_to"); }, get fill() { return t("session.fill_a_field_on"); } }
+const clockTime = (at: number) => new Intl.DateTimeFormat(currentLocale(), { hour: "numeric", minute: "2-digit" }).format(at)
 
 function ReceiptRow({ sessionId, receipt }: { sessionId: string; receipt: PrivateValueReceipt }) {
   const update = usePrivateValueAction(sessionId, (action: keyof typeof actionLabels) => desktopBridge.computerPrivateValueReceiptAction(sessionId, receipt.id, action))
   const action = receipt.done ? receipt.done === "requested" ? "undo" : null : receipt.offer
   const used = receipt.state === "used" || receipt.state === "approved"
-  const names = receipt.secrets.length > 2 ? `${receipt.secrets.length} private values` : revealHidden(receipt.secrets.join(" and ")).parts
+  const names = receipt.secrets.length > 2 ? t("session.private_values", { total: receipt.secrets.length }) : revealHidden(receipt.secrets.join(` ${t("session.and")} `)).parts
   return <li data-testid="session-private-value-receipt" data-state={receipt.state} className="flex min-w-0 flex-wrap items-baseline gap-x-3 text-sm leading-5 text-muted-foreground">
-    <span className="wrap-anywhere">{used ? <>Used {names} to {verbs[receipt.action]} {revealHidden(receipt.place).parts}</> : <>{names} {receipt.secrets.length === 1 ? "was" : "were"} not used</>}{receipt.failed && " (it did not finish)"}</span>
-    <time className="whitespace-nowrap tabular-nums" dateTime={new Date(receipt.at).toISOString()}>{clock.format(receipt.at)}</time>
+    <span className="wrap-anywhere">{used ? <>{t("session.used_verb")} {names} {t("session.to_2", { verbs: verbs[receipt.action] })} {revealHidden(receipt.place).parts}</> : <>{names} {t("session.were_not_used", { count: receipt.secrets.length })}</>}{receipt.failed && ` ${t("session.it_did_not_finish")}`}</span>
+    <time className="whitespace-nowrap tabular-nums" dateTime={new Date(receipt.at).toISOString()}>{clockTime(receipt.at)}</time>
     <div className="flex min-w-0 basis-full flex-wrap items-center gap-x-2 wrap-anywhere">
       <span>{revealHidden(receipt.decided).parts}</span>
       {receipt.done && <span role="status">{results[receipt.done]}</span>}
       {action && <Button size="xs" type="button" variant="ghost" data-testid="session-private-value-receipt-action" disabled={update.isPending} className="h-5 px-1 text-sm font-normal underline decoration-foreground/20 underline-offset-4" onClick={() => update.mutate(action)}>{actionLabels[action]}</Button>}
-      {update.isError && <p role="alert" className="basis-full text-red-11">That wasn't saved.</p>}
+      {update.isError && <p role="alert" className="basis-full text-red-11">{t("session.that_wasnt_saved_2")}</p>}
     </div>
   </li>
 }
@@ -40,7 +41,7 @@ export function PrivateValueReceiptList({ sessionId, receipts }: { sessionId: st
     } else groups.push([receipt])
   }
   const row = (receipt: PrivateValueReceipt) => <ReceiptRow key={receipt.id} sessionId={sessionId} receipt={receipt} />
-  return <ul data-testid="session-private-value-receipts" aria-label="Private value activity" className="w-full min-w-0 space-y-3 [&_li]:text-xs [&_button]:text-xs">
+  return <ul data-testid="session-private-value-receipts" aria-label={t("session.private_value_activity")} className="w-full min-w-0 space-y-3 [&_li]:text-xs [&_button]:text-xs">
     {groups.map((group) => {
       const [latest, ...earlier] = group.toSorted((a, b) => b.at - a.at)
       if (!latest) return null
@@ -48,7 +49,7 @@ export function PrivateValueReceiptList({ sessionId, receipts }: { sessionId: st
       return <li key={group[0]?.id}>
         <ul>{row(latest)}</ul>
         <details className="mt-1 text-sm text-muted-foreground">
-          <summary className="w-fit cursor-pointer list-none underline decoration-foreground/20 underline-offset-4 hover:text-foreground [&::-webkit-details-marker]:hidden">{earlier.length} earlier {earlier.length === 1 ? "use" : "uses"}</summary>
+          <summary className="w-fit cursor-pointer list-none underline decoration-foreground/20 underline-offset-4 hover:text-foreground [&::-webkit-details-marker]:hidden">{t("session.earlier_uses", { count: earlier.length })}</summary>
           <ul>{earlier.map(row)}</ul>
         </details>
       </li>

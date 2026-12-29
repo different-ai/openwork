@@ -131,7 +131,7 @@ export function RemoteSessionHeader({ threadKey, navigation }: { threadKey: stri
       ) : null}
       <nav className="flex min-w-0 items-center gap-1 text-[13px] titlebar-no-drag" aria-label={view.title}>
         {origin.start.cloudChat ? (
-          <span className="shrink-0 px-1 text-dls-secondary">Cloud chat</span>
+          <span className="shrink-0 px-1 text-dls-secondary">{t("common.cloud_chat")}</span>
         ) : (
           <span className="max-w-44 shrink-0 truncate px-1 text-dls-secondary" data-remote-thread-computer="">
             {view.computer}

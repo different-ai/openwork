@@ -5,6 +5,7 @@ import { CLOUD_CHAT_MAX_FILES, cloudChatFileInfoSchema, isDelegatedChatId, type 
 
 import { connectRemoteSessionAction, parseRecord } from "@/lib/capability-call"
 import { parseRemotePending } from "@/lib/remote-session-answers"
+import { t } from "@/i18n"
 
 export type RemoteThreadRef = { commandId: string } | { sessionId: string }
 
@@ -430,7 +431,7 @@ export function remoteActionError(payload: unknown): { code: string; message: st
   if (!record || !code) return null
   return {
     code,
-    message: text(record.message) ?? "The task couldn't be reached.",
+    message: text(record.message) ?? t("app.the_task_couldnt_be_reached"),
     retryable: record.retryable === true,
   }
 }

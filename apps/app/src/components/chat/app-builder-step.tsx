@@ -18,11 +18,12 @@ import { TechnicalDetailsPanel } from "./capability-call-line";
 import { openWorkAgentToolErrorText, toolErrorMessage } from "@/components/tools/error-attribution";
 import { getArtifactCallSentence, isOpenWorkAgentTool } from "@/lib/capability-call";
 import type { DynamicToolUIPart } from "ai";
+import { t } from "@/i18n";
 
 export function appBuildProblem(part: DynamicToolUIPart): string | null {
   if (part.state !== "output-error" || !part.errorText.trim()) return null;
   const { code, message } = toolErrorMessage(part.errorText);
-  if (code === "duplicate_plugin") return "An artifact with this name already exists";
+  if (code === "duplicate_plugin") return t("chat.an_artifact_with_this_name_already_exists");
   const safeError = isOpenWorkAgentTool(part.toolName) ? openWorkAgentToolErrorText(part.errorText) : { message, full: false };
   if (!safeError || safeError.full) return safeError?.message ?? null;
   const sentences = safeError.message.replace(/\s+/g, " ").trim().split(/(?<=\.)\s+/);
@@ -62,17 +63,17 @@ function appCreationStages(
     key: "build",
     state: stateOf(3, buildFailed),
     label: buildFailed
-      ? progress.unavailable ? "Built, but the preview is unavailable" : `Couldn’t build${latestProblem ? `: ${latestProblem}` : " it"}`
-      : current > 3 ? "Built and verified" : current === 3 ? "Building and verifying" : "Build and verify",
-    ...(fixedProblems.length > 0 ? { notes: fixedProblems.map((problem) => `Fixed: ${problem}`) } : {}),
+      ? progress.unavailable ? t("chat.built_but_the_preview_is_unavailable") : (latestProblem ? t("chat.couldnt_build", { latest_problem: latestProblem }) : t("chat.couldnt_build_it"))
+      : current > 3 ? t("chat.built_and_verified") : current === 3 ? t("chat.building_and_verifying") : t("chat.build_and_verify"),
+    ...(fixedProblems.length > 0 ? { notes: fixedProblems.map((problem) => t("chat.fixed", { problem })) } : {}),
   };
-  const readyStage: Stage = { key: "ready", state: built ? "done" : "pending", label: built ? "Ready" : "Open beside the chat" };
+  const readyStage: Stage = { key: "ready", state: built ? "done" : "pending", label: built ? t("connect.row_chip_ready") : t("chat.open_beside_the_chat") };
 
   if (editing) {
     const read = discoveries.map(appRead).find(Boolean);
     return [
-      { key: "read", state: "done", label: read?.title ? `Read “${read.title}”` : "Read the App" },
-      { key: "write", state: stateOf(2), label: current > 2 ? "Wrote the changes" : current === 2 ? "Writing the changes" : "Write the changes" },
+      { key: "read", state: "done", label: read?.title ? t("chat.read", { title: read.title }) : t("chat.read_the_app") },
+      { key: "write", state: stateOf(2), label: current > 2 ? t("chat.wrote_the_changes") : current === 2 ? t("chat.writing_the_changes") : t("chat.write_the_changes") },
       buildStage,
       readyStage,
     ];
@@ -84,21 +85,21 @@ function appCreationStages(
       state: stateOf(0),
       label: current > 0
         ? searches.length === 1 && typeof query === "string" && query
-          ? `Searched your connections for “${query}”`
-          : searches.length > 1 ? `Searched your connections ${searches.length} times`
-            : discoveries.some(isAppGuidePart) ? "Read the build guide" : "Chose its tools"
-        : current === 0 ? "Finding the right tools" : "Find the right tools",
+          ? t("chat.searched_your_connections_for", { query })
+          : searches.length > 1 ? t("chat.searched_your_connections_times", { total: searches.length })
+            : discoveries.some(isAppGuidePart) ? t("chat.read_the_build_guide") : t("chat.chose_its_tools")
+        : current === 0 ? t("chat.finding_the_right_tools") : t("chat.find_the_right_tools"),
     },
     {
       key: "check",
       state: stateOf(1, preparationFailed),
       label: preparationFailed
-        ? "Couldn’t check the tools"
+        ? t("chat.couldnt_check_the_tools")
         : current > 1
-          ? count === undefined ? "Tools ready" : count === 0 ? "No tools needed" : `Checked ${count} ${count === 1 ? "tool" : "tools"}`
-          : current === 1 ? "Checking the tools" : "Check the tools",
+          ? count === undefined ? t("chat.tools_ready") : count === 0 ? t("chat.no_tools_needed") : t("chat.checked_tools", { count: count })
+          : current === 1 ? t("chat.checking_the_tools") : t("chat.check_the_tools"),
     },
-    { key: "write", state: stateOf(2), label: current > 2 ? "Wrote the App" : current === 2 ? "Writing the App" : "Write the App" },
+    { key: "write", state: stateOf(2), label: current > 2 ? t("chat.wrote_the_app") : current === 2 ? t("chat.writing_the_app") : t("chat.write_the_app") },
     buildStage,
     readyStage,
   ];
@@ -163,11 +164,11 @@ export function AppBuilderStep({
   const built = Boolean(progress.app || progress.builtUnrecorded);
   const title = progress.title ? ` “${progress.title}”` : "";
   const state = progress.builtUnrecorded
-    ? "Open it from your Library"
+    ? t("chat.open_it_from_your_library")
     : progress.unavailable
-      ? "Preview unavailable"
+      ? t("chat.preview_unavailable")
       : !progress.running && !built && !progress.failed && !progress.unavailable
-      ? context?.syncDegraded ? "Reconnecting" : waiting ? "Waiting for your response" : "Paused"
+      ? context?.syncDegraded ? t("session.subagent_tracker_reconnecting") : waiting ? t("chat.waiting_for_your_response") : t("mcp.friendly_status_paused")
       : null;
   const shownElapsed = elapsed !== null && (active || terminal || starts.length > 0) ? formatToolCallDuration(elapsed) : null;
 
@@ -192,23 +193,23 @@ export function AppBuilderStep({
   const artifactSentence = failed && call === failedPart && callSentence?.failure ? callSentence.failure
     : callSentence && (built || call?.state === "output-available" && call !== progress.build) ? callSentence.past
     : callSentence && progress.running && call && isToolPartInFlight(call) ? callSentence.present
-    : built ? `${editing ? "Updated" : "Created"} artifact${title}`
-    : progress.title ?? (editing ? "Artifact changes" : "Artifact");
+    : built ? (editing ? t("chat.updated_artifact", { title }) : t("chat.created_artifact", { title }))
+    : progress.title ?? (editing ? t("chat.artifact_changes") : t("extensions.badge_app"));
   const problem = failedPart ? appBuildProblem(failedPart) : null;
   const stageLabel = currentStage?.key === "write"
-    ? editing ? "Writing the changes" : "Writing the artifact"
-    : currentStage?.key === "build" ? "Building the artifact"
-    : currentStage?.key === "check" ? "Checking the connections"
-    : "Finding the right connections";
-  const failureDetail = problem ?? (failedPart?.state === "output-denied" ? "Permission was denied" : null);
+    ? editing ? t("chat.writing_the_changes") : t("chat.writing_the_artifact")
+    : currentStage?.key === "build" ? t("chat.building_the_artifact")
+    : currentStage?.key === "check" ? t("chat.checking_the_connections")
+    : t("chat.finding_the_right_connections");
+  const failureDetail = problem ?? (failedPart?.state === "output-denied" ? t("chat.permission_was_denied") : null);
   const subtitle = failed
-    ? failureDetail?.endsWith(".") ? failureDetail : `${failureDetail ? `${failureDetail}. ` : ""}Review details before retrying.`
-    : progress.unavailable ? "Couldn’t open the preview. Review details."
-    : progress.builtUnrecorded ? "Open it from your Library"
+    ? failureDetail?.endsWith(".") ? failureDetail : (failureDetail ? t("chat.review_details_before_retrying", { failure_detail: failureDetail }) : t("chat.review_details_before_retrying_2"))
+    : progress.unavailable ? t("chat.couldnt_open_the_preview_review_details")
+    : progress.builtUnrecorded ? t("chat.open_it_from_your_library")
     : built ? null
-    : state === "Reconnecting" ? "Reconnecting — progress will resume when connected"
-    : state === "Waiting for your response" ? "Waiting for your response — review the request in chat"
-    : state === "Paused" ? "Paused — send a message to continue"
+    : state === t("session.subagent_tracker_reconnecting") ? t("chat.reconnecting_progress_will_resume_when")
+    : state === t("chat.waiting_for_your_response") ? t("chat.waiting_for_your_response_review_the_request")
+    : state === t("mcp.friendly_status_paused") ? t("chat.paused_send_a_message_to_continue")
     : stageLabel;
   return (
     <section
@@ -221,7 +222,7 @@ export function AppBuilderStep({
     >
       <div className="flex min-h-7 min-w-0 items-center gap-3 text-sm">
         <button type="button" className="flex min-w-0 cursor-pointer items-center gap-1.5 text-start text-muted-foreground transition-colors hover:text-foreground" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(!detailsOpen)}>
-          {progress.running && <DotMatrixLoader label="Working" aria-hidden="true" className="size-3 text-muted-foreground" />}
+          {progress.running && <DotMatrixLoader label={t("session.subagent_tracker_working_prefix")} aria-hidden="true" className="size-3 text-muted-foreground" />}
           <span className="min-w-0 wrap-anywhere">
             <span className="text-foreground">{artifactSentence}</span>
             {subtitle && <span key={subtitle} data-app-builder-activity className={cn("ms-2 motion-safe:animate-in motion-safe:fade-in motion-safe:duration-200", progress.running && "ow-text-shimmer")}>{subtitle}</span>}
@@ -233,10 +234,10 @@ export function AppBuilderStep({
       </div>
       {detailsOpen ? (
         <div className="mt-2 min-w-0 space-y-2 border-s border-foreground/10 ps-4 text-sm text-muted-foreground motion-safe:animate-in motion-safe:fade-in motion-safe:duration-200">
-          <ol className="flex list-none flex-col gap-2" aria-label={`Stages of ${artifactSentence}`} data-app-builder-checklist>
+          <ol className="flex list-none flex-col gap-2" aria-label={t("chat.stages_of", { artifact_sentence: artifactSentence })} data-app-builder-checklist>
             {appCreationStages(run, progress, editing, fixedProblems, latestProblem).map((stage) => (
               <li key={stage.key} className="min-w-0 wrap-anywhere" data-checklist-state={stage.state}>
-                <span className={stage.state === "active" || stage.state === "failed" ? "text-foreground" : undefined}>{stage.state === "pending" ? "Next: " : ""}{stage.label}</span>
+                <span className={stage.state === "active" || stage.state === "failed" ? "text-foreground" : undefined}>{stage.state === "pending" ? `${t("chat.next")} ` : ""}{stage.label}</span>
                 {stage.notes?.map((note) => <span key={note} className="block">{note}</span>)}
                 {stage.state === "active" && progress.running && activity ? <span className="block truncate">{activity}</span> : null}
               </li>
@@ -244,7 +245,7 @@ export function AppBuilderStep({
           </ol>
           <div className="flex flex-wrap items-baseline gap-x-3">
             {!progress.running && shownElapsed && <span className="tabular-nums" data-app-builder-elapsed>{shownElapsed}</span>}
-            {details && <details className="min-w-0 flex-1"><summary className="w-fit cursor-pointer list-none underline decoration-foreground/20 underline-offset-4 [&::-webkit-details-marker]:hidden">Technical details</summary>{details}</details>}
+            {details && <details className="min-w-0 flex-1"><summary className="w-fit cursor-pointer list-none underline decoration-foreground/20 underline-offset-4 [&::-webkit-details-marker]:hidden">{t("mcp.technical_details")}</summary>{details}</details>}
           </div>
         </div>
       ) : null}

@@ -133,7 +133,7 @@ export function AgentFormCard(props: {
       </div>
       <div className="flex items-center justify-between gap-3 border-t border-dls-border px-4 py-2.5">
         <span className="text-xs text-gray-9">
-          {props.busy ? "Submitting..." : props.onDismiss ? t("question_modal.send_skips_hint") : null}
+          {props.busy ? t("session.submitting") : props.onDismiss ? t("question_modal.send_skips_hint") : null}
         </span>
         <div className="flex shrink-0 gap-2">
           {props.onDismiss ? (

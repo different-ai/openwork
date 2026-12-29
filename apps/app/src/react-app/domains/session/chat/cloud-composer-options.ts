@@ -24,11 +24,12 @@ import { parseConnectorToken } from "../surface/composer/connector-token";
 import { resolvePastedTextPlaceholders } from "../surface/composer/pasted-text";
 import { cloudSessionDraftScope } from "../sync/draft-store";
 import { CLOUD_MODEL_PENDING, CLOUD_MODEL_PROVIDER, cloudModelChoice, cloudModelOptions, latestCloudRunModel } from "./cloud-model-choice";
+import { t } from "@/i18n";
 
 type AgentName = NonNullable<CloudChatTurn["agent"]>;
 const AGENTS: Record<AgentName, Agent> = {
-  build: { name: "build", description: "Do the work", mode: "primary", native: true, options: {}, permission: [] },
-  plan: { name: "plan", description: "Make a plan before doing the work", mode: "primary", native: true, options: {}, permission: [] },
+  build: { name: "build", get description() { return t("session.do_the_work"); }, mode: "primary", native: true, options: {}, permission: [] },
+  plan: { name: "plan", get description() { return t("session.make_a_plan_before_doing_the_work"); }, mode: "primary", native: true, options: {}, permission: [] },
 };
 const EMPTY_SKILLS: ConnectSkillCard[] = [];
 const EMPTY_CONNECTORS: DenExternalMcpConnection[] = [];
@@ -76,7 +77,7 @@ export async function resolveCloudComposerPrompt(
   for (const { token, skill, connector } of selections) {
     if (skill) {
       const item = skills.find((card) => card.connectCapabilityName === skill.capability && hasSkillSource(card));
-      if (!item) throw new Error("A selected Library skill isn’t available. Remove it and try again.");
+      if (!item) throw new Error(t("session.a_selected_library_skill_isnt_available_remove"));
       replacements.set(token, `/${skillSlashCommandName(item)}`);
       skillContext.set(skill.capability, inventory.legacySkillContext
         ? { name: item.name, content: item.content }
@@ -84,8 +85,8 @@ export async function resolveCloudComposerPrompt(
     } else if (connector) {
       const matches = connectors.filter((entry) => cloudComposerConnectorAvailable(entry) && encodeConnectorToken(entry.name) === token);
       const [connection] = matches;
-      if (!connection) throw new Error("A selected connection isn’t available in Cloud. Remove it and try again.");
-      if (matches.length > 1) throw new Error("More than one Cloud connection has that name. Remove the selection and try again.");
+      if (!connection) throw new Error(t("session.a_selected_connection_isnt_available_in_cloud"));
+      if (matches.length > 1) throw new Error(t("session.more_than_one_cloud_connection_has_that"));
       replacements.set(token, connector);
       connectorContext.add(connection.name);
     }
@@ -115,7 +116,7 @@ export function useCloudComposerOptions(active: boolean, draftKey: string | null
   const options = useQuery({
     queryKey: ["den", "cloud-chat-composer", baseUrl, organizationId, scope],
     queryFn: ({ signal }) => {
-      if (!client || !organizationId) throw new Error("Cloud chats aren’t available for this account.");
+      if (!client || !organizationId) throw new Error(t("session.cloud_chats_arent_available_for_this_account"));
       return client.getCloudChatComposer(organizationId, signal);
     },
     enabled: accountActive,
@@ -151,9 +152,9 @@ export function useCloudComposerOptions(active: boolean, draftKey: string | null
     hasModels: catalog ? true : undefined,
     error: accountActive ? options.error : null,
   });
-  const catalogMessage = accountUnavailable ? "Cloud chats aren’t available for this account." : modelCatalog.message;
-  const error = catalogMessage ?? (historyFailed ? "Couldn’t verify this chat’s model. Retry or choose another model."
-    : choice.unavailable ? "This chat’s model is no longer available. Choose another model." : null);
+  const catalogMessage = accountUnavailable ? t("session.cloud_chats_arent_available_for_this_account") : modelCatalog.message;
+  const error = catalogMessage ?? (historyFailed ? t("session.couldnt_verify_this_chats_model_retry_or")
+    : choice.unavailable ? t("session.this_chats_model_is_no_longer_available") : null);
   const retryCatalog = accountActive && modelCatalog.retryable ? async () => {
     await options.refetch({ cancelRefetch: false });
   } : undefined;
@@ -163,19 +164,19 @@ export function useCloudComposerOptions(active: boolean, draftKey: string | null
       const current = readDenSettings();
       if (!accountActive || current.baseUrl !== baseUrl || current.authToken !== authToken ||
           current.activeOrgId !== organizationId || cloudSessionDraftScope(getVerifiedDenIdentity()) !== scope) {
-        throw new Error("Your OpenWork account changed. Return to the original account to retry.");
+        throw new Error(t("session.your_openwork_account_changed_return_to_the"));
       }
     }
     async function loadLibrary(requireComplete = false) {
       assertCurrent();
-      if (!client || !organizationId) throw new Error("Cloud chats aren’t available for this account.");
+      if (!client || !organizationId) throw new Error(t("session.cloud_chats_arent_available_for_this_account"));
       const library = await listAssignedConnectCapabilities({ client, organizationId, requireComplete });
       assertCurrent();
       return library;
     }
     async function connectors() {
       assertCurrent();
-      if (!client || !organizationId) throw new Error("Cloud chats aren’t available for this account.");
+      if (!client || !organizationId) throw new Error(t("session.cloud_chats_arent_available_for_this_account"));
       const connections = await client.listMcpConnections(organizationId, "usable");
       assertCurrent();
       return connections.filter(cloudComposerConnectorAvailable);
@@ -243,15 +244,15 @@ export function useCloudComposerOptions(active: boolean, draftKey: string | null
     ready,
     error,
     async resolvePrompt(submitted: ComposerSessionState, resolved: string) {
-      if (!ready) throw new Error(error ?? "The Cloud chat model isn’t ready yet. Try again in a moment.");
+      if (!ready) throw new Error(error ?? t("session.the_cloud_chat_model_isnt_ready_yet"));
       inventory.assertCurrent();
       let changed = false;
       const unsubscribe = subscribeVerifiedDenIdentity(() => { changed = true; });
       try {
         const prompt = await resolveCloudComposerPrompt(submitted, resolved, { ...inventory, legacySkillContext: !catalog?.models });
-        if (changed) throw new Error("Your OpenWork account changed. Return to the original account to retry.");
+        if (changed) throw new Error(t("session.your_openwork_account_changed_return_to_the"));
         inventory.assertCurrent();
-        if (checkHistory && !runQuery.isCurrent()) throw new Error("Couldn’t verify this chat’s model. Try again.");
+        if (checkHistory && !runQuery.isCurrent()) throw new Error(t("session.couldnt_verify_this_chats_model_try_again"));
         return prompt;
       } finally {
         unsubscribe();

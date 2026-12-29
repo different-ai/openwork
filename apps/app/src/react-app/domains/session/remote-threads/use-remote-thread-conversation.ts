@@ -33,7 +33,7 @@ export { REMOTE_THREAD_PAGE_SIZE }
 export const REMOTE_THREAD_PAGE_MAX = 100
 const READ_GAP_MS = 3_000
 const RECENT_CLOUD_SNAPSHOT_MS = 1_000
-const CLOUD_UNAVAILABLE = { kind: "error", code: "cloud_unavailable", message: "This chat isn’t available.", retryable: false } satisfies RemoteReadOutcome
+const CLOUD_UNAVAILABLE = { kind: "error", code: "cloud_unavailable", get message() { return t("session.this_chat_isnt_available"); }, retryable: false } satisfies RemoteReadOutcome
 const CLOUD_STATUS_DENIALS = new Set(["unknown_session", "session_access_denied", "openwork_web_access_required", "feature_disabled"])
 const LIVE_FALLBACK_POLL_MS = 10_000
 const CLOUD_EVENT_GAP_MS = 100
@@ -214,7 +214,7 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
       if (controller.signal.aborted || !state.mounted) return
       if (verified && (!isCurrentAccount() || !currentCloudChat(verified.address))) outcome = CLOUD_UNAVAILABLE
       else if (verified && outcome.kind === "page" && verified.epoch !== cloudChatEpoch(verified.address)) {
-        outcome = { kind: "error", code: "stale_cloud_read", message: "Couldn’t refresh this chat. Try again.", retryable: true }
+        outcome = { kind: "error", code: "stale_cloud_read", message: t("session.couldnt_refresh_this_chat_try_again"), retryable: true }
       }
       state.hasPage = outcome.kind === "page"
       if (outcome.kind === "page") {
@@ -449,10 +449,10 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
 
   async function sendCloudTurn(turn: CloudChatTurn): Promise<void> {
     const { prompt, files, agent, model, promptContext } = turn
-    const accountChanged = () => new Error("Your OpenWork account changed. Return to the original account to retry.")
-    if (!cloudSessionId || !latest.current.started) throw new Error("Wait for the Cloud chat to start, then send your message.")
-    if (!prompt.trim()) throw new Error("Enter a message to send in Cloud.")
-    if (sendInFlight.current) throw new Error("This message is already being sent. Wait for it to finish.")
+    const accountChanged = () => new Error(t("session.your_openwork_account_changed_return_to_the"))
+    if (!cloudSessionId || !latest.current.started) throw new Error(t("session.wait_for_the_cloud_chat_to_start"))
+    if (!prompt.trim()) throw new Error(t("session.enter_a_message_to_send_in_cloud"))
+    if (sendInFlight.current) throw new Error(t("session.this_message_is_already_being_sent_wait"))
     let changed = false
     const isCurrent = () => !changed && reads.current.mounted && currentScope.current === scopeKey
       && latest.current.entry.start.key === entry.start.key && accountMatches()
@@ -475,7 +475,7 @@ export function useRemoteThreadConversation(entry: RemoteThreadEntry, selection?
       clearRemoteFollowUpDraftMessageId(draftScope, entry.start.key)
       recordFollowUp(messageId, prompt, files?.map(({ name, mime, path }) => path === undefined ? { name, mime } : { name, mime, path }))
     } catch (error) {
-      if (isCurrent()) setActionError(error instanceof Error ? error.message : "Couldn’t send your message. Try again.")
+      if (isCurrent()) setActionError(error instanceof Error ? error.message : t("session.couldnt_send_your_message_try_again"))
       throw error
     } finally {
       unsubscribe()

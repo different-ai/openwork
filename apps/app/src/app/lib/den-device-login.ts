@@ -10,6 +10,7 @@ import { beginDenEnrollment, commitDenEnrollment } from "./den-handoff";
 import { createDesktopDeviceLogin, DeviceLoginDiscoveryUnavailable, DeviceLoginRequestRefused, type DeviceLoginStartOptions } from "./device-login-flow";
 import { desktopFetchViaMain, readDesktopDistributionInfo } from "./desktop";
 import { isDesktopRuntime } from "./runtime-env";
+import { t } from "@/i18n";
 
 export function fetchDenDeviceLogin(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   return isDesktopRuntime() ? desktopFetchViaMain(input, { ...init, cancellable: true }, 10_000) : fetch(input, init);
@@ -32,7 +33,7 @@ function assertDeviceLoginUrl(value: string) {
   const url = new URL(value);
   if (url.username || url.password || url.search || url.hash || (
     url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))
-  )) throw new Error("Invalid device sign-in destination.");
+  )) throw new Error(t("app.invalid_device_sign_in_destination"));
 }
 
 async function getJson(apiBaseUrl: string, path: string, signal: AbortSignal, token?: string): Promise<unknown> {
@@ -41,14 +42,14 @@ async function getJson(apiBaseUrl: string, path: string, signal: AbortSignal, to
     credentials: "omit", redirect: "error", cache: "no-store", signal,
   });
   if (response.status >= 400 && response.status < 500) throw new DeviceLoginRequestRefused(new URL(apiBaseUrl).host, response.status);
-  if (!response.ok) throw new Error("Device sign-in request failed.");
+  if (!response.ok) throw new Error(t("app.device_sign_in_request_failed"));
   return response.json();
 }
 
 function discoveryPause(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
-    const cancel = () => { clearTimeout(timer); reject(new Error("Discovery cancelled.")); };
+    const cancel = () => { clearTimeout(timer); reject(new Error(t("app.discovery_cancelled"))); };
     const timer = setTimeout(() => { signal.removeEventListener("abort", cancel); resolve(); }, ms);
     signal.addEventListener("abort", cancel, { once: true });
   });
@@ -71,7 +72,7 @@ export async function readDeviceLoginDeployment(apiBaseUrl: string, signal: Abor
     signal.throwIfAborted();
     if (response && response.status < 500) {
       if (response.status >= 400) throw new DeviceLoginRequestRefused(host, response.status);
-      if (!response.ok) throw new Error("Device discovery failed.");
+      if (!response.ok) throw new Error(t("app.device_discovery_failed"));
       let payload: unknown;
       let readFailed = false;
       try { payload = await response.json(); }
@@ -121,10 +122,10 @@ export const denDeviceLogin = createDesktopDeviceLogin({
     const approvedOrgId = payload.session.activeOrganizationId;
     if (typeof user.id !== "string" || !user.id || typeof user.email !== "string" || !user.email || typeof approvedOrgId !== "string" || !approvedOrgId) throw new Error("Invalid device identity.");
     const organizations = await getJson(destination.apiBaseUrl, "/v1/me/orgs", signal, token);
-    if (!record(organizations) || organizations.activeOrgId !== approvedOrgId || !Array.isArray(organizations.orgs)) throw new Error("Device organization changed.");
+    if (!record(organizations) || organizations.activeOrgId !== approvedOrgId || !Array.isArray(organizations.orgs)) throw new Error(t("app.device_organization_changed"));
     const org: unknown = organizations.orgs.find((entry: unknown) => record(entry) && entry.id === approvedOrgId);
-    if (!record(org) || typeof org.name !== "string" || !org.name) throw new Error("Approved organization is unavailable.");
-    if (signal.aborted || !attempt.isCurrent()) throw new Error("Device sign-in superseded.");
+    if (!record(org) || typeof org.name !== "string" || !org.name) throw new Error(t("app.approved_organization_is_unavailable"));
+    if (signal.aborted || !attempt.isCurrent()) throw new Error(t("app.device_sign_in_superseded"));
     const organization = { id: approvedOrgId, name: org.name, slug: typeof org.slug === "string" ? org.slug : null };
     const cancelEnrollment = () => attempt.cancel();
     signal.addEventListener("abort", cancelEnrollment, { once: true });
@@ -142,7 +143,7 @@ export const denDeviceLogin = createDesktopDeviceLogin({
       });
       if (!committed.ok) {
         if (committed.activationErrorCode) throw new DenActivationError(committed.activationErrorCode, committed.error);
-        throw new Error("Device enrollment failed.");
+        throw new Error(t("app.device_enrollment_failed"));
       }
       try { markFeatureUsed("remoteDesktopDeviceLogin"); } catch {}
       return { email: user.email, org: { id: organization.id, name: organization.name } };

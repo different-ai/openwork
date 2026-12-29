@@ -6,6 +6,7 @@ import { isWindowInView, subscribeWindowInView } from "@/react-app/infra/window-
 import { getVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context"
 import { cloudChatEpoch, currentCloudChat, type CloudChatAddress } from "./cloud-chat-snapshots"
 import { useRemoteThreadStore, type RemoteThreadEntry } from "./remote-thread-store"
+import { t } from "@/i18n"
 
 const POLL_GAP_MS = 125
 const MAX_UNCHANGED_GAP_MS = 1_000
@@ -43,13 +44,13 @@ export function useCloudLiveReply({ entry, address, account, enabled }: {
       ? [address.scope, address.org, address.sessionId, account.baseUrl, account.apiBaseUrl, epoch, run] : null],
     enabled: active,
     queryFn: async ({ queryKey, signal }): Promise<LiveSample> => {
-      if (!address || !account || !token || !isCurrent()) throw new Error("Cloud chat is no longer active.")
+      if (!address || !account || !token || !isCurrent()) throw new Error(t("session.cloud_chat_is_no_longer_active"))
       const previous = queryClient.getQueryData<LiveSample>(queryKey)
       const cursor = previous?.cursor ?? "0"
       const client = createDenClient({ baseUrl: account.baseUrl, apiBaseUrl: account.apiBaseUrl, token })
       const sample = await client.getCloudChatLiveReply(address.org, address.sessionId, cursor, signal)
       signal.throwIfAborted()
-      if (!isCurrent()) throw new Error("Cloud chat is no longer active.")
+      if (!isCurrent()) throw new Error(t("session.cloud_chat_is_no_longer_active"))
       return {
         ...sample,
         pollAfter: sample.cursor === cursor

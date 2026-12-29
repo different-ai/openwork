@@ -11,6 +11,7 @@ import {
 } from "./build-in-tools"
 import { getToolActivityLabel, isToolPartInFlight } from "./tool-activity"
 import type { CurrentToolLifecycle } from "./current-tool-lifecycle"
+import { t } from "@/i18n"
 
 export type AnyToolPart = ToolUIPart | DynamicToolUIPart
 
@@ -118,10 +119,6 @@ function filePathOf(part: AnyToolPart): string | null {
   return typeof value === "string" && value ? value : null
 }
 
-function plural(count: number, singular: string, pluralForm = `${singular}s`): string {
-  return `${count} ${count === 1 ? singular : pluralForm}`
-}
-
 export function getAggregateCountSummary(parts: AnyToolPart[]): string {
   const commands = parts.filter((part) => getToolFamily(part) === "command").length
   const editPaths = new Set<string>()
@@ -146,10 +143,10 @@ export function getAggregateCountSummary(parts: AnyToolPart[]): string {
   }
 
   const pieces: string[] = []
-  if (editCalls > 0) pieces.push(plural(editPaths.size > 0 ? editPaths.size : editCalls, "file edit"))
-  if (commands > 0) pieces.push(plural(commands, "command"))
-  if (readCalls > 0) pieces.push(plural(readPaths.size > 0 ? readPaths.size : readCalls, "file read"))
-  if (searches > 0) pieces.push(plural(searches, "search", "searches"))
+  if (editCalls > 0) pieces.push(t("app.file_edit_count", { count: editPaths.size > 0 ? editPaths.size : editCalls }))
+  if (commands > 0) pieces.push(t("app.command_count", { count: commands }))
+  if (readCalls > 0) pieces.push(t("app.file_read_count", { count: readPaths.size > 0 ? readPaths.size : readCalls }))
+  if (searches > 0) pieces.push(t("app.search_count", { count: searches }))
   return pieces.join(", ")
 }
 
@@ -179,19 +176,19 @@ export function getAggregateSummary(parts: AnyToolPart[], tense: "present" | "pa
   const pieces: string[] = []
   if (editCalls > 0) {
     const count = editPaths.size > 0 ? editPaths.size : editCalls
-    pieces.push(`${tense === "past" ? "edited" : "editing"} ${plural(count, "file")}`)
+    pieces.push((tense === "past" ? t("app.edited", { plural: t("app.file_count", { count }) }) : t("app.editing_2", { plural: t("app.file_count", { count }) })))
   }
   if (commands > 0) {
     pieces.push(commands === 1
-      ? `${tense === "past" ? "ran" : "running"} command`
-      : `${tense === "past" ? "ran" : "running"} ${commands} commands`)
+      ? (tense === "past" ? t("app.ran_command") : t("app.running_command"))
+      : (tense === "past" ? t("app.ran_commands", { commands }) : t("app.running_commands", { commands })))
   }
   if (readCalls > 0) {
     const count = readPaths.size > 0 ? readPaths.size : readCalls
-    pieces.push(`${tense === "past" ? "read" : "reading"} ${plural(count, "file")}`)
+    pieces.push((tense === "past" ? t("app.read_2", { plural: t("app.file_count", { count }) }) : t("app.reading_3", { plural: t("app.file_count", { count }) })))
   }
   if (searches > 0) {
-    pieces.push(`${tense === "past" ? "ran" : "running"} ${plural(searches, "search", "searches")}`)
+    pieces.push((tense === "past" ? t("app.ran", { plural: t("app.search_count", { count: searches }) }) : t("app.running_2", { plural: t("app.search_count", { count: searches }) })))
   }
 
   const joined = pieces.join(", ")
@@ -207,12 +204,12 @@ export function getAggregateRowFile(part: AnyToolPart): { verb: string; path: st
   const running = isToolPartInFlight(part)
   const path = filePathOf(part)
   if (!path) return null
-  if (isEditToolPart(part)) return { verb: running ? "Editing" : "Edited", path }
+  if (isEditToolPart(part)) return { verb: running ? t("app.row_editing") : t("app.row_edited"), path }
   if (isWriteToolPart(part)) {
     const failed = part.state === "output-error" || part.state === "output-denied"
-    return { verb: failed ? "Write failed:" : running ? "Writing" : "Wrote", path }
+    return { verb: failed ? t("app.row_write_failed") : running ? t("app.row_writing") : t("app.row_wrote"), path }
   }
-  if (isReadToolPart(part)) return { verb: running ? "Reading" : "Read", path }
+  if (isReadToolPart(part)) return { verb: running ? t("app.row_reading") : t("app.row_read"), path }
   return null
 }
 
@@ -230,8 +227,8 @@ export function getAggregateRowSearch(
   const scope = [path, include].filter(Boolean).join(" · ")
   return {
     verb: grep
-      ? (running ? "Searching code" : "Searched code")
-      : (running ? "Searching files" : "Searched files"),
+      ? (running ? t("app.row_searching_code") : t("app.row_searched_code"))
+      : (running ? t("app.row_searching_files") : t("app.row_searched_files")),
     pattern,
     scope: scope || null,
   }

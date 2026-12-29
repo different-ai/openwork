@@ -20,6 +20,7 @@ import {
   respondChatConnectionDecision,
   useChatMcpReconnectStore,
 } from "@/components/tools/mcp-reconnect-state"
+import { t } from "@/i18n"
 
 export type ChatToolReconnectCallbacks = {
   blocked?: boolean
@@ -121,7 +122,7 @@ export function useChatToolReconnect(
       try {
         await onReopenAuthorization(reconnectAction, record.authorizeUrl, isCurrent)
       } catch (error) {
-        if (isCurrent()) setRecord(reconnectKey, { ...chatMcpReconnectRecord(reconnectKey), error: error instanceof Error ? error.message : "Could not reopen sign-in." })
+        if (isCurrent()) setRecord(reconnectKey, { ...chatMcpReconnectRecord(reconnectKey), error: error instanceof Error ? error.message : t("chat.could_not_reopen_sign_in") })
       } finally {
         reopening.delete(connectionKey)
       }
@@ -161,7 +162,7 @@ export function useChatToolReconnect(
         } catch (error) {
           setRecord(bound.card.reconnectKey, {
             ...chatMcpReconnectRecord(bound.card.reconnectKey),
-            error: error instanceof Error ? error.message : "Could not deliver the decision.",
+            error: error instanceof Error ? error.message : t("chat.could_not_deliver_the_decision"),
           })
         }
       } else if (!cards.some(card => card.candidateDecision())) {
@@ -170,7 +171,7 @@ export function useChatToolReconnect(
       }
     } catch (error) {
       if (!isCurrent()) return
-      settle({ phase: "failed", error: error instanceof Error ? error.message : "Could not reconnect this account." })
+      settle({ phase: "failed", error: error instanceof Error ? error.message : t("chat.could_not_reconnect_this_account") })
     }
   }
 
@@ -185,7 +186,7 @@ export function useChatToolReconnect(
         outcome: "skipped", continuation: "without_connection", alternativeAuthorization: false,
       })
     } catch (error) {
-      setRecord(reconnectKey, { phase: "skipped", error: error instanceof Error ? error.message : "Could not deliver the decision.", authorizeUrl: null })
+      setRecord(reconnectKey, { phase: "skipped", error: error instanceof Error ? error.message : t("chat.could_not_deliver_the_decision"), authorizeUrl: null })
     }
   }
 
@@ -201,7 +202,7 @@ export function useChatToolReconnect(
         : { outcome: "skipped", continuation: "without_connection", alternativeAuthorization: false })
     } catch (error) {
       if (epoch !== lifecycle.current || current.current.scope !== scope) return
-      setRecord(reconnectKey, { ...chatMcpReconnectRecord(reconnectKey), error: error instanceof Error ? error.message : "Could not deliver the decision." })
+      setRecord(reconnectKey, { ...chatMcpReconnectRecord(reconnectKey), error: error instanceof Error ? error.message : t("chat.could_not_deliver_the_decision") })
     }
   }
 

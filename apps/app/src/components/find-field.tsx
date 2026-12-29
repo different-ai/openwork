@@ -4,6 +4,7 @@ import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { t } from "@/i18n";
 
 type FindFieldProps = {
   inputRef: RefObject<HTMLInputElement | null>;
@@ -47,7 +48,7 @@ export function FindField(props: FindFieldProps) {
       />
       <span className={cn(
         "min-w-14 text-right text-xs tabular-nums text-muted-foreground",
-        props.counterText === "No matches" && "min-w-20",
+        props.counterText === t("common.no_matches") && "min-w-20",
       )} aria-live="polite">
         {props.counterText}
       </span>
@@ -58,7 +59,7 @@ export function FindField(props: FindFieldProps) {
               type="button"
               variant="ghost"
               size="icon-xs"
-              aria-label="Previous match"
+              aria-label={t("common.previous_match")}
               disabled={!props.hasMatches}
               onMouseDown={(event) => event.preventDefault()}
               onClick={props.onPrevious}
@@ -67,7 +68,7 @@ export function FindField(props: FindFieldProps) {
             </Button>
           }
         />
-        <TooltipContent>Previous match (⇧↵)</TooltipContent>
+        <TooltipContent>{t("common.previous_match_2")}</TooltipContent>
       </Tooltip>
       <Tooltip>
         <TooltipTrigger
@@ -76,7 +77,7 @@ export function FindField(props: FindFieldProps) {
               type="button"
               variant="ghost"
               size="icon-xs"
-              aria-label="Next match"
+              aria-label={t("common.next_match")}
               disabled={!props.hasMatches}
               onMouseDown={(event) => event.preventDefault()}
               onClick={props.onNext}
@@ -85,7 +86,7 @@ export function FindField(props: FindFieldProps) {
             </Button>
           }
         />
-        <TooltipContent>Next match (↵)</TooltipContent>
+        <TooltipContent>{t("common.next_match_2")}</TooltipContent>
       </Tooltip>
       <Tooltip>
         <TooltipTrigger
@@ -94,7 +95,7 @@ export function FindField(props: FindFieldProps) {
               type="button"
               variant="ghost"
               size="icon-xs"
-              aria-label="Close find"
+              aria-label={t("common.close_find")}
               onMouseDown={(event) => event.preventDefault()}
               onClick={props.onClose}
             >
@@ -102,7 +103,7 @@ export function FindField(props: FindFieldProps) {
             </Button>
           }
         />
-        <TooltipContent>Close (Esc)</TooltipContent>
+        <TooltipContent>{t("common.close_esc")}</TooltipContent>
       </Tooltip>
     </div>
   );

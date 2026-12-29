@@ -5,6 +5,7 @@ import { cva, type VariantProps } from "class-variance-authority"
 import { getResolvedThemeMode, subscribeToTheme } from "@/app/theme"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
+import { t } from "@/i18n"
 
 function useTheme() {
   return React.useSyncExternalStore(
@@ -28,6 +29,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
     <Sonner
       theme={theme}
       className="toaster group"
+      containerAriaLabel={t("notifications.title")}
       icons={{
         success: (
           <CircleCheckIcon className="size-4" />

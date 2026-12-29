@@ -15,6 +15,7 @@ import { Message } from "@/components/ui/message"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
 import type { BackgroundShell } from "@/react-app/domains/session/status/background-shell-store"
+import { t } from "@/i18n"
 
 const COMMAND_PREVIEW_LENGTH = 80
 
@@ -85,7 +86,7 @@ export function SubagentNoticeLine({ notice }: { notice: SubagentNotice }) {
       type="button"
       data-subagent-notice={notice.outcome}
       className={cn(rowClassName, "group cursor-pointer transition-colors hover:text-foreground")}
-      aria-label={`${label}${notice.description ? `: ${notice.description}` : ""}. ${notice.linkedSession ? "Open session" : "Open sub-agent chat"}`}
+      aria-label={(notice.description ? (notice.linkedSession ? t("chat.open_session", { label, description: notice.description }) : t("chat.open_sub_agent_chat", { label, description: notice.description })) : (notice.linkedSession ? t("chat.open_session_2", { label }) : t("chat.open_sub_agent_chat_2", { label })))}
       onClick={() => onOpenSubagentSession(notice.childSessionId)}
     >
       {content}
@@ -138,7 +139,7 @@ export const BackgroundTasksLabel = React.memo(function BackgroundTasksLabel({ s
         <TooltipContent side="top" align="start" className="flex-col items-stretch gap-1">
           {shells.map((shell) => (
             <span key={shell.id} className="flex min-w-0 items-center gap-3">
-              <code className="min-w-0 flex-1 truncate font-mono">{commandPreview(shell.command) || "Command"}</code>
+              <code className="min-w-0 flex-1 truncate font-mono">{commandPreview(shell.command) || t("extensions.badge_command")}</code>
               {shell.startedAt > 0 ? (
                 <span className="shrink-0 tabular-nums opacity-70">
                   {formatElapsedSeconds(Math.max(0, Math.floor((now - shell.startedAt) / 1_000)))}

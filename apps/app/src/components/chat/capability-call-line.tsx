@@ -12,7 +12,7 @@ import {
   type ChatToolReconnectCallbacks,
 } from "@/components/tools/use-chat-tool-reconnect"
 import { Button } from "@/components/ui/button"
-import { getCapabilityCallSentence, isOpenWorkAgentTool, type CapabilityCallSentence } from "@/lib/capability-call"
+import { getCapabilityCallSentence, isOpenWorkAgentTool, searchPhraseWithoutService, type CapabilityCallSentence } from "@/lib/capability-call"
 import { shortFailureText } from "@/lib/code-mode-summary"
 import { codeModeScriptError } from "@/lib/code-mode-tools"
 import {
@@ -30,6 +30,7 @@ import { splitSentence } from "@/lib/text-activity"
 import { isToolPartInFlight } from "@/lib/tool-activity"
 import { cn } from "@/lib/utils"
 import type { ConnectorToolIdentity } from "@/react-app/kernel/connector-tool-identity"
+import { t } from "@/i18n"
 
 type CapabilityCallLineProps = ChatToolReconnectCallbacks & {
   part: DynamicToolUIPart
@@ -54,7 +55,7 @@ export const OPENWORK_IDENTITY: ConnectorToolIdentity = {
 
 export const COMPUTER_IDENTITY: ConnectorToolIdentity = {
   id: "computer",
-  name: "Computer",
+  get name() { return t("composer.computer_type_desktop"); },
   iconUrl: null,
   serviceUrl: null,
   toolNamespace: null,
@@ -162,7 +163,7 @@ function formatTechnicalValue(value: unknown): string {
 
 function failureInstruction(part: DynamicToolUIPart, reconnectName: string | null): string {
   if (reconnectName) {
-    return `${reconnectName} needs a fresh sign-in.`
+    return t("chat.needs_a_fresh_sign_in", { reconnect_name: reconnectName })
   }
   const errorText = part.state === "output-error" ? part.errorText : null
   return describeChatToolFailure(errorText ?? "")
@@ -202,7 +203,7 @@ export function TechnicalDetailsPanel({ part }: { part: DynamicToolUIPart }) {
 }
 
 function RepeatCount({ count }: { count: number }) {
-  return <span data-capability-repeat={count} className="shrink-0 text-xs tabular-nums text-muted-foreground">{count} times</span>
+  return <span data-capability-repeat={count} className="shrink-0 text-xs tabular-nums text-muted-foreground">{t("chat.times", { total: count })}</span>
 }
 
 export function DetailsToggle({ open, onToggle, label, alwaysVisible = false }: {
@@ -215,7 +216,7 @@ export function DetailsToggle({ open, onToggle, label, alwaysVisible = false }: 
     <Button type="button" variant="ghost" size="icon-xs"
       className={cn("shrink-0 text-muted-foreground/70 transition-opacity duration-150 motion-reduce:transition-none",
         open || alwaysVisible ? "opacity-100" : "opacity-0 group-hover/step:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100")}
-      aria-label={`${open ? "Hide" : "Show"} technical details for ${label}`} title="Technical details"
+      aria-label={(open ? t("chat.hide_technical_details_for", { label }) : t("chat.show_technical_details_for", { label }))} title={t("mcp.technical_details")}
       aria-expanded={open} onClick={onToggle} data-testid="tool-details-toggle">
       <ChevronRight aria-hidden="true" className={cn("size-3 transition-transform duration-150 ease-out motion-reduce:transition-none", open && "rotate-90")} />
     </Button>
@@ -283,8 +284,8 @@ export function CapabilityCallLine({
     return (
       <div data-capability-call={part.toolName} data-skill-share="unverified" className={cn(RAIL_ROW, className)}>
         <div className="flex min-h-6.5 min-w-0 items-center gap-2 text-xs text-muted-foreground">
-          <span className="min-w-0 flex-1 truncate">Connection lost. Sharing status couldn't be verified.</span>
-          <DetailsToggle open={open} onToggle={() => setOpen(!open)} label="Sharing status" />
+          <span className="min-w-0 flex-1 truncate">{t("chat.connection_lost_sharing_status_couldnt_be")}</span>
+          <DetailsToggle open={open} onToggle={() => setOpen(!open)} label={t("chat.sharing_status")} />
         </div>
         {open ? <TechnicalDetailsPanel part={part} /> : null}
       </div>
@@ -292,15 +293,15 @@ export function CapabilityCallLine({
   }
 
   if (shareRequest && skillShareFailureReason(part) === "blocked") {
-    const label = "Sharing is blocked by your organization"
+    const label = t("common.sharing_is_blocked_by_your_organization")
     return (
       <div data-capability-call={part.toolName} data-skill-share="blocked" className={cn(RAIL_ROW, className)}>
         <div className={RAIL_LINE}>
           <span className="min-w-0 flex-1 truncate">{label}</span>
-          <Lock aria-label="Blocked by your organization" className="size-3.5 shrink-0" strokeWidth={1.5} />
+          <Lock aria-label={t("common.blocked_by_your_organization")} className="size-3.5 shrink-0" strokeWidth={1.5} />
           <DetailsToggle open={open} onToggle={() => setOpen(!open)} label={label} />
         </div>
-        <p className="pb-1 text-xs text-muted-foreground">An organization admin can change who may share skills.</p>
+        <p className="pb-1 text-xs text-muted-foreground">{t("chat.an_organization_admin_can_change_who_may")}</p>
         {open ? <TechnicalDetailsPanel part={part} /> : null}
       </div>
     )
@@ -308,7 +309,7 @@ export function CapabilityCallLine({
 
   if (isFailed && quietFailure && !reconnectAction) {
     const sentence = sentenceFor(false)
-    const label = sentence.failure ?? `${sentence.past} failed`
+    const label = sentence.failure ?? t("common.failed_2", { past: sentence.past })
     const quietReason = isOpenWorkAgentTool(part.toolName) ? capabilityFailureReason(part) : shortFailureText(codeModeScriptError(part))
     return (
       <div data-capability-call={part.toolName} className={cn(RAIL_ROW, className)}>
@@ -325,9 +326,9 @@ export function CapabilityCallLine({
 
   if (isFailed || reportedFailure) {
     const sentence = sentenceFor(false)
-    const failureLabel = sentence.failure ?? `${sentence.past} failed`
+    const failureLabel = sentence.failure ?? t("common.failed_2", { past: sentence.past })
     const reason = reconnectState === "connected"
-      ? "Connection restored. Check whether the action finished before retrying."
+      ? t("chat.connection_restored_check_whether_the_action")
       : reconnectAction ? failureInstruction(part, reconnectAction.connectionName)
         : capabilityFailureReason(part, reportedFailure)
     return (
@@ -374,9 +375,9 @@ export function CapabilityCallLine({
 
   const sentence = sentenceFor(true)
   const withoutService = (text: string) => groupService
-    ? text.replace(` · ${groupService}`, "").replace(new RegExp(`^(Search(?:ed|ing)) ${groupService.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} for`), "$1 for")
+    ? searchPhraseWithoutService(text.replace(` · ${groupService}`, ""), groupService)
     : text
-  const line = withoutService(statusUnknown ? `${sentence.present}, status unavailable` : inFlight ? sentence.present : sentence.past)
+  const line = withoutService(statusUnknown ? t("chat.status_unavailable_2", { present: sentence.present }) : inFlight ? sentence.present : sentence.past)
   return (
     <div data-capability-call={part.toolName} className={cn(RAIL_ROW, className)}>
       <div className={RAIL_LINE}>

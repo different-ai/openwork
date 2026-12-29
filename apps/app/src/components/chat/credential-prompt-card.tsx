@@ -16,8 +16,9 @@ import { DenReauthNotice } from "@/react-app/domains/cloud/den-reauth-notice"
 import { useDenAuth } from "@/react-app/domains/cloud/den-auth-provider"
 import { useOptionalMessageList } from "./message-list-provider"
 import { credentialPromptFromToolPart } from "./credential-prompt"
+import { currentLocale, t } from "@/i18n"
 
-export const CREDENTIAL_SAVED_CONTINUE_PROMPT = "I've saved the key. Go ahead."
+export const CREDENTIAL_SAVED_CONTINUE_PROMPT = () => t("chat.credential_saved_continue_prompt")
 
 const savedHere = new Set<string>()
 const listeners = new Set<() => void>()
@@ -47,27 +48,27 @@ function denDashboardUrl(baseUrl: string, prompt: CredentialPrompt): string | nu
 
 function audienceLine(prompt: CredentialPrompt): string {
   const target = prompt.target
-  if (target.type === "mcp_connection_member_key") return "Only for you"
-  if (target.type !== "mcp_connection_shared_switch") return `Shared with people who can use ${prompt.name}`
+  if (target.type === "mcp_connection_member_key") return t("chat.only_for_you")
+  if (target.type !== "mcp_connection_shared_switch") return t("chat.shared_with_people_who_can_use", { name: prompt.name })
   const { orgWide, memberCount, teamCount } = target.audience
-  const who = orgWide ? "everyone in your organization" : [
-    ...(memberCount ? [`${memberCount} ${memberCount === 1 ? "person" : "people"}`] : []),
-    ...(teamCount ? [`${teamCount} ${teamCount === 1 ? "team" : "teams"}`] : []),
-  ].join(" and ") || "no one yet"
-  return `Replaces each person's own key · shared with ${who}`
+  const who = orgWide ? t("chat.everyone_in_your_organization") : new Intl.ListFormat(currentLocale()).format([
+    ...(memberCount ? [t("chat.people", { count: memberCount })] : []),
+    ...(teamCount ? [t("chat.teams", { count: teamCount })] : []),
+  ]) || t("chat.no_one_yet")
+  return t("chat.replaces_each_persons_own_key_shared_with", { who })
 }
 
 function failureState(error: unknown, name: string): { phase: Phase; message: string | null } {
   if (error instanceof DenApiError) {
-    if (error.status === 403 && error.code === "reauth") return { phase: "reauth", message: "Confirm it's you, then enter the key again." }
+    if (error.status === 403 && error.code === "reauth") return { phase: "reauth", message: t("chat.confirm_its_you_then_enter_the_key") }
     if (error.status === 403) return { phase: "denied", message: null }
     if (error.status === 404) return { phase: "gone", message: null }
-    if (error.code === "credential_rejected") return { phase: "entry", message: `${name} didn't accept this key. Check it and try again.` }
-    if (error.status === 400) return { phase: "entry", message: "Enter only the key, without spaces or a prefix." }
-    if (error.status === 409) return { phase: "entry", message: `${name} changed. Ask the agent to check it, then try again.` }
-    if (error.status === 502) return { phase: "entry", message: `Couldn't reach ${name} to check the key. Try again.` }
+    if (error.code === "credential_rejected") return { phase: "entry", message: t("chat.didnt_accept_this_key_check_it_and", { name }) }
+    if (error.status === 400) return { phase: "entry", message: t("chat.enter_only_the_key_without_spaces_or") }
+    if (error.status === 409) return { phase: "entry", message: t("chat.changed_ask_the_agent_to_check_it", { name }) }
+    if (error.status === 502) return { phase: "entry", message: t("chat.couldnt_reach_to_check_the_key_try", { name }) }
   }
-  return { phase: "entry", message: "OpenWork couldn't confirm the key was saved. Try again." }
+  return { phase: "entry", message: t("chat.openwork_couldnt_confirm_the_key_was_saved") }
 }
 
 export function CredentialPromptCard({ part, continueToolCallId = part.toolCallId }: {
@@ -168,7 +169,7 @@ export function CredentialPromptCard({ part, continueToolCallId = part.toolCallI
       setPhase("entry")
       markSaved(key)
       void queryClient.invalidateQueries({ queryKey: ["den", "credential-prompt", organizationId, key] })
-      messageList?.continueAfterConnection?.(continueToolCallId, CREDENTIAL_SAVED_CONTINUE_PROMPT)
+      messageList?.continueAfterConnection?.(continueToolCallId, CREDENTIAL_SAVED_CONTINUE_PROMPT())
     } catch (cause) {
       values = {}
       const next = failureState(cause, name)
@@ -184,35 +185,35 @@ export function CredentialPromptCard({ part, continueToolCallId = part.toolCallI
   }
   const plural = specs.length > 1 || prompt.target.type === "gateway_provider_credential"
   const settled = saved && !replacing
-  const what = plural ? "credentials" : "API key"
-  const title = settled ? `${name}: ${plural ? "credentials" : "key"} saved`
-    : blocked === "denied" ? `An admin must add the ${what} for ${name}`
-    : blocked === "gone" ? `${name} is no longer available`
-    : blocked ? `${plural ? "Credentials" : "API key"} for ${name}`
-    : replacing ? `Replace the ${what} for ${name}`
-    : prompt.target.type === "mcp_connection_shared_switch" ? `Use one shared key for ${name}`
-    : prompt.target.type === "mcp_connection_member_key" ? `Add your ${what} for ${name}`
-    : `Add the ${what} for ${name}`
-  const blockedLine = blocked === "read_only" ? "This conversation is read-only."
-    : blocked === "signed_out" ? "Sign in to OpenWork Cloud to add this key here."
-    : blocked === "denied" ? "You can't change this key. Ask an organization admin."
-    : blocked === "gone" ? "Ask the agent to set it up again."
+  const what = plural ? "credentials" : t("extensions.add_mcp_api_key_label")
+  const title = settled ? (plural ? t("chat.credentials_saved", { name }) : t("chat.key_saved", { name }))
+    : blocked === "denied" ? t("chat.an_admin_must_add_the_for", { what, name })
+    : blocked === "gone" ? t("chat.is_no_longer_available", { name })
+    : blocked ? (plural ? t("chat.credentials_for", { name }) : t("chat.api_key_for", { name }))
+    : replacing ? t("chat.replace_the_for", { what, name })
+    : prompt.target.type === "mcp_connection_shared_switch" ? t("chat.use_one_shared_key_for", { name })
+    : prompt.target.type === "mcp_connection_member_key" ? t("chat.add_your_for", { what, name })
+    : t("chat.add_the_for", { what, name })
+  const blockedLine = blocked === "read_only" ? t("chat.this_conversation_is_read_only")
+    : blocked === "signed_out" ? t("chat.sign_in_to_openwork_cloud_to_add")
+    : blocked === "denied" ? t("chat.you_cant_change_this_key_ask_an")
+    : blocked === "gone" ? t("chat.ask_the_agent_to_set_it_up")
     : null
-  const consent = `${audienceLine(prompt)}${prompt.destination ? ` · sent only to ${prompt.destination}` : ""} · never shown to the agent`
+  const consent = (prompt.destination ? t("chat.sent_only_to_never_shown_to_the", { audience_line: audienceLine(prompt), destination: prompt.destination }) : t("chat.never_shown_to_the_agent", { audience_line: audienceLine(prompt) }))
   const Icon = settled ? Check : blocked ? Lock : KeyRound
 
   return (
-    <section data-testid="credential-prompt-card" data-credential-prompt={prompt.target.type} aria-label={`${name} API key`}
+    <section data-testid="credential-prompt-card" data-credential-prompt={prompt.target.type} aria-label={t("common.api_key", { name })}
       className="w-full max-w-full self-start text-sm text-foreground">
       <div className="flex min-h-10 min-w-0 flex-wrap items-center gap-3 px-3 py-1">
         <span aria-hidden="true" className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
           <Icon className="size-4" strokeWidth={1.5} />
         </span>
         <p role="status" className="min-w-0 flex-1 font-medium">{title}</p>
-        {settled ? <span aria-label="Saved key, hidden" className="shrink-0 font-mono text-muted-foreground">••••••••</span> : null}
-        {settled && !blocked ? <Button variant="ghost" size="sm" onClick={() => { setReplacing(true); setError(null) }}>{plural ? "Replace" : "Replace key"}</Button> : null}
+        {settled ? <span aria-label={t("chat.saved_key_hidden")} className="shrink-0 font-mono text-muted-foreground">••••••••</span> : null}
+        {settled && !blocked ? <Button variant="ghost" size="sm" onClick={() => { setReplacing(true); setError(null) }}>{plural ? t("chat.replace") : t("common.replace_key")}</Button> : null}
         {blocked && blocked !== "read_only" && blocked !== "gone" && dashboardUrl ? (
-          <a className={buttonVariants({ variant: "ghost", size: "sm" })} href={dashboardUrl} target="_blank" rel="noopener noreferrer">Open in OpenWork Cloud</a>
+          <a className={buttonVariants({ variant: "ghost", size: "sm" })} href={dashboardUrl} target="_blank" rel="noopener noreferrer">{t("chat.open_in_openwork_cloud")}</a>
         ) : null}
       </div>
       {blockedLine && !settled ? <p className="px-3 pb-2 text-muted-foreground">{blockedLine}</p> : null}
@@ -254,17 +255,17 @@ export function CredentialPromptCard({ part, continueToolCallId = part.toolCallI
           <div className="flex items-start gap-2">
             {specs.length === 1 && specs[0]?.kind === "secret" ? (
               <div className="min-w-0 flex-1">
-                <SecretField id={fieldId} label="API key" labelHidden error={error} disabled={phase === "saving"}
+                <SecretField id={fieldId} label={t("extensions.add_mcp_api_key_label")} labelHidden error={error} disabled={phase === "saving"}
                   handleRef={(handle) => { if (handle) fields.current.set("apiKey", handle); else fields.current.delete("apiKey") }}
                   onSubmit={() => void save()} onValueChange={(has) => track("apiKey", has)} />
               </div>
             ) : <div className="flex-1" />}
             <Button type="submit" size="sm" disabled={phase === "saving" || !hasValue}>
               {phase === "saving" ? <Loader2 data-icon="inline-start" aria-hidden="true" className="animate-spin" strokeWidth={1.5} /> : null}
-              {phase === "saving" ? (plural ? "Saving…" : "Checking key…") : plural ? "Save credentials" : "Save key"}
+              {phase === "saving" ? (plural ? t("settings.environment.saving") : t("chat.checking_key")) : plural ? t("chat.save_credentials") : t("common.save_key")}
             </Button>
             {replacing ? <Button type="button" variant="ghost" size="sm" disabled={phase === "saving"}
-              onClick={() => { clearAll(); setReplacing(false); setError(null) }}>Cancel</Button> : null}
+              onClick={() => { clearAll(); setReplacing(false); setError(null) }}>{t("common.cancel")}</Button> : null}
           </div>
         </form>
       ) : null}

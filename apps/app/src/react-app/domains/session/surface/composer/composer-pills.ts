@@ -16,6 +16,7 @@ import {
   sessionReferencePrompt,
   sessionReferenceText,
 } from "./session-reference-token";
+import { t } from "@/i18n";
 
 export type ComposerPill =
   | { kind: "skill"; name: string }
@@ -98,17 +99,17 @@ export function composerPillText(pill: ComposerPill): string {
 export function composerPillTitle(pill: ComposerPill): string {
   switch (pill.kind) {
     case "skill":
-      return `Skill: ${pill.name}`;
+      return t("common.skill", { name: pill.name });
     case "connect-skill":
-      return `Skill: ${pill.name}`;
+      return t("common.skill", { name: pill.name });
     case "connector":
-      return `Connector: ${pill.name}`;
+      return t("session.connector", { name: pill.name });
     case "computer":
       return `@${pill.target}`;
     case "session":
-      return `Task: ${pill.title || pill.sessionId}`;
+      return t("session.task_2", { title: pill.title || pill.sessionId });
     case "personal-agent":
-      return `Agent: ${pill.name}`;
+      return t("session.agent_2", { name: pill.name });
   }
 }
 

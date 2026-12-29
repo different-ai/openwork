@@ -1059,7 +1059,7 @@ function ChartView({ element }: { element: Extract<PptxElement, { kind: "chart" 
         fontFamily: SANS_FALLBACK,
       }}
     >
-      <svg viewBox={`0 0 ${w} ${h}`} className="block h-full w-full" aria-label={chart.title ?? "Chart"}>
+      <svg viewBox={`0 0 ${w} ${h}`} className="block h-full w-full" aria-label={chart.title ?? t("session.chart")}>
         {chart.title ? (
           <text x={w / 2} y={20} textAnchor="middle" fill="#1e293b" fontSize={15} fontWeight={600}>
             {chart.title}
@@ -1291,7 +1291,7 @@ export function ArtifactPptxPreview({ bytes }: { bytes: ArrayBuffer }) {
           <li key={slide.index} className="flex flex-col gap-1.5">
             <div className="flex items-center justify-between px-0.5 text-xs tabular-nums text-muted-foreground">
               <span>{t("artifact.office_slide", { number: slide.index + 1 })}</span>
-              {slide.hidden ? <span>Hidden</span> : null}
+              {slide.hidden ? <span>{t("common.hidden")}</span> : null}
             </div>
             <SlideCanvas
               deck={deck}
@@ -1304,7 +1304,7 @@ export function ArtifactPptxPreview({ bytes }: { bytes: ArrayBuffer }) {
               <details className="group rounded-md px-1 py-0.5 text-xs text-muted-foreground">
                 <summary className="flex cursor-pointer list-none items-center gap-1 select-none hover:text-foreground">
                   <ChevronRight className="size-3.5 transition-transform duration-150 group-open:rotate-90" />
-                  <span>Speaker notes</span>
+                  <span>{t("session.speaker_notes")}</span>
                 </summary>
                 <p className="mt-1.5 whitespace-pre-wrap ps-4 text-xs leading-5 text-foreground">
                   {slide.notes}

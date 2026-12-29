@@ -2,6 +2,7 @@ import { createOpencodeClient } from "@opencode-ai/sdk/v2/client";
 
 import { desktopFetch, desktopFetchViaMain, isPermissionReplyRequest } from "./desktop";
 import { isDesktopRuntime } from "./runtime-env";
+import { t } from "@/i18n";
 
 export type FieldsResult<T> =
   | ({ data: T; error?: undefined } & { request: Request; response: Response })
@@ -329,7 +330,7 @@ export function unwrap<T>(result: FieldsResult<T>): NonNullable<T> {
       : typeof result.error === "string"
         ? result.error
         : JSON.stringify(result.error);
-  throw new Error(message || "Unknown error");
+  throw new Error(message || t("app.unknown_error"));
 }
 
 export function createClient(baseUrl: string, directory?: string, auth?: OpencodeAuth, options?: { desktopTransport: "main" }) {
@@ -448,9 +449,9 @@ export async function waitForHealthy(
       if (health.healthy) {
         return health;
       }
-      lastError = "Server reported unhealthy";
+      lastError = t("app.server_reported_unhealthy");
     } catch (error) {
-      lastError = error instanceof Error ? error.message : "Unknown error";
+      lastError = error instanceof Error ? error.message : t("app.unknown_error");
     }
     await new Promise((resolve) => setTimeout(resolve, pollMs));
   }

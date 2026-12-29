@@ -7,6 +7,7 @@ import {
 } from "@/components/ui/hover-card"
 import { cn } from "@/lib/utils"
 import { createContext, useContext } from "react"
+import { t } from "@/i18n"
 
 const SourceContext = createContext<{
   href: string
@@ -111,7 +112,7 @@ export function SourceContent({
         </div>
         <div className="line-clamp-2 text-sm font-medium">{title}</div>
         <div className="text-muted-foreground line-clamp-2 text-sm">
-          {description ? description : <span className="text-muted-foreground">No description available</span>}
+          {description ? description : <span className="text-muted-foreground">{t("common.no_description_available")}</span>}
         </div>
       </a>
     </HoverCardContent>

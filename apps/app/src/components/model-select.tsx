@@ -15,6 +15,7 @@ import { openProviderAuthEvent } from "@/react-app/shell/new-providers-listener"
 import { openComposerModelPickerEvent } from "@/app/lib/inference-access";
 import { fixedModelTitle, managesOwnBehavior, modelTitle, modelTriggerSettings, type RetainedModelSelection } from "@/react-app/domains/models/model-catalog";
 import { useModelPickerCatalogStore } from "@/react-app/domains/session/models/model-collections-store";
+import { t } from "@/i18n";
 
 export { ModelPickerFooter } from "@/react-app/domains/models/model-picker-panel";
 
@@ -46,12 +47,12 @@ export function ModelSelect(props: ModelSelectProps) {
   return props.cloudCatalog ? <CloudModelSelect {...props} /> : <WorkspaceModelSelect {...props} />;
 }
 
-function ModelSelectTrigger({ label, ariaLabel = "Change model", fast, disabled }: { label: string; ariaLabel?: string; fast?: boolean; disabled?: boolean }) {
+function ModelSelectTrigger({ label, ariaLabel = t("common.change_model"), fast, disabled }: { label: string; ariaLabel?: string; fast?: boolean; disabled?: boolean }) {
   return (
-    <PopoverTrigger type="button" disabled={disabled} aria-label={ariaLabel} title={fast ? `${label} · Fast` : label}
+    <PopoverTrigger type="button" disabled={disabled} aria-label={ariaLabel} title={fast ? t("common.fast", { label }) : label}
       className="inline-flex h-9 min-w-0 items-center gap-1 px-1.5 text-sm text-muted-foreground hover:text-foreground focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50">
       <span className="max-w-56 truncate">
-        {label}{fast ? <span data-testid="model-fast-indicator" className="text-xs font-medium"> · Fast</span> : null}
+        {label}{fast ? <span data-testid="model-fast-indicator" className="text-xs font-medium"> {t("common.fast_2")}</span> : null}
       </span>
       <ChevronDown className="size-3 shrink-0" />
     </PopoverTrigger>
@@ -63,13 +64,13 @@ function CloudModelSelect({ open, value, onOpenChange, onChange, disabled, fallb
   const isMobile = useIsMobile();
   const popup = React.useRef<HTMLDivElement>(null);
   const search = React.useRef<HTMLInputElement>(null);
-  const unavailableLabel = cloudCatalogState === "error" ? "Models unavailable" : cloudCatalogState === "empty" ? "No models available" : undefined;
+  const unavailableLabel = cloudCatalogState === "error" ? t("common.models_unavailable") : cloudCatalogState === "empty" ? t("common.no_models_available") : undefined;
   const selected = options.find(option => option.providerID === value.providerID && option.modelID === value.modelID);
-  const label = unavailableLabel ?? (selected ? modelTitle(selected) : "Select model");
+  const label = unavailableLabel ?? (selected ? modelTitle(selected) : t("common.select_model"));
   const catalogState: ReturnType<typeof useModelCatalog>["catalogState"] = cloudCatalogState === "error" ? {
-    state: "error", errorMessage: cloudCatalogMessage || "Couldn’t load models. Try again.", onRetry: onRetryCloudCatalog,
+    state: "error", errorMessage: cloudCatalogMessage || t("common.couldnt_load_models_try_again"), onRetry: onRetryCloudCatalog,
   } : cloudCatalogState === "empty" ? {
-    state: "ready", emptyMessage: cloudCatalogMessage || "No models are available to you for Cloud chats. Ask an admin for model access.", onRetry: onRetryCloudCatalog,
+    state: "ready", emptyMessage: cloudCatalogMessage || t("common.no_models_are_available_to_you_for"), onRetry: onRetryCloudCatalog,
   } : { state: cloudCatalogState };
   return <Popover open={open} onOpenChange={onOpenChange}>
     <ModelSelectTrigger label={label} ariaLabel={unavailableLabel} disabled={disabled || (!unavailableLabel && !options.length)} />
@@ -118,8 +119,8 @@ function WorkspaceModelSelect({ open, value, hideValue = false, onOpenChange, on
   const { summary, fast: fastOn } = modelTriggerSettings({ model: value, named: name !== undefined,
     verified: catalogState.state === "ready" && !catalog.restoring,
     options: selected?.behaviorOptions ?? catalog.currentOption?.behaviorOptions ?? behaviorOptions, value: behaviorValue });
-  const unavailableLabel = catalogState.errorMessage ? "Models unavailable" : catalogState.emptyMessage ? "No models available" : undefined;
-  const label = `${name ?? "Select model"}${summary ? ` · ${summary}` : ""}`;
+  const unavailableLabel = catalogState.errorMessage ? t("common.models_unavailable") : catalogState.emptyMessage ? t("common.no_models_available") : undefined;
+  const label = `${name ?? t("common.select_model")}${summary ? ` · ${summary}` : ""}`;
   const select = (option: ModelOption, behavior?: { variant: string | null }) => choice.choose(option, () => {
     onChange({ providerID: option.providerID, modelID: option.modelID }, behavior?.variant);
     if (behavior && !managesOwnBehavior(option)) onBehaviorChange?.(behavior.variant);

@@ -4,6 +4,7 @@ import { FindField } from "@/components/find-field";
 import { useSessionFindStore } from "./find-store";
 import { SEARCH_HIGHLIGHT_SELECTOR } from "./text-highlights";
 import { SESSION_SCROLL_NAVIGATION_EVENT } from "./scroll-controller";
+import { t } from "@/i18n";
 
 const MIN_QUERY_LENGTH = 2;
 const DEBOUNCE_MS = 150;
@@ -263,14 +264,14 @@ export function SessionFindBar({
   const counterText = activeQuery.length < MIN_QUERY_LENGTH
     ? ""
     : totalMatches === 0
-      ? historyComplete ? "No matches" : "Searching..."
+      ? historyComplete ? t("common.no_matches") : t("session.searching")
       : `${activeIndex + 1}/${totalMatches}`;
 
   return (
     <div className="absolute top-2 right-3 z-30 sm:right-5">
       <FindField
         inputRef={inputRef}
-        label="Find in conversation"
+        label={t("session_management.find_in_conversation")}
         query={query}
         onQueryChange={setQuery}
         counterText={counterText}

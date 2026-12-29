@@ -35,7 +35,7 @@ type Props = {
   onDiscard: () => void;
 };
 
-const FIND_LABEL = "Find a workspace or group";
+const FIND_LABEL = () => t("session.find_a_workspace_or_group");
 
 export function NewTaskDestinationMenu(props: Props) {
   const [open, setOpen] = useState(false);
@@ -44,7 +44,7 @@ export function NewTaskDestinationMenu(props: Props) {
   const workspaces = destinationWorkspaces(props.destination, props.workspaces);
   const hasGroups = workspaces.some((workspace) => (props.groupsByWorkspace[workspace.id]?.length ?? 0) > 0);
   const canChooseWorkspace = workspaces.length > 1;
-  const findLabel = props.projectHomeId ? t("projects.find_destination") : FIND_LABEL;
+  const findLabel = props.projectHomeId ? t("projects.find_destination") : FIND_LABEL();
   if ((!hasGroups && !canChooseWorkspace && !props.projectHomeId) || (props.projectHomeId && props.destination.parent)) {
     return props.hasDraft ? <DraftActionsMenu disabled={props.disabled} onDiscard={props.onDiscard} /> : null;
   }
@@ -75,7 +75,7 @@ export function NewTaskDestinationMenu(props: Props) {
         <PopoverTrigger
           render={<Button variant="ghost" size="xs" className="max-w-full px-1.5" />}
           disabled={props.disabled}
-          aria-label={`Where this task goes: ${label}`}
+          aria-label={t("session.where_this_task_goes", { label })}
           title={label}
           data-new-task-destination=""
         >
@@ -101,10 +101,10 @@ export function NewTaskDestinationMenu(props: Props) {
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain">
               {props.workspaceChangeBlocked && canChooseWorkspace ? (
-                <p className="px-3.5 pt-2.5 text-xs text-gray-10">{props.projectHomeId ? t("projects.remove_files") : "Remove workspace files to move this draft to another workspace."}</p>
+                <p className="px-3.5 pt-2.5 text-xs text-gray-10">{props.projectHomeId ? t("projects.remove_files") : t("session.remove_workspace_files_to_move_this_draft")}</p>
               ) : null}
               {options.length === 0 ? (
-                <p role="status" className="px-3.5 pb-1 pt-3 text-[13px] text-gray-10">{props.projectHomeId ? t("projects.no_match") : "No workspace or group matches."}</p>
+                <p role="status" className="px-3.5 pb-1 pt-3 text-[13px] text-gray-10">{props.projectHomeId ? t("projects.no_match") : t("session.no_workspace_or_group_matches")}</p>
               ) : null}
               <CommandList className="not-empty:p-1.5">
                 {options.map((option) => (
@@ -122,7 +122,7 @@ export function NewTaskDestinationMenu(props: Props) {
                   >
                     {option.kind === "workspace" && option.workspaceId !== props.projectHomeId ? <DestinationWorkspaceAvatar workspaceId={option.workspaceId} label={option.label} /> : null}
                     <span className="min-w-0 flex-1 truncate">{option.label}</span>
-                    {option.selected ? <Check className="size-4 shrink-0 text-gray-12" aria-label="Selected" /> : null}
+                    {option.selected ? <Check className="size-4 shrink-0 text-gray-12" aria-label={t("composer.plus_selected")} /> : null}
                   </CommandItem>
                 ))}
               </CommandList>
@@ -139,7 +139,7 @@ export function NewTaskDestinationMenu(props: Props) {
                   }}
                 >
                   <Trash2 />
-                  Discard draft
+                  {t("session.discard_draft")}
                 </Button>
               </div>
             ) : null}
@@ -170,15 +170,15 @@ function DraftActionsMenu({ disabled, onDiscard }: { disabled: boolean; onDiscar
         <DropdownMenuTrigger
           render={<Button variant="ghost" size="icon-xs" />}
           disabled={disabled}
-          aria-label="Draft actions"
-          title="Draft actions"
+          aria-label={t("session.draft_actions")}
+          title={t("session.draft_actions")}
         >
           <MoreHorizontal />
         </DropdownMenuTrigger>
         <DropdownMenuContent side="top" align="start">
           <DropdownMenuItem variant="destructive" onClick={onDiscard}>
             <Trash2 />
-            Discard draft
+            {t("session.discard_draft")}
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>

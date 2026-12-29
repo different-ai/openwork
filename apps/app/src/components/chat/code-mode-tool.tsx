@@ -17,6 +17,7 @@ import type { CurrentToolLifecycle } from "@/lib/current-tool-lifecycle";
 import { isToolPartInFlight } from "@/lib/tool-activity";
 import { cn } from "@/lib/utils";
 import { resolveConnectorToolIdentity, type ConnectorToolIdentity } from "@/react-app/kernel/connector-tool-identity";
+import { t } from "@/i18n";
 
 export function isToolLookup(call: DynamicToolUIPart) {
   return call.toolName === "search" || call.toolName.endsWith("search_capabilities")
@@ -80,8 +81,8 @@ export function CodeModeTool({ part, calls: allCalls, lifecycle, connectors }: {
   const waitingOn = running && current && now - lastActivityAt >= 8_000 ? serviceName(current) : null;
   const comparable = (value: string) => value.toLowerCase().replace(/\b(?:a|an|the)\b/g, "").replace(/\s+/g, " ").trim();
   const distinctCurrent = currentSentence && !comparable(summary).startsWith(comparable(currentSentence));
-  const label = statusUnknown ? `${summary}, status unavailable`
-    : waiting ? "Waiting for your action"
+  const label = statusUnknown ? t("chat.status_unavailable", { summary })
+    : waiting ? t("chat.waiting_for_your_action")
       : !open && distinctCurrent ? `${summary} · ${currentSentence}` : summary;
 
   if (allCalls.length > 0 && calls.length === 0 && !isToolPartInFlight(part) && part.state !== "output-error") return null;
@@ -141,13 +142,13 @@ export function CodeModeTool({ part, calls: allCalls, lifecycle, connectors }: {
       <div className={cn(RAIL_ROW, RAIL_LINE)}>
         <CollapsibleTrigger
           className="group flex min-h-6.5 min-w-0 flex-1 items-center gap-2 text-start text-sm text-muted-foreground hover:text-foreground"
-          aria-label={`${label}. ${open ? "Hide steps" : "Show steps"}`}
+          aria-label={(open ? t("chat.hide_steps", { label }) : t("chat.show_steps", { label }))}
         >
           <TextSentenceLine {...splitSentence(label)} mark={groupMark ? <ConnectorMark connector={groupMark} /> : null} tone={running && !current ? "running" : "normal"} />
-          {waitingOn ? <RailMeta>Waiting on {waitingOn}</RailMeta> : null}
-          {failedCalls.length > 0 ? <RailMeta>{failedCalls.length} failed</RailMeta> : null}
+          {waitingOn ? <RailMeta>{t("chat.waiting_on", { waiting_on: waitingOn })}</RailMeta> : null}
+          {failedCalls.length > 0 ? <RailMeta>{t("chat.failed", { total: failedCalls.length })}</RailMeta> : null}
           {groupReason ? <span data-code-mode-failure-reason className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{groupReason}</span> : null}
-          {blockedCalls.length > 0 ? <RailMeta>{blockedCalls.length} blocked</RailMeta> : null}
+          {blockedCalls.length > 0 ? <RailMeta>{t("chat.blocked", { total: blockedCalls.length })}</RailMeta> : null}
           <TrailingChevron open={open} />
         </CollapsibleTrigger>
         <DetailsToggle open={detailsOpen} onToggle={() => setDetailsOpen(!detailsOpen)} label={label} alwaysVisible={failed} />
@@ -167,7 +168,7 @@ export function CodeModeTool({ part, calls: allCalls, lifecycle, connectors }: {
               shimmer={running && call.toolCallId === current?.toolCallId}
             />
           ))}
-          {calls.length === 0 && running ? <span className="text-xs text-muted-foreground">Starting…</span> : null}
+          {calls.length === 0 && running ? <span className="text-xs text-muted-foreground">{t("chat.starting")}</span> : null}
         </div>
       </CollapsibleContent>
     </Collapsible>

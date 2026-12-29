@@ -4,6 +4,7 @@ import {
   getWorkspacePathResolutions,
   type AnyToolPart,
 } from "@/lib/tool-aggregate"
+import { t } from "@/i18n"
 
 function targetPath(value: string): string | null {
   const path = value.replaceAll("\\", "/").replace(/^(?:\.\/)+/, "")
@@ -57,7 +58,7 @@ function fileTargets(parts: readonly AnyToolPart[]): string {
     if (name) return name
   }
   const area = unknown === 0 && count > 1 ? commonArea([...paths]) : null
-  return `${count} ${count === 1 ? "file" : "files"}${area ? ` in ${area}` : ""}`
+  return (area ? t("session.files_in", { count: count, area }) : t("session.files_4", { count: count }))
 }
 
 export function fileActivityLabel(parts: readonly AnyToolPart[], running: boolean): string | null {
@@ -73,9 +74,9 @@ export function fileActivityLabel(parts: readonly AnyToolPart[], running: boolea
   }
 
   const phrases: string[] = []
-  if (edits.length) phrases.push(`${running ? "editing" : "edited"} ${fileTargets(edits)}`)
-  if (reads.length) phrases.push(`${running ? "reading" : "read"} ${fileTargets(reads)}`)
-  if (searches) phrases.push(`${running ? "running" : "ran"} ${searches} ${searches === 1 ? "search" : "searches"}`)
+  if (edits.length) phrases.push((running ? t("session.editing", { file_targets: fileTargets(edits) }) : t("session.edited", { file_targets: fileTargets(edits) })))
+  if (reads.length) phrases.push((running ? t("session.reading", { file_targets: fileTargets(reads) }) : t("session.read_2", { file_targets: fileTargets(reads) })))
+  if (searches) phrases.push((running ? t("session.running_searches", { count: searches }) : t("session.ran_searches", { count: searches })))
   const label = phrases.join(", ")
   return label ? label.charAt(0).toUpperCase() + label.slice(1) : null
 }

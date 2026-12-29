@@ -3,6 +3,7 @@
 import { Tool } from "@/components/ui/tool"
 import type { EditToolPart } from "@/lib/build-in-tools"
 import { parseFilename } from "@/components/tools/path"
+import { t } from "@/i18n"
 
 interface EditToolProps {
   part: EditToolPart
@@ -12,14 +13,14 @@ function getEditToolTitle(part: EditToolPart): string | null {
   const filename = parseFilename(part.input.filePath)
 
   if (part.state === "output-error") {
-    return `Update attempted ${filename}`
+    return t("chat.update_attempted", { filename })
   }
 
   if (part.state !== "output-available") {
     return null
   }
 
-  return `Updated ${filename}`
+  return t("chat.updated", { filename })
 }
 
 export function EditTool({ part }: EditToolProps) {

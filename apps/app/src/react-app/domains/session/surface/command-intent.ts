@@ -1,106 +1,118 @@
-type Label = readonly [running: string, complete: string]
+import { t } from "@/i18n";
 
-const tests = ["Running tests", "Ran tests"] as const
-const checks = ["Running project checks", "Ran project checks"] as const
-const build = ["Building the project", "Ran a build"] as const
-const lint = ["Checking code style", "Checked code style"] as const
-const types = ["Checking types", "Checked types"] as const
-const status = ["Checking repository status", "Checked repository status"] as const
-const changes = ["Reviewing changes", "Reviewed changes"] as const
-const history = ["Reviewing commit history", "Reviewed commit history"] as const
-const list = ["Listing files", "Listed files"] as const
-const find = ["Finding files", "Found files"] as const
-const read = ["Reading files", "Read files"] as const
-const search = ["Searching code", "Searched code"] as const
-const script = ["Running a script", "Ran a script"] as const
-const wrote = ["Writing a file", "Wrote a file"] as const
-const install = ["Installing dependencies", "Installed dependencies"] as const
-const inspect = ["Inspecting files", "Inspected files"] as const
-const repository = ["Inspecting the repository", "Inspected the repository"] as const
+type Label = readonly [runningKey: string, completeKey: string]
+
+const tests = ["command_activity.running_tests", "command_activity.ran_tests"] as const
+const checks = ["command_activity.running_project_checks", "command_activity.ran_project_checks"] as const
+const build = ["command_activity.building_the_project", "command_activity.ran_a_build"] as const
+const lint = ["command_activity.checking_code_style", "command_activity.checked_code_style"] as const
+const types = ["command_activity.checking_types", "command_activity.checked_types"] as const
+const status = ["command_activity.checking_repository_status", "command_activity.checked_repository_status"] as const
+const changes = ["command_activity.reviewing_changes", "command_activity.reviewed_changes"] as const
+const history = ["command_activity.reviewing_commit_history", "command_activity.reviewed_commit_history"] as const
+const list = ["command_activity.listing_files", "command_activity.listed_files"] as const
+const find = ["command_activity.finding_files", "command_activity.found_files"] as const
+const read = ["command_activity.reading_files", "command_activity.read_files"] as const
+const search = ["command_activity.searching_code", "command_activity.searched_code"] as const
+const script = ["command_activity.running_a_script", "command_activity.ran_a_script"] as const
+const wrote = ["command_activity.writing_a_file", "command_activity.wrote_a_file"] as const
+const install = ["command_activity.installing_dependencies", "command_activity.installed_dependencies"] as const
+const inspect = ["command_activity.inspecting_files", "command_activity.inspected_files"] as const
+const repository = ["command_activity.inspecting_the_repository", "command_activity.inspected_the_repository"] as const
 
 const projectTasks = new Map<string, Label>([
   ["test", tests], ["check", checks], ["build", build], ["lint", lint],
   ["typecheck", types], ["type-check", types], ["check:types", types],
-  ["test:unit", ["Running unit tests", "Ran unit tests"]],
-  ["test:integration", ["Running integration tests", "Ran integration tests"]],
-  ["test:e2e", ["Running end-to-end tests", "Ran end-to-end tests"]],
+  ["test:unit", ["command_activity.running_unit_tests", "command_activity.ran_unit_tests"]],
+  ["test:integration", ["command_activity.running_integration_tests", "command_activity.ran_integration_tests"]],
+  ["test:e2e", ["command_activity.running_end_to_end_tests", "command_activity.ran_end_to_end_tests"]],
   ["install", install], ["i", install], ["ci", install], ["add", install],
-  ["dev", ["Starting the project", "Started the project"]], ["start", ["Starting the project", "Started the project"]],
+  ["dev", ["command_activity.starting_the_project", "command_activity.started_the_project"]], ["start", ["command_activity.starting_the_project", "command_activity.started_the_project"]],
 ])
 const packageCommands = /^(?:exec|dlx|x|create|init|publish|link|why|list|ls|outdated|config|store|cache|login|whoami|version|help|-[\w-]*)$/
 
+const suites: ReadonlyArray<readonly [RegExp, Label]> = [
+  [/^(?:run|running) (?:the )?unit tests(?: suite)?$/, ["command_activity.running_unit_tests", "command_activity.ran_unit_tests"]],
+  [/^(?:run|running) (?:the )?integration tests(?: suite)?$/, ["command_activity.running_integration_tests", "command_activity.ran_integration_tests"]],
+  [/^(?:run|running) (?:the )?end-to-end tests(?: suite)?$/, ["command_activity.running_end_to_end_tests", "command_activity.ran_end_to_end_tests"]],
+  [/^(?:run|running) (?:the )?smoke tests(?: suite)?$/, ["command_activity.running_smoke_tests", "command_activity.ran_smoke_tests"]],
+  [/^(?:run|running) (?:the )?regression tests(?: suite)?$/, ["command_activity.running_regression_tests", "command_activity.ran_regression_tests"]],
+  [/^(?:run|running) (?:the )?focused tests(?: suite)?$/, ["command_activity.running_focused_tests", "command_activity.ran_focused_tests"]],
+  [/^(?:run|running) (?:the )?targeted tests(?: suite)?$/, ["command_activity.running_targeted_tests", "command_activity.ran_targeted_tests"]],
+]
+
 function descriptionLabel(description: string): Label | undefined {
   const text = description.trim().toLowerCase().replace(/\.$/, "")
-  const suite = /^(?:run|running) (?:the )?(unit|integration|end-to-end|smoke|regression|focused|targeted) tests(?: suite)?$/.exec(text)?.[1]
-  if (suite) return [`Running ${suite} tests`, `Ran ${suite} tests`]
+  const suite = suites.find(([pattern]) => pattern.test(text))?.[1]
+  if (suite) return suite
   if (/^check (?:the )?(?:repo|repository|working tree) (?:status|state)$/.test(text)) return status
   if (/^review (?:the )?(?:staged|unstaged) changes$/.test(text)) {
     return text.includes("unstaged")
-      ? ["Reviewing unstaged changes", "Reviewed unstaged changes"]
-      : ["Reviewing staged changes", "Reviewed staged changes"]
+      ? ["command_activity.reviewing_unstaged_changes", "command_activity.reviewed_unstaged_changes"]
+      : ["command_activity.reviewing_staged_changes", "command_activity.reviewed_staged_changes"]
   }
   if (/^(?:inspect|read|review) (?:the )?(?:package manifest|project configuration)$/.test(text)) {
     return text.endsWith("package manifest")
-      ? ["Inspecting the package manifest", "Inspected the package manifest"]
-      : ["Inspecting project configuration", "Inspected project configuration"]
+      ? ["command_activity.inspecting_the_package_manifest", "command_activity.inspected_the_package_manifest"]
+      : ["command_activity.inspecting_project_configuration", "command_activity.inspected_project_configuration"]
   }
-  if (/^search (?:the )?(?:code|codebase|source code) for tests$/.test(text)) return ["Searching for tests", "Searched for tests"]
+  if (/^search (?:the )?(?:code|codebase|source code) for tests$/.test(text)) return ["command_activity.searching_for_tests", "command_activity.searched_for_tests"]
   return undefined
 }
 
 const commands: ReadonlyArray<readonly [RegExp, Label]> = [
   [/^git\s+status(?=$|[\s;&|<>])/, status],
-  [/^git\s+diff\s+(?:--staged|--cached)(?=\s|$)/, ["Reviewing staged changes", "Reviewed staged changes"]],
+  [/^git\s+diff\s+(?:--staged|--cached)(?=\s|$)/, ["command_activity.reviewing_staged_changes", "command_activity.reviewed_staged_changes"]],
   [/^git\s+diff(?=$|[\s;&|<>])/, changes],
   [/^git\s+(?:log|reflog)(?=$|[\s;&|<>])/, history],
-  [/^git\s+show(?=$|[\s;&|<>])/, ["Inspecting a commit", "Inspected a commit"]],
-  [/^git\s+branch(?=$|[\s;&|<>])/, ["Inspecting branches", "Inspected branches"]],
-  [/^git\s+ls-files(?=$|[\s;&|<>])/, ["Listing tracked files", "Listed tracked files"]],
-  [/^git\s+commit(?=$|[\s;&|<>])/, ["Committing changes", "Committed changes"]],
-  [/^git\s+add(?=$|[\s;&|<>])/, ["Staging changes", "Staged changes"]],
-  [/^git\s+push(?=$|[\s;&|<>])/, ["Pushing changes", "Pushed changes"]],
-  [/^git\s+(?:fetch|pull)(?=$|[\s;&|<>])/, ["Fetching updates", "Fetched updates"]],
-  [/^git\s+(?:switch|checkout|worktree)(?=$|[\s;&|<>])/, ["Switching branches", "Switched branches"]],
-  [/^git\s+(?:rebase|merge|cherry-pick|reset|restore|revert)(?=$|[\s;&|<>])/, ["Updating the branch", "Updated the branch"]],
-  [/^git\s+stash(?=$|[\s;&|<>])/, ["Setting changes aside", "Set changes aside"]],
+  [/^git\s+show(?=$|[\s;&|<>])/, ["command_activity.inspecting_a_commit", "command_activity.inspected_a_commit"]],
+  [/^git\s+branch(?=$|[\s;&|<>])/, ["command_activity.inspecting_branches", "command_activity.inspected_branches"]],
+  [/^git\s+ls-files(?=$|[\s;&|<>])/, ["command_activity.listing_tracked_files", "command_activity.listed_tracked_files"]],
+  [/^git\s+commit(?=$|[\s;&|<>])/, ["command_activity.committing_changes", "command_activity.committed_changes"]],
+  [/^git\s+add(?=$|[\s;&|<>])/, ["command_activity.staging_changes", "command_activity.staged_changes"]],
+  [/^git\s+push(?=$|[\s;&|<>])/, ["command_activity.pushing_changes", "command_activity.pushed_changes"]],
+  [/^git\s+(?:fetch|pull)(?=$|[\s;&|<>])/, ["command_activity.fetching_updates", "command_activity.fetched_updates"]],
+  [/^git\s+(?:switch|checkout|worktree)(?=$|[\s;&|<>])/, ["command_activity.switching_branches", "command_activity.switched_branches"]],
+  [/^git\s+(?:rebase|merge|cherry-pick|reset|restore|revert)(?=$|[\s;&|<>])/, ["command_activity.updating_the_branch", "command_activity.updated_the_branch"]],
+  [/^git\s+stash(?=$|[\s;&|<>])/, ["command_activity.setting_changes_aside", "command_activity.set_changes_aside"]],
   [/^git\s+(?:rev-parse|rev-list|ls-tree|ls-remote|merge-base|remote|config|describe|cat-file|blame|tag|check-ignore)(?=$|[\s;&|<>])/, repository],
-  [/^gh\s+pr\s+create(?=$|[\s;&|<>])/, ["Opening a pull request", "Opened a pull request"]],
-  [/^gh\s+pr\s+merge(?=$|[\s;&|<>])/, ["Merging a pull request", "Merged a pull request"]],
-  [/^gh\s+(?:pr\s+checks|run|workflow)(?=$|[\s;&|<>])/, ["Checking automated checks", "Checked automated checks"]],
-  [/^gh\s+pr(?=$|[\s;&|<>])/, ["Checking a pull request", "Checked a pull request"]],
-  [/^gh\s+issue(?=$|[\s;&|<>])/, ["Checking an issue", "Checked an issue"]],
-  [/^gh(?=$|[\s;&|<>])/, ["Checking GitHub", "Checked GitHub"]],
+  [/^gh\s+pr\s+create(?=$|[\s;&|<>])/, ["command_activity.opening_a_pull_request", "command_activity.opened_a_pull_request"]],
+  [/^gh\s+pr\s+merge(?=$|[\s;&|<>])/, ["command_activity.merging_a_pull_request", "command_activity.merged_a_pull_request"]],
+  [/^gh\s+(?:pr\s+checks|run|workflow)(?=$|[\s;&|<>])/, ["command_activity.checking_automated_checks", "command_activity.checked_automated_checks"]],
+  [/^gh\s+pr(?=$|[\s;&|<>])/, ["command_activity.checking_a_pull_request", "command_activity.checked_a_pull_request"]],
+  [/^gh\s+issue(?=$|[\s;&|<>])/, ["command_activity.checking_an_issue", "command_activity.checked_an_issue"]],
+  [/^gh(?=$|[\s;&|<>])/, ["command_activity.checking_github", "command_activity.checked_github"]],
   [/^(?:cat|tee)\b[^|;&\n]*(?:>|<<)/, wrote],
   [/^(?:echo|printf)\b[^|;&\n]*>>?[\t ]*[^\s&]/, wrote],
-  [/^sed\s+-i(?=$|[\s'"])/, ["Editing files", "Edited files"]],
+  [/^sed\s+-i(?=$|[\s'"])/, ["command_activity.editing_files", "command_activity.edited_files"]],
   [/^(?:git\s+grep|rg|grep|ag|ack)(?=$|[\s;&|<>])/, search],
   [/^(?:find|fd)(?=$|[\s;&|<>])/, find],
   [/^(?:ls|tree)(?=$|[\s;&|<>])/, list],
   [/^(?:cat|head|tail|less|more|nl|bat|sed\s+-n)(?=$|[\s;&|<>])/, read],
-  [/^pwd(?=$|[\s;&|<>])/, ["Checking the current folder", "Checked the current folder"]],
+  [/^pwd(?=$|[\s;&|<>])/, ["command_activity.checking_the_current_folder", "command_activity.checked_the_current_folder"]],
   [/^(?:stat|file|wc|du|test|\[)(?=$|[\s;&|<>])/, inspect],
-  [/^(?:diff|cmp)(?=$|[\s;&|<>])/, ["Comparing files", "Compared files"]],
+  [/^(?:diff|cmp)(?=$|[\s;&|<>])/, ["command_activity.comparing_files", "command_activity.compared_files"]],
   [/^(?:(?:python3?\s+-m\s+)?pytest|(?:python3?\s+-m\s+)?unittest|vitest|jest|go\s+test|cargo\s+test|playwright\s+test|bun\s+test)(?=$|[\s;&|<>])/, tests],
   [/^(?:node|tsx)\b[^|;&\n]*\s--test(?=$|[\s;&|<>])/, tests],
   [/^tsc(?=$|[\s;&|<>])/, types],
   [/^(?:eslint|biome\s+lint|ruff\s+check)(?=$|[\s;&|<>])/, lint],
   [/^(?:go|cargo)\s+build(?=$|[\s;&|<>])/, build],
   [/^(?:pip3?|brew|cargo|gem|apt(?:-get)?)\s+(?:install|add)(?=$|[\s;&|<>])/, install],
-  [/^mkdir(?=$|[\s;&|<>])/, ["Creating a folder", "Created a folder"]],
-  [/^touch(?=$|[\s;&|<>])/, ["Creating a file", "Created a file"]],
-  [/^cp(?=$|[\s;&|<>])/, ["Copying files", "Copied files"]],
-  [/^mv(?=$|[\s;&|<>])/, ["Moving files", "Moved files"]],
-  [/^(?:rm|rmdir|trash)(?=$|[\s;&|<>])/, ["Deleting files", "Deleted files"]],
-  [/^(?:tar|zip|unzip|gzip|gunzip)(?=$|[\s;&|<>])/, ["Working with an archive", "Worked with an archive"]],
-  [/^(?:curl|wget)(?=$|[\s;&|<>])/, ["Fetching from the web", "Fetched from the web"]],
-  [/^sleep(?=$|[\s;&|<>])/, ["Waiting", "Waited"]],
-  [/^(?:kill|pkill|killall)(?=$|[\s;&|<>])/, ["Stopping a process", "Stopped a process"]],
-  [/^(?:df|which|whereis|type|uname|whoami|hostname|date|uptime|ps|pgrep|lsof|top|env|printenv|sw_vers|sysctl|id)(?=$|[\s;&|<>])/, ["Checking the system", "Checked the system"]],
-  [/^(?:ssh|scp|rsync)(?=$|[\s;&|<>])/, ["Working on another computer", "Worked on another computer"]],
-  [/^(?:ffmpeg|ffprobe|sips|magick|convert|identify|montage|exiftool)(?=$|[\s;&|<>])/, ["Processing media", "Processed media"]],
-  [/^(?:sqlite3|psql|mysql|redis-cli|pscale)(?=$|[\s;&|<>])/, ["Querying a database", "Queried a database"]],
-  [/^(?:docker|docker-compose|podman)(?=$|[\s;&|<>])/, ["Working with containers", "Worked with containers"]],
-  [/^(?:jq|yq)(?=$|[\s;&|<>])/, ["Reading data", "Read data"]],
+  [/^mkdir(?=$|[\s;&|<>])/, ["command_activity.creating_a_folder", "command_activity.created_a_folder"]],
+  [/^touch(?=$|[\s;&|<>])/, ["command_activity.creating_a_file", "command_activity.created_a_file"]],
+  [/^cp(?=$|[\s;&|<>])/, ["command_activity.copying_files", "command_activity.copied_files"]],
+  [/^mv(?=$|[\s;&|<>])/, ["command_activity.moving_files", "command_activity.moved_files"]],
+  [/^(?:rm|rmdir|trash)(?=$|[\s;&|<>])/, ["command_activity.deleting_files", "command_activity.deleted_files"]],
+  [/^(?:tar|zip|unzip|gzip|gunzip)(?=$|[\s;&|<>])/, ["command_activity.working_with_an_archive", "command_activity.worked_with_an_archive"]],
+  [/^(?:curl|wget)(?=$|[\s;&|<>])/, ["command_activity.fetching_from_the_web", "command_activity.fetched_from_the_web"]],
+  [/^sleep(?=$|[\s;&|<>])/, ["command_activity.waiting", "command_activity.waited"]],
+  [/^(?:kill|pkill|killall)(?=$|[\s;&|<>])/, ["command_activity.stopping_a_process", "command_activity.stopped_a_process"]],
+  [/^(?:df|which|whereis|type|uname|whoami|hostname|date|uptime|ps|pgrep|lsof|top|env|printenv|sw_vers|sysctl|id)(?=$|[\s;&|<>])/, ["command_activity.checking_the_system", "command_activity.checked_the_system"]],
+  [/^(?:ssh|scp|rsync)(?=$|[\s;&|<>])/, ["command_activity.working_on_another_computer", "command_activity.worked_on_another_computer"]],
+  [/^(?:ffmpeg|ffprobe|sips|magick|convert|identify|montage|exiftool)(?=$|[\s;&|<>])/, ["command_activity.processing_media", "command_activity.processed_media"]],
+  [/^(?:sqlite3|psql|mysql|redis-cli|pscale)(?=$|[\s;&|<>])/, ["command_activity.querying_a_database", "command_activity.queried_a_database"]],
+  [/^(?:docker|docker-compose|podman)(?=$|[\s;&|<>])/, ["command_activity.working_with_containers", "command_activity.worked_with_containers"]],
+  [/^(?:jq|yq)(?=$|[\s;&|<>])/, ["command_activity.reading_data", "command_activity.read_data"]],
   [/^(?:python3?|node|bun|deno|ruby|perl|php|osascript|tsx|ts-node)(?=$|[\s;&|<>])/, script],
   [/^(?:bash|sh|zsh)\s+(?!-l?c\b)\S/, script],
   [/^(?:\.{0,2}\/|~\/)?[\w.@/-]+\.(?:sh|py|mjs|cjs|js|ts|rb)(?=$|[\s;&|<>])/, script],
@@ -133,15 +145,20 @@ function commandLabel(command: string): Label | undefined {
   const program = body.replace(/^git\s+(?:(?:-C|-c)\s+\S+\s+|--no-[\w-]+\s+)+/, "git ")
   const known = commands.find(([pattern]) => pattern.test(program))?.[1]
   if (known) return known
-  if (task && !packageCommands.test(task) && /^(?:pnpm|npm|yarn)\s|^bun\s+run\s/.test(body)) return ["Running a project script", "Ran a project script"]
+  if (task && !packageCommands.test(task) && /^(?:pnpm|npm|yarn)\s|^bun\s+run\s/.test(body)) return ["command_activity.running_a_project_script", "command_activity.ran_a_project_script"]
   return undefined
 }
 
-export function commandIntent(input: unknown, running: boolean): string | null {
+export function commandIntentKey(input: unknown, running: boolean): string | null {
   if (!input || typeof input !== "object") return null
   const command = "command" in input ? input.command : undefined
   const description = "description" in input ? input.description : undefined
   const label = (typeof description === "string" && descriptionLabel(description))
     || (typeof command === "string" && commandLabel(command))
   return label ? label[running ? 0 : 1] : null
+}
+
+export function commandIntent(input: unknown, running: boolean): string | null {
+  const key = commandIntentKey(input, running)
+  return key ? t(key) : null
 }

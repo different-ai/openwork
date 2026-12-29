@@ -4,6 +4,7 @@ import type { ComposerAttachment } from "@/app/types";
 import { assertCloudFileLimits, assertCloudFilePaths, cloudFileInfo, cloudTurnPrompt } from "@/react-app/kernel/cloud-chat-send";
 import type { ComposerSessionState } from "../surface/composer-state-store";
 import { resolveAttachmentFileMetadata, type InlineAttachmentParts } from "../sync/attachment-file-part";
+import { t } from "@/i18n";
 
 const ATTACHMENT_MARKER = /\[attachment [^\]\r\n]+\]/g;
 
@@ -30,7 +31,7 @@ async function cloudFiles(attachments: readonly ComposerAttachment[]): Promise<C
     try {
       files.push({ ...metadata, data: encodeBase64(await file.arrayBuffer()) });
     } catch {
-      throw new Error("Couldn’t read an attachment. Remove it and attach it again.");
+      throw new Error(t("session.couldnt_read_an_attachment_remove_it_and"));
     }
   }
   return files;

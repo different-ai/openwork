@@ -13,6 +13,7 @@ import { formatRelativeTime } from "@/app/utils";
 import type { OpenTarget, OpenTargetPreview } from "../artifacts/open-target";
 
 import type { EmptyPanelView } from "./files-rail";
+import { t } from "@/i18n";
 
 export type PanelEmptyActions = {
   onOpenBrowser?: () => void;
@@ -40,8 +41,8 @@ export function getPanelDestinations(actions: PanelEmptyActions): PanelDestinati
   if (actions.onOpenBrowser) {
     destinations.push({
       id: "browser",
-      label: "Browser",
-      description: "Open a new page in the built-in browser.",
+      label: t("settings.browser_title"),
+      description: t("session.open_a_new_page_in_the_built"),
       icon: <Globe aria-hidden="true" />,
       activate: actions.onOpenBrowser,
     });
@@ -49,8 +50,8 @@ export function getPanelDestinations(actions: PanelEmptyActions): PanelDestinati
 
   destinations.push({
     id: "files",
-    label: "Files & artifacts",
-    description: "View files and artifacts created in this session.",
+    label: t("session.files_artifacts"),
+    description: t("session.view_files_and_artifacts_created_in_this"),
     icon: <FileText aria-hidden="true" />,
     activate: actions.onOpenFiles,
   });
@@ -58,8 +59,8 @@ export function getPanelDestinations(actions: PanelEmptyActions): PanelDestinati
   if (actions.onOpenExtensions) {
     destinations.push({
       id: "extensions",
-      label: "Library",
-      description: "Browse the skills and connections available to your agent.",
+      label: t("extensions.title"),
+      description: t("session.browse_the_skills_and_connections_available_to"),
       icon: <Puzzle aria-hidden="true" />,
       activate: actions.onOpenExtensions,
     });
@@ -93,7 +94,7 @@ function FileRowContents({ target }: { target: OpenTarget }) {
         <span className="block truncate text-sm text-foreground">{target.name}</span>
         <span className="block truncate font-mono text-xs text-muted-foreground">{fileDetails(target)}</span>
       </span>
-      <span className="shrink-0 text-xs font-medium text-foreground">Open</span>
+      <span className="shrink-0 text-xs font-medium text-foreground">{t("den.open")}</span>
     </>
   );
 }
@@ -132,7 +133,7 @@ function FileSection({ title, description, files, onOpenFile, controller, surfac
     <section className="mt-6 first:mt-0">
       <div className="flex items-baseline justify-between gap-3">
         <h3 className="text-sm font-medium text-foreground">{title}</h3>
-        <span className="shrink-0 text-xs text-muted-foreground">{files.length === 1 ? "1 file" : `${files.length} files`}</span>
+        <span className="shrink-0 text-xs text-muted-foreground">{files.length === 1 ? t("session.1_file") : t("common.files", { total: files.length })}</span>
       </div>
       <p className="mt-0.5 text-xs leading-5 text-muted-foreground">{description}</p>
       <div className="mt-3 overflow-hidden rounded-xl border border-border bg-background">
@@ -166,20 +167,20 @@ function CompactFiles({ files, onOpenFile, onBack, workspaceTree, fileActionCont
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 pb-6 pt-3">
       <Button variant="ghost" size="xs" className="-ms-2 w-fit gap-1.5 text-muted-foreground" onClick={onBack}>
         <ArrowLeft />
-        All destinations
+        {t("session.all_destinations")}
       </Button>
-      <h2 className="mt-4 text-lg font-semibold text-foreground">Files</h2>
+      <h2 className="mt-4 text-lg font-semibold text-foreground">{t("composer.plus_files")}</h2>
       <p className="mt-1 text-sm leading-6 text-muted-foreground">
-        Files and artifacts your agent created or used in this session.
+        {t("session.files_and_artifacts_your_agent_created_or")}
       </p>
       <div className="mt-6">
         {files.length > 0 && onOpenFile ? (
           <>
             {sessionFiles.length > 0 ? (
-              <FileSection title="In this session" description="Created or changed while you worked here." files={sessionFiles} onOpenFile={onOpenFile} controller={fileActionController} surface="session-file-row" />
+              <FileSection title={t("session.in_this_session")} description={t("session.created_or_changed_while_you_worked_here")} files={sessionFiles} onOpenFile={onOpenFile} controller={fileActionController} surface="session-file-row" />
             ) : null}
             {workspaceFiles.length > 0 ? (
-              <FileSection title="In your workspace" description="Files in this workspace that the session referenced." files={workspaceFiles} onOpenFile={onOpenFile} controller={fileActionController} surface="workspace-file-row" />
+              <FileSection title={t("session.in_your_workspace")} description={t("session.files_in_this_workspace_that_the_session")} files={workspaceFiles} onOpenFile={onOpenFile} controller={fileActionController} surface="workspace-file-row" />
             ) : null}
           </>
         ) : (
@@ -188,15 +189,15 @@ function CompactFiles({ files, onOpenFile, onBack, workspaceTree, fileActionCont
               <FileText aria-hidden="true" />
             </span>
             <span className="min-w-0">
-              <span className="block text-sm text-foreground">No files from this session yet</span>
-              <span className="block text-xs text-muted-foreground">Files your agent creates or changes will show up here.</span>
+              <span className="block text-sm text-foreground">{t("session.no_files_from_this_session_yet")}</span>
+              <span className="block text-xs text-muted-foreground">{t("session.files_your_agent_creates_or_changes_will")}</span>
             </span>
           </div>
         )}
         {workspaceTree ? (
           <section className="mt-6">
-            <h3 className="text-sm font-medium text-foreground">Working folder</h3>
-            <p className="mt-0.5 text-xs leading-5 text-muted-foreground">Everything in the folder this session works in.</p>
+            <h3 className="text-sm font-medium text-foreground">{t("settings.devices.folder")}</h3>
+            <p className="mt-0.5 text-xs leading-5 text-muted-foreground">{t("session.everything_in_the_folder_this_session_works")}</p>
             <div className="mt-3">{workspaceTree}</div>
           </section>
         ) : null}
@@ -252,15 +253,15 @@ export function PanelEmpty({
           onClick={onShowChooser}
         >
           <ArrowLeft />
-          All destinations
+          {t("session.all_destinations")}
         </Button>
         <div className="m-auto max-w-sm text-center">
           <span className="mx-auto mb-4 flex size-11 items-center justify-center rounded-xl bg-muted text-muted-foreground">
             <FileText aria-hidden="true" />
           </span>
-          <h2 className="text-base font-medium text-foreground">No files or artifacts yet</h2>
+          <h2 className="text-base font-medium text-foreground">{t("session.no_files_or_artifacts_yet")}</h2>
           <p className="mt-2 text-sm leading-6 text-muted-foreground">
-            Files and artifacts created in this session will appear here automatically.
+            {t("session.files_and_artifacts_created_in_this_session")}
           </p>
         </div>
       </div>
@@ -272,7 +273,7 @@ export function PanelEmpty({
   if (compact) {
     return (
       <div className="flex min-h-0 flex-1 overflow-y-auto p-6">
-        <div className={cn("m-auto grid w-full max-w-[356px] gap-2.5", destinations.length === 3 ? "grid-cols-3" : "grid-cols-2")} aria-label="Panel destinations">
+        <div className={cn("m-auto grid w-full max-w-[356px] gap-2.5", destinations.length === 3 ? "grid-cols-3" : "grid-cols-2")} aria-label={t("session.panel_destinations")}>
           {[...destinations.filter((item) => item.id === "files"), ...destinations.filter((item) => item.id !== "files")].map((item) => (
             <Button
               key={item.id}
@@ -281,7 +282,7 @@ export function PanelEmpty({
               onClick={() => item.activate()}
             >
               {item.icon}
-              {item.id === "files" ? "Files" : item.label}
+              {item.id === "files" ? t("composer.plus_files") : item.label}
             </Button>
           ))}
         </div>
@@ -292,11 +293,11 @@ export function PanelEmpty({
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 sm:p-6">
       <div className="my-auto w-full max-w-xl self-center">
-        <h2 className="text-base font-medium text-foreground">Choose a destination</h2>
+        <h2 className="text-base font-medium text-foreground">{t("session.choose_a_destination")}</h2>
         <p className="mt-1 text-sm leading-6 text-muted-foreground">
-          Open a tool or return here whenever you want to switch.
+          {t("session.open_a_tool_or_return_here_whenever")}
         </p>
-        <div className="mt-5 grid gap-2" aria-label="Panel destinations">
+        <div className="mt-5 grid gap-2" aria-label={t("session.panel_destinations")}>
           {destinations.map((item) => (
             <button
               key={item.id}

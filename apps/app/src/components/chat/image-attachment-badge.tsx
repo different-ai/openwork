@@ -3,6 +3,7 @@ import { X } from "lucide-react"
 
 import { ImageLightbox } from "@/components/chat/image-lightbox"
 import { cn } from "@/lib/utils"
+import { t } from "@/i18n"
 
 type ImageAttachmentBadgeProps = {
   src: string
@@ -29,7 +30,7 @@ export function ImageAttachmentBadge({
         type="button"
         className="h-10 w-10 overflow-hidden rounded-xl border border-border/70 bg-background/50 transition-opacity hover:opacity-90"
         onClick={() => setOpen(true)}
-        aria-label={`Expand ${alt}`}
+        aria-label={t("common.expand", { alt })}
         title={alt}
         {...previewActions}
       >
@@ -49,8 +50,8 @@ export function ImageAttachmentBadge({
             event.stopPropagation()
             onRemove()
           }}
-          aria-label={`Remove ${alt}`}
-          title="Remove"
+          aria-label={t("chat.remove", { alt })}
+          title={t("action.remove")}
         >
           <X className="size-3" />
         </button>

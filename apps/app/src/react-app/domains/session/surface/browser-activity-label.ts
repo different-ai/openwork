@@ -1,5 +1,6 @@
 import { getToolName } from "ai"
 import type { AnyToolPart } from "@/lib/tool-aggregate"
+import { t } from "@/i18n"
 
 const publicSuffixes = new Set([
   "app", "au", "biz", "ca", "ch", "co", "com", "de", "dev", "edu", "es",
@@ -62,5 +63,5 @@ export function browserActivityLabel(parts: readonly AnyToolPart[], running: boo
   }
   if (!count) return null
   const host = hosts.size === 1 ? hosts.values().next().value : null
-  return `${running ? "Using" : "Used"} the browser${host ? ` on ${host}` : ""} (${count} ${count === 1 ? "action" : "actions"})`
+  return (running ? (host ? t("session.using_the_browser_on_actions", { count: count, host }) : t("session.using_the_browser_actions", { count: count })) : (host ? t("session.used_the_browser_on_actions", { count: count, host }) : t("session.used_the_browser_actions", { count: count })))
 }

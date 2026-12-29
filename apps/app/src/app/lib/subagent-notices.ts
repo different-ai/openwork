@@ -1,4 +1,5 @@
 import { SESSION_REPORT_SOURCE } from "@openwork/types/session-link";
+import { t } from "@/i18n";
 
 export type SubagentOutcome = "finished" | "failed" | "stopped";
 
@@ -49,8 +50,8 @@ export function readSubagentNotice(value: unknown): SubagentNotice | null {
 }
 
 export function subagentNoticeLabel(notice: Pick<SubagentNotice, "outcome" | "linkedSession">): string {
-  const who = notice.linkedSession ? "Session" : "Sub-agent";
-  if (notice.outcome === "failed") return `${who} failed`;
-  if (notice.outcome === "stopped") return `${who} stopped`;
-  return `${who} finished`;
+  const who = notice.linkedSession ? t("common.session") : t("app.sub_agent");
+  if (notice.outcome === "failed") return t("app.failed", { who });
+  if (notice.outcome === "stopped") return t("app.stopped", { who });
+  return t("app.finished", { who });
 }

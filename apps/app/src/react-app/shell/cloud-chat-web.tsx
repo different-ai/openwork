@@ -37,6 +37,7 @@ import { useFollowRemoteThread, useRemoteThreadStore } from "../domains/session/
 import { useRemoteHelperScope } from "../domains/session/remote-threads/use-remote-helper-scope"
 import { useCommandPaletteShortcut } from "./use-shell-shortcuts"
 import { useComposerStateStore } from "../domains/session/surface/composer-state-store"
+import { currentLocale } from "@/i18n"
 
 const CLOUD_CHATS_PATH = "/cloud-chats"
 const cloudChatsPath = /^\/cloud-chats\/?$/i
@@ -389,7 +390,7 @@ function CloudChatLayout({ org, scope, client, signOut }: { org: string; scope: 
             : opened ? <>
               {failed ? <div className="shrink-0 border-b border-border px-3 sm:px-6">
                 <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 py-1">
-                  <p role="status" className="text-xs text-muted-foreground">Couldn’t refresh this {selectedLabel}. Last verified at {new Date(selectedQuery.dataUpdatedAt).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}.</p>
+                  <p role="status" className="text-xs text-muted-foreground">Couldn’t refresh this {selectedLabel}. Last verified at {new Date(selectedQuery.dataUpdatedAt).toLocaleTimeString(currentLocale(), { hour: "numeric", minute: "2-digit" })}.</p>
                   <Button size="sm" variant="ghost" disabled={paused || selectedQuery.isFetching} onClick={retry}>Retry</Button>
                 </div>
               </div> : null}
