@@ -4,11 +4,12 @@ import { ThumbsDown, ThumbsUp } from "lucide-react";
 import { markFeatureUsed } from "@/app/lib/den";
 import { Button } from "@/components/ui/button";
 import { MessageAction } from "@/components/ui/message";
+import { t } from "@/i18n";
 import { noteTaskOutcomeOffered, readTaskOutcome, reportTaskOutcome, subscribeTaskOutcomes } from "../sync/task-outcome-feedback";
 
 const options = [
-  { outcome: "yes", label: "Task accomplished", Icon: ThumbsUp },
-  { outcome: "no", label: "Task not accomplished", Icon: ThumbsDown },
+  { outcome: "yes", get label() { return t("chat.task_accomplished"); }, Icon: ThumbsUp },
+  { outcome: "no", get label() { return t("chat.task_not_accomplished"); }, Icon: ThumbsDown },
 ] as const;
 
 export function TaskOutcomeFeedback({ scope, assistantId }: { scope: string; assistantId: string }) {
@@ -16,7 +17,7 @@ export function TaskOutcomeFeedback({ scope, assistantId }: { scope: string; ass
   if (reportedOutcome === undefined) return null;
 
   return (
-    <div role="group" aria-label="Did this accomplish your task?" className="inline-flex items-center"
+    <div role="group" aria-label={t("chat.did_this_accomplish_your_task")} className="inline-flex items-center"
       ref={(node) => { if (node) noteTaskOutcomeOffered(scope, assistantId); }}>
       {options.map(({ outcome, label, Icon }) => (
         <MessageAction key={outcome} tooltip={label}>
