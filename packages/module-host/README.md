@@ -1,5 +1,7 @@
 # Running an operation service
 
+**ALPHA · Experimental.** [OpenWork extensions](../docs/extensions/overview.mdx) are off by default. See the [service protocol](../../docs/features/openwork-modules/REMOTE.md) for the connection between this reference host and OpenWork.
+
 For a reviewed TSX extension, use [typed server functions](../../docs/features/openwork-modules/FUNCTIONS.md). The compiler derives contracts and the client transport. This guide covers the lower-level operator API and deployment adapters.
 
 The [Workbench examples](../../examples/modules/workbench/README.md) run on this small Node service. The same operation can be called by a worker, browser or terminal. The service owns the permissions, persistent state and connections. A client has one short-lived grant. It can discover the public operations it may call.

@@ -407,6 +407,14 @@
             ]
           },
           {
+            "group": "OpenWork extensions (ALPHA)",
+            "pages": [
+              "extensions/overview",
+              "extensions/build",
+              "extensions/services"
+            ]
+          },
+          {
             "group": "Alpha commands",
             "pages": [
               "cloud/cli/computers",

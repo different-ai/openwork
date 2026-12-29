@@ -1,5 +1,7 @@
 # Compose a reviewed OpenWork app
 
+**ALPHA · Experimental.** [OpenWork extensions](README.md) are off by default. [Developer quickstart](../../../packages/docs/extensions/overview.mdx)
+
 [Run with your CLI account](DEV.md) · [Import typed server functions](FUNCTIONS.md) · [Run Office and Field Sales](../../../examples/modules/composition/README.md) · [Browse the public types](../../../packages/ui/src/react/modules/contract.ts) · [Check the cases](EXPERIMENTS.md)
 
 An administrator builds a release containing a set of named apps. Each app selects client packages, versions and default choices. A person can switch apps and adjust their own workspace view. The same server authenticates the member and checks each operation.

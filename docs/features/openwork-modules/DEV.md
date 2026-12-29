@@ -1,5 +1,7 @@
 # Run a reviewed app with the current CLI account
 
+**ALPHA · Experimental.** [OpenWork extensions](README.md) are off by default. [Developer quickstart](../../../packages/docs/extensions/overview.mdx) · [Remote service protocol](REMOTE.md)
+
 From a source checkout with installed workspace dependencies, use Node 24.24, pnpm 11.4, Bun and the OpenCode v2 engine. On macOS the launcher can use the OpenWork desktop sidecar. Elsewhere set `OPENWORK_OPENCODE_BIN` to your engine executable. The examples below call this checkout's CLI. A separately installed `openwork` can be an older version.
 
 ```sh
