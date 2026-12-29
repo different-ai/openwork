@@ -230,6 +230,22 @@ test("keeps the draft's chosen computer when it disappears until the user change
   expect(pendingChoice()).toBeUndefined();
 });
 
+test("a pending command can stage a choice without unlocking computer changes", async () => {
+  const client = fakeClient();
+  client.setSessionComputer.mockResolvedValue({ ...selectedState, selectedId: THIS_COMPUTER_ID });
+  const view = await mount({ client, workspaceId, sessionId, busy: true });
+  const choice = { mode: "auto", duration: "chat", version: "fresh", afterApproval: "507ed9e6-31d2-475d-b615-468209e91bce" } as const;
+  await view.select(studio.id);
+  expect(client.setSessionComputer).not.toHaveBeenCalled();
+  await act(async () => { expect(await view.target.stageAccess?.(studio.id, choice)).toBe(true); });
+  expect(client.setSessionComputer).toHaveBeenCalledWith(workspaceId, sessionId, studio.id, choice);
+  expect(view.target.selectedId).toBe(THIS_COMPUTER_ID);
+  const stale = view.target.stageAccess;
+  await view.render({ sessionId: "another" });
+  expect(await stale?.(studio.id, choice)).toBe(false);
+  expect(client.setSessionComputer).toHaveBeenCalledTimes(1);
+});
+
 test("a busy chat explains the lock and blocks selection", async () => {
   const client = fakeClient();
   const view = await mount({ client, workspaceId, sessionId, busy: true });

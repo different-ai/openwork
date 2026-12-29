@@ -16,7 +16,7 @@ const requestSchema = z.object({
   operation: z.enum(["status", "prompt", "execute", "host", "kept", "office-review-enabled", "computers-status", "computer-binding", "computer-select", "computer-permissions", "computer-execute"]), directory: z.string().min(1).max(4096),
   name: z.string().min(1).max(80).optional(), input: z.unknown().optional(), bindingId: z.string().min(1).max(256).optional(),
   sessionId: z.string().min(1).max(256).optional(), callId: z.string().min(1).max(256).optional(),
-  autoRevision: z.uuid().optional(), accessVersion: z.string().max(128).optional(),
+  approvalNonce: z.uuid().optional(), autoRevision: z.uuid().optional(), accessVersion: z.string().max(128).optional(),
 }).strict();
 
 export async function createSandboxToolsBridge(

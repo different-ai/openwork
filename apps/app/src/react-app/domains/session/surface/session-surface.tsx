@@ -76,6 +76,7 @@ import type {
 } from "@/react-app/domains/connections/cloud-mcp-submit-readiness";
 import { ReactSessionComposer } from "./composer/composer";
 import { sessionComposerDiagnosticReasons } from "./composer/composer-diagnostics";
+import { NativeApprovalControl } from "./composer/native-command-access";
 import { SessionHeaderComputerPicker } from "./composer/session-computer-header";
 import { useSessionComputer } from "./composer/use-session-computer";
 import { cloudComposerConnectorAvailable } from "../chat/cloud-composer-options";
@@ -3558,7 +3559,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           inlineSuggestions={true}
           cloudModelCatalog={!props.client}
           cloudConnectorFilter={props.client ? undefined : cloudComposerConnectorAvailable}
-          sandboxModeControl={props.client ? <><SandboxModePill pill={sandboxPill} onOpenPermissions={() => props.onOpenSettingsSection?.("permissions")} /><PrivateValueKeysPill sessionId={props.sessionId} /></> : null}
+          sandboxModeControl={props.client ? <><NativeApprovalControl key={props.sessionId} target={computerTarget} /><SandboxModePill pill={sandboxPill} onOpenPermissions={() => props.onOpenSettingsSection?.("permissions")} /><PrivateValueKeysPill sessionId={props.sessionId} /></> : null}
           runModeControl={props.client ? <WorkspaceRunModeMenu client={props.client} workspaceId={props.workspaceId} busy={runModeBusy} /> : props.cloudRunModeControl ?? null}
           computerMentions={computerTarget.visible && !computerTarget.lockedReason && !computerTarget.pending ? {
             computers: computerTarget.computers,
@@ -3696,7 +3697,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                 {props.activePermission ? (
                   <div data-composer-interaction="permission">
                   <PermissionApprovalPanel
+                    key={props.activePermission.id}
                     permission={props.activePermission}
+                    computerTarget={props.client && props.activePermission.sessionID === props.sessionId ? computerTarget : undefined}
                     sourceTitle={props.activePermissionSourceTitle ?? undefined}
                     permissionScope={props.permissionScope}
                     busy={props.permissionReplyBusy}
