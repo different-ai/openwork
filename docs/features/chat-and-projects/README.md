@@ -16,16 +16,19 @@ Switching creates OpenWork Chat inside your web workspace's saved storage. It st
 
 ## Sections across projects
 
-A section appears once in **Sections**. When North and South both have a group named Sales, open **Sales** to see chats from both projects. Each chat shows its project and opens in its original location. A linked side chat reopens in its original pane.
+A section appears once in **Sections**. When North and South both have a group named Sales, **Sales** lists chats from both projects. They are the same rows as in Recent chats, with activity, archive and the chat menu, and each opens in its original location. A linked side chat reopens in its original pane. Sections start open. A collapsed one stays collapsed and shows a dot when a chat inside needs you or is unread.
 
+- **Drag a chat** onto a section to file it, from one section to another to move it, or back to **Recent chats** to take it out of every section. Selected chats move together, and **Undo** follows a move out of a section. **Remove from section** in the chat menu does the same for one section.
+- A filed chat is listed in its section and leaves Recent chats. A pinned one also stays under Pinned.
+- Dropping a chat on a section that its own project has assigns it to that group, unless it is already in another. Any other drop links it, and no drop changes a chat's project.
 - Names match regardless of capitalization or surrounding spaces. **Sales** and **Enterprise Sales** stay separate. A chat appears only once even if several links point to it.
 - New assignments appear automatically. If South renames Sales to Deals, its assigned chats appear under Deals. North keeps Sales. In the section editor, use the menu beside a project to manage only its original group.
 - **Move to project section** changes the original assignment within that project, including in Classic. For chat-only projects, **Move to project** changes the project assignment. Owned side chats follow their main chat.
 - **Add to section** links a chat without moving it. **Sections → +** creates a personal list. Personal lists with a matching name also contribute to the same row. Removing a personal list preserves the original chats and groups. **Undo** restores the list.
 
-Personal lists and direct links are saved on this device for the current profile and organization. Unavailable or archived chats stay hidden until they return. Switching to Classic hides the lists and keeps them for the next switch back.
+Personal lists and direct links are saved on this device for the current profile and organization. Unavailable or archived chats stay hidden until they return. An empty section shows **Drag chats here**. Switching to Classic hides the lists and keeps them for the next switch back.
 
-[Projects and sections](groups.png) · [Manage Sales across projects](group-editor.png)
+[Projects and sections](groups.png) ([before](groups-before.png)) · [Manage Sales across projects](group-editor.png)
 
 ## Recent chats
 
@@ -36,7 +39,9 @@ The filter beside **Recent chats** opens one menu. **New section** comes first. 
 
 Both choices are saved on this device for the current profile and organization.
 
-[Recent chat options](scheduled.png) · [Grouped runs](scheduled-group.png) · [Current selections](sort.png)
+**Archived chats** in the same menu replaces the list with archived chats from every project, newest first. Search by title or project, open one to read it, or use **Restore** on its row. Each project's page also has its own **Archived chats** list below its chats. Classic keeps its archived group at the bottom of the sidebar.
+
+[Recent chat options](scheduled.png) · [Archived chats](archived.png) · [Grouped runs](scheduled-group.png) · [Current selections](sort.png)
 
 **Add folder** in the composer reviews files before attaching copies to the message. It does not connect a live folder or change permissions. Copies use the existing attachment storage in the destination workspace. Project membership is not a filesystem boundary.
 
@@ -80,4 +85,4 @@ To verify, open the settings of a connected project and of one without a folder.
 
 ## Verification
 
-Check the same profile with the flag off and on. Try a fresh launch, a restored Classic profile and a saved Projects profile. Verify that the existing folders appear immediately in Projects and that similarly named projects remain distinct. Open Sales across two projects, add a chat, rename just one source and check both histories. Check a linked side chat, a saved draft and rollback to Classic. Verify that restricted profiles cannot connect another directory.
+Check the same profile with the flag off and on. Try a fresh launch, a restored Classic profile and a saved Projects profile. Verify that the existing folders appear immediately in Projects and that similarly named projects remain distinct. Open Sales across two projects, drag a chat in and back out, restore one from Archived chats, rename just one source and check both histories. Check a linked side chat, a saved draft and rollback to Classic. Verify that restricted profiles cannot connect another directory.

@@ -74,7 +74,7 @@ async function renderFeed(input: {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  const feed: SessionFeed = { folders: [], sections: input.sections ?? [], sortKeyById: new Map(), reorderable: false };
+  const feed: SessionFeed = { folders: [], filed: [], sections: input.sections ?? [], sortKeyById: new Map(), reorderable: false };
   await act(async () => root.render(
     <PlatformProvider value={createDefaultPlatform()}>
       <SidebarContext.Provider value={context}>

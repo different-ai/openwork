@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowRight, FileText, Folder, Layers, NotebookPen, Plug, Settings, Table2, X, Zap, type LucideIcon } from "lucide-react";
+import { ArrowRight, ChevronRight, FileText, Folder, Layers, NotebookPen, Plug, Settings, Table2, X, Zap, type LucideIcon } from "lucide-react";
 
 import { DEFAULT_MODEL } from "@/app/constants";
 import { getDisplaySessionTitle } from "@/app/lib/session-title";
@@ -12,6 +12,7 @@ import { t } from "@/i18n";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { DescriptiveButton, DescriptiveButtonTitle } from "@/components/descriptive-button";
 import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import type { ComposerAttachment } from "@/app/types";
 import { resolveOrganizationPromptCardContent } from "@/components/chat/task-suggestions";
 import { useCheckDesktopRestriction, useOrgRestrictions } from "@/react-app/domains/cloud/desktop-config-provider";
@@ -80,7 +81,9 @@ export type SessionEmptyHeroProps = {
     name: string;
     folder?: string;
     chats: ReturnType<typeof projectHistory>;
+    archived: SessionListItem[];
     open: (id: string) => void;
+    restore?: (id: string) => void;
     openSettings?: () => void;
   };
   providerCount: number;
@@ -96,6 +99,34 @@ export type SessionEmptyHeroProps = {
   composer?: NewTaskComposerContext | null;
   onOpenCloudChat?: NonNullable<NewTaskComposerContext["onOpenCloudChat"]>;
 };
+
+function ProjectArchivedChats({ project }: { project: NonNullable<SessionEmptyHeroProps["project"]> }) {
+  const [limit, setLimit] = useState(50);
+  const { restore } = project;
+  return (
+    <Collapsible data-project-archive className="mt-4">
+      <CollapsibleTrigger className="group/archive flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground">
+        {t("recent.archived")}
+        <ChevronRight aria-hidden="true" className="size-3.5 transition-transform group-data-panel-open/archive:rotate-90 motion-reduce:transition-none" />
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <ul className="mt-2">
+          {project.archived.slice(0, limit).map(chat => {
+            const title = getDisplaySessionTitle(chat.title);
+            return <li key={chat.id} className="flex items-center gap-1 border-t border-border/60 py-0.5">
+              <Button variant="ghost" className="h-11 min-w-0 flex-1 justify-start rounded-md px-1 text-sm font-normal" onClick={() => project.open(chat.id)}>
+                <span className="min-w-0 truncate" title={title}>{title}</span>
+              </Button>
+              {restore && <Button variant="ghost" size="sm" className="shrink-0 text-muted-foreground" onClick={() => restore(chat.id)}
+                aria-label={t("session_management.restore_session") + ": " + title}>{t("session_management.restore_session")}</Button>}
+            </li>;
+          })}
+        </ul>
+        {project.archived.length > limit && <Button variant="ghost" size="sm" onClick={() => setLimit(limit + 50)}>{t("text_activity.show_more")}</Button>}
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
 
 function ProjectChatList({ project }: { project: NonNullable<SessionEmptyHeroProps["project"]> }) {
   const row = (chat: SessionListItem, side = false) => {
@@ -122,6 +153,7 @@ function ProjectChatList({ project }: { project: NonNullable<SessionEmptyHeroPro
           </li>
         ))}
       </ul> : <p className="text-sm text-muted-foreground">{t("projects.empty")}</p>}
+      {project.archived.length > 0 && <ProjectArchivedChats project={project} />}
     </section>
   );
 }

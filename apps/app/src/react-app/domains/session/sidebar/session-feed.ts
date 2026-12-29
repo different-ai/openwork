@@ -5,6 +5,7 @@ import { sessionCreatedAt, sessionLastActivityAt } from "./session-activity";
 import { workbenchSessionKey } from "../chat/workbench-store";
 import { shouldHideAttachedSideChat } from "./side-chat-status";
 import { hideParentSideChat } from "./parent-side-chats";
+import { sessionSelectionKey } from "./session-selection-store";
 import {
   getRootSessions,
   isActiveWorkSessionStatus,
@@ -54,6 +55,7 @@ export type FeedFolderShelf = FeedFolder & {
 
 export type SessionFeed = {
   folders: FeedFolderShelf[];
+  filed: FeedEntry[];
   sections: { section: FeedSection; entries: FeedEntry[] }[];
   sortKeyById: ReadonlyMap<string, number>;
   reorderable: boolean;
@@ -74,6 +76,7 @@ export function chatHistoryStatus(
 
 export type SessionFeedContext = {
   pinnedIds: ReadonlySet<string>;
+  filedKeys?: ReadonlySet<string>;
   attachedSideChatKeys: ReadonlySet<string>;
   parentSideChatKeys?: ReadonlySet<string>;
   activityChildren?: (workspaceId: string, parentId: string) => readonly SessionListItem[];
@@ -110,6 +113,7 @@ export function feedKeyBetween(above: number | undefined, below: number | undefi
 
 export function buildSessionFeed(groups: readonly WorkspaceSessionGroup[], context: SessionFeedContext): SessionFeed {
   const listed: FeedEntry[] = [];
+  const filed: FeedEntry[] = [];
   const folders = context.feedFolders.flatMap((folder): FeedFolderShelf[] => {
     const label = context.groupsByWorkspace[folder.workspaceId]?.groups.find((group) => group.id === folder.groupId)?.label;
     return label === undefined ? [] : [{ ...folder, label, entries: [], attention: null }];
@@ -122,7 +126,7 @@ export function buildSessionFeed(groups: readonly WorkspaceSessionGroup[], conte
     const hidden = context.hiddenRuns?.get(group.workspace.id);
     const scheduled = context.groupedRuns?.get(group.workspace.id);
     const roots = getRootSessions(partitionArchivedSessions(group.sessions).active)
-      .filter((session) => !hidden?.has(session.id) && !context.pinnedIds.has(session.id) && !(context.parentSideChatKeys
+      .filter((session) => !(context.parentSideChatKeys
         ? hideParentSideChat(context.parentSideChatKeys, group.workspace.id, session.id)
         : shouldHideAttachedSideChat(
           context.attachedSideChatKeys.has(workbenchSessionKey({ workspaceId: group.workspace.id, sessionId: session.id })),
@@ -130,10 +134,12 @@ export function buildSessionFeed(groups: readonly WorkspaceSessionGroup[], conte
           context.statusById?.[session.id],
         )));
     for (const session of roots) {
+      const inSection = context.filedKeys?.has(sessionSelectionKey({ workspaceId: group.workspace.id, sessionId: session.id }));
+      if (!inSection && (hidden?.has(session.id) || context.pinnedIds.has(session.id))) continue;
       const folder = folderFor(group.workspace.id, session.id);
       const rowTitle = scheduled?.has(session.id) && session.title?.startsWith("Automation: ")
         ? session.title.slice("Automation: ".length).trim() || undefined : undefined;
-      (folder ? folder.entries : listed).push({ group, session, rowTitle });
+      (inSection ? filed : folder ? folder.entries : listed).push({ group, session, rowTitle });
     }
   }
   const reorderable = context.sortBy === "activity";
@@ -156,8 +162,13 @@ export function buildSessionFeed(groups: readonly WorkspaceSessionGroup[], conte
   if (context.sortBy === "name") {
     const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
     const title = (entry: FeedEntry) => entry.rowTitle ?? getDisplaySessionTitle(entry.session.title);
-    listed.sort((a, b) => collator.compare(title(a), title(b)) || newestFirst(a, b));
-  } else listed.sort(newestFirst);
+    const byName = (a: FeedEntry, b: FeedEntry) => collator.compare(title(a), title(b)) || newestFirst(a, b);
+    listed.sort(byName);
+    filed.sort(byName);
+  } else {
+    listed.sort(newestFirst);
+    filed.sort(newestFirst);
+  }
   for (const folder of folders) {
     folder.entries.sort(newestFirst);
     const ids = folder.entries.map((entry) => entry.session.id);
@@ -193,5 +204,5 @@ export function buildSessionFeed(groups: readonly WorkspaceSessionGroup[], conte
   const sections = [...bySection]
     .filter(([, entries]) => entries.length > 0)
     .map(([section, entries]) => ({ section, entries }));
-  return { folders, sections, sortKeyById, reorderable };
+  return { folders, filed, sections, sortKeyById, reorderable };
 }
