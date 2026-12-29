@@ -49,7 +49,7 @@ export const content = {
 ```
 </CodeGroup>
 
-Keep feature groups in local JS, JSX, TS or TSX files. The compiler allows static imports of those files, React, its JSX runtime, React DOM, `@openwork/ui/modules` and the generated `openwork:backend` client. Typecheck your source separately. ABI 1 uses one self-contained ES module of at most 768 KiB. The complete JSON release must fit in 1 MiB.
+Keep feature groups in local JS, JSX, TS or TSX files. The compiler allows static imports of those files, React, its JSX runtime, React DOM, `@openwork/ui/modules`, the generated `openwork:backend` client and the [shared workspace hooks](/extensions/workspaces) with `workspace.read`. Typecheck your source separately. ABI 1 uses one self-contained ES module of at most 768 KiB. The complete JSON release must fit in 1 MiB.
 
 Build in the checkout. Use the following commands from the repository root in one shell.
 

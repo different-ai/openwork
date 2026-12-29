@@ -35,6 +35,12 @@ For an [installed release](/extensions/install), Den checks the current member, 
 
 An approved digest identifies a particular build. A reviewer still needs to read the source and its dependencies. Treat exported names, descriptions and inferred types as public. Keep secrets out of source, manifests and browser bundles.
 
+## Decide who can see shared records
+
+An assigned extension can request [workspace access](/extensions/workspaces). Each workspace starts private. Its owner can grant other assigned members a role. Everyone with a role can read every collection in that workspace. Keep private notes in separate storage. A local filter such as **My items** only changes the view.
+
+Review `workspace.guests` and `workspace.agent` closely. The first allows an eligible administrator to share a whole collection with an external verified account, including subsequent edits. The second allows an authorized member to send records, names and recent conversation history to a granted Gateway model. Review the code that initiates both actions. A guest sees a host-rendered reader and never executes the extension.
+
 ## Limit what chat can do
 
 For a meeting notebook, a person might save, edit, export and summarize notes. Give chat just a reader if it only needs to answer questions.

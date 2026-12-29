@@ -2,6 +2,8 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import {
   createSignalWaiter,
+  onWorkspaceChange,
+  signalWorkspaceChange,
   onCloudChatChanged,
   signalCloudChatChanged,
   onRemoteSessionCommandUpdated,
@@ -13,6 +15,20 @@ import {
   signalRemoteSessionUserUpdate,
   signalRemoteSessionWork,
 } from "../src/remote-sessions/work-signal.js"
+
+test("workspace changes are scoped by organization, installation and resource and carry no records", () => {
+  const scope = { organizationId: "a", extensionId: "b", workspaceId: "c" }
+  const events: unknown[][] = []
+  const unsubscribe = onWorkspaceChange(scope, (...args) => events.push(args))
+  signalWorkspaceChange({ ...scope, organizationId: "foreign" })
+  signalWorkspaceChange({ ...scope, extensionId: "sibling" })
+  signalWorkspaceChange({ ...scope, workspaceId: "another" })
+  assert.deepEqual(events, [])
+  signalWorkspaceChange(scope)
+  unsubscribe()
+  signalWorkspaceChange(scope)
+  assert.deepEqual(events, [[]])
+})
 
 test("remote session work, request-done, and command-updated signals wake listeners immediately and unsubscribe cleanly", () => {
   let workCalls = 0

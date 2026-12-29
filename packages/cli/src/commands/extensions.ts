@@ -3,7 +3,7 @@ import { api, ApiError } from "../api.ts"
 import type { Session } from "../config.ts"
 import { noArgs, oneArg, openSession, withRecentSignIn, type Context } from "../context.ts"
 import { audienceEdit, audienceLabel, audiencePreview, editAudience, memberDirectory, sameAudience } from "../extension-audience.ts"
-import { clientTypes, loadExtension, modelBehaviorTypes, saveExtension } from "../extension-source.ts"
+import { clientTypes, loadExtension, extensionTypes, saveExtension } from "../extension-source.ts"
 import { CliError } from "../io.ts"
 import { field } from "../json.ts"
 import { parseModelProviders } from "../den.ts"
@@ -40,6 +40,16 @@ async function bindModelRoute(context: Context, release: ExtensionRelease) {
   return verifyExtensionRelease({ ...release, modelRoute: [...matches.values()][0] })
 }
 
+function workspaceDetails(release: ExtensionSourcePin | ExtensionRelease) {
+  const keys = release.workspacePermissions
+  if (!keys) return []
+  return [
+    "Shared workspace permissions  " + keys.join(", "),
+    ...(keys.includes("workspace.agent") ? ["Agent turns send shared data to the caller’s granted Gateway model. Model charges apply."] : []),
+    ...(keys.includes("workspace.guests") ? ["Admins can share a collection with an external verified account for seven days."] : []),
+  ]
+}
+
 function behaviorDetails(release: ExtensionRelease) {
   return [
     ...(release.behaviorPermissions ? ["Behavior permissions  " + release.behaviorPermissions.join(", ")] : []),
@@ -71,6 +81,7 @@ async function inspect(context: Context, mode: "build" | "review") {
     : client ? "Native client code runs with full page privileges in signed-in sessions." : "Backend only."
   const report = {
     id, name, version, permissions, requiredPermissions, digest, output, review, trust, variants: release.variants,
+    workspacePermissions: release.workspacePermissions,
     behaviors: release.behaviors, behaviorPermissions: release.behaviorPermissions, modelRoute: release.modelRoute,
     client: client && { abi: client.abi, sha256: client.sha256, bytes: Buffer.byteLength(client.code) },
     backend: backend && { binding: release.backend?.binding, digest: backend.digest, actions: backend.actions, tools: backend.tools },
@@ -79,6 +90,7 @@ async function inspect(context: Context, mode: "build" | "review") {
     name + " (" + id + " " + version + ")", trust,
     "Member permissions required  " + (requiredPermissions.join(", ") || "none"),
     "Backend permissions  " + (permissions.join(", ") || "none"),
+    ...workspaceDetails(release),
     ...(release.variants ?? []).map(v => "Model behavior  " + v.behavior + " · " + v.model + " · " + v.deadline),
     ...behaviorDetails(release),
     ...(client ? ["Client SHA-256  " + client.sha256] : []),
@@ -94,9 +106,9 @@ export const review = (context: Context) => inspect(context, "review")
 export async function sdk(context: Context) {
   noArgs(context)
   const { out, dryRun } = context.flags
-  if (!out?.endsWith(".d.ts")) throw new CliError("usage", "Use --out <new-file.d.ts> to generate model behavior declarations.")
-  if (!dryRun) saveExtension(out, modelBehaviorTypes())
-  emit(context.io, context.json, { output: out, dryRun }, (dryRun ? "Would generate" : "Generated") + " @openwork/sdk model behavior declarations.")
+  if (!out?.endsWith(".d.ts")) throw new CliError("usage", "Use --out <new-file.d.ts> to generate extension declarations.")
+  if (!dryRun) saveExtension(out, extensionTypes())
+  emit(context.io, context.json, { output: out, dryRun }, (dryRun ? "Would generate" : "Generated") + " model behavior and shared workspace declarations.")
 }
 
 export async function client(context: Context) {
@@ -216,9 +228,10 @@ const activation = "Members also need the openworkModules feature grant and requ
 function privileges(release: ExtensionSourcePin | ExtensionRelease) {
   const { permissions, requiredPermissions } = release
   return {
-    details: { permissions, requiredPermissions, client: Boolean(release.client), activation },
+    details: { permissions, requiredPermissions, workspacePermissions: release.workspacePermissions, client: Boolean(release.client), activation },
     lines: [
       ...(release.client ? ["Trusted native client with full page privileges."] : []),
+      ...workspaceDetails(release),
       "Member permissions required  " + (requiredPermissions.join(", ") || "none"),
       "Backend permissions  " + (permissions.join(", ") || "none"),
     ],

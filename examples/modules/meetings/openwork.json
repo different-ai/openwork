@@ -1,0 +1,11 @@
+{
+  "id": "shared-meetings",
+  "name": "Meetings",
+  "version": "1.0.0",
+  "client": "client.tsx",
+  "permissions": [
+    "workspace.read", "workspace.write", "workspace.presence",
+    "workspace.share", "workspace.guests", "workspace.agent"
+  ],
+  "requiredPermissions": []
+}

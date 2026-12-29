@@ -50,13 +50,14 @@ function localFiles(read) {
   return { files, resolve }
 }
 
-function bundlePlugin({ files, resolve }, backend) {
+function bundlePlugin({ files, resolve }, backend, shared) {
   return { name: "openwork-client", setup(engine) {
     engine.onResolve({ filter: /.*/ }, ref => {
       if (ref.kind === "entry-point") return resolve("", ref.path)
       if (ref.kind !== "import-statement") throw new Error("Use static imports.")
       if (ref.namespace === "backend" && ref.path === "openwork:generated") return { path: ref.path, namespace: "generated" }
-      if (peers.includes(ref.path)) return { path: ref.path, namespace: "host" }
+      if (ref.path === "openwork:workspace" && !shared) throw new Error("Request workspace.read to import openwork:workspace.")
+      if (peers.includes(ref.path) || ref.path === "openwork:workspace") return { path: ref.path, namespace: "host" }
       if (ref.path === "openwork:backend" && backend) return { path: ref.path, namespace: "backend" }
       if (/^\.\.?\//.test(ref.path)) return resolve(ref.importer, ref.path)
       throw new Error("Import only local client files, host peers or the declared openwork:backend.")
@@ -85,7 +86,7 @@ export async function compileClient(read, manifest, entry) {
   const bundle = await build({
     bundle: true, write: false, metafile: true, format: "esm", platform: "browser", target: "es2022",
     jsx: "automatic", keepNames: true, charset: "utf8", legalComments: "inline", logLevel: "silent",
-    tsconfigRaw: {}, entryPoints: [entry], plugins: [bundlePlugin(sources, checkBackend(manifest))],
+    tsconfigRaw: {}, entryPoints: [entry], plugins: [bundlePlugin(sources, checkBackend(manifest), manifest.workspacePermissions?.includes("workspace.read"))],
   })
   const [output] = Object.values(bundle.metafile.outputs)
   if (output.exports.includes("variants")) {

@@ -56,6 +56,11 @@ const behaviorPermissions = z.array(z.enum(["models.request.modify", "sessions.s
 const plans = z.array(modelBehaviorPlan).min(1).max(8).refine(items => distinct(items.map(item => item.id))
   && distinct(items.map(item => behaviorLabelKey(item.label))))
 
+const workspacePermissions = z.array(z.enum([
+  "workspace.read", "workspace.write", "workspace.share", "workspace.guests", "workspace.presence", "workspace.agent",
+])).min(1).max(6).refine(distinct).refine(keys =>
+  keys.includes("workspace.read") && (!keys.includes("workspace.guests") || keys.includes("workspace.share")))
+
 export const extensionManifest = z.strictObject({
   format: z.literal(1),
   id: slug,
@@ -66,6 +71,7 @@ export const extensionManifest = z.strictObject({
   variants: z.array(extensionVariant).length(1).optional(),
   behaviors: plans.optional(),
   behaviorPermissions: behaviorPermissions.optional(),
+  workspacePermissions: workspacePermissions.optional(),
   modelRoute: modelRoute.optional(),
   backend: z.strictObject({
     binding: slug,
@@ -80,6 +86,7 @@ export const extensionRelease = extensionManifest.extend({
     code: z.string().min(1).max(MAX_EXTENSION_CODE_BYTES).regex(/^[^\ud800-\udfff]+$/u),
   }).optional(),
 }).refine(value => {
+  if (value.workspacePermissions && !value.client) return false
   if (value.modelRoute && !value.variants) return false
   if (!value.behaviors && value.behaviorPermissions) return false
   if (!value.variants && !value.behaviors) return Boolean(value.client || value.backend)
@@ -141,6 +148,7 @@ export function extensionAssigned(raw: unknown, memberId: string) {
 }
 
 export const extensionSourcePin = extensionPin.extend({
+  workspacePermissions: extensionManifest.shape.workspacePermissions,
   permissions: extensionManifest.shape.permissions, requiredPermissions: extensionManifest.shape.requiredPermissions,
   audience: extensionAudience,
   audienceRevision: z.int().positive(),

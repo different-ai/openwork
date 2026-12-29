@@ -22,6 +22,15 @@ const packaged = import.meta.resolve("#extension-schema") === new URL("./extensi
 const directory = new URL(packaged ? "../module-host/runtime/" : "../../module-host/runtime/", import.meta.url)
 const runtime: Runtime = await import(new URL("release.mjs", directory).href)
 
+export function extensionTypes() {
+  const file = new URL(packaged ? "./workspace-api.ts" : "../../types/src/workspace-api.ts", import.meta.url)
+  const declarations = readFileSync(file, "utf8").trimEnd().split("\n")
+  const hooks = ["useWorkspace", "useCollection", "usePresence", "useAgent"]
+  return modelBehaviorTypes() + '\ndeclare module "openwork:workspace" {\n' +
+    [...declarations, ...hooks.map(name => 'export const ' + name + ': WorkspaceHooks["' + name + '"]')]
+      .map(line => line ? "  " + line : "").join("\n") + "\n}\n"
+}
+
 export function modelBehaviorTypes() {
   const file = new URL(packaged ? "./model-behavior-api.ts" : "../../types/src/model-behavior-api.ts", import.meta.url)
   return 'declare module "@openwork/sdk" {\n' + readFileSync(file, "utf8").trimEnd().split("\n")
@@ -42,7 +51,7 @@ function parse(text: string) {
 
 async function build(read: ReturnType<typeof moduleReader>, text: string, typesOnly: boolean) {
   const raw = parse(text)
-  if (!isRecord(raw) || Object.hasOwn(raw, "backend") || Object.hasOwn(raw, "format") || ["variants", "behaviors", "modelRoute", "behaviorPermissions"].some(key => Object.hasOwn(raw, key))) {
+  if (!isRecord(raw) || Object.hasOwn(raw, "backend") || Object.hasOwn(raw, "format") || ["variants", "behaviors", "modelRoute", "behaviorPermissions", "workspacePermissions"].some(key => Object.hasOwn(raw, key))) {
     invalid("Use openwork.json for metadata, the client export for variants and backend.json for an optional reviewed binding.")
   }
   const { client, server, ...metadata } = raw
@@ -71,7 +80,13 @@ async function build(read: ReturnType<typeof moduleReader>, text: string, typesO
       invalid("Behavior compilation failed. " + reason)
     }
   }
-  const result = extensionManifest.safeParse({ ...metadata, format: 1, ...(backend && { backend: parse(backend) }) })
+  const workspace = (key: unknown) => typeof key === "string" && key.startsWith("workspace.")
+  const shared = Array.isArray(metadata.permissions) ? metadata.permissions.filter(workspace) : []
+  const result = extensionManifest.safeParse({
+    ...metadata, format: 1, ...(backend && { backend: parse(backend) }),
+    ...(shared.length && Array.isArray(metadata.permissions)
+      ? { permissions: metadata.permissions.filter(key => !workspace(key)), workspacePermissions: shared } : {}),
+  })
   if (!result.success || backend === "" || (client !== undefined && (typeof client !== "string" || !client))) {
     invalid("Check the id, name, version, client, permissions and requiredPermissions in openwork.json and any backend.json.")
   }

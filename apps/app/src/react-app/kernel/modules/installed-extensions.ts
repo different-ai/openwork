@@ -10,6 +10,7 @@ import { z } from "zod";
 import type { PersistentModel } from "@openwork/types/den/remote-sessions";
 import type { DenClient } from "@/app/lib/den";
 import type { ReviewedApps } from "./reviewed";
+import { workspaceHooks } from "./workspace-hooks";
 
 const path = "/v1/org/extensions";
 const peers = Object.freeze({ react: React, "react/jsx-runtime": JSX, "react-dom": ReactDOM, "@openwork/ui/modules": modules });
@@ -42,14 +43,14 @@ function check(current: Check, signal: AbortSignal) {
   if (!current()) throw unavailable();
 }
 
-async function activateBundle(code: string, call: Call, current: Check, signal: AbortSignal) {
+async function activateBundle(code: string, call: Call, current: Check, signal: AbortSignal, host: typeof peers) {
   check(current, signal);
   const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
   try {
     const loaded: unknown = await import(url);
     check(current, signal);
     const { default: activate } = z.object({ default: z.custom<Activate>(value => typeof value === "function") }).parse(loaded);
-    const result = await activate(peers, call);
+    const result = await activate(host, call);
     check(current, signal);
     const ui = contributions.parse(result);
     return ui.exports && Object.keys(ui.exports).length ? ui : { features: ui.features };
@@ -133,7 +134,19 @@ export function extensionSession(client: Client, organizationId: string, userId:
       check(current, signal);
       const release = await read(pin, signal);
       if (!release?.client) throw unavailable();
-      return activateBundle(release.client.code, call, current, signal);
+      const host = release.workspacePermissions ? Object.freeze({ ...peers, "openwork:workspace": workspaceHooks({
+        memberId, permissions: release.workspacePermissions, current: () => !signal.aborted && current(),
+        send: async (body, request, path) => {
+          check(current, signal);
+          const response = await client.requestOrganization(organizationId, location(pin) + path, {
+            method: "POST", headers: { "Content-Type": "application/json" }, body,
+            signal: AbortSignal.any([signal, request]),
+          }, 40_000);
+          check(current, signal);
+          return response;
+        },
+      }) }) : peers;
+      return activateBundle(release.client.code, call, current, signal, host);
     }
 
     function bind({ digest, pins: selected }: Installations, granted: Check, withdraw: () => void) {

@@ -23,7 +23,7 @@ import { InvalidExtensionInput } from "./extension-service.js"
 import { lockModuleAdministrator, moduleAccess, normalizeActor, type Actor } from "./registry.js"
 
 export type Principal = { actor: Actor; sessionId: string; sessionToken: string }
-type Reference = Pick<ExtensionPin, "id" | "digest" | "revision">
+export type Reference = Pick<ExtensionPin, "id" | "digest" | "revision">
 type Transaction = Parameters<typeof lockFeatureForMutation>[0]
 
 export class InstallationError extends Error {
@@ -32,7 +32,7 @@ export class InstallationError extends Error {
   }
 }
 
-async function activeSession(principal: Principal, tx?: Transaction) {
+export async function activeSession(principal: Principal, tx?: Transaction) {
   const { organizationId, userId } = normalizeActor(principal.actor)
   const query = (tx ?? db.$primary).select({ createdAt: AuthSessionTable.createdAt, metadata: OrganizationTable.metadata })
     .from(AuthSessionTable).innerJoin(OrganizationTable, eq(OrganizationTable.id, organizationId))
@@ -94,8 +94,8 @@ export async function listInstallations(principal: Principal, source = false) {
     if (!digest || !parsed.success || !await allowed(parsed.data)) continue
     try {
       const pin = pinFor(actor.organizationId, { id, digest, revision }, parsed.data, Boolean(client), source)
-      const { permissions, requiredPermissions } = parsed.data
-      const entry = source ? { ...pin, audience, audienceRevision, permissions, requiredPermissions } : pin
+      const { permissions, requiredPermissions, workspacePermissions } = parsed.data
+      const entry = source ? { ...pin, audience, audienceRevision, permissions, requiredPermissions, workspacePermissions } : pin
       installations.push(entry)
     } catch (error) {
       if (!(error instanceof InstallationError)) throw error
@@ -134,7 +134,7 @@ export async function modelBehaviors(principal: Principal, signal: AbortSignal) 
   return modelBehaviorCatalog.parse({ ...result, persistent: { pin, variant, gateways, ...(scheduled && { scheduled }), ...(modelRoute ? { gatewayOnly: true } : {}) } })
 }
 
-function atPin(actor: Actor, ref: Reference) {
+export function atPin(actor: Actor, ref: Reference) {
   return and(
     eq(installs.organizationId, normalizeActor(actor).organizationId), eq(installs.extensionId, ref.id),
     eq(installs.revision, ref.revision), eq(installs.digest, ref.digest),

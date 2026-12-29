@@ -2,11 +2,16 @@ import {
   extensionAudienceChange, extensionCatalog, extensionChange, extensionInvocation, extensionPin,
   extensionSnapshot, extensionSourceCatalog, extensionStatus, MAX_EXTENSION_BYTES, modelBehaviorCatalog,
 } from "@openwork/types/extensions"
+import {
+  workspaceChange, workspaceGuestResponse, workspaceGuestView, workspaceRead, workspaceResult, workspaceTurn, type WorkspaceOperation,
+} from "@openwork/types/extension-workspace"
+import { workspaceRequestFor } from "../../modules/workspaces.js"
+import { guestView } from "../../modules/workspace-guest.js"
 import type { Context, Hono } from "hono"
 import { describeRoute } from "hono-openapi"
 import { z } from "zod"
-import { addAuditRequestResource } from "../../audit/request-capture.js"
-import { orgMemberRoute, paramValidator } from "../../middleware/index.js"
+import { addAuditRequestResource, attributeAuditRequest, auditSessionUserAttribution } from "../../audit/request-capture.js"
+import { orgMemberRoute, paramValidator, queryValidator, userSessionRoute } from "../../middleware/index.js"
 import {
   callInstallation, changeAudience, changeInstallation, InstallationError, installationStatus, listInstallations, modelBehaviors, readInstallation, type Principal,
 } from "../../modules/extension-registry.js"
@@ -50,6 +55,22 @@ async function respond<T extends ModuleRouteEnv>(c: Context<T>, operation: (prin
     if (error instanceof InstallationError) return c.json({ error: error.code }, error.status)
     return c.json({ error: "extension_unavailable" }, 503)
   }
+}
+
+const workspaceResponses = {
+  ...failures, ...bodyErrors, 403: jsonResponse("Access denied or a fresh sign-in is required.", z.object({ error: z.string() })),
+  409: jsonResponse("The workspace changed or reached a limit.", z.object({ error: z.string() })),
+  200: jsonResponse("The authorized workspace response.", workspaceResult),
+}
+
+function workspace<T extends ModuleRouteEnv>(
+  c: Context<T>, params: z.infer<typeof pinParams>, { memberId, operation }: { memberId: string; operation: WorkspaceOperation },
+) {
+  c.header("Cache-Control", "private, no-store")
+  const ref = reference(c, params)
+  addAuditRequestResource(c, { type: "workspace_operation", id: operation.op })
+  if ("workspaceId" in operation) addAuditRequestResource(c, { type: "extension_workspace", id: operation.workspaceId })
+  return respond(c, (principal, signal) => workspaceRequestFor(principal, ref, memberId, operation, signal))
 }
 
 export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T>) {
@@ -111,6 +132,58 @@ export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T
     responses: { ...failures, ...pinErrors, 200: jsonResponse("Verified installation.", extensionSnapshot) },
   }), orgMemberRoute(), directSession, enabled, paramValidator(pinParams), c =>
     respond(c, (principal, signal) => readInstallation(principal, reference(c, c.req.valid("param")), signal)))
+
+  app.post("/v1/org/extensions/:id/:revision/:digest/workspaces/read", describeRoute({
+    "x-mcp": false, tags, security, summary: "Read a shared extension workspace",
+    description: "List available workspaces and models, or sync visible records, presence and the conversation.",
+    responses: workspaceResponses,
+  }), orgMemberRoute(), directSession, enabled, paramValidator(pinParams), limitJson(64 * 1024), moduleJson(workspaceRead), c =>
+    workspace(c, c.req.valid("param"), c.req.valid("json")))
+
+  app.post("/v1/org/extensions/:id/:revision/:digest/workspaces", describeRoute({
+    "x-mcp": false, tags, security, summary: "Change a shared extension workspace",
+    description: "Create or delete a workspace, edit versioned records, manage sharing or stop a running turn.",
+    responses: workspaceResponses,
+  }), orgMemberRoute(), directSession, enabled, paramValidator(pinParams), limitJson(64 * 1024), moduleJson(workspaceChange), c =>
+    workspace(c, c.req.valid("param"), c.req.valid("json")))
+
+  app.post("/v1/org/extensions/:id/:revision/:digest/workspaces/turns", describeRoute({
+    "x-mcp": false, tags, security, summary: "Ask a shared workspace agent",
+    description: "Run one shared turn using the current member's granted Gateway model.",
+    responses: {
+      ...workspaceResponses,
+      502: jsonResponse("The model did not return an accepted answer.", z.object({ error: z.string() })),
+    },
+  }), orgMemberRoute(), directSession, enabled, paramValidator(pinParams), limitJson(64 * 1024), moduleJson(workspaceTurn), c =>
+    workspace(c, c.req.valid("param"), c.req.valid("json")))
+
+  app.post("/v1/me/extension-shares/:id/view", describeRoute({
+    "x-mcp": false, tags, security, summary: "View an extension collection as a guest",
+    description: "Bind this invitation to the matching verified account on first view and read only the explicitly shared collection.",
+    responses: {
+      200: jsonResponse("The shared collection or an unchanged cursor.", workspaceGuestResponse),
+      400: pinErrors[400], 401: failures[401], 403: failures[403], 503: failures[503],
+    },
+  }), userSessionRoute(), directSession, paramValidator(z.object({ id: z.uuidv4() })),
+  queryValidator(z.object({ after: workspaceGuestView.shape.cursor.optional() })), async c => {
+    c.header("Cache-Control", "private, no-store")
+    const sessionId = c.get("signInSessionId")
+    const token = c.get("session")?.token
+    const userId = c.get("user")?.id
+    if (!sessionId || !token || !userId) return c.json({ error: "forbidden" }, 403)
+    try {
+      const actor = auditSessionUserAttribution(userId)
+      if (!actor) return c.json({ error: "forbidden" }, 403)
+      return c.json(await guestView(c.req.valid("param").id, { userId, sessionId, token }, async scope => {
+        const audit = await attributeAuditRequest(c, { organizationId: scope.organizationId, ...actor })
+        if (!audit.ok) throw new InstallationError(503, "audit_unavailable")
+        addAuditRequestResource(c, { type: "extension_workspace", id: scope.workspaceId, relationship: "target" })
+      }, c.req.raw.signal, c.req.valid("query").after))
+    } catch (error) {
+      if (error instanceof InstallationError && error.status === 403) return c.json({ error: "forbidden" }, 403)
+      return c.json({ error: "extension_unavailable" }, 503)
+    }
+  })
 
   app.post("/v1/org/extensions/:id/:revision/:digest/call", describeRoute({
     "x-mcp": false, tags, security, summary: "Call an approved extension function",

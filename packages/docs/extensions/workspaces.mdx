@@ -1,0 +1,153 @@
+---
+title: "Build a shared workspace"
+sidebarTitle: "Shared workspaces"
+description: "Give an installed React extension shared records, live presence, member roles, an external reader and one team conversation."
+---
+
+<Warning>
+  **Alpha.** Use trusted code and synthetic data in a test organization. The `openworkModules` feature is off by default. Native React runs with the privileges of the signed-in page. Read [Security](/extensions/security) before approving a release.
+</Warning>
+
+The [Meetings example](https://github.com/different-ai/openwork/tree/dev/examples/modules/meetings) puts notes, assigned tasks and a conversation on one page. A host creates a meeting and invites a teammate to edit it. Each sees the other’s saved notes and presence. They can ask a shared assistant for follow-ups. A guest can read just the notes from a browser.
+
+![Two members editing a meeting with an action assigned to the current editor](/images/extensions/shared-meeting.png)
+
+The extension supplies the React page and record types. OpenWork handles the database, live access checks, Gateway calls and external reader. You can build and review the release offline. Running it needs a connected installation with the matching host, Den API, database migrations and Den Web guest page. The standalone `openwork dev` preview does not supply these hooks.
+
+## Request the services
+
+Declare the permissions in `openwork.json`. Remove anything you do not use. The build includes these grants in the review digest and keeps them separate from remote backend permissions.
+
+```json
+{
+  "id": "shared-meetings",
+  "name": "Meetings",
+  "version": "1.0.0",
+  "client": "client.tsx",
+  "permissions": [
+    "workspace.read", "workspace.write", "workspace.presence",
+    "workspace.share", "workspace.guests", "workspace.agent"
+  ],
+  "requiredPermissions": []
+}
+```
+
+| Permission | What it allows |
+| --- | --- |
+| `workspace.read` | Import `openwork:workspace` and read workspaces this member can access. Required for all the hooks. |
+| `workspace.write` | Create a workspace, edit records as an editor or owner and delete a workspace as its owner. |
+| `workspace.presence` | Report and read recent presence in an open workspace. |
+| `workspace.share` | Give other eligible members a role and revoke it. Only the workspace owner can do this. |
+| `workspace.guests` | Let an eligible owner share one collection with a verified external account. Requires `workspace.share`. |
+| `workspace.agent` | Read the conversation. A participant, editor or owner can use their own eligible Gateway model. |
+
+Use `node packages/cli/bin/openwork.mjs extensions sdk --out ./openwork.d.ts` in a checkout to generate the declarations. Choose a new output path. The [sample declaration](https://github.com/different-ai/openwork/blob/dev/examples/modules/meetings/openwork.d.ts) is already included.
+
+## Open a workspace
+
+Use `useWorkspace()` for the current member’s list. Each item has an ID, name, revision and role. Use `await space.create("Spring review")` to create a private workspace and get its ID. Pass an ID to open it. Keep the hooks at the top level of a React component.
+
+```tsx
+import { useCollection, usePresence, useWorkspace, type Fields } from "openwork:workspace"
+
+type Note = { text: string }
+const isNote = (data: Fields): data is Note => typeof data.text === "string"
+
+export function SharedNotes({ id }: { id: string }) {
+  const space = useWorkspace(id)
+  const notes = useCollection(space, "notes", isNote)
+  const here = usePresence(space)
+  if (space.status !== "ready") return <p>{space.status}</p>
+
+  return <section>
+    <h2>{space.current?.name}</h2>
+    <p>{here.map(person => person.name).join(", ")}</p>
+    {notes.rows.map(row => <p key={row.id}>{row.data.text}</p>)}
+    {notes.rejected > 0 && <p>Some notes use a different format.</p>}
+  </section>
+}
+```
+
+- `notes.create({ text })` adds a row. `notes.update(row, { text })` replaces its fields. `notes.remove(row)` deletes it. Keep the original row while editing. A later save to the same row causes a conflict. Keep the draft and offer to save a copy or use the latest version.
+- Rows include an ID, revision, last writer (`by`), origin (`member` or `agent`) and data. The type guard selects readable records. `rejected` counts incompatible rows. Validate inputs on every write. Treat saved data as untrusted.
+- `space.status` can be `loading`, `ready`, `offline` or `revoked`. Hide shared content outside `ready`. Keep local drafts during a temporary outage. If a save has an uncertain outcome, refresh and check the record before retrying. A withdrawn release or lost access can unmount the page.
+- Presence reflects a visible, open workspace and expires after about 30 seconds. Multiple tabs count as one member. Clients wait up to five seconds between authorization checks during an open read. Notifications can wake them earlier. Multi-server deployments can use Den’s existing Redis signal service. Each read goes back through Den.
+
+## Choose who can do what
+
+Assignment makes the extension available. A workspace role grants access within that extension. The workspace owner is the creator and has role `admin`. There is one owner in this alpha.
+
+| Workspace role | Read all collections and enabled chat | Ask the agent | Edit records and extract tasks | Manage sharing |
+| --- | --- | --- | --- | --- |
+| Viewer | Yes | | | |
+| Participant | Yes | Yes | | |
+| Editor | Yes | Yes | Yes | |
+| Admin | Yes | Yes | Yes | Yes |
+
+The host intersects the role with the reviewed permissions, feature grant, installation audience, current organization membership and user permissions. Check `canCreate`, `canEdit`, `canShare`, `canInvite` and `canAsk` for presentation. Den enforces access independently.
+
+Call `await space.share(email, "editor")` to add an assigned member or change their role. Use `space.members` to find the stable ID for `await space.revoke(memberId)`. These calls do not invite people to the organization. A view such as **My items** filters records locally. Use a separate workspace or private storage for data other members must never see.
+
+### Share one collection externally
+
+The owner needs an eligible organization admin role, `agent_permissions.manage`, a recent login, the organization’s extension grant and a policy allowing standard processing. Per-member overrides alone cannot enable the external reader. Restricted deployments deny guest access.
+
+1. Explain that the guest will see the title and **every field of every current and future record** in the selected collection. Confirm the external email with the owner.
+2. Call `await space.invite(email, "notes")` after saving a note. This creates a link. It sends no email. Find its URL, expiry and ID in `space.guests` and share the URL privately.
+3. The guest signs in on Den Web with the matching verified email. First use binds the grant to that account. A forwarded URL alone is insufficient. The reader renders plain text and excludes other collections, member details, chat and the extension bundle.
+4. Use `await space.withdraw(link.id)` to revoke the link. It expires after seven days or when the installation revision changes. Den rechecks the sponsor and installation on each read. Revocation cannot retract content someone already copied.
+
+### Use a shared agent
+
+Call `const agent = useAgent(space)` at the top of your component. On demand, `await agent.models()` lists eligible Gateway routes for the current member. Let that person choose the model and confirm the data and cost before sending.
+
+```ts
+await agent.send("What did we decide?", { model })
+await agent.send("Find actions and assign each to a member.", {
+  model,
+  collect: "tasks",
+})
+```
+
+Everyone with read access and the enabled agent feature sees `agent.turns` and `agent.pending`. Each turn identifies the requester and model. The sender or workspace owner can call `await agent.stop()`. An intervening edit, stop or lost access prevents stale output from being committed. The provider may have already processed a request and billed for it.
+
+Den sends the workspace title, member names and IDs, all records, the last 12 completed turns and the new request to the caller’s Gateway route. Credentials stay on the server. The alpha accepts eligible OpenAI Responses and OpenAI-compatible chat routes without a model profile. It supports one active turn per workspace, a 30-second generation timeout and the last 40 completed turns. There is no tool execution or access to private chat history.
+
+With `collect`, an editor or owner can append up to 20 validated `{ text, assignedTo }` items to a collection. Assignees must be listed members or `null`. A malformed answer saves no tasks. The meeting example lets editors mark these items done.
+
+## Run the example
+
+Start with the [checkout prerequisites](/extensions/overview#set-up-the-examples). Use the matching checkout for the test clients and Den. Apply the database migrations before running the new API.
+
+```sh
+cli=packages/cli/bin/openwork.mjs
+out="$(mktemp -d)"
+pnpm exec tsc -p examples/modules/meetings
+node "$cli" extensions build examples/modules/meetings --out "$out/meetings.json"
+node "$cli" extensions review "$out/meetings.json" --json
+node -p 'require(process.argv[1]).client.code' "$out/meetings.json"
+```
+
+Follow the [installation guide](/extensions/install) to sign in and identify a test organization and two active members. Include the eligible admin if you want to try guest access. Review the release, audience and estimated model usage before applying the installation.
+
+```sh
+printf 'Test organization ID > '
+read -r org
+node "$cli" members list --org "$org"
+printf 'Two membership IDs separated by a comma > '
+read -r people
+printf 'Approved release digest > '
+read -r digest
+node "$cli" extensions install "$out/meetings.json" --org "$org" --approve "$digest" --members "$people" --dry-run
+node "$cli" extensions install "$out/meetings.json" --org "$org" --approve "$digest" --members "$people"
+```
+
+Restart Desktop or refresh Web. In **Meetings**, create a meeting and add a note. Use **Share meeting** to add the second person by email. In their profile, open the meeting and edit a note. Use **Choose model** and **Extract actions** only if you intend to make a billable model request.
+
+If the page is missing, run `node "$cli" extensions why shared-meetings --org "$org"` in that member’s session. If only the meeting is missing, check its role assignment. To pause the pilot, run `node "$cli" extensions audience shared-meetings --org "$org" --none`.
+
+## Storage and lifecycle
+
+Den stores records by organization, extension ID and workspace ID. An extension can have up to 200 workspaces per organization. Each can have 100 members including the owner, 16 active guest links and 500 rows. State including conversation history is limited to 512 KiB. Agent input is capped at 96 KiB. Use flat records with up to 24 short keys and string, number, boolean or null values. Strings are limited to 8,192 characters and serialized fields to 12,288 characters per row.
+
+Upgrades and rollbacks using the same extension ID preserve records and member roles. Removing the installation suspends access and retains stored data. Review a new publisher carefully before reusing an ID. An authorized workspace owner can use `await space.delete()` to permanently remove the workspace, its records, conversation and grants. Organization deletion purges its workspace data.

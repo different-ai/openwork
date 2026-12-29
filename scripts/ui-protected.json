@@ -1,5 +1,23 @@
 [
   {
+    "file": "ee/apps/den-web/app/(den)/shared-workspace/page.tsx",
+    "owner": "SharedWorkspacePage",
+    "reviewer": "Dashboard platform",
+    "reason": "The public entry validates the link before login. Loading an organization bundle here would run privileged code on a guest origin."
+  },
+  {
+    "file": "ee/apps/den-web/app/(den)/shared-workspace/guest-workspace.tsx",
+    "owner": "GuestWorkspace",
+    "reviewer": "Dashboard platform",
+    "reason": "The host must authenticate the external account before rendering records and remove the reader on an account change."
+  },
+  {
+    "file": "ee/apps/den-web/app/(den)/shared-workspace/guest-workspace.tsx",
+    "owner": "SharedRecords",
+    "reviewer": "Dashboard platform",
+    "reason": "Only the host can render this restricted projection. An organization extension could capture a guest session or retain records after withdrawal."
+  },
+  {
     "file": "packages/ui/src/react/modules/part-host.tsx",
     "owner": "PublicParts",
     "reviewer": "UI platform",
