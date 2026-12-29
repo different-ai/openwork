@@ -485,6 +485,11 @@ if (shouldRun("--plurals")) {
       pluralBases.add(stripPluralSuffix(key));
     }
   }
+  for (const base of pluralBases) {
+    if (!enKeys.has(base) && !DEFAULT_PLURAL_FORM.some((cat) => enKeys.has(`${base}_${cat}`))) {
+      pluralBases.delete(base);
+    }
+  }
 
   for (const locale of ["en", ...LOCALES]) {
     const file = join(LOCALES_DIR, `${locale}.ts`);
