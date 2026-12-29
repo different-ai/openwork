@@ -144,6 +144,23 @@ test("a queue acceptance cannot close the first composer attempt or claim its re
   });
 });
 
+test("a retry link requires the original source and continuous consent", async () => {
+  await withAnalytics("retry-consent", (analytics, events, storage) => {
+    analytics.initAnalytics();
+    const source = { draft: "private" };
+    analytics.rememberFailedTurn(source, "first");
+    analytics.captureTaskRetry({ ...source }, "different", "draft");
+    analytics.captureTaskRetry(source, "first", "draft");
+    storage.setItem("openwork.preferences", JSON.stringify({ analyticsEnabled: false }));
+    analytics.syncAnalyticsPreference();
+    analytics.captureTaskRetry(source, "disabled", "draft");
+    storage.removeItem("openwork.preferences");
+    analytics.syncAnalyticsPreference();
+    analytics.captureTaskRetry(source, "enabled", "draft");
+    expect(events("task_turn_retry")).toHaveLength(0);
+  });
+});
+
 test("opting out between acceptance and reply clears the first-submit correlation", async () => {
   await withAnalytics("opted-out", (analytics, events, localStorage) => {
     const turnId = "opted-out-turn";

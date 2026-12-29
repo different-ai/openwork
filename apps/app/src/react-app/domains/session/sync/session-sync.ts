@@ -11,7 +11,7 @@ import { mergeReplyMetadata, replyModelFromInfo, replyStoppedFromInfo } from "./
 import { providerCredentialScope, recentProviderRejection, useProviderCredentialHealth } from "../../connections/provider-auth/credential-health";
 import { isProviderCredentialRejection } from "./session-error";
 import { closeSessionBrowserTabs } from "@/app/lib/desktop";
-import { observeFeatureTool } from "@/app/lib/analytics";
+import { observeFeatureTool, rememberFailedTurn } from "@/app/lib/analytics";
 import { trackTaskCompleted, trackTaskFailed } from "@/app/lib/den-telemetry";
 import { noteActivationRunCompleted } from "../../cloud/activation/use-activation";
 import { observeModelsTaskEvent } from "@/app/lib/models-task-analytics";
@@ -1483,7 +1483,9 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
         queryClient.setQueryData(statusKey(workspaceId, sessionId), idleStatus);
         queryClient.setQueryData<UIMessage[]>(transcriptKey(workspaceId, sessionId), (current = []) => {
           const turnKey = latestAssistantMessageId(current) ?? sessionId;
-          return upsertMessage(current, createSessionErrorUIMessage(turnKey, errorPresentation));
+          const message = createSessionErrorUIMessage(turnKey, errorPresentation);
+          if (terminal?.outcome === "errored") rememberFailedTurn(message, terminal.turnId);
+          return upsertMessage(current, message);
         });
         void queryClient.invalidateQueries({
           queryKey: snapshotKey(workspaceId, sessionId),
@@ -1986,6 +1988,7 @@ function applySessionRunStatus(
   const observedAt = perfNow();
   if (live) {
     if (!v2 && !wasTrackedLive) taskTurns.running(taskTurnScope(entry.input.baseUrl, sessionId));
+    if (status.type === "retry") taskTurns.automaticRetry(taskTurnScope(entry.input.baseUrl, sessionId));
     trackLiveSession(entry, sessionId, status, options.source ?? "stream");
   } else {
     entry.liveSessionIds.delete(sessionId);

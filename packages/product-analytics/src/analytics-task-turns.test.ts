@@ -29,6 +29,25 @@ function fixture(callbacks?: TurnCallbacks) {
 
 const model = { providerId: "direct", modelId: "test-model" };
 
+test("automatic retries belong to the active turn once and never create another send", () => {
+  const { tracker, events } = fixture();
+  const first = tracker.start("scope", "prompt", "composer", model, {});
+  tracker.accept(first);
+  tracker.automaticRetry("unrelated");
+  tracker.running("scope", model, "prompt");
+  tracker.automaticRetry("scope");
+  tracker.automaticRetry("scope");
+  const result = tracker.fail("scope", () => ({ reason: "rate_limited" }), { messageId: "prompt", aborted: false });
+  assert.equal(result?.turnId, first);
+  tracker.automaticRetry("scope");
+  const next = tracker.start("scope", "new", "composer", model, {});
+  assert.notEqual(next, first);
+  assert.deepEqual(events.filter(e => e.event === "task_turn_retry"), [
+    { event: "task_turn_retry", properties: { turn_id: first, retry_kind: "automatic" } },
+  ]);
+  assert.equal(events.filter(e => e.event === "task_message_sent").length, 2);
+});
+
 test("output callbacks distinguish first visible output from first text across parallel scopes", () => {
   const output: Parameters<NonNullable<TurnCallbacks["onOutput"]>>[] = [];
   const completed: Parameters<NonNullable<TurnCallbacks["onCompleted"]>>[] = [];

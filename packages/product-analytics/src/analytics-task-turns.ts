@@ -32,6 +32,7 @@ type Turn = {
   intent?: { outcome: Intent };
   earlyFailure?: TaskTurnProperties;
   admissionTimedOut?: boolean;
+  observedRetry?: boolean;
 };
 
 function sendFailure(stage: TaskSendFailureStage, details: TaskTurnProperties = {}): TaskTurnProperties {
@@ -167,7 +168,7 @@ export function createTaskTurnTracker(input: {
     if (outcome === "completed" && turn.ownOutput.text) {
       input.onCompleted?.(turn.scope, [...turn.assistantIds], turn.marker.turn_id);
     }
-    return { outcome, duration };
+    return { outcome, duration, turnId: turn.marker.turn_id };
   };
   return {
     recover,
@@ -223,6 +224,12 @@ export function createTaskTurnTracker(input: {
         turn.admissionTimedOut ? "timeout" : "confirmed_non_admission",
         { ...turn.earlyFailure, admission_verified_absent: true },
       ));
+    },
+    automaticRetry(scope: string) {
+      const turn = current(scope);
+      if (!turn || turn.observedRetry || !input.persistEnabled()) return;
+      turn.observedRetry = true;
+      input.capture("task_turn_retry", { turn_id: turn.marker.turn_id, retry_kind: "automatic" });
     },
     running(scope: string, model?: TaskTurnModel, messageId?: string) {
       const turn = signal(scope, messageId) ?? (!messageId ? all(scope)[0] : undefined);

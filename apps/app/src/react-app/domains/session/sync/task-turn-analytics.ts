@@ -88,6 +88,7 @@ export function trackTaskTurn(input: {
   let requested = false;
   let rejection: { error: unknown; status: number } | undefined;
   return {
+    turnId,
     async send<T extends { error?: unknown; response?: Response } | void>(send: () => Promise<T>) {
       requested = true;
       const result = await send();
