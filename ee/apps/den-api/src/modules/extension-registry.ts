@@ -1,5 +1,7 @@
 import { and, asc, count, eq, gt, inArray, isNotNull, isNull, sql } from "@openwork-ee/den-db/drizzle"
-import { customerModelRoute, persistentApproval, requestBehaviorApprovals } from "@openwork-ee/den-db/persistent-approval"
+import {
+  customerModelRoute, MAX_REQUEST_BEHAVIORS, persistentApproval, requestBehaviorApprovals, requestBehaviorInstallations,
+} from "@openwork-ee/den-db/persistent-approval"
 import { lockFeatureForMutation } from "@openwork-ee/den-db/organization-features"
 import { AuthSessionTable, ExtensionInstallationsTable as installs, ExtensionWriteReservationsTable as reservations, MemberTable, OrganizationTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
@@ -288,12 +290,40 @@ async function approveModelRoute(tx: Transaction, principal: Principal, route: N
   }
 }
 
-function expandsAudience(previous: unknown, next: ExtensionAudience) {
-  const before = extensionAudience.parse(previous)
-  if (before.mode === "everyone") return false
-  if (next.mode === "everyone") return true
-  const assigned = new Set(before.members)
-  return next.members.some(id => !assigned.has(id))
+async function checkBehaviorLimit(
+  tx: Transaction, organizationId: ReturnType<typeof normalizeActor>["organizationId"],
+  release: ExtensionManifest, audience: ExtensionAudience, retained?: Set<string>,
+) {
+  if (release.variants || !release.behaviors || (audience.mode === "members" && !audience.members.length)) return
+  const rows = await tx.select({
+    id: installs.extensionId, audience: installs.audience,
+    plans: sql<number>`JSON_LENGTH(${installs.manifest}, '$.behaviors')`.mapWith(Number),
+  }).from(installs).where(requestBehaviorInstallations(organizationId)).for("share")
+  const proposed = release.behaviors.length
+  const previous = rows.find(row => row.id === release.id)
+  if (!retained && previous && previous.plans >= proposed) return
+
+  const targets = audience.mode === "members" ? new Set(audience.members) : undefined
+  const individual = new Map<string, number>()
+  let mostIndividual = 0
+  let shared = 0
+  for (const row of rows) {
+    if (row.id === release.id) continue
+    const assigned = extensionAudience.parse(row.audience)
+    if (assigned.mode === "everyone") {
+      shared += row.plans
+    } else {
+      for (const id of assigned.members) {
+        if (retained?.has(id) || (targets && !targets.has(id))) continue
+        const total = (individual.get(id) ?? 0) + row.plans
+        individual.set(id, total)
+        mostIndividual = Math.max(mostIndividual, total)
+      }
+    }
+  }
+  if (proposed + shared + mostIndividual > MAX_REQUEST_BEHAVIORS) {
+    throw new InstallationError(409, "behavior_plan_limit")
+  }
 }
 
 async function checkedAudience(tx: Transaction, organizationId: ReturnType<typeof normalizeActor>["organizationId"], audience: ExtensionAudience, previous?: unknown) {
@@ -327,12 +357,15 @@ export async function changeAudience(principal: Principal, id: string, input: Ex
         current.audienceRevision !== input.expectedAudienceRevision) throw new InstallationError(409, "revision_conflict")
     const audience = await checkedAudience(tx, organizationId, input.audience, current.audience)
     const { revision, audienceRevision } = current
-    if (JSON.stringify(extensionAudience.parse(current.audience)) === JSON.stringify(audience)) {
+    const previous = extensionAudience.parse(current.audience)
+    if (JSON.stringify(previous) === JSON.stringify(audience)) {
       return { revision, audienceRevision, unchanged: true }
     }
-    if (expandsAudience(current.audience, audience)) {
-      const { modelRoute } = extensionManifest.parse(current.manifest)
-      if (modelRoute) await approveModelRoute(tx, principal, modelRoute)
+    const assigned = previous.mode === "members" ? new Set(previous.members) : undefined
+    if (assigned && (audience.mode === "everyone" || audience.members.some(id => !assigned.has(id)))) {
+      const manifest = extensionManifest.parse(current.manifest)
+      if (manifest.modelRoute) await approveModelRoute(tx, principal, manifest.modelRoute)
+      await checkBehaviorLimit(tx, organizationId, manifest, audience, assigned)
     }
     if (audienceRevision >= 0xffff_ffff) throw new InstallationError(409, "revision_limit")
     signal.throwIfAborted()
@@ -370,7 +403,7 @@ export async function changeInstallation(principal: Principal, input: ExtensionC
   signal.throwIfAborted()
   return db.transaction(async tx => {
     await lockAccess(tx, principal)
-    const [previous] = await tx.select(installationVersion).from(installs)
+    const [previous] = await tx.select({ ...installationVersion, audience: installs.audience }).from(installs)
       .where(key).limit(1).for("update")
     checkVersion(input, previous)
     if (release && !previous?.digest) {
@@ -382,6 +415,9 @@ export async function changeInstallation(principal: Principal, input: ExtensionC
     if (release?.modelRoute) await approveModelRoute(tx, principal, release.modelRoute)
     const selected = input.audience ? await checkedAudience(tx, organizationId, input.audience) : undefined
     if (release && !previous?.digest && !selected) throw new InstallationError(400, "audience_required")
+    if (release?.behaviors && !release.variants) {
+      await checkBehaviorLimit(tx, organizationId, release, selected ?? extensionAudience.parse(previous?.audience))
+    }
     const revision = (previous?.revision ?? 0) + 1
     if (revision > 0xffff_ffff) throw new InstallationError(409, "revision_limit")
     const { client, ...manifest } = release ?? { client: null }

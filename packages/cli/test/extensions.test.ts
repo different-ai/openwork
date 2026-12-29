@@ -333,6 +333,14 @@ test("upgrade, rollback and repeat installations preserve assignment and require
   assert.equal(await changed.run(...command), 1)
 })
 
+test("the behavior plan limit gives administrators a way to resolve the conflict", async () => {
+  const conflict = { error: "behavior_plan_limit", message: "Limit of 32 ordinary behavior plans per member. Narrow the audience." }
+  const cli = pilots({ write: { status: 409, body: conflict } })
+  assert.equal(await cli.run(...edit, "--everyone", "--json"), 1)
+  assert.deepEqual(JSON.parse(cli.err.join("")), conflict)
+  assert.equal(cli.sent("PUT", audiencePath).length, 1)
+})
+
 test("audience reads and edits use the admin pin, preserve its release revision and check both revisions", async () => {
   const admin = pilots({ interactive: true })
   assert.equal(await admin.run(...edit), 0)
