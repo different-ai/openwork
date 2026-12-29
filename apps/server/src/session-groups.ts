@@ -116,11 +116,7 @@ export async function writeSessionGroupState(
   return { state: next, updatedAt };
 }
 
-export async function updateSessionGroupState(
-  config: ServerConfig,
-  workspaceId: string,
-  updater: (current: SessionGroupState) => SessionGroupState,
-): Promise<{ state: SessionGroupState; updatedAt: number }> {
+export async function withSessionGroupLock<T>(config: ServerConfig, workspaceId: string, run: () => Promise<T>): Promise<T> {
   const key = `${runtimeDbPath(config)}:${workspaceId}`;
   const previous = updateQueueByWorkspace.get(key) ?? Promise.resolve();
   let release = () => {};
@@ -132,14 +128,24 @@ export async function updateSessionGroupState(
 
   await previous.catch(() => undefined);
   try {
-    const current = await readSessionGroupState(config, workspaceId);
-    return await writeSessionGroupState(config, workspaceId, updater(current.state));
+    return await run();
   } finally {
     release();
     if (updateQueueByWorkspace.get(key) === currentQueue) {
       updateQueueByWorkspace.delete(key);
     }
   }
+}
+
+export async function updateSessionGroupState(
+  config: ServerConfig,
+  workspaceId: string,
+  updater: (current: SessionGroupState) => SessionGroupState,
+): Promise<{ state: SessionGroupState; updatedAt: number }> {
+  return withSessionGroupLock(config, workspaceId, async () => {
+    const current = await readSessionGroupState(config, workspaceId);
+    return writeSessionGroupState(config, workspaceId, updater(current.state));
+  });
 }
 
 export class SessionGroupEventStore {
