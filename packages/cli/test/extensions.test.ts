@@ -8,7 +8,7 @@ import test from "node:test"
 import ts from "typescript"
 import { buildCliTarGz } from "../scripts/pack-cli.ts"
 import { loadExtension } from "../src/extension-source.ts"
-import { BETA, ORG, harness } from "./harness.ts"
+import { BETA, DETAILS, ORG, harness, type Reply } from "./harness.ts"
 
 const metadata = {
   id: "field-notes", name: "Field Notes", version: "1.0.0",
@@ -180,13 +180,15 @@ test("admin installs, lists and removes one approved UI-only release with org an
   const { release, digest } = await loadExtension(clean)
   const approval = ["--org", ORG.id, "--approve", digest]
   const cli = admin()
-  assert.equal(await cli.run("extensions", "install", clean, ...approval), 0, cli.err.join("\n"))
+  assert.equal(await cli.run("extensions", "install", clean, ...approval, "--none"), 0, cli.err.join("\n"))
   const write = cli.sent("PUT", base)[0]
   const expected = { organizationId: ORG.id, id: ui.id, expectedRevision: 0, approvedDigest: digest, release }
-  assert.deepEqual(write?.body, expected)
+  const audience = { mode: "members", members: [] }
+  assert.deepEqual(write?.body, { ...expected, audience })
   assert.equal(write?.headers.get("authorization"), "Bearer " + token)
   assert.equal(write?.headers.get("x-openwork-org-id"), ORG.id)
-  const pins = [{ id: ui.id, version: ui.version, name: ui.name, client: true, digest, revision: 8, actions: [] }]
+  const pins = [{ id: ui.id, version: ui.version, name: ui.name, client: true, digest, revision: 8, actions: [],
+    permissions: [], requiredPermissions: [], audience, audienceRevision: 1 }]
   const managed = admin(pins)
   assert.equal(await managed.run("extensions", "list", "--org", ORG.id, "--json"), 0)
   assert.deepEqual(JSON.parse(managed.out.join("")).installations, pins)
@@ -200,7 +202,7 @@ test("admin installs, lists and removes one approved UI-only release with org an
   assert.equal(await wrong.run("extensions", "install", clean, ...approval), 1)
   assert.equal(wrong.sent("PUT", base).length, 0)
   const refused = admin()
-  for (const flags of [["--approve", digest], ["--org", ORG.id, "--force"], [...approval, "--org", BETA.id],
+  for (const flags of [approval, ["--approve", digest], ["--org", ORG.id, "--force"], [...approval, "--org", BETA.id],
     ["--org", ORG.slug, "--approve", digest], ["--org", ORG.id, "--approve", "0".repeat(64)]]) {
     assert.equal(await refused.run("extensions", "install", clean, ...flags), 1)
   }
@@ -227,4 +229,186 @@ test("the standalone CLI tarball reviews complete releases without access to the
   assert.equal(unsupported.status, 1)
   assert.match(unsupported.stderr, /checkout_required/)
   assert.ok(readFileSync(join(root, "src/extension-schema.ts"), "utf8").includes("./extension-permissions.ts"))
+})
+
+const ownerId = "om_" + "0".repeat(25) + "1"
+const memberId = "om_" + "0".repeat(25) + "2"
+const staleId = "om_" + "0".repeat(25) + "3"
+const directory = {
+  ...DETAILS,
+  members: DETAILS.members.map((row, index) => ({ ...row, id: index ? memberId : ownerId })),
+}
+const pilot = { mode: "members", members: [memberId] }
+const installation = {
+  ...metadata, digest: "a".repeat(64), revision: 14, client: true, actions: [action],
+  audience: pilot, audienceRevision: 7,
+}
+const audiencePath = base + "/" + metadata.id + "/audience"
+const statusPath = base + "/" + metadata.id + "/status"
+const orgOption = ["--org", ORG.id]
+const edit = ["extensions", "audience", metadata.id, ...orgOption]
+const check = ["extensions", "why", metadata.id, ...orgOption]
+function pilots({
+  installations = [installation], directoryReply = { body: directory }, write = { body: { revision: 14, audienceRevision: 8 } },
+  status = { status: 404 }, interactive = false,
+}: { installations?: unknown[]; directoryReply?: Reply; write?: Reply; status?: Reply; interactive?: boolean } = {}) {
+  return harness({
+    interactive, env: { OPENWORK_API_TOKEN: token, OPENWORK_ORG_ID: BETA.id },
+    routes: ({ path, method }) => {
+      if (path === "/v1/org") return directoryReply
+      if (method === "PUT") return write
+      if (path === statusPath) return status
+      if (path === base + "/source") return { body: { organizationId: ORG.id, userId: "user_1", memberId: ownerId, installations } }
+    },
+  })
+}
+
+test("first install requires one explicit audience, resolves active members and previews privileges without writing", async () => {
+  const { dir, path } = fixture()
+  const { digest, release } = await loadExtension(dir)
+  writeFileSync(path, JSON.stringify(release))
+  const command = ["extensions", "install", path, ...orgOption, "--approve", digest]
+  const cli = pilots({ installations: [], write: { body: { revision: 3 } } })
+  for (const invalid of [[], ["--none", "--everyone"], ["--members", ""], ["--members", "Sam,"],
+    ["--members", "Sam", "--members", ownerId], ["--members", "new@acme.test"], ["--remove", memberId]]) {
+    assert.equal(await cli.run(...command, ...invalid), 1)
+  }
+  const flags = ["--members", "SAM@acme.test, " + memberId + ", Owner"]
+  assert.equal(await cli.run(...command, ...flags, "--dry-run", "--json"), 0, cli.err.join("\n"))
+  const preview = JSON.parse(cli.out.join(""))
+  const audience = { mode: "members", members: [ownerId, memberId] }
+  assert.equal(preview.dryRun, true)
+  assert.deepEqual(preview.audience, audience)
+  assert.equal(preview.count, 2)
+  assert.deepEqual(preview.permissions, release.permissions)
+  assert.deepEqual(preview.requiredPermissions, release.requiredPermissions)
+  assert.equal(preview.people[1].email, "sam@acme.test")
+  assert.equal(preview.client, true)
+  assert.equal(preview.version, metadata.version)
+  assert.doesNotMatch(cli.out.join(""), /synthetic-server-secret|client.code|import \{/)
+  assert.equal(cli.calls.some(call => call.method !== "GET"), false)
+  assert.equal(await cli.run(...command, ...flags), 0)
+  assert.deepEqual(cli.sent("PUT", base)[0]?.body, {
+    organizationId: ORG.id, id: metadata.id, expectedRevision: 0, approvedDigest: digest, release, audience,
+  })
+  const everyone = pilots({ installations: [], interactive: true })
+  assert.equal(await everyone.run(...command, "--everyone", "--dry-run"), 0)
+  assert.match(everyone.out.join(""), /including future members \(2 current\)/)
+  assert.match(everyone.out.join(""), /full page privileges/)
+})
+
+test("upgrade, rollback and repeat installations preserve assignment and require an exact release acknowledgement", async () => {
+  const { dir, path } = fixture()
+  const { digest, release } = await loadExtension(dir)
+  writeFileSync(path, JSON.stringify(release))
+  const command = ["extensions", "install", path, ...orgOption, "--approve", digest]
+  for (const version of ["0.9.0", "2.0.0"]) {
+    const cli = pilots({ installations: [{ ...installation, version }], write: { body: { revision: 15 } } })
+    assert.equal(await cli.run(...command, "--everyone"), 1)
+    assert.equal(await cli.run(...command, "--none"), 1)
+    assert.equal(await cli.run(...command), 0)
+    assert.equal(await cli.run(...command, "--members", "sam"), 0)
+    assert.equal(cli.sent("PUT", base).length, 2)
+    for (const call of cli.sent("PUT", base)) {
+      assert.deepEqual(call.body, { organizationId: ORG.id, id: metadata.id, approvedDigest: digest, expectedRevision: 14, release })
+    }
+    assert.equal(cli.sent("PUT", audiencePath).length, 0)
+  }
+  const installations = [{ ...installation, digest }]
+  const cli = pilots({ installations, write: { body: { revision: 14, unchanged: true } } })
+  assert.equal(await cli.run(...command), 0, cli.err.join(""))
+  assert.equal(JSON.parse(cli.out.join("")).unchanged, true)
+  const changed = pilots({ installations, write: { body: { revision: 15 } } })
+  assert.equal(await changed.run(...command), 1)
+})
+
+test("audience reads and edits use the admin pin, preserve its release revision and check both revisions", async () => {
+  const admin = pilots({ interactive: true })
+  assert.equal(await admin.run(...edit), 0)
+  assert.equal(admin.sent("PUT", audiencePath).length, 0)
+  const text = admin.out.join("")
+  for (const expected of [memberId, "Sam", "sam@acme.test", "members.update", "storage.read", "openworkModules", metadata.version]) {
+    assert.ok(text.includes(expected))
+  }
+  for (const [args, audience] of [
+    [["--add", "owner@acme.test"], { mode: "members", members: [ownerId, memberId] }],
+    [["--remove", "Sam"], { mode: "members", members: [] }],
+    [["--members", ownerId], { mode: "members", members: [ownerId] }],
+    [["--everyone"], { mode: "everyone" }],
+    [["--none"], { mode: "members", members: [] }],
+  ] as const) {
+    const cli = pilots()
+    assert.equal(await cli.run(...edit, ...args, "--dry-run"), 0, cli.err.join(""))
+    assert.deepEqual(JSON.parse(cli.out.join("")).audience, audience)
+    assert.equal(cli.calls.some(call => call.method !== "GET"), false)
+    assert.equal(await cli.run(...edit, ...args), 0, cli.err.join(""))
+    assert.deepEqual(cli.sent("PUT", audiencePath).map(call => call.body), [{
+      organizationId: ORG.id, approvedDigest: installation.digest, expectedRevision: 14, expectedAudienceRevision: 7, audience,
+    }])
+    assert.equal(cli.sent("PUT", base).length, 0)
+  }
+  const unchanged = pilots({ write: { body: { revision: 14, audienceRevision: 7, unchanged: true } } })
+  assert.equal(await unchanged.run(...edit, "--add", "Sam"), 0)
+  assert.equal(JSON.parse(unchanged.out.join("")).unchanged, true)
+  const left = pilots({ installations: [{ ...installation, audience: { mode: "members", members: [staleId, memberId, ownerId] } }] })
+  assert.equal(await left.run(...edit, "--remove", memberId), 0)
+  assert.deepEqual(JSON.parse(left.out.join("")).audience, { mode: "members", members: [ownerId] })
+  const revoked = pilots({ installations: [{ ...installation, audience: { mode: "members", members: [staleId] } }] })
+  assert.equal(await revoked.run(...edit, "--remove", staleId), 0)
+  assert.equal(JSON.parse(revoked.out.join("")).count, 0)
+})
+
+test("selection fails on unresolved, ambiguous, unjoined or cross-organization members and never invites them", async () => {
+  const duplicate = { ...directory, members: directory.members.map(row => ({ ...row, user: { ...row.user, name: "Sam" } })) }
+  const unjoined = { ...directory, members: directory.members.map(row => ({ ...row, joinedAt: null })) }
+  const foreign = { ...directory, organization: BETA }
+  for (const [body, selector] of [
+    [duplicate, "Sam"], [directory, "sa"], [directory, staleId], [directory, "new@acme.test"],
+    [unjoined, memberId], [foreign, memberId],
+  ] as const) {
+    const cli = pilots({ directoryReply: { body } })
+    assert.equal(await cli.run(...edit, "--add", selector), 1)
+    assert.equal(cli.calls.some(call => call.method !== "GET"), false)
+    if (selector === "sa") assert.match(cli.err.join(""), /sam@acme.test/)
+  }
+  const restricted = pilots({ directoryReply: { status: 403 } })
+  assert.equal(await restricted.run(...edit), 0)
+  assert.equal(await restricted.run(...edit, "--add", "Owner"), 1)
+  assert.match(restricted.out.join(""), new RegExp(memberId))
+  assert.doesNotMatch(restricted.out.join(""), /acme\.test/)
+  assert.equal(await restricted.run(...edit, "--add", ownerId), 0)
+  assert.equal(restricted.sent("PUT", audiencePath).length, 1)
+  const all = pilots({ installations: [{ ...installation, audience: { mode: "everyone" } }] })
+  assert.equal(await all.run(...edit, "--remove", "Sam"), 1)
+  assert.equal(all.sent("PUT", audiencePath).length, 0)
+})
+
+test("audience changes reject conflicts, wrong revisions and stale sign-in without unguarded retries", async () => {
+  for (const write of [
+    { status: 409 }, { status: 403, body: { reason: "fresh_auth_required" } },
+    { body: { revision: 13, audienceRevision: 8 } }, { body: { revision: 14, audienceRevision: 7 } },
+  ]) {
+    const cli = pilots({ write })
+    assert.equal(await cli.run(...edit, "--none"), 1)
+    assert.equal(cli.sent("PUT", audiencePath).length, 1)
+  }
+})
+
+test("why checks the current account only, validates the identity and never requests the source or member directory", async () => {
+  for (const status of ["available", "not_assigned", "permission_required", "service_unavailable", "invalid_release"]) {
+    const body = { id: metadata.id, status, ...(status === "available" ? { version: "1.0.0", client: true, backend: true } : {}) }
+    const cli = pilots({ status: { body } })
+    assert.equal(await cli.run(...check, "--json"), 0, cli.err.join(""))
+    assert.equal(JSON.parse(cli.out.join("")).status, status)
+    assert.deepEqual(cli.calls.map(call => call.path), ["/v1/me/orgs", statusPath])
+    if (status === "available") assert.match(cli.out.join(""), /Restart Desktop or refresh Web/)
+  }
+  for (const status of [{ status: 404 }, { status: 403 }, { status: 503 }, { body: { id: "other", status: "available" } }]) {
+    const cli = pilots({ status })
+    assert.equal(await cli.run(...check), 1)
+    assert.equal(cli.sent("GET", base + "/source").length, 0)
+  }
+  const invalid = pilots()
+  assert.equal(await invalid.run("extensions", "why", "../source", ...orgOption), 1)
+  assert.equal(invalid.calls.length, 0)
 })

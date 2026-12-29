@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useLocation, useNavigate } from "react-router";
+import { Navigate, useLocation, useNavigate } from "react-router";
 import { z } from "zod";
 import { attachParts, compose, createPartHost, diff, propose, PublicParts, type ClientApp, type ComponentServices, type Composition, type Release } from "@openwork/ui/modules";
 import { t } from "@/i18n";
@@ -222,6 +222,17 @@ export function CompositionProvider({ scope, workspace: selectedWorkspace, revie
       transcribe: (signal, audio) => services.transcribe(provider, signal, audio),
     } : undefined,
   } : null;
+  const [opened, setOpened] = useState<{ location: string; source: string; digest: string } | null>(null);
+  const page = activePage && ui?.resolved.pages.find(row => row.node.visible && row.node.props.path === activePage);
+  const source = extensions && page && ui?.app.sources.find(item => item.id === page.source);
+  if (source && opened?.location !== location.key) {
+    setOpened({ location: location.key, source: source.id, digest: source.digest });
+  } else if (!source && opened && opened.location !== location.key) {
+    setOpened(null);
+  }
+  const withdrawn = opened?.location === location.key && !extensions?.release.apps[0]?.sources.some(
+    item => item.id === opened.source && item.digest === opened.digest,
+  );
   const canInspect = scope && workspace !== null && granted() && (scope !== "local" || (!getVerifiedDenIdentity() && !readDenSettings().authToken));
   useModuleUiControlSurface(canInspect && selectedWorkspace ? scope : null, selectedWorkspace, visit, granted);
   const environment = useMemo(() => canInspect ? { host: createPartHost(resolved?.parts, current, store?.holdEditing, access), glyph, primitives, observedElements } : null, [canInspect, current, store, access]);
@@ -283,6 +294,7 @@ export function CompositionProvider({ scope, workspace: selectedWorkspace, revie
   });
   useControlActions(actions);
   return <SourceContext.Provider value={ui}>
+    {withdrawn && <Navigate to={backToChat} replace />}
     <SourceProblem.Provider value={enabled && (imported.isError || selected.isError) ? "The reviewed apps failed to load. Reload OpenWork or ask your administrator to check this release." : null}>
       <PublicParts environment={environment} plan={resolved?.parts} recording={recording}>{children}</PublicParts>
     </SourceProblem.Provider>

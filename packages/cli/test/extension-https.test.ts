@@ -74,7 +74,7 @@ test("the source transport connects once with pinned TLS identity and receives n
       if (call.path === "/v1/org/extensions") return { body: { revision: 1 } }
     },
   })
-  assert.equal(await cli.run("extensions", "install", source, "--approve", digest, "--org", ORG.id), 0, cli.err.join(""))
+  assert.equal(await cli.run("extensions", "install", source, "--approve", digest, "--org", ORG.id, "--none"), 0, cli.err.join(""))
   assert.equal(lookups.mock.callCount(), 1)
   assert.equal(requests.length, 1)
   assert.ok(isRecord(requests[0]))

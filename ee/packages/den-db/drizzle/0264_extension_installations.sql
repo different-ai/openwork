@@ -3,6 +3,8 @@ CREATE TABLE IF NOT EXISTS `extension_installations` (
 	`extension_id` varchar(64) NOT NULL,
 	`revision` int unsigned NOT NULL,
 	`digest` varchar(64),
+	`audience` json,
+	`audience_revision` int unsigned NOT NULL DEFAULT 1,
 	`manifest` json,
 	`client` json,
 	`updated_by` varchar(64) NOT NULL,

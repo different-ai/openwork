@@ -34,7 +34,7 @@ import { CliError, processIo, type Io } from "./io.ts"
 
 export const VERSION = "0.1.0"
 
-type CommandFlags = Flags & sandboxLink.SandboxLinkFlags & ModuleFlags & { strict: boolean; inherit: boolean; allowBlocked: boolean }
+type CommandFlags = Flags & sandboxLink.SandboxLinkFlags & ModuleFlags & { strict: boolean; inherit: boolean; allowBlocked: boolean; none: boolean }
 type Command = { usage: string; summary: string; run(context: Context & { flags: CommandFlags }): Promise<void | number> }
 
 const NOTIFY_OPTIONS = "[--title <text>] [--link <https-url>] [--urgent] [--via auto|desktop,slack,email] [--key <name>]"
@@ -253,7 +253,9 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     client: { usage: "extensions client <source> --out <backend.d.ts>", summary: "Generate TypeScript declarations for openwork:backend", run: async (context) => (await import("./commands/extensions.ts")).client(context) },
     review: { usage: "extensions review <source> [--out <release.json>]", summary: "Review a local, HTTPS or commit-pinned Git release before approval", run: async (context) => (await import("./commands/extensions.ts")).review(context) },
     list: { usage: "extensions list --org <id>", summary: "List organization extension installations and digests as an administrator", run: async (context) => (await import("./commands/extensions.ts")).list(context) },
-    install: { usage: "extensions install <source> --org <id> --approve <digest> [--dry-run]", summary: "Install a reviewed trusted release for one organization", run: async (context) => (await import("./commands/extensions.ts")).install(context) },
+    install: { usage: "extensions install <source> --org <id> --approve <digest> [--members <ids-emails-or-names> | --everyone | --none] [--dry-run]", summary: "Choose an audience on first install. Upgrades and rollbacks keep the current audience.", run: async (context) => (await import("./commands/extensions.ts")).install(context) },
+    audience: { usage: "extensions audience <id> --org <id> [--add <people> | --remove <people> | --members <people> | --everyone | --none] [--dry-run]", summary: "Show or edit assignment using comma-separated member IDs, emails or exact names", run: async (context) => (await import("./commands/extensions.ts")).audience(context) },
+    why: { usage: "extensions why <id> --org <id>", summary: "Check your own access to an extension and how to use it", run: async (context) => (await import("./commands/extensions.ts")).why(context) },
     remove: { usage: "extensions remove <id> --org <id> --approve <digest> [--dry-run]", summary: "Remove an approved release from one organization", run: async (context) => (await import("./commands/extensions.ts")).remove(context) },
   },
   modules: {
@@ -351,6 +353,7 @@ function parse(argv: string[]) {
       help: { type: "boolean", short: "h" },
       version: { type: "boolean", short: "v" },
       everyone: { type: "boolean" },
+      none: { type: "boolean" },
       strict: { type: "boolean" },
       inherit: { type: "boolean" },
       "allow-blocked": { type: "boolean" },
@@ -457,6 +460,7 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       cursor: textOption(values, "cursor"),
       format: textOption(values, "format"),
       everyone: values.everyone === true,
+      none: values.none === true,
       strict: values.strict === true,
       inherit: values.inherit === true,
       allowBlocked: values["allow-blocked"] === true,

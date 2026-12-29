@@ -1,5 +1,6 @@
 import {
-  extensionCatalog, extensionChange, extensionInvocation, extensionPin, extensionSnapshot, MAX_EXTENSION_BYTES,
+  extensionAudienceChange, extensionCatalog, extensionChange, extensionInvocation, extensionPin,
+  extensionSnapshot, extensionSourceCatalog, extensionStatus, MAX_EXTENSION_BYTES,
 } from "@openwork/types/extensions"
 import type { Context, Hono } from "hono"
 import { describeRoute } from "hono-openapi"
@@ -7,7 +8,7 @@ import { z } from "zod"
 import { addAuditRequestResource } from "../../audit/request-capture.js"
 import { orgMemberRoute, paramValidator } from "../../middleware/index.js"
 import {
-  callInstallation, changeInstallation, InstallationError, listInstallations, readInstallation, type Principal,
+  callInstallation, changeAudience, changeInstallation, InstallationError, installationStatus, listInstallations, readInstallation, type Principal,
 } from "../../modules/extension-registry.js"
 import { jsonResponse } from "../../openapi.js"
 import { actor, administrator, bodyErrors, directSession, enabled, limitJson, manage, moduleErrors, moduleJson, security, type ModuleRouteEnv } from "./module-access.js"
@@ -61,14 +62,37 @@ export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T
   app.get("/v1/org/extensions/source", describeRoute({
     "x-mcp": false, tags, security, summary: "List installed OpenWork extensions",
     description: "An organization owner or admin with Manage Agent Permissions can review all active installation pins, including unavailable services.",
-    responses: { ...failures, 200: jsonResponse("Current installations.", extensionCatalog) },
-  }), orgMemberRoute(), directSession, enabled, administrator, manage, c => respond(c, principal => listInstallations(principal, true)))
+    responses: { ...failures, 200: jsonResponse("Current installations and assigned audience.", extensionSourceCatalog) },
+  }), orgMemberRoute(), directSession, enabled, administrator, c => respond(c, principal => listInstallations(principal, true)))
+
+  const extension = z.object({ id: extensionPin.shape.id })
+  app.get("/v1/org/extensions/:id/status", describeRoute({
+    "x-mcp": false, tags, security, summary: "Check my extension access",
+    description: "Explain whether this member can use an assigned extension. Unknown and unassigned extensions return the same status.",
+    responses: { ...failures, 400: pinErrors[400], 409: pinErrors[409], 200: jsonResponse("This member's access.", extensionStatus) },
+  }), orgMemberRoute(), directSession, enabled, paramValidator(extension), c =>
+    respond(c, (principal, signal) => installationStatus(principal, c.req.valid("param").id, signal)))
+
+  app.put("/v1/org/extensions/:id/audience", describeRoute({
+    "x-mcp": false, tags, security, summary: "Change an extension's audience",
+    description: "Set explicit membership IDs or everyone on a reviewed installation. This does not grant feature access or change the release revision.",
+    responses: { ...failures, ...bodyErrors, 409: pinErrors[409], 200: jsonResponse("Audience revision.", z.object({
+      revision: z.int().positive(), audienceRevision: z.int().positive(), unchanged: z.literal(true).optional(),
+    })) },
+  }), orgMemberRoute(), directSession, enabled, administrator, manage, paramValidator(extension),
+  limitJson(MAX_EXTENSION_BYTES), moduleJson(extensionAudienceChange), c => {
+    const id = c.req.valid("param").id
+    const input = c.req.valid("json")
+    addAuditRequestResource(c, { type: "extension", id, relationship: "target" })
+    addAuditRequestResource(c, { type: "extension_release", id: input.approvedDigest })
+    return respond(c, (principal, signal) => changeAudience(principal, id, input, signal))
+  })
 
   app.put("/v1/org/extensions", describeRoute({
     "x-mcp": false, tags, security, summary: "Install or withdraw a reviewed OpenWork extension",
-    description: "An organization owner or admin with Manage Agent Permissions supplies the reviewed release digest and current revision. Use zero for a new installation and a null release with the installed digest for removal.",
-    responses: { ...failures, ...bodyErrors, 200: jsonResponse("New revision.", z.object({ revision: z.int().positive() })), 409: pinErrors[409] },
-  }), orgMemberRoute(), directSession, enabled, administrator, manage, limitJson(MAX_EXTENSION_BYTES + 4096), moduleJson(extensionChange), c => {
+    description: "An organization owner or admin with Manage Agent Permissions supplies the reviewed release digest and current revision. Specify an explicit audience with revision zero. Updates retain the existing audience. Use a null release with the installed digest for removal.",
+    responses: { ...failures, ...bodyErrors, 200: jsonResponse("Installation revision.", z.object({ revision: z.int().positive(), unchanged: z.literal(true).optional() })), 409: pinErrors[409] },
+  }), orgMemberRoute(), directSession, enabled, administrator, manage, limitJson(2 * MAX_EXTENSION_BYTES), moduleJson(extensionChange), c => {
     const input = c.req.valid("json")
     addAuditRequestResource(c, { type: "extension", id: input.id, relationship: "target" })
     addAuditRequestResource(c, { type: "extension_release", id: input.approvedDigest })

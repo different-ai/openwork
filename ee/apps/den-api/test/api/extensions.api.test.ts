@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { and, eq } from "@openwork-ee/den-db/drizzle"
-import { ExtensionInstallationsTable as installs } from "@openwork-ee/den-db/schema"
+import { AuthSessionTable, ExtensionInstallationsTable as installs, MemberTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { extensionDigest, extensionRelease, MAX_EXTENSIONS, sha256 } from "@openwork/types/extensions"
 import { bootDen, field, list, summary, type Call } from "./harness.js"
@@ -32,7 +32,7 @@ test("approved extension bytes, grants, tenant pins and withdrawals remain autho
     permissions: [], requiredPermissions: [], client: { abi: 1, code, sha256: await sha256(code) },
   })
   const digest = await extensionDigest(release)
-  const install = { organizationId: orgId, id, expectedRevision: 0, approvedDigest: digest, release }
+  const install = { audience: { mode: "everyone" }, organizationId: orgId, id, expectedRevision: 0, approvedDigest: digest, release }
   const path = `${base}/${id}/1/${digest}`
   const run = `${path}/call`
 
@@ -61,7 +61,7 @@ test("approved extension bytes, grants, tenant pins and withdrawals remain autho
   const identity = { organizationId: orgId, userId: member.userId, memberId: member.memberId }
   assert.deepEqual(catalog.body, { ...identity, installations: [pin] })
   assert.equal(catalog.headers.get("cache-control"), "no-store")
-  assert.deepEqual(field((await admin("GET", source)).body, "installations"), [pin])
+  assert.deepEqual(field((await admin("GET", source)).body, "installations"), [{ ...pin, audience: install.audience, audienceRevision: 1, permissions: [], requiredPermissions: [] }])
   const first = await user("GET", path)
   status(first, 200, "reviewed bundle")
   assert.deepEqual(first.body, { ...identity, release, pin })
@@ -79,6 +79,86 @@ test("approved extension bytes, grants, tenant pins and withdrawals remain autho
   status(await den.as(other.owner, orgId)("GET", path), 404, "selecting a tenant never grants access")
   assert.deepEqual(field((await foreign("GET", base)).body, "installations"), [])
 
+  const { db } = await import("../../src/db.js")
+  const sessions = eq(AuthSessionTable.userId, normalizeDenTypeId("user", owner.userId))
+  await db.update(AuthSessionTable).set({ createdAt: new Date(Date.now() - 3 * 60 * 60_000) }).where(sessions)
+  try {
+    status(await admin("GET", source), 200, "list before reauthentication")
+    status(await limited("GET", source), 403, "admin without management permission")
+    const reauth = await admin("PUT", base, { ...install, audience: undefined, expectedRevision: 1 })
+    status(reauth, 403, "writes still need recent authentication")
+    assert.equal(field(reauth.body, "error"), "reauth")
+  } finally {
+    await db.update(AuthSessionTable).set({ createdAt: new Date() }).where(sessions)
+  }
+
+  const pilot = { ...release, id: "team-pilot" }
+  const audience = { mode: "members", members: [member.memberId] }
+  const approvedDigest = await extensionDigest(pilot)
+  const start = { ...install, id: pilot.id, release: pilot, approvedDigest, audience }
+  const selected = `${base}/${pilot.id}/1/${approvedDigest}`
+  const audiencePath = `${base}/${pilot.id}/audience`
+  const why = `${base}/${pilot.id}/status`
+  const edit = { organizationId: orgId, approvedDigest, expectedRevision: 1, expectedAudienceRevision: 1, audience }
+  const foreignMember = { mode: "members", members: [other.owner.memberId] }
+  status(await admin("PUT", base, { ...start, audience: undefined }), 400, "never infer everyone")
+  status(await admin("PUT", base, { ...start, audience: foreignMember }), 400, "reject cross-org assignment")
+  const membership = eq(MemberTable.id, normalizeDenTypeId("member", member.memberId))
+  await db.update(MemberTable).set({ joinedAt: null }).where(membership)
+  try {
+    status(await admin("PUT", base, start), 400, "pending memberships cannot be assigned")
+  } finally {
+    await db.update(MemberTable).set({ joinedAt: new Date() }).where(membership)
+  }
+  status(await admin("PUT", base, start), 200, "install just for the member")
+  assert.deepEqual((await admin("GET", why)).body, { id: pilot.id, status: "not_assigned" })
+  assert.deepEqual((await user("GET", why)).body, { id: pilot.id, status: "available", version: "1.0.0", client: true, backend: false })
+  assert.deepEqual(field((await admin("GET", base)).body, "installations"), [pin])
+  status(await admin("GET", selected), 403, "a managing owner without assignment cannot fetch")
+  status(await user("GET", selected), 200, "assigned member can fetch")
+  const reapply = { ...start, expectedRevision: 1, audience: undefined }
+  assert.deepEqual((await admin("PUT", base, reapply)).body, { revision: 1, unchanged: true })
+  status(await admin("PUT", base, { ...reapply, audience: install.audience }), 400, "upgrading never expands the audience")
+  status(await user("PUT", audiencePath, edit), 403, "only a privileged admin can assign")
+  status(await admin("PUT", audiencePath, { ...edit, audience: foreignMember }), 400, "cannot add a foreign membership")
+  assert.deepEqual((await admin("PUT", audiencePath, edit)).body, { revision: 1, audienceRevision: 1, unchanged: true })
+  const expand = { ...edit, audience: install.audience }
+  const changes = await Promise.all([admin("PUT", audiencePath, expand), admin("PUT", audiencePath, expand)])
+  assert.deepEqual(changes.map(response => response.status).sort(), [200, 409])
+  status(await admin("GET", selected), 200, "explicit everyone")
+  status(await user("GET", selected), 200, "unchanged pilot pin")
+  status(await admin("PUT", audiencePath, edit), 409, "stale audience revision")
+  const pause = { ...edit, expectedAudienceRevision: 2, audience: { mode: "members", members: [] } }
+  status(await admin("PUT", audiencePath, pause), 200, "explicit empty audience")
+  status(await admin("GET", selected), 403, "empty excludes the admin")
+  status(await user("GET", selected), 403, "empty excludes the previous tester")
+  status(await admin("PUT", audiencePath, { ...edit, expectedAudienceRevision: 3 }), 200, "resume pilot")
+  const v2 = { ...pilot, version: "2.0.0", requiredPermissions: ["agent_permissions.manage"] }
+  const change = { ...reapply, release: v2, approvedDigest: await extensionDigest(v2) }
+  status(await admin("PUT", base, change), 200, "upgrade in place")
+  assert.deepEqual((await user("GET", why)).body, { id: pilot.id, status: "permission_required" })
+  status(await admin("PUT", audiencePath, { ...edit, expectedAudienceRevision: 4 }), 409, "stale release revision")
+  assert.deepEqual((await admin("PUT", base, { ...reapply, expectedRevision: 2 })).body, { revision: 3 })
+  const rolledBack = list(field((await admin("GET", source)).body, "installations")).find(entry => entry.id === pilot.id)
+  assert.deepEqual(rolledBack?.audience, audience)
+  assert.equal(rolledBack?.audienceRevision, 4)
+  status(await admin("GET", selected), 409, "rollback never resurrects a stale snapshot")
+  status(await user("GET", `${base}/${pilot.id}/3/${approvedDigest}`), 200, "original audience after rollback")
+  const finalAudience = { ...edit, expectedRevision: 3, expectedAudienceRevision: 4 }
+  status(await admin("PUT", audiencePath, {
+    ...finalAudience, audience: { mode: "members", members: [member.memberId, owner.memberId] },
+  }), 200, "two testers")
+  await db.update(MemberTable).set({ removedAt: new Date() }).where(membership)
+  try {
+    status(await admin("PUT", audiencePath, { ...finalAudience, expectedAudienceRevision: 5 }), 200, "a departed teammate cannot block revocation")
+    const row = list(field((await admin("GET", source)).body, "installations")).find(entry => entry.id === pilot.id)
+    assert.deepEqual(row?.audience, { mode: "members", members: [] })
+    status(await admin("PUT", audiencePath, { ...finalAudience, expectedAudienceRevision: 6 }), 400, "departed members cannot be added again")
+  } finally {
+    await db.update(MemberTable).set({ removedAt: null }).where(membership)
+  }
+  status(await admin("PUT", base, { ...reapply, expectedRevision: 3, release: null }), 200, "admin can withdraw an unassigned pilot")
+
   const override = (openworkModules: boolean | null) =>
     den.asPlatformAdmin("PUT", `/v1/admin/organizations/${orgId}/members/${member.memberId}/capabilities`, { capabilities: { openworkModules } })
   await den.production?.freeze()
@@ -95,7 +175,6 @@ test("approved extension bytes, grants, tenant pins and withdrawals remain autho
   status(await override(null), 200, "restore grant")
   status(await user("GET", path), 200, "restored direct fetch")
 
-  const { db } = await import("../../src/db.js")
   const organizationId = normalizeDenTypeId("organization", orgId)
   const key = and(eq(installs.organizationId, organizationId), eq(installs.extensionId, id))
   await db.update(installs).set({ client: { ...release.client, code: "corrupt-stored-client" } }).where(key)
@@ -105,7 +184,7 @@ test("approved extension bytes, grants, tenant pins and withdrawals remain autho
   status(await user("POST", run, call), 503, "execution verifies the complete release")
 
   const restricted = extensionRelease.parse({ ...release, version: "2.0.0", requiredPermissions: ["agent_permissions.manage"] })
-  const update = { ...install, expectedRevision: 1, approvedDigest: await extensionDigest(restricted), release: restricted }
+  const update = { ...install, audience: undefined, expectedRevision: 1, approvedDigest: await extensionDigest(restricted), release: restricted }
   const updatedPath = `${base}/${id}/2/${update.approvedDigest}`
   assert.deepEqual((await admin("PUT", base, update)).body, { revision: 2 })
   status(await user("GET", path), 409, "previous revision")
@@ -128,7 +207,7 @@ test("approved extension bytes, grants, tenant pins and withdrawals remain autho
     const { client, ...manifest } = { ...release, id: `another-${n}` }
     return {
       organizationId, extensionId: manifest.id, updatedBy: normalizeDenTypeId("member", owner.memberId),
-      revision: 1, digest: await extensionDigest({ ...manifest, client }), manifest, client,
+      revision: 1, audience: install.audience, digest: await extensionDigest({ ...manifest, client }), manifest, client,
     }
   })))
   const extra = { ...release, id: "overflow" }

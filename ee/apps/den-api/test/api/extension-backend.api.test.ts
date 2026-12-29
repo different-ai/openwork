@@ -86,7 +86,7 @@ test("self-hosted service pins, authorization during requests and durable write 
     id, format: 1, name: "Meeting store", version: "1.0.0", permissions: review.permissions,
     requiredPermissions: [], backend: { binding: binding.binding, descriptor },
   })
-  const install = { organizationId: orgId, id, release, approvedDigest: await extensionDigest(release), expectedRevision: 0 }
+  const install = { audience: { mode: "members", members: [member.memberId] }, organizationId: orgId, id, release, approvedDigest: await extensionDigest(release), expectedRevision: 0 }
   const path = `${base}/${id}/1/${install.approvedDigest}`
   const run = `${path}/call`
   const read = { action: actionFor(id, "lookup"), input, request: "reusable-read" }
@@ -117,6 +117,13 @@ test("self-hosted service pins, authorization during requests and durable write 
   assert.deepEqual(race.map(response => response.status).sort(), [200, 409])
   assert.deepEqual(race.find(response => response.status === 409)?.body, { error: "request_already_reserved" })
   assert.equal(received.length, 3)
+  const audience = (expectedAudienceRevision: number, members: string[], expectedRevision = 1, approvedDigest = install.approvedDigest) =>
+    admin("PUT", `${base}/${id}/audience`, {
+      organizationId: orgId, expectedRevision, approvedDigest, expectedAudienceRevision, audience: { mode: "members", members },
+    })
+  status(await admin("POST", run, write), 403)
+  assert.equal(received.length, 3)
+  status(await audience(1, [owner.memberId, member.memberId]), 200)
   status(await admin("POST", run, write), 200)
   const uncertain = { ...write, request: "uncertain" }
   status(await user("POST", run, uncertain), 502)
@@ -125,7 +132,7 @@ test("self-hosted service pins, authorization during requests and durable write 
 
   const code = "export default function reviewedNotebook() {}"
   const mixed = { ...release, version: "2.0.0", client: { abi: 1, code, sha256: await sha256(code) } } as const
-  const updated = { ...install, release: mixed, approvedDigest: await extensionDigest(mixed), expectedRevision: 1 }
+  const updated = { ...install, audience: undefined, release: mixed, approvedDigest: await extensionDigest(mixed), expectedRevision: 1 }
   const mixedPath = `${base}/${id}/2/${updated.approvedDigest}`
   status(await admin("PUT", base, updated), 200)
   status(await user("POST", run, read), 409)
@@ -153,7 +160,23 @@ test("self-hosted service pins, authorization during requests and durable write 
   assert.equal(received.length, 6)
   beforeResponse = undefined
   status(await grant(null), 200)
+  const why = `${base}/${id}/status`
+  assert.equal(field((await user("GET", why)).body, "status"), "available")
+  beforeResponse = async path => {
+    if (path === "/v1/invoke") status(await audience(2, [owner.memberId], 2, updated.approvedDigest), 200)
+  }
+  const removed = await user("POST", `${mixedPath}/call`, read)
+  status(removed, 403)
+  assert.ok(!removed.text.includes(output))
+  beforeResponse = undefined
+  assert.equal(field((await user("GET", why)).body, "status"), "not_assigned")
+  status(await user("GET", mixedPath), 403)
+  status(await user("POST", `${mixedPath}/call`, read), 403)
+  assert.equal(received.length, 7)
+  status(await admin("GET", mixedPath), 200)
+  status(await audience(3, [member.memberId], 2, updated.approvedDigest), 200)
   await configure([])
+  assert.equal(field((await user("GET", why)).body, "status"), "service_unavailable")
   assert.deepEqual(field((await user("GET", base)).body, "installations"), [])
   status(await user("GET", mixedPath), 403)
   status(await user("POST", `${mixedPath}/call`, read), 403)
@@ -168,7 +191,7 @@ test("self-hosted service pins, authorization during requests and durable write 
   assert.deepEqual(field((await admin("GET", `${base}/source`)).body, "installations"), [])
   status(await admin("PUT", base, install), 200)
   status(await user("POST", `${base}/${id}/4/${install.approvedDigest}/call`, write), 409)
-  assert.equal(received.length, 6)
+  assert.equal(received.length, 7)
 
   const { db } = await import("../../src/db.js")
   const stored = await db.$primary.select().from(reservations)

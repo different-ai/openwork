@@ -8,7 +8,7 @@ description: "Review a versioned React bundle, connect an optional backend and r
   **Alpha.** The `openworkModules` feature is off by default on Cloud and self-hosted Den. Native React runs with the privileges of the signed-in page. Approve code you would trust in the application itself. Read [Security](/extensions/security) first.
 </Warning>
 
-A trusted administrator installs one approved release in Den. Members restart Desktop or refresh Web. The host supplies React and the public OpenWork UI SDK. Members need no checkout, local preview server or extension process.
+A trusted administrator installs one approved release in Den. Assigned members restart Desktop or refresh Web. The host supplies React and the public OpenWork UI SDK. Members need no checkout, local preview server or extension process.
 
 Both clients need a build with the organization loader and the same supported UI ABI. Use a regular host build without a fixed `OPENWORK_UI_RELEASE`. Self-hosted operators also deploy the matching Den API and database migrations. Access requires an active member session and the effective feature grant. Installation and withdrawal require a recent sign-in by an organization owner or administrator with `agent_permissions.manage`.
 
@@ -63,7 +63,9 @@ node -p 'require(process.argv[1]).client.code' "$out/release.json"
 
 Read the generated code as well as the source, permissions, ID and version. The **release digest** covers the entire release including the optional backend. The client hash only covers JavaScript. A digest verifies content, so authenticate the publisher separately.
 
-Sign in with your [CLI profile](/cloud/cli). Use the immutable organization ID from `org list`. Enter the full release digest you reviewed.
+### Start with one tester
+
+Sign in with your [CLI profile](/cloud/cli). Choose a test organization from `org list`. Enter its immutable ID and the release digest you reviewed. Pick a member from the directory. The dry run shows the version, requested permissions and resolved audience. Check the membership ID before installing.
 
 ```sh
 node "$cli" auth whoami
@@ -72,11 +74,45 @@ printf 'Organization ID > '
 read -r org
 printf 'Reviewed release digest > '
 read -r approved
-node "$cli" extensions install "$out/release.json" --org "$org" --approve "$approved"
-node "$cli" extensions list --org "$org"
+node "$cli" members list --org "$org"
+printf 'Test membership ID > '
+read -r tester
+node "$cli" extensions install "$out/release.json" --org "$org" --approve "$approved" --members "$tester" --dry-run
+node "$cli" extensions install "$out/release.json" --org "$org" --approve "$approved" --members "$tester"
+node "$cli" extensions audience team-home --org "$org"
 ```
 
-Open **Team home** in a new session after restarting Desktop or refreshing Web. If it is missing, verify the active account, organization, flag, required member permissions and client version. Use `?openwork-ui=native` on the Web URL or before the Desktop URL hash to recover without activating native extensions.
+As the tester, restart Desktop or refresh Web, open **Team home** and press **Count**. Check that **Back to chat** returns to your conversation. An administrator outside the pilot can manage it. An excluded teammate should see only the usual controls.
+
+### Change who can use it
+
+Use a comma-separated list of membership IDs, exact names or email addresses. A name must identify one active member. Assignment never invites anyone, enables the alpha or grants member permissions.
+
+```sh
+printf 'Another test member > '
+read -r colleague
+node "$cli" extensions audience team-home --org "$org" --add "$colleague" --dry-run
+node "$cli" extensions audience team-home --org "$org" --add "$colleague"
+node "$cli" extensions audience team-home --org "$org" --remove "$colleague"
+```
+
+- Use `--members` to replace a selection. Use `--none` to pause the entire pilot while keeping the release installed.
+- Use `--everyone` only for a deliberate organization-wide assignment. This includes future members. Switch back to `--members` to narrow it again.
+- The same choices apply to the first installation. An empty selection always means nobody. Changing the audience leaves the release revision and other testers' pages intact.
+- Den checks access on each call and before returning the result. An open client removes stale pages on revalidation. Work already performed by a service cannot be undone by withdrawing access.
+
+### Check a missing page
+
+Run `node "$cli" extensions why team-home --org "$org"` in the affected member’s CLI session. This checks that person's access without revealing other assignments.
+
+| What you see | What to check |
+| --- | --- |
+| No assignment | Verify the account, organization and extension ID with an administrator. |
+| Feature unavailable or permission missing | Check the member’s effective alpha grant and required privileges. |
+| Release available but no link | Restart Desktop or refresh Web. Check the client version and any display conditions. A backend-only release has no page. |
+| Release or backend unavailable | Ask the operator to verify the approved bytes, binding and service. Restore them and reload. |
+
+A temporary error during a call leaves an already loaded page open. The host never replays a write. Verify whether the change took effect before starting another request. To recover from faulty native code, add `?openwork-ui=native` to the Web URL or before the Desktop URL hash.
 
 ## Install from a customer-controlled location
 
@@ -158,7 +194,7 @@ For a backend-only installation, omit `client`. Authorized members can discover 
 
 ## Upgrade or withdraw
 
-Change the version, build a new release, inspect it and approve its new release digest. Clients pin the initial versions for that session. They periodically check their grants and withdraw stale contributions. A new version loads after refresh or restart. A disabled flag, missing permissions, an invalid digest or a failed service check leaves the native UI available.
+Change the version, build a new release, inspect it and approve its new release digest. Repeat `extensions install` without audience flags to retain the existing assignments. Reinstalling the identical digest leaves the revision unchanged. Clients pin the initial versions for that session. They periodically check their grants and withdraw stale contributions. A new version loads after refresh or restart. A disabled flag, missing permissions, an invalid digest or a failed service check leaves the native UI available.
 
 <Accordion title="What should a member see after access is withdrawn?">
   The extension link disappears from the sidebar. Members can still start a chat and use native controls.
@@ -166,7 +202,7 @@ Change the version, build a new release, inspect it and approve its new release 
   ![The native Web session without the Daily brief link after the feature is disabled](/images/extensions/native-session.png)
 </Accordion>
 
-To roll back, reinstall a previously reviewed file with its digest and matching operator configuration. To withdraw, check the current installation first.
+To roll back, reinstall a previously reviewed file with its digest and matching operator configuration. This keeps the current audience and issues a fresh revision when the digest changes. To withdraw, check the current installation first.
 
 ```sh
 node "$cli" extensions list --org "$org"

@@ -13394,6 +13394,21 @@
           "notNull": false,
           "autoincrement": false
         },
+        "audience": {
+          "name": "audience",
+          "type": "json",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "audience_revision": {
+          "name": "audience_revision",
+          "type": "int unsigned",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 1
+        },
         "manifest": {
           "name": "manifest",
           "type": "json",

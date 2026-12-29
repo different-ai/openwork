@@ -58,13 +58,15 @@ Start or restart the test Den API with the printed absolute path in `DEN_EXTENSI
 ```sh
 printf 'Reviewed release digest > '
 read -r approved
-node "$cli" extensions install "$out/brief.json" --org "$BRIEF_ORG" --approve "$approved"
+node "$cli" extensions install "$out/brief.json" --org "$BRIEF_ORG" --approve "$approved" --members "$BRIEF_MEMBER" --dry-run
+node "$cli" extensions install "$out/brief.json" --org "$BRIEF_ORG" --approve "$approved" --members "$BRIEF_MEMBER"
+node "$cli" extensions audience daily-brief --org "$BRIEF_ORG"
 node "$cli" extensions list --org "$BRIEF_ORG"
 ```
 
-Sign in as the chosen member. Refresh Web or restart a production Desktop build with the organization loader. Select **Daily brief** in the sidebar. Check that **Morning rounds** lists three stops and that **Back to chat** restores the conversation. The public page imports `readBrief` from `openwork:backend`. The host sends a scoped request to Den and Den checks the installation and member on each call.
+Sign in as the chosen member. Run `node "$cli" extensions why daily-brief --org "$BRIEF_ORG"` in that CLI session. Refresh Web or restart a production Desktop build with the organization loader. Select **Daily brief** in the sidebar. Check that **Morning rounds** lists three stops and that **Back to chat** restores the conversation. The public page imports `readBrief` from `openwork:backend`. The host sends a scoped request to Den and Den checks the installation and member on each call.
 
-To test an upgrade, copy the source to a new directory, change the name of the sidebar link and increment the version. Repeat the build, review and installation with a new output file and digest. Keep the descriptor unchanged for this example. The old link disappears on revalidation. The new link appears after an application restart or refresh.
+To test an upgrade, copy the source to a new directory, change the name of the sidebar link and increment the version. Repeat the build, review and installation with a new output file and digest. Omit the audience options on upgrades and rollbacks. Keep the descriptor unchanged for this example. The old link disappears on revalidation. The new link appears after an application restart or refresh.
 
 ## Clean up
 

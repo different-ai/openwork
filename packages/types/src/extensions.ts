@@ -69,15 +69,55 @@ export const extensionCatalog = z.strictObject({
   installations: z.array(extensionPin).max(MAX_EXTENSIONS).refine(items => distinct(items.map(item => item.id))),
 })
 
+export const extensionAudience = z.discriminatedUnion("mode", [
+  z.strictObject({ mode: z.literal("everyone") }),
+  z.strictObject({
+    mode: z.literal("members"),
+    members: z.array(z.string().regex(/^om_[0-7][0-9a-hjkmnp-tv-z]{25}$/)).max(10_000).refine(distinct),
+  }),
+])
+
+export function extensionAssigned(raw: unknown, memberId: string) {
+  const parsed = extensionAudience.safeParse(raw)
+  return parsed.success && (parsed.data.mode === "everyone" || parsed.data.members.includes(memberId))
+}
+
+export const extensionSourcePin = extensionPin.extend({
+  permissions: extensionManifest.shape.permissions, requiredPermissions: extensionManifest.shape.requiredPermissions,
+  audience: extensionAudience,
+  audienceRevision: z.int().positive(),
+})
+export const extensionSourceCatalog = extensionCatalog.extend({
+  installations: z.array(extensionSourcePin).max(MAX_EXTENSIONS).refine(items => distinct(items.map(item => item.id))),
+})
+export const extensionAudienceChange = z.strictObject({
+  organizationId: identifier, approvedDigest: digest,
+  expectedRevision: z.int().positive(), expectedAudienceRevision: z.int().positive(),
+  audience: extensionAudience,
+})
+export const extensionStatus = z.strictObject({
+  id: slug,
+  status: z.enum(["available", "not_assigned", "permission_required", "service_unavailable", "invalid_release"]),
+  version: version.optional(), client: z.boolean().optional(), backend: z.boolean().optional(),
+})
+
+export type ExtensionAudience = z.infer<typeof extensionAudience>
+export type ExtensionAudienceChange = z.infer<typeof extensionAudienceChange>
+export type ExtensionSourcePin = z.infer<typeof extensionSourcePin>
+export type ExtensionSourceCatalog = z.infer<typeof extensionSourceCatalog>
+export type ExtensionStatus = z.infer<typeof extensionStatus>
+
 export const extensionSnapshot = z.strictObject({ ...member, pin: extensionPin, release: extensionRelease })
 export const extensionInvocation = z.strictObject({
   action, input: jsonObject, request: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,95}$/),
 })
 export const extensionChange = z.strictObject({
   organizationId: identifier, id: slug, expectedRevision: z.int().nonnegative(),
-  approvedDigest: digest, release: extensionRelease.nullable(),
+  approvedDigest: digest, release: extensionRelease.nullable(), audience: extensionAudience.optional(),
 }).refine(change => change.release ? change.release.id === change.id : change.expectedRevision > 0,
   "Supply the matching release and revision.")
+  .refine(change => change.expectedRevision === 0 ? !!change.audience : !change.audience,
+    "Specify an audience for a new installation. Edit an existing audience separately.")
 
 export type ExtensionManifest = z.infer<typeof extensionManifest>
 export type ExtensionRelease = z.infer<typeof extensionRelease>

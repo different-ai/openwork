@@ -74,7 +74,7 @@ export function extensionSession(client: Client, organizationId: string, userId:
 
     async function load(pin: ExtensionPin, call: Call, current: Check, signal: AbortSignal) {
       check(current, signal);
-      const response = await client.requestOrganization(organizationId, location(pin), { signal });
+      const response = await client.requestOrganization(organizationId, location(pin), { signal }, 30_000);
       if (!response.ok) throw unavailable();
       const snapshot = extensionSnapshot.parse(await response.json());
       if (!sameMember(snapshot) || !matching(pin, snapshot.pin)) throw unavailable();
@@ -123,22 +123,24 @@ export function extensionSession(client: Client, organizationId: string, userId:
         const pin = selected.find(pin => pin.id === source);
         if (!pin?.actions.includes(action)) throw unavailable();
         const body = JSON.stringify(extensionInvocation.parse({ action, input, request }));
-        try {
-          const response = await client.requestOrganization(organizationId, location(pin) + "/call", {
-            method: "POST", headers: { "Content-Type": "application/json" }, body, signal,
-          }, 35_000);
-          check(current, signal);
-          if (!response.ok) throw unavailable();
-          const payload: unknown = await response.json();
-          check(current, signal);
-          if (!payload || typeof payload !== "object" || !("result" in payload)) throw unavailable();
-          return payload.result;
-        } catch {
-          check(current, signal);
+        const response = await client.requestOrganization(organizationId, location(pin) + "/call", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body, signal,
+        }, 35_000).catch(() => null);
+        check(current, signal);
+        const payload: unknown = await response?.json().catch(() => null);
+        check(current, signal);
+        if (response?.ok && payload && typeof payload === "object" && "result" in payload) return payload.result;
+        if (response?.status === 409 && payload && typeof payload === "object" && "error" in payload &&
+            payload.error === "request_already_reserved") {
+          throw new Error("This request may have already made a change. Check the result before trying again.");
+        }
+        if (response && [401, 403, 404, 409, 410].includes(response.status)) {
           pins.set(memberId, selected.filter(item => item !== pin));
           withdraw();
           throw unavailable();
         }
+        if (response?.status === 400 || response?.status === 413) throw new Error("Check the values and size of your request.");
+        throw new Error("The service couldn’t confirm the result. Keep this page open and check for changes before trying again.");
       }
 
       return { release, services, activate, current, call };

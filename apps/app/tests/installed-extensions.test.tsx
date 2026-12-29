@@ -46,7 +46,7 @@ const code = await compileClient(() => `
   function Page() {
     const [message, update] = useState(Microphone && createPortal ? "Read brief" : "No host")
     const onClick = () => readBrief({ name: "Demo" }, { request: "demo:1" }).then(update, () => update("Unavailable"))
-    return <button onClick={onClick}>{message}</button>
+    return <><textarea aria-label="Draft" /><button onClick={onClick}>{message}</button></>
   }
   export const sidebar = ({user}) => user.can(readBrief) ? {top:{label:"Demo",href:"@home"}} : null
   export const content = ({user}) => user.can(readBrief) ? {home:Page} : null
@@ -185,6 +185,62 @@ test("the signed-in composition mounts a separately built React bundle, scopes R
   expect(host.querySelector("input")).toBe(native);
   expect(ui).toBeNull();
   expect(host.textContent).toBe("");
+});
+
+test("transient service failures preserve edits and the selected pin without replaying requests", async () => {
+  const state = server();
+  await show();
+  const active = ui;
+  const draft = host.querySelector("textarea");
+  if (!draft) throw new Error("The extension page did not mount.");
+  draft.value = "Keep this note";
+  for (const [index, status] of [502, 504, 429].entries()) {
+    state.status = status;
+    await act(async () => host.querySelector("button")?.click());
+    await settle();
+    await refresh("installed-extensions");
+    expect(host.textContent).toBe("Unavailable");
+    expect(host.querySelector("textarea")).toBe(draft);
+    expect(draft.value).toBe("Keep this note");
+    expect(active?.current()).toBe(true);
+    expect(state.calls).toBe(index + 1);
+    expect(state.imports).toBe(1);
+  }
+  state.status = 200;
+  await act(async () => host.querySelector("button")?.click());
+  await settle();
+  expect(state.calls).toBe(4);
+  expect(host.textContent).toBe("Welcome!");
+  expect(host.querySelector("textarea")).toBe(draft);
+});
+
+test("an uncertain write requires user action, while a conflicting installation withdraws the pin", async () => {
+  let attempts = 0;
+  let failure = "request_already_reserved";
+  const session = extensionSession({ requestOrganization: async (_organization, url) => {
+    if (url === "/v1/org/extensions") return Response.json({ ...actor, installations: [pin] });
+    attempts++;
+    if (attempts === 1) throw new TypeError("Network unavailable");
+    return Response.json({ error: failure }, { status: 409 });
+  } }, actor.organizationId, actor.userId)(actor.memberId);
+  const signal = new AbortController().signal;
+  const current = () => true;
+  const selected = await session.discover(current, signal);
+  const withdraw = mock(() => {});
+  const binding = session.bind(selected, current, withdraw);
+  const invoke = () => binding.call(pin.id, pin.actions[0], {}, signal, "write:1");
+  await expect(invoke()).rejects.toThrow("check for changes");
+  expect(attempts).toBe(1);
+  await expect(invoke()).rejects.toThrow("Check the result");
+  expect(attempts).toBe(2);
+  expect(withdraw).not.toHaveBeenCalled();
+  expect(await session.discover(current, signal)).toEqual(selected);
+  failure = "revision_conflict";
+  await expect(invoke()).rejects.toThrow("unavailable");
+  expect(withdraw).toHaveBeenCalledTimes(1);
+  expect(binding.current()).toBe(false);
+  expect((await session.discover(current, signal)).pins).toEqual([]);
+  expect(attempts).toBe(3);
 });
 
 test("revoked server access invalidates the selected bundle and does not reuse its callbacks", async () => {
@@ -474,8 +530,7 @@ test.each(["hosted cloud", "organization without workspace"])("%s opens a scoped
     await refresh("installed-extensions");
     expect(host.querySelector("[data-extension-pins]")).toBeNull();
     expect(host.querySelector("[data-source-page]")).toBeNull();
-    expect(host.querySelector("main")?.textContent).toContain("Back to chat");
-    await act(async () => host.querySelector("main button")?.click());
+    expect(host.querySelector("main")?.textContent).not.toContain("Welcome!");
     expect(host.querySelector("main")?.getAttribute("data-location")).toBe(prefix + "/session");
   } finally {
     await act(async () => root.render(null));

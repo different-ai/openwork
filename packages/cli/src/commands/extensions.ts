@@ -1,13 +1,15 @@
-import { extensionCatalog, extensionChange, type ExtensionRelease } from "#extension-schema"
-import { api } from "../api.ts"
-import { noArgs, oneArg, openSession, type Context } from "../context.ts"
+import { extensionAudienceChange, extensionChange, extensionSourceCatalog, extensionStatus, type ExtensionRelease, type ExtensionSourcePin, type ExtensionStatus } from "#extension-schema"
+import { api, ApiError } from "../api.ts"
+import type { Session } from "../config.ts"
+import { noArgs, oneArg, openSession, withRecentSignIn, type Context } from "../context.ts"
+import { audienceEdit, audienceLabel, audiencePreview, editAudience, memberDirectory, sameAudience } from "../extension-audience.ts"
 import { clientTypes, loadExtension, saveExtension } from "../extension-source.ts"
 import { CliError } from "../io.ts"
 import { field } from "../json.ts"
 import { emit, table } from "../output.ts"
 
 const path = "/v1/org/extensions"
-type ChangeContext = Context & { flags: { devApproval?: string } }
+type ChangeContext = Context & { flags: { devApproval?: string; none?: boolean } }
 
 async function inspect(context: Context, mode: "build" | "review") {
   const { io, flags, json } = context
@@ -27,7 +29,7 @@ async function inspect(context: Context, mode: "build" | "review") {
   }
   emit(io, json, report, [
     name + " (" + id + " " + version + ")", trust,
-    "Member permissions required  " + (requiredPermissions.join(", ") || "all enabled members"),
+    "Member permissions required  " + (requiredPermissions.join(", ") || "none"),
     "Backend permissions  " + (permissions.join(", ") || "none"),
     ...(client ? ["Client SHA-256  " + client.sha256] : []),
     ...(backend ? ["Binding  " + release.backend?.binding, "Descriptor digest  " + backend.digest,
@@ -49,11 +51,16 @@ export async function client(context: Context) {
     flags.dryRun ? "Would generate client declarations." : "Generated declarations for openwork:backend.")
 }
 
-async function catalog(context: Context) {
+async function organizationSession(context: Context) {
   if (!context.flags.org) throw new CliError("usage", "Specify the immutable organization ID with --org.")
   const session = await openSession(context)
   if (session.orgId !== context.flags.org) throw new CliError("usage", "Use the organization ID instead of its slug.")
-  const result = extensionCatalog.safeParse(await api(context.io, session, "GET", path + "/source"))
+  return session
+}
+
+async function catalog(context: Context) {
+  const session = await organizationSession(context)
+  const result = extensionSourceCatalog.safeParse(await api(context.io, session, "GET", path + "/source"))
   if (!result.success || result.data.organizationId !== session.orgId) {
     throw new CliError("unexpected_response", "The API did not return a valid extension catalog for this organization.")
   }
@@ -63,13 +70,124 @@ async function catalog(context: Context) {
 export async function list(context: Context) {
   noArgs(context)
   const { data } = await catalog(context)
-  emit(context.io, context.json, data, table(["ID", "VERSION", "REVISION", "DIGEST"],
-    data.installations.map(pin => [pin.id, pin.version, pin.revision, pin.digest])))
+  emit(context.io, context.json, data, table(["ID", "VERSION", "REVISION", "AUDIENCE", "AUDIENCE REVISION", "DIGEST"],
+    data.installations.map(pin => [pin.id, pin.version, pin.revision, audienceLabel(pin.audience), pin.audienceRevision, pin.digest])))
+}
+
+function extensionId(context: Context) {
+  const id = extensionStatus.shape.id.safeParse(oneArg(context, "extension ID"))
+  if (!id.success) throw new CliError("usage", "Specify a valid extension ID.")
+  return id.data
+}
+
+function accessHint(status: ExtensionStatus) {
+  switch (status.status) {
+    case "not_assigned": return "No assignment was found for your account. Check the extension ID and organization with an administrator."
+    case "permission_required": return "Your account needs additional organization permissions. Ask an administrator to check the release requirements."
+    case "service_unavailable": return "The extension service is unavailable. Ask your operator to check the approved backend binding."
+    case "invalid_release": return "The installed release could not be verified. Ask an administrator to review it."
+    case "available":
+      if (status.client) return "Restart Desktop or refresh Web to load this release."
+      if (status.backend) return "This extension provides backend actions only. Restart Desktop or refresh Web before using them."
+      return "Restart Desktop or refresh Web. Model options also require an approved provider route and a compatible engine."
+  }
+}
+
+export async function why(context: Context) {
+  const id = extensionId(context)
+  const session = await organizationSession(context)
+  let reply: unknown
+  try {
+    reply = await api(context.io, session, "GET", path + "/" + id + "/status")
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error
+    if (error.status === 404) throw new CliError("extensions_unavailable", "Check the organization ID and your openworkModules feature grant.")
+    if (error.status === 403) throw new CliError("forbidden", "This session or account cannot check extension access. Sign in directly as a member.")
+    if (error.status === 503) throw new CliError("unverifiable", "Your access could not be verified. Try again later.")
+    throw error
+  }
+  const result = extensionStatus.safeParse(reply)
+  if (!result.success || result.data.id !== id) throw new CliError("unexpected_response", "The API did not verify this extension's status.")
+  const status = result.data
+  const hint = accessHint(status)
+  emit(context.io, context.json, { organizationId: session.orgId, ...status, hint },
+    [id, status.version, status.status].filter(Boolean).join("  ") + "\n" + hint)
+}
+
+async function put(context: Context, session: Session, target: string, body: unknown) {
+  try {
+    return await withRecentSignIn(context, session, current => api(context.io, current, "PUT", target, body))
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409) {
+      throw new CliError("conflict", "The release or audience may have changed. Review the latest selection with --dry-run before retrying.")
+    }
+    throw error
+  }
+}
+
+function confirmedRevision(reply: unknown, key: "revision" | "audienceRevision", expected: number, unchanged: boolean) {
+  const revision = field(reply, key)
+  if (typeof revision !== "number" || !Number.isSafeInteger(revision) || (field(reply, "unchanged") === true) !== unchanged
+    || (unchanged ? revision !== expected : revision <= expected)) {
+    throw new CliError("unexpected_response", "The API did not confirm the change. Check the current release and audience before retrying.")
+  }
+  return revision
+}
+
+const activation = "Members also need the openworkModules feature grant and required permissions. Restart Desktop or refresh Web to load changes."
+
+function privileges(release: ExtensionSourcePin | ExtensionRelease) {
+  const { permissions, requiredPermissions } = release
+  return {
+    details: { permissions, requiredPermissions, client: Boolean(release.client), activation },
+    lines: [
+      ...(release.client ? ["Trusted native client with full page privileges."] : []),
+      "Member permissions required  " + (requiredPermissions.join(", ") || "none"),
+      "Backend permissions  " + (permissions.join(", ") || "none"),
+    ],
+  }
+}
+
+export async function audience(context: ChangeContext) {
+  const id = extensionId(context)
+  const edit = audienceEdit(context.flags)
+  const { session, data } = await catalog(context)
+  const pin = data.installations.find(entry => entry.id === id)
+  if (!pin) throw new CliError("not_installed", "No active installation with this ID. Check extensions list.")
+  const directory = edit?.kind === "none" && !context.flags.dryRun ? undefined : await memberDirectory(context, session)
+  const next = edit ? editAudience(pin.audience, edit, directory) : pin.audience
+  const unchanged = sameAudience(pin.audience, next)
+  const preview = audiencePreview(next, directory)
+  const { organizationId } = data
+  const { revision, digest, version } = pin
+  const dryRun = context.flags.dryRun
+  let audienceRevision = pin.audienceRevision
+  if (edit && !dryRun) {
+    const body = extensionAudienceChange.parse({
+      organizationId, approvedDigest: digest, expectedRevision: revision, expectedAudienceRevision: audienceRevision, audience: next,
+    })
+    const reply = await put(context, session, path + "/" + id + "/audience", body)
+    if (field(reply, "revision") !== revision) throw new CliError("unexpected_response", "The release changed. Check the current installation.")
+    audienceRevision = confirmedRevision(reply, "audienceRevision", audienceRevision, unchanged)
+  }
+  const access = privileges(pin)
+  const summary = {
+    organizationId, id, version, digest, revision, audienceRevision, ...preview.details, ...access.details,
+    ...(edit ? { previousAudience: pin.audience, expectedAudienceRevision: pin.audienceRevision, dryRun, unchanged } : {}),
+  }
+  const title = !edit ? "Current audience" : unchanged ? "Audience unchanged" : dryRun ? "Proposed audience" : "Updated audience"
+  emit(context.io, context.json, summary, [
+    pin.name + " (" + id + " " + version + ") in " + organizationId,
+    "Release revision " + revision + "  " + digest, "Audience revision " + audienceRevision,
+    ...(edit && !unchanged ? ["Previous audience  " + audiencePreview(pin.audience, directory).lines] : []),
+    title + "  " + preview.lines, ...access.lines, activation,
+  ].join("\n"))
 }
 
 async function change(context: ChangeContext, mode: "install" | "remove") {
   const { io, flags, json } = context
-  const source = oneArg(context, mode === "install" ? "source" : "extension ID")
+  const source = mode === "install" ? oneArg(context, "source") : extensionId(context)
+  const edit = audienceEdit(flags)
   const approvedDigest = flags.devApproval
   if (!flags.org || !approvedDigest || !/^[a-f0-9]{64}$/.test(approvedDigest)) {
     throw new CliError("usage", "Specify --org <id> and --approve <reviewed-release-digest>.")
@@ -89,14 +207,30 @@ async function change(context: ChangeContext, mode: "install" | "remove") {
   }
   const { organizationId } = data
   const expectedRevision = current?.revision ?? 0
-  const body = extensionChange.parse({ organizationId, id, expectedRevision, approvedDigest, release })
-  const summary = { organizationId, id, expectedRevision, approvedDigest, mode }
-  if (flags.dryRun) return emit(io, json, { ...summary, dryRun: true }, "Would " + mode + " " + id + " in " + organizationId + ".")
-  const revision = field(await api(io, session, "PUT", path, body), "revision")
-  if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision <= expectedRevision) {
-    throw new CliError("unexpected_response", "The API did not confirm the change. Check installed versions before retrying.")
+  if (!current && !edit) throw new CliError("usage", "First install requires --members <people>, --everyone or --none.")
+  const directory = !release && !flags.dryRun ? undefined : await memberDirectory(context, session)
+  const audience = edit ? editAudience(current?.audience, edit, directory) : current?.audience
+  if (current && audience && !sameAudience(current.audience, audience)) {
+    throw new CliError("audience_changed", "Upgrades preserve the audience. Edit it separately with openwork extensions audience " + id + " --org " + organizationId + ".")
   }
-  emit(io, json, { ...summary, revision }, (release ? "Installed " : "Removed ") + id + " in " + organizationId + " at revision " + revision + ".")
+  const target = release ?? current
+  if (!target || !audience) throw new CliError("not_installed", "No installation found.")
+  const body = extensionChange.parse({ organizationId, id, expectedRevision, approvedDigest, release, ...(!current ? { audience } : {}) })
+  const unchanged = Boolean(release && current?.digest === approvedDigest)
+  const revision = flags.dryRun ? undefined : confirmedRevision(await put(context, session, path, body), "revision", expectedRevision, unchanged)
+  const preview = audiencePreview(audience, directory)
+  const access = privileges(target)
+  const summary = {
+    organizationId, id, expectedRevision, approvedDigest, mode, revision, dryRun: flags.dryRun, unchanged,
+    previousVersion: current?.version, previousDigest: current?.digest, version: target.version, ...preview.details, ...access.details,
+  }
+  const title = unchanged ? "Already installed" : flags.dryRun ? "Would " + mode : release ? "Installed" : "Removed"
+  emit(io, json, summary, [
+    title + " " + target.name + " (" + id + " " + target.version + ") in " + organizationId,
+    ...(current ? ["Previous release  " + current.version + "  revision " + expectedRevision + "  " + current.digest] : []),
+    "Approved digest  " + approvedDigest, ...(revision ? ["Release revision  " + revision] : []),
+    (release ? "Audience  " : "Revoked audience  ") + preview.lines, ...access.lines, activation,
+  ].join("\n"))
 }
 
 export const install = (context: ChangeContext) => change(context, "install")
