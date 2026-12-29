@@ -70,8 +70,6 @@ function assertTool(tool: EnterpriseMcpTool): void {
   if (tool.outputSchema) assertSchema(tool.outputSchema)
 }
 
-// The SDK aggregates pages and treats a repeated identical page as complete.
-// Check cursors before aggregation, retaining the SDK's filtering and schema cache.
 export async function collectEnterpriseMcpTools(input: {
   client: Client
   transport: StreamableHTTPClientTransport
