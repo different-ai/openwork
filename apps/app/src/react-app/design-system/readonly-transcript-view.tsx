@@ -56,7 +56,7 @@ export function RemoteTranscriptView({
       onMcpReopenAuthorization={reopen}
     >
       <UntrustedMarkdown>
-        <ClientlessFileActionProvider alwaysIsolate>
+        <ClientlessFileActionProvider>
           <MessageList
             messages={messages}
             status={running || waiting ? "streaming" : "ready"}

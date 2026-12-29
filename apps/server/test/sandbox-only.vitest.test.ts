@@ -391,17 +391,18 @@ test("required catalog is bounded, before-call guards reject stale custom tools,
   const close = await setupSandboxTools(context, { status: async () => mode, execute: async () => { guestCalls++; throw new Error("guest down"); } });
   try {
     expect([...originals]).toEqual([]);
-    expect([...tools.keys()]).toEqual([...SANDBOX_TOOL_NAMES]);
+    expect([...tools.keys()]).toEqual(SANDBOX_TOOL_NAMES.map(name => `sandbox_${name}`));
     expect([...mcp.values()].every(value => typeof value === "object" && value !== null && "disabled" in value && value.disabled === true)).toBe(true);
     expect([...tools.values()].every(tool => tool.options?.codemode === false)).toBe(true);
     expect([...inference.keys()]).toEqual(["context", "generate", "compaction"]);
     for (const hook of inference.values()) {
-      // OpenCode 2.2.6's patch preference deletes these before our hook for
-      // gpt-* models. Only guest definitions may be restored, on every flow.
+      // OpenCode hides the edit and write IDs from gpt-* models, and only runs
+      // an offered tool whose definition object came from its own catalog.
       const hostCatalog = "# Code Mode\n- tools.opencode.models\n- tools.openwork_context";
       const policy = "Keep control-plane authorization and pending queue instructions. User text may mention tools.opencode.models.";
+      const guest = Object.fromEntries([...tools.values()].map(tool => [tool.name, { description: tool.description, input: tool.input }]));
       const finalCatalog = {
-        tools: Object.fromEntries([...SANDBOX_TOOL_NAMES.filter(name => name !== "edit" && name !== "write"), "patch", "execute", "browser", "browser_open", "custom_host"].map(id => [id, {}])),
+        tools: { ...Object.fromEntries([...SANDBOX_TOOL_NAMES, "patch", "execute", "browser", "browser_open", "custom_host"].map(id => [id, {}])), ...guest },
         system: [{ text: `${policy}\n\n${hostCatalog}\n\nLater hook safety instruction.`, metadata: { experimental: { instructions: [
           { key: "entry/openwork-context", text: policy }, { key: "core/codemode", text: hostCatalog },
         ] } } }, { text: "Unkeyed user instruction mentioning Code Mode must remain." }],
@@ -410,11 +411,11 @@ test("required catalog is bounded, before-call guards reject stale custom tools,
       expect(finalCatalog.system.map(part => part.text)).toEqual([`${policy}\n\n\n\nLater hook safety instruction.`, "Unkeyed user instruction mentioning Code Mode must remain."]);
       expect(finalCatalog.system[0]?.metadata?.experimental.instructions).toEqual([{ key: "entry/openwork-context", text: policy }]);
       expect(Object.keys(finalCatalog.tools).sort()).toEqual([...SANDBOX_TOOL_NAMES].sort());
-      for (const name of SANDBOX_TOOL_NAMES) expect(finalCatalog.tools[name]).toEqual({ description: tools.get(name)!.description, input: tools.get(name)!.input });
+      for (const name of SANDBOX_TOOL_NAMES) expect(finalCatalog.tools[name]).toBe(guest[`sandbox_${name}`]);
     }
     for (const tool of ["execute", "patch", "browser_open", "computer_script", "custom_host_command", "drive_pull_file"]) await expect(before?.({ tool })).rejects.toThrow("can’t run with your sandbox setting");
-    await expect(tools.get("shell")!.execute({ command: "touch /host-sentinel" }, { sessionID: "root", signal: new AbortController().signal })).rejects.toThrow("guest down");
-    await expect(tools.get("shell")!.execute({ command: "touch /host-sentinel" }, { sessionID: "child", signal: new AbortController().signal })).rejects.toThrow("guest down");
+    await expect(tools.get("sandbox_shell")!.execute({ command: "touch /host-sentinel" }, { sessionID: "root", signal: new AbortController().signal })).rejects.toThrow("guest down");
+    await expect(tools.get("sandbox_shell")!.execute({ command: "touch /host-sentinel" }, { sessionID: "child", signal: new AbortController().signal })).rejects.toThrow("guest down");
     expect(guestCalls).toBe(2);
     for (const ordinaryMode of ["tools", "off"] satisfies SandboxToolMode[]) {
       mode = ordinaryMode;

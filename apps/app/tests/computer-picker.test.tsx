@@ -57,6 +57,8 @@ const computers = [
   computer("build-vm", "Build box", cloud),
   thisComputer, localSandbox,
 ];
+const studioSandbox = computer("rdv_01j00000000000000000000001", "Studio Mac");
+const studioNative = computer(`native:${studioSandbox.id}`, `${studioSandbox.name} · Native shell`, { native: true, lastActiveAt: null });
 
 function element<T extends HTMLElement = HTMLElement>(selector: string, parent: ParentNode = document): T {
   const match = parent.querySelector<T>(selector);
@@ -114,13 +116,14 @@ async function mount(overrides: Partial<ComputerPickerProps> = {}) {
   const onSelect = mock((_id: string) => {});
   const onAddComputer = mock(() => {});
   const onOpenChange = mock((_open: boolean) => {});
-  await act(async () => {
+  const render = async (changes: Partial<ComputerPickerProps> = {}) => act(async () => {
     root.render(
       <TooltipProvider>
-        <ComputerPicker computers={computers} selectedId="studio" now={now} onSelect={onSelect} onAddComputer={onAddComputer} onOpenChange={onOpenChange} {...overrides} />
+        <ComputerPicker computers={computers} selectedId="studio" now={now} onSelect={onSelect} onAddComputer={onAddComputer} onOpenChange={onOpenChange} {...overrides} {...changes} />
       </TooltipProvider>,
     );
   });
+  await render();
   const trigger = element<HTMLButtonElement>('[data-testid="composer-computer-picker"]', host);
   const open = async () => {
     await act(async () => {
@@ -131,7 +134,7 @@ async function mount(overrides: Partial<ComputerPickerProps> = {}) {
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     return menu();
   };
-  return { trigger, open, onSelect, onAddComputer, onOpenChange };
+  return { trigger, open, onSelect, onAddComputer, onOpenChange, render };
 }
 
 test("the trigger names the selected computer and the menu shows only available computers and recent offline ones", async () => {
@@ -440,6 +443,123 @@ test("under a plain sandbox lock a selectable computer asks to switch from sandb
   expect(onSwitchFromSandbox).toHaveBeenCalledWith("studio");
   expect(onSelect).not.toHaveBeenCalled();
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
+});
+
+test("the same chat picks Native shell separately from a sandbox and only after explicit confirmation", async () => {
+  const { open, trigger, onSelect, render } = await mount({
+    computers: [thisComputer, studioSandbox, studioNative], selectedId: studioSandbox.id,
+  });
+  const dialog = () => element('[role="alertdialog"]');
+  const confirm = () => element<HTMLButtonElement>('[data-slot="alert-dialog-action"]', dialog());
+  const cancel = () => element<HTMLButtonElement>('[data-slot="alert-dialog-cancel"]', dialog());
+  await open();
+  const nativeRow = option(studioNative.id);
+  expect(accessibleName(option(studioSandbox.id))).toBe("Studio Mac Sandbox Online");
+  expect(accessibleName(nativeRow)).toBe("Studio Mac Native shell Online");
+  expect(nativeRow.querySelector(".lucide-terminal")).not.toBeNull();
+  expect(option(studioSandbox.id).getAttribute("aria-checked")).toBe("true");
+  await act(async () => nativeRow.focus());
+  await press(nativeRow, "Enter");
+  expect(dialog().textContent).toContain("Use native shell on Studio Mac?");
+  expect(dialog().textContent).toContain("outside the sandbox");
+  expect(dialog().textContent).toContain("read, change or delete files and use the network");
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(trigger.dataset.computerSelected).toBe(studioSandbox.id);
+  expect(document.activeElement).toBe(cancel());
+  await press(cancel(), "Escape");
+  expect(document.activeElement).toBe(trigger);
+  expect(onSelect).not.toHaveBeenCalled();
+
+  await open();
+  await click(option(studioNative.id));
+  await click(confirm());
+  expect(onSelect.mock.calls).toEqual([[studioNative.id]]);
+  await render({ selectedId: studioNative.id });
+  expect(trigger.textContent).toBe("Studio MacNative shell");
+  expect(trigger.getAttribute("aria-label")).toBe("Where this chat runs: Studio Mac (Native shell)");
+  expect(trigger.querySelector(".lucide-terminal")).not.toBeNull();
+
+  await open();
+  expect(option(studioNative.id).getAttribute("aria-checked")).toBe("true");
+  await click(option(studioSandbox.id));
+  expect(onSelect.mock.calls).toEqual([[studioNative.id], [studioSandbox.id]]);
+});
+
+test("an optional local sandbox lock never makes Native shell a Turn off and switch choice", async () => {
+  const onSwitchFromSandbox = mock((_id: string) => {});
+  const { open, onSelect } = await mount({
+    computers: [thisComputer, studioSandbox, studioNative], selectedId: THIS_COMPUTER_ID,
+    lockedCode: "local_sandbox", lockedReason: sandboxToolsReason, onSwitchFromSandbox,
+  });
+  await open();
+  const row = option(studioNative.id);
+  expect(row.getAttribute("aria-disabled")).toBe("true");
+  expect(row.getAttribute("aria-description")).toBe("Native shell is unavailable while OpenWork Sandbox is on.");
+  await click(row);
+  await press(row, "Enter");
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(onSwitchFromSandbox).not.toHaveBeenCalled();
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+  await click(option(studioSandbox.id));
+  expect(onSwitchFromSandbox.mock.calls).toEqual([[studioSandbox.id]]);
+});
+
+test("a revoked Native shell grant cannot be confirmed after the picker refreshes", async () => {
+  const { open, render, onSelect } = await mount({
+    computers: [thisComputer, studioSandbox, studioNative], selectedId: studioSandbox.id,
+  });
+  await open();
+  await click(option(studioNative.id));
+  await render({ computers: [thisComputer, studioSandbox] });
+  const dialog = element('[role="alertdialog"]');
+  const confirm = element<HTMLButtonElement>('[data-slot="alert-dialog-action"]', dialog);
+  expect(dialog.textContent).toContain("Native shell access is no longer available");
+  expect(confirm.disabled).toBe(true);
+  await click(confirm);
+  expect(onSelect).not.toHaveBeenCalled();
+});
+
+test("a rotated Native shell grant can reselect the same computer only after confirmation", async () => {
+  const { open, trigger, render, onSelect } = await mount({
+    computers: [thisComputer, studioSandbox, studioNative], selectedId: studioNative.id,
+  });
+  const rotated = { ...studioNative, requiresReselection: true as const };
+  await render({ computers: [thisComputer, studioSandbox, rotated] });
+  expect(trigger.textContent).toContain("Choose again");
+  expect(trigger.dataset.computerSelected).toBe(studioNative.id);
+  expect(trigger.getAttribute("aria-description")).toContain("Native shell access changed");
+  await open();
+  const row = option(studioNative.id);
+  expect(accessibleName(row)).toBe("Studio Mac Native shell Choose again");
+  expect(row.getAttribute("aria-checked")).toBe("false");
+  expect(row.getAttribute("aria-disabled")).not.toBe("true");
+  expect(onSelect).not.toHaveBeenCalled();
+  await click(row);
+  expect(onSelect).not.toHaveBeenCalled();
+  await click(element('[data-slot="alert-dialog-action"]', element('[role="alertdialog"]')));
+  expect(onSelect.mock.calls).toEqual([[studioNative.id]]);
+
+  await render({ computers: [thisComputer, studioSandbox, studioNative] });
+  expect(trigger.textContent).not.toContain("Choose again");
+  await open();
+  expect(option(studioNative.id).getAttribute("aria-checked")).toBe("true");
+});
+
+test("a selected offline Native shell stays named and checked without becoming selectable", async () => {
+  const reason = "That computer's native shell is no longer available to you.";
+  const offlineNative = { ...studioNative, online: false, selectable: false, unavailableCode: "offline" as const, unavailableReason: reason };
+  const { open, trigger, onSelect } = await mount({
+    computers: [thisComputer, studioSandbox, offlineNative], selectedId: offlineNative.id,
+  });
+  expect(trigger.textContent).toContain("Native shell");
+  expect(trigger.getAttribute("aria-description")).toContain("Offline");
+  await open();
+  const row = option(studioNative.id);
+  expect(row.getAttribute("aria-checked")).toBe("true");
+  expect(row.getAttribute("aria-disabled")).toBe("true");
+  expect(row.getAttribute("aria-description")).toBe(reason);
+  await click(row);
+  expect(onSelect).not.toHaveBeenCalled();
 });
 
 test("sandbox-only mode checks Local sandbox, not This computer", async () => {

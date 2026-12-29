@@ -1,3 +1,4 @@
+import { useMemo } from "react"
 import { useDenAuth } from "@/react-app/domains/cloud/den-auth-provider"
 import { useOrgFeatureState } from "@/react-app/domains/cloud/use-org-feature"
 import { useAutomationsDenContext } from "@/react-app/domains/automations/use-automations"
@@ -8,10 +9,13 @@ export function useCloudChatAccess(scope: string | null) {
   const identity = useDenAuth().verifiedIdentity
   const active = !!scope && context.ready && identity?.organizationId === context.organizationId
   const flag = useOrgFeatureState("cloudChats", { active, memberScope: scope ?? undefined })
-  return { ...context, enabled: active && flag.resolved && flag.enabled, checking: active && flag.isLoading }
+  const enabled = active && flag.resolved && flag.enabled
+  const checking = active && flag.isLoading
+  const { client, organizationId, ready, queryRoot } = context
+  return useMemo(() => ({ client, organizationId, ready, queryRoot, enabled, checking }), [client, organizationId, ready, queryRoot, enabled, checking])
 }
 
-type DesktopFeatureKey = "browserAddressSearch" | "chatAndProjects" | "onboardingImprovement" | "providerAudience" | "compactChatActivity" | "inlineQuestionFlow" | "remoteSessionLiveSync" | "parentSideChats" | "conversationMentions" | "dictationPushToTalk" | "assistantProseClipboard" | "composerPasteLinks" | "unifiedFileActions" | "browserMemorySaver" | "idleBrowserThrottling" | "browserPhonePasskeys" | "officeVisualReview" | "computers" | "grayTheme"
+type DesktopFeatureKey = "browserAddressSearch" | "chatAndProjects" | "onboardingImprovement" | "providerAudience" | "compactChatActivity" | "inlineQuestionFlow" | "remoteSessionLiveSync" | "parentSideChats" | "conversationMentions" | "dictationPushToTalk" | "assistantProseClipboard" | "composerPasteLinks" | "browserMemorySaver" | "idleBrowserThrottling" | "browserPhonePasskeys" | "officeVisualReview" | "preloadRecentChats" | "computers" | "taskOutcomeFeedback" | "grayTheme"
 
 export function useDesktopFeature(key: DesktopFeatureKey): boolean {
   return useResolvedDesktopFeature(key) === true

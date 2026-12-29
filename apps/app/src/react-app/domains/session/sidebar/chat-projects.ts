@@ -100,6 +100,14 @@ export function projectHistory(
   return roots.map(chat => ({ chat, children: children.get(chat.id) ?? [] }));
 }
 
+export function projectArchive(sessions: SessionListItem[], state?: WorkspaceGroupState, groupId?: string) {
+  return getRootSessions(sessions).filter(isSessionArchived).filter(chat => {
+    const link = chat.openworkSessionLink;
+    const owner = link?.owned ? link.parentID : undefined;
+    return !groupId || (state?.assignments[chat.id] ?? (owner && state?.assignments[owner])) === groupId;
+  }).sort((a, b) => b.time.archived - a.time.archived);
+}
+
 export function projectLabel(workspaceId: string, homeId: string | undefined, name: string, state?: WorkspaceGroupState, groupId?: string) {
   const group = groupId ? state?.groups.find((item) => item.id === groupId)?.label : undefined;
   if (workspaceId === homeId) return group ?? "";

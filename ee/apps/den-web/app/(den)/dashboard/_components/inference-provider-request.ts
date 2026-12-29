@@ -1,7 +1,7 @@
 import { gatewayTrueFoundryModelPricingSchema, gatewayTrueFoundryOpenWorkLimitsSchema } from "@openwork/types/den/gateway";
 import { BUDGET_AUTHORITIES } from "@openwork/types/den/inference";
 import { isSupportedGatewayNpm, MICROSOFT_FOUNDRY_PROVIDER_ID } from "@openwork-ee/gateway-catalog";
-import { bedrockGuardrailSettingsError, gatewayMemberSignInMethod, gatewayModelConfigurationError } from "@openwork/types/den/inference";
+import { AWS_EXTERNAL_ID_PATTERN, bedrockGuardrailSettingsError, gatewayMemberSignInMethod, gatewayModelConfigurationError } from "@openwork/types/den/inference";
 import type {
   GatewayAwsSsoSettings,
   GatewayMemberSignInMethod,
@@ -480,6 +480,11 @@ const savedResourceKeys = {
 export function readSavedGatewayResourceId(resource: GatewayResourceWrite["resource"], payload: unknown): string | null {
   const saved = isRecord(payload) ? payload[savedResourceKeys[resource]] : null;
   return isRecord(saved) ? asString(saved.id) : null;
+}
+
+export function readIssuedAwsExternalId(payload: unknown): string | null {
+  const externalId = isRecord(payload) ? asString(payload.externalId) : null;
+  return externalId && AWS_EXTERNAL_ID_PATTERN.test(externalId) ? externalId : null;
 }
 
 export type InferenceProviderFormInput = {

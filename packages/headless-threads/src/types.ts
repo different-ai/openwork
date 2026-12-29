@@ -59,6 +59,7 @@ export interface HeadlessThreadMessageError {
   name: string;
   message: string;
   retryable: boolean | null;
+  statusCode?: number;
 }
 
 export interface HeadlessThreadUsage {

@@ -6,7 +6,6 @@ import { isDenTypeId } from "@openwork-ee/utils/typeid"
 import { z } from "zod"
 import { db } from "../src/db.js"
 import { env } from "../src/env.js"
-import { organizationFeatureEnabled } from "../src/features.js"
 import { readContacts, recipients } from "../src/gateway-ip-notifications.js"
 import { reserveLifecycleEmail, settleLifecycleEmail } from "../src/lifecycle-emails/ledger.js"
 import { sendEmail } from "../src/utils/email/send-email.js"
@@ -27,7 +26,7 @@ export async function gatewayIpNotice(args: string[]) {
   if (!values.org?.length || env.features.deployment !== "cloud") throw new Error("Choose affected Cloud organizations with --org")
   const addresses = new Set<string>()
   for (const id of new Set(values.org)) {
-    if (!isDenTypeId("organization", id) || !await organizationFeatureEnabled(id, "gatewayIpNotifications")) throw new Error("Unknown organization or rollout disabled")
+    if (!isDenTypeId("organization", id)) throw new Error("Unknown organization")
     const [org] = await db.$primary.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable)
       .innerJoin(GatewayProviderTable, eq(GatewayProviderTable.organization_id, OrganizationTable.id))
       .where(and(eq(OrganizationTable.id, id), eq(GatewayProviderTable.status, "active"))).limit(1)

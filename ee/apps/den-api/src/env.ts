@@ -475,6 +475,7 @@ export const env = {
   headlessRunnerCallbackToken,
   agentEvaluationApiKey: optionalString(parsed.DEN_AGENT_EVALUATION_API_KEY),
   gatewayKey: optionalString(parsed.DEN_GATEWAY_KEY),
+  gatewaySharedAwsRoles: optionalString(parsed.DEN_GATEWAY_SHARED_AWS_ROLES),
   gatewayOrigin: normalizeOptionalHttpsOrigin("DEN_GATEWAY_ORIGIN", parsed.DEN_GATEWAY_ORIGIN),
   planGatingEnabled,
   generatedArtifactViewsEnabled,

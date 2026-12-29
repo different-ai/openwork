@@ -277,7 +277,7 @@ describe("computer picker rows", () => {
     ["source_not_allowed", `Doesn't take work from this computer yet. On Work laptop, open Settings > Devices and turn on this computer under "Who can run code here".`],
     ["nothing_shared", `No folder is shared yet. On Work laptop, open Settings > Devices and choose "Share a folder".`],
     ["organization_off", "Your organization has turned this off. An admin can turn it on."],
-    ["sandbox_unavailable", "Work laptop can't run the OpenWork sandbox, so it can't take work from other computers."],
+    ["sandbox_unavailable", "Sandbox unavailable on Work laptop. For native commands, check Settings → Devices on that computer."],
     ["connecting", t("composer.computer_picker_hint_connecting")],
     ["offline", t("composer.computer_picker_hint_offline", { computer: "Work laptop" })],
   ] as const)("shows a localized next step for %s", (unavailableCode, reason) => {

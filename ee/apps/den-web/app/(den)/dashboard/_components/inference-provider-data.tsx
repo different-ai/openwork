@@ -11,6 +11,7 @@ import {
   readInferenceProviderFromPayload,
   readInferenceProvidersFromPayload,
   readInferenceProviderDetails,
+  readIssuedAwsExternalId,
   readSavedGatewayResourceId,
   type GatewayResourceWrite,
   type DenInferenceProviderDetails,
@@ -143,6 +144,14 @@ function readProviderTestResult(value: unknown): GatewayProviderTestResult | nul
   if (ok === true && typeof status === "number") return { ok: true, model, status, code: null, message: null };
   if (ok === false && typeof code === "string" && typeof message === "string") return { ok: false, model, status: typeof status === "number" ? status : null, code, message };
   return null;
+}
+
+export async function issueAwsExternalId(): Promise<string> {
+  const { response, payload } = await requestJson("/v1/inference-providers/aws-external-id", { method: "POST" }, 20000);
+  if (!response.ok) throw getRequestError(payload, response, `Could not create an external ID (${response.status}).`);
+  const externalId = readIssuedAwsExternalId(payload);
+  if (!externalId) throw new Error("OpenWork did not return an external ID. Try again.");
+  return externalId;
 }
 
 export async function testInferenceProvider(body: InferenceProviderTestBody): Promise<GatewayProviderTestResult> {

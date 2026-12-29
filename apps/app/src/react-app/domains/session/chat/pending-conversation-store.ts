@@ -9,7 +9,7 @@ import { useWorkbenchStore, workbenchSideChatsOf } from "./workbench-store";
 import type { ResolvedWorkspaceEndpoint } from "@/app/lib/workspace-endpoint";
 import { composerAutoSendScopeKey, type ComposerAutoSendPayload } from "../surface/composer-auto-send";
 import { attemptFirstSubmit, blockFirstSubmit } from "@/app/lib/analytics";
-import { firstSubmitErrorReason } from "../sync/first-submit-error";
+import { firstSubmitErrorDetail, firstSubmitErrorReason } from "../sync/first-submit-error";
 
 export type PendingConversation = {
   id: string;
@@ -135,7 +135,7 @@ export function createPendingConversation<T extends { session: Session }>(
         update(id, { error });
         return;
       }
-      blockFirstSubmit(firstSubmitErrorReason(error));
+      blockFirstSubmit(firstSubmitErrorReason(error), firstSubmitErrorDetail(error));
       if (!(error instanceof FirstSendComputerError)) {
         const disposition = sandboxSendDisposition(error);
         if (disposition.kind === "deferred") {

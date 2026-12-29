@@ -801,8 +801,34 @@ export function createStreamingMarkdownRenderer(presentation: MarkdownPresentati
   };
 }
 
+const MENTIONS_SESSION = /ses_|\/session\//;
+const MAX_HIGHLIGHTED_SIZE = 8 * 1024 * 1024;
+const highlighted = new Map<string, string>();
+let highlightedSize = 0;
+
+function highlightedKey(text: string, presentation: MarkdownPresentation) {
+  return `${presentation} ${text}`;
+}
+
+function rememberHighlighted(key: string, html: string) {
+  highlightedSize -= highlighted.get(key)?.length ?? 0;
+  highlighted.delete(key);
+  highlighted.set(key, html);
+  highlightedSize += html.length;
+  for (const [oldest, value] of highlighted) {
+    if (highlightedSize <= MAX_HIGHLIGHTED_SIZE) break;
+    highlighted.delete(oldest);
+    highlightedSize -= value.length;
+  }
+}
+
+export function readHighlightedMarkdownHtml(text: string, presentation: MarkdownPresentation = "chat") {
+  return highlighted.get(highlightedKey(text, presentation));
+}
+
 export async function renderHighlightedMarkdownHtml(text: string, presentation: MarkdownPresentation = "chat", resolveReference?: ResolveSessionReference) {
   const { highlightedMarkdownParser } = parsersForPresentation(presentation, resolveReference);
-  const html = await highlightedMarkdownParser.parse(text, { async: true });
-  return sanitizeMarkdownHtml(html);
+  const html = sanitizeMarkdownHtml(await highlightedMarkdownParser.parse(text, { async: true }));
+  if (html.trim() && !MENTIONS_SESSION.test(text)) rememberHighlighted(highlightedKey(text, presentation), html);
+  return html;
 }

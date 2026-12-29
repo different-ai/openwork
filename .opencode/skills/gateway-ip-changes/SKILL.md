@@ -17,7 +17,7 @@ Compare the provider assignment with outbound observations from each running Gat
 
 1. Identify who operates the change, the effective UTC date, all applications sharing the route and the rollback window. Stage new addresses separately: a new Render set can route immediately and two sets cannot cover the same environment and region. Preserve the old path until verified.
 2. Edit `ee/apps/landing/public/ips.json`. Keep `ipv4` active, `retiring` within active and `upcoming` separate. Update `updated_at` and the dated history in `packages/docs/start-here/outbound-network-access.mdx`. Run `node scripts/gateway-ips.mjs --write` and `node --test scripts/gateway-ips.test.mjs`. Review the diff. Verify the public page and feed after release before notifying anyone.
-3. Work from a privately reviewed list of affected organizations with active Gateway providers. Include all affected routes when allowlist use is unknown. Check rollout and coverage with support. Escalate missing contacts or disabled organizations for manual outreach. Do not turn a feature on to expand the audience.
+3. Work from a privately reviewed list of affected organizations with active Gateway providers. Include all affected routes when allowlist use is unknown. Check coverage with support. Escalate missing contacts for manual outreach.
 
 ## Preview and deliver
 

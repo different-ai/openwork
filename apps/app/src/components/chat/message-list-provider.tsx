@@ -97,10 +97,10 @@ interface MessageListContextValue {
   mcpAppOrigin: McpAppOrigin | null
   readOnly: boolean
   assistantBubbles: boolean
-  unifiedFileActionsEnabled: boolean
   fileActionController?: AttachmentFileActionController
   userLinkParser?: UserMessageLinkParser
   portableReplyCopy?: PortableReplyCopyAdapter
+  renderTaskOutcome?: (assistantId: string) => React.ReactNode
   waitingFollowUpIds: readonly string[]
   workspaceId: string
   sessionId: string
@@ -152,10 +152,10 @@ interface MessageListProviderProps {
   mcpAppEngine?: "v1" | "v2"
   readOnly?: boolean
   assistantBubbles?: boolean
-  unifiedFileActionsEnabled?: boolean
   fileActionController?: AttachmentFileActionController
   userLinkParser?: UserMessageLinkParser
   portableReplyCopy?: PortableReplyCopyAdapter
+  renderTaskOutcome?: (assistantId: string) => React.ReactNode
   waitingFollowUpIds?: readonly string[]
   children: React.ReactNode
   workspaceId: string
@@ -213,10 +213,10 @@ export function MessageListProvider({
   mcpAppEngine,
   readOnly = false,
   assistantBubbles = false,
-  unifiedFileActionsEnabled = false,
   fileActionController,
   userLinkParser,
   portableReplyCopy,
+  renderTaskOutcome,
   waitingFollowUpIds = NO_WAITING_FOLLOW_UPS,
   children,
   workspaceId,
@@ -351,10 +351,10 @@ export function MessageListProvider({
       mcpAppOrigin,
       readOnly,
       assistantBubbles,
-      unifiedFileActionsEnabled,
       fileActionController,
       userLinkParser,
       portableReplyCopy,
+      renderTaskOutcome,
       waitingFollowUpIds,
       workspaceId,
       sessionId,
@@ -399,10 +399,10 @@ export function MessageListProvider({
       mcpAppOrigin,
       readOnly,
       assistantBubbles,
-      unifiedFileActionsEnabled,
       fileActionController,
       userLinkParser,
       portableReplyCopy,
+      renderTaskOutcome,
       waitingFollowUpIds,
       workspaceId,
       sessionId,

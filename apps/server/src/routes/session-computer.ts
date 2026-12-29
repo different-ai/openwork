@@ -81,7 +81,9 @@ export function registerSessionComputerRoutes(
     const body: unknown = await ctx.request.json().catch(() => { throw new ApiError(400, "invalid_json", "Invalid JSON body"); });
     const parsed = sessionComputerSelectRequestSchema.safeParse(body);
     if (!parsed.success) throw new ApiError(400, "invalid_payload", "Choose a valid computer.");
+    if (parsed.data.access) requireClientScope(ctx, "owner");
     const target = await resolveSessionTarget(config, engineV2Preview, workspace, ctx.params.sessionId, ctx.request.signal);
+    if (parsed.data.access) return privateJson(await picker.select(target.directory, target.rootId, parsed.data.computerId, parsed.data.access));
     return privateJson(await picker.select(target.directory, target.rootId, parsed.data.computerId));
   });
 }

@@ -23,7 +23,6 @@ import { KeepAwakeBridge } from "@/react-app/domains/session/status/keep-awake-b
 import { useDesktopFeature, useResolvedDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
 import { FileListPresentation, OfficeVisualReviewEnabled } from "@/lib/target-provider";
 import { presentFileLists } from "@/react-app/domains/session/artifacts/file-list";
-import { ClientlessFileActionsEnabled } from "@/react-app/design-system/clientless-file-action-provider";
 import { ServerProvider } from "@/react-app/kernel/server-provider";
 import { ArchitectureMismatchGate } from "./architecture-mismatch-gate";
 import { BootStateProvider } from "./boot-state";
@@ -72,13 +71,12 @@ function RunnerBridge() {
   return <AutomationRunnerBridge computersEnabled={computersEnabled} />;
 }
 
-function FileActionFeatureProvider({ children }: AppProvidersProps) {
-  const enabled = useDesktopFeature("unifiedFileActions");
+function OfficeVisualReviewProvider({ children }: AppProvidersProps) {
   const officeVisualReview = useDesktopFeature("officeVisualReview");
   return (
     <OfficeVisualReviewEnabled.Provider value={officeVisualReview}>
       <FileListPresentation.Provider value={officeVisualReview ? presentFileLists : null}>
-        <ClientlessFileActionsEnabled.Provider value={enabled}>{children}</ClientlessFileActionsEnabled.Provider>
+        {children}
       </FileListPresentation.Provider>
     </OfficeVisualReviewEnabled.Provider>
   );
@@ -122,7 +120,7 @@ function WorkspaceBridges({ children }: AppProvidersProps) {
       <AutoRejectedTurnRecoveryBridge />
       <FreeAutoAnalyticsBridge />
       <KeepAwakeBridge />
-      <ReloadCoordinatorProvider><FileActionFeatureProvider>{children}</FileActionFeatureProvider></ReloadCoordinatorProvider>
+      <ReloadCoordinatorProvider><OfficeVisualReviewProvider>{children}</OfficeVisualReviewProvider></ReloadCoordinatorProvider>
       <LinkOpenDialog />
     </>
   );

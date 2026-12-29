@@ -34,7 +34,7 @@ test("stored refusal codes reproduce the layer, owner and exact sentence", () =>
     message: "Ada's MacBook can't take work from other computers yet.",
   })
   const newRefusals: ComputerRefusal[] = [
-    { outcome: "refuse", layer: "computer", code: "sandbox_unavailable", changeableBy: "no_one", message: "Studio Mac can't take work from other computers because it can't run the OpenWork sandbox." },
+    { outcome: "refuse", layer: "computer", code: "sandbox_unavailable", changeableBy: "no_one", message: "Sandbox unavailable on Studio Mac. For native commands, check Settings → Devices on that computer." },
     { outcome: "refuse", layer: "source", code: "source_not_allowed", changeableBy: "computer_owner", message: "Studio Mac doesn't take work from this computer. Its owner chooses which computers may in Settings > Devices on Studio Mac." },
     { outcome: "refuse", layer: "source", code: "folder_read_only", changeableBy: "computer_owner", message: "The folder I need on Studio Mac is shared read-only. Its owner decides whether it can be edited." },
     { outcome: "refuse", layer: "source", code: "not_owner", changeableBy: "no_one", message: "Studio Mac only takes work from its owner's own computers." },
