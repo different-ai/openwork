@@ -49,7 +49,7 @@ type GroupActionsOptions = {
 
 export function buildSessionGroupActions(options: GroupActionsOptions): MenuAction[] {
   return [
-    { type: "item", id: "ungroup", label: options.assignmentKind === "project" ? t("projects.none") : t("session_management.no_group"), disabled: !options.assignedGroupId,
+    { type: "item", id: "ungroup", label: options.assignmentKind === "project" ? t("projects.none") : options.assignmentKind === "folder" ? t("chat_groups.none") : t("session_management.no_group"), disabled: !options.assignedGroupId,
       onSelect: () => options.onAssignGroup(null) },
     ...options.groups.map((group): MenuAction => ({
       type: "item", id: `group:${group.id}`, label: group.label, disabled: options.assignedGroupId === group.id,

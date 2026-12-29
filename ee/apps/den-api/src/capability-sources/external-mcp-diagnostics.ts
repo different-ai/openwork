@@ -2483,13 +2483,6 @@ export function catalogDiagnosticError(input: {
   return new ExternalMcpDiagnosticError(diagnostic)
 }
 
-export function lifecycleDeadlineDiagnosticError(input: {
-  tracker: ExternalMcpDiagnosticTracker
-  phase: ExternalMcpDiagnosticPhase
-}): ExternalMcpDiagnosticError {
-  return input.tracker.error(new ExternalMcpLifecycleDeadlineError(), input.phase)
-}
-
 export function providerToolDiagnosticError(input: {
   tracker: ExternalMcpDiagnosticTracker
   result?: unknown

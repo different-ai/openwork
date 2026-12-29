@@ -1,33 +1,67 @@
 ---
 title: "Agent permissions"
-description: "Choose what agents can do on members' computers: run commands, edit files, open websites, and use local skills and MCP servers."
+description: "Choose what agents can do on members' computers: run commands, edit files, use apps, open websites, and use local skills and MCP servers."
 keywords: ["agent permissions", "block commands", "allow commands", "allow list", "block list", "approved websites", "block websites", "local skills", "local MCP servers", "team permissions", "enterprise controls"]
 ---
 
 Agent permissions decide what the agent can do on a member's computer in the OpenWork desktop app. You set them for everyone in your organization, and override them for a team.
 
 <Note>
-Agent permissions is an Enterprise feature that is rolling out, and applies to members whose app runs the new OpenCode v2 engine. It sits under **Settings**, next to **Permissions**, in OpenWork Cloud; if it shows an **Enterprise** badge, contact us to turn it on for your organization.
+Agent permissions is part of the [Enterprise plan](/start-here/pricing-and-licensing). It applies to members whose app runs the OpenCode v2 engine. Older apps move to that engine when they update.
 </Note>
 
 ## Who can manage agent permissions
 
 - Members with the **Manage agent permissions** permission (owners by default) can change agent permissions.
 - Members with **View agent permissions** (admins by default) can view them.
-- With **Permissions** on, owners can grant either one to Admin permissions or a team's permissions.
+- Owners can add either one to a role. See [Roles](/cloud/members-and-rbac#roles).
 
 ## What you can control
 
+Choices marked **Lists** also take patterns that are always allowed or always blocked.
+
+**Commands and files**
+
 | Permission | Choices | Lists |
 | --- | --- | --- |
-| **Run commands** | **Allow**, **Ask first**, or **Block** | Commands |
-| **Edit files** | **Allow**, **Ask first**, or **Block** | None |
-| **Open websites** | **Allow**, **Ask first**, or **Block** | Websites |
+| **Run commands** | **Allow**, **Ask first** or **Block** | Commands |
+| **Use OpenWork Sandbox** | On or off | None |
+| **Force OpenWork Sandbox** | On or off | None |
+| **Edit files** | **Allow**, **Ask first** or **Block** | None |
+| **Use folders outside the workspace** | **Allow**, **Ask first** or **Block** | None |
+| **Send files to connected accounts** | **Member decides**, **Allow**, **Ask first** or **Block** | None |
+
+**Computer use**
+
+| Permission | Choices | Lists |
+| --- | --- | --- |
+| **Use apps on the computer** | **Allow**, **Ask first** or **Block** | None |
+| **Move files between apps and folders** | **Allow**, **Ask first** or **Block** | None |
+| **Copy and paste between apps** | Allowed or blocked | None |
+| **Script Mac apps** | **Allow**, **Ask first** or **Block** | None |
+
+**Web**
+
+| Permission | Choices | Lists |
+| --- | --- | --- |
+| **Open websites** | **Allow**, **Ask first** or **Block** | Websites |
+| **Upload files to websites** | **Member decides**, **Allow**, **Ask first** or **Block** | Websites |
 | **Search the web** | Allowed or blocked | None |
+
+**Skills and MCP servers**
+
+| Permission | Choices | Lists |
+| --- | --- | --- |
 | **Use local skills** | Allowed or blocked | None |
 | **Use local MCP servers** | Allowed or blocked | None |
 | **Use skills from MCP servers** | Allowed or blocked | None |
 
+You may also see a **Private values** group. It controls how passwords, codes and tokens reach websites and programs without the agent seeing them.
+
+- **Member decides** has the app ask the member, who can choose to have their answer remembered.
+- **Use OpenWork Sandbox** gives agents a separate, safe space on the computer for risky work, next to their usual tools. **Force OpenWork Sandbox** keeps everything agents run inside it, and blocks computer use and local MCP servers.
+- Blocking **Edit files** also blocks **Run commands**, because any command can change files.
+- Blocking **Use apps on the computer** also blocks the other three computer use permissions.
 - **Ask first** has the agent ask the member each time before it acts.
 - **Always allowed** lists exceptions while a permission is set to **Ask first** or **Block**. They run without asking.
 - **Always blocked** lists what is blocked in every case. A blocked pattern always wins over an allowed one.
@@ -48,12 +82,12 @@ Agent permissions is an Enterprise feature that is rolling out, and applies to m
 ## Set agent permissions
 
 1. Open [app.openworklabs.com](https://app.openworklabs.com/) and choose your organization.
-2. Go to **Settings › Agent permissions**. The list shows **Everyone** and each team that has its own agent permissions.
-3. Open **Everyone** or a team's agent permissions. To give a team its own, click **Create team agent permissions**, choose the team, and change what should differ from **Everyone**.
-4. Change a permission's choice, or add patterns to its lists. On a team, a changed permission overrides **Everyone**'s; click the reset icon next to it to use **Everyone**'s again.
-5. To check what would happen, choose **Command**, **Website**, **Local skill**, or **Local MCP server** under **Try a request** and type one in. The check uses your unsaved changes.
-6. Click **Save changes** (or **Create team agent permissions** for a new team). To go back after saving, click **Undo** in the confirmation.
-7. To put a team back on **Everyone**'s agent permissions, open the team's and click **Remove**.
+2. Go to **Members › Teams**. Open **Everyone**, or the team that needs its own rules.
+3. Open the **Agents** tab. Rules for opening websites and uploading to them are on the **Browser** tab.
+4. Change a permission's choice, or add patterns to its lists. On a team, a changed permission overrides **Everyone**'s.
+5. To check what would happen, use **Try a request**: choose a kind of request, such as **Command** or **Website**, and type one in. The check uses your unsaved changes.
+6. Click **Save changes**. To go back after saving, click **Undo** in the confirmation.
+7. To put a team back on **Everyone**'s rules, open the team and click **Reset to Everyone**.
 
 Members' apps apply changes the next time they refresh their organization's settings: when the app starts or wakes up, when the member signs in, and every hour.
 

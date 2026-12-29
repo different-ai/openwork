@@ -31,13 +31,16 @@ function item(items: readonly MenuAction[], id: string) {
 }
 
 describe("human session actions share one menu/palette definition", () => {
-  test("adding to a group never invokes the separate move-to-project action", async () => {
+  test("adding to a section never invokes the separate move-to-project action", async () => {
     const select = mock(() => {});
     const move = mock(() => {});
     const targets = [{ workspaceId: "chat", sessionId: "one" }];
     const menu = actions({ ...chatGroupMenu({ scope: "local", homeId: "chat", targets: null, select }, targets), onAssignGroup: move });
     expect(item(menu, "move-to-group").label).toBe("Move to project");
-    expect(item(menu, "add-to-group").label).toBe("Add to group");
+    expect(item(menu, "add-to-group").label).toBe("Add to section");
+    const folder = actions(chatGroupMenu({ scope: "local", homeId: "other", targets: null, select }, targets));
+    expect(item(folder, "move-to-group").label).toBe("Move to project section");
+    expect(item(folder, "add-to-group").label).toBe("Add to section");
     await dispatchMenuAction(menu, "add-to-group");
     expect(select).toHaveBeenCalledWith(targets);
     sessionMenuActionsToPalette(menu, "Session", () => {}).find(entry => entry.id === "session.group.add")?.action();

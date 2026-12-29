@@ -9,7 +9,7 @@ import { runtimeStorageDir } from "./runtime-db.js";
 import { sandboxWorkspace, windowsGuestFolder, windowsSandboxFolder } from "./sandbox-paths.js";
 import type { ServerConfig } from "./types.js";
 
-export function protectedMountPaths(config: ServerConfig) {
+export function protectedMountPaths(config: Pick<ServerConfig, "configPath">) {
   return [runtimeStorageDir(config), process.env.MSB_HOME || join(homedir(), ".microsandbox"), join(homedir(), ".openwork", "msb")];
 }
 

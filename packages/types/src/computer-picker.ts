@@ -28,6 +28,8 @@ export const pickerComputerSchema = z.object({
   id: z.string().min(1).max(256),
   name: z.string(),
   kind: z.enum(PICKER_COMPUTER_KINDS),
+  native: z.literal(true).optional(),
+  requiresReselection: z.literal(true).optional(),
   provider: z.enum([...REMOTE_DEVICE_PROVIDERS, LOCAL_SANDBOX_PROVIDER]),
   host: z.string().nullable(),
   platform: z.enum(REMOTE_DEVICE_PLATFORMS).nullable(),

@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { Hono } from "hono"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
-import { DESKTOP_FREE_CHAT_PATH, DESKTOP_FREE_MODEL_ID, DESKTOP_FREE_OPEN_API_KEY, DESKTOP_FREE_PROVIDER_ID, MEMBER_FREE_CHAT_PATH, desktopFreeProofRequested } from "@openwork/free-auto"
+import { DESKTOP_FREE_CHAT_PATH, DESKTOP_FREE_MODEL_ID, DESKTOP_FREE_OPEN_API_KEY, DESKTOP_FREE_PROOF_HEADER, DESKTOP_FREE_PROVIDER_ID, MEMBER_FREE_CHAT_PATH, desktopFreeProofRequested } from "@openwork/free-auto"
 import { deriveReleaseSecret } from "@openwork/free-auto/node"
 import { INFERENCE_FREE_MODEL_ID } from "@openwork/types/den/inference"
 import { DesktopFreeSession } from "../../../../apps/server/src/free-auto/desktop-session.js"
@@ -77,13 +77,23 @@ test("desktop grant covers guest and member calls, rejects replay and follows th
   const { installationHash } = createAnonymousIdentities({ machineId: "a".repeat(64) }, "203.0.113.40", config)
   assert.deepEqual(admittedDesktops, [installationHash, installationHash])
   assert.equal(calls, 3)
-  address = "198.51.100.8"
-  required = false
+  const otherDevice = await fixtureDesktopSigner(t, version => deriveReleaseSecret(config.releaseKey, version))
   const renewed = new DesktopFreeSession(signer, "https://gateway.test")
+  await renewed.headers(null, DESKTOP_FREE_CHAT_PATH, "POST", body, new AbortController().signal)
+  address = "198.51.100.8"
+  for (const [grant, path, member] of [[renewed, DESKTOP_FREE_CHAT_PATH, null], [session, MEMBER_FREE_CHAT_PATH, "Bearer fixture-c"]] as const) {
+    const headers = await grant.headers(member, path, "POST", body, new AbortController().signal)
+    const response = await send(path, headers)
+    assert.equal(response.status, 200)
+    await response.text()
+    const proof = await otherDevice.sign({ method: "POST", path, body, authorization: headers.authorization })
+    assert.equal((await send(path, { ...headers, [DESKTOP_FREE_PROOF_HEADER]: proof })).status, 401)
+  }
+  required = false
   const headers = await renewed.headers(null, DESKTOP_FREE_CHAT_PATH, "POST", body, new AbortController().signal, true)
   assert.equal((await send(DESKTOP_FREE_CHAT_PATH, headers)).status, 200)
   assert.match(safetyIds[0], /^[a-f0-9]{64}$/)
-  assert.equal(safetyIds[3], safetyIds[0])
+  assert.equal(safetyIds.at(-1), safetyIds[0])
   assert.notEqual(safetyIds[0], "a".repeat(64))
   assert.notEqual(safetyIds[0], safetyIds[1])
   const locked = new DesktopFreeSession({ identity: async () => { throw new Error("locked") }, sign: signer.sign }, "https://gateway.test")

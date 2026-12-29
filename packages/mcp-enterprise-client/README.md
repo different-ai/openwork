@@ -49,7 +49,9 @@ then silently writing credentials afterward.
   Den supplies the redirect-safe SSRF/DNS-rebinding guard for the MCP endpoint,
   OAuth discovery, registration, token endpoints, SSE, and tool calls.
 - OAuth connect requires the caller's signed authorization id before network
-  or persistence work begins. No random-state fallback exists.
+  or persistence work begins. No random-state fallback exists. `connect` with
+  `reauthorize: true` does not read or replace the saved token; only a validated
+  authorization callback can replace it.
 - PKCE transactions are state-bound, individually expiring, capped, encrypted
   by Den, and consumed in the same database transaction as callback tokens.
 - Callback token commit verifies the OAuth client revision, authorization

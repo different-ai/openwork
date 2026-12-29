@@ -3,7 +3,7 @@ import { OrganizationTable } from "@openwork-ee/den-db/schema"
 import type { Hono } from "hono"
 import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
 import { db } from "../../db.js"
-import { requireFeature } from "../../features.js"
+import { requireCloudDeployment } from "../../features.js"
 import { contactsSchema, encodeContacts, readContacts } from "../../gateway-ip-notifications.js"
 import { jsonValidator, orgMemberRoute, requireOrgPermission } from "../../middleware/index.js"
 import { forbiddenSchema, invalidRequestSchema, jsonResponse, notFoundSchema, unauthorizedSchema } from "../../openapi.js"
@@ -16,7 +16,7 @@ const responses = {
   200: jsonResponse("Notification recipients.", contactsSchema),
   401: jsonResponse("Sign in required.", unauthorizedSchema),
   403: jsonResponse("Edit organization settings permission required.", forbiddenSchema),
-  404: jsonResponse("Organization not found or notifications disabled.", notFoundSchema),
+  404: jsonResponse("Organization not found or not on OpenWork Cloud.", notFoundSchema),
 }
 
 export function registerGatewayIpNotifications<T extends { Variables: OrgRouteVariables }>(app: Hono<T>) {
@@ -24,7 +24,7 @@ export function registerGatewayIpNotifications<T extends { Variables: OrgRouteVa
     tags: ["Organizations"], operationId: "getGatewayIpNotifications", "x-mcp": false,
     summary: "Get Gateway IP notification recipients",
     description: "Returns the administrator preference and additional addresses for Cloud Gateway network notices. Requires Edit organization settings.", responses,
-  }), orgMemberRoute(), requireFeature("gatewayIpNotifications"), requireOrgPermission("organization.update"), async c => {
+  }), orgMemberRoute(), requireCloudDeployment("gatewayIpNotifications"), requireOrgPermission("organization.update"), async c => {
     c.header("Cache-Control", "no-store")
     const { id } = c.get("organizationContext").organization
     const [row] = await db.$primary.select({ metadata: OrganizationTable.metadata }).from(OrganizationTable).where(eq(OrganizationTable.id, id)).limit(1)
@@ -35,7 +35,7 @@ export function registerGatewayIpNotifications<T extends { Variables: OrgRouteVa
     summary: "Set Gateway IP notification recipients",
     description: "Replace the administrator preference and up to ten additional email addresses. Does not send email or invite members. Requires Edit organization settings.",
     responses: { ...responses, 400: jsonResponse("Invalid recipients.", invalidRequestSchema) },
-  }), orgMemberRoute(), requireFeature("gatewayIpNotifications"), requireOrgPermission("organization.update"), jsonValidator(contactsSchema), async c => {
+  }), orgMemberRoute(), requireCloudDeployment("gatewayIpNotifications"), requireOrgPermission("organization.update"), jsonValidator(contactsSchema), async c => {
     c.header("Cache-Control", "no-store")
     const { id } = c.get("organizationContext").organization
     const value = c.req.valid("json")

@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto"
 import { normalizeDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
 import { requestExternalMcpEvents } from "../capability-sources/enterprise-mcp-client-adapter.js"
-import { createExternalMcpLifecycleDeadline } from "../capability-sources/external-mcp-client.js"
+import { createExternalMcpLifecycleDeadline } from "../capability-sources/external-mcp-lifecycle.js"
 import type { ExternalMcpConnectionRow } from "../capability-sources/external-mcp-connections.js"
 import { organizationFeatureEnabled } from "../features.js"
 import { memberEventConnections } from "../mcp-events/connections.js"

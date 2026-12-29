@@ -13,10 +13,6 @@ If you pay for Claude, you can use that plan to run OpenWork on your own compute
 
 OpenWork does not sign you in to Anthropic itself. You install [Claude Code](https://code.claude.com/docs/en/setup), Anthropic's own app, and sign in to it once. OpenWork then runs your tasks through that Claude Code, with the login it already has.
 
-<Note>
-**Rolling out.** This option is being turned on gradually. If step 3 below only offers an API key, it is not on for you yet. Use [an Anthropic API key](/start-here/connect-your-stack/add-anthropic-api-key) in the meantime.
-</Note>
-
 ## What "local only" means
 
 It works here:
@@ -127,7 +123,7 @@ Click **Disconnect** on the **Claude Code** row. This removes the connection fro
 
 ## Common issues
 
-- **Anthropic only offers an API key.** The option is not turned on for you yet, or your OpenWork is out of date. Update the desktop app, or use [an Anthropic API key](/start-here/connect-your-stack/add-anthropic-api-key).
+- **Anthropic only offers an API key.** Your OpenWork is out of date, or this workspace doesn't run on your own computer. Update the desktop app and try in a local workspace, or use [an Anthropic API key](/start-here/connect-your-stack/add-anthropic-api-key).
 - **Connect a provider is locked.** Your organization only allows the models it provides. Your own Claude plan cannot be used in OpenWork there.
 - **A chat says Claude Code is too old.** Run `claude update` in a terminal, then send the message again.
 - **A teammate cannot see your Claude models.** That is expected. This connection is yours alone and stays on your computer.

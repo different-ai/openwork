@@ -9,11 +9,14 @@ const specs = new Set([
   "agent-connection-journey.e2e.test.ts",
   "secure-keys-in-chat.e2e.test.ts",
   "agent-permissions.e2e.test.ts",
+  "chat-reconnect-decision.proof.test.ts",
 ]);
 
 const v2Only = new Set([
   // Agent permissions are enforced by OpenCode v2 only.
   "agent-permissions.e2e.test.ts",
+  // This chat card proof exercises the Code Mode connector decision.
+  "chat-reconnect-decision.proof.test.ts",
 ]);
 
 /** Basename of a supported parity spec given its basename or a path in any journey folder; undefined when unsupported. */

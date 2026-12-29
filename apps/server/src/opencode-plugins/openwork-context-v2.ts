@@ -12,6 +12,7 @@ import { DRIVE_FILE_TOOLS } from "./drive-file-tools.js";
 import { addProviderSafeTool } from "./provider-safe-tool-schema.js";
 import { singleActionAsList } from "./browser-tool-args.js";
 import { cloudConnected, groupsUsedIn, scopeRequestTools, sessionGroups } from "./request-tool-scope.js";
+import modelToolResults, { type ToolResultsSession } from "@openwork/agent-rules/plugins/model-tool-results";
 import { nameOpenWork } from "./engine-base-prompt.js";
 
 const browserResult = z.object({
@@ -39,7 +40,7 @@ const mediaInput = z.object({
 
 type ModelRequest = { sessionID: string; system?: unknown; messages: unknown; tools: Record<string, unknown> };
 type Context = Omit<CloudSkillContext, "session"> & {
-  session?: CloudSkillContext["session"] & {
+  session?: CloudSkillContext["session"] & ToolResultsSession & {
     get?(input: { sessionID: string }): Promise<{ readonly parentID?: string; readonly title?: string; readonly location?: { readonly directory?: string } } | undefined>;
     hook?(name: "context", callback: (event: ModelRequest) => Promise<void>): Promise<{ dispose(): Promise<void> }>;
   };
@@ -278,7 +279,8 @@ export default {
       if (!cloudCheck || Date.now() - cloudCheck.at > CLOUD_CHECK_MS) cloudCheck = { at: Date.now(), connected: mcp.list().then(cloudConnected, () => true) };
       return cloudCheck.connected;
     };
-    const scope = await context.session?.hook?.("context", async event => {
+    const stopToolResults = context.session?.hook ? await modelToolResults.setup({ session: context.session }) : undefined;
+    const scope = await context.session?.hook?.("context", async (event: ModelRequest) => {
       nameOpenWork(event.system);
       const open = new Set([...groupsUsedIn(event.messages, scoped), ...opened.get(event.sessionID)]);
       const hasMedia = MEDIA_READ_TOOLS.some(name => Object.hasOwn(event.tools, name));
@@ -289,6 +291,14 @@ export default {
     const stopSkills = await registerCloudSkillDiscovery(context);
     const stopMcpServerSkills = await registerMcpServerSkills(context);
     const stopMcpEvents = await registerMcpEventTool(context, driveCall);
-    return async () => { await scope?.dispose(); await stopMcpEvents(); await stopMcpServerSkills(); await stopSkills(); await singleAction?.dispose(); await registration.dispose(); };
+    return async () => {
+      await scope?.dispose();
+      await stopToolResults?.();
+      await stopMcpEvents();
+      await stopMcpServerSkills();
+      await stopSkills();
+      await singleAction?.dispose();
+      await registration.dispose();
+    };
   },
 };

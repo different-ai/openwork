@@ -22,8 +22,9 @@ import { couldNotReachCloud, saveAgentData, useSavedAgentData } from "./agent-sa
 import { AgentStarterChoices } from "./agent-greeting";
 import { agentChatFor, agentChatKey, takeBackDesktop, useAgentChatStore } from "./agent-chat-store";
 import { agentFeatureSnapshotKey } from "./agents-extension";
-import { AGENT_ROW_INSET, AgentRunEntry } from "./agent-run-result";
-import { agentThreadTimeline, APPROVAL_CONTINUE_PREFIX } from "./agent-thread-messages";
+import { AGENT_ROW_INSET } from "./agent-run-result";
+import { AgentRunStack } from "./agent-run-stack";
+import { AGENT_CHAT_RUN_GROUP_LIMIT, agentThreadTimeline, APPROVAL_CONTINUE_PREFIX } from "./agent-thread-messages";
 import { useAgentThreadScroll } from "./agent-thread-scroll";
 import { AgentChangeRequest } from "./agent-change-request";
 import { agentConnectorIdentities } from "./agent-connection-logo";
@@ -186,12 +187,11 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
   const uncertain = send.isError && !confirmed && !retryingApprovalBusy;
   const runsActive = agent?.routines.some((routine) => isActiveRun(routine.latestRun)) ?? false;
   const runs = useAgentRunsQuery(runtime, agent ? agentId : null, runsActive);
-  const recentRuns = useMemo(() => [...runs.data ?? []].sort((a, b) => a.createdAt - b.createdAt).slice(-5), [runs.data]);
   const requests = useAgentRequestsQuery(runtime, agent ? agentId : null, Boolean(agent?.openRequestCount), true, running);
   const answeredRequests = useMemo(() => agent ? (requests.data ?? []).filter((request) => !canDecideAgentToolRequest(request) && isVisibleAgentRequest(agent, request)) : [],
     [requests.data, agent]);
-  const timeline = useMemo(() => agentThreadTimeline(thread.data?.turns ?? [], recentRuns,
-    pending ? { ...pending.input, createdAt: pending.createdAt } : null, answeredRequests), [thread.data?.turns, recentRuns, pending, answeredRequests]);
+  const timeline = useMemo(() => agentThreadTimeline(thread.data?.turns ?? [], runs.data ?? [],
+    pending ? { ...pending.input, createdAt: pending.createdAt } : null, answeredRequests, AGENT_CHAT_RUN_GROUP_LIMIT), [thread.data?.turns, runs.data, pending, answeredRequests]);
   const lastChat = timeline.findLast((item) => item.kind === "chat");
   const rows = useMemo(() => groupToolReceipts(timeline,
     (item) => agent && item.kind === "request" ? toolReceipt(agent, item.request) : null, (item) => item.key), [timeline, agent]);
@@ -335,8 +335,8 @@ function StandingThread({ runtime, agentId, sessionId, name, threadKey }: { runt
                 </div>
               ) : null}
             </Fragment>
-            : agent && <AgentRunEntry key={item.key} runtime={runtime} agentId={agentId} role={agent.role} run={item.run}
-              routineName={agent.routines.find((routine) => routine.id === item.run.automationId)?.name ?? displayName} />;
+            : agent && <AgentRunStack key={item.key} runtime={runtime} agentId={agentId} role={agent.role} latest={item.run} earlier={item.earlier}
+              nameOf={(automationId) => agent.routines.find((routine) => routine.id === automationId)?.name ?? displayName} />;
           })}
           {requests.isError && <p className={`${AGENT_ROW_INSET} text-xs text-dls-secondary`}>{t("agents.requests_unavailable")}</p>}
           </div>

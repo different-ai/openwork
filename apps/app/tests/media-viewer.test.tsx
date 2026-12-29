@@ -96,6 +96,15 @@ describe("MediaViewer", () => {
     expect(onIndexChange.mock.calls).toEqual([[2], [0], [2], [0]]);
   });
 
+  test("an arrow key pressed before focus reaches the viewer still moves", async () => {
+    const onIndexChange = mock<(index: number | null) => void>();
+    await render(1, onIndexChange);
+    await press(document.body, "ArrowLeft");
+    await render(null, onIndexChange);
+    await press(document.body, "ArrowLeft");
+    expect(onIndexChange.mock.calls).toEqual([[0]]);
+  });
+
   test("disables the unavailable direction and does not wrap at either end", async () => {
     const onIndexChange = mock();
     await render(0, onIndexChange);

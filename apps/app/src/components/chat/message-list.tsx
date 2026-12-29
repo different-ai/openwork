@@ -11,7 +11,6 @@ import {
   Copy,
   Download,
   FileIcon,
-  FolderOpen,
   LoaderCircle,
   MoreHorizontal,
   Pencil,
@@ -507,16 +506,13 @@ interface FileMessageProps {
 
 export function FileMessage({ part, tone }: FileMessageProps) {
   const openArtifactPath = useOpenArtifactPath()
-  const { unifiedFileActionsEnabled, fileActionController } = useMessageList()
-  const controller = unifiedFileActionsEnabled ? fileActionController : undefined
+  const { fileActionController: controller } = useMessageList()
   const { target, actions: descriptors, handlers, menu, boundController } = useAttachmentActionMenu(part, controller)
   const title = getFileTitle(part, target)
   const badge = getMediaBadge(part)
   const revealPath = getSafeFileRevealPath(part)
   const isImage = part.mediaType.startsWith("image/") && Boolean(part.url) && !revealPath
   const downloadUrl = getSafeFileDownloadUrl(part)
-  const { isLocalWorkspace } = useOpenTargets()
-  const canReveal = isLocalWorkspace && isElectronRuntime() && Boolean(revealPath)
 
   const handleDownload = React.useCallback(() => {
     if (!downloadUrl) return
@@ -528,11 +524,6 @@ export function FileMessage({ part, tone }: FileMessageProps) {
     anchor.click()
     anchor.remove()
   }, [downloadUrl, title])
-
-  const handleReveal = React.useCallback(() => {
-    if (!revealPath) return
-    openArtifactPath(revealPath, { external: true, reveal: true })
-  }, [openArtifactPath, revealPath])
 
   const fileContent = (
     <>
@@ -553,7 +544,7 @@ export function FileMessage({ part, tone }: FileMessageProps) {
   const renderActions = (overflow: boolean, className?: string) => boundController && target && descriptors.length ? (
     <FileActionMenu {...menu} target={target} controller={boundController} actions={descriptors} trigger={overflow ? fileActionOverflow(target, className) : undefined} />
   ) : null
-  const actions = controller ? renderActions(true) : downloadUrl || canReveal ? (
+  const actions = controller ? renderActions(true) : downloadUrl ? (
     <DropdownMenu>
       <DropdownMenuTrigger
         render={
@@ -568,18 +559,10 @@ export function FileMessage({ part, tone }: FileMessageProps) {
         }
       />
       <DropdownMenuContent align="end" className="min-w-44">
-        {downloadUrl ? (
-          <DropdownMenuItem onClick={handleDownload}>
-            <Download />
-            Download
-          </DropdownMenuItem>
-        ) : null}
-        {canReveal ? (
-          <DropdownMenuItem onClick={handleReveal}>
-            <FolderOpen />
-            Reveal in Finder
-          </DropdownMenuItem>
-        ) : null}
+        <DropdownMenuItem onClick={handleDownload}>
+          <Download />
+          Download
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   ) : null
@@ -1695,6 +1678,22 @@ function collectAutomationProposals(items: UIMessageWithIndex[], withAgentPropos
   return [...proposals.values()]
 }
 
+function collectCreatedAutomations(items: UIMessageWithIndex[], createdId: ((part: DynamicToolUIPart) => string | null) | null): DynamicToolUIPart[] {
+  const created = new Map<string, DynamicToolUIPart>()
+  if (!createdId) return []
+  for (const { message } of items) {
+    if (message.role !== "assistant" || isSessionErrorMessage(message)) continue
+    for (const part of message.parts) {
+      if (part.type !== "dynamic-tool") continue
+      for (const call of codeModeCallsWithResults(part) ?? [part]) {
+        const id = createdId(call)
+        if (id && !created.has(id)) created.set(id, call)
+      }
+    }
+  }
+  return [...created.values()]
+}
+
 function collectMcpAppParts(items: UIMessageWithIndex[]): DynamicToolUIPart[] {
   const parts = new Map<string, DynamicToolUIPart>()
   for (const item of items) {
@@ -1726,7 +1725,7 @@ function MessageGroup({
   isStreaming,
   newestAppCallIds,
 }: AssistantMessageGroupProps) {
-  const { onForkAtMessage, forkingMessageId, showThinking, readOnly, getConnectionDecision, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName, sessionId, renderAgentProposal, portableReplyCopy, inlineQuestionFlow } = useMessageList()
+  const { onForkAtMessage, forkingMessageId, showThinking, readOnly, getConnectionDecision, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName, sessionId, renderAgentProposal, portableReplyCopy, inlineQuestionFlow, automationCards } = useMessageList()
   const [renderedProse] = React.useState(() => new Map<HTMLElement, string>())
   const [openedRows] = React.useState(() => new Set<string>())
   const connectionCardParts = React.useMemo(() => connectionCardPartIds(items, getConnectionDecision), [items, getConnectionDecision])
@@ -1744,6 +1743,8 @@ function MessageGroup({
     [panelLive, items, creationParts, showThinking],
   )
   const remoteThreadStarts = React.useMemo(() => collectRemoteThreadStarts(items), [items])
+  const createdId = automationCards?.createdId ?? null
+  const createdAutomations = React.useMemo(() => collectCreatedAutomations(items, createdId), [items, createdId])
   const computerHistory = React.useMemo(() => collectComputerSessionHistory(items.map(item => item.message), { thinking: showThinking }), [items, showThinking])
   const computerWorking = useComputerSessionHistoryStore(state => Boolean(state.working[sessionId]))
   const crewMembers = useComputerCrew(sessionId, isLastGroup && isElectronRuntime() && !readOnly)
@@ -1760,7 +1761,7 @@ function MessageGroup({
     return createdSkillCards.filter((card) => ids.has(card.anchorToolCallId))
   }, [items, createdSkillCards])
 
-  const { composerSubagentToolCallIds, connectorIdentities } = useMessageList()
+  const { composerSubagentToolCallIds, connectorIdentities, renderTaskOutcome } = useMessageList()
   const layout = React.useContext(ActivityLayoutContext)
   const resolveLifecycle = useCurrentToolLifecycleResolver()
   const mcpAppParts = React.useMemo(() => collectMcpAppParts(items), [items])
@@ -1780,6 +1781,10 @@ function MessageGroup({
 
   const renderableItems = getRenderableMessages(items)
   const lastTextMessage = items.findLast(item => getLastTextPart(item.message))
+  const outcomeMessageId = renderTaskOutcome && !readOnly && !isLiveGroup
+    ? items.findLast(({ message }) => message.role === "assistant" && !isSessionErrorMessage(message)
+        && message.parts.some(part => part.type === "text" && part.text.trim()))?.message.id
+    : undefined
   const replyText = getMessagesText(renderableItems.map((item) => item.message))
   const copyRequest = createReplyCopyRequest(items, replyText, Boolean(portableReplyCopy?.enabled), renderedProse, computerHistory, showThinking)
   const replyMenuActions: MenuAction[] = []
@@ -2071,6 +2076,11 @@ function MessageGroup({
           <ProposalCard part={part} />
         </Message>
       ))}
+      {automationCards ? createdAutomations.map((part) => (
+        <Message key={`created-automation-${part.toolCallId}`} className="mx-auto flex w-full max-w-3xl flex-col px-2 md:px-10">
+          <automationCards.CreatedCard part={part} />
+        </Message>
+      )) : null}
       {computerHistory ? <Message className="mx-auto flex w-full max-w-3xl flex-col px-2 md:px-10">
         <ComputerSessionHistory key={computerHistory.id} history={computerHistory} active={isLiveGroup && parentActive} renderAction={part => <ToolMessage part={part} />}
           live={computerWorking && isLastGroup ? { watching: watchingComputer, onWatch: watching => useComputerSessionHistoryStore.getState().setWatching(sessionId, watching) } : undefined}
@@ -2091,6 +2101,7 @@ function MessageGroup({
           <div className={cn("flex items-center gap-2 transition-opacity duration-150 ease-out motion-reduce:transition-none group-hover/message-group:opacity-100 group-focus-within/message-group:opacity-100 pointer-coarse:opacity-100", forkingMessageId && forkingMessageId === lastRealItem?.message.id ? "opacity-100" : "opacity-0")}>
           <MessageActions data-testid="reply-actions" className="flex gap-0">
             {portableReplyCopy ? portableReplyCopy.renderCopyButton(copyRequest) : <CopyMessageButton messages={renderableItems.map((item) => item.message)} />}
+            {outcomeMessageId ? renderTaskOutcome?.(outcomeMessageId) : null}
             {lastRealItem && onForkAtMessage ? (
               <>
                 <MessageAction tooltip={forkingMessageId === lastRealItem.message.id ? "Branching..." : "Branch in new chat"}>
@@ -2194,7 +2205,7 @@ export function shouldShowRunReconnecting(status: ThreadStatus, syncDegraded: bo
 }
 
 export function MessageList({ messages: transcript, messageIdReplacements, status, activityStatus, retryStatus, syncHealth, viewport, sessionErrorHandled = false, trailing, trailingWaitsForPerson = false, fallbackRunStartedAt = null, runningJobs, hideBackgroundAgentsBanner = false }: MessageListProps) {
-  const { workspaceId, sessionId, onStopSubagentSession, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName } = useMessageList()
+  const { workspaceId, sessionId, onStopSubagentSession, resolveReplyModelTitle, autoRoutes, resolveAutoRouteName, automationCards, automationPrompt } = useMessageList()
   const messages = React.useMemo(() => transcript.map(foldReadImages), [transcript])
   const workingModel = React.useMemo<WorkingModel | null>(() => {
     const lastUser = messages.findLastIndex((message) => message.role === "user")
@@ -2334,7 +2345,7 @@ export function MessageList({ messages: transcript, messageIdReplacements, statu
         const isLastStep =
           !visibleMessages[item.index + 1] || visibleMessages[item.index + 1].role !== item.message.role
 
-        return (
+        const standalone = (
           <StandaloneMessage
             key={item.message.id}
             message={item.message}
@@ -2343,6 +2354,11 @@ export function MessageList({ messages: transcript, messageIdReplacements, statu
             isLastStep={isLastStep}
           />
         )
+        return automationCards && automationPrompt?.messageId === item.message.id ? (
+          <automationCards.RunPrompt key={item.message.id} workspaceId={workspaceId} sessionId={sessionId} sessionTitle={automationPrompt.sessionTitle} message={item.message}>
+            {standalone}
+          </automationCards.RunPrompt>
+        ) : standalone
         }}
       >
         {!hideBackgroundAgentsBanner && !runActive && backgroundCount > 0 && <div data-background-agents className="mx-auto flex w-full max-w-3xl items-center gap-3 px-2 py-2 text-sm text-muted-foreground md:px-10">

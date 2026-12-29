@@ -1,3 +1,4 @@
+import { hideRawIds } from "@openwork/types/automation-run-text";
 import type { PersonalAgentDetail } from "@openwork/types/den/personal-agents";
 import { BookOpen, ChevronRight, Clock, Copy, Play, SlidersHorizontal, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
@@ -221,7 +222,7 @@ function AgentPanelBody({ runtime, agent, view, scope, compact, titlebar, onClos
               <span className="min-w-0">
                 <span className="block truncate text-[13px] font-medium text-foreground">{routine.name}</span>
                 <span className="block truncate text-xs text-muted-foreground">{scheduleInWords(routine.schedule)}</span>
-                {state && <span className="block truncate text-xs text-muted-foreground" data-agent-routine-state={routine.name}>{t("agents.memory_last_time", { state: Array.from(state).slice(0, 140).join("") })}</span>}
+                {state && <span className="block truncate text-xs text-muted-foreground" data-agent-routine-state={routine.name}>{t("agents.memory_last_time", { state: Array.from(hideRawIds(state)).slice(0, 140).join("") })}</span>}
               </span>
             </div>
             {isOwner && routine.latestRun && (

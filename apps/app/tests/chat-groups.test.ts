@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { WorkspaceSessionGroup } from "../src/app/types";
-import { chatGroupIndex, groupMembers, readChatGroups, saveGroup } from "../src/react-app/domains/session/sidebar/chat-groups";
+import { chatGroupIndex, groupMembers, readChatGroups, saveGroup, matchSections, saveSectionLinks } from "../src/react-app/domains/session/sidebar/chat-groups";
+import { projectList } from "../src/react-app/domains/session/sidebar/chat-projects";
 import { sessionSelectionKey } from "../src/react-app/domains/session/sidebar/session-selection-store";
 import { buildParentSideChatIndex } from "../src/react-app/domains/session/sidebar/parent-side-chats";
 
@@ -28,6 +29,105 @@ const states = {
   folder: { groups: [{ id: "one", label: "Bookings" }], assignments: { a: "one" } },
 };
 const links = [key("home", "a"), key("folder", "a"), key("home", "other"), key("home", "side")];
+
+test("the project list retains folder order, chat-only projects and distinct identities for identical names", () => {
+  const same = { ...inventory[1]!, workspace: { ...inventory[1]!.workspace, name: "Launch" } };
+  const more = { ...same, workspace: { ...same.workspace, id: "more", name: "More", path: "/more" } };
+  const data = [same, inventory[0]!, more];
+  const before = JSON.stringify({ data, states });
+  const { rows } = projectList(data, states, "home");
+  expect(rows.map(row => [row.workspace.id, row.group?.id, row.label])).toEqual([
+    ["folder", undefined, "Launch"], ["more", undefined, "More"], ["home", "one", "Launch"],
+  ]);
+  expect(new Set(rows.map(row => row.key)).size).toBe(3);
+  expect(rows.map(row => row.showChatsOnly)).toEqual([false, false, true]);
+  expect(projectList(data, states, undefined).rows.map(row => row.workspace.id)).toEqual(["folder", "more"]);
+  expect(JSON.stringify({ data, states })).toBe(before);
+});
+
+const south = { ...inventory[1]!, workspace: { ...inventory[1]!.workspace, id: "south", name: "South" } };
+const both = [...inventory, south];
+const sources = { ...states, south: {
+  groups: [{ id: "one", label: "  bOOKings " }, { id: "two", label: "Bookings 2027" }],
+  assignments: { a: "one" },
+} };
+
+test("one global section per trimmed, case-insensitive name keeps projects and original assignments separate", () => {
+  const before = JSON.stringify(sources);
+  const { groups, chats } = chatGroupIndex(both, sources, "home", []);
+  const sections = matchSections(groups);
+  expect(sections.map(section => section.label)).toEqual(["Bookings", "Bookings 2027"]);
+  expect(sections[0]!.sources.map(group => group.project?.name)).toEqual(["Events", "South"]);
+  expect(groupMembers(sections[0]!, chats).map(chat => [chat.workspaceId, chat.sessionId])).toEqual([
+    ["folder", "a"], ["south", "a"],
+  ]);
+  expect(groupMembers(sections[1]!, chats)).toEqual([]);
+  expect(JSON.stringify(sources)).toBe(before);
+});
+
+test("matching follows new assignments, renames, disconnects and reconnects without copying any chats", () => {
+  const changed = { ...sources, south: { ...sources.south, assignments: { a: "one", b: "one" } } };
+  const added = [...inventory, { ...south, sessions: [...south.sessions, { id: "b", title: "New deal" }] }];
+  const current = chatGroupIndex(added, changed, "home", []);
+  expect(groupMembers(matchSections(current.groups)[0]!, current.chats).map(chat => chat.sessionId)).toEqual(["a", "a", "b"]);
+  const renamed = chatGroupIndex(added, { ...changed, south: { ...changed.south, groups: [{ id: "one", label: "Deals" }] } }, "home", []);
+  expect(matchSections(renamed.groups).map(section => section.label)).toEqual(["Bookings", "Deals"]);
+  const offline = chatGroupIndex(inventory, sources, "home", []);
+  expect(groupMembers(matchSections(offline.groups)[0]!, offline.chats)).toHaveLength(1);
+  const back = chatGroupIndex(added, changed, "home", []);
+  expect(groupMembers(matchSections(back.groups)[0]!, back.chats)).toHaveLength(3);
+});
+
+test("links on matching groups and a same-name personal list deduplicate without rewriting the original lists", () => {
+  const [north, other] = chatGroupIndex(both, sources, "home", []).groups;
+  const old = [
+    { id: north!.id, label: "", links: [key("south", "a"), key("home", "a"), key("offline", "x")] },
+    { id: other!.id, label: "", links: [key("home", "a")] },
+    { id: "mine", label: "Bookings", links: [key("home", "a")] },
+  ];
+  const before = JSON.stringify(old);
+  const { groups, chats } = chatGroupIndex(both, sources, "home", old);
+  const section = matchSections(groups)[0]!;
+  expect(section.sources).toHaveLength(3);
+  expect(groupMembers(section, chats).map(chat => chat.key)).toEqual([key("folder", "a"), key("south", "a"), key("home", "a")]);
+  const extra = key("home", "other");
+  const saved = saveSectionLinks(old, section, [...section.links, extra]);
+  expect(saved.slice(0, 2)).toEqual(old.slice(0, 2));
+  expect(saved[2]).toEqual({ ...old[2], links: [key("home", "a"), extra] });
+  const unlinked = saveSectionLinks(old, section, section.links.filter(item => item !== key("home", "a")));
+  expect(unlinked.map(item => item.links)).toEqual([[key("south", "a"), key("offline", "x")], [], []]);
+  expect(JSON.stringify(old)).toBe(before);
+});
+
+test("adding a standalone chat to a shared section preserves it even when source projects disconnect", () => {
+  const { groups } = chatGroupIndex(both, sources, "home", []);
+  const saved = saveSectionLinks([], matchSections(groups)[0]!, [key("home", "other")]);
+  expect(saved).toHaveLength(1);
+  expect(saved[0]!.id.startsWith("folder:")).toBe(false);
+  const offline = chatGroupIndex([inventory[0]!], sources, "home", saved);
+  expect(groupMembers(offline.groups[0]!, offline.chats).map(chat => chat.title)).toEqual(["Lunch"]);
+  expect(matchSections(chatGroupIndex(both, sources, "home", saved).groups)).toHaveLength(2);
+});
+
+test("one project keeps its existing link record and a renamed section follows it", () => {
+  const first = matchSections(chatGroupIndex(inventory, states, "home", []).groups)[0]!;
+  const saved = saveSectionLinks([], first, [key("home", "other")]);
+  expect(saved).toEqual([{ id: first.sources[0]!.id, label: "", links: [key("home", "other")] }]);
+  const moved = { ...states, folder: { ...states.folder, groups: [{ id: "one", label: "Deals" }] } };
+  const index = chatGroupIndex(inventory, moved, "home", saved);
+  const renamed = matchSections(index.groups)[0]!;
+  expect(renamed.label).toBe("Deals");
+  expect(groupMembers(renamed, index.chats).map(chat => chat.title)).toEqual(["Plan the workshop", "Lunch"]);
+});
+
+test("editing a matched section preserves links added since opening the editor", () => {
+  const old = [{ id: "personal", label: "Bookings", links: [key("home", "a")] }];
+  const section = matchSections(chatGroupIndex(both, sources, "home", old).groups)[0]!;
+  const current = [{ ...old[0]!, links: [...old[0]!.links, key("offline", "new")] }];
+  const updated = saveSectionLinks(current, section, [key("home", "other")]);
+  expect(updated[0]?.links).toEqual([key("offline", "new"), key("home", "other")]);
+  expect(saveSectionLinks(current, section, section.links)).toBe(current);
+});
 
 test("cross-folder links don't move chats, turn projects into groups or promote side chats", () => {
   const sideChats = buildParentSideChatIndex(inventory, { groups: states });

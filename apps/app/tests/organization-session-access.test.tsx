@@ -7,7 +7,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 const ownsDom = typeof window === "undefined"
 if (ownsDom) GlobalRegistrator.register({ url: "https://app.example.test/settings/organization/org-settings" })
 const { createDenClient, readDenSettings, writeDenSettings } = await import("../src/app/lib/den")
-const { useAutomationSimpleReview } = await import("../src/react-app/domains/automations/automation-availability")
 const { DenAuthContext } = await import("../src/react-app/kernel/den-auth-context")
 const { useOrganizationSession, useOrgFeature } = await import("../src/react-app/domains/cloud/use-org-feature")
 const oldAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT")
@@ -267,12 +266,12 @@ test("Electron cancels outstanding uploads through the main transfer bridge", as
   }
 })
 
-test("the proposal reader shares verified settings and masks the cache when inactive", async () => {
+test("a feature reader shares verified settings and masks the cache when inactive", async () => {
   const transport = spyOn(globalThis, "fetch").mockImplementation(async () =>
-    Response.json({ ...projection(true), features: { organizationSetting: true, automationSimpleReview: true } }))
+    Response.json({ ...projection(true), features: { organizationSetting: true } }))
   let simple = false
   function Proposal({ active }: { active: boolean }) {
-    simple = useAutomationSimpleReview(active)
+    simple = useOrgFeature("organizationSetting", { active })
     current = useOrganizationSession()
     return null
   }

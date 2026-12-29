@@ -191,6 +191,7 @@ const workbotConnectionsSchema = z.object({
     name: z.string(),
     app: z.enum(["gmail", "googleCalendar", "slack", "microsoft", "other"]),
     ready: z.boolean(),
+    connectedAt: z.string().datetime().nullable().optional(),
     connectUrl: z.string().nullable(),
     nativeProviderKey: z.string().nullable().optional(),
     connectMode: z.enum(["inline", "external", "admin"]).optional(),
@@ -706,7 +707,7 @@ export function registerWorkbotRoutes<T extends { Variables: object }>(app: Hono
         if (fact.setupRequired === true && !inline) return []
         const ready = fact.connectedForMe && !fact.needsReconnect
         const connectMode: "admin" | "inline" | "external" = fact.setupRequired === true ? "admin" : inline ? "inline" : "external"
-        return [{ id: fact.id, name: fact.name, app, ready, connectUrl: ready ? null : openworkYourConnectionsUrl(fact.id), nativeProviderKey: fact.nativeProviderKey, connectMode }]
+        return [{ id: fact.id, name: fact.name, app, ready, connectedAt: fact.connectedAt, connectUrl: ready ? null : openworkYourConnectionsUrl(fact.id), nativeProviderKey: fact.nativeProviderKey, connectMode }]
       }).sort((a, b) => Number(a.app === "other") - Number(b.app === "other"))
       const connectors = facts.map((fact) => ({ id: fact.id, name: fact.name, site: connectorSite(fact.url) }))
       const apps = workbotApps(facts, { inline, canManage: permissions.has("connections.manage"), connectUrl: openworkYourConnectionsUrl })

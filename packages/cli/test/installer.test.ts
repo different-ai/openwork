@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { runInNewContext } from "node:vm"
-import { buildCliTarGz } from "../../../ee/apps/landing/lib/pack-cli.ts"
+import { buildCliTarGz } from "../scripts/pack-cli.ts"
 
 const route = readFileSync(new URL("../../../ee/apps/landing/app/cli/install.sh/route.ts", import.meta.url), "utf8")
 const match = route.match(/const installScript = (`[\s\S]*?`);/)

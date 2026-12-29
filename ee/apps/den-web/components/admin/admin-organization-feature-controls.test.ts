@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FEATURE_KEYS, FEATURES } from "@openwork/features";
-import { featureAuthors, filterFeatureKeys, NO_FEATURE_SETTINGS_FILTER } from "./admin-organization-feature-controls";
+import { FEATURE_KEYS, FEATURES, availableFeatureKeys, featureAvailableOn, mapFeatures, resolveFeature, type FeatureContext } from "@openwork/features";
+import { featureAuthors, filterFeatureKeys, NO_FEATURE_SETTINGS_FILTER, parseAdminOrganizationFeatures, visibleKeys } from "./admin-organization-feature-controls";
 
 /** The admin organization Features list can be narrowed to one author and to when a feature was added. */
 
@@ -40,4 +40,25 @@ test("author and date apply together", () => {
   const kept = filterFeatureKeys(FEATURE_KEYS, { author, added: "7" }, now);
   assert.ok(kept.includes(newest));
   assert.ok(kept.every((key) => FEATURES[key].author === author && ageInDays(key) < 7));
+});
+
+const listed = (context: FeatureContext) => visibleKeys(parseAdminOrganizationFeatures(mapFeatures((key) => resolveFeature(key, context)), {}));
+
+test("features finished on a deployment are not listed there", () => {
+  const cloud = listed({ deployment: "cloud", locks: {}, rollouts: {}, overrides: {} });
+  assert.deepEqual(cloud, availableFeatureKeys("cloud"));
+
+  const selfHosted = listed({ deployment: "self_hosted", locks: {}, rollouts: {}, overrides: {} });
+  assert.deepEqual(selfHosted, FEATURE_KEYS.filter((key) => featureAvailableOn(key, "self_hosted")));
+});
+
+test("killed, locked and overridden features stay listed", () => {
+  const [killed, locked, overridden] = availableFeatureKeys("cloud");
+  const cloud = listed({
+    deployment: "cloud",
+    locks: { [locked]: true },
+    rollouts: { [killed]: { enabled: true, killed: true } },
+    overrides: { [overridden]: true },
+  });
+  for (const key of [killed, locked, overridden]) assert.ok(cloud.includes(key), key);
 });

@@ -65,3 +65,10 @@ test("sign-in and unknown browser history cannot lead back into an earlier accou
   const unknown = recordView(trail, { ...second, key: "external" }, "POP");
   expect(unknown.visits).toHaveLength(1);
 });
+
+test("an address edited in place settles on the new page instead of updating forever", () => {
+  const first = recordView({ visits: [], index: -1 }, { key: "default", pathname: "/session/a" }, "POP");
+  const second = recordView(first, { key: "default", pathname: "/session/b" }, "POP");
+  expect(second.visits).toEqual([{ key: "default", pathname: "/session/b" }]);
+  expect(recordView(second, { key: "default", pathname: "/session/b" }, "POP")).toBe(second);
+});

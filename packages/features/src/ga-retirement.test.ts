@@ -58,6 +58,7 @@ const graduated = [
   "onboardingEmails", "poppyDiscovery", "toolPermissions", "usageAlertEmails",
   "adminComputerSetup", "agentSlackDm", "browserToolApprovals", "clientAccessControls",
   "computerGrants", "durableDesktopAnalytics", "toolActivityHistory",
+  "gatewayIpNotifications", "unifiedFileActions",
 ]
 
 test("completed rollouts are retired rather than permanently enabled flags", () => {

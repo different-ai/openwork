@@ -1,6 +1,8 @@
 import {
   auth,
   Client,
+  IssuerMismatchError,
+  SdkHttpError,
   StreamableHTTPClientTransport,
   UnauthorizedError,
 } from "@modelcontextprotocol/client"
@@ -27,12 +29,12 @@ import type {
   EnterpriseMcpRequestPhase,
   EnterpriseMcpReadResourceInput,
 } from "./contracts.js"
-import { EnterpriseMcpClientError, EnterpriseMcpLifecycleDeadlineError, EnterpriseMcpToolResultError } from "./errors.js"
+import { EnterpriseMcpClientError, EnterpriseMcpLifecycleDeadlineError, EnterpriseMcpOAuthContractError, EnterpriseMcpToolResultError } from "./errors.js"
 import { ENTERPRISE_MCP_REQUESTED_SCOPES_LIMIT } from "./contracts.js"
-import { EnterpriseMcpOAuthProvider } from "./oauth-provider.js"
+import { EnterpriseMcpOAuthProvider, type OAuthFlowContext } from "./oauth-provider.js"
 import { createOAuthLoginDiscoveryFetch } from "./oauth-login-discovery.js"
-import { manualOAuthEndpointsSchema } from "./manual-oauth.js"
-import { createEnterpriseMcpRequestObserver, type EnterpriseMcpRequestObserver } from "./request-observer.js"
+import { manualOAuthEndpointsSchema, oauthIssuerMismatchMessage } from "./manual-oauth.js"
+import { classifyEnterpriseMcpRequest, createEnterpriseMcpRequestObserver, type EnterpriseMcpRequestObserver } from "./request-observer.js"
 import { createEnterpriseMcpTokenResponseCompat } from "./token-response-compat.js"
 import { collectEnterpriseMcpTools } from "./tool-catalog.js"
 import {
@@ -242,7 +244,7 @@ export function createEnterpriseMcpClient(options: EnterpriseMcpClientOptions): 
   function createSession(input: {
     connection: EnterpriseMcpConnection
     redirectUri: string
-    flow: { kind: "connect"; authorizationId?: string } | { kind: "callback"; authorizationId: string } | { kind: "runtime" }
+    flow: OAuthFlowContext
     operationPhase: EnterpriseMcpOperationPhase
   }): Session {
     const serverUrl = validateConnection(input.connection)
@@ -313,11 +315,29 @@ export function createEnterpriseMcpClient(options: EnterpriseMcpClientOptions): 
           oauthConfiguration,
         })
       : undefined
+    let forbiddenRefresh: "available" | "retrying" | "unavailable" = "available"
+    const runtimeFetch: EnterpriseMcpFetch = async (url, init) => {
+      if (String(url) !== serverUrl.href || init?.method === "DELETE"
+        || !isMcpResourceRequest(classifyEnterpriseMcpRequest(serverUrl, init))) return observer.fetch(url, init)
+      const refreshable = forbiddenRefresh === "available"
+        && oauthProvider?.canRefreshRejectedToken(new Headers(init?.headers).get("authorization"))
+      const response = await observer.fetch(url, init)
+      if (response.ok || response.status === 401 || forbiddenRefresh === "retrying") {
+        if (response.ok && forbiddenRefresh === "retrying") observer.restoreRequestFailure(null)
+        forbiddenRefresh = "unavailable"
+      } else if (response.status === 403 && forbiddenRefresh === "available" && refreshable
+        && !observer.lastRequestFailure()?.insufficientScope) {
+        forbiddenRefresh = "retrying"
+        return new Response(response.body, { status: 401, headers: response.headers })
+      }
+      return response
+    }
+    const transportFetch = input.flow.kind === "runtime" && oauthProvider ? runtimeFetch : observer.fetch
     const transport = new StreamableHTTPClientTransport(serverUrl, {
       authProvider: input.flow.kind === "callback" && oauthProvider
         ? { token: async () => (await oauthProvider.tokens())?.access_token }
         : oauthProvider,
-      fetch: oauthProvider ? oauthProvider.exclusiveRefreshFetch(observer.fetch) : observer.fetch,
+      fetch: oauthProvider ? oauthProvider.exclusiveRefreshFetch(transportFetch) : transportFetch,
       requestInit: requestInit(input.connection.authorization),
       onInsufficientScope: input.flow.kind === "connect" ? "reauthorize" : "throw",
     })
@@ -376,7 +396,7 @@ export function createEnterpriseMcpClient(options: EnterpriseMcpClientOptions): 
   async function runOperation<T>(input: {
     connection: EnterpriseMcpConnection
     redirectUri: string
-    flow: { kind: "connect"; authorizationId?: string } | { kind: "callback"; authorizationId: string } | { kind: "runtime" }
+    flow: OAuthFlowContext
     operationPhase: EnterpriseMcpOperationPhase
     operation: (session: Session) => Promise<T>
   }): Promise<T> {
@@ -425,6 +445,8 @@ export function createEnterpriseMcpClient(options: EnterpriseMcpClientOptions): 
         requestPhase: wrapped.requestPhase,
         outcome: "failed",
         durationMs: clock.now() - startedAt,
+        ...(input.flow.kind === "connect" && input.flow.reauthorize
+          && error instanceof SdkHttpError && error.data.status === 403 ? { httpStatus: 403 } : {}),
       })
       throw wrapped
     } finally {
@@ -494,30 +516,55 @@ export function createEnterpriseMcpClient(options: EnterpriseMcpClientOptions): 
       return runOperation({
         connection: input.connection,
         redirectUri: input.redirectUri,
-        flow: { kind: "connect", authorizationId },
+        flow: { kind: "connect", authorizationId, reauthorize: input.reauthorize },
         operationPhase: "connection-handshake",
         operation: async (session) => {
+          let forbidden: {
+            error: SdkHttpError
+            failure: NonNullable<ReturnType<EnterpriseMcpRequestObserver["lastRequestFailure"]>>
+          } | undefined
           try {
             const hadOAuthCredential = session.oauthProvider
               ? Boolean(await session.oauthProvider.tokens())
               : false
-            await connectWithProtocolNegotiation({
-              session,
-              connectionId: input.connection.id,
-              operationPhase: "connection-handshake",
-            })
-            if (session.client.getServerCapabilities()?.tools) {
-              await session.client.listTools(undefined, session.requestOptions)
+            try {
+              await connectWithProtocolNegotiation({
+                session,
+                connectionId: input.connection.id,
+                operationPhase: "connection-handshake",
+              })
+              if (session.client.getServerCapabilities()?.tools) {
+                await session.client.listTools(undefined, session.requestOptions)
+              }
+            } catch (error) {
+              const failure = session.observer.lastRequestFailure()
+              if (!input.reauthorize || !session.oauthProvider || session.oauthProvider.authorizeUrl
+                || !(error instanceof SdkHttpError) || error.data.status !== 403
+                || failure?.httpStatus !== 403 || !isMcpResourceRequest(failure.requestPhase)) throw error
+              session.oauthProvider.requireAuthorizationMetadata = true
+              forbidden = { error, failure }
             }
             if (session.oauthProvider && !hadOAuthCredential) {
+              const challenge = forbidden?.failure.oauthChallenge
               const authResult = await auth(session.oauthProvider, {
                 serverUrl: session.serverUrl,
+                resourceMetadataUrl: challenge?.resourceMetadataUrl,
+                scope: challenge?.scope,
                 fetchFn: session.observer.fetch,
+              }).catch((error: unknown) => {
+                if (!forbidden) throw error
+                if (error instanceof IssuerMismatchError) {
+                  throw new EnterpriseMcpOAuthContractError("MCP_OAUTH_ISSUER_MISMATCH", oauthIssuerMismatchMessage(error.expected, error.received))
+                }
+                if (error instanceof EnterpriseMcpOAuthContractError
+                  && (error.code === "MCP_OAUTH_ISSUER_MISMATCH" || error.code === "MCP_OAUTH_CONFIGURATION_REQUIRED"
+                    || error.code === "MCP_OAUTH_CONFIGURATION_CHANGED")) throw error
+                throw forbidden.error
               })
               const authorizeUrl = session.oauthProvider.authorizeUrl
               if (authResult === "REDIRECT") {
                 if (!authorizeUrl) {
-                  throw new Error("The OAuth provider requested authorization without an authorization URL.")
+                  throw forbidden?.error ?? new Error("The OAuth provider requested authorization without an authorization URL.")
                 }
                 try {
                   await closeSession(session)
@@ -526,6 +573,7 @@ export function createEnterpriseMcpClient(options: EnterpriseMcpClientOptions): 
                 return { status: "needs_auth", authorizeUrl }
               }
             }
+            if (forbidden) throw forbidden.error
             try {
               await closeSession(session)
             } catch (error) {
@@ -537,6 +585,7 @@ export function createEnterpriseMcpClient(options: EnterpriseMcpClientOptions): 
             }
             return { status: "connected" }
           } catch (error) {
+            if (forbidden && error === forbidden.error) session.observer.restoreRequestFailure(forbidden.failure)
             const authorizeUrl = session.oauthProvider?.authorizeUrl ?? null
             if (error instanceof UnauthorizedError && authorizeUrl) {
               try {

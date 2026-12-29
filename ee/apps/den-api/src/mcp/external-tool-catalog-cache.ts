@@ -1,4 +1,4 @@
-import type { listExternalMcpTools } from "../capability-sources/external-mcp-client-runtime.js"
+import type { listExternalMcpTools } from "../capability-sources/enterprise-mcp-client-adapter.js"
 import { TOOL_CACHE_PAYLOAD_BUDGET_BYTES, toolCacheUsage, toolCatalogPayloadBytes, type ToolCacheCounters } from "./tool-cache-budget.js"
 
 type ExternalMcpTools = Awaited<ReturnType<typeof listExternalMcpTools>>

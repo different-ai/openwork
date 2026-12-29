@@ -22,9 +22,9 @@ import {
   type ExternalMcpLifecycleDeadline,
   type ExternalMcpMemberContext,
   type ExternalMcpConnectResult,
-} from "./external-mcp-client.js"
+} from "./external-mcp-lifecycle.js"
 import { DenEnterpriseMcpOAuthPersistence } from "./enterprise-mcp-oauth-persistence.js"
-import { externalMcpClientMetadataUrl } from "./external-mcp-oauth-contract.js"
+import { externalMcpClientMetadataUrl, externalMcpCompatibleCallbackUrl } from "./external-mcp-oauth-contract.js"
 import {
   ExternalMcpDiagnosticError,
   ExternalMcpDiagnosticTracker,
@@ -92,6 +92,15 @@ function toEnterpriseConnection(
   }
 }
 
+function runtimeRedirectUri(connection: ExternalMcpConnectionRow, redirectUri: string): string {
+  if (connection.authType !== "oauth") return redirectUri
+  return externalMcpCompatibleCallbackUrl({
+    connectionId: connection.id,
+    callbackMode: connection.oauthConfiguration?.callbackMode ?? "legacy-v1",
+    createdAt: connection.createdAt,
+  })
+}
+
 const guardedFetch = env.allowPrivateMcpUrls ? createRealmSafeFetch() : createGuardedFetch()
 
 function diagnosticPhase(event: EnterpriseMcpDiagnosticEvent): ExternalMcpDiagnosticPhase {
@@ -122,6 +131,10 @@ function diagnosticSink(tracker: ExternalMcpDiagnosticTracker) {
       return
     }
     if (event.outcome === "failed") {
+      if (event.httpStatus !== undefined) {
+        if (tracker.activePhase !== phase) tracker.begin(phase)
+        tracker.recordHttpStatus(event.httpStatus)
+      }
       return
     }
     if (event.kind === "operation" && (
@@ -301,6 +314,7 @@ export async function connectExternalMcp(
   signedState?: string,
   member?: ExternalMcpMemberContext,
   diagnosticReferenceId?: string,
+  options?: { reauthorize?: boolean },
 ): Promise<ExternalMcpConnectResult> {
   return runEnterpriseMcpOperation({
     connection,
@@ -310,6 +324,7 @@ export async function connectExternalMcp(
       connection,
       redirectUri,
       authorizationId: signedState,
+      reauthorize: options?.reauthorize,
     }),
   })
 }
@@ -364,6 +379,7 @@ export async function listExternalMcpTools(
   lifecycleDeadline?: ExternalMcpLifecycleDeadline,
   operationTimeoutMs?: number,
 ) {
+  const callbackUrl = runtimeRedirectUri(connection, redirectUri)
   return runEnterpriseMcpOperation({
     connection,
     member,
@@ -372,7 +388,7 @@ export async function listExternalMcpTools(
     operationTimeoutMs,
     operation: (client, connection) => client.listTools({
       connection,
-      redirectUri,
+      redirectUri: callbackUrl,
     }),
   })
 }
@@ -400,7 +416,7 @@ function runExternalMcpToolCall(
     toolCallInspector,
     operation: (client, connection) => client.callTool({
       connection,
-      redirectUri: input.redirectUri,
+      redirectUri: runtimeRedirectUri(input.connection, input.redirectUri),
       toolName: input.toolName,
       arguments: input.args,
     }),
@@ -431,7 +447,7 @@ export function callListedExternalMcpTool(input: ExternalMcpToolCallInput & {
     operationTimeoutMs: EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS,
     operation: (client, connection) => client.callListedTool({
       connection,
-      redirectUri: input.redirectUri,
+      redirectUri: runtimeRedirectUri(input.connection, input.redirectUri),
       toolName: input.toolName,
       arguments: input.args,
       beforeCall: async (tools) => {
@@ -451,7 +467,7 @@ export function callExternalMcpToolRaw(input: ExternalMcpToolCallInput) {
     operationTimeoutMs: EXTERNAL_MCP_TOOL_CALL_TIMEOUT_MS,
     operation: (client, connection) => client.callToolRaw({
       connection,
-      redirectUri: input.redirectUri,
+      redirectUri: runtimeRedirectUri(input.connection, input.redirectUri),
       toolName: input.toolName,
       arguments: input.args,
     }),
@@ -474,7 +490,7 @@ export function describeExternalMcpServer(input: ExternalMcpResourceInput) {
     lifecycleDeadline: input.lifecycleDeadline,
     operation: (client, connection) => client.describeServer({
       connection,
-      redirectUri: input.redirectUri,
+      redirectUri: runtimeRedirectUri(input.connection, input.redirectUri),
     }),
   })
 }
@@ -487,7 +503,7 @@ export function listExternalMcpResources(input: ExternalMcpResourceInput) {
     lifecycleDeadline: input.lifecycleDeadline,
     operation: (client, connection) => client.listResources({
       connection,
-      redirectUri: input.redirectUri,
+      redirectUri: runtimeRedirectUri(input.connection, input.redirectUri),
     }),
   })
 }
@@ -500,7 +516,7 @@ export function listExternalMcpResourceTemplates(input: ExternalMcpResourceInput
     lifecycleDeadline: input.lifecycleDeadline,
     operation: (client, connection) => client.listResourceTemplates({
       connection,
-      redirectUri: input.redirectUri,
+      redirectUri: runtimeRedirectUri(input.connection, input.redirectUri),
     }),
   })
 }
@@ -513,7 +529,7 @@ export function readExternalMcpResource(input: ExternalMcpResourceInput & { uri:
     lifecycleDeadline: input.lifecycleDeadline,
     operation: (client, connection) => client.readResource({
       connection,
-      redirectUri: input.redirectUri,
+      redirectUri: runtimeRedirectUri(input.connection, input.redirectUri),
       uri: input.uri,
     }),
   })
@@ -530,6 +546,6 @@ export function requestExternalMcpEvents(input: ExternalMcpResourceInput & {
   return runEnterpriseMcpOperation({
     ...input,
     webhookEvents: true,
-    operation: (client, connection) => client.requestEvents({ connection, redirectUri: input.redirectUri, method: input.method, params: input.params }),
+    operation: (client, connection) => client.requestEvents({ connection, redirectUri: runtimeRedirectUri(input.connection, input.redirectUri), method: input.method, params: input.params }),
   })
 }

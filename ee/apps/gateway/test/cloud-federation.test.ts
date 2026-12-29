@@ -58,7 +58,7 @@ test("changing or removing email cannot reuse an attributed AWS session", async 
       if (input.ExternalId !== externalId) throw Object.assign(new Error("Denied"), { name: "AccessDenied" })
       names.push(input.RoleSessionName)
       assert.equal(input.SourceIdentity, orgMembershipId)
-      assert.deepEqual(input.Tags, [{ Key: "OpenWorkMember", Value: orgMembershipId }])
+      assert.deepEqual(input.Tags, [{ Key: "OpenWorkMember", Value: orgMembershipId }, { Key: "OpenWorkOrganization", Value: organizationId }])
       return { Credentials: credentials, $metadata: {} }
     }, email),
   }, async () => address)
@@ -107,7 +107,7 @@ test("Bedrock assumes the role with the provider's external ID and binds the mem
     assert.equal(input.RoleArn, roleArn)
     assert.equal(input.RoleSessionName, orgMembershipId)
     assert.equal(input.SourceIdentity, orgMembershipId)
-    assert.deepEqual(input.Tags, [{ Key: "OpenWorkMember", Value: orgMembershipId }])
+    assert.deepEqual(input.Tags, [{ Key: "OpenWorkMember", Value: orgMembershipId }, { Key: "OpenWorkOrganization", Value: organizationId }])
     return { Credentials: credentials, $metadata: {} }
   })
   assert.equal(calls.length, 3)
