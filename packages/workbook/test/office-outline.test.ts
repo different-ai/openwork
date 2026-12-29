@@ -57,3 +57,23 @@ test("the outline inherits the zip limits and rejects unreadable packages", asyn
   const wrongPart = await archive({ "word/document.xml": "<html/>" });
   await assert.rejects(extractOfficeText("docx", wrongPart, { format: "outline" }));
 });
+
+test("the text of a Word file keeps words that Word split over several runs", async () => {
+  const file = await archive({ "word/document.xml": document([
+    `<w:p><w:r><w:t>Total due: $12,</w:t></w:r><w:proofErr w:type="spellStart"/><w:r><w:rPr><w:b/></w:rPr><w:t>500</w:t></w:r></w:p>`,
+    `<w:p><w:r><w:t>Client</w:t></w:r><w:r><w:tab/><w:t>Acme</w:t><w:br/><w:t>Robotics</w:t></w:r></w:p>`,
+  ].join("")) });
+  assert.equal(await extractOfficeText("docx", file), "[word/document.xml]\nTotal due: $12,500 Client Acme Robotics");
+});
+
+test("the text of a Word file leaves out words removed with tracked changes", async () => {
+  const file = await archive({ "word/document.xml": document(
+    `<w:p><w:r><w:t xml:space="preserve">Payment within </w:t></w:r><w:del w:id="1"><w:r><w:delText>30</w:delText></w:r></w:del><w:ins w:id="2"><w:r><w:t>45</w:t></w:r></w:ins><w:r><w:t xml:space="preserve"> days</w:t></w:r></w:p>`,
+  ) });
+  assert.equal(await extractOfficeText("docx", file), "[word/document.xml]\nPayment within 45 days");
+});
+
+test("the text of a PowerPoint file keeps words that were split over several runs", async () => {
+  const deck = await archive({ "ppt/slides/slide1.xml": slide(`<p:sp><p:txBody><a:p><a:r><a:t>Q3 rev</a:t></a:r><a:r><a:rPr b="1"/><a:t>enue</a:t></a:r></a:p><a:p><a:r><a:t>Up 20%</a:t></a:r></a:p></p:txBody></p:sp>`) });
+  assert.equal(await extractOfficeText("pptx", deck), "[ppt/slides/slide1.xml]\nQ3 revenue Up 20%");
+});
