@@ -14,7 +14,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 
-import { actionId, placementId } from "./manifest-ui";
+import { actionId, placementId, placementsFor } from "./manifest-ui";
 import { performAction } from "./actions";
 import { moduleInstance, useModules } from "./runtime";
 
@@ -184,7 +184,7 @@ function ModuleButton(props: ModuleButtonProps) {
           await send(value);
         } : undefined,
         run: (moduleId, actionId, value) => latest.current.run(moduleId, actionId, value),
-        setLayout: (layout) => latest.current.setLayout(layout),
+        setLayout: (layout, moduleId) => latest.current.setLayout(layout, moduleId),
         confirm: (message) => new Promise<boolean>((resolve) => {
           if (!current()) { resolve(false); return; }
           const request = { message, resolve };
@@ -310,19 +310,15 @@ export function ModuleSlot({ target, active, children, ...props }: ModuleControl
   const before: ReactNode[] = [];
   const after: ReactNode[] = [];
   let replacement: ReactNode;
-  for (const module of modules) {
-    for (const [index, item] of (module.placements ?? []).entries()) {
-      if (item.target !== target) continue;
-      const action = module.actions.find(entry => entry.id === item.action);
-      if (!action) continue;
-      const button = <span key={JSON.stringify([moduleInstance(runtime, module.id), props.scope, module.id, index])} data-composer-module-controls className="contents">
-        <ModuleButton {...props} publicId={placementId(module, index)} module={module} action={action} run={run} setLayout={setLayout}
-          slot={props.surface === "composer" ? "toolbar" : props.surface} />
-      </span>;
-      if (item.position === "before") before.push(button);
-      else if (item.position === "after") after.push(button);
-      else replacement ??= button;
-    }
+  for (const { module, index, position, action, visible } of placementsFor(target, modules, runtime)) {
+    if (!visible) continue;
+    const button = <span key={JSON.stringify([moduleInstance(runtime, module.id), props.scope, module.id, index])} data-composer-module-controls className="contents">
+      <ModuleButton {...props} publicId={placementId(module, index)} module={module} action={action} run={run} setLayout={setLayout}
+        slot={props.surface === "composer" ? "toolbar" : props.surface} />
+    </span>;
+    if (position === "before") before.push(button);
+    else if (position === "after") after.push(button);
+    else replacement = button;
   }
   if (!before.length && !after.length && !replacement) return children;
   return <>{before}{replacement ?? children}{after}</>;

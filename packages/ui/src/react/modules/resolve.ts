@@ -1,3 +1,4 @@
+import { resolveExclusive } from "./decisions"
 import { entryName, normalizeFeature } from "./exports"
 import type { ClientApp, Decisions, Page, SidebarItem, ViewState, VoiceChange } from "./contract"
 
@@ -177,12 +178,10 @@ export function compose(app: ClientApp, input: ViewState, changes: Partial<Decis
       const key = target.id + "." + prop
       const options = offers.get(key)
       if (!options) continue
-      const active = options.filter(item => item.visible)
-      const requested = changes.choose?.[key]
-      const chosen = requested ? active.find(item => item.owner === requested) : active.length === 1 ? active[0] : undefined
+      const { chosen, conflict } = resolveExclusive(options.filter(item => item.visible), changes.choose?.[key])
       choices.push({
         target: key, candidates: options.map(({ owner, visible, value }) => ({ owner, visible, value: describe(value) })),
-        selected: chosen?.owner ?? native, conflict: active.length > 1 && !chosen && requested !== native,
+        selected: chosen?.owner ?? native, conflict,
       })
       if (!chosen) continue
       target.displaced[prop] = target.props[prop]

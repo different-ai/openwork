@@ -52,9 +52,9 @@ const test = spec.world(async (seed) => {
         id: "meeting-notes",
         name: moduleName,
         version: "1.0.0",
-        permissions: ["composer.insert"],
+        permissions: ["composer.insert", "composer.style"],
         reason,
-        surfaces: { composer: { buttons: ["summary-starter"] } },
+        surfaces: { composer: { buttons: ["summary-starter"], placeholder: "Write meeting notes" } },
         actions: [{ id: "summary-starter", title: actionTitle, kind: "insert", text: snippet }],
       },
     }),
@@ -63,6 +63,18 @@ const test = spec.world(async (seed) => {
   return {
     app, home: `${app.webUrl}/workspace/${encodeURIComponent(workspace.workspaceId)}/session`,
     installed: async () => (await seed.api(den.admin, "/v1/org/modules")).body,
+    async addPrompt() {
+      const result = await seed.api(den.admin, "/v1/org/modules", {
+        method: "PUT", body: JSON.stringify({
+          expectedRevision: 1, moduleId: "outline",
+          manifest: {
+            id: "outline", name: "Outline", version: "1", reason: "Use an outline prompt.",
+            permissions: ["composer.style"], actions: [], surfaces: { composer: { placeholder: "Write an outline" } },
+          },
+        }),
+      });
+      if (!result.response.ok) throw new Error(`Publish outline: HTTP ${result.response.status}`);
+    },
     async disable() {
       const change = await seed.api(den.admin, "/v1/admin/features/openworkModules", {
         method: "PUT", body: JSON.stringify({ enabled: false }),
@@ -253,9 +265,35 @@ test("a member can allow a module and insert a starter without sending the draft
     await user.see({ role: "button", label: "Open Release notes" }, ready);
     await user.screenshot();
   });
-  await step("disabling modules withdraws the installed controls and commands in an open window", async () => {
+  await step("before: one approved module supplies the composer prompt", async () => {
     await user.navigate(world.home);
     await user.see(action, ready);
+    await user.click("composer");
+    await user.press("Meta+A");
+    await user.press("Backspace");
+    await user.see({ text: "Write meeting notes" }, ready);
+    expect((await probe.composer()).draftText).toBe("");
+    expect((await probe.dom('[data-composer-editor][aria-placeholder="Write meeting notes"]')).elements).toHaveLength(1);
+    await user.screenshot();
+  });
+  await step("after: two approved prompts restore the native prompt and keep the starter", async () => {
+    await world.addPrompt();
+    await user.see({ text: moduleName }, ready);
+    await user.click(approval);
+    await user.see({ text: "Outline" }, ready);
+    await user.click(approval);
+    await user.see(action, ready);
+    await user.notSee(approval);
+    await user.see({ text: "Describe your task..." }, ready);
+    expect((await probe.dom('[data-composer-editor][aria-placeholder="Describe your task..."]')).elements).toHaveLength(1);
+    expect(await agent.run("modules.ui.inspect", { path: "composer" })).toMatchObject({
+      registryChoices: expect.arrayContaining([expect.objectContaining({
+        target: "composer.placeholder", candidates: ["registry/meeting-notes", "registry/outline"], selected: "openwork", conflict: true,
+      })]),
+    });
+    await user.screenshot();
+  });
+  await step("disabling modules withdraws the installed controls and commands in an open window", async () => {
     await world.disable();
     await probe.eventually(() => probe.dom("[data-module-action]"), {
       within: 30_000, until: value => value.elements.length === 0, label: "registry revalidation removes the installed controls",

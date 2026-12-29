@@ -2,6 +2,7 @@ import { useSourceUI } from "@/react-app/kernel/modules/composition";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { moduleInstance, useModules } from "@/react-app/kernel/modules/runtime";
+import { speechProvider } from "@/react-app/kernel/modules/manifest-ui";
 import { moduleRecognizer } from "@/react-app/kernel/modules/speech";
 import type { BrowserSpeechRecognition } from "@openwork/ui/react";
 import { desktopBridge, type SpeechDictationEvent } from "@/app/lib/desktop";
@@ -23,7 +24,7 @@ export function useDesktopSpeechDictation(): {
   const reviewed = useMemo(() => selected ? moduleRecognizer("reviewed", undefined,
     () => (_name, signal, audio) => selected.transcribe(signal, audio)) : undefined, [selected?.key]);
   const runtime = useModules();
-  const provider = runtime.modules.find(item => item.speech && item.permissions.includes("speech.local"));
+  const provider = speechProvider(runtime.modules, runtime);
   const binding = provider?.speech?.binding;
   const correction = provider?.permissions.includes("speech.correct") ? provider.speech?.correction : undefined;
   const providerKey = provider && JSON.stringify([provider.id, provider.version, binding, correction, runtime.grant, moduleInstance(runtime, provider.id)]);

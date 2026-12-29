@@ -70,9 +70,15 @@ const module = defineModule({
 )
 ```
 
-`ui.composer.modify` adjusts the native placeholder or tone. `ui.composer.append` takes one or more action IDs. `select(target).before`, `.after` and `.replace` each take an action ID. Multiple modules can contribute adjacent buttons. For a replacement the first approved contribution wins. Use `.modify` to keep the native control and change a supported property. One module cannot both modify and replace the same control.
+`ui.composer.modify` adjusts the native placeholder or tone. `ui.composer.append` takes one or more action IDs. `select(target).before`, `.after` and `.replace` each take an action ID. Multiple modules can contribute adjacent buttons in their existing order. Use `.modify` to keep the native control and change a supported property. One module cannot both modify and replace the same control.
 
 Call `ui.library.append` once per section (up to eight), or set `surfaces.library` to a section or array of sections. Each composer has its own editable draft. Enter or Send invokes the first listed `local` or `run` action with `input: "draft"`. Set `submit` to another draft button's ID to choose it explicitly. An action that sends a chat message belongs in the chat composer.
+
+### Upgrading modules that share a control
+
+Older versions used the first approved module for each exclusive setting. OpenWork now applies a setting when exactly one approved module offers it. When several compete, the built-in control stays available and no module runs the conflicting action. This applies to composer settings, views, selection rewrites, local dictation providers, Artifacts presentation and search, and each replacement slot. Other buttons and Library sections stay in place.
+
+Run `openwork inspect ui --path composer` or `openwork inspect ui --path artifacts` to check `registryChoices`. Each entry lists the candidates, the selected owner and whether there is a conflict. To keep a particular customization, leave that setting in one module. OpenWork does not convert the old list order into a saved preference. The newest accepted local preview for that setting still takes priority in its window. Discarding it restores the previous preview or the installed result. The separate `choices` list contains the typed properties that support saved owner decisions.
 
 ## Preview from an agent
 

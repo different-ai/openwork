@@ -19,7 +19,7 @@ function setup(action: ModuleAction, permissions: ModuleView["permissions"] = []
     insert: mock((_text: string) => {}),
     send: mock(async (_text: string) => {}),
     run: mock(async (_module: string, _action: string, _text?: string) => "Module result"),
-    setLayout: mock((_layout: "grid" | "list") => {}),
+    setLayout: mock((_layout: "grid" | "list", _moduleId: string) => {}),
     confirm: mock(async (_message: string) => true),
     current: () => current,
   };
@@ -147,10 +147,10 @@ test("sending a draft requires both permissions and sends only the draft shown f
   expect(host.send.mock.calls).toEqual([[host.draft]]);
 });
 
-test("changes an allowed layout without confirmation", async () => {
+test("changes an allowed layout for the invoking module without confirmation", async () => {
   const { module, host } = setup(layout, ["artifacts.style"]);
   await performAction(module, layout, host);
-  expect(host.setLayout.mock.calls).toEqual([["list"]]);
+  expect(host.setLayout.mock.calls).toEqual([["list", module.id]]);
   expect(host.confirm).not.toHaveBeenCalled();
 });
 
