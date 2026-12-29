@@ -16,6 +16,7 @@ on:
       - packages/sandbox/**
       - packages/sandbox-microsandbox/**
       - packages/features/src/flags/windows-local-sandbox.ts
+      - scripts/support/enable-openwork-sandbox.ps1
       - package.json
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
@@ -44,3 +45,9 @@ jobs:
       - name: Check the local provider contract
         working-directory: packages/sandbox-microsandbox
         run: node --conditions=development --import tsx --test src/provider.test.ts
+      - name: Check that the IT setup script reports without changing the computer
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/support/enable-openwork-sandbox.ps1 -CheckOnly | Tee-Object -Variable report
+          if (-not ($report -match '^(READY|RESTART|NEEDS ATTENTION): ')) { exit 1 }
+          exit 0

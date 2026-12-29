@@ -35,6 +35,7 @@ export const providerBackgroundSteps = ["catalog.refresh"]
 export const providerUncoveredRoutes = [
   "DELETE /v1/inference-providers/:inferenceProviderId/oauth",
   "POST /v1/inference-providers/migrate-from-llm-provider",
+  "POST /v1/inference-providers/aws-external-id",
   "POST /v1/inference-providers/test-connection",
   "POST /v1/inference-providers/litellm",
   "POST /v1/inference-providers/:inferenceProviderId/litellm/sync",

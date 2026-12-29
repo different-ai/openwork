@@ -7,7 +7,7 @@ import { createRoot } from "react-dom/client";
 import { focusManager, notifyManager, onlineManager, QueryClientProvider, skipToken, useQuery } from "@tanstack/react-query";
 import type { UIMessage } from "ai";
 import type { OpenworkSessionHistory } from "../src/app/lib/openwork-server";
-import { latestConfirmsFullHistory, openingHistoryWindow, openingSessionHistoryOptions, prefetchOpeningSessionHistory, sessionHistoryIdentity, useSessionHistoryRuntimeOwners, SessionHistoryBoundary, SessionHistoryStatus, useOpeningSessionHistory, useSessionPrefetchIntent, type OpeningHistoryWindow } from "../src/react-app/domains/session/surface/session-history";
+import { latestConfirmsFullHistory, openingHistoryWindow, openingSessionHistoryOptions, prefetchOpeningSessionHistory, sessionHistoryIdentity, useSessionHistoryRuntimeOwners, SessionHistoryBoundary, SessionHistoryStatus, useOpeningSessionHistory, useSessionPrefetchIntent, warmOpeningSessionHistories, type OpeningHistoryWindow } from "../src/react-app/domains/session/surface/session-history";
 import { resolveWorkspaceEndpoint } from "../src/app/lib/workspace-endpoint";
 import { flushSessionScrollState, readPersistedSessionScrollState, sessionScrollKey, useSessionScrollStore } from "../src/react-app/domains/session/surface/scroll-store";
 import { getReactQueryClient } from "../src/react-app/infra/query-client";
@@ -319,8 +319,8 @@ describe("recent thread viewport", () => {
       const view = fixture();
       const initial = page(["cached"], null, "older");
       if (reason === "archived") initial.session.time.archived = 1;
-      if (reason === "size") initial.messages[0].parts[0] = { ...initial.messages[0].parts[0], type: "text", text: "x".repeat(600_000) };
-      await leave(view, initial, reason === "expiry" ? 15_001 : 2_001);
+      if (reason === "size") initial.messages[0].parts[0] = { ...initial.messages[0].parts[0], type: "text", text: "x".repeat(33 * 1024 * 1024) };
+      await leave(view, initial, reason === "expiry" ? 30 * 60_000 + 1 : 2_001);
       const { metadataQueryKey, transcriptQueryKey, snapshotQueryKey } = view.input();
       if (reason === "source") view.client.setQueryData(transcriptQueryKey, [{ id: "other", role: "user", parts: [] }]);
       if (reason === "deleted") view.client.removeQueries({ queryKey: transcriptQueryKey, exact: true });
@@ -369,17 +369,63 @@ describe("recent thread viewport", () => {
     expect(visibleIds(view)).toEqual([]);
   });
 
-  test("only the last five conversations can preview", async () => {
+  async function warm(view: ReturnType<typeof fixture>, history: OpenworkSessionHistory) {
+    let finished = false;
+    await act(async () => {
+      void warmOpeningSessionHistories(view.client, [{ input: view.input(), updated: 1 }], new AbortController().signal)
+        .then(() => { finished = true; });
+      jest.advanceTimersByTime(2_000);
+    });
+    await settle();
+    expect(view.reads).toHaveLength(1);
+    await view.resolve(0, history);
+    await settle();
+    expect(finished).toBe(true);
+    await act(async () => { jest.advanceTimersByTime(60_000); });
+  }
+
+  test("a preloaded chat paints on its first open, then takes the fresh read", async () => {
     const view = fixture();
-    for (const id of ["a", "b", "c", "d", "e", "f"]) {
+    await warm(view, page(["preloaded"], null, "older"));
+    await view.render();
+    expect(visibleIds(view)).toEqual(["preloaded"]);
+    await view.resolve(1, page(["preloaded", "newer"], null, "older"));
+    expect(visibleIds(view)).toEqual(["preloaded", "newer"]);
+  });
+
+  test("a preloaded chat that has changed since is not shown stale", async () => {
+    const view = fixture();
+    await warm(view, page(["preloaded"], null, "older"));
+    view.client.setQueryData(view.input().metadataQueryKey, { id: "a", time: { created: 1, updated: 2 } });
+    await view.render();
+    expect(visibleIds(view)).toEqual([]);
+  });
+
+  test("large recent conversations preview past the former five-chat, 15-second and 256 KB limits", async () => {
+    const view = fixture();
+    for (const id of ["a", "b", "c", "d", "e", "f", "g"]) {
+      const opened = page([id], null, "older", id);
+      opened.messages[0].parts[0] = { ...opened.messages[0].parts[0], type: "text", text: id.repeat(600_000) };
+      await view.render(id);
+      await view.resolve(view.reads.length - 1, opened);
+    }
+    await act(async () => { jest.advanceTimersByTime(60_000); });
+    await view.render("a");
+    expect(visibleIds(view)).toEqual(["a"]);
+  });
+
+  test("only the last 200 conversations can preview", async () => {
+    const view = fixture();
+    const ids = Array.from({ length: 201 }, (_, index) => `chat-${index}`);
+    for (const id of ids) {
       await view.render(id);
       await view.resolve(view.reads.length - 1, page([id], null, "older", id));
     }
     await act(async () => { jest.advanceTimersByTime(2_001); });
-    await view.render("a");
+    await view.render(ids[0]);
     expect(visibleIds(view)).toEqual([]);
-    await view.render("b");
-    expect(visibleIds(view)).toEqual(["b"]);
+    await view.render(ids[1]);
+    expect(visibleIds(view)).toEqual([ids[1]]);
   });
 });
 

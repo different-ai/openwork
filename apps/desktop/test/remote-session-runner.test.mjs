@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import test from "node:test"
 import { createSessionRunner } from "@openwork/remote-sessions"
-import { createDesktopAutomationRunner } from "../electron/automation-runner.mjs"
+import { createDesktopAutomationRunner, executeDesktopAutomation } from "../electron/automation-runner.mjs"
 import { renameWithRetry } from "../electron/rename-with-retry.mjs"
 import { createDesktopSessionAdapter } from "../electron/session-runner-adapter.mjs"
 import { createDesktopSessionJournal, desktopSessionRunnerPartition } from "../electron/session-runner-journal.mjs"
@@ -99,8 +99,202 @@ test("a claimed Desktop schedule reports runtime and completion status independe
   assert.equal(completions, 2)
   assert.deepEqual(lifecycle, [
     { phase: "started" },
-    { phase: "finished", outcome: "failed", failureCategory: "runner", delivered: false },
+    { phase: "finished", outcome: "failed", failureCategory: "runner", failureStage: "runtime", failureDetail: "runtime_unavailable",
+      suspended: false, delivered: false, deliveryFailure: "rejected" },
   ])
+})
+
+const scheduleModel = { providerId: "fixture-provider", modelId: "fixture-model" }
+
+async function finishSchedule(t, { replies = {}, assignment = {}, complete = () => json({}), ...options } = {}) {
+  const lifecycle = []
+  let claimed = false
+  const root = `/workspace/${workspaceId}/opencode`
+  const native = {
+    "/workspaces": () => json({ activeId: workspaceId, items: [{ id: workspaceId }] }),
+    [`${root}/config/providers`]: () => json({ providers: [{ id: scheduleModel.providerId, models: { [scheduleModel.modelId]: {} } }], default: {} }),
+    [`${root}/session`]: () => json({ id: "ses_schedule", title: "fixture" }),
+    [`${root}/session/ses_schedule`]: () => json({ id: "ses_schedule", title: "fixture" }),
+    [`${root}/session/ses_schedule/prompt_async`]: () => new Response(null, { status: 204 }),
+    [`${root}/session/ses_schedule/message`]: () => json([]),
+    [`${root}/session/ses_schedule/todo`]: () => json([]),
+    [`${root}/session/status`]: () => json({ ses_schedule: { type: "busy" } }),
+    [`${root}/permission`]: () => json([]),
+    [`${root}/question`]: () => json([]),
+    ...Object.fromEntries(Object.entries(replies).map(([path, reply]) => [path.replace("$", root), reply])),
+  }
+  const runner = createDesktopAutomationRunner({
+    getLocalRuntime,
+    ...options,
+    onRunLifecycle: event => lifecycle.push(event),
+    fetchImpl: async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input)
+      if (url.origin === local) return native[url.pathname]?.() ?? json({}, 404)
+      if (url.pathname === "/v1/automation-runner/work") return json({ items: claimed ? [] : [{ runId: "schedule-fixture" }] })
+      if (url.pathname.endsWith("/claim")) {
+        claimed = true
+        return json({ assignment: { runId: "schedule-fixture", attempt: 1, automationName: "private name", instructions: "private instructions",
+          model: scheduleModel, timeoutMs: 60_000, ...assignment } })
+      }
+      if (url.pathname.endsWith("/heartbeat")) return json({ leaseValid: true })
+      if (url.pathname.endsWith("/complete")) return complete(JSON.parse(init.body))
+      if (url.pathname.endsWith("/schedule-fixture/events")) return json({})
+      return json({}, 404)
+    },
+  })
+  t.after(() => runner.stop())
+  runner.configure({ baseUrl: den, runnerId: account.runnerId, token })
+  await until(() => lifecycle.some(event => event.phase === "finished"), "finish lifecycle")
+  assert.doesNotMatch(JSON.stringify(lifecycle), /private/)
+  const { phase, outcome, ...finished } = lifecycle.at(-1)
+  assert.equal(phase, "finished")
+  return { outcome, ...finished }
+}
+
+const failedTurn = (error) => ({
+  "$/session/ses_schedule/message": () => json([{ info: { id: "msg_failed", sessionID: "ses_schedule", role: "assistant", error }, parts: [] }]),
+})
+
+for (const [status, failureCategory, failureDetail] of [
+  [400, "engine_model", "provider_request_rejected"],
+  [401, "auth", "provider_credentials"],
+  [402, "engine_model", "provider_payment_required"],
+  [403, "auth", "provider_access_denied"],
+  [429, "engine_model", "provider_rate_limited"],
+  [503, "engine_model", "provider_unavailable"],
+  [504, "timeout", "provider_timeout"],
+]) {
+  test(`a schedule whose model provider answers ${status} reports ${failureDetail}`, async t => {
+    const finished = await finishSchedule(t, { replies: failedTurn({ name: "APIError", data: { message: "private provider text", statusCode: status, isRetryable: false } }) })
+    assert.deepEqual(finished, { outcome: "failed", failureCategory, failureStage: "run", failureDetail, suspended: false, delivered: true })
+  })
+}
+
+test("a schedule names an interrupted turn and an error without a status separately", async t => {
+  const interrupted = await finishSchedule(t, { replies: failedTurn({ name: "MessageAbortedError", data: { message: "private" } }) })
+  assert.equal(interrupted.failureDetail, "interrupted")
+  const unnamed = await finishSchedule(t, { replies: failedTurn({ name: "UnknownError", data: { message: "private" } }) })
+  assert.equal(unnamed.failureDetail, "provider_error")
+})
+
+test("a schedule that cannot start says which local step refused it", async t => {
+  const missingModel = await finishSchedule(t, { replies: { "$/config/providers": () => json({ providers: [], default: {} }) } })
+  assert.equal(missingModel.failureCategory, "engine_model")
+  assert.deepEqual([missingModel.failureStage, missingModel.failureDetail], ["start", "model_unavailable"])
+  const refused = await finishSchedule(t, { replies: { "$/session": () => json({ message: "private path" }, 500) } })
+  assert.deepEqual([refused.failureStage, refused.failureDetail], ["start", "local_rejected"])
+  const slow = await finishSchedule(t, { replies: {
+    "$/config/providers": () => { throw new DOMException("The operation was aborted due to timeout", "TimeoutError") },
+  } })
+  assert.deepEqual([slow.failureStage, slow.failureDetail], ["start", "local_timeout"])
+  const unreachable = await finishSchedule(t, { replies: { "/workspaces": () => { throw new TypeError("fetch failed") } } })
+  assert.deepEqual([unreachable.failureStage, unreachable.failureDetail], ["workspace", "local_unreachable"])
+  const pinned = await finishSchedule(t, { replies: { "/workspaces": () => json({ items: [] }) } })
+  assert.deepEqual([pinned.failureCategory, pinned.failureStage, pinned.failureDetail], ["runner", "workspace", "workspace_unavailable"])
+})
+
+const answerPart = { id: "part_answer", type: "text", text: "finished answer" }
+const toolPart = { id: "part_tool", type: "tool", tool: "write", state: { status: "completed", input: {}, output: "written" } }
+const turn = (parts, time = { created: 1, completed: 2 }) => [{ info: { id: "msg_turn", sessionID: "ses_schedule", role: "assistant", time }, parts }]
+
+async function runChat({ read, options = {} }) {
+  const root = `/workspace/${workspaceId}/opencode`
+  const counts = { created: 0, prompts: 0, reads: 0 }
+  const result = await executeDesktopAutomation(
+    { automationName: "fixture", instructions: "fixture", model: scheduleModel, timeoutMs: 30_000 },
+    {
+      getLocalRuntime, signal: signal(), replyGraceMs: 0, ...options,
+      fetchImpl: async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : input)
+        const path = url.pathname.replace(root, "$")
+        if (path === "/workspaces") return json({ items: [{ id: workspaceId }] })
+        if (path === "$/config/providers") return json({ providers: [{ id: scheduleModel.providerId, models: { [scheduleModel.modelId]: {} } }], default: {} })
+        if (path === "$/session") { counts.created += 1; return json({ id: "ses_schedule", title: "fixture" }) }
+        if (path === "$/session/ses_schedule") return json({ id: "ses_schedule", title: "fixture" })
+        if (path === "$/session/ses_schedule/prompt_async") { counts.prompts += 1; return new Response(null, { status: 204 }) }
+        if (path === "$/session/ses_schedule/todo") return json([])
+        if (path === "$/session/status") return json({})
+        if (path === "$/session/ses_schedule/message") return read(++counts.reads)
+        return json({}, 404)
+      },
+    },
+  ).then(value => ({ value }), error => ({ error }))
+  return { ...result, counts }
+}
+
+for (const [name, failure] of [
+  ["dropped", () => { throw new TypeError("fetch failed") }],
+  ["refused with a 503", () => json({}, 503)],
+]) {
+  test(`a schedule keeps its result when one chat read is ${name}, without sending the prompt again`, async () => {
+    const { value, error, counts } = await runChat({ read: read => read === 1 ? failure() : json(turn([toolPart, answerPart])) })
+    assert.equal(error, undefined)
+    assert.equal(value.resultSummary, "finished answer")
+    assert.deepEqual(counts, { created: 1, prompts: 1, reads: 2 })
+  })
+}
+
+test("a schedule cut off while its chat could not be read is not reported as finished", async () => {
+  const unfinished = [turn([answerPart, toolPart]), turn([answerPart], { created: 1 }), []]
+  for (const messages of unfinished) {
+    const { value, error, counts } = await runChat({ read: read => {
+      if (read === 1) throw new TypeError("fetch failed")
+      return json(messages)
+    } })
+    assert.equal(value, undefined)
+    assert.match(error.message, /fetch failed/)
+    assert.equal(counts.prompts, 1)
+  }
+})
+
+test("a schedule stops rereading a chat that stays unreadable or is gone", async () => {
+  const lasting = await runChat({ options: { readRecoveryMs: 600 }, read: () => { throw new TypeError("fetch failed") } })
+  assert.match(lasting.error.message, /fetch failed/)
+  assert.deepEqual(lasting.counts, { created: 1, prompts: 1, reads: 3 })
+  const gone = await runChat({ read: () => json({}, 404) })
+  assert.equal(gone.error.status, 404)
+  assert.equal(gone.counts.reads, 1)
+})
+
+test("a schedule that runs out of time says what its chat was doing", async t => {
+  const assignment = { timeoutMs: 50 }
+  const request = { id: "request_fixture", sessionID: "ses_schedule" }
+  const details = await Promise.all([
+    finishSchedule(t, { assignment }),
+    finishSchedule(t, { assignment, replies: { "$/permission": () => json([request]) } }),
+    finishSchedule(t, { assignment, replies: { "$/question": () => json([request]) } }),
+    finishSchedule(t, { assignment, replies: { "$/session/status": () => json({ ses_schedule: { type: "retry", attempt: 1, message: "private", next: 1 } }) } }),
+    finishSchedule(t, { assignment, replies: { "$/permission": () => json({}, 500) } }),
+  ])
+  assert.deepEqual(details.map(({ failureCategory, failureStage, failureDetail }) => [failureCategory, failureStage, failureDetail]), [
+    ["timeout", "run", "still_working"],
+    ["timeout", "run", "waiting_permission"],
+    ["timeout", "run", "waiting_question"],
+    ["timeout", "run", "provider_retrying"],
+    ["timeout", "run", "status_unread"],
+  ])
+})
+
+test("a schedule reports a suspended computer and an unreachable completion", async t => {
+  let blocked = false
+  const finished = await finishSchedule(t, {
+    heartbeatIntervalMs: 10,
+    heartbeatTimeoutMs: 10,
+    suspendedGapMs: 50,
+    complete: () => { throw new TypeError("fetch failed") },
+    replies: {
+      "$/session/ses_schedule/message": () => {
+        if (!blocked) {
+          blocked = true
+          const wakeAt = performance.now() + 150
+          while (performance.now() < wakeAt);
+        }
+        return json([{ info: { id: "msg_done", sessionID: "ses_schedule", role: "assistant" }, parts: [{ id: "part_done", type: "text", text: "private result" }] }])
+      },
+      "$/session/status": () => json({}),
+    },
+  })
+  assert.deepEqual(finished, { outcome: "succeeded", failureCategory: undefined, suspended: true, delivered: false, deliveryFailure: "unreachable" })
 })
 
 async function journalFixture(t, ids = ["retired"]) {

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import type { OpenworkSandboxSettingsResponse, OpenworkSandboxStatusResponse } from "@/app/lib/openwork-server";
-import { sandboxEditableToggleUpdate, sandboxEstimateText, sandboxImageSize, sandboxPanelState, sandboxRetryStarted, sandboxSavedChoiceMatches, sandboxStatusView, sandboxToggleUpdate } from "@/react-app/domains/settings/panels/sandbox-panel-state";
+import type { OpenworkSandboxSettingsResponse, OpenworkSandboxStatusResponse, OpenworkSandboxSupportResponse } from "@/app/lib/openwork-server";
+import { sandboxBlocker, sandboxEditableToggleUpdate, sandboxEstimateText, sandboxImageSize, sandboxPanelState, sandboxRetryStarted, sandboxSavedChoiceMatches, sandboxStatusView, sandboxToggleUpdate, sandboxVisibleSwitches } from "@/react-app/domains/settings/panels/sandbox-panel-state";
 
 const off: OpenworkSandboxSettingsResponse = {
   useSandbox: false, forceSandbox: false,
@@ -14,6 +14,16 @@ test("Force includes Use; organization locks leave stricter choices editable", (
   expect(sandboxToggleUpdate("use", false)).toEqual({ useSandbox: false, forceSandbox: false });
   expect(sandboxPanelState({ ...off, pending: true, effectiveForceSandbox: true })).toMatchObject({ use: false, force: false, pending: "sandbox" });
   expect(sandboxPanelState({ ...off, pending: true, forceSandbox: true })).toMatchObject({ use: true, force: true, pending: "computer" });
+});
+
+test("a computer that can't run the sandbox hides switches that are off and keeps the ones to turn off", () => {
+  const support = (state: OpenworkSandboxSupportResponse["state"]) => ({ state, message: null, action: null, canTurnOn: false });
+  for (const known of [undefined, null, support("ready"), support("unchecked")]) expect(sandboxBlocker(known)).toBeNull();
+  for (const state of ["turn_on", "turning_on", "restart", "unavailable"] as const) expect(sandboxBlocker(support(state))?.state).toBe(state);
+  expect(sandboxVisibleSwitches({ use: false, force: false }, false)).toEqual({ use: true, force: true });
+  expect(sandboxVisibleSwitches({ use: false, force: false }, true)).toEqual({ use: false, force: false });
+  expect(sandboxVisibleSwitches({ use: true, force: false }, true)).toEqual({ use: true, force: false });
+  expect(sandboxVisibleSwitches({ use: true, force: true }, true)).toEqual({ use: true, force: true });
 });
 
 test("toggle payloads only write editable choices", () => {

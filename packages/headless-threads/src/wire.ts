@@ -150,12 +150,14 @@ function toMessageError(value: unknown): HeadlessThreadMessage["error"] {
   if (!outer) return null;
   const data = record(outer.data);
   const cause = record(data?.cause);
+  const statusCode = [outer.statusCode, data?.statusCode].find((status) => typeof status === "number");
   return {
     name: stringField([outer, data, cause], ["name", "code", "type"]) ?? "ExecutionError",
     message: stringField([outer, data, cause], ["message", "error", "detail"]) ?? "The agent turn failed.",
     retryable: typeof outer.retryable === "boolean"
       ? outer.retryable
       : typeof data?.retryable === "boolean" ? data.retryable : null,
+    ...(typeof statusCode === "number" ? { statusCode } : {}),
   };
 }
 

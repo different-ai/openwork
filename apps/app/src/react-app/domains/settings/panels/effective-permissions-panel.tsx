@@ -56,6 +56,7 @@ export type EffectivePermissionsPanelProps = {
   openworkServerStatus: OpenworkServerStatus;
   openworkServerCapabilities: OpenworkServerCapabilities | null;
   runtimeWorkspaceId: string | null;
+  projectName?: string;
   refreshToken?: number;
 };
 
@@ -122,7 +123,7 @@ export function EffectivePermissionsPanel(props: EffectivePermissionsPanelProps)
       <LayoutSectionItemHeader>
         <LayoutSectionItemTitle>{t("context_panel.effective_permissions")}</LayoutSectionItemTitle>
         <LayoutSectionItemDescription>
-          {t("context_panel.effective_permissions_desc")}
+          {props.projectName ? t("project_settings.effective_permissions_desc", { name: props.projectName }) : t("context_panel.effective_permissions_desc")}
           {response ? ` ${t("context_panel.effective_permissions_agent", undefined, { agent: response.agent })}` : null}
         </LayoutSectionItemDescription>
       </LayoutSectionItemHeader>

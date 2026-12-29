@@ -10,6 +10,7 @@ const features = await import("../src/react-app/domains/session/status/use-deskt
 const { useActionShortcutsStore } = await import("../src/react-app/kernel/app-actions");
 const { useShellShortcuts } = await import("../src/react-app/shell/use-shell-shortcuts");
 const {
+  assignSessionNumberShortcuts,
   createSessionNumberHintReveal,
   getSessionNumberShortcutIntent,
   isRightControlEvent,
@@ -21,6 +22,12 @@ Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
 
 const DELAY = SESSION_NUMBER_HINT_REVEAL_DELAY_MS;
+
+test("a chat shown twice takes one number", () => {
+  const shown = (sessionId: string, visible = true) => ({ workspaceId: "ws", sessionId, visible, actionable: true });
+  const targets = assignSessionNumberShortcuts([shown("a", false), shown("a"), shown("b"), shown("a"), shown("c")]);
+  expect(targets.map(({ sessionId, digit }) => [sessionId, digit])).toEqual([["a", 1], ["b", 2], ["c", 3]]);
+});
 
 // ---- The reveal controller on its own -------------------------------------
 

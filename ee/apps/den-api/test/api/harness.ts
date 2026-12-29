@@ -337,6 +337,8 @@ export async function startFakeOAuthMcpServer(options: { responseIssuer?: boolea
   const issued = new Set<string>()
   const expired = new Set<string>()
   const codes = new Set<string>()
+  const registeredRedirects = new Map<string, string[]>()
+  const forgottenClients = new Set<string>()
   let counter = 0
   let issuer = ""
   const json = (response: ServerResponse, status: number, body: Json, headers: Record<string, string> = {}): void => {
@@ -367,12 +369,15 @@ export async function startFakeOAuthMcpServer(options: { responseIssuer?: boolea
     if (url.pathname === "/register" && request.method === "POST") {
       const body = parseJson(raw)
       counter += 1
+      registeredRedirects.set(`fake-client-${counter}`, strings(field(body, "redirect_uris")))
       json(response, 201, { client_id: `fake-client-${counter}`, client_id_issued_at: Math.floor(Date.now() / 1000), redirect_uris: field(body, "redirect_uris") === undefined ? [] : parseJson(JSON.stringify(field(body, "redirect_uris"))), token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] })
       return
     }
     if (url.pathname === "/authorize" && request.method === "GET") {
       const redirectUri = url.searchParams.get("redirect_uri")
       if (!redirectUri) return json(response, 400, { error: "invalid_request" })
+      const registered = registeredRedirects.get(url.searchParams.get("client_id") ?? "")
+      if (registered && !registered.includes(redirectUri)) return json(response, 400, { error: "invalid_request", error_description: "redirect_uri is not registered" })
       counter += 1
       const code = `fake-code-${counter}`
       codes.add(code)
@@ -386,6 +391,7 @@ export async function startFakeOAuthMcpServer(options: { responseIssuer?: boolea
     }
     if (url.pathname === "/token" && request.method === "POST") {
       const form = new URLSearchParams(raw)
+      if (forgottenClients.has(form.get("client_id") ?? "")) return json(response, 401, { error: "invalid_client", error_description: "Client not found" })
       const code = form.get("code") ?? ""
       if (form.get("grant_type") === "authorization_code" && !codes.delete(code)) return json(response, 400, { error: "invalid_grant" })
       counter += 1
@@ -433,6 +439,12 @@ export async function startFakeOAuthMcpServer(options: { responseIssuer?: boolea
     omitRefreshToken() {
       includeRefreshToken = false
     },
+    forgetClientsAndGrants() {
+      for (const clientId of registeredRedirects.keys()) forgottenClients.add(clientId)
+      registeredRedirects.clear()
+      issued.clear()
+    },
+    registeredRedirectUris: () => [...registeredRedirects.values()].flat(),
   }
 }
 

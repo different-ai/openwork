@@ -71,7 +71,7 @@ test("uncertain acceptance is observed without reissuing the prompt", async () =
   const sent = events.findLast(({ name }) => name === "analytics.task_message_sent")?.data;
   assert.ok(sent && typeof sent === "object" && "turn_id" in sent);
   assert.deepEqual(events.filter(({ data }) => data && typeof data === "object" && "turn_id" in data && data.turn_id === sent.turn_id)
-    .map(({ name }) => name), ["analytics.task_message_sent", "analytics.task_message_accepted"]);
+    .map(({ name }) => name), ["analytics.task_message_sent", "analytics.onboarding_composer_submitted", "analytics.task_message_accepted"]);
   taskTurns.complete(scope, messageId);
 });
 

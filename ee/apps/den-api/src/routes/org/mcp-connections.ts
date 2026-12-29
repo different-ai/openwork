@@ -72,6 +72,7 @@ import {
 } from "../../capability-sources/enterprise-mcp-client-adapter.js"
 import {
   adoptRegisteredSharedExternalMcpOAuthCallback,
+  discardMismatchedSharedExternalMcpOAuthClient,
   confirmExternalMcpIssuerReview,
   createExternalMcpConnection,
   deleteExternalMcpConnection,
@@ -4200,6 +4201,14 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
               organization_id: payload.organization.id,
             })
           }
+        } else if (await discardMismatchedSharedExternalMcpOAuthClient({
+          organizationId: payload.organization.id,
+          connectionId: externalMcpConnectionId,
+        })) {
+          logger.info("external_mcp_oauth_mismatched_client_discarded", {
+            connection_id: connection.id,
+            organization_id: payload.organization.id,
+          })
         }
         const beginAuthorization = async (target: ExternalMcpConnectionRow) => {
           const callbackMode = target.oauthConfiguration?.callbackMode ?? "legacy-v1"
@@ -4218,7 +4227,7 @@ export function registerMcpConnectionRoutes<T extends { Variables: OrgRouteVaria
           })
           const result = await connectExternalMcp(
             target,
-            await callbackRedirectUri(target),
+            callbackRedirectUriWithClient(target, await getOrgOAuthClientFromPrimary(target.organizationId, target.id)),
             signedState,
             member,
             c.get("requestId"),
