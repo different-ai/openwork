@@ -127,7 +127,11 @@ test("pinned native V2 retries throughput but not JSON or early committed provid
   const fresh = JSON.parse(await call("/api/session", { title: "Token limit", location: { directory: root }, model: { providerID: "groq", id: "fixture-chat" } }));
   await call(`/api/session/${fresh.data.id}/prompt`, { text: "hey" });
   const rejected = await until(() => call(`/api/session/${fresh.data.id}/message`),
-    text => text.includes("rate_limit_exceeded") && text.includes("This request exceeds the Groq token limit."), 15_000);
+    text => text.includes("rate_limit_exceeded") && text.includes('"type":"idle"') && text.includes("compaction.failed"), 15_000);
+  const outcome = JSON.parse(rejected).data.find((entry: { type: string }) => entry.type === "idle");
+  assert.equal(outcome.outcome, "failed");
+  assert.equal(outcome.error.status, 413);
+  assert.equal(outcome.error.message, "Request too large");
   assert.match(rejected, /413/);
   assert.equal(groqRequests, 1, "a fresh prompt has no previous turns to summarize");
   for (const kind of ["json", "early", "delayed", "throughput"] as const) {
