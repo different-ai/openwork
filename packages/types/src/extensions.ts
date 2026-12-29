@@ -45,8 +45,6 @@ export const extensionVariant = z.strictObject({
 })
 export type ModelVariant = z.infer<typeof extensionVariant>
 
-// Customer-funded routes are reviewed together with the immutable release.
-// Provider, group and credential ownership are checked again by Den and Gateway.
 export const modelRoute = z.strictObject({
   gatewayProviderId: z.string().regex(/^ipr_[0-7][0-9a-hjkmnp-tv-z]{25}$/),
   modelGroupId: z.string().regex(/^gmg_[0-7][0-9a-hjkmnp-tv-z]{25}$/),
@@ -86,7 +84,7 @@ export const extensionRelease = extensionManifest.extend({
   if (!value.behaviors && value.behaviorPermissions) return false
   if (!value.variants && !value.behaviors) return Boolean(value.client || value.backend)
   if (value.client || value.backend || value.permissions.length || value.requiredPermissions.length) return false
-  if (!value.behaviors) return true // Prior reviewed releases.
+  if (!value.behaviors) return true
   const scheduled = value.behaviors.some(item => item.persistent)
   return scheduled === !!value.variants && (!scheduled || value.behaviors.length === 1)
     && !!value.behaviorPermissions?.includes("models.request.modify")

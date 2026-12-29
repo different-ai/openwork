@@ -57,8 +57,6 @@ function addModuleRuntime(cliRoot: string, files: PackedEntry[]) {
     { rel: "package.json", content: Buffer.from(JSON.stringify(manifest)), mode: 0o644 },
     { rel: "src/module-schema.ts", full: join(types, "src", "modules.ts"), mode: 0o644 },
   );
-  // The behavior compiler uses the parser only, without invoking a compiler process
-  // or resolving imports from untrusted source directories.
   for (const name of ["lib/typescript.js", "package.json", "LICENSE.txt"]) {
     files.push({ rel: "node_modules/typescript/" + name, full: join(cliRoot, "node_modules/typescript", name), mode: 0o644 });
   }

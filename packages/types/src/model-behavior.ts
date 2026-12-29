@@ -2,13 +2,9 @@ import { z } from "zod"
 import type { ModelAvailability, ModelRequest } from "./model-behavior-api.js"
 export type { ModelAvailability, ModelRequest, ModelBehavior } from "./model-behavior-api.js"
 
-// A deployment contains the validated effects of the author's functions.
-// Neither inspection nor dispatch needs to load the author's JavaScript.
 const label = z.string().min(1).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}\ud800-\udfff]+$/u).refine(s => s.trim() === s)
 const effort = z.enum(["low", "medium", "high"])
 
-// Use the same key for collisions across releases and for native picker labels.
-// Strip compatibility forms, accents, punctuation and visual separators.
 export function behaviorLabelKey(text: string) {
   return text.normalize("NFKD").toLowerCase().replace(/[\p{Default_Ignorable_Code_Point}\p{M}\p{P}\p{Z}+]/gu, "")
 }
@@ -45,15 +41,12 @@ export function isBehaviorAvailable(plan: ModelBehaviorPlan, { route, model }: M
   return route.protocol === plan.protocol && (!plan.capability || model.capabilities.includes(plan.capability))
 }
 
-// Hosts must check the actor, release pin, provider and model grants before use.
-// Apply once to each fresh request. A ceiling cannot relax an existing limit.
 export function applyModelBehavior(plan: ModelBehaviorPlan, request: ModelRequest): ModelRequest {
   const result = { ...request }
   if (plan.maxOutputTokens !== undefined) {
     result.max_output_tokens = Math.min(plan.maxOutputTokens, request.max_output_tokens ?? Infinity)
   }
   if (plan.effort) result.reasoning = { ...request.reasoning, effort: plan.effort }
-  // A retry can receive the already prepared request.
   if (plan.appendInstructions && request.instructions !== plan.appendInstructions &&
       !request.instructions?.endsWith("\n" + plan.appendInstructions)) {
     result.instructions = [request.instructions, plan.appendInstructions].filter(Boolean).join("\n")
@@ -71,8 +64,6 @@ export function applyModelBehavior(plan: ModelBehaviorPlan, request: ModelReques
   return result
 }
 
-// This is a scheduling request. The host owns the absolute deadline, cancellation,
-// grant revalidation and single-wake guarantee.
 export function behaviorWakeAt(plan: ModelBehaviorPlan, event: { type: string, wakeAt?: number }) {
   if (plan.persistent?.sleepUntilWake && event.type === "provider.rest" &&
       event.wakeAt !== undefined && Number.isSafeInteger(event.wakeAt) && event.wakeAt > 0) return event.wakeAt

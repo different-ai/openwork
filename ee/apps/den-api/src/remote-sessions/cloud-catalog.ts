@@ -106,8 +106,6 @@ class CloudChatCatalogError extends Error {
 
 const gatewayProviderIdPattern = /^ipr_[0-9a-z]{26}$/
 
-// Pass the approved plan to the private runner. Public discovery only needs
-// the member-scoped identity and display fields of each behavior.
 export function publicCatalogModel({ behaviors, persistent, ...model }: CatalogModel) {
   return { ...model, ...(persistent && { persistent: { pin: persistent.pin, variant: persistent.variant } }), ...(behaviors?.length ? {
     behaviors: behaviors.map(({ pin, variant, behaviorId, label, description }) =>

@@ -12,9 +12,6 @@ function unwrap(node: ts.Node): ts.Node {
   return node
 }
 
-// Match a small number of closed expressions (e.g. the platform clock operation)
-// by syntax tree. Whitespace, quote style and outer parentheses are immaterial.
-// Never evaluate expressions, run a loader, resolve imports or print source values.
 function same(left: ts.Node, right: ts.Node): boolean {
   const a = unwrap(left)
   const b = unwrap(right)

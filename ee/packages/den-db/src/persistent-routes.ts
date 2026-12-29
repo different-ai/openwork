@@ -31,8 +31,6 @@ function validRule(value: unknown): value is Rule {
     && url.pathname.endsWith("/responses")
 }
 
-// The optional reviewed value is supplied only by the verified installation,
-// after customerModelRoute has established ownership against the primary DB.
 export async function persistentGatewayRoute(input: PersistentGatewayRoute,
   reviewed?: Omit<PersistentGatewayRoute, "organizationId" | "orgMembershipId">): Promise<boolean> {
   if (reviewed) return reviewed.gatewayProviderId === input.gatewayProviderId && reviewed.modelGroupId === input.modelGroupId

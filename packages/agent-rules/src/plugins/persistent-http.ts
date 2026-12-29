@@ -44,8 +44,6 @@ export async function prepareHttp(request: Request, active: ActiveTurn, sessionI
         !Number.isSafeInteger(body.max_output_tokens) || body.max_output_tokens <= 0))) throw denied();
   }
   if (route.plan) {
-    // Ordinary behaviors are stateless edits to the host's current request.
-    // Only the separately authorized long-running protocol may use timing items.
     if (!route.gateway || route.plan.persistent || body.model !== route.modelID || reserved(body) ||
       headers.has(marker)) throw denied();
     const next = applyModelBehavior(route.plan, body);

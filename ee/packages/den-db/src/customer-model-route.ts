@@ -15,8 +15,6 @@ import { SandboxOrganizationTable as sandbox } from "./schema/sandbox-organizati
 
 type ReviewedRoute = NonNullable<ExtensionManifest["modelRoute"]>
 
-// Re-read the live route, never its secret. An org credential can also be
-// platform-sponsored. A sandbox without a known sponsor set is ambiguous.
 export async function customerModelRoute(database: FeatureDatabase, organizationId: string, route: ReviewedRoute) {
   if (route.endpoint !== "https://api.openai.com/v1/responses" || route.modelId !== "gpt-6.3-astra") return
   const org = normalizeDenTypeId("organization", organizationId)

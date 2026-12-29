@@ -98,9 +98,13 @@ export function findRoute(options: PersistentOptions, selection: Model | undefin
   if (matches.length !== 1 || !valid(matches[0])) return;
   const route = { ...matches[0] };
   if (route.plan) route.plan = Object.freeze({ ...route.plan });
-  if (route.scheduled) route.scheduled = Object.freeze({
-    ...route.scheduled, persistent: Object.freeze({ ...route.scheduled.persistent! }),
-  });
+  if (route.scheduled) {
+    const { persistent } = route.scheduled;
+    if (!persistent) return;
+    route.scheduled = Object.freeze({
+      ...route.scheduled, persistent: Object.freeze({ ...persistent }),
+    });
+  }
   return Object.freeze(route);
 }
 

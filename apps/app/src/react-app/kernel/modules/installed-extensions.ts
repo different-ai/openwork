@@ -65,8 +65,6 @@ export function extensionSession(client: Client, organizationId: string, userId:
     const sameMember = (value: Member) => value.organizationId === organizationId && value.userId === userId && value.memberId === memberId;
     const active = (pin: ExtensionPin) => pins.get(memberId)?.some(item => matching(item, pin)) === true;
 
-    // Pin each behavior release independently. A transient snapshot failure retries
-    // the same pin. Removal, a changed revision or an invalid response withdraws it.
     async function behavior(entry: Behavior, signal: AbortSignal): Promise<Behavior | null> {
       if (entry.choices) return entry;
       const { target } = entry;

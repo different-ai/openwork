@@ -330,7 +330,6 @@ export async function changeAudience(principal: Principal, id: string, input: Ex
     if (JSON.stringify(extensionAudience.parse(current.audience)) === JSON.stringify(audience)) {
       return { revision, audienceRevision, unchanged: true }
     }
-    // Withdrawal must work even if the connection disappeared or management access changed.
     if (expandsAudience(current.audience, audience)) {
       const { modelRoute } = extensionManifest.parse(current.manifest)
       if (modelRoute) await approveModelRoute(tx, principal, modelRoute)
