@@ -514,10 +514,12 @@ export const useSessionActivityStore = create<SessionActivityStore>((set, get) =
     const session = sessionId.trim();
     if (!workspace || !session) return;
     const ids = Array.from(new Set(requestIds.map((requestId) => requestId.trim()).filter(Boolean)));
-    set((state) => updateRecord(state, workspace, session, (record) => ({
-      ...record,
-      [kind === "permission" ? "waitingPermissionIds" : "waitingQuestionIds"]: ids,
-    })));
+    set((state) => ids.length === 0 && !state.recordsByWorkspaceId[workspace]?.[session]
+      ? state
+      : updateRecord(state, workspace, session, (record) => ({
+        ...record,
+        [kind === "permission" ? "waitingPermissionIds" : "waitingQuestionIds"]: ids,
+      })));
   },
   setError: (workspaceId, sessionId, message) => {
     const workspace = workspaceId.trim();

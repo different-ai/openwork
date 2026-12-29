@@ -4,14 +4,14 @@ import { buildFileActions } from "@/components/ui/file-actions/build-file-action
 import { FileActionMenu } from "@/components/ui/file-actions/file-action-menu";
 import type { FileEditorSaveState } from "@/components/ui/file-actions/types";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, Download, Ellipsis, ExternalLink, FolderOpen, PanelLeftClose, PanelLeftOpen, Printer, RefreshCw, X } from "lucide-react";
+import { Copy, Download, Ellipsis, PanelLeftClose, PanelLeftOpen, Printer, RefreshCw, X } from "lucide-react";
 import { documentTitle } from "@openwork/artifacts/artifact";
 import { toast } from "sonner";
 import { featureAnalytics } from "@/app/lib/analytics";
 import { t } from "@/i18n";
 
-import { OpenworkServerError, type OpenworkWorkspaceCatalogEntry } from "@/app/lib/openwork-server";
-import { useOfficeVisualReview, type OpenTargetFileActions, type OpenTargetOptions } from "@/lib/target-provider";
+import { OpenworkServerError } from "@/app/lib/openwork-server";
+import { useOfficeVisualReview, type OpenTargetFileActions } from "@/lib/target-provider";
 import { officePreviewFormat } from "@/components/ui/file-actions/can-preview-in-panel";
 import { markFeatureUsed } from "@/app/lib/den";
 import { listsFiles, type ArtifactFileService } from "./artifact-file-service";
@@ -61,8 +61,6 @@ type ArtifactPanelProps = OpenTargetFileActions & {
   client: ArtifactFileService | null;
   workspaceId: string | null;
   workspaceRoot: string;
-  onOpenTarget?: (target: OpenTarget, options?: OpenTargetOptions) => void;
-  isLocalWorkspace?: boolean;
   readOnly?: boolean;
   runPages?: boolean;
   tabNamesFile?: boolean;
@@ -74,8 +72,6 @@ type ArtifactPanelViewProps = OpenTargetFileActions & {
   client: ArtifactFileService;
   workspaceId: string;
   workspaceRoot: string;
-  onOpenTarget?: (target: OpenTarget, options?: OpenTargetOptions) => void;
-  isLocalWorkspace?: boolean;
   readOnly?: boolean;
   runPages?: boolean;
   tabNamesFile?: boolean;
@@ -93,7 +89,7 @@ export function isTextContent(target: Pick<OpenTarget, "preview" | "value">): bo
   return ["markdown", "code", "text", "sheet", "html"].includes(target.preview) && !/\.(xlsx|xls|ods)$/i.test(target.value);
 }
 
-export function ArtifactPanel({ sessionId, tab, client, workspaceId, workspaceRoot, onOpenTarget, isLocalWorkspace, readOnly, runPages, tabNamesFile, unifiedFileActionsEnabled, fileActionController, onClose }: ArtifactPanelProps) {
+export function ArtifactPanel({ sessionId, tab, client, workspaceId, workspaceRoot, readOnly, runPages, tabNamesFile, fileActionController, onClose }: ArtifactPanelProps) {
   const transcriptTargets = usePanelTabStore((state) => state.transcriptArtifactTargets[sessionId] ?? EMPTY_TRANSCRIPT_TARGETS);
   const artifactTargets = useMemo(() => transcriptTargets.filter(isCollectibleArtifactTarget), [transcriptTargets]);
   const target = tab.target ?? artifactTargets.find((item) => item.id === tab.id) ?? null;
@@ -104,17 +100,14 @@ export function ArtifactPanel({ sessionId, tab, client, workspaceId, workspaceRo
 
   return (
     <ArtifactPanelView
-      key={unifiedFileActionsEnabled ? JSON.stringify([fileActionController?.runtime.runtimeKey, workspaceId, sessionId, target.id, target.fileScope, target.value]) : undefined}
+      key={fileActionController ? JSON.stringify([fileActionController.runtime.runtimeKey, workspaceId, sessionId, target.id, target.fileScope, target.value]) : undefined}
       sessionId={sessionId}
       client={client}
       workspaceId={workspaceId}
       workspaceRoot={workspaceRoot}
-      onOpenTarget={onOpenTarget}
-      isLocalWorkspace={isLocalWorkspace}
       readOnly={readOnly}
       runPages={runPages}
       tabNamesFile={tabNamesFile}
-      unifiedFileActionsEnabled={unifiedFileActionsEnabled}
       fileActionController={fileActionController}
       target={target}
       onClose={onClose}
@@ -122,11 +115,10 @@ export function ArtifactPanel({ sessionId, tab, client, workspaceId, workspaceRo
   );
 }
 
-function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, target, onOpenTarget, isLocalWorkspace, readOnly = false, runPages = false, tabNamesFile = false, unifiedFileActionsEnabled, fileActionController, onClose }: ArtifactPanelViewProps) {
+function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, target, readOnly = false, runPages = false, tabNamesFile = false, fileActionController: controller, onClose }: ArtifactPanelViewProps) {
   const [failure, setFailure] = useState<{ owner: string; title: string; details: string; textSave: boolean } | null>(null);
   const [actionsOpen, setActionsOpen] = useState(false);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
-  const controller = unifiedFileActionsEnabled ? fileActionController : undefined;
   const { fileScope } = target;
   const actionTarget = controller?.normalizeTarget(target);
   const editorScope = fileScope ?? "workspace";
@@ -167,8 +159,6 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
   const isDirectTextEdit = !readOnly && isTextContent(target) && target.preview === "text";
   const isDirectCodeEdit = !readOnly && target.kind === "file" && target.preview === "code";
   const canListFiles = listsFiles(client);
-  const canUseDesktopWorkspaceActions = Boolean(isLocalWorkspace && onOpenTarget && platform.capabilities.revealInFileManager);
-  const canUseDesktopFileActions = target.kind === "file" && canUseDesktopWorkspaceActions;
   const workspaceName = workspaceRoot.split(/[/\\]/).filter(Boolean).pop() ?? t("session.workspace_fallback");
 
   const openWorkspaceFile = (entry: { path: string; size: number; mtimeMs: number }) => {
@@ -365,50 +355,21 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
     if (editorIdentity) publishTextDraftState();
   };
 
-  const downloadFile = async (path: string, name: string) => {
-    const result = await client.downloadWorkspaceFile(workspaceId, path, { sessionId, fileScope: path === target.value ? fileScope : "workspace" });
-    const url = URL.createObjectURL(new Blob([result.data], { type: result.contentType ?? "application/octet-stream" }));
-    const anchor = document.createElement("a");
-
-    anchor.href = url;
-    anchor.download = name;
-    anchor.click();
-    featureAnalytics.fileDownloaded();
-
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  };
-
-  const openFileExternally = async (path: string) => {
-    const fileTarget = path === target.value ? target : openTargetFromWorkspaceFile(path);
-    if (fileTarget) onOpenTarget?.(fileTarget, { external: true });
-  };
-
-  const revealFile = async (path: string) => {
-    const fileTarget = path === target.value ? target : openTargetFromWorkspaceFile(path);
-    if (fileTarget) onOpenTarget?.(fileTarget, { external: true, reveal: true });
-  };
-
   const download = async () => {
-    if (target.kind === "url") {
-      return;
+    try {
+      const result = await client.downloadWorkspaceFile(workspaceId, target.value, { sessionId, fileScope });
+      const url = URL.createObjectURL(new Blob([result.data], { type: result.contentType ?? "application/octet-stream" }));
+      const anchor = document.createElement("a");
+
+      anchor.href = url;
+      anchor.download = target.name;
+      anchor.click();
+      featureAnalytics.fileDownloaded();
+
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      reportFailure(t("session.could_not_download_this_file_try_again"), error);
     }
-
-    await downloadFile(target.value, target.name).catch((error: unknown) => reportFailure(t("session.could_not_download_this_file_try_again"), error));
-  };
-
-  const openExternal = async () => {
-    if (target.kind === "url") {
-      window.open(target.value, "_blank", "noopener,noreferrer");
-
-      return;
-    }
-
-    await openFileExternally(target.value);
-  };
-
-  const revealExternal = async () => {
-    if (target.kind !== "file") return;
-    await revealFile(target.value);
   };
 
   const isTextEditing = data?.kind === "text" && (editing || isDirectTextEdit);
@@ -590,7 +551,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
                   setActionsOpen(true);
                 }} />}
               />
-            ) : !controller && (target.kind === "file" || target.kind === "url") ? (
+            ) : !controller && target.kind === "file" ? (
               <DropdownMenu>
                 <DropdownMenuTrigger
                   render={(
@@ -600,21 +561,9 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
                   )}
                 />
                 <DropdownMenuContent align="end">
-                  {target.kind === "file" ? (
-                    <DropdownMenuItem onClick={() => void download()}>
-                      <Download /> {t("file_actions.download")}
-                    </DropdownMenuItem>
-                  ) : null}
-                  {canUseDesktopFileActions ? (
-                    <DropdownMenuItem onClick={() => void revealExternal()}>
-                      <FolderOpen /> {t("common.show_in_folder")}
-                    </DropdownMenuItem>
-                  ) : null}
-                  {target.kind === "url" || canUseDesktopFileActions ? (
-                    <DropdownMenuItem onClick={() => void openExternal()}>
-                      <ExternalLink /> {t("session.open_externally")}
-                    </DropdownMenuItem>
-                  ) : null}
+                  <DropdownMenuItem onClick={() => void download()}>
+                    <Download /> {t("file_actions.download")}
+                  </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
             ) : null}
@@ -640,16 +589,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
               workspaceName={workspaceName}
               selectedPath={controller && target.fileScope === "conversation" ? "" : target.value}
               onOpenFile={openWorkspaceFile}
-              unifiedMenu={controller ? { controller, surface: "viewer-tree" } : undefined}
-              fileActions={controller ? undefined : [
-                { id: "download", label: t("file_actions.download"), run: (entry) => void downloadFile(entry.path, entry.path.split(/[/\\]/).pop() ?? entry.path) },
-                ...(canUseDesktopWorkspaceActions
-                  ? [
-                    { id: "reveal", label: t("common.show_in_folder"), run: (entry: OpenworkWorkspaceCatalogEntry) => void revealFile(entry.path) },
-                    { id: "open-external", label: t("session.open_externally"), run: (entry: OpenworkWorkspaceCatalogEntry) => void openFileExternally(entry.path) },
-                  ]
-                  : []),
-              ]}
+              fileMenu={controller ? { controller, surface: "viewer-tree" } : undefined}
             />
           </Suspense>
         ) : null}

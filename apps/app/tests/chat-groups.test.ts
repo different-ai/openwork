@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import type { WorkspaceSessionGroup } from "../src/app/types";
-import { chatGroupIndex, groupMembers, readChatGroups, saveGroup, matchSections, saveSectionLinks } from "../src/react-app/domains/session/sidebar/chat-groups";
+import {
+  chatGroupIndex, groupMembers, matchSections, planSectionMove, readChatGroups, restoreSectionLinks, saveGroup, saveSectionLinks, type ChatGroup,
+} from "../src/react-app/domains/session/sidebar/chat-groups";
 import { projectList } from "../src/react-app/domains/session/sidebar/chat-projects";
 import { sessionSelectionKey } from "../src/react-app/domains/session/sidebar/session-selection-store";
 import { buildParentSideChatIndex } from "../src/react-app/domains/session/sidebar/parent-side-chats";
@@ -156,4 +158,44 @@ test("unavailable chats stay out of view and links survive a rename while a fold
   expect(back.groups[0]?.label).toBe("Next");
   expect(groupMembers(back.groups[0]!, back.chats)).toHaveLength(4);
   expect(readChatGroups('{"broken":true}')).toBeNull();
+});
+
+function planned(saved: ChatGroup[]) {
+  const { groups, chats } = chatGroupIndex(both, sources, "home", saved);
+  const sections = matchSections(groups);
+  const named = (label: string) => sections.find(section => section.label === label)!;
+  return { chats, named, sections };
+}
+
+test("a chat joins its own project's group when it has none, and is linked from anywhere else", () => {
+  const { chats, named } = planned([]);
+  const join = named("Bookings 2027");
+  const plan = planSectionMove(chats, [key("south", "a"), key("folder", "a"), key("home", "a"), key("home", "side"), "gone"], { leave: [named("Bookings")], join });
+  expect(plan.left).toBe(true);
+  expect(plan.assignments).toEqual([
+    { workspaceId: "south", sessionId: "a", previous: "one", next: "two" },
+    { workspaceId: "folder", sessionId: "a", previous: "one", next: null },
+  ]);
+  expect(plan.links([])).toEqual([{ id: join.sources[0]!.id, label: "", links: [key("folder", "a"), key("home", "a"), key("home", "side")] }]);
+});
+
+test("filing without leaving a section keeps the chat's project group", () => {
+  const { chats, named } = planned([]);
+  const plan = planSectionMove(chats, [key("south", "a")], { leave: [], join: named("Bookings 2027") });
+  expect([plan.left, plan.assignments]).toEqual([false, []]);
+  expect(plan.links([])[0]!.links).toEqual([key("south", "a")]);
+});
+
+test("taking a chat out clears every link to it, never a project, and undo puts back only what moved", () => {
+  const other = key("home", "other");
+  const before: ChatGroup[] = [{ id: "mine", label: "Bookings", links: [other, key("home", "side")] }, { id: "trip", label: "Trip", links: [other, key("home", "a")] }];
+  const { chats, sections } = planned(before);
+  const plan = planSectionMove(chats, [other, key("home", "a")], { leave: sections });
+  expect(plan.assignments).toEqual([]);
+  const after = plan.links(before);
+  expect(after.map(group => group.links)).toEqual([[key("home", "side")], []]);
+  const edited = [...after.map(group => group.id === "mine" ? { ...group, links: [...group.links, "later"] } : group), { id: "made", label: "New", links: [other] }];
+  expect(restoreSectionLinks(edited, before, [other, key("home", "a")]).map(group => [group.id, group.links])).toEqual([
+    ["mine", [key("home", "side"), "later", other]], ["trip", [other, key("home", "a")]],
+  ]);
 });

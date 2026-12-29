@@ -221,6 +221,36 @@ for (const operation of operations) {
   }
 }
 
+for (const operation of ["converse", "converse-stream"]) {
+  test(`Bedrock ${operation} accepts a modelId that repeats the path model and does not forward it`, async () => {
+    const harness = app({ settings: {} })
+    const original = nativeBody(operation)
+    const response = await harness.post(nativePath(operation), { modelId: upstreamModel, ...original })
+    assert.equal(response.status, 200, await response.clone().text())
+    await response.text()
+    const entry = await assertSigned(harness.sent[0])
+    assert.equal(new URL(entry.url).pathname, `/model/${upstreamModel}/${operation}`)
+    assert.deepEqual(record(JSON.parse(entry.body)), original)
+  })
+
+  test(`Bedrock ${operation} still rejects any other modelId`, async () => {
+    const original = nativeBody(operation)
+    for (const body of [
+      { ...original, modelId: "fixture.other-model-v1" },
+      { ...original, modelId: "" },
+      { ...original, modelId: [upstreamModel] },
+      { ...original, additionalModelRequestFields: { modelId: upstreamModel } },
+      { ...original, modelId: upstreamModel, additionalModelRequestFields: { modelId: "fixture.other-model-v1" } },
+    ]) {
+      const harness = app({ settings: {} })
+      const response = await harness.post(nativePath(operation), body)
+      assert.equal(response.status, 400)
+      assert.match(await response.text(), /unsupported_model_selection/)
+      assert.equal(harness.sent.length, 0)
+    }
+  })
+}
+
 type Translation = "Auto" | "Cursor" | "Claude Code" | "Codex"
 const translations: Translation[] = ["Auto", "Cursor", "Claude Code", "Codex"]
 function translatedRequest(harness: ReturnType<typeof app>, client: Translation, stream = false, extra: Record<string, unknown> = {}, headers: Record<string, string> = {}) {

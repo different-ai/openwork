@@ -1,3 +1,4 @@
+import { whenIdle } from "@/react-app/infra/when-idle";
 import type { UIMessage } from "ai";
 import { create } from "zustand";
 import type { FilePart, Part, PermissionRequest, PermissionV2Request, QuestionRequest, Session, SessionStatus, Todo } from "@opencode-ai/sdk/v2/client";
@@ -10,7 +11,7 @@ import { mergeReplyMetadata, replyModelFromInfo, replyStoppedFromInfo } from "./
 import { providerCredentialScope, useProviderCredentialHealth } from "../../connections/provider-auth/credential-health";
 import { isProviderCredentialRejection } from "./session-error";
 import { closeSessionBrowserTabs } from "@/app/lib/desktop";
-import { observeFeatureTool, captureOnboardingEvent } from "@/app/lib/analytics";
+import { observeFeatureTool } from "@/app/lib/analytics";
 import { trackTaskCompleted, trackTaskFailed } from "@/app/lib/den-telemetry";
 import { noteActivationRunCompleted } from "../../cloud/activation/use-activation";
 import { observeModelsTaskEvent } from "@/app/lib/models-task-analytics";
@@ -149,6 +150,7 @@ type SyncEntry = {
   sessionDeletedListeners: ListenerRegistry<NonNullable<SyncOptions["onSessionDeleted"]>>;
   sessionStatusListeners: ListenerRegistry<NonNullable<SyncOptions["onSessionStatus"]>>;
   pendingDeltas: Map<string, { sessionId: string; messageId: string; reasoning: boolean; text: string }>;
+  deltaPartKinds: Map<string, "pending" | "text" | "reasoning" | "hidden">;
   deltaFlushBuffer: PendingDelta[];
   deltaFlushLane: DeltaFlushLane | null;
   cancelDeltaFlush: (() => void) | null;
@@ -601,8 +603,18 @@ function observedModel(value: unknown) {
   return providerId && modelId ? { providerId, modelId } : undefined;
 }
 
-function observeAnalyticsOutput(baseUrl: string, sessionId: string, messageId: string, text: boolean) {
-  if (taskTurns.output(taskTurnScope(baseUrl, sessionId), messageId, text)) captureOnboardingEvent("onboarding_reply_received");
+function rememberDeltaPartKind(entry: SyncEntry, key: string, part?: Part) {
+  const kinds = entry.deltaPartKinds;
+  const pending = kinds.get(key) === "pending";
+  kinds.delete(key);
+  const kind = !part ? "pending" : part.type === "text" && !part.synthetic && !part.ignored ? "text"
+    : part.type === "reasoning" ? "reasoning" : "hidden";
+  kinds.set(key, kind);
+  if (kinds.size > 1024) {
+    const oldest = kinds.keys().next().value;
+    if (oldest !== undefined) kinds.delete(oldest);
+  }
+  return pending && (kind === "text" || kind === "reasoning");
 }
 
 function clearTrackedSession(input: SyncOptions, entry: SyncEntry, sessionId: string) {
@@ -1713,9 +1725,12 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     const props = (event.properties ?? {}) as { part?: Part };
     const part = props.part;
     if (!part?.sessionID || !part.messageID) return;
-    if (part.type === "tool") observeTaskTurnTool(taskTurnScope(entry.input.baseUrl, part.sessionID), part);
-    if (partHasVisibleAssistantOutput(part)) {
-      observeAnalyticsOutput(entry.input.baseUrl, part.sessionID, part.messageID, part.type === "text");
+    const pendingKey = JSON.stringify([part.sessionID, part.messageID, part.id]);
+    const pendingOutput = rememberDeltaPartKind(entry, pendingKey, part);
+    const scope = taskTurnScope(input.baseUrl, part.sessionID);
+    if (part.type === "tool") observeTaskTurnTool(scope, part);
+    if (pendingOutput || partHasVisibleAssistantOutput(part)) {
+      taskTurns.output(scope, part.messageID, part.type === "text");
       clearSessionRetry(entry, workspaceId, part.sessionID);
       useSessionActivityStore.getState().markAssistantOutput(workspaceId, part.sessionID, part.messageID);
     }
@@ -1725,7 +1740,6 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     if (part.type === "tool") observeFeatureTool(entry, part);
     const [mapped, ...attachments] = toUIParts(part);
     if (!mapped) return;
-    const pendingKey = JSON.stringify([part.sessionID, part.messageID, part.id]);
     const pending = entry.pendingDeltas.get(pendingKey);
     const seededPart =
       pending && (mapped.type === "text" || mapped.type === "reasoning")
@@ -1768,7 +1782,17 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
       delta?: string;
     };
     if (!props.sessionID || !props.messageID || !props.partID || typeof props.delta !== "string" || !props.delta) return;
-    observeAnalyticsOutput(entry.input.baseUrl, props.sessionID, props.messageID, props.field === "text" && Boolean(props.delta.trim()));
+    if (props.field === "text" && props.delta.trim()) {
+      const key = JSON.stringify([props.sessionID, props.messageID, props.partID]);
+      const kind = entry.deltaPartKinds.get(key);
+      if (!kind) rememberDeltaPartKind(entry, key);
+      if (kind !== "hidden" && kind !== "pending") {
+        const nativeReasoningPart = isOpencodeV2BaseUrl(input.baseUrl)
+          && props.partID.startsWith(`${props.messageID}:reasoning:`);
+        taskTurns.output(taskTurnScope(input.baseUrl, props.sessionID), props.messageID,
+          kind !== "reasoning" && !nativeReasoningPart, kind !== undefined);
+      }
+    }
     const activity = useSessionActivityStore.getState();
     if (activity.recordsByWorkspaceId[workspaceId]?.[props.sessionID]?.runActive) {
       clearSessionRetry(entry, workspaceId, props.sessionID);
@@ -1893,9 +1917,7 @@ function startSync(input: SyncOptions, entry: SyncEntry) {
       }
       if (isOpencodeV2BaseUrl(input.baseUrl)) {
         void refreshSessionJobs(input.workspaceId);
-        for (const sessionId of new Set([...entry.trackedSessionRefs.keys(), ...entry.retainedSessionTimers.keys()])) {
-          reconcileSessionMessages(entry, sessionId);
-        }
+        void reconcileTrackedMessages(entry, signal);
       }
       if (entry.input.visibleSessionId) void reconcileCloudChildren(entry, entry.input.visibleSessionId, signal);
       void reconcileSessionRunStatuses(entry, input, signal, "connect-reconcile");
@@ -2101,6 +2123,22 @@ async function reconcileSessionMessages(entry: SyncEntry, sessionId: string, mes
   };
   read.finished = fetch();
   return read.finished;
+}
+
+async function reconcileTrackedMessages(entry: SyncEntry, signal: AbortSignal) {
+  const tracked = new Set([...entry.trackedSessionRefs.keys(), ...entry.retainedSessionTimers.keys()]);
+  const waiting: string[] = [];
+  for (const sessionId of tracked) {
+    const loaded = getReactQueryClient().getQueryData(transcriptKey(entry.input.workspaceId, sessionId)) !== undefined;
+    if (loaded || sessionId === entry.input.visibleSessionId) void reconcileSessionMessages(entry, sessionId);
+    else waiting.push(sessionId);
+  }
+  await Promise.allSettled([waiting, waiting].map(async (queue) => {
+    for (let sessionId = queue.shift(); sessionId !== undefined; sessionId = queue.shift()) {
+      await whenIdle(signal);
+      await reconcileSessionMessages(entry, sessionId);
+    }
+  }));
 }
 
 async function listLegacyQuestions(entry: SyncEntry, signal: AbortSignal) {
@@ -2339,6 +2377,7 @@ export function ensureWorkspaceSessionSync(input: SyncOptions) {
     sessionDeletedListeners: createListenerRegistry(input.onSessionDeleted),
     sessionStatusListeners: createListenerRegistry(input.onSessionStatus),
     pendingDeltas: new Map(),
+    deltaPartKinds: new Map(),
     deltaFlushBuffer: [],
     deltaFlushLane: null,
     cancelDeltaFlush: null,
@@ -2691,6 +2730,7 @@ export function __createWorkspaceSessionSyncForTest(input: SyncOptions) {
     sessionDeletedListeners: createListenerRegistry(input.onSessionDeleted),
     sessionStatusListeners: createListenerRegistry(input.onSessionStatus),
     pendingDeltas: new Map(),
+    deltaPartKinds: new Map(),
     deltaFlushBuffer: [],
     deltaFlushLane: null,
     cancelDeltaFlush: null,

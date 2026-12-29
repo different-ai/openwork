@@ -6,7 +6,7 @@ import { ensureProviderListQuery } from "@/react-app/infra/provider-list-query";
 import { sendWithModelUnavailableRetry } from "./model-unavailable-retry";
 import { createClient, createPromptMessageID, isPromptAdmissionUnknown } from "@/app/lib/opencode";
 import { verifyPromptAdmission } from "./durable-inbox";
-import { shellInSession } from "@/app/lib/opencode-session";
+import { listCommands, shellInSession } from "@/app/lib/opencode-session";
 import { composeNativeSessionSnapshot, getNativeSession, getNativeSessionMessages } from "@/app/lib/opencode-session-native";
 import { hasTerminalSessionReply, sendSessionCommand, sessionHasPendingSubmission, sessionWorkHeld, submitAfterInterruption, submitImmediateSessionTurn } from "@/app/lib/opencode-interruption";
 import { createClientV2, isOpencodeV2BaseUrl } from "@/app/lib/opencode-v2-adapter";
@@ -39,6 +39,7 @@ import { hasComposerAutoSend } from "../surface/composer-auto-send";
 import { getSessionModelSelection, useSessionModelStore } from "../surface/session-model-store";
 import { restoreSessionModel } from "../surface/use-restore-session-model";
 import { draftToParts } from "./draft-parts";
+import { resolveDraftCommand } from "./unknown-command";
 import { buildOpenworkSessionSystemContext } from "./env-context";
 import {
   clearQueuedSendContext,
@@ -429,7 +430,7 @@ async function attemptDrain(sessionId: string) {
   if (sessionWorkHeld(context.opencodeBaseUrl, sessionId)) return;
   if (!canAdmitNextQueuedItem(getQueuedDrainState(sessionId), Boolean(nextItem.steer))) return;
 
-  const draft = { ...withoutRevertTarget(nextItem.draft), messageId: nextItem.draft.messageId ?? createPromptMessageID() };
+  let draft: ComposerDraft & { messageId: string } = { ...withoutRevertTarget(nextItem.draft), messageId: nextItem.draft.messageId ?? createPromptMessageID() };
   if (!claimQueuedSend(sessionId, nextItem.id, Boolean(nextItem.steer))) return;
   const generation = getQueuedSendGeneration(sessionId);
   watched.sendInFlight = true;
@@ -438,6 +439,12 @@ async function attemptDrain(sessionId: string) {
   try {
     const sendContext = nextItem.steer ? { ...context, agent: nextItem.steer.agent } : context;
     const transport: { desktopTransport: "main" } | undefined = nextItem.steer ? { desktopTransport: "main" } : undefined;
+    if (draft.command) {
+      const createEngineClient = isOpencodeV2BaseUrl(context.opencodeBaseUrl) ? createClientV2 : createClient;
+      const directory = context.workspaceRoot || undefined;
+      const client = createEngineClient(context.opencodeBaseUrl, directory, { token: context.openworkToken, mode: "openwork" }, transport);
+      draft = { ...await resolveDraftCommand(draft, () => listCommands(client, directory)), messageId: draft.messageId };
+    }
     const send = () => performQueuedDraftSend(sendContext, sessionId, draft, generation, transport, Boolean(nextItem.steer));
     const outcome = await (async () => {
       if (!nextItem.steer) return submitAfterInterruption(context.opencodeBaseUrl, sessionId, send, draft.messageId);

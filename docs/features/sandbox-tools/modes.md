@@ -11,6 +11,8 @@ security boundary of Force (formerly "sandbox only"); nothing here loosens it.
 | **Use OpenWork Sandbox** | Gives the agent a separate, safe space on this computer for risky work. Your usual tools keep working. | Adds `sandbox_shell/read/write/edit/glob/grep` next to the normal tools. Nothing is removed. |
 | **Force OpenWork Sandbox** | Everything the agent runs stays inside the sandbox. It can only reach this project and your authorized folders. | Today's sandbox-only: the six tools are replaced by guest versions under the same names, nothing falls back to the computer, and computer use, the built-in browser and MCP are blocked as in design.md section 4. |
 
+- With the `sandboxConnectors` rollout on, Force can also keep skills and the connectors a person turns on. See
+  [Connectors with Force](../sandbox-connectors/README.md). With it off, the table above is the whole contract.
 - Force implies Use. Turning Force on turns Use on; turning Use off turns Force off.
 - Both settings are off by default; Use is opt-in unless required by the organization.
 - The organization can require Use and/or Force. A requirement locks that switch on the desktop with
@@ -118,6 +120,25 @@ sandbox." / "It needs a Mac with Apple silicon.").
 
 Starts (or restarts after a failure) preparation in the background and returns the status. Used by Retry.
 Idempotent while a preparation is running. Collaborator scope; refuses when the mode is off.
+
+### `GET /sandbox-support`
+
+Whether this computer can run the sandbox, whatever the settings are. Settings hides Use and Force when it can't,
+unless they are already on or required.
+
+```ts
+type SandboxSupportResponse = {
+  state: "ready" | "unchecked" | "turn_on" | "turning_on" | "restart" | "unavailable";
+  message: string | null;
+  action: string | null;
+  canTurnOn: boolean; // only for OpenWork on the same computer
+};
+```
+
+Linux answers `unchecked` and keeps both switches; a missing `/dev/kvm` still shows when the sandbox starts.
+
+`POST /sandbox-support/turn-on` starts Windows setup and returns the new state. It needs the computer's own token.
+See [Windows setup](../windows-local-sandbox/README.md#setup).
 
 ## Lifecycle
 

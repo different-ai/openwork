@@ -440,18 +440,6 @@
       "count": 1
     },
     {
-      "file": "apps/app/src/components/markdown/link-action-menu.tsx",
-      "rule": "legacy-react-app",
-      "target": "apps/app/src/react-app/domains/session/artifacts/resolve-open-target",
-      "count": 1
-    },
-    {
-      "file": "apps/app/src/components/markdown/link-action-menu.tsx",
-      "rule": "legacy-react-app",
-      "target": "apps/app/src/react-app/kernel/platform",
-      "count": 1
-    },
-    {
       "file": "apps/app/src/components/markdown/markdown-primitive.ts",
       "rule": "legacy-react-app",
       "target": "apps/app/src/react-app/domains/session/artifacts/local-path",

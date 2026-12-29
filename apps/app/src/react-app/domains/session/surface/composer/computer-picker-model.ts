@@ -10,9 +10,22 @@ import fuzzysort from "fuzzysort";
 import { formatRelativeTime } from "@/app/utils";
 import { t } from "@/i18n";
 
+const nativeNameSuffix = " · Native shell";
+
+export function isNativePickerComputer(computer: { id: string; native?: boolean }): boolean {
+  return computer.native === true || computer.id.startsWith("native:");
+}
+
+function nativeComputerName(name: string): string {
+  if (name === "Native shell") return t("composer.computer_picker_other_computer");
+  return name.endsWith(nativeNameSuffix) ? name.slice(0, -nativeNameSuffix.length) : name;
+}
+
 export type ComputerPickerRow = {
   id: string;
   name: string;
+  native?: boolean;
+  requiresReselection?: boolean;
   kind: PickerComputerKind;
   type: PickerComputerType;
   group: "recent" | "inactive";
@@ -139,10 +152,14 @@ export function computerPickerRows({ computers, selectedId, now, lockedReason, l
   const lockBlocksPicking = lockedReason != null && lockedCode !== "local_sandbox";
 
   function toRow(computer: PickerComputer, group: ComputerPickerRow["group"]): ComputerPickerRow {
-    const { id, kind, host, online, lastActiveAt, selectable, unavailableCode, canAllowAccess } = computer;
-    const name = kind === "local_sandbox" ? typeLabels.local_sandbox() : computer.name;
+    const { id, kind, host, online, lastActiveAt, unavailableCode, canAllowAccess } = computer;
+    const native = isNativePickerComputer(computer);
+    const selectable = computer.selectable && (!native || online);
+    const name = native ? nativeComputerName(computer.name)
+      : kind === "local_sandbox" ? typeLabels.local_sandbox() : computer.name;
     const type = pickerComputerType(computer);
     const selected = id === selectedId;
+    const requiresReselection = selected && native && selectable && computer.requiresReselection === true;
     const activityLabel = online
       ? t("composer.computer_picker_online")
       : kind === "cloud_sandbox" && selectable
@@ -155,15 +172,16 @@ export function computerPickerRows({ computers, selectedId, now, lockedReason, l
     if (entry?.lastActiveAt != null) parts.push(lastActiveLabel(entry.lastActiveAt));
     if (entry?.idSuffix != null) parts.push(idSuffixLabel(entry.idSuffix));
     const differentiator = entry ? parts.join(" · ") : null;
-    const code = selectable ? null : pickerComputerSchema.shape.unavailableCode.parse(unavailableCode) ?? null;
-    const section = selected
+    const unavailable = native && !online && computer.selectable ? { ...computer, unavailableCode: "offline" as const } : computer;
+    const code = selectable ? null : pickerComputerSchema.shape.unavailableCode.parse(unavailable.unavailableCode) ?? null;
+    const section = selected || native
       ? "available"
       : isUnsupported(code)
         ? "hidden"
         : (group === "recent" || (includeUndated && !lastActiveAt)) && (selectable || code === "offline")
           ? "available"
           : selectable ? "inactive" : "setup";
-    const action = selectable
+    const action = selectable || native
       ? null
       : canAllowAccess ? "allow_access"
         : kind === "cloud_sandbox" && unavailableCode === "computer_not_allowed" ? "devices_settings" : null;
@@ -172,6 +190,8 @@ export function computerPickerRows({ computers, selectedId, now, lockedReason, l
       id,
       name,
       kind,
+      ...(native ? { native } : {}),
+      ...(requiresReselection ? { requiresReselection } : {}),
       type,
       group,
       section,
@@ -187,9 +207,14 @@ export function computerPickerRows({ computers, selectedId, now, lockedReason, l
         ? typeLabels.this_computer()
         : kind === "local_sandbox" ? t("composer.computer_picker_meta_local_sandbox") : activityLabel),
       selected,
-      disabled: !selectable || (lockBlocksPicking && !selected),
-      status: selectable ? null : unavailableStatus(computer),
-      reason: selectable ? null : unavailableHint(computer, name),
+      disabled: !selectable || (!selected && (lockBlocksPicking || (native && lockedReason != null))),
+      status: !selectable ? unavailableStatus(unavailable)
+        : requiresReselection ? t("composer.computer_picker_native_reselect") : null,
+      reason: native
+        ? lockedCode === "local_sandbox" ? t("composer.computer_picker_native_sandbox_on")
+          : requiresReselection ? t("composer.computer_picker_native_reselect_hint")
+            : selectable ? null : unavailable.unavailableReason ?? t("composer.computer_picker_native_unavailable", { computer: name })
+        : selectable ? null : unavailableHint(unavailable, name),
       action,
       online,
     };
@@ -218,7 +243,7 @@ export function computerPickerRows({ computers, selectedId, now, lockedReason, l
   const sections: ComputerPickerSections = { available: [], inactive: [], setup: [] };
   for (const row of rows) {
     if (row.section !== "hidden") sections[row.section].push(row);
-    if (!row.selected && row.section === "available" && row.code === "offline") sections.setup.push(row);
+    if (!row.native && !row.selected && row.section === "available" && row.code === "offline") sections.setup.push(row);
   }
   return { recent, inactive, selected, sections };
 }

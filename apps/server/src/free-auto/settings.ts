@@ -7,6 +7,7 @@ export const LOCAL_ROUTE_PREFIX = "/anonymous-inference/v1";
 export const REQUEST_BODY_LIMIT = 24 * 1024 * 1024;
 export const ERROR_BODY_LIMIT = 64 * 1024;
 export const SESSION_TIMEOUT_MS = 10_000;
+export const SESSION_MINT_LIFETIME_MS = 2 * 60_000;
 export const REQUEST_LIFETIME_MS = 5 * 60_000;
 export const MEMBER_CREDENTIAL_CACHE_MS = 5 * 60_000;
 export const STATUS_CACHE_MS = 10_000;

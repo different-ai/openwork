@@ -43,7 +43,7 @@ const reasonsByKind = {
 
 type ManagedReason = typeof reasonsByKind[OpencodeSessionErrorKind] | "allowance_exhausted" | "auto_access_wall" | "gateway_failure" | "request_rejected"
   | "provider_payment_required" | "provider_not_found" | "provider_resource_gone" | "model_retired";
-type ReasonSource = "openwork_limit" | "access_wall" | "error_code" | "error_kind" | "http_status" | "http_status_and_message" | "none";
+type ReasonSource = "openwork_limit" | "access_wall" | "error_code" | "error_kind" | "provider_error_type" | "http_status" | "http_status_and_message" | "none";
 type Responsible = "openwork" | "provider" | "user_account" | "user_action" | "unknown";
 
 const upstreamCodes = {
@@ -54,8 +54,20 @@ const upstreamCodes = {
   free_inference_upstream_error: "provider_unavailable", free_inference_upstream_unavailable: "provider_unavailable",
 } as const satisfies Record<string, ManagedReason>;
 
+const providerTypeReasons = {
+  authentication_error: "provider_credentials", unauthenticated: "provider_credentials",
+  rate_limit_error: "rate_limited", permission_error: "provider_access_denied", permission_denied: "provider_access_denied",
+  overloaded_error: "provider_unavailable", server_error: "provider_unavailable", unavailable: "provider_unavailable",
+  deadline_exceeded: "provider_timeout",
+} as const satisfies Record<string, ManagedReason>;
+
+function hasProviderTypeReason(value: string): value is keyof typeof providerTypeReasons {
+  return Object.hasOwn(providerTypeReasons, value);
+}
+
 const normalizedCodes = {
   ...upstreamCodes,
+  ...providerTypeReasons,
   [PROVIDER_BUDGET_ERROR_CODE]: "provider_budget_exceeded",
   [GATEWAY_USAGE_LIMIT_ERROR_CODE]: "gateway_usage_limit",
   openwork_gateway_accounting_unavailable: "gateway_failure", provider_misconfigured: "gateway_failure",
@@ -78,7 +90,7 @@ const normalizedCodes = {
   invalid_api_key: "provider_credentials", api_key_expired: "provider_credentials", missing_api_key: "provider_credentials",
   ambiguous_api_key: "provider_credentials", context_length_exceeded: "conversation_too_long", model_not_found: "model_unavailable",
   rate_limit_exceeded: "rate_limited", insufficient_quota: "allowance_exhausted", request_cancelled: "interrupted",
-  abort_err: "interrupted", econnreset: "provider_connection_dropped", econnrefused: "provider_unreachable", enotfound: "network_unavailable",
+  abort_err: "interrupted", econnreset: "provider_connection_dropped", econnrefused: "provider_unreachable", enotfound: "provider_unreachable",
   eai_again: "network_unavailable", etimedout: "provider_timeout", und_err_headers_timeout: "provider_timeout",
   enospc: "disk_full", edquot: "disk_full", sqlite_full: "disk_full", sqlite_ioerr: "database_error",
   sqlite_cantopen: "database_error", sqlite_corrupt: "database_error", opencode_config_invalid: "config_invalid",
@@ -87,6 +99,8 @@ const normalizedCodes = {
 const genericStatusReasons: Partial<Record<number, { reason: ManagedReason; model?: ManagedReason }>> = {
   400: { reason: "request_rejected" }, 402: { reason: "provider_payment_required" },
   404: { reason: "provider_not_found", model: "model_unavailable" }, 410: { reason: "provider_resource_gone", model: "model_retired" },
+  408: { reason: "provider_timeout" }, 504: { reason: "provider_timeout" },
+  502: { reason: "provider_unavailable" }, 503: { reason: "provider_unavailable" },
 };
 const MESSAGE_NAMES_MISSING_MODEL = /\bmodels?\b[^\n]{0,120}\b(not found|not exist|does not exist|unknown|unsupported|not supported|unavailable|deprecated|retired|decommissioned|no longer)\b|\b(unknown|invalid|unsupported|deprecated|retired) model\b|\bmodel_not_found\b/i;
 
@@ -114,10 +128,24 @@ type NormalizedCode = keyof typeof normalizedCodes;
 function isNormalizedCode(code: string): code is NormalizedCode {
   return Object.hasOwn(normalizedCodes, code);
 }
-function knownCode(value: unknown): NormalizedCode | null {
+function knownCode(value: unknown, fromProviderBody = false): NormalizedCode | null {
   if (typeof value !== "string") return null;
   const code = value.trim().toLowerCase().replace(/^expired_api_key$/, "api_key_expired");
+  if (!fromProviderBody && hasProviderTypeReason(code)) return null;
   return isNormalizedCode(code) ? code : null;
+}
+
+function transportCauseCode(error: unknown): NormalizedCode | null {
+  for (const wrapper of [error, recordValue(error, "data")]) {
+    let cause = recordValue(wrapper, "cause");
+    for (let depth = 0; cause && depth < 4; depth++, cause = recordValue(cause, "cause")) {
+      for (const record of [cause, recordValue(cause, "data")]) {
+        const code = knownCode(recordValue(record, "code")) ?? knownCode(recordValue(record, "errorCode"));
+        if (code === "econnreset" || code === "etimedout" || code === "enotfound") return code;
+      }
+    }
+  }
+  return null;
 }
 
 function errorBody(value: string | null): unknown {
@@ -165,7 +193,11 @@ export function taskRunErrorAnalytics(error: unknown, presentation: OpencodeSess
     : presentation.kind === "gateway-usage-limit" ? GATEWAY_USAGE_LIMIT_ERROR_CODE
     : presentation.kind === "gateway-auth-required" ? GATEWAY_AUTH_REQUIRED_ERROR_CODE
     : presentation.kind === "gateway-selection-required" ? "gateway_selection_required"
-    : knownCode(wall?.code) ?? knownCode(recordValue(nested, "code")) ?? knownCode(recordValue(body, "code")) ?? knownCode(fields.code);
+    : knownCode(wall?.code) ?? knownCode(recordValue(nested, "code"), true) ?? knownCode(recordValue(body, "code"), true) ?? knownCode(fields.code)
+      ?? (presentation.kind === "generic" || presentation.kind === "network-unavailable" ? transportCauseCode(error) : null);
+  const provider_error_type = providerErrorType([nested, body]);
+  const typeReason = provider_error_type && hasProviderTypeReason(provider_error_type)
+    ? providerTypeReasons[provider_error_type] : null;
   const status = fields.status ?? Number(/\bHTTP (\d{3})\b/i.exec(fields.message ?? "")?.[1]);
   const byStatus = presentation.kind === "generic" ? genericStatusReasons[status] : undefined;
   const namesModel = Boolean(byStatus?.model) && MESSAGE_NAMES_MISSING_MODEL.test([fields.message, fields.responseBody].filter(Boolean).join("\n"));
@@ -174,7 +206,9 @@ export function taskRunErrorAnalytics(error: unknown, presentation: OpencodeSess
     : status === 413 && (!error_code || error_code === "rate_limit_exceeded") ? ["request_rejected", "http_status"]
     : status === 429 && presentation.kind === "rate-limited" && dailyQuota(body) && (!error_code || error_code === "rate_limit_exceeded") ? ["allowance_exhausted", "http_status_and_message"]
     : error_code ? [normalizedCodes[error_code], "error_code"]
+    : status === 504 && presentation.kind === "provider-unavailable" ? ["provider_timeout", "http_status"]
     : presentation.kind !== "generic" ? [reasonsByKind[presentation.kind], "error_kind"]
+    : typeReason ? [typeReason, "provider_error_type"]
     : byStatus && namesModel && byStatus.model ? [byStatus.model, "http_status_and_message"]
     : byStatus ? [byStatus.reason, "http_status"]
     : ["unknown", "none"];
@@ -182,8 +216,7 @@ export function taskRunErrorAnalytics(error: unknown, presentation: OpencodeSess
     : runErrorResponsible(reason, error_code, routeModel?.providerId ?? model?.providerId);
   const requestId = fields.requestId ?? safeRequestId(recordValue(nested, "request_id"));
   return {
-    ...sessionErrorAnalyticsProperties(presentation.kind, model), reason, reason_source, responsible, error_code,
-    provider_error_type: providerErrorType([nested, body]),
+    ...sessionErrorAnalyticsProperties(presentation.kind, model), reason, reason_source, responsible, error_code, provider_error_type,
     http_status: Number.isInteger(status) && status >= 100 && status <= 599 ? status : null,
     gateway_request_id: requestId && /^[0-9a-f]{32}$/i.test(requestId) ? requestId : null,
   };

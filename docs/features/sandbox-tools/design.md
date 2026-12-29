@@ -63,10 +63,11 @@ the host's loopback, outside guest network policy. That diagnostic change is **n
 Root fix: sandbox-only registers the six tools with `codemode: false`, removes every other registry implementation,
 and filters the final inference context too. Code Mode synthesizes its own `execute` and browser namespaces after
 registry transforms, so catalog removal alone was insufficient. Required mode advertises only the six direct tools;
-`execute` remains denied, including its host-network interpreter. OpenCode's built-in patch hook also removes
-`edit`/`write` for `gpt-*` models after registry transforms. Required mode restores only the validated guest
-descriptors on context/generate/compaction hooks; executable registry snapshots still decide whether a tool can
-run. This fixes the real Sol failure without enabling host patch or weakening the six-tool assertion.
+`execute` remains denied, including its host-network interpreter. OpenCode also hides the registry IDs `edit` and
+`write` from `gpt-*` models, and runs only tools left in that model's snapshot. Both sandbox modes therefore
+register the guest tools as `sandbox_*`. Required mode's context/generate/compaction hooks offer those same
+definitions as `shell/read/write/edit/glob/grep`, and each keeps its plain name as its permission action. GPT models
+can change files this way without enabling host patch or weakening the six-tool assertion.
 
 Execution guards recheck current mode. Previously captured host implementations are wrapped while host mode is
 allowed, so a stale snapshot cannot execute the old host shell merely because its ID equals the new guest shell.
@@ -94,7 +95,7 @@ Supported tool surfaces:
 | Desktop computer use, scripting, clipboard/files | Block via host `computer-agent-permissions.mjs` and server browser/computer bridges, not just tool hiding |
 | Built-in browser | Block: page JavaScript, uploads/downloads and loopback access run on the host, not under guest egress rules |
 | Local/stdio MCP | Disable before connection/spawn through the MCP transform |
-| Other MCP, including remote | Disable all transports initially. A remote tool can also command the host; no namespace is presumed safe |
+| Other MCP, including remote | Disable all transports initially. A remote tool can also command the host; no namespace is presumed safe. Exception, behind `sandboxConnectors`: remote connectors the person turned on, matched by name and address ([contract](../sandbox-connectors/README.md)) |
 | Host files/transfer/office helpers | Remove from required catalog and guard local path APIs, file attachments and fulfillment bridges |
 | Patch, worktree mutation, custom tools | Default-deny unless they are one of the six verified guest implementations |
 | Delegation | Not available initially; no child task may create a host-capable execution rail |

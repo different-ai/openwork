@@ -1,5 +1,6 @@
 import { AttachmentUploadError } from "./attachment-upload-error";
-import { captureTaskTurnEvent, captureOnboardingEvent, isAnalyticsEnabled, taskRunQuality } from "@/app/lib/analytics";
+import { captureTaskTurnEvent, captureOnboardingOutput, isAnalyticsEnabled, taskRunQuality } from "@/app/lib/analytics";
+import { rememberCompletedTurn } from "./task-outcome-feedback";
 import { createPromptMessageID, isPromptAdmissionUnknown } from "@/app/lib/opencode";
 import type { ComposerDraft, ModelRef } from "@/app/types";
 import { createTaskTurnTracker, toolCallOutcomes, type TaskTurnOrigin } from "@openwork/product-analytics";
@@ -11,6 +12,8 @@ export const taskTurns = createTaskTurnTracker({
   storage: () => typeof window === "undefined" ? undefined : window.localStorage,
   persistEnabled: isAnalyticsEnabled,
   capture: captureTaskTurnEvent,
+  onOutput: captureOnboardingOutput,
+  onCompleted: rememberCompletedTurn,
 });
 
 export function taskTurnScope(baseUrl: string, sessionId: string) {
@@ -45,7 +48,7 @@ export function observeTaskTurnSnapshot(baseUrl: string, snapshot: Pick<Openwork
       const text = part.type === "text" && !part.synthetic && !part.ignored && Boolean(part.text.trim());
       const visible = text || part.type === "tool" || part.type === "file" || part.type === "agent"
         || (part.type === "reasoning" && Boolean(part.text.trim()));
-      if (visible && taskTurns.output(scope, info.id, text)) captureOnboardingEvent("onboarding_reply_received");
+      if (visible) taskTurns.output(scope, info.id, text);
     }
     lastReply.set(info.parentID, message);
   }

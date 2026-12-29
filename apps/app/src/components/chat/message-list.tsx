@@ -11,7 +11,6 @@ import {
   Copy,
   Download,
   FileIcon,
-  FolderOpen,
   LoaderCircle,
   MoreHorizontal,
   Pencil,
@@ -507,16 +506,13 @@ interface FileMessageProps {
 
 export function FileMessage({ part, tone }: FileMessageProps) {
   const openArtifactPath = useOpenArtifactPath()
-  const { unifiedFileActionsEnabled, fileActionController } = useMessageList()
-  const controller = unifiedFileActionsEnabled ? fileActionController : undefined
+  const { fileActionController: controller } = useMessageList()
   const { target, actions: descriptors, handlers, menu, boundController } = useAttachmentActionMenu(part, controller)
   const title = getFileTitle(part, target)
   const badge = getMediaBadge(part)
   const revealPath = getSafeFileRevealPath(part)
   const isImage = part.mediaType.startsWith("image/") && Boolean(part.url) && !revealPath
   const downloadUrl = getSafeFileDownloadUrl(part)
-  const { isLocalWorkspace } = useOpenTargets()
-  const canReveal = isLocalWorkspace && isElectronRuntime() && Boolean(revealPath)
 
   const handleDownload = React.useCallback(() => {
     if (!downloadUrl) return
@@ -528,11 +524,6 @@ export function FileMessage({ part, tone }: FileMessageProps) {
     anchor.click()
     anchor.remove()
   }, [downloadUrl, title])
-
-  const handleReveal = React.useCallback(() => {
-    if (!revealPath) return
-    openArtifactPath(revealPath, { external: true, reveal: true })
-  }, [openArtifactPath, revealPath])
 
   const fileContent = (
     <>
@@ -553,7 +544,7 @@ export function FileMessage({ part, tone }: FileMessageProps) {
   const renderActions = (overflow: boolean, className?: string) => boundController && target && descriptors.length ? (
     <FileActionMenu {...menu} target={target} controller={boundController} actions={descriptors} trigger={overflow ? fileActionOverflow(target, className) : undefined} />
   ) : null
-  const actions = controller ? renderActions(true) : downloadUrl || canReveal ? (
+  const actions = controller ? renderActions(true) : downloadUrl ? (
     <DropdownMenu>
       <DropdownMenuTrigger
         render={
@@ -568,18 +559,10 @@ export function FileMessage({ part, tone }: FileMessageProps) {
         }
       />
       <DropdownMenuContent align="end" className="min-w-44">
-        {downloadUrl ? (
-          <DropdownMenuItem onClick={handleDownload}>
-            <Download />
-            {t("file_actions.download")}
-          </DropdownMenuItem>
-        ) : null}
-        {canReveal ? (
-          <DropdownMenuItem onClick={handleReveal}>
-            <FolderOpen />
-            {t("file_actions.reveal_finder")}
-          </DropdownMenuItem>
-        ) : null}
+        <DropdownMenuItem onClick={handleDownload}>
+          <Download />
+          {t("file_actions.download")}
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   ) : null
@@ -1801,7 +1784,7 @@ function MessageGroup({
     return createdSkillCards.filter((card) => ids.has(card.anchorToolCallId))
   }, [items, createdSkillCards])
 
-  const { composerSubagentToolCallIds, connectorIdentities } = useMessageList()
+  const { composerSubagentToolCallIds, connectorIdentities, renderTaskOutcome } = useMessageList()
   const layout = React.useContext(ActivityLayoutContext)
   const resolveLifecycle = useCurrentToolLifecycleResolver()
   const mcpAppParts = React.useMemo(() => collectMcpAppParts(items), [items])
@@ -1821,6 +1804,10 @@ function MessageGroup({
 
   const renderableItems = getRenderableMessages(items)
   const lastTextMessage = items.findLast(item => getLastTextPart(item.message))
+  const outcomeMessageId = renderTaskOutcome && !readOnly && !isLiveGroup
+    ? items.findLast(({ message }) => message.role === "assistant" && !isSessionErrorMessage(message)
+        && message.parts.some(part => part.type === "text" && part.text.trim()))?.message.id
+    : undefined
   const replyText = getMessagesText(renderableItems.map((item) => item.message))
   const copyRequest = createReplyCopyRequest(items, replyText, Boolean(portableReplyCopy?.enabled), renderedProse, computerHistory, showThinking)
   const replyMenuActions: MenuAction[] = []
@@ -2137,6 +2124,7 @@ function MessageGroup({
           <div className={cn("flex items-center gap-2 transition-opacity duration-150 ease-out motion-reduce:transition-none group-hover/message-group:opacity-100 group-focus-within/message-group:opacity-100 pointer-coarse:opacity-100", forkingMessageId && forkingMessageId === lastRealItem?.message.id ? "opacity-100" : "opacity-0")}>
           <MessageActions data-testid="reply-actions" className="flex gap-0">
             {portableReplyCopy ? portableReplyCopy.renderCopyButton(copyRequest) : <CopyMessageButton messages={renderableItems.map((item) => item.message)} />}
+            {outcomeMessageId ? renderTaskOutcome?.(outcomeMessageId) : null}
             {lastRealItem && onForkAtMessage ? (
               <>
                 <MessageAction tooltip={forkingMessageId === lastRealItem.message.id ? t("chat.branching") : t("chat.branch_in_new_chat")}>

@@ -42,6 +42,7 @@ export interface OpencodeV2ProviderSpec {
   settings?: Record<string, unknown>;
   headers?: Record<string, unknown>;
   apiKey: string;
+  engineKey?: boolean;
   models: OpencodeV2ModelSpec[];
   whitelist?: string[];
   blacklist?: string[];
@@ -279,7 +280,7 @@ export function renderOpencodeV2Config(input: {
       models,
     };
   }
-  const keyedProviders = enabledProviders.filter(provider => !provider.native && provider.apiKey !== UNSET_API_KEY).map(provider => provider.id);
+  const keyedProviders = enabledProviders.filter(provider => !provider.native && !provider.engineKey && provider.apiKey !== UNSET_API_KEY).map(provider => provider.id);
   const gatewayProviders = Object.fromEntries(enabledProviders.flatMap((provider) => {
     const base = gatewayBase(provider.id, provider.baseUrl);
     return base ? [[provider.id, base.href]] : [];

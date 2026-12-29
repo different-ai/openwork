@@ -23,6 +23,7 @@ import {
   composerPillPromptParts,
   parseComposerPillToken,
 } from "../surface/composer/composer-pills";
+import { unknownCommandNoteParts } from "./unknown-command";
 import { decodeComposerMentionValue } from "../surface/composer/mention-encoding";
 import { t } from "@/i18n";
 
@@ -201,6 +202,7 @@ export async function draftToParts(
   }
 
   parts.push(...firstLineLocalFileParts(draft.resolvedText ?? draft.text, root));
+  parts.push(...unknownCommandNoteParts(draft));
 
   return parts;
 }

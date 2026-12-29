@@ -1,3 +1,4 @@
+import { useLatestFunctions } from "@/react-app/infra/latest-functions";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation } from "react-router";
 import { Archive, ArchiveRestore } from "lucide-react";
@@ -605,10 +606,10 @@ export function useSessionArchive(input: {
     return outcomes;
   }
 
+  const actions = useLatestFunctions({ archiveSession, archiveSessionInWorkspace, archiveSessionsInWorkspaces });
+
   return {
-    archiveSession,
-    archiveSessionInWorkspace,
-    archiveSessionsInWorkspaces,
+    ...actions,
     archiveDialog: (
       <AlertDialog open={target !== null} onOpenChange={open => { if (!open && !busy.current) closeDialog(settle("cancelled")); }}>
         <AlertDialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">

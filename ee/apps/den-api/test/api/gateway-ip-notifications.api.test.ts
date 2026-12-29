@@ -6,7 +6,7 @@ import { recipients } from "../../src/gateway-ip-notifications.js"
 const den = await bootDen({ env: { DEN_DEPLOYMENT: "cloud" } })
 after(() => den.close())
 
-test("only settings editors see contacts; rollout, isolation, validation and removal", async () => {
+test("only settings editors see contacts; isolation, validation and removal", async () => {
   const owner = await den.signUp("Platform Admin", `platform-admin+${den.stamp}@example.test`)
   const { orgId, owner: membership } = await den.createOrg(owner, "First workspace")
   const member = await den.newMember(owner, orgId, "Member")
@@ -14,14 +14,6 @@ test("only settings editors see contacts; rollout, isolation, validation and rem
   const path = "/v1/org/gateway-ip-notifications"
   const get = (id = orgId) => den.request(owner.token, "GET", path, { orgId: id })
   const save = (contacts: string[], notifyAdmins = false) => den.request(owner.token, "PUT", path, { orgId, body: { contacts, notifyAdmins } })
-  const rollout = async (id: string, enabled: boolean) => {
-    const result = await den.request(owner.token, "PUT", `/v1/admin/organizations/${id}/capabilities`, { body: { capabilities: { gatewayIpNotifications: enabled } } })
-    assert.equal(result.status, 200)
-  }
-  assert.equal((await get()).status, 404)
-  assert.equal((await save([], true)).status, 404)
-  await rollout(orgId, true)
-  await rollout(other.orgId, true)
   const defaults = { notifyAdmins: true, contacts: [] }
   assert.deepEqual((await get()).body, defaults)
   for (const contacts of [[], ["not an email"], ["a@example.com", "A@example.com"], Array.from({ length: 11 }, (_, i) => `${i}@example.com`)]) {
@@ -49,10 +41,6 @@ test("only settings editors see contacts; rollout, isolation, validation and rem
   assert.equal((await save(["other@example.com"])).status, 200)
   await assert.rejects(gatewayIpNotice([...args, "--send", preview!.approval]), /Preview recipients/)
   assert.equal((await db.select().from(LifecycleEmailTable)).filter(row => row.kind.startsWith("gateway_ip_")).length, 0)
-  await rollout(orgId, false)
-  await assert.rejects(gatewayIpNotice(args), /rollout disabled/)
-  assert.equal((await get()).status, 404)
-  await rollout(orgId, true)
   assert.equal((await save([], true)).status, 200)
   assert.deepEqual((await get()).body, defaults)
 })

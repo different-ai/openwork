@@ -48,7 +48,7 @@ import {
 } from "./panel-tab-store";
 import { useControlAction, type OpenworkControlAction } from "../../../shell/control/control-provider";
 import { openTargetFromWorkspaceFile, type OpenTarget } from "../artifacts/open-target";
-import type { OpenTargetFileActions, OpenTargetOptions } from "@/lib/target-provider";
+import type { OpenTargetFileActions } from "@/lib/target-provider";
 
 const WorkspaceFileTree = React.lazy(() =>
   import("../artifacts/workspace-file-tree").then((module) => ({ default: module.WorkspaceFileTree })),
@@ -78,8 +78,6 @@ type SidePanelProps = OpenTargetFileActions & {
   client: OpenworkServerClient | null;
   workspaceId: string | null;
   workspaceRoot: string;
-  onOpenTarget?: (target: OpenTarget, options?: OpenTargetOptions) => void;
-  isLocalWorkspace?: boolean;
   runPages?: boolean;
   fileService?: ArtifactFileService | null;
   onClose: () => void;
@@ -607,11 +605,8 @@ export function SidePanel({
   client,
   workspaceId,
   workspaceRoot,
-  onOpenTarget,
-  isLocalWorkspace,
   runPages,
   fileService,
-  unifiedFileActionsEnabled,
   fileActionController,
   onClose,
   onOpenExtensions,
@@ -876,7 +871,7 @@ export function SidePanel({
             compact={compactChrome}
             files={files}
             onOpenFile={onOpenFile}
-            fileActionController={unifiedFileActionsEnabled ? fileActionController : undefined}
+            fileActionController={fileActionController}
             workspaceTree={compactChrome && client && workspaceId && onOpenFile ? (
               <React.Suspense fallback={<div className="h-80 rounded-xl border border-border bg-background" />}>
                 <WorkspaceFileTree
@@ -884,11 +879,11 @@ export function SidePanel({
                   workspaceId={workspaceId}
                   workspaceName={workspaceRoot.split(/[/\\]/).filter(Boolean).pop() ?? t("session.workspace_fallback")}
                   selectedPath=""
-                  unifiedMenu={unifiedFileActionsEnabled && fileActionController ? { controller: fileActionController, surface: "working-folder-tree" } : undefined}
+                  fileMenu={fileActionController ? { controller: fileActionController, surface: "working-folder-tree" } : undefined}
                   className="h-80 w-full overflow-hidden rounded-xl border border-border bg-background"
                   onOpenFile={(entry) => {
                     const target = openTargetFromWorkspaceFile(entry.path, { size: entry.size, updatedAt: entry.mtimeMs });
-                    if (target) onOpenFile(unifiedFileActionsEnabled ? { ...target, fileScope: "workspace" } : target);
+                    if (target) onOpenFile({ ...target, fileScope: "workspace" });
                   }}
                 />
               </React.Suspense>
@@ -931,11 +926,8 @@ export function SidePanel({
               readOnly={Boolean(fileService)}
               workspaceId={workspaceId}
               workspaceRoot={workspaceRoot}
-              onOpenTarget={onOpenTarget}
-              isLocalWorkspace={isLocalWorkspace}
               runPages={runPages}
               tabNamesFile={Boolean(titlebar && fileService)}
-              unifiedFileActionsEnabled={unifiedFileActionsEnabled}
               fileActionController={fileActionController}
               onClose={onClose}
             />

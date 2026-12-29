@@ -598,6 +598,46 @@ export async function adoptRegisteredSharedExternalMcpOAuthCallback(input: {
   })
 }
 
+export async function discardMismatchedSharedExternalMcpOAuthClient(input: {
+  organizationId: OrganizationId
+  connectionId: ExternalMcpConnectionId
+}): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const connections = await tx
+      .select({ oauthConfiguration: ExternalMcpConnectionTable.oauthConfiguration })
+      .from(ExternalMcpConnectionTable)
+      .where(and(
+        eq(ExternalMcpConnectionTable.organizationId, input.organizationId),
+        eq(ExternalMcpConnectionTable.id, input.connectionId),
+      ))
+      .limit(1)
+      .for("update")
+    if (connections[0]?.oauthConfiguration?.callbackMode !== "shared-v1") return false
+
+    const clients = await tx
+      .select({ id: OrgOAuthClientTable.id, extra: OrgOAuthClientTable.extra })
+      .from(OrgOAuthClientTable)
+      .where(and(
+        eq(OrgOAuthClientTable.organizationId, input.organizationId),
+        eq(OrgOAuthClientTable.providerId, input.connectionId),
+      ))
+      .limit(1)
+    const client = clients[0]
+    if (!client) return false
+    const extra = normalizeOAuthClientExtra(client.extra)
+    const registeredRedirectUri = extra?.registeredRedirectUri
+    if (
+      !isSdkRegisteredOAuthClient(extra)
+      || typeof registeredRedirectUri !== "string"
+      || isExternalMcpSharedCallbackRedirectUri(registeredRedirectUri)
+    ) {
+      return false
+    }
+    await tx.delete(OrgOAuthClientTable).where(eq(OrgOAuthClientTable.id, client.id))
+    return true
+  })
+}
+
 export type RepairExternalMcpOAuthIssuerResult =
   | { status: "repaired" | "unchanged"; connection: ExternalMcpConnectionRow }
   | { status: "not_found" | "conflict" | "credentials_present" }
