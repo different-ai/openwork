@@ -1,5 +1,3 @@
-// The native API error shape has metadata but no provider code field.
-// Keep only fixed key rejection codes when the response body is absent.
 export function providerKeyErrorCode(value: unknown) {
   if (typeof value !== "string" || value.length > 64) return null;
   switch (value.trim().toLowerCase()) {
