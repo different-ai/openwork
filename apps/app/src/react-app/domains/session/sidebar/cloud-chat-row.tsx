@@ -7,7 +7,6 @@ import { SidebarMenuSubButton, SidebarMenuSubItem } from "@/components/ui/sideba
 import { toast } from "@/components/ui/sonner"
 import { cn } from "@/lib/utils"
 import { useRemoteThreadStore } from "../remote-threads/remote-thread-store"
-import { COMPACT_MENU_CONTENT_CLASS } from "./compact-menu-style"
 import { useSessionManagementStore } from "./session-management-store"
 import { buildSessionMenuActions } from "./session-menu-actions"
 import { SESSION_ROW_BUTTON_CLASS, SessionActionsDropdown, SessionStatusIndicator } from "./session-row-controls"
@@ -53,7 +52,7 @@ export function CloudChatRow({ chat, org, scope, selected, pinned, standalone, a
   }
   const rowState = { selected, pinned, archived, unread }
   return <SidebarMenuSubItem>
-    <ActionContextMenu actions={actions} contentClassName={cn("w-56", COMPACT_MENU_CONTENT_CLASS)} render={<div className="relative min-w-0" />}>
+    <ActionContextMenu actions={actions} render={<div className="relative min-w-0" />}>
       <PublicPart path="sidebar.chats.row" value={{ ...rowState, surface: "cloud", invoke: () => { warm(sessionId); onOpen(chat) } }}>
         {({ invoke }) => (
           <SidebarMenuSubButton render={<button type="button" />} title={title} aria-label={title} isActive={selected}
