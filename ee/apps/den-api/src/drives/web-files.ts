@@ -6,6 +6,7 @@ import { organizationAllowsComputerWork } from "../computers/policy.js"
 import { getOpenWorkWebRuntimeAccess } from "../openwork-web-runtime-access.js"
 import { fetchPreviewNoRedirect, previewFetch } from "../workers/preview-fetch.js"
 import { resolveCloudRuntimeAccess } from "../workers/worker-access.js"
+import { workerWorkspaceId } from "../workers/worker-workspace.js"
 import type { Caller } from "./connection.js"
 import { assetFolder, ready, removeEntry, rowAt, saveBytes } from "./files.js"
 import { DriveError, drivePath, hash, PROXY_LIMIT } from "./model.js"
@@ -48,9 +49,14 @@ async function connectWeb(caller: Caller, workerId: string) {
     }
     return response
   }
-  const result = z.object({ activeId: identifier }).safeParse(await json(await request("/workspaces")))
+  return { request }
+}
+
+async function openWorkspace(caller: Caller, workerId: string, connect: typeof connectWeb) {
+  const { request } = await connect(caller, workerId)
+  const result = identifier.safeParse(workerWorkspaceId(await json(await request("/workspaces"))))
   if (!result.success) throw offline()
-  return { workspaceId: result.data.activeId, request }
+  return { workspaceId: result.data, request }
 }
 
 async function webFolder(caller: Caller, id: string) {
@@ -66,7 +72,7 @@ function visible(path: string) {
 type WorkspacePage = { q?: string; cursor?: string; limit?: number }
 export async function workspaceFiles(caller: Caller, id: string, page: WorkspacePage, connect = connectWeb) {
   const folder = await webFolder(caller, id)
-  const { workspaceId, request } = await connect(caller, folder.resourceId)
+  const { workspaceId, request } = await openWorkspace(caller, folder.resourceId, connect)
   const opened = z.object({ session: z.object({ id: identifier }) }).safeParse(
     await json(await request("/workspace/" + workspaceId + "/files/sessions", "POST")),
   )
@@ -108,7 +114,7 @@ export async function saveWorkspaceFile(caller: Caller, id: string, input: z.inf
   const path = drivePath(input.path)
   if (input.size > PROXY_LIMIT) throw new DriveError(413, "Choose a file up to 32 MiB.")
   const folder = await webFolder(caller, id)
-  const { workspaceId, request } = await connect(caller, folder.resourceId)
+  const { workspaceId, request } = await openWorkspace(caller, folder.resourceId, connect)
   if (workspaceId !== input.workspaceId) throw changed()
   const relative = key(workspaceId, path)
   const existing = await rowAt(caller, folder.path + "/" + relative)

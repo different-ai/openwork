@@ -95,6 +95,9 @@ test("Drive is opt-in, verifies the connection, keeps credentials private and en
   const folder = text(field(expect(await me("POST", "/v1/drive/folders", { path: "Notes" })), "id"), "folder")
   const first = text(field(expect(await upload("Notes/today.txt", "hello")), "id"), "id")
   assert.equal((await me("GET", "/v1/drive/files/" + first)).text, "hello")
+  const outside = den.as(await den.signUp("Outside account"), orgId)
+  expect(await outside("GET", "/v1/drive"), 404)
+  expect(await outside("GET", "/v1/drive/files/" + first), 404)
   expect(await admin("GET", "/v1/drive/files/" + first), 404)
   expect(await admin("DELETE", "/v1/drive/files/" + first), 404)
   expect(await me("DELETE", "/v1/drive/files/" + folder), 409)
@@ -601,9 +604,12 @@ test("web workspace imports remain scoped, skip dot files and reject a changed s
   let version = 42
   let alter = false
   let closed = 0
+  let activeId = "ws_chat"
   const connect = async () => ({
-    workspaceId: "ws_notes",
     async request(route: string, method?: string) {
+      if (route === "/workspaces") return Response.json({ activeId, items: [
+        { id: "ws_chat", chatHome: true }, { id: "ws_notes" }, { id: "ws_other" },
+      ] })
       if (route === "/workspace/ws_notes/files/sessions" && method === "POST") return Response.json({ session: { id: "fs_1" } })
       if (route.startsWith("/files/sessions/fs_1/catalog/snapshot")) {
         return Response.json({ items: [path, ".env", "Reports/.private/key", "../outside", "z.csv"].map(path =>
@@ -619,6 +625,7 @@ test("web workspace imports remain scoped, skip dot files and reject a changed s
   })
   const listing = await workspaceFiles(caller, web.id, { limit: 1 }, connect)
   assert.equal(closed, 1)
+  assert.equal(listing.workspaceId, "ws_notes")
   assert.deepEqual(listing.items.map(item => item.path), [path])
   assert.ok(listing.nextCursor)
   const more = await workspaceFiles(caller, web.id, { cursor: listing.nextCursor, limit: 1 }, connect)
@@ -631,6 +638,9 @@ test("web workspace imports remain scoped, skip dot files and reject a changed s
   const source = { ...listing.items[0], workspaceId: listing.workspaceId }
   await assert.rejects(saveWorkspaceFile(caller, web.id, { ...source, path: "../foo" }, connect), /shorter name/)
   await assert.rejects(saveWorkspaceFile(caller, web.id, { ...source, workspaceId: "ws_other" }, connect), /changed/)
+  activeId = "ws_other"
+  await assert.rejects(saveWorkspaceFile(caller, web.id, source, connect), /changed/)
+  activeId = "ws_notes"
   alter = true
   await assert.rejects(saveWorkspaceFile(caller, web.id, source, connect), /changed/)
   alter = false
