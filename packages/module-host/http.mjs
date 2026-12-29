@@ -52,7 +52,7 @@ export async function listen(host, { port = 0, assets = new Map(), onError = () 
       const secret = /^Bearer ([a-zA-Z0-9_-]{43})$/.exec(req.headers.authorization ?? "")?.[1]
       check(secret, "unauthorized", "Sign in to continue.", 401)
       if (req.method === "GET" && req.url === "/v1/actions") {
-        res.end(JSON.stringify(host.discover(secret)))
+        res.end(JSON.stringify(await host.discover(secret)))
         return
       }
       check(req.method === "POST" && req.url === "/v1/call", "not_found", "Unknown endpoint.", 404)

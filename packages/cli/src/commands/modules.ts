@@ -16,6 +16,7 @@ const SLUG = /^[a-z][a-z0-9-]{0,47}$/
 const memberView = moduleView
 export type ModuleFlags = {
   devOnce: boolean; devSync: boolean; devPreview: boolean
+  devAccount?: string; devApproval?: string; devWhisper?: string
   surface?: string; epoch?: string; uiPath?: string; revision?: string; edit?: string
 }
 type ModuleContext = Context & { flags: ModuleFlags }
@@ -249,7 +250,10 @@ async function previewClient(context: Context, manifest: ModuleManifest, target?
 
 export async function dev(context: ModuleContext): Promise<void> {
   const directory = oneArg(context, "module directory")
-  const { devOnce, devSync, devPreview, dryRun, org } = context.flags
+  const { devOnce, devSync, devPreview, dryRun, org, devAccount, devApproval, devWhisper, model } = context.flags
+  if ([devAccount, devApproval, devWhisper, model].some(value => value !== undefined)) {
+    return (await import("../dev-preview.ts")).preview(context, directory)
+  }
   const target = surfaceTarget(context.flags)
   if (target && !devPreview) throw new CliError("usage", "Use --surface and --epoch only with dev --preview.")
   if (devPreview && devSync) throw new CliError("usage", "Choose --preview for this window or --sync for a test organization.")

@@ -65,7 +65,7 @@ function Handoff({ Button, close, app }: PageProps) {
     void run("Summarizing", async (signal, requestId) => {
       const result = await withRequest(summarize, { signal, requestId })(key, saved.revision)
       if (result.revision !== saved?.revision) throw new Error("Reload this note.")
-      setSummary(result.summary + " · " + result.cents + " test cent")
+      setSummary(result.summary + (result.cents ? " · " + result.cents + " test cent" : ""))
     })
   }
   function download() {
@@ -103,7 +103,7 @@ function Handoff({ Button, close, app }: PageProps) {
     {error && <p role="alert">{error}</p>}
     <section>
       <h2>Saved note</h2>
-      <p>The demo model takes the first sentence locally. Each summary costs one test cent.</p>
+      <p>Summarizing sends this saved note to the configured model. Gateway usage may be billed to your account.</p>
       {summary && <blockquote>{summary}</blockquote>}
       <div>
         <Button label="Summarize" disabled={!ready} onClick={generate}>Summarize</Button>

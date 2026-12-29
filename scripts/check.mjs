@@ -220,8 +220,18 @@ export const CHECKS = [
   },
   {
     name: "module-broker",
-    command: ["pnpm", "--dir", "apps/server", "exec", "node", "--conditions=development", "--import", "tsx", "--test", "test/module-boundaries.test.ts", "test/module-service-retry.test.ts", "test/ui-control-surfaces.test.ts"],
+    command: ["pnpm", "--dir", "apps/server", "exec", "node", "--conditions=development", "--import", "tsx", "--test", "test/module-boundaries.test.ts", "test/module-dev-gateway.test.ts", "test/module-service-retry.test.ts", "test/ui-control-surfaces.test.ts"],
     fix: "Check module broker grants, receipt replay and selected UI surfaces in the local server.",
+  },
+  {
+    name: "module-account",
+    command: ["node", "--test", "--test-concurrency=2", "packages/module-host/test/dev-gateway.test.mjs", "packages/module-host/test/dev-preview.test.mjs"],
+    fix: "Check current account preview, membership, native chat relay and reviewed source reload.",
+  },
+  {
+    name: "module-inventory",
+    command: ["pnpm", "--dir", "ee/apps/den-api", "exec", "node", "--conditions=development", "--experimental-test-module-mocks", "--import", "tsx", "--test", "test/provider-inventory-list.test.ts"],
+    fix: "Check that reading usable models with provision disabled does not provision providers.",
   },
   {
     name: "module-functions",

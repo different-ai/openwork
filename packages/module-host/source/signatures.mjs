@@ -165,7 +165,7 @@ function describe(symbol, checker, read, name, id) {
 }
 
 // Only a reviewed entry's value exports form the boundary. No author code runs here.
-export async function signatures(entry, id) {
+export async function signatures(entry, id, watch) {
   expect(typeof entry === "string" && isAbsolute(entry) && /\.m?ts$/.test(entry) && !ts.isDeclarationFileName(entry),
     "Choose an absolute .ts or .mts server entry.")
   expect(typeof id === "string" && /^[a-z][a-z0-9-]{0,63}$/.test(id), "Invalid server module id.")
@@ -173,6 +173,9 @@ export async function signatures(entry, id) {
   const source = program.getSourceFile(entry)
   expect(source, "The approved server entry could not be read.")
   checkProgram(program, source)
+  if (watch) for (const file of program.getSourceFiles()) {
+    if (!program.isSourceFileFromExternalLibrary(file) && !program.isSourceFileDefaultLibrary(file)) watch.add(file.fileName)
+  }
   const checker = program.getTypeChecker()
   const module = checker.getSymbolAtLocation(source)
   expect(module, "Use named ES module exports for the server entry.")

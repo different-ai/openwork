@@ -10,6 +10,7 @@ const operation = z.string().regex(/^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+@[1-9]
 const service = z.strictObject({
   digest: z.string().regex(/^[a-f0-9]{64}$/),
   scope: scopeSchema,
+  localAccount: z.strictObject({ organizationId: z.string().min(1), installation: z.string().min(1) }).optional(),
   member: z.string().min(1),
   token: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
   origin: z.url().refine(value => {
@@ -51,6 +52,7 @@ export function createServiceBroker(settings: string | undefined, access: Access
       const { scope, origin, token, member, provider } = binding;
       if (digest !== binding.digest || !await access.allowed(scope)) throw denied();
       if (scope !== "local" && member !== scope.userId) throw denied();
+      if (binding.localAccount && (scope !== "local" || !origin.startsWith("http://127.0.0.1:"))) throw denied();
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(25_000)]);
       const send = origin.startsWith("https:") ? externalFetch : loopbackFetch;
       async function serviceRequest(body?: string) {
@@ -73,7 +75,8 @@ export function createServiceBroker(settings: string | undefined, access: Access
       if (request.method === "POST" && request.headers.get("content-type")?.split(";")[0].trim() !== "application/json") throw invalid();
       const payload = request.method === "POST" ? parseCall(await readBoundedBody(request.body, 1_048_576, signal)) : null;
       const { identity, operations } = inventory.parse(await serviceRequest());
-      const org = scope === "local" ? "local" : scope.organizationId;
+      const org = scope === "local" ? binding.localAccount?.organizationId ?? "local" : scope.organizationId;
+      if (binding.localAccount && identity.app !== binding.localAccount.installation) throw denied();
       if (identity.org !== org || identity.member !== member || identity.actor !== member) throw denied();
       const available = new Set(operations.map(item => item.action));
       const services = Object.fromEntries(Object.entries(binding.services).map(([key, list]) => [key, list.filter(action => available.has(action))]));

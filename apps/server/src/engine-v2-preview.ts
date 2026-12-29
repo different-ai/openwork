@@ -1,4 +1,5 @@
 import { startupPhase } from "./startup-phase.js";
+import { takePreviewProviders } from "./module-dev-gateway.js";
 import { createAutomationEngines, type AutomationEngineRequest } from "./automation-engines.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
 import { assertSandboxEngineIdle, probeV2EngineIdle, sandboxPolicyPending } from "./sandbox-engine-transition.js";
@@ -367,6 +368,7 @@ export function mapRuntimeProvidersToV2Specs(
   storedCredentials: ReadonlyMap<string, string> = new Map(),
   localApiKeys: ReadonlyMap<string, string> = new Map(),
   configuredProviderIds: ReadonlySet<string> = new Set(),
+  previewProviderIds: ReadonlySet<string> = new Set(),
 ): { specs: OpencodeV2ProviderSpec[]; skippedProviderIds: string[]; skippedProviders: EngineV2SkippedProvider[] } {
   const specs: OpencodeV2ProviderSpec[] = [];
   const skippedProviders: EngineV2SkippedProvider[] = [];
@@ -383,6 +385,7 @@ export function mapRuntimeProvidersToV2Specs(
       "@openrouter/ai-sdk-provider": "@opencode/ai/providers/openrouter",
       "@ai-sdk/openai-compatible": "@opencode/ai/providers/openai-compatible",
       "@ai-sdk/azure": "@opencode/ai/providers/azure/responses",
+      ...(previewProviderIds.has(id) ? { "@ai-sdk/google": "@opencode/ai/providers/google" } : {}),
     };
     const options = isRecord(value.options) ? value.options : {};
     const isConfigured = configuredProviderIds.has(id);
@@ -761,6 +764,7 @@ export function createEngineV2Preview(options: {
   autoUpgradeError?: (error: string) => void;
 }): EngineV2Preview {
   const { config } = options;
+  const preview = takePreviewProviders(process.env);
   const waits = { ...ENGINE_V2_UPKEEP_WAITS, ...options.waits };
   const rootDir = join(runtimeStorageDir(config), "opencode-v2", "state");
   const workspaceDir = join(rootDir, "workspace");
@@ -1167,8 +1171,9 @@ export function createEngineV2Preview(options: {
       directory: runtimeStorageDir(config), environment: credentials, localProviderIds,
       remoteEnvironmentNames: approvedProviderEnvironmentNames(ownership.providerEnvHashes, credentials),
     });
-    const mapped = mapRuntimeProvidersToV2Specs({ ...templates.providers, ...userFile.definitions }, credentials, localKeys,
-      new Set([...Object.keys(configured), ...Object.keys(userFile.definitions)]));
+    const transient = Object.fromEntries(Object.entries(preview).filter(([id]) => !allowsProvider || allowsProvider(id)));
+    const mapped = mapRuntimeProvidersToV2Specs({ ...templates.providers, ...userFile.definitions, ...transient }, credentials, localKeys,
+      new Set([...Object.keys(configured), ...Object.keys(userFile.definitions)]), new Set(Object.keys(transient)));
     const specs = [...mapped.specs, ...[...local.native, ...userFile.native].map(nativeProviderSpec)]
       .filter((spec) => !disabled.has(spec.id))
       .sort((left, right) => left.id.localeCompare(right.id));

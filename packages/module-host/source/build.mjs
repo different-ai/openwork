@@ -48,7 +48,7 @@ const sharedPeers = {
     }))
   },
 }
-const loaders = workletBoundary => ({
+const loaders = (workletBoundary, watch) => ({
   name: "static-text",
   setup(engine) {
     engine.onResolve({ filter: /\?worklet$/ }, ref => {
@@ -56,7 +56,8 @@ const loaders = workletBoundary => ({
       return { path: resolve(ref.resolveDir, ref.path.slice(0, -8)), namespace: "worklet" }
     })
     engine.onLoad({ filter: /.*/, namespace: "worklet" }, async ref => {
-      const compiled = await build({ ...opts, platform: "browser", entryPoints: [ref.path], minifyWhitespace: true, plugins: workletBoundary ? [workletBoundary] : [] })
+      const compiled = await build({ ...opts, platform: "browser", entryPoints: [ref.path], metafile: true, minifyWhitespace: true, plugins: workletBoundary ? [workletBoundary] : [] })
+      if (watch) for (const file of Object.keys(compiled.metafile.inputs)) watch.add(resolve(file))
       return { contents: compiled.outputFiles[0].text, loader: "text" }
     })
     engine.onResolve({ filter: /\?raw$/ }, ref => ({
@@ -72,13 +73,13 @@ const opts = {
   charset: "utf8", legalComments: "inline", keepNames: true, logLevel: "silent",
 }
 
-async function prepare({ dir, path, spec }, side, blocked, functions) {
+async function prepare({ dir, path, spec, watch }, side, blocked, functions) {
   if (!spec[side]) throw new Error("Missing " + side + " entry in " + path)
   const client = side === "client"
   const plugins = client ? [
     await boundary({ blocked, ...(functions && { entry: resolve(dir, spec.server), stub: stub(functions) }) }),
     sharedPeers,
-    loaders(await boundary({ blocked })),
+    loaders(await boundary({ blocked }), watch),
   ] : [loaders()]
   const result = await build({
     ...opts, absWorkingDir: dir, entryPoints: [spec[side]], metafile: true, minifyWhitespace: true,
@@ -89,6 +90,7 @@ async function prepare({ dir, path, spec }, side, blocked, functions) {
   if (result.outputFiles.length !== 1) throw new Error("Use imports that bundle into one file.")
   const code = functions ? activation(result.outputFiles[0].text) : result.outputFiles[0].text
   const inputs = Object.keys(result.metafile.inputs).filter(file => !/^(peer|openwork-rpc):/.test(file)).map(file => /^(worklet|text):/.test(file) ? relative(dir, file.slice(file.indexOf(":") + 1)) : file).sort()
+  if (watch) for (const input of inputs) watch.add(resolve(dir, input))
   const hashes = await Promise.all(inputs.map(async file => [file, sha(await readFile(resolve(dir, file)))]))
   const { id, name, version, permissions } = spec
   const info = { id, name, version, permissions, entry: spec[side], files: inputs, digest: sha(JSON.stringify([spec, hashes, code])) }
@@ -96,7 +98,7 @@ async function prepare({ dir, path, spec }, side, blocked, functions) {
   const named = client && keys.some(key => namedRoots.includes(key))
   if (!client && keys.some(key => key !== "default")) {
     if (keys.includes("default")) throw new Error("Choose either named server functions or a legacy default handler object.")
-    const methods = await signatures(resolve(dir, spec.server), id)
+    const methods = await signatures(resolve(dir, spec.server), id, watch)
     if (!methods.length || methods.length !== keys.length || methods.some(fn => !keys.includes(fn.name))) {
       throw new Error("The TypeScript server exports do not match the executable entry in " + path)
     }
@@ -130,7 +132,8 @@ async function bundle(sources, code, client) {
   return result.outputFiles[0].text
 }
 
-export async function review(file) {
+export async function review(file, { watch } = {}) {
+  watch?.add(resolve(file))
   const root = dirname(resolve(file))
   const config = deployment.parse(await json(file))
   const paths = [...new Set(config.apps.flatMap(app => app.modules))].sort()
@@ -138,7 +141,8 @@ export async function review(file) {
   for (const path of new Set([...paths, ...config.services])) {
     const dir = resolve(root, path)
     const spec = author.parse(await json(join(dir, "openwork.json")))
-    entries.set(path, { dir, path, spec })
+    watch?.add(join(dir, "openwork.json"))
+    entries.set(path, { dir, path, spec, watch })
   }
   const servers = [...new Set([...config.services, ...paths.filter(path => entries.get(path).spec.server)])]
   const services = await Promise.all(servers.map(path => prepare(entries.get(path), "server")))

@@ -1,0 +1,7 @@
+{
+  "organizationId": "local",
+  "apps": [
+    { "id": "office", "name": "Office", "version": "1.0.0", "modules": ["handoff"] },
+    { "id": "field", "name": "Field Sales", "version": "2.0.0", "modules": ["handoff"] }
+  ]
+}

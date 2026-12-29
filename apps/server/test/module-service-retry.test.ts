@@ -271,3 +271,13 @@ test("cancelling a typed broker call reaches the provider over HTTP and blocks a
   assert.equal(usage.reserved, 1);
   assert.equal(usage.charges[0].status, "pending");
 });
+
+test("a local account preview binds the broker to one verified installation and organization", async t => {
+  const { host, access, url } = await handoffServices(t, demoModel);
+  const inventory = (organizationId: string, installation: string) =>
+    createServiceBroker(JSON.stringify({ ...host.binding, localAccount: { organizationId, installation } }), access)(
+      host.release, new Request(url));
+  assert.ok((await inventory("local", "workspace")).services.handoff?.length);
+  await assert.rejects(inventory("local", "other"), { status: 403 });
+  await assert.rejects(inventory("other", "workspace"), { status: 403 });
+});

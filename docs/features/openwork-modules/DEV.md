@@ -1,0 +1,41 @@
+# Run a reviewed app with the current CLI account
+
+From a source checkout with installed workspace dependencies, use Node 24.24, pnpm 11.4, Bun and the OpenCode v2 engine. On macOS the launcher can use the OpenWork desktop sidecar. Elsewhere set `OPENWORK_OPENCODE_BIN` to your engine executable. The examples below call this checkout's CLI. A separately installed `openwork` can be an older version.
+
+```sh
+node packages/cli/bin/openwork.mjs dev examples/modules/composition/handoff.json --account current --once --json
+node packages/cli/bin/openwork.mjs dev examples/modules/composition/handoff.json --account current
+```
+
+1. Inspect the source, client permissions, named server functions and resource grants. `--once` and `--dry-run` only compile and review. They work offline and skip app activation, account lookup and model traffic.
+2. Approve the exact digest in a terminal. In a script use `--approve <reviewed-sha256>`. A mismatch stops startup. Never pipe an unreviewed digest directly into approval.
+3. Use the printed loopback URL in a fresh browser profile. Open **Shift handoff**, save synthetic text, and select **Summarize** to call the server. Return to chat, pick a model under **OpenWork Gateway** in the composer and send a prompt. Chat, automatic titles and extensions can all use billable inference. Page sign-in is separate. The preview workspace stays local.
+4. Edit `examples/modules/composition/handoff/client.tsx`. Check the next digest and save open work. Enter `approve <digest>` on its own line to restart on the same port. An empty line declines. A syntax error, declined edit or stale approval keeps the last approved build. A failed launch attempts to restore it. Refresh the tab if the browser's dev connection does not reconnect. Press Ctrl+C to stop. Restart for a new one-hour module grant or after a change of account or model inventory.
+
+An external project uses `openwork dev ./my-app --account current` with this checkout's CLI on PATH. Supply a directory with one `deployment.json`, a parent containing only `modular/deployment.json`, or the exact JSON file when both exist. Use `organizationId: "local"`. The [example](../../../examples/modules/composition/handoff.json) binds two app configurations to the same signed-in user. A module manifest names its entry points and permissions. See [authoring](SOURCE.md) and [typed functions](FUNCTIONS.md). Only the declared module sources are loaded. A sample project's separate launcher, credentials and provider code stay out of this flow.
+
+## Operator choices
+
+- Use the current saved CLI login with an active organization and at least one usable text model. Unset API key and token overrides. The account adapter accepts supported hosted OpenWork origins. It checks the saved profile, user and membership, requests usable grants and validates Gateway destinations. It repeats permission checks for requests. A changed profile invalidates the current session. Membership is rechecked before committing typed module writes. As in the host's person contract, `identity().memberId` and `actorId` are the user ID. The Den membership record is independently checked and partitions storage.
+- `--model <provider/model>` pins the server inference binding to a granted pair. A unique alias or display name also works. By default the server uses the first supported non-Google model, or the first Google model if needed. Chat has its own picker. The granted list is a startup snapshot. Revoked models can remain visible until restart, but requests recheck access. Supported transports are Chat Completions including OpenWork Models using OpenRouter, Responses, Messages and Generate Content. Other SDK families are filtered. Model-specific features and all upstream variants have not been tested.
+- `--whisper /path/to/python` enables the approved legacy `dictation` service when present. Install Python Whisper and ffmpeg, and set `SPEECH_CHECKPOINT` to a local checkpoint or provide `~/.cache/whisper/base.en.pt`. This supports short recordings. Missing optional operations are listed at startup. Other server integrations use named typed functions. No agent tools are enabled by this command.
+- Extension records, blobs, receipts and audit rows live under `~/.local/state/openwork/module-previews/<hash>/modules.sqlite`. The key includes the canonical deployment path, organization, user and membership. Reviewed releases share that installation. App changes do not confer access. Chat, workspace files and engine state use a temporary home for this invocation. Use synthetic inputs. A restart can discard unsaved UI state, and an approved change can modify persistent records. Switching back to older code does not undo writes.
+
+## Trust and network effects
+
+Approve trusted source only. Native React runs inside the page. Server functions run in a dedicated Node worker with restricted bindings and a separate environment. It is still code running with your OS privileges. Do not use this setup for untrusted code or multi-tenant hosting. Treat the browser and all local clients with access to the preview as trusted. Stop the preview after use.
+
+The CLI owns profile and provider credentials. The engine receives a short-lived local relay credential, the browser receives local workspace access, and the extension worker receives typed service ports. The Gateway meters real requests. Zero additional cents on a local receipt means the preview does not charge a second time. It does not mean that a call was free. Cancellation cannot undo work already accepted upstream.
+
+The preview never publishes an extension or sends an organization configuration change. Model inventory uses `scope=usable&provision=false`. The matching Den change suppresses automatic managed provider setup. **Older servers may ignore that flag**. A real inference request can issue or renew a member Gateway credential via `/connect`. To avoid all account effects, use `--once`. Existing manifest commands `dev --preview` and `dev --sync --org <test-org>` are separate. Typed deployment publishing and production isolation are outside this command.
+
+## Reproduce the checks
+
+```sh
+node --test --test-concurrency=2 packages/cli/test/dev*.test.ts packages/module-host/test/dev*.test.mjs
+pnpm --dir apps/server exec node --conditions=development --import tsx --test test/module-dev-gateway.test.ts test/module-service-retry.test.ts
+pnpm --dir ee/apps/den-api exec node --conditions=development --experimental-test-module-mocks --import tsx --test test/provider-inventory-list.test.ts
+node examples/modules/composition/test/dev-preview.mjs /tmp/openwork-dev-preview-evidence
+```
+
+The last check needs a Chromium installation accessible to Playwright, or `OPENWORK_TEST_CHROMIUM`. It drives the real local web app, engine, extension server and SQLite against synthetic CLI and Gateway responses. It saves screenshots, protocol traces without prompts and the two approved digests. It makes no claim about a live hosted account or provider billing.

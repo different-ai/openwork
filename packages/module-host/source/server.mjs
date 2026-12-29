@@ -14,8 +14,20 @@ async function activate(release, id) {
   return { ...source, handlers: source.functions ? entry : entry.default }
 }
 
-export async function installService(host, folder, digest, id, contracts) {
+// A local release can be installed into an isolated development host under
+// exactly one verified member. A published organization cannot be rebound.
+function audienceFor(release, preview) {
+  const org = release.review.organizationId
+  if (!preview) return identity => identity.org === org
+  check(org === "local" && preview.organizationId && preview.userId && preview.installation, "invalid_local_account")
+  const { organizationId, userId, installation } = preview
+  return identity => identity.org === organizationId && identity.app === installation && identity.kind === "person" &&
+    identity.member === userId && identity.actor === userId
+}
+
+export async function installService(host, folder, digest, id, contracts, { localAccount } = {}) {
   const release = readRelease(folder, digest)
+  const audience = audienceFor(release, localAccount)
   const approved = release.review.services.find(item => item.id === id)
   check(approved && !approved.functions, "unknown_service")
   for (const contract of Object.values(contracts)) {
@@ -30,7 +42,7 @@ export async function installService(host, folder, digest, id, contracts) {
     return operation(id + "." + method + "@" + contract.version, contract.title, contract.input,
       async ({ call }, input) => parse(contract.output, await handler(Object.freeze({ call }), input)), {
         effect: "provider", visibility: contract.visibility ?? "internal", dependencies: source.permissions,
-        cache: false, authorize: ctx => ctx.identity.org === release.review.organizationId &&
+        cache: false, authorize: ctx => audience(ctx.identity) &&
           source.permissions.every(action => ctx.can(action)) && contract.authorize(ctx),
       })
   })
@@ -38,9 +50,10 @@ export async function installService(host, folder, digest, id, contracts) {
 }
 
 export async function installFunctions(host, folder, digest, id, {
-  permissions = [], tools = [], authorize = () => true,
+  permissions = [], tools = [], authorize = () => true, localAccount, beforeCommit,
 } = {}) {
   const release = readRelease(folder, digest)
+  const installedFor = audienceFor(release, localAccount)
   const spec = release.review.services.find(item => item.id === id)
   check(spec?.functions?.length, "unknown_service")
   check(Array.isArray(permissions) && spec.permissions.every(key => resourcePermissions.includes(key) && permissions.includes(key)),
@@ -53,11 +66,14 @@ export async function installFunctions(host, folder, digest, id, {
     check(Object.hasOwn(source.handlers, fn.name) && typeof handler === "function", "missing_method")
     const { input, output } = schemas(fn)
     const tool = fn.tool && tools.includes(fn.name)
-    const audience = identity => identity.org === release.review.organizationId &&
+    const audience = identity => installedFor(identity) &&
       (identity.kind === "person" || (tool && identity.kind === "agent"))
     const op = operation(fn.action, fn.title, input, async (ctx, values) => {
       const args = fn.parameters.map(field => Object.hasOwn(values, field.name) ? values[field.name] : undefined)
       const value = await source.run(resources(ctx, spec.permissions), () => handler(...args))
+      // Revalidate a remote principal here, while resource writes are still
+      // staged. The host independently checks its local grant at commit.
+      if (beforeCommit) await beforeCommit(ctx.signal)
       if (fn.result.kind === "void") {
         check(value === undefined, "invalid_result", "The server returned an unexpected value.", 500)
         return null
