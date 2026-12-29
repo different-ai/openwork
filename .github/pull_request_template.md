@@ -34,5 +34,7 @@
 
 ## Evidence
 
-<!-- One line per proof, phrased before → after. Link the report. Say plainly if it is red. -->
+<!-- For UI changes, attach screenshots or a short recording directly here. Show before and after when possible.
+     For nonvisual changes, include the relevant test result or command output. Redact private information.
+     One line per proof, phrased before → after. Link the report. Say plainly if it is red. -->
 -
