@@ -2854,9 +2854,16 @@ export type UI = {
         create?: PartChange<Parts["sidebar.projects.groups.create"], false>
         heading?: PartChange<Parts["sidebar.projects.groups.heading"], false>
         item?: PartChange<Parts["sidebar.projects.groups.item"], false> & {
-          edit?: PartChange<Parts["sidebar.projects.groups.item.edit"], false>
-          empty?: PartChange<Parts["sidebar.projects.groups.item.empty"], false>
+          edit?: PartChange<Parts["sidebar.projects.groups.item.edit"], false> & {
+            save?: PartChange<Parts["sidebar.projects.groups.item.edit.save"], true>
+          }
           showMore?: PartChange<Parts["sidebar.projects.groups.item.showMore"], false>
+        }
+        naming?: PartChange<Parts["sidebar.projects.groups.naming"], true> & {
+          cancel?: PartChange<Parts["sidebar.projects.groups.naming.cancel"], true>
+          heading?: PartChange<Parts["sidebar.projects.groups.naming.heading"], true>
+          name?: PartChange<Parts["sidebar.projects.groups.naming.name"], true>
+          save?: PartChange<Parts["sidebar.projects.groups.naming.save"], true>
         }
       }
       heading?: PartChange<Parts["sidebar.projects.heading"], false>
@@ -4826,9 +4833,14 @@ export const partDefinitions = {
   "sidebar.projects.recent.options": { fields: ["icon","label"], data: ["Icon","label","scheduled","sortBy"], preserve: true },
   "sidebar.projects.groups.heading": { fields: ["action","icon","label","visible"], data: ["Icon","count","expanded","invoke","label"], preserve: false },
   "sidebar.projects.groups.create": { fields: ["action","icon","label","visible"], data: ["Icon","empty","invoke","label"], preserve: false },
+  "sidebar.projects.groups.naming": { fields: [], data: ["kind"], preserve: true },
+  "sidebar.projects.groups.naming.heading": { fields: ["title"], data: ["kind","title"], preserve: true },
+  "sidebar.projects.groups.naming.name": { fields: ["placeholder"], data: ["kind","placeholder"], preserve: true },
+  "sidebar.projects.groups.naming.cancel": { fields: ["label"], data: ["kind","label"], preserve: true },
+  "sidebar.projects.groups.naming.save": { fields: ["label"], data: ["disabled","kind","label"], preserve: true },
   "sidebar.projects.groups.item": { fields: ["visible"], data: ["expanded","sourceCount"], preserve: false },
   "sidebar.projects.groups.item.edit": { fields: ["action","icon","label","visible"], data: ["Icon","invoke","label"], preserve: false },
-  "sidebar.projects.groups.item.empty": { fields: ["action","icon","label","visible"], data: ["Icon","invoke","label"], preserve: false },
+  "sidebar.projects.groups.item.edit.save": { fields: ["label"], data: ["disabled","label"], preserve: true },
   "sidebar.workspaces.create": { fields: ["action","icon","label","visible"], data: ["Icon","invoke","label"], preserve: false },
   "sidebar.workspaces.item": { fields: ["action"], data: ["error","expanded","invoke","loading","selected"], preserve: true },
   "sidebar.workspaces.item.name": { fields: ["visible"], data: ["expanded","selected"], preserve: false },

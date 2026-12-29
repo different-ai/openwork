@@ -2594,7 +2594,7 @@ export default {
   "chat_groups.new": "Nouvelle section",
   "chat_groups.create": "Créer la section",
   "chat_groups.edit": "Modifier la section",
-  "chat_groups.drop_hint": "Glissez des discussions ici",
+  "chat_groups.add_chats": "Ajouter des discussions",
   "chat_groups.moved": "Déplacée vers {name}",
   "chat_groups.remove_chat": "Retirer de la section",
   "chat_groups.chat_removed": "Retirée de {name}",

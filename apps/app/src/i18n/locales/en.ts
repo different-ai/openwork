@@ -1979,7 +1979,7 @@ export default {
   "chat_groups.new": "New section",
   "chat_groups.create": "Create section",
   "chat_groups.edit": "Edit section",
-  "chat_groups.drop_hint": "Drag chats here",
+  "chat_groups.add_chats": "Add chats",
   "chat_groups.moved": "Moved to {name}",
   "chat_groups.remove_chat": "Remove from section",
   "chat_groups.chat_removed": "Removed from {name}",

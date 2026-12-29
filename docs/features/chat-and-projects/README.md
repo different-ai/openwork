@@ -24,11 +24,11 @@ A section appears once in **Sections**. When North and South both have a group n
 - Names match regardless of capitalization or surrounding spaces. **Sales** and **Enterprise Sales** stay separate. A chat appears only once even if several links point to it.
 - New assignments appear automatically. If South renames Sales to Deals, its assigned chats appear under Deals. North keeps Sales. In the section editor, use the menu beside a project to manage only its original group.
 - **Move to project section** changes the original assignment within that project, including in Classic. For chat-only projects, **Move to project** changes the project assignment. Owned side chats follow their main chat.
-- **Add to section** links a chat without moving it. **Sections → +** creates a personal list. Personal lists with a matching name also contribute to the same row. Removing a personal list preserves the original chats and groups. **Undo** restores the list.
+- **Add to section** links a chat without moving it. **Sections → +** asks for a name and creates an empty personal list. Right-click a list to rename it, add several chats at once or remove it. **•••** on its row opens the same choices in one dialog. Personal lists with a matching name also contribute to the same row. Removing a personal list preserves the original chats and groups. **Undo** restores the list.
 
-Personal lists and direct links are saved on this device for the current profile and organization. Unavailable or archived chats stay hidden until they return. An empty section shows **Drag chats here**. Switching to Classic hides the lists and keeps them for the next switch back.
+Personal lists and direct links are saved on this device for the current profile and organization. Unavailable or archived chats stay hidden until they return. An empty section shows just its name until you drop a chat on it. Switching to Classic hides the lists and keeps them for the next switch back.
 
-[Projects and sections](groups.png) ([before](groups-before.png)) · [Manage Sales across projects](group-editor.png)
+[Projects and sections](groups.png) ([before](groups-before.png)) · [New section](new-section.png) ([before](new-section-before.png)) · [Section menu](section-menu.png) · [Manage Sales across projects](group-editor.png)
 
 ## Recent chats
 

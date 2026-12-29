@@ -1,7 +1,9 @@
 import { Fragment, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ChevronRight, CornerDownRight, MoreHorizontal, Plus, Tag, Trash2 } from "lucide-react";
+import { ChevronRight, CornerDownRight, MoreHorizontal, Pencil, Plus, Tag, Trash2 } from "lucide-react";
 import { markFeatureUsed } from "@/app/lib/den";
 import type { WorkspaceSessionGroup } from "@/app/types";
+import { ActionContextMenu } from "@/components/ui/action-context-menu";
+import type { MenuAction } from "@/components/ui/action-menu-model";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -13,6 +15,7 @@ import {
 import { toast } from "@/components/ui/sonner";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { useHostSubmit } from "@/react-app/kernel/modules/host-submit";
 import { projectGroupsHeading, PublicPart } from "@openwork/ui/modules";
 import { useSidebarContext } from "./app-sidebar-provider";
 import {
@@ -27,6 +30,7 @@ import { SessionDropZone, SessionSectionContext, type DraggedSession } from "./s
 import { OUTCOME_DOT_NEEDS_ACTION, OUTCOME_DOT_UNREAD } from "./session-row-controls";
 import { sessionSelectionKey, useSessionSelectionStore } from "./session-selection-store";
 import { SIDEBAR_HEADER_ICON_BUTTON, SidebarDisclosureChevron } from "./sidebar-lanes";
+import { COMPACT_MENU_CONTENT_CLASS } from "./compact-menu-style";
 import { isNeedsAttentionSessionStatus, MAX_SESSIONS_PREVIEW } from "./utils";
 
 const changed = "openwork:chat-groups";
@@ -131,11 +135,13 @@ export function ChatGroupsSection({ controls, index, editor, setEditor, renderAc
 }) {
   const { groups, sections, chats, key, readable } = index;
   const [collapsed, setCollapsed] = useState(false);
+  const [renaming, setRenaming] = useState<GroupEntry | null>(null);
   const closed = useSessionManagementStore(state => state.collapsedSectionKeys);
   const setClosed = useSessionManagementStore(state => state.setSectionCollapsed);
   const targets = controls.targets?.map(sessionSelectionKey) ?? [];
   const close = () => {
     setEditor(null);
+    setRenaming(null);
     controls.select(null);
   };
   const create = () => setEditor(newChatGroup(targets));
@@ -155,9 +161,17 @@ export function ChatGroupsSection({ controls, index, editor, setEditor, renderAc
       action: { label: t("common.undo"), onClick: () => { update(key, current => saveGroup(current, group)); } },
     });
   };
-  const edit = (section: ChatSection) => {
-    const only = section.sources.length === 1 ? section.sources[0] : undefined;
-    setEditor(only && !only.project ? only : section);
+  const personalList = ({ sources: [first, ...others] }: ChatSection) => first && !others.length && !first.project ? first : undefined;
+  const edit = (section: ChatSection) => setEditor(personalList(section) ?? section);
+  const menu = (section: ChatSection): MenuAction[] => {
+    const personal = personalList(section);
+    if (!personal) return [{ type: "item", id: "edit", label: t("chat_groups.edit"), icon: <Pencil className="size-4" />, onSelect: () => edit(section) }];
+    return [
+      { type: "item", id: "rename", label: t("chat_groups.rename"), icon: <Pencil className="size-4" />, onSelect: () => setRenaming(personal) },
+      { type: "item", id: "add-chats", label: t("chat_groups.add_chats"), icon: <Plus className="size-4" />, onSelect: () => edit(section) },
+      { type: "separator" },
+      { type: "item", id: "remove", label: t("chat_groups.remove"), icon: <Trash2 className="size-4" />, variant: "destructive", onSelect: () => remove(personal) },
+    ];
   };
   const createButton = (
     <PublicPart path="sidebar.projects.groups.create" value={{
@@ -182,22 +196,24 @@ export function ChatGroupsSection({ controls, index, editor, setEditor, renderAc
     {!readable && <p role="alert" className="px-3 text-xs text-destructive">{t("chat_groups.storage_error")}</p>}
     {!collapsed && sections.length > 0 && <SidebarMenu>
       {sections.map(section => {
-        const open = !closed.includes(section.key);
+        const members = groupMembers(section, chats);
+        const open = members.length > 0 && !closed.includes(section.key);
         const drop = (session: DraggedSession) => {
           setClosed(section.key, false);
           moveChats(index, draggedKeys(session), { leave: sections.filter(item => item.key === session.section), join: section },
             t("chat_groups.moved", { name: section.label }));
         };
         return <SidebarMenuItem key={section.key}>
-          <SessionDropZone data-chat-section={section.key} accepts={session => !inSection(section, draggedKey(session))} onDropSession={drop}>
+          <SessionDropZone data-chat-section={section.key} className="rounded-md data-session-drop-target:bg-sidebar-accent" accepts={session => !inSection(section, draggedKey(session))} onDropSession={drop}>
             <Collapsible open={open} onOpenChange={next => setClosed(section.key, !next)}>
-              <div className="group/collection flex items-center rounded-md pe-3 hover:bg-sidebar-accent focus-within:bg-sidebar-accent">
+              <ActionContextMenu actions={menu(section)} contentClassName={cn("w-56", COMPACT_MENU_CONTENT_CLASS)}
+                render={<div className="group/collection flex items-center rounded-md pe-3 hover:bg-sidebar-accent focus-within:bg-sidebar-accent data-popup-open:bg-sidebar-accent" />}>
                 <CollapsibleTrigger render={<SidebarMenuButton className="min-w-0 flex-1 gap-1.5 bg-transparent! ps-3 text-[13px]" />}>
                   <PublicPart path="sidebar.projects.groups.item" value={{ expanded: open, sourceCount: section.sources.length }}>
                     <span className="min-w-0 truncate" title={section.label}>{section.label}</span>
                   </PublicPart>
-                  <SidebarDisclosureChevron expanded={open} />
-                  {!open && <SectionAttention chats={groupMembers(section, chats)} />}
+                  {members.length > 0 && <SidebarDisclosureChevron expanded={open} />}
+                  {!open && <SectionAttention chats={members} />}
                 </CollapsibleTrigger>
                 <PublicPart path="sidebar.projects.groups.item.edit" value={{ label: t("chat_groups.edit"), Icon: MoreHorizontal, invoke: () => edit(section) }}>
                   {({ label, Icon, invoke }) => <button type="button" className={cn(SIDEBAR_HEADER_ICON_BUTTON, "shrink-0 text-muted-foreground opacity-0 group-hover/collection:opacity-100 group-focus-within/collection:opacity-100 pointer-coarse:opacity-100")} onClick={invoke}
@@ -205,14 +221,14 @@ export function ChatGroupsSection({ controls, index, editor, setEditor, renderAc
                     <Icon className="size-3.5" />
                   </button>}
                 </PublicPart>
-              </div>
+              </ActionContextMenu>
               <CollapsibleContent>
                 {open && <SessionSectionContext.Provider value={{
                   key: section.key,
                   contains: session => inSection(section, draggedKey(session)),
                   remove: session => moveChats(index, [draggedKey(session)], { leave: [section] }, t("chat_groups.chat_removed", { name: section.label })),
                 }}>
-                  <SectionChats section={section} chats={chats} edit={() => edit(section)} {...rows} />
+                  <SectionChats section={section} members={members} {...rows} />
                 </SessionSectionContext.Provider>}
               </CollapsibleContent>
             </Collapsible>
@@ -236,17 +252,19 @@ export function ChatGroupsSection({ controls, index, editor, setEditor, renderAc
         </div>
       </DialogContent>
     </Dialog>}
-    {editor && <GroupEditor key={"sources" in editor ? "section:" + editor.key : editor.id}
-      group={editor} chats={chats} renderActions={renderActions} editPersonal={setEditor}
-      close={close} save={(label, links) => save(editor, label, links)}
-      remove={!("sources" in editor) && groups.some(group => group.id === editor.id) ? () => remove(editor) : undefined} />}
+    {editor && (!("sources" in editor) && !groups.some(group => group.id === editor.id)
+      ? <SectionName kind="create" close={close} save={label => save(editor, label, editor.links)} />
+      : <GroupEditor key={"sources" in editor ? "section:" + editor.key : editor.id}
+        group={editor} chats={chats} renderActions={renderActions} editPersonal={setEditor}
+        close={close} save={(label, links) => save(editor, label, links)}
+        remove={"sources" in editor ? undefined : () => remove(editor)} />)}
+    {renaming && <SectionName kind="rename" initial={renaming.label} close={close} save={label => save(renaming, label, renaming.links)} />}
   </div>;
 }
 
-function SectionChats({ section, chats, entries, edit, renderChat, renderSideChat }: {
-  edit: () => void;
+function SectionChats({ section, members, entries, renderChat, renderSideChat }: {
   section: ChatSection;
-  chats: ReadonlyMap<string, GroupChat>;
+  members: readonly GroupChat[];
   entries: readonly FeedEntry[];
   renderChat: SectionRows["renderChat"];
   renderSideChat: SectionRows["renderSideChat"];
@@ -258,19 +276,12 @@ function SectionChats({ section, chats, entries, edit, renderChat, renderSideCha
     const key = sessionSelectionKey({ workspaceId: entry.group.workspace.id, sessionId: entry.session.id });
     return keys.has(key) ? [{ key, row: () => renderChat(entry) }] : [];
   });
-  for (const chat of groupMembers(section, chats)) {
+  for (const chat of members) {
     if (!chat.parentId) continue;
     const parent = { workspaceId: chat.workspaceId, sessionId: chat.parentId };
     if (keys.has(sessionSelectionKey(parent)) && sideChatDisclosure?.isExpanded(parent.workspaceId, parent.sessionId)) continue;
     rows.push({ key: chat.key, row: () => renderSideChat(chat) });
   }
-  if (!rows.length) return (
-    <PublicPart path="sidebar.projects.groups.item.empty" value={{ label: t("chat_groups.drop_hint"), Icon: Plus, invoke: edit }}>
-      {({ label, Icon, invoke }) => <SidebarMenuButton className="h-7 ps-7 pe-3 text-[13px] text-muted-foreground" onClick={invoke}>
-        <Icon />{label}
-      </SidebarMenuButton>}
-    </PublicPart>
-  );
   return <SidebarMenuSub>
     {rows.slice(0, limit).map(({ key, row }) => <Fragment key={key}>{row()}</Fragment>)}
     {rows.length > limit && <SidebarMenuSubItem>
@@ -301,6 +312,47 @@ function SectionAttention({ chats }: { chats: readonly GroupChat[] }) {
   );
 }
 
+function SectionName({ kind, initial = "", close, save }: {
+  kind: "create" | "rename";
+  initial?: string;
+  close: () => void;
+  save: (label: string) => void;
+}) {
+  const submit = useHostSubmit();
+  const [name, setName] = useState(initial);
+  const creating = kind === "create";
+  return <PublicPart path="sidebar.projects.groups.naming" value={{ kind }}>
+    <Dialog open onOpenChange={open => { if (!open) close(); }}>
+      <DialogContent showCloseButton={false} className="lg:max-w-sm">
+        <DialogHeader>
+          <PublicPart path="sidebar.projects.groups.naming.heading" value={{ kind, title: creating ? t("chat_groups.new") : t("chat_groups.rename") }}>
+            {({ title }) => <DialogTitle>{title}</DialogTitle>}
+          </PublicPart>
+        </DialogHeader>
+        <form className="grid min-w-0 gap-4" onSubmit={event => {
+          event.preventDefault();
+          if (submit.accepts(event) && name.trim()) save(name);
+        }}>
+          <PublicPart path="sidebar.projects.groups.naming.name" value={{ kind, placeholder: t("chat_groups.name") }}>
+            {({ placeholder }) => <Input autoFocus required maxLength={120} value={name} onKeyDown={submit.enter}
+              onChange={event => setName(event.target.value)} placeholder={placeholder} aria-label={placeholder} />}
+          </PublicPart>
+          <DialogFooter className="m-0 border-none bg-transparent p-0">
+            <PublicPart path="sidebar.projects.groups.naming.cancel" value={{ kind, label: t("common.cancel") }}>
+              {({ label }) => <DialogClose render={<Button type="button" variant="secondary" />}>{label}</DialogClose>}
+            </PublicPart>
+            <PublicPart path="sidebar.projects.groups.naming.save" value={{
+              kind, label: creating ? t("chat_groups.create") : t("common.save"), disabled: !name.trim(),
+            }}>
+              {({ label, disabled }) => <Button ref={submit.button} type="submit" disabled={disabled}>{label}</Button>}
+            </PublicPart>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  </PublicPart>;
+}
+
 function GroupEditor({ group, chats, close, save, remove, renderActions, editPersonal }: {
   group: GroupEntry | ChatSection;
   chats: ReadonlyMap<string, GroupChat>;
@@ -322,7 +374,7 @@ function GroupEditor({ group, chats, close, save, remove, renderActions, editPer
   }, [chats, group, query]);
   return <Dialog open onOpenChange={open => { if (!open) close(); }}>
     <DialogContent className="sm:max-w-md">
-      <DialogHeader><DialogTitle>{"sources" in group ? group.label : remove ? t("chat_groups.edit") : t("chat_groups.new")}</DialogTitle></DialogHeader>
+      <DialogHeader><DialogTitle>{"sources" in group ? group.label : t("chat_groups.edit")}</DialogTitle></DialogHeader>
       <form className="grid min-w-0 gap-4" onSubmit={event => {
         event.preventDefault();
         if (label.trim()) save(label, [...links]);
@@ -361,7 +413,9 @@ function GroupEditor({ group, chats, close, save, remove, renderActions, editPer
             <Trash2 />{t("chat_groups.remove")}
           </Button>}
           <DialogClose render={<Button type="button" variant="ghost" />}>{t("common.cancel")}</DialogClose>
-          <Button type="submit" disabled={!label.trim()}>{remove || "sources" in group ? t("common.save") : t("chat_groups.create")}</Button>
+          <PublicPart path="sidebar.projects.groups.item.edit.save" value={{ label: t("common.save"), disabled: !label.trim() }}>
+            {({ label, disabled }) => <Button type="submit" disabled={disabled}>{label}</Button>}
+          </PublicPart>
         </DialogFooter>
       </form>
     </DialogContent>

@@ -83,8 +83,9 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister();
 });
 
-async function openSidebar({ statuses = {}, inventory = folders, history }: {
+async function openSidebar({ statuses = {}, inventory = folders, history, targets = null }: {
   statuses?: Record<string, string>; inventory?: WorkspaceSessionGroup[]; history?: ChatHistoryStatus;
+  targets?: { workspaceId: string; sessionId: string }[] | null;
 } = {}) {
   container = document.createElement("div");
   document.body.append(container);
@@ -94,7 +95,7 @@ async function openSidebar({ statuses = {}, inventory = folders, history }: {
     const noop = () => {};
     return <AppSidebar
       projects={{ active: true, available: true, homeId: "home", busy: false, offer: false, switchLayout: async () => {},
-        chatGroups: { scope, homeId: "home", targets: null, select: noop },
+        chatGroups: { scope, homeId: "home", targets, select: noop },
         recent: { ...recent, update: patch => setRecent({ ...recent, ...patch }) } }}
       sessionNumberShortcuts={{ modifierHeld: false, os: "macos", targets: [] }}
       parentSideChatIndex={buildParentSideChatIndex(inventory, { groups })}
@@ -165,7 +166,8 @@ test("sections show the same chat rows as Recent chats, and a filed chat is list
   expect(chats(section("sales"))).toEqual(["South quote", "North quote", "Review"]);
   expect(section("sales").querySelector("[data-session-loading-indicator]")).not.toBeNull();
   expect(section("sales").querySelectorAll("[data-session-row-archive]")).toHaveLength(3);
-  expect(section("legal").textContent).toContain("Drag chats here");
+  expect(section("legal").textContent).toBe("Legal");
+  expect(section("legal").querySelectorAll("button:first-child svg")).toHaveLength(0);
   expect(container.textContent).not.toContain("Add chats");
   expect(chats(recents())).toEqual(["Budget", "North renewal", "Lunch"]);
 
@@ -173,6 +175,70 @@ test("sections show the same chat rows as Recent chats, and a filed chat is list
   expect(calls.open.mock.calls).toEqual([["North", "North quote"]]);
   await click(row(section("sales"), "Review").querySelector("button")!);
   expect(calls.pane.mock.calls[0]?.slice(0, 2)).toEqual(["South", "South quote"]);
+});
+
+const fill = (field: HTMLInputElement, value: string) => act(async () => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(field, value);
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+});
+
+async function nameNewSection(name: string) {
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  const fields = Array.from(dialog.querySelectorAll("input"));
+  expect(fields.map(field => field.placeholder)).toEqual(["Section name"]);
+  expect(dialog.querySelectorAll('[role="checkbox"]')).toHaveLength(0);
+  await fill(fields[0], name);
+  await click(button("Create section", dialog));
+}
+
+test("New section asks only for a name and starts empty, ready for a drop", async () => {
+  await openSidebar();
+  await click(button("New section"));
+  await nameNewSection("Travel");
+  expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(0);
+  expect(section("travel").textContent).toBe("Travel");
+  await click(section("travel").querySelector("button")!);
+  await drag(row(recents(), "Lunch"), section("travel"));
+  expect(chats(section("travel"))).toEqual(["Lunch"]);
+});
+
+test("right-clicking a section renames, fills or removes it, with Undo", async () => {
+  localStorage.setItem(storageKey, JSON.stringify([{ id: "mine", label: "Travel", links: [ref("home", "Lunch")] }]));
+  await openSidebar();
+  const open = async (key: string) => {
+    const target = section(key).querySelector("button")!;
+    await act(async () => { target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
+    return Array.from(document.querySelectorAll('[role="menuitem"]')).map(item => item.textContent);
+  };
+  expect(await open("travel")).toEqual(["Rename section", "Add chats", "Remove section"]);
+  await click(button("Rename section"));
+  const field = document.querySelector<HTMLInputElement>('[role="dialog"] input')!;
+  expect(field.value).toBe("Travel");
+  await fill(field, "Trips");
+  await click(button("Save"));
+  expect(chats(section("trips"))).toEqual(["Lunch"]);
+  expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(0);
+
+  await open("trips");
+  await click(button("Add chats"));
+  expect(document.querySelectorAll('[role="dialog"] [role="checkbox"]').length).toBeGreaterThan(0);
+  await click(button("Cancel"));
+
+  await open("trips");
+  await click(button("Remove section"));
+  expect(container.querySelectorAll('[data-chat-section="trips"]')).toHaveLength(0);
+  expect(chats(recents())).toContain("Lunch");
+  await click(button("Undo"));
+  expect(chats(section("trips"))).toEqual(["Lunch"]);
+  expect(await open("sales")).toEqual(["Edit section"]);
+});
+
+test("a new section made from Add to section keeps the chosen chats", async () => {
+  await openSidebar({ targets: [{ workspaceId: "home", sessionId: "Lunch" }] });
+  await click(button("New section", document.querySelector('[role="dialog"]')!));
+  await nameNewSection("Travel");
+  expect(links()).toEqual([ref("home", "Lunch")]);
+  expect(chats(section("travel"))).toEqual(["Lunch"]);
 });
 
 test("dragging files a chat, moves it between sections and takes it out, with Undo", async () => {
