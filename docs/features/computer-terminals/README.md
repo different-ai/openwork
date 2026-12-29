@@ -66,7 +66,7 @@ Start with **Ask**. When a foreground native command pauses, choose **Allow once
 
 The composer shows the current mode for the selected native computer. Click it to change or revoke access between turns. To configure another computer without moving the chat, open the computer menu and choose a host under **Command approvals in this chat**.
 
-| Above the composer | Selected computer’s mode menu |
+| Above the composer | Mode menu for the selected computer |
 | --- | --- |
 | ![Approve the current command once and choose Auto for the chat](native-inline.png) | ![Change the approval mode from the composer](native-mode.png) |
 
