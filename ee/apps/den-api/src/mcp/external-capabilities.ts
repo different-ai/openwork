@@ -54,6 +54,7 @@ import {
   externalInputSearchTerms,
   scoreExternalTool,
   selectExternalMcpSearchConnections,
+  type ExternalSearchQuery,
 } from "./external-search-selection.js"
 import { cachedOrganizationFeatureContext } from "../features.js"
 import { markFeaturesUsed } from "../feature-usage.js"
@@ -787,7 +788,7 @@ function externalToolMatch(
 async function probeExternalMcpConnection(input: {
   connection: ExternalMcpConnectionRow
   member: McpMemberIdentity
-  queryTokens: string[]
+  query: ExternalSearchQuery
   redirectUriBase: string
   limit: number
   deadline: ExternalMcpLifecycleDeadline
@@ -805,7 +806,7 @@ async function probeExternalMcpConnection(input: {
   if (connection.toolPolicy?.allDisabled) return matches
   if (connection.oauthIssuerReviewRequiredAt) {
     const nameTokens = tokenize(connection.name)
-    const score = scoreText(nameTokens, nameTokens, input.queryTokens)
+    const score = scoreText(nameTokens, nameTokens, input.query.tokens)
     if (score > 0) {
       const message = `${connection.name} is blocked until an organization admin reviews its changed OAuth issuer.`
       add(statusMatch({
@@ -837,7 +838,7 @@ async function probeExternalMcpConnection(input: {
     const gap = memberCredentialGap(connection, account)
     if (gap) {
       const nameTokens = tokenize(connection.name)
-      const score = scoreText(nameTokens, nameTokens, input.queryTokens)
+      const score = scoreText(nameTokens, nameTokens, input.query.tokens)
       if (score > 0) {
         add(statusMatch({
           connection,
@@ -854,7 +855,7 @@ async function probeExternalMcpConnection(input: {
     }
   } else if (!hasSharedCredential(connection)) {
     const nameTokens = tokenize(connection.name)
-    const score = scoreText(nameTokens, nameTokens, input.queryTokens)
+    const score = scoreText(nameTokens, nameTokens, input.query.tokens)
     if (score > 0) {
       const message = `${connection.name} is not connected yet.`
       add(statusMatch({
@@ -884,7 +885,7 @@ async function probeExternalMcpConnection(input: {
     const message = upstreamErrorMessage(error)
     const diagnostic = error instanceof ExternalMcpDiagnosticError ? error.diagnostic : undefined
     const nameTokens = tokenize(connection.name)
-    const score = scoreText(nameTokens, nameTokens, input.queryTokens)
+    const score = scoreText(nameTokens, nameTokens, input.query.tokens)
     if (score > 0) {
       if (diagnostic) {
         console.error("external_mcp_capability_search_probe_failed", {
@@ -913,7 +914,7 @@ async function probeExternalMcpConnection(input: {
     if (isToolDisabled(connection.toolPolicy, tool.name) || input.toolVisible?.(tool.name) === false) continue
     if (externalMcpToolWithheld(input.member, connection.id, tool.name)) continue
     if (input.agent && !agentMayUseExternalTool(input.agent, connection, tool)) continue
-    const score = scoreExternalTool(connection.name, tool, input.queryTokens)
+    const score = scoreExternalTool(connection, tool, input.query)
     if (score > 0) add(externalToolMatch(connection, tool, score, input.scriptNamespace))
     else if (matches.length === 0) unmatched?.push(tool)
   }
@@ -964,7 +965,10 @@ export async function searchExternalCapabilities(input: {
   }))).filter((connection) => connection !== null)
   const scriptNamespaces = namespaceContext?.namespaces.externalMcp
   const member = input.member
-  const selectedConnections = selectExternalMcpSearchConnections(connections, queryTokens, EXTERNAL_MCP_SEARCH_CONNECTION_LIMIT,
+  const name = input.query.trim()
+  const qualified = parseExternalCapabilityName(name)
+  const query = { tokens: queryTokens, exactName: (qualified?.toolName ?? name).toLowerCase(), connectionId: qualified?.connectionId }
+  const selectedConnections = selectExternalMcpSearchConnections(connections, query, EXTERNAL_MCP_SEARCH_CONNECTION_LIMIT,
     (connection) => connection.credentialMode === "per_member" && (member.personalAgentScopes || (input.scopes && personalAgentExecution(input.scopes)))
       ? undefined : cachedSearchTools(connection, member))
   input.reportCoverage?.({
@@ -982,7 +986,7 @@ export async function searchExternalCapabilities(input: {
       connection,
       member,
       scopes: input.scopes,
-      queryTokens,
+      query,
       redirectUriBase: input.redirectUriBase,
       limit,
       deadline: sharedDeadline,

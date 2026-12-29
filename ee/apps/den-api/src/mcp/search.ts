@@ -140,6 +140,11 @@ function summaryFor(operation: McpToolOperation): string {
   return operation.operation.summary ?? operation.operation.description ?? `${operation.method} ${operation.path}`
 }
 
+// A token can score at most 6 for the name, 2 for the summary and 1 for the path.
+export function exactNameBoost(queryTokens: readonly string[]): number {
+  return queryTokens.length * (6 + 2 + 1) + 1
+}
+
 function scoreOperation(operation: McpToolOperation, queryTokens: string[], exactName: string): number {
   if (queryTokens.length === 0) {
     return 0
@@ -153,7 +158,7 @@ function scoreOperation(operation: McpToolOperation, queryTokens: string[], exac
   const summaryTokens = tokenize(summaryFor(operation))
   const pathTokens = tokenize(operation.path)
   const score = scoreText(nameTokens, summaryTokens, queryTokens, pathTokens)
-  return score + (operation.name.toLowerCase() === exactName ? queryTokens.length * (6 + 2 + 1) + 1 : 0)
+  return score + (operation.name.toLowerCase() === exactName ? exactNameBoost(queryTokens) : 0)
 }
 
 export function searchCapabilities(
