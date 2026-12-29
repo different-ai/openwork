@@ -1,7 +1,12 @@
 import { THIS_COMPUTER_ID, type PickerComputer, type PickerComputerKind } from "@openwork/types/computer-picker";
-import { useId, useState } from "react";
-import { Box, ChevronRight, Cloud, Laptop, LoaderCircle, Lock, Monitor, Plus } from "lucide-react";
+import { useId, useRef, useState } from "react";
+import { Box, ChevronRight, Cloud, Laptop, LoaderCircle, Lock, Monitor, Plus, Terminal } from "lucide-react";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { NativeCommandAccess, approvalName } from "./native-command-access";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -18,7 +23,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { COMPACT_MENU_CONTENT_CLASS } from "../../sidebar/compact-menu-style";
-import { computerPickerRows, type ComputerPickerRow } from "./computer-picker-model";
+import { computerPickerRows, isNativePickerComputer, type ComputerPickerRow } from "./computer-picker-model";
 import type { SessionComputerTarget } from "./use-session-computer";
 
 export type ComputerPickerProps = {
@@ -26,6 +31,7 @@ export type ComputerPickerProps = {
   remoteSessions?: readonly PickerComputer[];
   selectedId: string | null;
   onSelect: (computerId: string) => void;
+  onAccess?: SessionComputerTarget["setAccess"];
   onAddComputer: () => void;
   unbound?: { label: string; status?: string | null; onClear?: () => void; reselect?: boolean; empty?: string };
   loading?: boolean;
@@ -60,31 +66,37 @@ const actionClass = cn(rowClass, "min-h-9!");
 const metaClass = "shrink-0 max-w-[45%] truncate text-xs text-gray-11!";
 const triggerIconClass = "size-4 shrink-0";
 
-function ComputerOption({ row, lockId, pending, onSelect }: {
+function ComputerOption({ row, lockId, pending, showSandboxMode, onSelect }: {
   row: ComputerPickerRow;
   lockId?: string;
   pending: boolean;
+  showSandboxMode: boolean;
   onSelect?: (id: string) => void;
 }) {
   const id = useId();
   const offline = row.code === "offline";
-  const disabled = Boolean(lockId) || (pending && !row.selected);
-  const canSelect = !disabled && !row.disabled && !offline && !row.selected && Boolean(onSelect);
+  const checked = row.selected && !row.requiresReselection;
+  const disabled = Boolean(lockId) || (pending && !checked);
+  const canSelect = !disabled && !row.disabled && !offline && !checked && Boolean(onSelect);
   const caption = row.status ?? row.meta;
   const differentiator = !offline && row.differentiator;
   const offlineKey = offline && row.differentiatorKey;
   const offlineLabel = row.differentiator ?? row.differentiatorKey ?? undefined;
-  const labelIds = [`${id}-name`, offlineKey && `${id}-type`, caption !== row.name && `${id}-caption`].filter(Boolean);
+  const mode = row.native ? t("composer.computer_picker_mode_native")
+    : showSandboxMode && row.kind === "desktop" ? t("composer.computer_picker_mode_sandbox") : null;
+  const labelIds = [`${id}-name`, mode && `${id}-mode`, offlineKey && `${id}-type`, caption !== row.name && `${id}-caption`].filter(Boolean);
+  const iconClass = cn("size-4 shrink-0", offline && "text-gray-10!");
+  const nameClass = cn("truncate", checked && "font-medium", offline ? "text-gray-11!" : "text-gray-12!");
   return (
     <>
       <DropdownMenuRadioItem
         aria-describedby={lockId}
-        aria-description={row.section === "setup" ? row.reason ?? undefined : undefined}
+        aria-description={row.native || row.section === "setup" ? row.reason ?? undefined : undefined}
         aria-labelledby={labelIds.join(" ")}
         data-testid="composer-computer-option"
         data-computer-id={row.id}
         data-computer-group={row.section}
-        label={row.name}
+        label={mode ? `${row.name} ${mode}` : row.name}
         value={row.id}
         aria-disabled={disabled || row.disabled || offline || undefined}
         disabled={disabled}
@@ -96,13 +108,14 @@ function ComputerOption({ row, lockId, pending, onSelect }: {
           offline ? "data-disabled:opacity-100" : "data-disabled:opacity-55",
         )}
       >
-        <ComputerKindIcon kind={row.kind} className={cn("size-4 shrink-0", offline && "text-gray-10!")} />
-        <span id={`${id}-name`} className={cn(
-          offlineKey ? "min-w-0 shrink truncate" : "min-w-0 flex-1 truncate",
-          row.selected && "font-medium", offline ? "text-gray-11!" : "text-gray-12!",
-        )} title={row.name}>
-          {row.name}
-        </span>
+        {row.native ? <Terminal size={16} strokeWidth={1.5} className={iconClass} aria-hidden="true" />
+          : <ComputerKindIcon kind={row.kind} className={iconClass} />}
+        {mode ? <span className="min-w-0 flex-1">
+          <span id={`${id}-name`} className={cn("block", nameClass)} title={row.name}>{row.name}</span>
+          <span id={`${id}-mode`} className="block text-xs text-gray-11!">{mode}</span>
+        </span> : <span id={`${id}-name`} className={cn(
+          nameClass, offlineKey ? "min-w-0 shrink" : "min-w-0 flex-1",
+        )} title={row.name}>{row.name}</span>}
         {offlineKey ? (
           <span className="shrink-0 whitespace-nowrap text-xs text-gray-11!" title={offlineLabel} aria-hidden="true" data-testid="composer-computer-differentiator">
             {offlineKey}
@@ -177,33 +190,68 @@ export function ComputerPicker(props: ComputerPickerProps) {
   });
   const [menuOpen, setMenuOpen] = useState(false);
   const [showInactive, setShowInactive] = useState(false);
+  const [nativeChoice, setNativeChoice] = useState<ComputerPickerRow | null>(null);
+  const [accessChoice, setAccessChoice] = useState<PickerComputer | null>(null);
+  const configurable = props.computers.filter(c => c.native && c.accessVersion && c.selectable)
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const elevated = configurable.filter(c => c.accessMode && c.accessMode !== "ask");
+  const full = elevated.filter(c => c.accessMode === "full");
+  const accessName = (computer: PickerComputer) => {
+    const name = computer.name.replace(/ · Native shell$/, "");
+    return configurable.some(c => c.id !== computer.id && c.name === computer.name) ? `${name} (…${computer.id.slice(-6)})` : name;
+  };
+  const trigger = useRef<HTMLButtonElement>(null);
+  const accessLabel = full.length > 1 ? t("composer.native_multiple_full", { count: full.length })
+    : full[0] ? t("composer.native_remote_full", { computer: accessName(full[0]) })
+    : elevated.length ? t("composer.native_custom") : undefined;
+  const cancelNative = useRef<HTMLButtonElement>(null);
   const { unbound } = props;
   const selected = remote?.selected ?? bound;
   const thisComputer = !unbound && (props.selectedId === null || props.selectedId === THIS_COMPUTER_ID);
   const name = unbound?.label ?? selected?.name
     ?? t(thisComputer ? "composer.computer_type_this_computer" : "composer.computer_picker_other_computer");
-  const where = thisComputer ? t("composer.computer_picker_tooltip_this") : t("composer.computer_picker_tooltip_other", { computer: name });
+  const nativeSelected = !unbound && props.selectedId !== null && (selected?.native ?? isNativePickerComputer({ id: props.selectedId }));
+  const nativeMode = t("composer.computer_picker_mode_native");
+  const nativeStatus = nativeSelected ? (selected ? selected.status : t("composer.computer_picker_status_unavailable")) : null;
+  const nativeReason = nativeSelected ? selected?.reason : null;
+  const where = nativeSelected ? t("composer.computer_picker_native_tooltip", { computer: name })
+    : thisComputer ? t("composer.computer_picker_tooltip_this") : t("composer.computer_picker_tooltip_other", { computer: name });
   const connection = props.connection
     ? props.connection === "connected" ? t("composer.computer_picker_app_connected") : t("composer.computer_picker_app_not_connected")
     : undefined;
-  const status = unbound?.status || connection;
+  const status = unbound?.status || nativeStatus || connection;
+  const targetName = nativeSelected ? `${name} (${nativeMode})` : name;
   const triggerLabel = connection
-    ? t("composer.computer_picker_trigger_connection", { computer: name, connection })
-    : t("composer.computer_picker_trigger", { computer: name });
+    ? t("composer.computer_picker_trigger_connection", { computer: targetName, connection })
+    : t("composer.computer_picker_trigger", { computer: targetName });
   const lockNoticeId = useId();
   const { lockedReason, lockedCode } = props;
   const lockId = lockedReason != null ? lockNoticeId : undefined;
   const sandboxLock = lockedCode === "local_sandbox";
   const pending = Boolean(props.pending);
   const select = sandboxLock ? props.onSwitchFromSandbox : lockedReason == null ? props.onSelect : undefined;
+  const nativeRows = sections.available.filter(row => row.native);
+  const showSandboxMode = !unbound && nativeRows.length > 0;
+  const canChooseNative = !unbound && !pending && !props.error && lockedReason == null;
+  const currentNative = nativeRows.find(row => row.id === nativeChoice?.id);
+  const canConfirmNative = canChooseNative && currentNative && !currentNative.disabled
+    && (!currentNative.selected || currentNative.requiresReselection);
+
   const renderRows = (rows: readonly ComputerPickerRow[]) => (
-    <DropdownMenuRadioGroup value={unbound?.reselect ? "" : props.selectedId ?? ""}>
-      {rows.map((row) => <ComputerOption key={row.id} row={unbound?.reselect && row.selected ? { ...row, selected: false } : row} lockId={!sandboxLock && !row.selected ? lockId : undefined} pending={pending} onSelect={select} />)}
+    <DropdownMenuRadioGroup value={unbound?.reselect || selected?.requiresReselection ? "" : props.selectedId ?? ""}>
+      {rows.map((row) => <ComputerOption
+        key={row.id}
+        row={unbound?.reselect && row.selected ? { ...row, selected: false } : row}
+        lockId={(!sandboxLock || row.native) && (!row.selected || row.requiresReselection) ? lockId : undefined}
+        pending={pending || (row.native === true && !canChooseNative)}
+        showSandboxMode={showSandboxMode}
+        onSelect={row.native ? () => setNativeChoice(row) : select}
+      />)}
     </DropdownMenuRadioGroup>
   );
 
   return (
-    <DropdownMenu onOpenChange={(open) => {
+    <><DropdownMenu onOpenChange={(open) => {
       setMenuOpen(open);
       if (open) setShowInactive(false);
       props.onOpenChange?.(open);
@@ -212,18 +260,22 @@ export function ComputerPicker(props: ComputerPickerProps) {
         <DropdownMenuTrigger render={
           <TooltipTrigger render={
             <Button
+              ref={trigger}
               variant="ghost"
               size="sm"
               data-testid="composer-computer-picker"
               data-computer-selected={props.selectedId ?? ""}
               aria-label={unbound ? "Choose computer" : triggerLabel}
-              aria-description={unbound ? [name, status, lockedReason].filter(Boolean).join(". ") : lockedReason ?? undefined}
+              aria-description={unbound ? [name, status, lockedReason].filter(Boolean).join(". ")
+                : [nativeStatus, nativeReason, lockedReason, accessLabel].filter(Boolean).join(". ") || undefined}
               aria-busy={props.pending ? true : undefined}
               className="titlebar-no-drag min-w-0 max-w-full shrink justify-start rounded-lg px-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground aria-expanded:bg-muted motion-reduce:transition-none"
             >
               <span className="relative flex shrink-0">
                 {props.pending ? (
                   <LoaderCircle size={16} strokeWidth={1.5} className={`${triggerIconClass} motion-safe:animate-spin`} aria-hidden="true" />
+                ) : nativeSelected ? (
+                  <Terminal size={16} strokeWidth={1.5} className={triggerIconClass} aria-hidden="true" />
                 ) : selected || thisComputer ? (
                   <ComputerKindIcon kind={selected?.kind ?? "this_computer"} className={triggerIconClass} />
                 ) : (
@@ -232,17 +284,22 @@ export function ComputerPicker(props: ComputerPickerProps) {
                 {status ? (
                   <span
                     aria-hidden="true"
-                    className={cn("absolute -end-0.5 -top-0.5 size-1.5 rounded-full ring-1 ring-background", !unbound?.status && props.connection === "connected" ? "bg-green-9" : "bg-amber-9")}
+                    className={cn("absolute -end-0.5 -top-0.5 size-1.5 rounded-full ring-1 ring-background", !unbound?.status && !nativeStatus && props.connection === "connected" ? "bg-green-9" : "bg-amber-9")}
                   />
                 ) : null}
               </span>
               <span className="min-w-0 max-w-[clamp(4rem,18vw,9rem)] truncate">{name}</span>
+              {nativeSelected ? <span className="shrink-0 text-xs">{nativeMode}</span> : null}
+              {elevated.length ? <span className="truncate text-xs text-amber-11" title={elevated.map(c => c.name).join(", ")}>
+                {accessLabel}
+              </span> : null}
+              {selected?.requiresReselection ? <span className="hidden shrink-0 text-xs sm:inline">{nativeStatus}</span> : null}
               {unbound?.status && <span className="hidden max-w-28 truncate text-xs md:inline" aria-hidden="true">{unbound.status}</span>}
             </Button>
           } />
         } />
         <TooltipContent>
-          {status ? t("composer.computer_picker_tooltip_status", { where, connection: status }) : where}
+          {nativeReason ?? (status ? t("composer.computer_picker_tooltip_status", { where, connection: status }) : where)}
         </TooltipContent>
       </Tooltip>
       <DropdownMenuContent
@@ -257,7 +314,7 @@ export function ComputerPicker(props: ComputerPickerProps) {
         {lockedReason != null ? (
           <ComputerLockNotice reason={lockedReason} code={lockedCode} pending={pending} onOpenSettings={props.onOpenSandboxSettings} />
         ) : null}
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain [scrollbar-width:thin]">
+        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain [scrollbar-width:thin]">
           {unbound?.onClear ? (
             <DropdownMenuRadioGroup value={props.selectedId ?? ""}>
               <DropdownMenuRadioItem className={rowClass} value="" disabled={Boolean(lockedReason || pending)} onClick={() => unbound.onClear?.()} closeOnClick>
@@ -302,6 +359,16 @@ export function ComputerPicker(props: ComputerPickerProps) {
             <DropdownMenuLabel className={headingClass}>Start a session on a computer</DropdownMenuLabel>
             {renderRows([...remote.recent, ...remote.inactive])}
           </DropdownMenuGroup> : null}
+          {props.onAccess && configurable.length > 0 ? <DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel className={headingClass}>{t("composer.native_approvals")}</DropdownMenuLabel>
+            {configurable.map(c => <DropdownMenuItem key={c.id} className={actionClass} data-testid="native-command-approvals"
+              disabled={pending} onClick={() => setAccessChoice(c)}>
+              <span className="truncate">{accessName(c)}</span>
+              <span className="ms-auto shrink-0 text-xs text-gray-11">{approvalName(c.accessMode ?? "ask")}</span>
+              <ChevronRight className="size-4" aria-hidden="true" />
+            </DropdownMenuItem>)}
+          </DropdownMenuGroup> : null}
           {sections.inactive.length > 0 ? (
             <div className={sections.available.length > 0 ? "mt-1" : undefined}>
               <DropdownMenuItem
@@ -336,5 +403,29 @@ export function ComputerPicker(props: ComputerPickerProps) {
         </div>
       </DropdownMenuContent>
     </DropdownMenu>
+    {accessChoice && props.onAccess ? <NativeCommandAccess computer={accessChoice} name={accessName(accessChoice)}
+      unavailable={pending || !configurable.some(c => c.id === accessChoice.id && c.name === accessChoice.name && c.accessVersion === accessChoice.accessVersion)}
+      locked={!!lockedReason} onClose={() => setAccessChoice(null)} onAccess={props.onAccess} /> : null}
+    <AlertDialog open={nativeChoice !== null} onOpenChange={open => { if (!open) setNativeChoice(null); }}>
+      <AlertDialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto" initialFocus={cancelNative} finalFocus={trigger}>
+        <AlertDialogHeader>
+          <AlertDialogTitle className="wrap-anywhere">{t("composer.computer_picker_native_title", {
+            computer: nativeChoice?.differentiator ? `${nativeChoice.name} (${nativeChoice.differentiator})` : nativeChoice?.name ?? name,
+          })}</AlertDialogTitle>
+          <AlertDialogDescription>{t("composer.computer_picker_native_risk")}</AlertDialogDescription>
+          {!canConfirmNative ? <p role="status" className="text-sm text-muted-foreground">
+            {lockedReason ?? currentNative?.reason ?? t("composer.computer_picker_native_no_longer_available")}
+          </p> : null}
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel ref={cancelNative}>{t("common.cancel")}</AlertDialogCancel>
+          <AlertDialogAction disabled={!canConfirmNative} onClick={() => {
+            if (!canConfirmNative) return;
+            setNativeChoice(null);
+            props.onSelect(currentNative.id);
+          }}>{t("composer.computer_picker_native_confirm")}</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog></>
   );
 }

@@ -11,6 +11,7 @@ import { getRunnerCredential, setRunnerCredential } from "./computers/runner-cre
 import { createComputersDen } from "./computers/den.js";
 import { externalFetch } from "./server-fetch.js";
 import { createPersonalAgentsFeatureLookup } from "./personal-agents-feature.js";
+import { createOrganizationFeatureLookup } from "./organization-feature-lookup.js";
 import { ApiError } from "./errors.js";
 import { clearManagedDesktopPolicy, readGlobalRuntimeOpencodeConfig, writeManagedDesktopPolicy } from "./runtime-opencode-config-store.js";
 import type { ManagedPolicyAction } from "./managed-policy-rules.js";
@@ -91,7 +92,7 @@ function transientTransportReason(error: unknown): DenRetryReason | null {
 }
 
 export const SANDBOX_FRESHNESS_MS = 60_000;
-type SandboxAccess = { enabled: boolean; scope: string; hostDenied: boolean; hostPolicyVerified: boolean; useRequired: boolean };
+type SandboxAccess = { enabled: boolean; available?: boolean; scope: string; hostDenied: boolean; hostPolicyVerified: boolean; useRequired: boolean };
 type SandboxVerification = "verified" | "refreshing" | "checking" | "unavailable";
 export type SandboxSettingsSnapshot = SandboxSettings & {
   effectiveUseSandbox: boolean;
@@ -145,6 +146,7 @@ class ManagedDesktopPolicy {
     return { mode: await this.desktopUpdateModeCache.read(origin) };
   }
   private readonly lookupPersonalAgentsFeature = createPersonalAgentsFeatureLookup(externalFetch);
+  private readonly lookupSandboxConnectorsFeature = createOrganizationFeatureLookup(externalFetch, "sandboxConnectors");
   private installed: { generation: number; policy: DesktopConfig | null } | undefined;
   private appliedManagedOpencodeConfig: string | null = null;
   managedOpencodeConfigApplied(hash: string | null): void { this.appliedManagedOpencodeConfig = hash; }
@@ -534,7 +536,7 @@ class ManagedDesktopPolicy {
       }
       const available = process.platform !== "win32" || (process.arch === "x64" && await this.organizationFeatureEnabled("windowsLocalSandbox"));
       this.identityChanged(generation);
-      const access = { ...this.sandboxAuthority(), enabled: available && !this.sandboxRulesRestrictive, scope };
+      const access = { ...this.sandboxAuthority(), enabled: available && !this.sandboxRulesRestrictive, available, scope };
       this.sandboxVerification = "verified";
       this.sandboxRetryDelayMs = 0;
       this.sandboxRetryAt = 0;
@@ -602,6 +604,14 @@ class ManagedDesktopPolicy {
     await this.verifySandboxHostAuthority();
     if (this.isolationTransition || (await readAppliedSandboxSettings(this.config)).forceSandbox || this.isolationTransition || this.sandboxOrgForce) throw this.sandboxOnly();
     this.identityChanged(generation);
+  }
+
+  async sandboxConnectorAccess(): Promise<"allowed" | "organization" | "off"> {
+    const generation = this.generation;
+    if (!await this.lookupSandboxConnectorsFeature.check(this.session)) return "off";
+    try { await this.verifySandboxHostAuthority(); }
+    catch (error) { return error instanceof ApiError && error.code === "sandbox_only" ? "organization" : "off"; }
+    return generation === this.generation ? "allowed" : "off";
   }
 
   cachedPersonalAgentsEnabled(): boolean {

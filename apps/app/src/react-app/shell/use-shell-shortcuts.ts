@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
 import { actionKeys, useActionShortcutsStore } from "../kernel/app-actions";
 import { usePlatform } from "../kernel/platform";
@@ -302,6 +302,10 @@ export function useShellShortcuts(input: UseShellShortcutsInput) {
       observer.disconnect();
     };
   }, [sessionNumberHintReveal]);
+  const visibleTargets = sessionNumberHintsVisible ? sessionNumberTargets : NO_SESSION_NUMBER_TARGETS;
+  const sessionNumberShortcuts = useMemo(() => ({
+    modifierHeld: sessionNumberModifierHeld, os: sessionNumberOs, targets: visibleTargets,
+  }), [sessionNumberModifierHeld, sessionNumberOs, visibleTargets]);
 
   return {
     commandPaletteOpen,
@@ -310,10 +314,6 @@ export function useShellShortcuts(input: UseShellShortcutsInput) {
     setSessionSearchOpen,
     terminalOpen,
     setTerminalOpen,
-    sessionNumberShortcuts: {
-      modifierHeld: sessionNumberModifierHeld,
-      os: sessionNumberOs,
-      targets: sessionNumberHintsVisible ? sessionNumberTargets : NO_SESSION_NUMBER_TARGETS,
-    },
+    sessionNumberShortcuts,
   };
 }

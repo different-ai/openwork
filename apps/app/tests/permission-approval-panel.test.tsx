@@ -42,6 +42,25 @@ describe("truthful upload approval choices", () => {
 });
 
 describe("computer-routed approvals", () => {
+  test("a one-off native command names its target and makes the unchanged default clear", () => {
+    const request = { ...permission([], "shell"), metadata: { computer: "Workshop", nativeShell: true, oneOff: true }, patterns: ["pwd"] };
+    const html = renderToStaticMarkup(<PermissionApprovalPanel permission={request} respondPermission={() => {}} />);
+    expect(html).toContain("Run a shell command on Workshop?");
+    expect(html).toContain("outside the sandbox");
+    expect(html).toContain("This chat stays on its current computer.");
+    expect(html).not.toContain("Allow for session");
+  });
+  test.each([
+    ["switch_computer", "Switch this chat to Workshop?", "outside the sandbox"],
+    ["rename_computer", "Rename Workshop in OpenWork?", "system name stays the same"],
+  ])("%s names the change and cannot be saved", (kind, title, detail) => {
+    const request = { ...permission([], kind), metadata: { computer: "Workshop" }, patterns: ["Workshop (…123456)"] };
+    const html = renderToStaticMarkup(<PermissionApprovalPanel permission={request} respondPermission={() => {}} />);
+    expect(html).toContain(title);
+    expect(html).toContain(detail);
+    expect(html).toContain("Allow once");
+    expect(html).not.toContain("Allow for session");
+  });
   test.each([
     ["shell", "uname -s", "Approve shell?", "Run a shell command on Studio Mac?"],
     ["read", "/shared/brief.md", "Read files?", "Read files on Studio Mac?"],

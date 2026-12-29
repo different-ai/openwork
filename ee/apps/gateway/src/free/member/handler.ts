@@ -69,7 +69,7 @@ export function createFreeMemberHandler(dependencies: FreeMemberDependencies = d
         const token = c.req.header(DESKTOP_FREE_SESSION_HEADER)
         const auth = c.req.header("authorization")
         if (!address || !token || !auth?.startsWith("Bearer ")) return desktopChallenge(config.minimumVersion)
-        const session = verifyAnonymousToken(token, address, config)
+        const session = verifyAnonymousToken(token, config)
         if (!session || session.credentialHash !== sha256Hex(auth)) return desktopChallenge(config.minimumVersion)
         const gate = await checkDesktopFreeRequest(c.req.raw, bodyHash, { config, consumeNonce: store.consumeNonce }, session)
         if (gate.error) return gate.error

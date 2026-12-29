@@ -8,7 +8,7 @@ import { bootDen, field, summary, text } from "./harness.js"
 
 const retiredCloudFeatures = [
   "adminComputerSetup", "agentSlackDm", "browserToolApprovals", "clientAccessControls",
-  "computerGrants", "durableDesktopAnalytics", "toolActivityHistory",
+  "computerGrants", "durableDesktopAnalytics", "gatewayIpNotifications", "toolActivityHistory",
   "artifactStorage", "landingAdConsent", "landingDownloadLinkEmail", "mcpLibrary",
   "onboardingEmails", "poppyDiscovery", "toolPermissions", "usageAlertEmails",
 ]

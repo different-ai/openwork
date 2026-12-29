@@ -31,6 +31,7 @@ import {
   SettingsSidebar,
   getSettingsTabIcon,
   getSettingsTabLabel,
+  isProjectSettingsTab,
   isSettingsTabBeta,
   useSettingsNavGroups,
 } from "./settings-page";
@@ -65,6 +66,7 @@ function SettingsTitlebarControls({ history }: { history?: HistoryControls }) {
 
 export function SettingsShell(props: SettingsShellProps) {
   const title = getSettingsTabLabel(props.activeTab);
+  const projects = props.projectName !== undefined;
   const views = useViewHistory();
   const controls = props.compact ? props.paneHistory : views;
   const shellRef = useRef<HTMLDivElement>(null);
@@ -89,16 +91,17 @@ export function SettingsShell(props: SettingsShellProps) {
           <div className="flex min-w-0 items-center gap-2 mac:titlebar-no-drag">
             <HistoryArrows history={controls} />
             <SettingsSectionMenu
+              projectName={props.projectName}
               activeTab={props.activeTab}
               developerMode={props.developerMode}
               onSelectTab={props.onSelectTab}
             />
-            <WorkspaceMenu
+            {projects ? null : <WorkspaceMenu
               selectedWorkspaceId={props.selectedWorkspaceId}
               selectedWorkspaceName={props.selectedWorkspaceName}
               workspaces={props.workspaces}
               onSelectWorkspace={props.onSelectWorkspace}
-            />
+            />}
           </div>
           <div className="flex shrink-0 items-center gap-1 mac:titlebar-no-drag">
             <SettingsFindButton onOpen={find.openFind} />
@@ -132,6 +135,7 @@ export function SettingsShell(props: SettingsShellProps) {
     <div ref={shellRef} className="flex h-dvh min-h-dvh w-full overflow-hidden">
       <SidebarProvider defaultOpen className="relative min-h-0 flex-1">
         <SettingsSidebar
+          projectName={props.projectName}
           history={controls}
           activeTab={props.activeTab}
           onSelectTab={props.onSelectTab}
@@ -150,9 +154,9 @@ export function SettingsShell(props: SettingsShellProps) {
                 <SettingsTitlebarControls history={controls} />
                 {props.headerLeadingSlot}
                 <div className="truncate text-[15px] font-semibold text-dls-text">{title}</div>
-                <span className="hidden truncate text-[13px] text-dls-secondary lg:inline">
-                  {props.selectedWorkspaceName}
-                </span>
+                {!projects || isProjectSettingsTab(props.activeTab) ? <span className="hidden truncate text-[13px] text-dls-secondary lg:inline">
+                  {props.projectName ?? props.selectedWorkspaceName}
+                </span> : null}
                 {props.developerMode && props.headerStatus ? (
                   <span className="hidden text-[12px] text-dls-secondary lg:inline">
                     {props.headerStatus}
@@ -195,12 +199,13 @@ export function SettingsShell(props: SettingsShellProps) {
   );
 }
 
-function SettingsSectionMenu(props: Pick<SettingsPageFrameProps, "activeTab" | "developerMode" | "onSelectTab">) {
-  const groups = useSettingsNavGroups(props.developerMode);
+function SettingsSectionMenu(props: Pick<SettingsPageFrameProps, "projectName" | "activeTab" | "developerMode" | "onSelectTab">) {
+  const projects = props.projectName !== undefined;
+  const groups = useSettingsNavGroups(props.developerMode, projects);
   const sections: Array<{ label: string | null; tabs: SettingsTab[] }> = [
     { label: null, tabs: groups.hub },
-    { label: t("settings.group_workspace"), tabs: groups.workspace },
-    { label: t("settings.group_global"), tabs: groups.global },
+    { label: props.projectName ?? t("settings.group_workspace"), tabs: groups.workspace },
+    { label: projects ? t("project_settings.app") : t("settings.group_global"), tabs: groups.global },
     { label: t("settings.group_cloud"), tabs: groups.cloud },
   ].filter((section) => section.tabs.length > 0);
   const ActiveIcon = getSettingsTabIcon(props.activeTab);
@@ -219,9 +224,9 @@ function SettingsSectionMenu(props: Pick<SettingsPageFrameProps, "activeTab" | "
       />
       <DropdownMenuContent className="w-64">
         {sections.map((section, index) => (
-          <DropdownMenuGroup key={section.label ?? "root"}>
+          <DropdownMenuGroup key={index}>
             {index > 0 ? <DropdownMenuSeparator /> : null}
-            {section.label ? <DropdownMenuLabel>{section.label}</DropdownMenuLabel> : null}
+            {section.label ? <DropdownMenuLabel className="truncate">{section.label}</DropdownMenuLabel> : null}
             {section.tabs.map((tab) => {
               const Icon = getSettingsTabIcon(tab);
               return (

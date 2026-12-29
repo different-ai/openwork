@@ -8,6 +8,7 @@ import { listedComputerSchema } from "@openwork/types/den/computers";
 import { afterEach, expect, test, vi } from "vitest";
 import { computersConnecting } from "../src/computers/den.js";
 import * as interactionsModule from "../src/computers/interactions.js";
+import { nativeShellLabel, nativeTargetPrefix } from "../src/computers/native-chat.js";
 import { createComputerPicker, defaultComputerPicker, routedComputerList } from "../src/computers/picker.js";
 import { createComputerService } from "../src/computers/service.js";
 import { localSandboxRuntime } from "../src/local-sandbox-runtime.js";
@@ -24,7 +25,7 @@ const lastSeen = "2026-01-04T18:00:00.000Z";
 const lastUsed = "2026-01-03T18:00:00.000Z";
 const reason = "The owner hasn't shared this computer.";
 const desktop = listedComputerSchema.parse({
-  id: "travel", label: "Travel MacBook", kind: "member_machine", provider: "openwork_desktop", platform: "darwin",
+  id: `rdv_${"1".repeat(26)}`, label: "Travel MacBook", kind: "member_machine", provider: "openwork_desktop", platform: "darwin",
   availability: "online", state: "online", lastSeenAt: lastSeen, ownerMemberId: null, access: null,
   reach: { outcome: "allow", route: "checked", scope: { surface: "sandbox", folders: [directory] } },
 });
@@ -37,13 +38,17 @@ const refused = listedComputerSchema.parse({
   ...vm, id: "scratch", label: "Scratch VM", provider: "freestyle", platform: undefined,
   reach: { outcome: "refuse", layer: "computer", code: "computer_not_allowed", message: reason, changeableBy: "computer_owner" },
 });
-const self = { ...desktop, id: "studio", label: "Studio Mac" };
+const self = { ...desktop, id: `rdv_${"2".repeat(26)}`, label: "Studio Mac" };
 
 function fixture(overrides: Partial<Dependencies> = {}, connected = true) {
-  let selected: string | null = null;
-  const binding = vi.fn<Dependencies["binding"]>(async () => selected === null ? null : { id: selected });
+  let selected: Awaited<ReturnType<Dependencies["binding"]>> = null;
+  const binding = vi.fn<Dependencies["binding"]>(async () => selected);
   const selectById = vi.fn<Dependencies["selectById"]>(async (_directory, _rootId, computerId) => {
-    selected = computerId === THIS_COMPUTER_ID ? null : computerId;
+    const targets = computerId.startsWith(nativeTargetPrefix) ? await overrides.nativeTargets?.() : undefined;
+    const native = targets?.find(target => `${nativeTargetPrefix}${target.id}` === computerId);
+    selected = computerId === THIS_COMPUTER_ID ? null : {
+      id: computerId, ...(native ? { label: nativeShellLabel(native.label), nativeGrantId: native.grantId } : {}),
+    };
     return { selected: true, message: "This chat now runs on Build box." };
   });
   const service = createComputerService(computersFixture(directory), {
@@ -174,6 +179,141 @@ test("reflects the current selection and returns refreshed state after a new sel
   expect(binding).toHaveBeenCalledWith(directory, sessionId);
   await expect(picker.state(directory, sessionId)).resolves.toMatchObject({ selectedId: vm.id });
   await expect(picker.select(directory, sessionId, THIS_COMPUTER_ID)).resolves.toMatchObject({ selected: true, selectedId: THIS_COMPUTER_ID });
+});
+
+const nativeTarget = { id: desktop.id, label: desktop.label, platform: "darwin", grantId: "0a5fdced-b022-461d-bdff-cda9f32486ef" };
+const nativeId = `native:${nativeTarget.id}`;
+
+test("lists a separate native shell choice without sending grant data or listing self", async () => {
+  const { picker, selectById } = fixture({
+    nativeTargets: async () => [nativeTarget, nativeTarget, { ...nativeTarget, id: self.id }],
+    interactions: async () => ({ [nativeId]: lastUsed }),
+  });
+  const state = await picker.state(directory, sessionId);
+  expect(state.selectedId).toBe(THIS_COMPUTER_ID);
+  expect(state.computers.find(row => row.id === desktop.id)).toMatchObject({ name: desktop.label, selectable: true });
+  const nativeRows = state.computers.filter(row => row.native);
+  expect(nativeRows).toEqual([{
+    accessMode: "ask", accessVersion: expect.any(String),
+    id: nativeId, name: `${desktop.label} · Native shell`, kind: "desktop", native: true, provider: "openwork_desktop", host: null,
+    platform: "darwin", online: true, lastActiveAt: lastSeen, lastInteractedAt: lastUsed, selectable: true,
+    unavailableReason: null, unavailableCode: null, canAllowAccess: false,
+  }]);
+  expect(sessionComputerStateSchema.parse(state).computers.filter(row => row.native)).toEqual(nativeRows);
+  expect(selectById).not.toHaveBeenCalled();
+  await expect(picker.select(directory, sessionId, `native:${self.id}`)).resolves.toMatchObject({ selected: false });
+  expect(selectById).not.toHaveBeenCalled();
+  await expect(picker.select(directory, sessionId, nativeId)).resolves.toMatchObject({ selected: true, selectedId: nativeId });
+  expect(selectById).toHaveBeenCalledExactlyOnceWith(directory, sessionId, nativeId);
+});
+
+test.each(["revoked", "lookup fails"])("preserves the offline selection when native access is %s", async failure => {
+  let available = true;
+  const { picker, selectById } = fixture({ async nativeTargets() {
+    if (available) return [nativeTarget];
+    if (failure === "lookup fails") throw new Error("Native discovery unavailable");
+    return [];
+  } });
+  await expect(picker.select(directory, sessionId, nativeId)).resolves.toMatchObject({ selected: true, selectedId: nativeId });
+  available = false;
+  const state = await picker.state(directory, sessionId);
+  expect(state.selectedId).toBe(nativeId);
+  expect(state.computers.filter(row => row.native)).toMatchObject([{
+    id: nativeId, name: `${desktop.label} · Native shell`, online: false, selectable: false, unavailableCode: "offline",
+  }]);
+  selectById.mockClear();
+  await expect(picker.select(directory, sessionId, nativeId)).resolves.toMatchObject({ selected: false, selectedId: nativeId });
+  expect(selectById).not.toHaveBeenCalled();
+  await expect(picker.select(directory, sessionId, THIS_COMPUTER_ID)).resolves.toMatchObject({ selected: true, selectedId: THIS_COMPUTER_ID });
+  expect((await picker.state(directory, sessionId)).computers.some(row => row.native)).toBe(false);
+});
+
+test("lists a CLI host with a native grant even without a regular sandbox row", async () => {
+  const { picker } = fixture({
+    async listComputers() { return { status: "enabled", self, computers: [] }; },
+    async nativeTargets() { return [{ ...nativeTarget, platform: "linux" }]; },
+  });
+  const state = await picker.state(directory, sessionId);
+  expect(state.computers.find(row => row.id === nativeTarget.id)).toBeUndefined();
+  expect(state.computers.find(row => row.id === nativeId)).toMatchObject({
+    native: true, platform: "linux", selectable: true, lastActiveAt: now,
+  });
+  await expect(picker.select(directory, sessionId, nativeId)).resolves.toMatchObject({ selected: true, selectedId: nativeId });
+});
+
+test("requires explicit reselection after the host rotates the native grant", async () => {
+  let target = nativeTarget;
+  const { picker } = fixture({ nativeTargets: async () => [target] });
+  await picker.select(directory, sessionId, nativeId);
+  target = { ...target, grantId: "0a5fdced-b022-461d-bdff-cda9f32486ee" };
+  const state = sessionComputerStateSchema.parse(await picker.state(directory, sessionId));
+  expect(state.selectedId).toBe(nativeId);
+  expect(state.computers.find(row => row.id === nativeId)).toMatchObject({
+    selectable: true, online: true, requiresReselection: true,
+    unavailableReason: expect.stringContaining("Select this computer again"),
+  });
+  expect(JSON.stringify(state)).not.toContain(target.grantId);
+  const reselected = await picker.select(directory, sessionId, nativeId);
+  expect(reselected).toMatchObject({ selected: true, selectedId: nativeId });
+  expect(reselected.computers.find(row => row.id === nativeId)?.requiresReselection).toBeUndefined();
+});
+
+test.each(["off", "unavailable"] as const)("preserves the native selection when the regular list is %s until explicitly cleared", async status => {
+  let enabled = true;
+  const { picker } = fixture({
+    nativeTargets: async () => [nativeTarget],
+    async listComputers() { return enabled ? { status: "enabled", self, computers: [desktop] } : { status }; },
+  });
+  await picker.select(directory, sessionId, nativeId);
+  enabled = false;
+  const state = await picker.state(directory, sessionId);
+  expect(state.selectedId).toBe(nativeId);
+  expect(state.computers).toMatchObject([
+    { id: THIS_COMPUTER_ID, selectable: true },
+    { id: nativeId, name: `${desktop.label} · Native shell`, selectable: false, online: false },
+  ]);
+  await expect(picker.select(directory, sessionId, THIS_COMPUTER_ID)).resolves.toMatchObject({ selected: true, selectedId: null, status });
+});
+
+test.each([async () => true, async () => { throw new Error("Policy lookup failed"); }])(
+  "native selection fails closed even with sandbox mode off when policy requires sandbox or is unknown",
+  async sandboxRequired => {
+    const { picker, selectById } = fixture({ nativeTargets: async () => [nativeTarget], sandboxRequired });
+    const state = await picker.state(directory, sessionId);
+    expect(state.computers.find(row => row.id === nativeId)).toMatchObject({ selectable: false });
+    await expect(picker.select(directory, sessionId, nativeId)).resolves.toMatchObject({
+      selected: false, selectedId: THIS_COMPUTER_ID, message: expect.stringContaining("requires OpenWork Sandbox"),
+    });
+    expect(selectById).not.toHaveBeenCalled();
+    await expect(picker.select(directory, sessionId, desktop.id)).resolves.toMatchObject({ selected: true, selectedId: desktop.id });
+  },
+);
+
+test("a sandbox-locked session cannot select native shell or use a previously selected native binding", async () => {
+  let sandboxMode: Awaited<ReturnType<Dependencies["sandboxMode"]>> = "off";
+  const nativeTargets = vi.fn(async () => [nativeTarget]);
+  const { picker, binding, selectById } = fixture({ nativeTargets, sandboxMode: async () => sandboxMode });
+  await picker.select(directory, sessionId, nativeId);
+  sandboxMode = "only";
+  binding.mockClear();
+  nativeTargets.mockClear();
+  selectById.mockClear();
+  await expect(picker.select(directory, sessionId, nativeId)).resolves.toMatchObject({
+    selected: false, selectedId: LOCAL_SANDBOX_ID, lockedCode: "local_sandbox",
+  });
+  expect(selectById).not.toHaveBeenCalled();
+  expect(nativeTargets).not.toHaveBeenCalled();
+  expect(binding).not.toHaveBeenCalled();
+});
+
+test("does not return native selection errors that may include grant details", async () => {
+  const { picker } = fixture({
+    nativeTargets: async () => [nativeTarget],
+    async selectById() { throw new Error(nativeTarget.grantId); },
+  });
+  const result = await picker.select(directory, sessionId, nativeId);
+  expect(result.selected).toBe(false);
+  expect(JSON.stringify(result)).not.toContain(nativeTarget.grantId);
 });
 
 test.each([

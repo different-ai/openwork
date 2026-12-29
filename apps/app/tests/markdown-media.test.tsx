@@ -74,7 +74,7 @@ async function render(text: string, { streaming = false, enabled = true } = {}) 
   const markdown = <MarkdownBlock text={text} streaming={streaming} />;
   await act(async () => root.render(
     <PlatformProvider value={createDefaultPlatform()}>
-      <OpenTargetProvider workspaceRoot="/Users/test/workspace" openTargets={[]} onOpenTarget={() => {}} unifiedFileActionsEnabled={false}>
+      <OpenTargetProvider workspaceRoot="/Users/test/workspace" openTargets={[]} onOpenTarget={() => {}}>
         {enabled ? <ChatMedia>{markdown}</ChatMedia> : markdown}
       </OpenTargetProvider>
     </PlatformProvider>,

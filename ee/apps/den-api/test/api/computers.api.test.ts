@@ -230,7 +230,7 @@ test("A desktop without the shell runner capability can't take work on either MC
   const computer = initialList.computers.find((item) => item.label === laptop.label)
   assert.ok(computer)
   const id = normalizeDenTypeId("remoteDevice", computer.id)
-  const reach = { outcome: "refuse", layer: "computer", code: "sandbox_unavailable", changeableBy: "no_one", message: "Ada's other Mac can't take work from other computers because it can't run the OpenWork sandbox." }
+  const reach = { outcome: "refuse", layer: "computer", code: "sandbox_unavailable", changeableBy: "no_one", message: "Sandbox unavailable on Ada's other Mac. For native commands, check Settings → Devices on that computer." }
   for (const token of [adaRun, adaToken]) {
     const listed = listSchema.parse((await listComputers(token)).structured)
     assert.deepEqual(listed.computers.find((item) => item.id === id)?.reach, reach)

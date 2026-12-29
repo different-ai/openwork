@@ -4,6 +4,7 @@ import type { McpStatusMap } from "../types";
 import {
   sessionComputerSelectResponseSchema,
   sessionComputerStateSchema,
+  type NativeAccess,
   type SessionComputerSelectResponse,
   type SessionComputerState,
 } from "@openwork/types/computer-picker";
@@ -50,6 +51,7 @@ export type OpenworkServerCapabilities = {
   config: { read: boolean; write: boolean };
   engine?: { rollover: boolean };
   providerSync?: boolean;
+  savedChatHome?: boolean;
   sandbox?: { enabled: boolean; backend: "none" | "docker" | "container" };
   proxy?: { opencode: boolean };
   toolProviders?: {
@@ -468,6 +470,11 @@ export type OpenworkSandboxSettingsResponse = {
 };
 
 export type SandboxSettingsUpdate = { useSandbox?: boolean; forceSandbox?: boolean };
+export type OpenworkSandboxConnector = { name: string; url: string; allowed: boolean };
+export type OpenworkSandboxConnectorsResponse = {
+  access: "allowed" | "organization" | "off";
+  connectors: OpenworkSandboxConnector[];
+};
 export type SandboxStepId = "download" | "start" | "folders";
 export type SandboxFailureCode = "unsupported_platform" | "virtualization_unavailable" | "image_failed" | "start_failed"
   | "folders_failed" | "timed_out" | "unavailable";
@@ -483,6 +490,13 @@ export type OpenworkSandboxStatusResponse = {
   lastPrepareMs: number | null;
   folders: { path: string; access: "rw" | "ro"; kind: "workspace" | "folder" }[];
   error: { code: SandboxFailureCode; message: string; action: string | null; retryable: boolean } | null;
+};
+
+export type OpenworkSandboxSupportResponse = {
+  state: "ready" | "unchecked" | "turn_on" | "turning_on" | "restart" | "unavailable";
+  message: string | null;
+  action: string | null;
+  canTurnOn: boolean;
 };
 
 export type OpenworkPermissionAction = "allow" | "ask" | "deny";
@@ -1660,6 +1674,7 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
     diagnostics: AGENT_CONTEXT_DIAGNOSTICS_REQUEST_TIMEOUT_MS,
     config: 10_000,
     permissionsRead: 8_000,
+    sandboxSupport: 75_000,
     cloudMcpHealth: 12_000,
     cloudMcpProbeHealth: 30_000,
     cloudMcpReconcile: 60_000,
@@ -1937,10 +1952,10 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         { token, hostToken, redirect: "error", timeoutMs: timeouts.status },
       ));
     },
-    setSessionComputer: async (workspaceId: string, sessionId: string, computerId: string): Promise<SessionComputerSelectResponse> =>
+    setSessionComputer: async (workspaceId: string, sessionId: string, computerId: string, access?: NativeAccess): Promise<SessionComputerSelectResponse> =>
       sessionComputerSelectResponseSchema.parse(await requestJson<unknown>(
         baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/session/${encodeURIComponent(sessionId)}/computer`,
-        { token, hostToken, method: "PUT", body: { computerId }, redirect: "error", timeoutMs: timeouts.config },
+        { token, hostToken, method: "PUT", body: { computerId, access }, redirect: "error", timeoutMs: timeouts.config },
       )),
     getEffectivePermissions: (workspaceId: string) =>
       requestJson<OpenworkEffectivePermissionsResponse>(
@@ -1984,6 +1999,18 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
           timeoutMs: timeouts.config,
         },
       ),
+    getSandboxConnectors: (workspaceId: string) =>
+      requestJson<OpenworkSandboxConnectorsResponse>(
+        baseUrl,
+        `/workspace/${encodeURIComponent(workspaceId)}/sandbox-connectors`,
+        { token, hostToken, timeoutMs: timeouts.config },
+      ),
+    setSandboxConnector: (workspaceId: string, body: OpenworkSandboxConnector) =>
+      requestJson<OpenworkSandboxConnectorsResponse>(
+        baseUrl,
+        `/workspace/${encodeURIComponent(workspaceId)}/sandbox-connectors`,
+        { token, hostToken, method: "PUT", body, timeoutMs: timeouts.config },
+      ),
     getSandboxStatus: (workspaceId: string) =>
       requestJson<OpenworkSandboxStatusResponse>(
         baseUrl,
@@ -1996,6 +2023,10 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         `/workspace/${encodeURIComponent(workspaceId)}/sandbox-status/prepare`,
         { token, hostToken, method: "POST", timeoutMs: timeouts.config },
       ),
+    getSandboxSupport: () =>
+      requestJson<OpenworkSandboxSupportResponse>(baseUrl, "/sandbox-support", { token, hostToken, timeoutMs: timeouts.sandboxSupport }),
+    turnOnSandboxSupport: () =>
+      requestJson<OpenworkSandboxSupportResponse>(baseUrl, "/sandbox-support/turn-on", { token, hostToken, method: "POST", timeoutMs: timeouts.sandboxSupport }),
     getRuntimeDisabledProviders: (workspaceId: string) =>
       requestJson<OpenworkRuntimeDisabledProvidersResult>(
         baseUrl,

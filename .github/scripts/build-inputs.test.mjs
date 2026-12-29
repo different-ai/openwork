@@ -8,6 +8,11 @@ import { after, test } from "node:test";
 import { APP_SMOKE, buildFingerprint, buildInputPatterns, changedFiles, isBuildAffected } from "./build-inputs.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+test("the public installer rebuilds on CLI-only changes", () => {
+  for (const path of ["packages/cli/src/commands/enroll.ts", "packages/cli/scripts/pack-cli.ts"]) {
+    assert.equal(isBuildAffected("vercel-landing", [path]), true);
+  }
+});
 const images = ["den-api", "den-web", "inference", "client-web", "headless-runner", "workbot"];
 const targets = [...images, "native-den-api", "native-inference", "native-workbot", "artifact-storage-cell", "desktop", "desktop-smoke", "core", "runtime", "sdk", "den-contract", "den-api-tests", "api-docs", "i18n", "review", "helm", "swift"];
 

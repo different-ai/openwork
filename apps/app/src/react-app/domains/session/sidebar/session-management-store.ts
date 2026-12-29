@@ -75,9 +75,11 @@ type SessionManagementState = {
   feedSortBy: FeedSortBy;
   orderByWorkspace: Record<string, string[]>;
   groupsByWorkspace: Record<string, WorkspaceGroupState>;
+  collapsedSectionKeys: string[];
 };
 
 type SessionManagementActions = {
+  setSectionCollapsed: (key: string, collapsed: boolean) => void;
   togglePin: (sessionId: string) => void;
   promoteSideChat: (workspaceId: string, sessionId: string) => void;
   unpromoteSideChat: (workspaceId: string, sessionId: string) => void;
@@ -280,6 +282,13 @@ export const useSessionManagementStore = create<SessionManagementStore>()(
       feedSortBy: DEFAULT_FEED_SORT_BY,
       orderByWorkspace: {},
       groupsByWorkspace: {},
+      collapsedSectionKeys: [],
+
+      setSectionCollapsed: (key, collapsed) =>
+        set((state) => {
+          if (state.collapsedSectionKeys.includes(key) === collapsed) return state;
+          return { collapsedSectionKeys: collapsed ? [...state.collapsedSectionKeys, key] : state.collapsedSectionKeys.filter((item) => item !== key) };
+        }),
 
       togglePin: (sessionId) =>
         set((state) => {

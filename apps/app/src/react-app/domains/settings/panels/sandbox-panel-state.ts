@@ -1,4 +1,4 @@
-import type { OpenworkSandboxSettingsResponse, OpenworkSandboxStatusResponse, SandboxSettingsUpdate, SandboxStepId } from "@/app/lib/openwork-server";
+import type { OpenworkSandboxSettingsResponse, OpenworkSandboxStatusResponse, OpenworkSandboxSupportResponse, SandboxSettingsUpdate, SandboxStepId } from "@/app/lib/openwork-server";
 import { t } from "@/i18n";
 
 export type SandboxSwitchNote = "managed" | "included" | null;
@@ -19,6 +19,14 @@ export function sandboxPanelState(settings: OpenworkSandboxSettingsResponse, upd
     pending: settings.pending ? settings.effectiveForceSandbox ? "sandbox" : "computer" : null,
     verification: settings.verification,
   };
+}
+
+export function sandboxBlocker(support: OpenworkSandboxSupportResponse | null | undefined): OpenworkSandboxSupportResponse | null {
+  return !support || support.state === "ready" || support.state === "unchecked" ? null : support;
+}
+
+export function sandboxVisibleSwitches(row: { use: boolean; force: boolean }, blocked: boolean) {
+  return { use: !blocked || row.use, force: !blocked || row.force };
 }
 
 export function sandboxToggleUpdate(setting: "use" | "force", checked: boolean): SandboxSettingsUpdate {

@@ -71,6 +71,20 @@ The **From a repo checkout** method also works in CI.
 
 You should see command groups starting with `auth` and `org`.
 
+## Pair a terminal without signing in on the host
+
+The standard installer includes native terminal support for Linux, macOS and Windows on x64 and arm64. If your organization allows native terminals, run this on a trusted, signed-in computer:
+
+```sh
+openwork computers pair
+```
+
+Name the computer you want to share. Select the desktop whose chats can run commands there, or choose **Interactive terminal only**. You can also run `openwork computers pair --name "Build box" --from "MacBook"`. Use the desktop ID if more than one online computer has that name. Supplying only `--name` gives terminal access only.
+
+On the computer you want to share, run `openwork computers enroll` and enter the one-time code at the hidden prompt within five minutes. Keep the code out of chat. For self-hosted installations, add `--base-url https://den.example.org`. Confirm the owner and source desktop. The shell runs with the local user's permissions. Leave it running until the first computer confirms the connection. Press Ctrl+C on the host to stop sharing.
+
+Try “Check the build on Build box once and keep this chat on MacBook.” Review native commands in the chat, or change approvals for that computer from the computer menu. To change a desktop's display name in OpenWork, run `openwork computers rename "Build box" --name "Workshop"` and confirm.
+
 ## Quickstart
 
 <Steps>

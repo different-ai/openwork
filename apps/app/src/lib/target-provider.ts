@@ -28,11 +28,11 @@ export type OpenTargetFileActionController = AttachmentFileActionController & {
 };
 
 export type OpenTargetFileActions = {
-  unifiedFileActionsEnabled?: boolean;
   fileActionController?: OpenTargetFileActionController;
 };
 
 type OpenTargetContextValue = OpenTargetFileActions & {
+  offersFileActions: boolean;
   client?: OpenworkServerClient;
   workspaceId?: string;
   workspaceRoot?: string;
@@ -58,6 +58,7 @@ type OpenTargetProviderProps = OpenTargetFileActions & {
 const EMPTY_OPEN_TARGETS: OpenTarget[] = [];
 
 const OpenTargetContext = React.createContext<OpenTargetContextValue>({
+  offersFileActions: false,
   openTargets: EMPTY_OPEN_TARGETS,
   onOpenTarget: undefined,
 });
@@ -72,11 +73,11 @@ export function OpenTargetProvider({
   openTargets = EMPTY_OPEN_TARGETS,
   sessionFileEvidence,
   onOpenTarget,
-  unifiedFileActionsEnabled,
   fileActionController,
 }: OpenTargetProviderProps) {
   const value = React.useMemo(
     () => ({
+      offersFileActions: true,
       client,
       workspaceId,
       workspaceRoot,
@@ -85,10 +86,9 @@ export function OpenTargetProvider({
       openTargets,
       sessionFileEvidence,
       onOpenTarget,
-      unifiedFileActionsEnabled,
       fileActionController,
     }),
-    [client, workspaceId, workspaceRoot, sessionId, isLocalWorkspace, openTargets, sessionFileEvidence, onOpenTarget, unifiedFileActionsEnabled, fileActionController],
+    [client, workspaceId, workspaceRoot, sessionId, isLocalWorkspace, openTargets, sessionFileEvidence, onOpenTarget, fileActionController],
   );
 
   return React.createElement(OpenTargetContext.Provider, { value }, children);

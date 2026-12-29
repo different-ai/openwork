@@ -12,7 +12,7 @@
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
 import { and, eq } from "@openwork-ee/den-db/drizzle"
-import { ConnectedAccountTable, ExternalMcpConnectionTable } from "@openwork-ee/den-db/schema"
+import { ConnectedAccountTable, ExternalMcpConnectionTable, OrgOAuthClientTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { bootDen, field, list, startFakeHttpServer, startFakeMcpServer, startFakeOAuthMcpServer, summary, text, type Member } from "./harness.js"
 
@@ -184,6 +184,45 @@ test("a failed reconnect callback after a successful code exchange keeps the old
   assert.equal(fake.tokenRequests(), 2, "the failed callback exchanged its authorization code")
   assert.deepEqual(fake.requests.slice(before).filter(({ path }) => path === "/token" || path === "/mcp").map(({ path }) => path), ["/token", "/mcp"])
   assert.deepEqual(await storedGrant(id, mode), saved)
+})
+
+test("members can sign in again after the provider forgets its clients and a tool call registers a new one", async (t) => {
+  const fake = await startFakeOAuthMcpServer()
+  t.after(() => fake.close())
+  const id = await saveOAuthConnection("Forgotten Client Notes", fake.mcpUrl, "per_member")
+  const first = await providerReply(id)
+  assert.equal(first.pathname, "/v1/mcp-connections/oauth/callback", "a new connection signs in through the shared callback")
+  assert.equal((await visit(first)).status, 200)
+
+  fake.forgetClientsAndGrants()
+  const token = await den.mintMcpToken(owner, orgId)
+  await den.callMcpTool(token, "execute_capability", { name: `mcp:${id}:read_notes`, body: {} })
+  assert.equal(fake.registeredRedirectUris().length, 1, "the tool call registered a new client")
+
+  const again = await visit(await providerReply(id))
+  assert.equal(again.status, 200, again.page)
+  assert.deepEqual(fake.registeredRedirectUris().map((uri) => new URL(uri).pathname), ["/v1/mcp-connections/oauth/callback"])
+})
+
+test("signing in repairs a shared connection whose registered client points at the connection's own callback", async (t) => {
+  const fake = await startFakeOAuthMcpServer()
+  t.after(() => fake.close())
+  const id = await saveOAuthConnection("Mismatched Client Notes", fake.mcpUrl, "per_member")
+  const first = await providerReply(id)
+  const { db } = await import("../../src/db.js")
+  const matchClient = and(eq(OrgOAuthClientTable.organizationId, normalizeDenTypeId("organization", orgId)), eq(OrgOAuthClientTable.providerId, id))
+  const [client] = await db.$primary.select().from(OrgOAuthClientTable).where(matchClient)
+  assert.ok(client?.extra)
+  await db.update(OrgOAuthClientTable).set({
+    extra: { ...client.extra, registeredRedirectUri: `${first.origin}/v1/mcp-connections/${id}/connect/callback` },
+  }).where(matchClient)
+  fake.forgetClientsAndGrants()
+
+  const reply = await providerReply(id)
+  assert.equal(reply.pathname, "/v1/mcp-connections/oauth/callback")
+  const signedIn = await visit(reply)
+  assert.equal(signedIn.status, 200, signedIn.page)
+  assert.equal(await connected(id), true)
 })
 
 test("a starter who loses connection management permission cannot replace a shared grant", async (t) => {
