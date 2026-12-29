@@ -14,7 +14,7 @@ import { normalizeModelBehaviorValue } from "../../app/lib/model-behavior";
 export const storedDefaultModelChangedEvent = "openwork.defaultModelChanged";
 export const workspaceDefaultModelChangedEvent = "openwork.workspaceDefaultModelChanged";
 
-export type WorkspaceModelScope = { profileId: string; runtime: string; workspaceId: string };
+export type WorkspaceModelScope = { profileId: string; runtime: string; workspaceId: string; projectId?: string };
 export type WorkspaceDefaultModel = { model: ModelRef; variant: string | null };
 
 export function workspaceModelScope(input: {
@@ -32,9 +32,13 @@ export function workspaceModelScope(input: {
   } catch { return null; }
 }
 
+export function projectModelScope(scope: WorkspaceModelScope | null, projectId: string | null | undefined): WorkspaceModelScope | null {
+  return scope && projectId ? { ...scope, projectId } : null;
+}
+
 export function workspaceDefaultModelKey(scope: WorkspaceModelScope | null): string | null {
   return scope?.profileId && scope.runtime && scope.workspaceId
-    ? `openwork.workspaceDefaultModel.v1.${JSON.stringify([scope.profileId, scope.runtime, scope.workspaceId])}` : null;
+    ? `openwork.workspaceDefaultModel.v1.${JSON.stringify([scope.profileId, scope.runtime, scope.workspaceId, ...(scope.projectId ? [scope.projectId] : [])])}` : null;
 }
 
 function readWorkspaceDefaultRaw(key: string | null) {

@@ -233,14 +233,49 @@ test("a folder project shows its name, folder, instructions, model, and only its
   expect(rename).toHaveBeenCalledWith("Atlas North", expect.anything());
 });
 
-test("a project without a folder says that it shares OpenWork Chat's settings", async () => {
-  const { client } = projectClient({});
-  await render(projectView({ client, name: "Launch", folder: undefined, sharing: "project" }));
-  await settle();
+test("a project without a folder has its own instructions, and says what it shares with OpenWork Chat", async () => {
+  const { client, writes } = projectClient({ "AGENTS.md": { content: "Shared by all chats", updatedAt: 1 } });
+  const saved: Record<string, { content: string; updatedAt: number }> = { research: { content: "Cite sources.", updatedAt: 4 } };
+  const withInstructions: typeof baseClient = {
+    ...client,
+    getProjectInstructions: async (_workspaceId, groupId) => saved[groupId] ?? { content: "", updatedAt: null },
+    saveProjectInstructions: async (_workspaceId, groupId, { content, baseUpdatedAt }) => {
+      if ((saved[groupId]?.updatedAt ?? null) !== baseUpdatedAt) throw new OpenworkServerError(409, "conflict", "Changed");
+      return saved[groupId] = { content, updatedAt: (baseUpdatedAt ?? 0) + 1 };
+    },
+  };
+  const area = () => container.querySelector("textarea");
+  const show = async (groupId: string) => {
+    await render(projectView({ client: withInstructions, name: groupId, folder: undefined, sharing: "project", groupId }));
+    await settle();
+  };
+  await show("launch");
+  expect(area()?.value).toBe("");
   expect(container.textContent).toContain(t("project_settings.shared_project"));
-  expect(container.textContent).not.toContain("/work/atlas");
+  expect(container.textContent).not.toMatch(/AGENTS\.md|\/work\/atlas/);
+  await field(area(), "Write in French.");
+  await act(async () => button("Save")?.click());
+  await settle();
+  expect(saved.launch).toEqual({ content: "Write in French.", updatedAt: 1 });
+  expect(writes).toEqual([]);
+
+  await show("research");
+  expect(area()?.value).toBe("Cite sources.");
+  saved.research = { content: "Edited elsewhere", updatedAt: 9 };
+  await field(area(), "Mine");
+  await act(async () => button("Save")?.click());
+  await settle();
+  expect(saved.research.content).toBe("Edited elsewhere");
+  expect(container.textContent).toContain(t("project_settings.instructions_conflict"));
+  expect(area()?.value).toBe("Mine");
+});
+
+test("OpenWork Chat's page edits the instructions that every chat without a folder shares", async () => {
+  const { client } = projectClient({ "AGENTS.md": { content: "Shared by all chats", updatedAt: 1 } });
   await render(projectView({ client, name: "OpenWork Chat", folder: undefined, sharing: "chats", onRename: undefined }));
+  await settle();
   expect(container.querySelector("input")).toBeNull();
+  expect(container.querySelector("textarea")?.value).toBe("Shared by all chats");
   expect(container.textContent).toContain(t("project_settings.shared_chats"));
 });
 

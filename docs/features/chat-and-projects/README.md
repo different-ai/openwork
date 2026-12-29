@@ -68,10 +68,10 @@ Each project has one page for its own settings. Open **Project settings** from t
 
 - **Name** renames the project. **Folder** shows where it lives.
 - **Instructions** edits `AGENTS.md` in the project's folder. If the file changed after you opened it, saving keeps the newer copy and your edits, and offers to load the latest. If the folder has only a `CLAUDE.md`, the page says that agents may read `AGENTS.md` instead once you save.
-- **Default model** is used for new chats in the project.
+- **Default model** is used for new chats in the project. It is remembered on this device for the current account. Until you choose one, a project without a folder uses OpenWork Chat's.
 - **Skills** and **Connections** list what this project adds. **Manage** opens them in Library. Items available everywhere are not repeated here.
 
-A project without a folder shares its settings with OpenWork Chat. Its page says so, and a change there applies to every project without a folder. Only the name is its own. You can also open these shared settings from the **OpenWork Chat** card in Settings.
+A project without a folder has its own name, instructions and default model. Its instructions are added to OpenWork Chat's in every chat in the project, including the main chat's side chats and helper agents. They take effect from the next message, also after a chat moves to another project, and they keep applying in Classic. Deleting the project removes them. Files, skills and connections are shared with OpenWork Chat, and the page says so. You can also open these shared settings from the **OpenWork Chat** card in Settings.
 
 Classic keeps the workspace picker and its **Workspace** and **Global** groups.
 
