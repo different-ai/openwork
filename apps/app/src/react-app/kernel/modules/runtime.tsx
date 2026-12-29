@@ -4,7 +4,7 @@ import { moduleRun, moduleView, type ModuleView } from "@openwork/types/modules"
 import { z } from "zod";
 
 import { createDenClient, isDenSessionSnapshotCurrent, readDenSettings } from "@/app/lib/den";
-import { denSessionUpdatedEvent, denSettingsChangedEvent } from "@/app/lib/den-session-events";
+import { freshGrant, subscribeModuleSession, useDevelopmentGrant } from "./activation";
 import { readOrgSelectionPending } from "@/app/lib/den-sign-in-intent";
 import { ORG_FEATURE_STALE_MS, orgFeatureRefetchInterval, useOrgFeatureInvalidation } from "@/react-app/infra/org-feature-polling";
 import { getVerifiedDenIdentity, useDenAuth } from "../den-auth-context";
@@ -13,6 +13,7 @@ import { ModuleReview } from "./review";
 type Layout = "grid" | "list";
 type Runtime = {
   enabled: boolean;
+  current: () => boolean;
   modules: ModuleView[];
   previews?: ReadonlyMap<string, number>;
   grant?: string | null;
@@ -33,11 +34,12 @@ export class ModuleApprovalRequired extends Error {
     super("Review the tool request in chat. If you allow it, run this action again.");
   }
 }
-const emptyRuntime: Runtime = { enabled: false, modules: [], revision: 0, layout: null, setLayout: () => {}, run: async () => { throw unavailable(); } };
+const emptyRuntime: Runtime = { enabled: false, current: () => false, modules: [], revision: 0, layout: null, setLayout: () => {}, run: async () => { throw unavailable(); } };
 export const ModulesContext = createContext(emptyRuntime);
 const FEATURE_QUERY = ["den", "module-member-access"] as const;
 const MODULES_PATH = "/v1/org/modules";
 const REVISION_POLL_MS = 10_000;
+const REVISION_TTL_MS = 25_000;
 const RUN_TIMEOUT_MS = 35_000;
 let nextVisit = 0;
 const snapshotSchema = z.strictObject({ revision: z.number().int().nonnegative(), modules: z.array(moduleView).max(32) })
@@ -49,12 +51,6 @@ const reviewSchema = z.strictObject({
 });
 type Snapshot = z.infer<typeof snapshotSchema>;
 type Decisions = z.infer<typeof reviewSchema>["decisions"];
-
-function subscribeSettings(changed: () => void) {
-  const events = [denSessionUpdatedEvent, denSettingsChangedEvent, "storage", "focus"];
-  for (const event of events) window.addEventListener(event, changed);
-  return () => { for (const event of events) window.removeEventListener(event, changed); };
-}
 
 function createReviewStore(scopeKey: string | undefined) {
   const key = scopeKey ? `openwork.modules.review.v1:${scopeKey}` : null;
@@ -102,6 +98,7 @@ export function ModuleProvider({ children, enabled, preview }: {
   children: ReactNode; enabled: boolean; preview: (scope: string | null, pendingReview: boolean, content: ReactNode) => ReactNode;
 }) {
   const auth = useDenAuth();
+  const development = useDevelopmentGrant(auth);
   const cache = useQueryClient();
   const { baseUrl, apiBaseUrl, authToken, activeOrgId } = readDenSettings();
   const principal = auth.verifiedIdentity?.principalId;
@@ -118,7 +115,7 @@ export function ModuleProvider({ children, enabled, preview }: {
     };
     return { featureKey, client, organizationId: activeOrgId, principal, isCurrent };
   }, [verified, principal, baseUrl, apiBaseUrl, authToken, activeOrgId]);
-  const sessionCurrent = useSyncExternalStore(subscribeSettings, () => scope?.isCurrent() === true, () => false);
+  const sessionCurrent = useSyncExternalStore(subscribeModuleSession, () => scope?.isCurrent() === true, () => false);
   useOrgFeatureInvalidation(FEATURE_QUERY);
   const access = useQuery({
     queryKey: scope?.featureKey ?? FEATURE_QUERY,
@@ -132,16 +129,17 @@ export function ModuleProvider({ children, enabled, preview }: {
       return JSON.stringify([scope.client.baseUrls, org.deploymentCapabilities.deployment, scope.organizationId, scope.principal, org.currentMember.id]);
     },
     staleTime: ORG_FEATURE_STALE_MS,
-    refetchInterval: orgFeatureRefetchInterval,
+    refetchInterval: query => query.state.data ? ORG_FEATURE_STALE_MS / 2 : orgFeatureRefetchInterval(query),
+    refetchOnWindowFocus: "always",
     retry: false,
   });
-  const reviewScope = sessionCurrent && access.isSuccess ? access.data ?? undefined : undefined;
+  const reviewScope = sessionCurrent && access.isSuccess && !access.isStale && !access.isPaused ? access.data ?? undefined : undefined;
   const grant = useMemo(() => {
     if (!scope || !reviewScope) return null;
     const queryKey = ["den", "modules", ++nextVisit];
     const isCurrent = () => {
       const state = cache.getQueryState<string | null>(scope.featureKey);
-      return scope.isCurrent() && state?.status === "success" && state.data === reviewScope;
+      return scope.isCurrent() && freshGrant(state, ORG_FEATURE_STALE_MS) && state?.data === reviewScope;
     };
     return { scope, queryKey, isCurrent };
   }, [cache, scope, reviewScope]);
@@ -159,16 +157,17 @@ export function ModuleProvider({ children, enabled, preview }: {
       return next.data;
     },
     refetchOnWindowFocus: "always",
+    staleTime: REVISION_TTL_MS,
     refetchInterval: REVISION_POLL_MS,
     retry: false,
   });
-  const snapshot = grant && discovery.isSuccess ? discovery.data : null;
+  const snapshot = grant && discovery.isSuccess && !discovery.isStale && !discovery.isPaused ? discovery.data : null;
   const revision = snapshot?.revision;
   const epoch = useMemo(() => {
     if (!grant || revision === undefined) return null;
     const isCurrent = () => {
       const state = cache.getQueryState<Snapshot | null>(grant.queryKey);
-      return grant.isCurrent() && state?.status === "success" && state.data?.revision === revision;
+      return grant.isCurrent() && freshGrant(state, REVISION_TTL_MS) && state?.data?.revision === revision;
     };
     return { grant, revision, isCurrent };
   }, [cache, grant, revision]);
@@ -206,7 +205,7 @@ export function ModuleProvider({ children, enabled, preview }: {
     const cancelIfRevoked = () => { try { check(); } catch { controller.abort(); } };
     const unsubscribeCache = cache.getQueryCache().subscribe(cancelIfRevoked);
     const unsubscribeReview = review.subscribe(cancelIfRevoked);
-    const unsubscribeSettings = subscribeSettings(cancelIfRevoked);
+    const unsubscribeModuleSession = subscribeModuleSession(cancelIfRevoked);
     try {
       const response = await client.requestOrganization(organizationId, `${MODULES_PATH}/run`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input.data), signal,
@@ -217,9 +216,10 @@ export function ModuleProvider({ children, enabled, preview }: {
         throw new ModuleApprovalRequired();
       }
       if (response.status === 403 && (await response.json().catch(() => null))?.error === "module_unavailable") {
-        await cache.invalidateQueries({ queryKey: featureKey, exact: true });
+        await cache.refetchQueries({ queryKey: featureKey, exact: true }, { throwOnError: true });
         check();
-        await cache.invalidateQueries({ queryKey: epoch.grant.queryKey, exact: true });
+        await cache.refetchQueries({ queryKey: epoch.grant.queryKey, exact: true }, { throwOnError: true });
+        check();
         throw unavailable();
       }
       if ([401, 403, 404, 409].includes(response.status)) {
@@ -239,7 +239,7 @@ export function ModuleProvider({ children, enabled, preview }: {
     } finally {
       unsubscribeCache();
       unsubscribeReview();
-      unsubscribeSettings();
+      unsubscribeModuleSession();
     }
   }, [approved, cache, epoch, review]);
 
@@ -253,13 +253,19 @@ export function ModuleProvider({ children, enabled, preview }: {
     }
   }, [approved, epoch, review]);
   const activeLayout = epoch && layout?.epoch === epoch && approved.some(module => module.id === layout.moduleId) ? layout.value : null;
-  const runtime = useMemo(() => revision === undefined ? emptyRuntime : {
-    enabled: true, modules: approved, revision, run, layout: activeLayout, setLayout, grant: reviewScope,
-  }, [approved, revision, run, activeLayout, setLayout, reviewScope]);
+  const current = useCallback(() => !!epoch && currentEpoch.current === epoch && epoch.isCurrent(), [epoch]);
+  const runtime = useMemo((): Runtime => {
+    if (!epoch || revision === undefined) {
+      return development ? { ...emptyRuntime, enabled: true, current: development, grant: "local" } : emptyRuntime;
+    }
+    return {
+      enabled: true, current, modules: approved, revision, run, layout: activeLayout, setLayout, grant: reviewScope,
+    };
+  }, [approved, revision, run, activeLayout, setLayout, reviewScope, epoch, development, current]);
 
   return (
     <ModulesContext.Provider value={runtime}>
-      {preview(epoch ? reviewScope ?? null : null, pending.length > 0, children)}
+      {preview(runtime.grant ?? null, pending.length > 0, children)}
       {epoch && pending.length > 0 ? (
         <ModuleReview key={`${epoch.grant.queryKey[2]}:${epoch.revision}`} modules={pending}
           onAllow={id => decide(id, "allowed")} onDismiss={id => decide(id, "dismissed")} />

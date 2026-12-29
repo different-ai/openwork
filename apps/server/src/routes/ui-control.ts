@@ -105,8 +105,16 @@ export function registerUiControlRoutes(options: RegisterUiControlRoutesOptions)
     if (moduleAction && generation !== options.sessionGeneration()) throw unavailable();
     const result = await ctx.uiControl.request(body.kind, body.input, moduleAction
       ? { session: session(ctx), target: selector.data, signal: ctx.request.signal } : undefined);
-    if (body.kind === "context" && options.cachedPersonalAgentsEnabled() && isRecord(result)) {
-      return jsonResponse({ ...result, personalAgentsEnabled: true });
+    if (body.kind === "context" && isRecord(result)) {
+      const context = result.context;
+      const output = options.cachedPersonalAgentsEnabled() ? { ...result, personalAgentsEnabled: true } : result;
+      if (isRecord(context) && Array.isArray(context.availableAffordances) &&
+          context.availableAffordances.some(isModuleUiRequest) && !(await ctx.uiControl.list(session(ctx))).length) {
+        return jsonResponse({ ...output, context: {
+          ...context, availableAffordances: context.availableAffordances.filter(item => !isModuleUiRequest(item)),
+        } });
+      }
+      return jsonResponse(output);
     }
     return jsonResponse(result);
   });

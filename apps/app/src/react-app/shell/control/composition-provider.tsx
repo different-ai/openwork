@@ -7,6 +7,7 @@ import { t } from "@/i18n";
 import { readDenSettings } from "@/app/lib/den";
 import { getVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context";
 import { glyph, SourceButton, SourceContext, SourceProblem, type SourceUI } from "@/react-app/kernel/modules/composition";
+import { loadReviewedClient } from "@/react-app/kernel/modules/activation";
 import { compositionStore, recordingStore } from "@/react-app/kernel/modules/composition-store";
 import { CompositionReview, type Draft } from "@/react-app/kernel/modules/composition-review";
 import { withRegistry } from "@/react-app/kernel/modules/manifest-ui";
@@ -57,21 +58,22 @@ export function CompositionProvider({ scope, workspace, reviewing, children }: {
   const registryKey = JSON.stringify([registry.revision, registry.layout, registry.modules.map(item => [item.id, moduleInstance(registry, item.id)])]);
   const navigate = useNavigate();
   const location = useLocation();
-  const enabled = !!workspace && allowed(scope);
+  const granted = registry.current;
+  const enabled = !!workspace && granted() && allowed(scope);
+  const session = useMemo(() => enabled ? crypto.randomUUID() : null, [enabled, granted, scope]);
   const imported = useQuery({
-    queryKey: ["reviewed-ui", digest, scope], enabled, retry: false, staleTime: Infinity,
-    queryFn: async () => {
-      const { default: load } = await import("@/react-app/kernel/modules/reviewed");
-      const release = load?.catalog ?? await load?.();
+    queryKey: ["reviewed-ui", digest, scope, session], enabled, retry: false, staleTime: Infinity, gcTime: 0,
+    queryFn: async ({ signal }) => {
+      const { release, activate } = await loadReviewedClient(signal, () => granted() && allowed(scope));
       if (!release || !digest || release.organizationId !== org || !release.apps.length) throw new Error("The reviewed app is unavailable.");
-      return { release: { ...release, digest } satisfies Release, activate: load?.catalog ? load : null };
+      return { release: { ...release, digest } satisfies Release, activate };
     },
   });
   const release = enabled ? imported.data?.release : undefined;
   const catalog = useQuery({
-    queryKey: ["reviewed-ui-services", digest, scope, workspace], enabled: !!release,
+    queryKey: ["reviewed-ui-services", digest, scope, workspace, session], enabled: !!release,
     queryFn: ({ signal }) => {
-      if (!release) throw new Error("No approved app is installed.");
+      if (!release || !granted() || !allowed(scope)) throw new Error("No approved app is installed.");
       return availableServices(release.digest, AbortSignal.any([signal, AbortSignal.timeout(5_000)]));
     }, retry: false, staleTime: 10_000,
   });
@@ -103,7 +105,7 @@ export function CompositionProvider({ scope, workspace, reviewing, children }: {
   const active = useRef(visit);
   active.current = visit;
   const current = useCallback(() => !!store && active.current === visit && !voice.signal().aborted
-    && store.decode(store.read()).app === app && allowed(scope), [scope, store, visit, app, voice]);
+    && store.decode(store.read()).app === app && granted() && allowed(scope), [scope, store, visit, app, voice, granted]);
   const refreshScopedServices = useCallback(async (signal: AbortSignal) => {
     signal.throwIfAborted();
     if (!current() || !release) throw new Error("App changed.");
@@ -115,16 +117,18 @@ export function CompositionProvider({ scope, workspace, reviewing, children }: {
   const services = useMemo(() => digest && store ? bindServices(digest, current, voice.signal, refreshScopedServices) : null,
     [store, current, voice, refreshScopedServices]);
   const selected = useQuery({
-    queryKey: ["reviewed-ui-app", digest, scope, workspace, app?.id, app?.version, activate?.rpc ? visit : null],
-    enabled: !!activate && !!app, retry: false, staleTime: Infinity, gcTime: activate?.rpc ? 0 : undefined,
-    queryFn: async () => {
-      if (!activate || !app || !allowed(scope)) throw new Error("Select a reviewed app.");
+    queryKey: ["reviewed-ui-app", digest, scope, session, workspace, app?.id, app?.version, activate?.rpc ? visit : null],
+    enabled: !!activate && !!app, retry: false, staleTime: Infinity, gcTime: 0,
+    queryFn: async ({ signal }) => {
+      signal.throwIfAborted();
+      if (!activate || !app || !current()) throw new Error("Select a reviewed app.");
       const loaded = await activate(app.id, activate.rpc ? async (source, operation, input, signal, requestId) => {
         if (!services || !app.sources.some(item => item.id === source && item.permissions.includes(operation))) {
           throw new Error("This server function is unavailable for the selected app.");
         }
         return services.call(source, operation, input, signal, requestId);
       } : undefined);
+      signal.throwIfAborted();
       const entry = loaded.apps.find(item => item.id === app.id && item.version === app.version);
       if (!entry || !current() || !allowed(scope) || loaded.organizationId !== org) throw new Error("The selected app changed.");
       return entry;
@@ -202,12 +206,12 @@ export function CompositionProvider({ scope, workspace, reviewing, children }: {
       transcribe: (signal, audio) => services.transcribe(provider, signal, audio),
     } : undefined,
   } : null;
-  const canInspect = scope && workspace && (scope !== "local" || (!getVerifiedDenIdentity() && !readDenSettings().authToken));
-  useModuleUiControlSurface(canInspect ? scope : null, workspace, visit);
+  const canInspect = scope && workspace && granted() && (scope !== "local" || (!getVerifiedDenIdentity() && !readDenSettings().authToken));
+  useModuleUiControlSurface(canInspect ? scope : null, workspace, visit, granted);
   const environment = useMemo(() => canInspect ? { host: createPartHost(resolved?.parts, current, store?.holdEditing, access), glyph, primitives, observedElements } : null, [canInspect, current, store, access]);
   const inspect = useRef<(path?: string) => object>(() => ({}));
   inspect.current = path => {
-    if (!workspace || !canInspect || voice.signal().aborted || (store && !current())) throw new Error("Inspect the active app again.");
+    if (!workspace || !canInspect || !granted() || voice.signal().aborted || (store && !current())) throw new Error("Inspect the active app again.");
     const app = saved?.app ?? { id: "openwork", name: "OpenWork", version: import.meta.env.VITE_OPENWORK_APP_VERSION || "dev", sources: [] };
     const view = resolved ?? compose(app, {
       workspaceId: workspace, app: identityOf(app), recording, newSessionLabel: t("session.new_task"),

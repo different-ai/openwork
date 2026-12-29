@@ -102,6 +102,7 @@ function argumentText(args: unknown, required: boolean) {
 function ModuleButton(props: ModuleButtonProps) {
   const { module, action, slot } = props;
   const Register = use(ModuleCommandSlot);
+  const { current: granted } = useModules();
   const instance = useId();
   const id = `module.${module.id}.${action.id}.${slot}.${instance.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
   const button = useRef<HTMLButtonElement>(null);
@@ -151,7 +152,7 @@ function ModuleButton(props: ModuleButtonProps) {
 
   const targetCurrent = (agent: boolean) => {
     const target = button.current;
-    if (!target?.isConnected || target.closest("[hidden], [inert]")) return false;
+    if (!granted() || !target?.isConnected || target.closest("[hidden], [inert]")) return false;
     const pane = target.closest(paneSelector);
     return !agent || !pane || pane.getAttribute(paneFocusAttribute) === "true";
   };

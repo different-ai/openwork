@@ -69,6 +69,7 @@ function fixture() {
     })
     if (path === settings) return Response.json({
       organization: { id: headers.get("x-openwork-org-id") }, currentMember: { id: "member_1", userId: "user_1" },
+      features: { openworkModules: true },
     })
     if (path === inventory) return Response.json({ inferenceProviders: registry })
     const selectedProvider = registry.find(row => path === `/v1/inference-providers/${row.id}/connect`)
@@ -109,6 +110,80 @@ test("startup reads the saved account and usable aliases without connecting, sen
   assert.deepEqual([...f.cli.out, ...f.cli.err, ...f.cli.started], [])
 })
 
+const effective = (flag: unknown) => Response.json({
+  organization: { id: "org_one", features: { openworkModules: true } },
+  currentMember: { id: "member_1", userId: "user_1" },
+  features: { openworkModules: flag },
+})
+
+test("only a literal true effective module grant enables connected previews, before inventory or connect", async () => {
+  const f = fixture()
+  f.cli.io.env.VITE_OPENWORK_MODULES_DEV = "1"
+  for (const flag of [false, null, "true", 1, {}, undefined]) {
+    f.state.handle = call => call.path === settings ? effective(flag) : undefined
+    await assert.rejects(f.open(), { code: flag === false ? "dev_modules_disabled" : "dev_modules_unverified" })
+  }
+  for (const answer of [() => new Response(null, { status: 503 }), () => new Response("{"), () => Promise.reject(new Error(token))]) {
+    f.state.handle = call => call.path === settings ? answer() : undefined
+    await assert.rejects(f.open(), { code: "dev_account_failed" })
+  }
+  assert.ok(f.calls.every(call => ["/v1/me", "/v1/me/orgs", settings].includes(call.path)))
+})
+
+test("revocation or verification failure retires discovery, dispatch, writes and Gateway until restart", async () => {
+  for (const check of ["verify", "confirmMember", "request"] as const) {
+    for (const [answer, code] of [
+      [() => effective(false), "dev_modules_disabled"],
+      [() => effective(undefined), "dev_modules_unverified"],
+      [() => new Response(null, { status: 502 }), "dev_account_failed"],
+    ] as const) {
+      const f = fixture()
+      const account = await f.open()
+      f.state.handle = call => call.path === settings ? answer() : undefined
+      await assert.rejects(check === "request" ? infer(account) : account[check](), { code })
+      assert.equal(account.revoked.aborted, true)
+      f.state.handle = () => undefined
+      await assert.rejects(infer(account), { code })
+      await assert.rejects(account.confirmMember(), { code })
+      assert.ok(f.calls.every(call => call.init.method === "GET" && call.path !== connect))
+    }
+  }
+})
+
+test("revocation during credential lookup or while awaiting Gateway blocks delivery", async () => {
+  for (const phase of ["connect", "response"]) {
+    const f = fixture()
+    const account = await f.open()
+    let revoked = false
+    let cancelled = false
+    f.state.handle = call => {
+      if (phase === "connect" && call.path === connect) revoked = true
+      if (revoked && call.path === settings) return effective(false)
+      if (call.init.method !== "POST") return
+      revoked = true
+      return new Response(new ReadableStream({ cancel() { cancelled = true } }), { headers: { "content-type": "application/json" } })
+    }
+    await assert.rejects(infer(account), { code: "dev_modules_disabled" })
+    assert.equal(f.calls.some(call => call.init.method === "POST"), phase === "response")
+    assert.equal(cancelled, phase === "response")
+  }
+})
+
+test("a failed live member check cancels pending streamed bytes immediately", async () => {
+  const f = fixture()
+  const account = await f.open()
+  let cancelled = false
+  f.state.handle = call => call.init.method === "POST" ? new Response(new ReadableStream({
+    cancel() { cancelled = true },
+  }), { headers: { "content-type": "text/event-stream" } }) : undefined
+  const response = await infer(account)
+  const pending = assert.rejects(response.text(), { code: "dev_modules_disabled" })
+  f.state.handle = call => call.path === settings ? effective(false) : undefined
+  await assert.rejects(account.confirmMember(), { code: "dev_modules_disabled" })
+  await pending
+  assert.equal(cancelled, true)
+})
+
 test("explicit org selection must be an actual membership, and missing selections never fall back to another org", async () => {
   const f = fixture()
   f.context.flags.org = "second"
@@ -135,8 +210,8 @@ test("OpenWork Models from the OpenRouter catalog use Gateway Chat Completions o
   const response = await infer(account)
   assert.equal(response.status, 200)
   assert.deepEqual(await response.json(), { result: "test" })
-  assert.equal(f.calls.at(-1)?.url, gateway + "/api/v1/providers/ipr_chat/chat/completions")
-  assert.equal(f.calls.at(-1)?.headers.get("authorization"), "Bearer " + key)
+  assert.equal(f.calls.at(-2)?.url, gateway + "/api/v1/providers/ipr_chat/chat/completions")
+  assert.equal(f.calls.at(-2)?.headers.get("authorization"), "Bearer " + key)
 })
 
 test("only supported, active, ready text grants with exact trusted destinations enter the picker", async () => {
@@ -209,8 +284,11 @@ test("simultaneous checks share a single read, while each later check still veri
     [settings, { organization: { id: "org_one" }, currentMember: { ...liveMember, userId: "user_2" } }],
     [settings, { organization: { id: "org_one" }, currentMember: { ...liveMember, id: "member_rejoined" } }],
   ] as const) {
-    f.state.handle = call => call.path === path ? Response.json(body) : undefined
-    await assert.rejects(infer(account), { status: 403, code: "dev_account_changed" })
+    const current = await f.open()
+    f.state.handle = call => call.path === path ? Response.json({ ...body, features: { openworkModules: true } }) : undefined
+    await assert.rejects(infer(current), { status: 403, code: "dev_account_changed" })
+    assert.equal(current.revoked.aborted, true)
+    f.state.handle = () => undefined
   }
   assert.ok(f.calls.every(call => call.init.method === "GET" && !call.path.endsWith("/connect")))
 })
@@ -227,14 +305,15 @@ test("all four provider protocols use fresh grants, the exact Gateway alias and 
     const signal = new AbortController().signal
     const response = await account.request(model, suffix, body, signal)
     assert.deepEqual(await response.json(), { result: "test" })
-    const call = f.calls.at(-1)!
-    assert.deepEqual(f.calls.slice(-6).map(item => item.path), [
-      "/v1/me", "/v1/me/orgs", settings, inventory, `/v1/inference-providers/${model.provider}/connect`, `/api/v1/providers/${model.provider}${suffix}`,
+    const call = f.calls.at(-2)!
+    assert.deepEqual(f.calls.slice(-8).map(item => item.path), [
+      "/v1/me", "/v1/me/orgs", settings, inventory, `/v1/inference-providers/${model.provider}/connect`,
+      settings, `/api/v1/providers/${model.provider}${suffix}`, settings,
     ])
     assert.equal(call.url, `${gateway}/api/v1/providers/${model.provider}${suffix}`)
     assert.equal(call.init.method, "POST")
     assert.equal(call.init.body, body)
-    assert.equal(call.init.signal, signal)
+    assert.equal(call.init.signal?.aborted, false)
     assert.equal(call.init.redirect, "error")
     assert.equal(call.headers.get(auth), auth === "authorization" ? `Bearer ${key}` : key)
     assert.equal(call.headers.get("anthropic-version"), index === 1 ? "2023-06-01" : null)
@@ -307,7 +386,7 @@ test("Den and Gateway failures expose only safe status; redirects are never foll
       assert.equal(response.statusText, "")
     }
   }
-  for (const failure of ["/v1/me", connect, "/api/v1/providers/ipr_chat/chat/completions"]) {
+  for (const failure of [connect, "/api/v1/providers/ipr_chat/chat/completions"]) {
     f.state.handle = call => call.path === failure ? Promise.reject(new Error(secret)) : undefined
     await assert.rejects(infer(account), error => {
       assert.doesNotMatch(String(error) + JSON.stringify(error), /synthetic/)
@@ -316,6 +395,12 @@ test("Den and Gateway failures expose only safe status; redirects are never foll
   }
   f.state.handle = call => call.init.method === "POST" ? new Response(secret, { headers: { "content-type": "text/html" } }) : undefined
   await assert.rejects(infer(account), { code: "dev_gateway_failed" })
+  f.state.handle = call => call.path === "/v1/me" ? Promise.reject(new Error(secret)) : undefined
+  await assert.rejects(infer(account), error => {
+    assert.doesNotMatch(String(error) + JSON.stringify(error), /synthetic/)
+    return true
+  })
+  assert.equal(account.revoked.aborted, true)
   assert.ok(f.calls.every(call => call.init.redirect === "error" && !call.url.includes("evil.test")))
   assert.deepEqual([...f.cli.out, ...f.cli.err], [])
 })

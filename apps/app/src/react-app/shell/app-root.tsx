@@ -63,7 +63,7 @@ import { SettingsRoute } from "./settings-route";
 import { ModuleProvider } from "@/react-app/kernel/modules/runtime";
 import { TextComposerSlot } from "@/react-app/kernel/text-composer-slot";
 import { TextComposer } from "@/react-app/domains/session/surface/composer/text-composer";
-import { useOrgFeature } from "@/react-app/domains/cloud/use-org-feature";
+import { useOrgFeatureState } from "@/react-app/domains/cloud/use-org-feature";
 import { modulePreview } from "./control/module-commands";
 import { ViewHistoryProvider } from "./view-history";
 import { AppProviders, type AppRuntime } from "./providers";
@@ -509,8 +509,8 @@ function DesktopStartRoute() {
 }
 
 function WorkspaceModules({ children }: { children: ReactNode }) {
-  const enabled = useOrgFeature("openworkModules");
-  return <ModuleProvider enabled={enabled} preview={modulePreview}>
+  const { enabled, resolved } = useOrgFeatureState("openworkModules");
+  return <ModuleProvider enabled={resolved && enabled} preview={modulePreview}>
     <TextComposerSlot.Provider value={TextComposer}>{children}</TextComposerSlot.Provider>
   </ModuleProvider>;
 }

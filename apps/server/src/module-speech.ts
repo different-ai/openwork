@@ -86,12 +86,15 @@ export function createSpeechBroker(settings: string | undefined, authorize: () =
           if (result.text.includes(binding.token)) throw new Error();
           signal.throwIfAborted();
           current();
-          if (!correction) return result;
-          const text = await correct(correction, result.text, signal, current).catch(() => null);
+          const text = correction ? await correct(correction, result.text, signal, current).catch(() => null) : null;
+          const verified = await authorize();
+          verified();
           current();
           request.signal.throwIfAborted();
+          if (!correction) return result;
           return text ? { text } : { text: result.text, fallback: true };
-        } catch {
+        } catch (error) {
+          if (error instanceof ApiError) throw error;
           throw new ApiError(502, "transcription_failed", "Local transcription failed. Try again.");
         }
       } finally { audio.fill(0); }

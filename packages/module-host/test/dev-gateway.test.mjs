@@ -284,7 +284,7 @@ async function offlineAccount(homeDir) {
     id: "ipr_chat", name: "Chat", source: "openwork_gateway", status: "active", credentialStatus: "ready",
     providerConfig: { npm: "@ai-sdk/openai-compatible", api }, models: [{ id: "gwm_chat", name: "Example" }],
   }
-  const state = { member: true, granted: true, inferences: [] }
+  const state = { member: true, granted: true, modules: true, inferences: [] }
   const io = {
     homeDir, env: {},
     async fetch(url, { method, headers, body }) {
@@ -305,7 +305,9 @@ async function offlineAccount(homeDir) {
       switch (location.pathname) {
         case "/v1/me": return Response.json({ user })
         case "/v1/me/orgs": return Response.json({ orgs: state.member ? [org] : [], activeOrgId: org.id })
-        case "/v1/org": return Response.json({ organization: org, currentMember: { userId: user.id, id: "member_one" } })
+        case "/v1/org": return Response.json({
+          organization: org, currentMember: { userId: user.id, id: "member_one" }, features: { openworkModules: state.modules },
+        })
         case "/v1/inference-providers": return Response.json({ inferenceProviders: state.granted ? [provider] : [] })
         case "/v1/inference-providers/ipr_chat/connect":
           return Response.json({ inferenceProvider: { ...provider, apiKey: "ow_gw_fixture_key" } })
@@ -398,3 +400,61 @@ test("a reviewed Handoff server and native chat share one CLI account, with isol
   const bytes = await readFile(database)
   for (const credential of [secret, "ow_gw_fixture_key", gateway.token, worker.binding.token]) assert.ok(!bytes.includes(credential))
 })
+
+for (const clientOnly of [true, false]) {
+  test(`a ${clientOnly ? "client-only" : "tool-enabled"} preview retires on loss of the member module grant`, async t => {
+    const cleanup = new AsyncDisposableStack()
+    t.after(() => cleanup.disposeAsync())
+    const home = await mkdtemp(join(tmpdir(), "openwork-grant-"))
+    cleanup.defer(() => rm(home, { recursive: true, force: true }))
+    const file = clientOnly ? "board.json" : "functions.json"
+    const release = await review(fileURLToPath(new URL("../../../examples/modules/composition/" + file, import.meta.url)))
+    const directory = join(home, "approved")
+    const { digest } = release
+    await publish(release, digest, directory)
+    const { account, state } = await offlineAccount(home)
+    const relay = await serveGateway(account, account.models[0])
+    cleanup.defer(relay.close)
+    const { organizationId, userId, verify, confirmMember } = account
+    const localAccount = { organizationId, userId, installation: "dev-workspace" }
+    const worker = await localServices({
+      directory, digest, database: join(home, "preview.sqlite"), localAccount, speech: false,
+      inference: !clientOnly, grants: clientOnly ? [] : ["handoff.readHandoff"],
+    }, { verify, confirm: confirmMember, current: confirmMember, generate: relay.generate }, join(home, "worker"))
+    cleanup.defer(worker.close)
+    const { binding, agent } = worker
+    const client = connect(binding.origin, binding.token)
+    cleanup.defer(client.close)
+    const { identity, operations } = await client.discover()
+    assert.equal(identity.member, userId)
+    assert.equal(identity.app, localAccount.installation)
+    assert.equal(binding.localAccount.organizationId, organizationId)
+    const checks = [() => client.discover()]
+    if (clientOnly) {
+      assert.equal(agent, undefined)
+      assert.deepEqual(operations, [])
+      await assert.rejects(client.call("board.list@1"), { status: 403 })
+    } else {
+      const delegated = connect(binding.origin, agent.token)
+      cleanup.defer(delegated.close)
+      const api = Object.fromEntries(operations.map(row => [row.export, row.action]))
+      const save = () => client.call(api.saveHandoff, { id: "shift", text: "saved", revision: 0 }, { request: "same-write" })
+      await save()
+      const read = () => delegated.call(api.readHandoff, { id: "shift" })
+      assert.equal((await read()).text, "saved")
+      checks.unshift(() => delegated.discover(), read, save, () => client.call(api.summarize, { id: "shift" }))
+    }
+    state.modules = clientOnly ? undefined : false
+    for (const check of checks) await assert.rejects(check(), { status: 403 })
+    assert.equal(account.revoked.aborted, true)
+    const status = clientOnly ? 503 : 403
+    await assert.rejects(relay.generate(prompt, t.signal), { status })
+    const { gateway } = relay
+    const reply = await fetch(gateway.origin + "/providers/ipr_chat/chat/completions", {
+      method: "POST", headers: { authorization: "Bearer " + gateway.token, "content-type": "application/json" },
+      body: JSON.stringify({ model: "gwm_chat", stream: true, messages }),
+    })
+    assert.equal(reply.status, status)
+    assert.equal(state.inferences.length, 0)
+  })
+}

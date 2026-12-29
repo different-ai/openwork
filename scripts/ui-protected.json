@@ -12,6 +12,12 @@
     "reason": "This boundary invokes reviewed components and restores native output. Contributors cannot replace the resolver or its error containment."
   },
   {
+    "file": "apps/app/src/react-app/kernel/modules/view-link.tsx",
+    "owner": "ViewConfirmation",
+    "reviewer": "UI platform",
+    "reason": "The host must show the operator-approved destination and recheck access when the member confirms opening another app."
+  },
+  {
     "file": "apps/app/src/react-app/kernel/modules/composition-review.tsx",
     "owner": "Preview",
     "reviewer": "UI platform",

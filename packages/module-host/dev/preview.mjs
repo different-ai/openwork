@@ -70,6 +70,7 @@ export function approvedTools({ services }, requested) {
 }
 
 export async function run({ file, initial, account, home, model, whisper, grants = [], report, approve }, stop) {
+  account.revoked.throwIfAborted()
   const chosen = selectModel(account.models, model)
   const cleanup = new AsyncDisposableStack()
   const controller = new AbortController()
@@ -83,6 +84,27 @@ export async function run({ file, initial, account, home, model, whisper, grants
   }
   let active
   let failure
+  // A connected preview must retire even when there is no UI traffic (for
+  // example, a background tab or a long-running native chat stream).
+  const revoke = () => {
+    failure = account.revoked.reason
+    finish()
+  }
+  account.revoked.addEventListener("abort", revoke, { once: true })
+  cleanup.defer(() => account.revoked.removeEventListener("abort", revoke))
+  let checking = false
+  const check = setInterval(async () => {
+    if (checking || controller.signal.aborted) return
+    checking = true
+    try { await account.confirmMember(controller.signal) }
+    catch (error) {
+      if (!controller.signal.aborted) {
+        failure = error
+        finish()
+      }
+    } finally { checking = false }
+  }, 10_000)
+  cleanup.defer(() => clearInterval(check))
   try {
     const state = await workspaceState(home, file, account)
     cleanup.defer(state.close)
@@ -132,7 +154,8 @@ export async function run({ file, initial, account, home, model, whisper, grants
       try {
         await start(approved, ports)
         return true
-      } catch {
+      } catch (error) {
+        if (controller.signal.aborted) throw failure ?? error
         report({ type: "rollback", message: "The new preview could not start. Restoring the previous build." })
         await start(last, ports, approvedTools(approved.metadata, lastGrants))
         return false
@@ -140,10 +163,13 @@ export async function run({ file, initial, account, home, model, whisper, grants
     }
     const fresh = await build(file)
     if (fresh.digest !== initial.digest) throw new Error("The sources changed. Review the new digest before starting.")
+    account.revoked.throwIfAborted()
     if (controller.signal.aborted) return
     await start(fresh)
     await watch({ file, initial: fresh, report, approve, signal: controller.signal, replace })
     if (failure) throw failure
+  } catch (error) {
+    throw failure ?? error
   } finally {
     controller.abort()
     await cleanup.disposeAsync()

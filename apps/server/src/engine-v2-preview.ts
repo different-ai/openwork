@@ -773,7 +773,7 @@ export function createEngineV2Preview(options: {
 }): EngineV2Preview {
   const { config } = options;
   const previewTools = takePreviewMcp(process.env, config);
-  const preview = takePreviewProviders(process.env);
+  const preview = takePreviewProviders(process.env, config.host);
   const waits = { ...ENGINE_V2_UPKEEP_WAITS, ...options.waits };
   const rootDir = join(runtimeStorageDir(config), "opencode-v2", "state");
   const workspaceDir = join(rootDir, "workspace");

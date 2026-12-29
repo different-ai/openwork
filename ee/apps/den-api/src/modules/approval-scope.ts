@@ -16,7 +16,7 @@ export async function moduleApprovalScope(database: FeatureDatabase, organizatio
     .from(MemberTable).innerJoin(registry, eq(registry.organizationId, MemberTable.organizationId))
     .where(and(eq(MemberTable.id, member), eq(MemberTable.organizationId, org), isNull(MemberTable.removedAt),
       eq(MemberTable.isSetupAgent, false))).limit(1)
-  if (!row?.userId || !await organizationFeatureEnabled(org, "openworkModules", { database, userId: row.userId })) return null
+  if (!row?.userId || await organizationFeatureEnabled(org, "openworkModules", { database, userId: row.userId }) !== true) return null
   const [latest] = await database.select({ id: changes.id }).from(changes).where(and(
     eq(changes.feature_key, "openworkModules"), or(eq(changes.scope, "everyone"),
       and(eq(changes.organization_id, org), or(eq(changes.scope, "organization"), eq(changes.member_id, member)))),

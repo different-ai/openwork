@@ -65,6 +65,7 @@ function digestMessage(build: ReviewedBuild): string {
   const resources = services.map(service => "Server " + service.id + " (" + (service.permissions.join(", ") || "no resources") + ")")
   return [
     names, ...grants, ...resources, "Review digest " + build.digest,
+    "Starting requires OpenWork Modules access for your signed-in member. Losing access or verification stops the preview.",
     "Trusted client and server code runs locally. Real Gateway requests use this member’s grants and may incur charges.",
     "This command does not sync. Older hosted servers may provision managed providers on inventory reads.",
     "Use --once --json for the full review.",
@@ -109,6 +110,7 @@ export async function preview(context: Context & { flags: ModuleFlags }, directo
   }
   const { openDevAccount } = await import("./dev-account.ts")
   const account = await openDevAccount(context)
+  await account.confirmMember()
   await kit.run({
     file, initial, account, home: io.homeDir, model, grants,
     whisper: devWhisper?.includes("/") ? resolve(devWhisper) : devWhisper, report, approve,

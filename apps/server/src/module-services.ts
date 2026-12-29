@@ -40,6 +40,7 @@ function parseCall(bytes: Uint8Array) {
 const denied = () => new ApiError(403, "module_service_denied", "This service is not available for your account.");
 
 type Access = {
+  accountPreview?: boolean;
   allowed(scope: CorrectionScope): Promise<boolean>;
   voice(): Promise<() => void>;
 };
@@ -52,6 +53,7 @@ export function createServiceBroker(settings: string | undefined, access: Access
       const { scope, origin, token, member, provider } = binding;
       if (digest !== binding.digest || !await access.allowed(scope)) throw denied();
       if (scope !== "local" && member !== scope.userId) throw denied();
+      if (!!binding.localAccount !== !!access.accountPreview) throw denied();
       if (binding.localAccount && (scope !== "local" || !origin.startsWith("http://127.0.0.1:"))) throw denied();
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(25_000)]);
       const send = origin.startsWith("https:") ? externalFetch : loopbackFetch;

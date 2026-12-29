@@ -274,9 +274,12 @@ test("cancelling a typed broker call reaches the provider over HTTP and blocks a
 
 test("a local account preview binds the broker to one verified installation and organization", async t => {
   const { host, access, url } = await handoffServices(t, demoModel);
-  const inventory = (organizationId: string, installation: string) =>
-    createServiceBroker(JSON.stringify({ ...host.binding, localAccount: { organizationId, installation } }), access)(
+  const inventory = (organizationId: string, installation: string, accountPreview = true) =>
+    createServiceBroker(JSON.stringify({ ...host.binding, localAccount: { organizationId, installation } }), { ...access, accountPreview })(
       host.release, new Request(url));
+  await assert.rejects(inventory("local", "workspace", false), { status: 403 });
+  const missingBinding = createServiceBroker(JSON.stringify(host.binding), { ...access, accountPreview: true });
+  await assert.rejects(missingBinding(host.release, new Request(url)), { status: 403 });
   assert.ok((await inventory("local", "workspace")).services.handoff?.length);
   await assert.rejects(inventory("local", "other"), { status: 403 });
   await assert.rejects(inventory("other", "workspace"), { status: 403 });

@@ -7,7 +7,7 @@ import { addAuditRequestResource } from "../../audit/request-capture.js"
 import { requireFeature } from "../../features.js"
 import { orgMemberRoute, requireOrgPermission } from "../../middleware/index.js"
 import { ModuleApprovalRequired, runModule, viewOf } from "../../modules/dispatch.js"
-import { change, snapshot, type Actor } from "../../modules/registry.js"
+import { change, moduleAccess, snapshot, type Actor } from "../../modules/registry.js"
 import { jsonResponse } from "../../openapi.js"
 import { roleIncludesPrivileged } from "../../organization-member-guards.js"
 import { cameThroughConnect } from "../../session.js"
@@ -65,6 +65,7 @@ export function registerOrgModuleRoutes<T extends ModuleRouteEnv>(app: Hono<T>) 
     const org = c.get("organizationContext")
     if (!org) return c.json({ error: "organization_not_found" }, 404)
     try {
+      if (!await moduleAccess(actor(org))) return c.json({ error: "feature_disabled", feature: "openworkModules" }, 404)
       const current = await snapshot(org.organization.id)
       return c.json(memberState.parse({ revision: current.revision, modules: current.modules.map(viewOf) }))
     } catch {
@@ -80,6 +81,7 @@ export function registerOrgModuleRoutes<T extends ModuleRouteEnv>(app: Hono<T>) 
     const org = c.get("organizationContext")
     if (!org) return c.json({ error: "organization_not_found" }, 404)
     try {
+      if (!await moduleAccess(actor(org), "source")) return c.json({ error: "forbidden" }, 403)
       return c.json(sourceState.parse(await snapshot(org.organization.id)))
     } catch {
       return c.json({ error: "modules_unavailable" }, 503)
@@ -120,6 +122,7 @@ export function registerOrgModuleRoutes<T extends ModuleRouteEnv>(app: Hono<T>) 
       return c.json(runResult.parse({ text }))
     } catch (error) {
       if (signal.aborted) return c.json({ error: "module_run_aborted" }, 504)
+      if (!await moduleAccess(actor(org)).catch(() => false)) return c.json({ error: "module_unavailable" }, 403)
       if (error instanceof ModuleApprovalRequired) return c.json({ error: "needs_approval" }, 428)
 
       const current = await snapshot(org.organization.id).catch(() => null)

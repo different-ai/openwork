@@ -47,7 +47,13 @@ function ambiguous() {
 }
 
 export function isModuleUiRequest(input: unknown): input is { id: string } {
-  return !!input && typeof input === "object" && "id" in input && typeof input.id === "string" && input.id.startsWith("modules.");
+  return !!input && typeof input === "object" && "id" in input && typeof input.id === "string" &&
+    (input.id.startsWith("modules.") || input.id.startsWith("module."));
+}
+
+function commandTimeout({ kind, input }: UiControlRequest) {
+  return kind === "command" && isModuleUiRequest(input) && input.id.startsWith("module.")
+    ? MODULE_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
 }
 
 function publicTarget({ surfaceId, epoch, workspaceId }: Surface) {
@@ -129,8 +135,7 @@ export class UiControlMailbox {
 
     const id = shortId();
     const request: UiControlRequest = { id, kind, input, createdAt: Date.now() };
-    const duration = kind === "command" && input && typeof input === "object" && "id" in input &&
-      typeof input.id === "string" && input.id.startsWith("module.") ? MODULE_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
+    const duration = commandTimeout(request);
     const signal = options?.signal;
     const result = await new Promise<unknown>((resolve) => {
       const finish = (result: unknown) => {
@@ -163,8 +168,19 @@ export class UiControlMailbox {
     if (access && !surface) return [];
     if (surface) surface.expiresAt = Date.now() + WINDOW_CONNECTED_TIMEOUT_MS;
     else this.lastPollAt = Date.now();
+    const deliver = async (items: UiControlRequest[]) => {
+      if (!surface || !access || !items.length) return items;
+      if (!await access.session.authorize(surface.scope)) {
+        this.retire(surface);
+        return [];
+      }
+      if (signal.aborted || this.authenticated(access) !== surface) return [];
+      const live = items.filter(item => this.requests.has(item.id));
+      for (const item of live) surface.expiresAt = Math.max(surface.expiresAt, item.createdAt + commandTimeout(item));
+      return live;
+    };
     const items = this.takeUndelivered(surface);
-    if (items.length > 0 || !options.wait) return items;
+    if (items.length > 0 || !options.wait) return deliver(items);
 
     await new Promise<void>((resolve) => {
       const waiters = this.waiters.get(surface) ?? new Set<() => void>();
@@ -182,7 +198,7 @@ export class UiControlMailbox {
     });
 
     if (signal.aborted || (access && this.authenticated(access) !== surface)) return [];
-    return this.takeUndelivered(surface);
+    return deliver(this.takeUndelivered(surface));
   }
 
   active(access: SurfaceAccess) {

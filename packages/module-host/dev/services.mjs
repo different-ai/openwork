@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { check, createHost, fingerprint, listen, operation, z } from "../index.mjs"
+import { check, createHost, fingerprint, issueSecret, listen, operation, z } from "../index.mjs"
 import { readRelease } from "../source/release.mjs"
 import { installFunctions, installService } from "../source/server.mjs"
 import { resourcePermissions } from "../source/resources.mjs"
@@ -83,17 +83,18 @@ export async function serveModules({ directory, digest, database, localAccount, 
       }
     }
     check(delegated.length === grants.length, "invalid_tool_grant")
-    if (!actions.size) {
-      await cleanup.disposeAsync()
-      return { binding: null, close: async () => {} }
-    }
-    if (operations.length) cleanup.defer(host.register({ id: "gateway", operations }))
+    // A client-only release still needs an authenticated, revocable inventory.
+    // Never mint an operation credential or register a dummy action for it.
+    const empty = actions.size === 0
+    if (operations.length && !empty) cleanup.defer(host.register({ id: "gateway", operations }))
     const allowed = [...actions]
     host.configure(org, { permitted: allowed })
     host.account(org, actor, { kind: "person", member: actor, allowed })
     host.install(org, app, { allowed })
-    const token = host.issue({ org, actor, app, actions: allowed, ttl: 3_600_000 })
-    cleanup.defer(() => host.revoke(token))
+    const ttl = 3_600_000
+    const expires = Date.now() + ttl
+    const token = empty ? issueSecret() : host.issue({ org, actor, app, actions: allowed, ttl })
+    if (!empty) cleanup.defer(() => host.revoke(token))
     let agent
     if (delegated.length) {
       const granted = delegated.map(row => row.action)
@@ -115,10 +116,15 @@ export async function serveModules({ directory, digest, database, localAccount, 
     const endpoint = await listen({
       async discover(secret) {
         await verify(secret)
+        if (empty) {
+          check(Date.now() < expires, "invalid_credential")
+          return { identity: { org, actor, app, kind: "person", member: actor }, operations: [] }
+        }
         return host.discover(secret)
       },
       async invoke(secret, action, input, request, external, options) {
         assertBound(secret)
+        check(!empty, "access_denied")
         await remote("verify", null, options.signal)
         const result = await host.invoke(secret, action, input, request, external, options)
         await remote("current", null, options.signal)

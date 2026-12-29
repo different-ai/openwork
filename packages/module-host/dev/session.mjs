@@ -37,12 +37,20 @@ export async function launch({ state, approved, account, relay, speech, ports, g
   const directory = join(root, name)
   const cleanup = new AsyncDisposableStack()
   try {
+    await account.verify()
     await publish(approved, approved.digest, directory)
     cleanup.defer(() => rm(directory, { recursive: true, force: true }))
     const inference = approved.metadata.services.some(source => source.functions && source.permissions.includes("models.generate"))
     const services = await localServices({
       directory, digest: approved.digest, database, localAccount, speech: !!speech, inference, grants,
-    }, { verify: account.verify, confirm: account.confirmMember, current: account.assertCurrent, generate: relay.generate, speech }, join(root, "home"))
+    }, {
+      verify: account.verify, confirm: account.confirmMember, current: account.confirmMember, generate: relay.generate,
+      speech: speech && (async (clip, signal) => {
+        const active = AbortSignal.any([signal, account.revoked])
+        await account.confirmMember(active)
+        return speech(clip, active)
+      }),
+    }, join(root, "home"))
     cleanup.defer(services.close)
     const workspace = await realpath(join(root, "workspace"))
     let mcp
@@ -62,6 +70,7 @@ export async function launch({ state, approved, account, relay, speech, ports, g
       if (!existsSync(paths.runtimeManifestPath)) await rm(paths.directory, { recursive: true, force: true })
     })
     const engine = process.env.OPENWORK_OPENCODE_BIN || (existsSync(desktopEngine) ? desktopEngine : "opencode")
+    await account.confirmMember()
     const runtime = await launchHeadlessWeb({
       name, repoRoot, state: "isolated", v2Only: true, workspace,
       env: {
@@ -69,10 +78,12 @@ export async function launch({ state, approved, account, relay, speech, ports, g
         ...isolatedWebEnvironment(root, true), ...ports, VITE_DEN_API_BASE_URL: "/api/den",
         OPENWORK_HOST_TOKEN: hostToken, VITE_OPENWORK_HOST_TOKEN: hostToken,
         OPENWORK_UI_RELEASE: directory, OPENWORK_UI_DIGEST: approved.digest, VITE_OPENWORK_MODULES_DEV: "1",
+        VITE_OPENWORK_MODULES_ACCOUNT: "current",
       },
       preview: { mcp, gateway: JSON.stringify(relay.gateway), services: services.binding ? JSON.stringify(services.binding) : undefined },
     })
     cleanup.defer(() => runtime.stop())
+    await account.confirmMember()
     const { webUrl, openworkUrl } = runtime.manifest
     return {
       webUrl, ports: { OPENWORK_PORT: new URL(openworkUrl).port, OPENWORK_WEB_PORT: new URL(webUrl).port },

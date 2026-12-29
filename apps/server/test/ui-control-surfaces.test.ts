@@ -274,3 +274,57 @@ test("a normal poll refreshes the same lease without rotating its epoch", async 
     assert.deepEqual(await call("surfaces"), before);
   }
 });
+
+test("extension commands require a verified surface and cannot outlive revocation in the delivery queue", async () => {
+  const { register, call, take, pending, policy } = fixture();
+  const action = { kind: "command", input: { id: "module.notes.save.composer._r_1_" } };
+  const surface = await register();
+  await call("pending");
+  const dispatched = call("request", action);
+  const item = await take(surface);
+  assert.deepEqual(item.input, action.input);
+  assert.deepEqual((await call("pending")).items, []);
+  const response = { ok: true, id: action.input.id, effects, result: { saved: true } };
+  await call(item.id + "/reply", { result: response, surface });
+  assert.deepEqual(await dispatched, response);
+  const stale = call("request", action);
+  await new Promise(resolve => setImmediate(resolve));
+  policy.enabled = false;
+  await assert.rejects(pending(surface), { status: 404 });
+  assert.equal((await stale).code, "ui_surface_unavailable");
+  assert.equal((await call("request", action)).code, "ui_surface_unavailable");
+  assert.deepEqual((await call("pending")).items, []);
+});
+
+test("agent context keeps native commands when extension discovery is revoked or unverifiable", async () => {
+  const { register, call, policy } = fixture();
+  await register();
+  await call("pending");
+  const native = { id: "library.open" };
+  const actions = [native, query.input, { id: "module.notes.save.composer._r_1_" }];
+  async function available() {
+    const result = call("request", { kind: "context" });
+    const { items } = await call("pending?wait=1");
+    await call(items[0].id + "/reply", { result: { ok: true, context: { availableAffordances: actions } } });
+    return (await result).context.availableAffordances;
+  }
+  assert.deepEqual(await available(), actions);
+  policy.enabled = false;
+  assert.deepEqual(await available(), [native]);
+  policy.enabled = true;
+  policy.verify = async () => { throw new Error("Unavailable"); };
+  assert.deepEqual(await available(), [native]);
+});
+
+test("the verified surface can finish a confirmation after the ordinary poll lease but within the command deadline", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 100_000 });
+  const { register, call, take } = fixture();
+  const id = "module.notes.send.composer._r_1_";
+  const surface = await register();
+  const result = call("request", { kind: "command", input: { id } });
+  const item = await take(surface);
+  t.mock.timers.tick(30_000);
+  const approved = { ok: true, id, effects, result: { confirmed: true } };
+  await call(item.id + "/reply", { surface, result: approved });
+  assert.deepEqual(await result, approved);
+});

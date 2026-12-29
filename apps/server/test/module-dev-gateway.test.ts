@@ -15,7 +15,7 @@ const relay = { origin, token, models: [selected], chosen };
 
 function environment(input: unknown = relay): NodeJS.ProcessEnv {
   return {
-    OPENWORK_DEV_MODE: "1", OPENWORK_REMOTE_ACCESS: "0", OPENWORK_HOST: "127.0.0.1",
+    VITE_OPENWORK_MODULES_DEV: "1", VITE_OPENWORK_MODULES_ACCOUNT: "current", OPENWORK_DEV_MODE: "1", OPENWORK_REMOTE_ACCESS: "0", OPENWORK_HOST: "127.0.0.1",
     OPENWORK_DEV_MODULE_GATEWAY: JSON.stringify(input),
   };
 }
@@ -42,6 +42,7 @@ test("a regular server has no transient providers and a preview consumes its con
 test("the relay needs explicit development mode, local-only access and an IPv4 loopback listener", () => {
   for (const override of [
     { OPENWORK_DEV_MODE: undefined }, { OPENWORK_DEV_MODE: "0" },
+    { VITE_OPENWORK_MODULES_DEV: undefined }, { VITE_OPENWORK_MODULES_ACCOUNT: undefined }, { VITE_OPENWORK_MODULES_ACCOUNT: "other" },
     { OPENWORK_REMOTE_ACCESS: undefined }, { OPENWORK_REMOTE_ACCESS: "1" },
     { OPENWORK_HOST: undefined }, { OPENWORK_HOST: "0.0.0.0" }, { OPENWORK_HOST: "localhost" },
   ]) {

@@ -2,6 +2,7 @@ import { realpathSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
+import { modulePreviewMode } from "./module-preview.js";
 import { ApiError } from "./errors.js";
 import type { ManagedOpencodeV2Server } from "./managed-opencode-v2.js";
 import { MCP_READINESS_RPC_ID } from "./opencode-v2-mcp-readiness.js";
@@ -33,11 +34,11 @@ function pinnedDirectory(directory: string) {
   };
 }
 
-export function takePreviewMcp(env: NodeJS.ProcessEnv, registry: { workspaces: readonly Workspace[] }) {
+export function takePreviewMcp(env: NodeJS.ProcessEnv, registry: { host?: string; workspaces: readonly Workspace[] }) {
   const raw = env.OPENWORK_DEV_MODULE_MCP;
   delete env.OPENWORK_DEV_MODULE_MCP;
   if (raw === undefined) return;
-  if (env.OPENWORK_DEV_MODE !== "1" || env.OPENWORK_REMOTE_ACCESS !== "0" || env.OPENWORK_HOST !== "127.0.0.1") {
+  if (modulePreviewMode(env, registry.host) !== "current") {
     throw new Error("Module tools need an isolated local OpenWork server.");
   }
   try {

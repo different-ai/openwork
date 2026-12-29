@@ -110,7 +110,7 @@ async function mount(initial = "Private draft") {
     expect(report.features.some(feature => feature.error)).toBe(false);
     await act(async () => root.render(
       <QueryClientProvider client={cache}>
-        <ModulesContext.Provider value={{ enabled: changes !== null, modules, revision: 1, layout: null, setLayout: noop, run: async () => "" }}>
+        <ModulesContext.Provider value={{ current: () => true, enabled: changes !== null, modules, revision: 1, layout: null, setLayout: noop, run: async () => "" }}>
           <PublicParts environment={changes ? environment : null} plan={parts}>
             <Session overrides={overrides} />
           </PublicParts>

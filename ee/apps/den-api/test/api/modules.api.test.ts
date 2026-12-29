@@ -66,6 +66,27 @@ test("modules are opt-in, admin-managed, and run only for the current member and
   status(answer, 200, "member can invoke confined action")
   assert.deepEqual(answer.body, { text: `hello:${member.userId}` })
 
+  const settings = "/v1/org?view=settings"
+  const override = (memberId: string, openworkModules: boolean | null) =>
+    den.asPlatformAdmin("PUT", `/v1/admin/organizations/${orgId}/members/${memberId}/capabilities`, { capabilities: { openworkModules } })
+  status(await override(member.memberId, false), 200, "revoke one member")
+  assert.equal(field((await user("GET", settings)).body, "features", "openworkModules"), false)
+  status(await user("GET", modules), 404, "member discovery revoked")
+  status(await user("POST", run, request), 404, "member execution revoked")
+  status(await admin("GET", source), 200, "owner still has access")
+  status(await den.setFeature(orgId, "openworkModules", false), 200, "disable for the organization")
+  status(await admin("GET", source), 404, "source revoked")
+  status(await admin("PUT", modules, { ...install, expectedRevision: 1 }), 404, "publication revoked")
+  status(await admin("PUT", modules, { ...install, expectedRevision: 1, manifest: null }), 404, "removal revoked")
+  status(await override(member.memberId, true), 200, "grant one member")
+  assert.equal(field((await user("GET", settings)).body, "features", "openworkModules"), true)
+  status(await user("GET", modules), 200, "member-specific discovery")
+  status(await user("POST", run, request), 200, "member-specific execution")
+  status(await user("GET", source), 403, "opt-in does not grant management")
+  status(await override(member.memberId, null), 200, "remove member grant")
+  status(await user("GET", modules), 404, "access follows the disabled organization")
+  status(await den.setFeature(orgId, "openworkModules", true), 200, "restore organization access")
+
   const other = await den.createOrg(await den.signUp("Separate Owner"), "Separate team")
   const foreign = den.as(other.owner, other.orgId)
   status(await den.setFeature(other.orgId, "openworkModules", true), 200, "enable modules in separate tenant")

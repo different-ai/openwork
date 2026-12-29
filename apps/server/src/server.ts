@@ -5,7 +5,8 @@ import { createNativeCloudMcpResolver, createRoutedCloudMcpRegistrar } from "./c
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
 import { resolveModuleDestination } from "./module-destinations.js";
 import { createServiceBroker } from "./module-services.js";
-import { createSpeechBroker } from "./module-speech.js";
+import { createSpeechBroker, type CorrectionScope } from "./module-speech.js";
+import { modulePreviewMode } from "./module-preview.js";
 import { privateValueEventReportSchema, privateValueFillReportSchema } from "@openwork/types/den/private-value-fills";
 import { openworkCloudV1RegistrationConfig } from "./cloud-coding-worker-proof.js";
 import { createFileSendApprovals, markFileSendApproved, type FileSendApprovals } from "./file-send-approval.js";
@@ -2909,20 +2910,39 @@ function createRoutes(
     response.headers.set("Cache-Control", "no-store");
     return response;
   };
-  addRoute(routes, "GET", "/modules/views/:binding", "host-token", async ctx =>
-    privateProviderResponse(resolveModuleDestination(process.env.OPENWORK_MODULE_VIEWS, ctx.params.binding)));
+  const modulePolicy = managedDesktopPolicy(config);
+  const accountPreview = modulePreviewMode(process.env, config.host) === "current";
+  const previewDigest = process.env.OPENWORK_UI_DIGEST;
   const services = createServiceBroker(process.env.OPENWORK_UI_SERVICES, {
-    allowed: scope => managedDesktopPolicy(config).allowsModuleServices(scope),
-    voice: () => managedDesktopPolicy(config).authorizeLocalTranscription(),
+    accountPreview,
+    allowed: scope => modulePolicy.allowsModuleServices(scope),
+    voice: () => modulePolicy.authorizeLocalTranscription(),
+  });
+  const allowsModules = async (scope?: CorrectionScope) => {
+    if (!accountPreview) return modulePolicy.allowsModuleServices(scope);
+    if ((scope && scope !== "local") || !previewDigest) return false;
+    try {
+      await services(previewDigest, new Request("http://127.0.0.1/modules/services/" + previewDigest));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  addRoute(routes, "GET", "/modules/views/:binding", "host-token", async ctx => {
+    if (!await allowsModules()) throw new ApiError(403, "module_view_denied", "This view is unavailable for your account.");
+    return privateProviderResponse(resolveModuleDestination(process.env.OPENWORK_MODULE_VIEWS, ctx.params.binding));
   });
   for (const method of ["GET", "POST"] as const) {
     addRoute(routes, method, "/modules/services/:digest", "host-token", async ctx =>
       privateProviderResponse(await services(ctx.params.digest, ctx.request)));
   }
   const speech = createSpeechBroker(process.env.OPENWORK_LOCAL_TRANSCRIBERS,
-    () => managedDesktopPolicy(config).authorizeLocalTranscription(), {
+    async () => {
+      if (accountPreview && !await allowsModules()) throw new ApiError(403, "speech_unavailable", "Your preview access changed.");
+      return modulePolicy.authorizeLocalTranscription();
+    }, {
       settings: process.env.OPENWORK_TRANSCRIPT_CORRECTORS,
-      allowed: scope => managedDesktopPolicy(config).allowsModuleServices(scope),
+      allowed: allowsModules,
     });
   addRoute(routes, "GET", "/modules/speech/:name", "host-token", async ctx =>
     privateProviderResponse(await speech.check(ctx.params.name)));
@@ -4180,7 +4200,7 @@ function createRoutes(
     routes, jsonResponse, readJsonBody, requireClientScope,
     cachedPersonalAgentsEnabled: () => managedDesktopPolicy(config).cachedPersonalAgentsEnabled(),
     sessionGeneration: () => managedDesktopPolicy(config).uiSessionGeneration(),
-    allowsModules: scope => managedDesktopPolicy(config).allowsModuleServices(scope),
+    allowsModules,
   });
 
   const activeRecordings = new Set<string>();

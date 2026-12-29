@@ -37,6 +37,7 @@ const enableTools = process.argv.includes("--tools")
 const toolGrant = "handoff.readHandoff"
 const toolTrace = { enabled: enableTools, available: [], invoked: 0, read: false, metadataChecks: 0 }
 let withdrawn = false
+let modulesEnabled = true
 const sent = []
 const calls = []
 const events = []
@@ -114,7 +115,9 @@ const io = {
     switch (location.pathname) {
       case "/v1/me": return Response.json({ user })
       case "/v1/me/orgs": return Response.json({ orgs: [org], activeOrgId: org.id })
-      case "/v1/org": return Response.json({ organization: org, currentMember: { id: "member_dev", userId: user.id } })
+      case "/v1/org": return Response.json({
+        organization: org, currentMember: { id: "member_dev", userId: user.id }, features: { openworkModules: modulesEnabled },
+      })
       case "/v1/inference-providers": return Response.json({ inferenceProviders: catalog })
       default: assert.fail("Unexpected Den request")
     }
@@ -151,6 +154,12 @@ try {
   assert.equal(await main([...args, "--once"], io), 0)
   assert.deepEqual(calls, [])
   const { digest } = events.shift()
+  modulesEnabled = false
+  assert.equal(await main([...args, "--approve", digest], io), 1)
+  assert.equal(JSON.parse(errors.shift()).error, "dev_modules_disabled")
+  assert.ok(!calls.includes("/v1/inference-providers"))
+  assert.equal(sent.length, 0)
+  modulesEnabled = true
   running = main([...args, "--approve", digest], io)
   const ready = await event("ready")
   assert.equal(sent.length, 0)
@@ -276,8 +285,17 @@ try {
     await screen("withdrawn")
   }
   assert.deepEqual(failures, [])
-  await writeFile(join(output, "result.json"), JSON.stringify({ initial: digest, applied: next.digest, sent, calls, failures, toolTrace }, null, 2))
-  console.log("Verified the CLI, native chat over four protocols, an extension call, reviewed reload and durable storage.")
+  // A connected idle session must shut down even when no further call is made.
+  const count = sent.length
+  modulesEnabled = enableTools ? false : undefined
+  const revoked = enableTools ? "dev_modules_disabled" : "dev_modules_unverified"
+  assert.equal(await Promise.race([running, delay(25_000, "timeout", { ref: false })]), 1)
+  running = undefined
+  assert.deepEqual(errors.map(text => JSON.parse(text).error), [revoked])
+  assert.equal(sent.length, count)
+  await assert.rejects(fetch(ready.url, { signal: AbortSignal.timeout(2500) }))
+  await writeFile(join(output, "result.json"), JSON.stringify({ initial: digest, applied: next.digest, sent, calls, failures, toolTrace, revoked }, null, 2))
+  console.log("Verified native chat, tools, reviewed reload, durable storage and connected preview shutdown.", revoked)
 } catch (error) {
   if (page && !page.isClosed()) await screen("failure").catch(() => {})
   throw error

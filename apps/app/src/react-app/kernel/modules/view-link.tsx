@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useModules } from "./runtime";
 import { readOpenworkServerSettings, createOpenworkServerClient } from "@/app/lib/openwork-server";
 import { Button } from "@/components/ui/button";
 import {
@@ -7,6 +8,7 @@ import {
 } from "@/components/ui/alert-dialog";
 
 export function ModuleViewLink({ label, binding, publicId }: { label: string; binding: string; publicId?: string }) {
+  const { current } = useModules();
   const [destination, setDestination] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -15,8 +17,9 @@ export function ModuleViewLink({ label, binding, publicId }: { label: string; bi
     setFailed(false);
     try {
       const { urlOverride, hostToken } = readOpenworkServerSettings();
-      if (!urlOverride || !hostToken) throw new Error();
-      setDestination(await createOpenworkServerClient({ baseUrl: urlOverride, hostToken }).moduleDestination(binding));
+      if (!current() || !urlOverride || !hostToken) throw new Error();
+      const url = await createOpenworkServerClient({ baseUrl: urlOverride, hostToken }).moduleDestination(binding);
+      if (current()) setDestination(url);
     } catch {
       setFailed(true);
     } finally {
@@ -28,21 +31,27 @@ export function ModuleViewLink({ label, binding, publicId }: { label: string; bi
       {busy ? "Checking address…" : label}
     </Button>
     {failed && <p role="alert" className="text-sm text-muted-foreground">This app is unavailable. Check the approved views on this device.</p>}
-    {destination && <AlertDialog open onOpenChange={open => { if (!open) setDestination(null); }}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>Open <bdi>{label}</bdi> in your browser?</AlertDialogTitle>
-          <AlertDialogDescription className="wrap-anywhere">
-            This app uses a separate sign-in. OpenWork won’t share your draft or sign-in details.
-            <bdi className="mt-2 block font-mono text-xs">{destination}</bdi>
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel type="button" size="sm">Cancel</AlertDialogCancel>
-          <Button size="sm" nativeButton={false} render={<a href={destination} target="_blank" rel="noopener noreferrer" />}
-            onClick={() => setDestination(null)}>Open app</Button>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>}
+    {destination && <ViewConfirmation label={label} destination={destination} current={current} close={() => setDestination(null)} />}
   </div>;
+}
+
+function ViewConfirmation({ label, destination, current, close }: {
+  label: string; destination: string; current: () => boolean; close: () => void;
+}) {
+  return <AlertDialog open onOpenChange={open => { if (!open) close(); }}>
+    <AlertDialogContent>
+      <AlertDialogHeader>
+        <AlertDialogTitle>Open <bdi>{label}</bdi> in your browser?</AlertDialogTitle>
+        <AlertDialogDescription className="wrap-anywhere">
+          This app uses a separate sign-in. OpenWork won’t share your draft or sign-in details.
+          <bdi className="mt-2 block font-mono text-xs">{destination}</bdi>
+        </AlertDialogDescription>
+      </AlertDialogHeader>
+      <AlertDialogFooter>
+        <AlertDialogCancel type="button" size="sm">Cancel</AlertDialogCancel>
+        <Button size="sm" nativeButton={false} render={<a href={destination} target="_blank" rel="noopener noreferrer" />}
+          onClick={event => { if (!current()) event.preventDefault(); close(); }}>Open app</Button>
+      </AlertDialogFooter>
+    </AlertDialogContent>
+  </AlertDialog>;
 }

@@ -11,7 +11,7 @@ import type { OpencodeV2RequestInit } from "../src/managed-opencode-v2.js";
 
 const token = "local-tool-fixture".padEnd(43, "z");
 const origin = "http://127.0.0.1:45312";
-const options = { OPENWORK_DEV_MODE: "1", OPENWORK_REMOTE_ACCESS: "0", OPENWORK_HOST: "127.0.0.1" };
+const options = { VITE_OPENWORK_MODULES_DEV: "1", VITE_OPENWORK_MODULES_ACCOUNT: "current", OPENWORK_DEV_MODE: "1", OPENWORK_REMOTE_ACCESS: "0", OPENWORK_HOST: "127.0.0.1" };
 const workspace = (path: string, id = "selected") => ({ id, path, workspaceType: "local" as const });
 function environment(directory: string, overrides: Record<string, unknown> = {}): NodeJS.ProcessEnv {
   return { ...options, OPENWORK_DEV_MODULE_MCP: JSON.stringify({ directory, token, origin, ...overrides }) };
@@ -54,6 +54,7 @@ test("a binding is rejected outside an explicitly local preview without exposing
   const { env, project } = setup(t);
   for (const override of [
     { OPENWORK_DEV_MODE: undefined }, { OPENWORK_DEV_MODE: "0" },
+    { VITE_OPENWORK_MODULES_DEV: undefined }, { VITE_OPENWORK_MODULES_ACCOUNT: undefined }, { VITE_OPENWORK_MODULES_ACCOUNT: "other" },
     { OPENWORK_HOST: "0.0.0.0" }, { OPENWORK_HOST: undefined }, { OPENWORK_HOST: "localhost" },
     { OPENWORK_REMOTE_ACCESS: "1" }, { OPENWORK_REMOTE_ACCESS: undefined },
     { OPENWORK_DEV_MODULE_MCP: "{" + token }, { OPENWORK_DEV_MODULE_MCP: "" },

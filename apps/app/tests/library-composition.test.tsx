@@ -83,7 +83,7 @@ test("the real Library keeps registry links, independent drafts and local search
       <QueryClientProvider client={client}>
         <DenAuthContext.Provider value={{ status: "signed_out", isSignedIn: false, verifiedIdentity: null, user: null, error: null, refresh: async () => {} }}>
           <CloudSessionProvider>
-            <ModulesContext.Provider value={{ enabled: true, modules: [registered], revision: 1, layout: null, setLayout: () => {}, run: async () => "" }}>
+            <ModulesContext.Provider value={{ current: () => true, enabled: true, modules: [registered], revision: 1, layout: null, setLayout: () => {}, run: async () => "" }}>
               <TextComposerSlot.Provider value={Draft}>
                 <McpView busy={false} selectedWorkspaceRoot="" quickConnect={[]} mcpServers={[]} mcpStatus={null}
                   mcpLastUpdatedAt={null} mcpStatuses={{}} mcpConnectingName={null} allowManageExtensions={false}

@@ -8,6 +8,7 @@ import { env } from "../env.js"
 import { organizationFeatureEnabled } from "../features.js"
 import { roleIncludesPrivileged } from "../organization-member-guards.js"
 import { resolvePermissionsForMember } from "../permissions/resolve.js"
+import { withPrimaryReads } from "../read-routing.js"
 
 export type Actor = { organizationId: string; userId: string; memberId: string }
 type Snapshot = { revision: number; modules: ModuleManifest[] }
@@ -41,12 +42,21 @@ export async function snapshot(organizationId: string): Promise<Snapshot> {
   return row ? { revision: row.revision, modules: moduleSet.parse(row.extensions) } : { revision: 0, modules: [] }
 }
 
-export async function assertCurrent(actor: Actor, revision: number): Promise<void> {
+export async function moduleAccess(actor: Actor, access: "use" | "source" = "use"): Promise<boolean> {
   const subject = normalizeActor(actor)
-  if (!await activeMember(db.$primary, subject)) throw new Error("forbidden")
-  if (!await organizationFeatureEnabled(subject.organizationId, feature, { database: db.$primary, userId: subject.userId })) {
-    throw new Error("feature_disabled")
+  const member = await activeMember(db.$primary, subject)
+  if (!member) return false
+  if (access === "source") {
+    if (!roleIncludesPrivileged(member.role)) return false
+    const permissions = await withPrimaryReads(() => resolvePermissionsForMember(subject))
+    if (!permissions.has("agent_permissions.manage")) return false
   }
+  return await organizationFeatureEnabled(subject.organizationId, feature, { database: db.$primary, userId: subject.userId }) === true
+}
+
+export async function assertCurrent(actor: Actor, revision: number): Promise<void> {
+  if (!await moduleAccess(actor)) throw new Error("forbidden")
+  const subject = normalizeActor(actor)
   const [row] = await db.$primary.select({ revision: ModuleRegistryTable.revision }).from(ModuleRegistryTable)
     .where(eq(ModuleRegistryTable.organizationId, subject.organizationId)).limit(1)
   if ((row?.revision ?? 0) !== revision) throw new Error("revision_conflict")
@@ -84,7 +94,7 @@ export async function change(actor: Actor, input: ModuleChange): Promise<{ revis
     }
     const extensions = moduleSet.parse(modules)
 
-    if (!await lockFeatureForMutation(tx, organizationId, userId, feature, env.features)) {
+    if (await lockFeatureForMutation(tx, organizationId, userId, feature, env.features) !== true) {
       throw new Error("feature_disabled")
     }
     const revision = expectedRevision + 1

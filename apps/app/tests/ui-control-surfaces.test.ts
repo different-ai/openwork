@@ -58,7 +58,11 @@ function fixture() {
         if (state.fail === "returned") return { ok: false, id: "modules.ui.inspect", code: "failed", error: "sensitive diagnostic" };
         return result;
       },
-      async command() { throw new Error("Unexpected command"); },
+      async command(request) {
+        state.runs++;
+        await state.onRun();
+        return { ...result, id: request.id };
+      },
     }),
   );
   return { state, run, controller };
@@ -69,6 +73,15 @@ test("a registered surface sends the host result with its own lease, then closes
   await run();
   expect(state.replies).toEqual([result]);
   expect(state.closes).toBe(1);
+});
+
+test("individual module commands keep their action id on a registered surface", async () => {
+  const { state, run } = fixture();
+  const id = "module.notes.write.composer.button";
+  state.pending = { ...item, kind: "command", input: { id } };
+  await run();
+  expect(state.runs).toBe(1);
+  expect(state.replies).toEqual([{ ...result, id }]);
 });
 
 test("a changed account after the long poll prevents dispatch", async () => {

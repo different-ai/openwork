@@ -59,7 +59,7 @@ function ModuleLibrarySection({ module, surface, runtime, section }: {
 
   const submit = async () => {
     if (!Composer || !defaultRun || pending.current || !draft.trim()) return;
-    const current = () => root.current?.isConnected === true && !root.current.closest("[hidden], [inert]")
+    const current = () => runtime.current() && root.current?.isConnected === true && !root.current.closest("[hidden], [inert]")
       && live.current.module === module && live.current.revision === revision;
     let declined = false;
     pending.current = true;

@@ -85,7 +85,7 @@ function Gallery() {
   const [layout, setLayout] = useState(presentation?.layout);
   const [search, setSearch] = useState("");
   const [id, setId] = useState<string | null>(null);
-  return <ModulesContext.Provider value={{ enabled: true, modules: [registry], layout: layout ?? null, setLayout, revision: 1, run: async () => "" }}>
+  return <ModulesContext.Provider value={{ current: () => true, enabled: true, modules: [registry], layout: layout ?? null, setLayout, revision: 1, run: async () => "" }}>
     <ArtifactGallery active layout={layout} showLayoutControls searchHint={searchHint} searchInput={null} search={search}
       onSearch={setSearch} loading={false} hasRows groups={groupArtifacts(rows, search)} selected={selectedArtifact(rows, id)}
       detailVisible onSelect={row => setId(row.id)} creating={false} onCreate={() => {}} />

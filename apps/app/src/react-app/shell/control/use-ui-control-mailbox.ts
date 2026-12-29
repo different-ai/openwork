@@ -24,6 +24,10 @@ function hasAffordanceId(input: unknown): input is OpenworkAffordanceRequest {
     && input.id.trim().length > 0;
 }
 
+function moduleAction(id: string) {
+  return id.startsWith("modules.") || id.startsWith("module.");
+}
+
 async function handleRequest(item: OpenworkUiControlRequest, api: OpenworkControlAPI): Promise<unknown> {
   if (item.kind === "context") return { ok: true, context: api.context() };
   if (!hasAffordanceId(item.input)) {
@@ -59,7 +63,7 @@ export function useUiControlMailbox(apiRef: RefObject<OpenworkControlAPI | null>
           for (const item of items) {
             let result: unknown;
             try {
-              if (hasAffordanceId(item.input) && item.input.id.startsWith("modules.")) throw new Error("Use a registered OpenWork surface.");
+              if (hasAffordanceId(item.input) && moduleAction(item.input.id)) throw new Error("Use a registered OpenWork surface.");
               const api = apiRef.current;
               if (!api) throw new Error("OpenWork control surface is not available yet.");
               result = await handleRequest(item, api);
@@ -124,7 +128,7 @@ export async function serveModuleUiSurface(client: SurfaceClient, registration: 
       for (const item of items) {
         if (!await current() || signal.aborted) return;
         const api = control();
-        if (!api || (item.kind !== "query" && item.kind !== "command") || !hasAffordanceId(item.input) || !item.input.id.startsWith("modules.")) return;
+        if (!api || (item.kind !== "query" && item.kind !== "command") || !hasAffordanceId(item.input) || !moduleAction(item.input.id)) return;
         const failed = { ok: false, id: item.input.id, code: "failed", error: "OpenWork could not complete this module action." };
         const answer = await api[item.kind](item.input).catch(() => null);
         const result = answer?.ok && answer.id === item.input.id ? answer : failed;
@@ -138,14 +142,14 @@ export async function serveModuleUiSurface(client: SurfaceClient, registration: 
   }
 }
 
-async function pollModuleSurface(scope: string, workspaceId: string, lifetime: AbortSignal) {
+async function pollModuleSurface(scope: string, workspaceId: string, lifetime: AbortSignal, granted: () => boolean) {
   while (!lifetime.aborted) {
     try {
       const connection = await resolveOpenworkConnection();
       const account = moduleAccount(scope);
       const baseUrl = connection.normalizedBaseUrl;
       const token = moduleToken(connection);
-      if (lifetime.aborted) return;
+      if (lifetime.aborted || !granted()) return;
       if (!baseUrl || !token || !account?.current()
         || (!isLoopbackOpenworkServerUrl(baseUrl) && new URL(baseUrl).origin !== window.location.origin)) {
         await wait(2_000);
@@ -155,10 +159,10 @@ async function pollModuleSurface(scope: string, workspaceId: string, lifetime: A
       const signal = AbortSignal.any([lifetime, controller.signal]);
       const current = async () => {
         const next = await resolveOpenworkConnection();
-        return sameUiControlConnection(connection, next) && !signal.aborted && account.current();
+        return sameUiControlConnection(connection, next) && !signal.aborted && account.current() && granted();
       };
       const changed = (event?: Event) => {
-        if (!account.current()) controller.abort();
+        if (!account.current() || !granted()) controller.abort();
         else if (event?.type === "openwork-server-settings-changed"
           || (event instanceof StorageEvent && (!event.key || event.key.startsWith("openwork.server.")))) {
           void current().then(valid => { if (!valid) controller.abort(); }, () => controller.abort());
@@ -180,7 +184,7 @@ async function pollModuleSurface(scope: string, workspaceId: string, lifetime: A
   }
 }
 
-export function useModuleUiControlSurface(scope: string | null, workspace: string | null | undefined, visit: string) {
+export function useModuleUiControlSurface(scope: string | null, workspace: string | null | undefined, visit: string, granted: () => boolean) {
   const subscribe = useCallback(() => {
     if (!scope || !workspace || import.meta.env.MODE === "test") return () => undefined;
     let lifetime = new AbortController();
@@ -188,16 +192,16 @@ export function useModuleUiControlSurface(scope: string | null, workspace: strin
     const show = () => {
       if (!lifetime.signal.aborted) return;
       lifetime = new AbortController();
-      void pollModuleSurface(scope, workspace, lifetime.signal);
+      void pollModuleSurface(scope, workspace, lifetime.signal, granted);
     };
     window.addEventListener("pagehide", hide);
     window.addEventListener("pageshow", show);
-    void pollModuleSurface(scope, workspace, lifetime.signal);
+    void pollModuleSurface(scope, workspace, lifetime.signal, granted);
     return () => {
       hide();
       window.removeEventListener("pagehide", hide);
       window.removeEventListener("pageshow", show);
     };
-  }, [scope, workspace, visit]);
+  }, [scope, workspace, visit, granted]);
   useSyncExternalStore(subscribe, empty, empty);
 }

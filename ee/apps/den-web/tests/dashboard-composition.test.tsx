@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
@@ -64,6 +64,22 @@ test("only the live organization mounts the chosen view, revocation and recovery
   const container = document.createElement("div");
   const root = createRoot(container);
   const cache = new QueryClient();
+  const flow = await import("../app/(den)/_lib/den-flow");
+  const context = {
+    organization: { id: "a", name: "A", slug: "a" },
+    currentMember: { ...current.member, role: "member" },
+    features: { openworkModules: true },
+  };
+  let payload: unknown = context;
+  const request = spyOn(flow, "requestJson").mockImplementation(async () => {
+    if (payload instanceof Error) throw payload;
+    return { response: new Response(), payload, text: JSON.stringify(payload) };
+  });
+  const refresh = async (next: unknown) => {
+    payload = next;
+    await act(async () => { await cache.refetchQueries({ queryKey: ["dashboard-ui"] }); await Bun.sleep(12); });
+    return container.textContent;
+  };
   let count = 0;
   const read = async () => { count++; return source; };
   const draw = async (session: typeof current, digest = pin.digest) => {
@@ -81,11 +97,35 @@ test("only the live organization mounts the chosen view, revocation and recovery
   try {
     expect(await draw({ ...current, activeOrg: "b" })).toBe("Docs");
     expect(count).toBe(0);
-    expect(await draw(current)).toBe("Help center");
+    expect(request).not.toHaveBeenCalled();
+    payload = { ...context, features: {} };
+    expect(await draw(current)).toBe("Docs");
+    expect(request.mock.calls[0]?.[0]).toBe("/v1/org?view=settings");
+    expect(new Headers(request.mock.calls[0]?.[1]?.headers).get("x-openwork-org-id")).toBe(pin.organization);
+    expect(count).toBe(0);
+    expect(await refresh(context)).toBe("Help center");
+    expect(await refresh(context)).toBe("Help center");
     expect(count).toBe(1);
+    for (const denied of [
+      { ...context, features: { openworkModules: false } },
+      { ...context, features: { openworkModules: "true" } },
+      { ...context, currentMember: { ...context.currentMember, id: "other" } },
+      { ...context, currentMember: { ...context.currentMember, userId: "other" } },
+      { ...context, organization: { ...context.organization, id: "other" } },
+      new Error("Unavailable"),
+    ]) {
+      const before = count;
+      expect(await refresh(denied)).toBe("Docs");
+      expect(count).toBe(before);
+      expect(await refresh(context)).toBe("Help center");
+    }
+    request.mockResolvedValueOnce({ response: new Response(null, { status: 503 }), payload: context, text: "" });
+    expect(await refresh(context)).toBe("Docs");
+    expect(await refresh(context)).toBe("Help center");
+    const beforeNative = count;
     window.history.replaceState(null, "", "/dashboard?openwork-ui=native");
     expect(await draw(current)).toBe("Docs");
-    expect(count).toBe(1);
+    expect(count).toBe(beforeNative);
     window.history.replaceState(null, "", "/dashboard");
     expect(await draw(current)).toBe("Help center");
     const activated = count;
@@ -99,5 +139,6 @@ test("only the live organization mounts the chosen view, revocation and recovery
     window.history.replaceState(null, "", "/dashboard");
     await act(async () => root.unmount());
     cache.clear();
+    request.mockRestore();
   }
 });

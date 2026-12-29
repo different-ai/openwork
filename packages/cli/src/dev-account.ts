@@ -20,6 +20,7 @@ export type DevAccount = {
   memberId: string
   organizationId: string
   models: DevModel[]
+  readonly revoked: AbortSignal
   verify(signal?: AbortSignal): Promise<void>
   confirmMember(signal?: AbortSignal): Promise<void>
   assertCurrent(): void
@@ -80,7 +81,14 @@ async function den(io: Io, session: Session, path: string, signal?: AbortSignal)
   return data
 }
 
-async function verifyMember(context: Context, profile: ReturnType<typeof currentProfile>, signal?: AbortSignal) {
+function requireModules(details: unknown) {
+  const features = field(details, "features")
+  const enabled = isRecord(features) && Object.hasOwn(features, "openworkModules") ? features.openworkModules : undefined
+  if (enabled === false) throw failure(403, "dev_modules_disabled", "OpenWork Modules is disabled for this member. Use --once for offline review.")
+  if (enabled !== true) throw failure(503, "dev_modules_unverified", "Could not verify OpenWork Modules access. Retry or use --once for offline review.")
+}
+
+async function verifyMember(context: Context, profile: ReturnType<typeof currentProfile>, signal?: AbortSignal, expectedMember?: string) {
   const session = { ...profile.session, orgId: null }
   const membershipsSession = profile.session.requestedOrg ? session : profile.session
   const [me, memberships] = await Promise.all([
@@ -101,6 +109,8 @@ async function verifyMember(context: Context, profile: ReturnType<typeof current
   const memberId = text(member, "id")
   if (!memberId || text(member, "userId") !== profile.userId || text(field(details, "organization"), "id") !== orgId) throw accountChanged()
   if (["membershipId", "orgMemberId"].some(key => text(matching[0], key) && text(matching[0], key) !== memberId)) throw accountChanged()
+  if (expectedMember && memberId !== expectedMember) throw accountChanged()
+  requireModules(details)
   return { scoped, memberId }
 }
 
@@ -250,7 +260,10 @@ export async function openDevAccount(context: Context): Promise<DevAccount> {
   const profile = currentProfile(context)
   const { session, userId } = profile
   const token = session.auth.value
+  const access = new AbortController()
+  const revoked = access.signal
   function assertCurrent() {
+    revoked.throwIfAborted()
     const now = currentProfile(context)
     if (now.active !== profile.active || now.userId !== userId || now.session.profile !== session.profile ||
         now.session.orgId !== session.orgId || now.session.requestedOrg !== session.requestedOrg ||
@@ -270,30 +283,41 @@ export async function openDevAccount(context: Context): Promise<DevAccount> {
   assertCurrent()
   if (!initial.length) throw new CliError("dev_models_empty", "No supported text models are available. Check your Gateway grants with `openwork models check`.")
 
+  async function checkAccess(signal: AbortSignal | undefined, check: () => Promise<void>) {
+    signal?.throwIfAborted()
+    try {
+      assertCurrent()
+      await check()
+      assertCurrent()
+    } catch (error) {
+      if (!signal?.aborted) access.abort(error)
+      throw error
+    }
+  }
   const inFlight = new Map<AbortSignal | undefined, Promise<void>>()
   async function verify(signal?: AbortSignal) {
-    signal?.throwIfAborted()
-    assertCurrent()
     const pending = inFlight.get(signal)
     if (pending) return pending
-    const task = verifyMember(context, profile, signal).then(member => {
-      if (member.scoped.orgId !== organizationId || member.memberId !== memberId) throw accountChanged()
-      assertCurrent()
+    const task = checkAccess(signal, async () => {
+      const member = await verifyMember(context, profile, signal, memberId)
+      if (member.scoped.orgId !== organizationId) throw accountChanged()
     }).finally(() => inFlight.delete(signal))
     inFlight.set(signal, task)
     return task
   }
-  return {
-    userId, memberId, organizationId, models: initial.map(route => ({ ...route.model })), verify, assertCurrent,
-    async confirmMember(signal) {
-      assertCurrent()
+  function confirmMember(signal?: AbortSignal) {
+    return checkAccess(signal, async () => {
       const details = await den(context.io, scoped, "/v1/org?view=settings", signal)
       const member = field(details, "currentMember")
       if (text(field(details, "organization"), "id") !== organizationId ||
           text(member, "userId") !== userId || text(member, "id") !== memberId) throw accountChanged()
-      assertCurrent()
-    },
-    async request(candidate, suffix, body, signal) {
+      requireModules(details)
+    })
+  }
+  return {
+    userId, memberId, organizationId, models: initial.map(route => ({ ...route.model })), revoked, verify, confirmMember, assertCurrent,
+    async request(candidate, suffix, body, caller) {
+      const signal = AbortSignal.any([caller, revoked])
       signal.throwIfAborted()
       const original = initial.find(route => matches(route, candidate))
       if (!original) throw accessChanged()
@@ -306,8 +330,16 @@ export async function openDevAccount(context: Context): Promise<DevAccount> {
       const provider = field(connection, "inferenceProvider")
       const key = text(provider, "apiKey")
       if (!routes(provider, token).some(granted) || !/^ow_gw_[A-Za-z0-9_-]+$/.test(key)) throw accessChanged()
-      assertCurrent()
-      return post(context.io, original, suffix, data, signal, key, token, current)
+      await confirmMember(signal)
+      const response = await post(context.io, original, suffix, data, signal, key, token, current)
+      if (response.ok) {
+        try { await confirmMember(signal) }
+        catch (error) {
+          void response.body?.cancel().catch(() => {})
+          throw error
+        }
+      }
+      return response
     },
   }
 }

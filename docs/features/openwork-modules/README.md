@@ -63,7 +63,7 @@ Call `ui.library.append` once per section (up to eight), or set `surfaces.librar
 
 ## Preview from an agent
 
-In an enabled workspace use the agent's app context to discover the following actions. For a development renderer without a module registry, start Vite with `VITE_OPENWORK_MODULES_DEV=1`. That opt-in is development-only. The preview is scoped to the current workspace and window. It expires on reload, workspace change, or a change of registry revision.
+In an enabled workspace use the agent's app context to discover the following actions. For offline development use a signed-out Vite development renderer with `VITE_OPENWORK_MODULES_DEV=1` and an isolated server on `127.0.0.1` with `OPENWORK_DEV_MODE=1`, `OPENWORK_REMOTE_ACCESS=0` and the same development opt-in. The [connected CLI](DEV.md) also requires a verified member grant. The preview is scoped to the current workspace and window. It expires on reload, workspace change, or a change of registry revision.
 
 In a local OpenWork environment that already supplies `OPENWORK_SERVER_URL` (a numeric loopback origin) and `OPENWORK_SERVER_TOKEN`, `openwork dev ./my-module --preview` sends a client proposal to the local window on each validated change. The person reviews it there. `--once` stops after one proposal. A pending review or ambiguous error stops the watcher; check the window before restarting. `--preview` and `--sync` are mutually exclusive. A hosted module needs a test organization.
 
@@ -128,10 +128,12 @@ Publishing installs the module for the org. Each member reviews the reason, perm
 
 ## Rollout and rollback
 
-**Flag:** `openworkModules` ("OpenWork modules"), category `connect`, owner `benjaminshafii`, added `2026-12-27` (`since: 2026-12`). Default **off** on both `cloud` and `self_hosted`. Definition: [`packages/features/src/flags/openwork-modules.ts`](../../../packages/features/src/flags/openwork-modules.ts). All module surfaces share this flag; no nested flags.
+**Flag:** `openworkModules` ("OpenWork modules"), category `connect`, owner `benjaminshafii`, added `2026-12-27` (`since: 2026-12`). Default **off** on both `cloud` and `self_hosted`. Definition: [`packages/features/src/flags/openwork-modules.ts`](../../../packages/features/src/flags/openwork-modules.ts). All module surfaces share this flag. The composition runtime and native controls work independently of it.
+
+Den rechecks positive decisions against the primary database for signed-in settings and module discovery. Publication, source access, changes, removal and execution also require the relevant current permissions. The app refreshes the registry every ten seconds while active. A dashboard with a pinned release verifies access before import, every 30 seconds while active and on window focus or reconnection. Failure restores the native UI. Existing grants for models, agents and local speech remain separate requirements.
 
 1. In `/admin`, enable it for an internal test org first. Use a member override for narrower testing. Try the stock app before approval, a native insert after approval, a member-scoped backend run, then removal and kill. For self-hosted installs, account for `config.features.openworkModules`: its operator lock outranks member, org, and deployment defaults.
 2. Add org overrides one at a time, then consider the deployment-wide setting. Watch feature usage and module route errors, especially stale revisions, permission denials, and sandbox/connector failures. Check that removal or re-review withdraws agent controls as well as buttons.
 3. To stop rollout, use **Turn off everywhere** in the deployment's Features page. The kill switch wins over operator, member, and org settings; operate it on each affected deployment. The intended fallback is the stock composer and mic, artifact presentation, and Library, with no module controls or new module runs. Flag-off, missing eligibility, or unavailable Den must not be treated as approval. Turning the flag off does not delete installed manifests or undo an external operation already accepted by a remote tool. Before restoring, verify in-flight handling and review the installed revisions.
 
-After a stable rollout to everyone on both deployments, set the default on, then retire the temporary flag and its checks. No live rollout or product checks are recorded here. Add real on/off screenshots and test the fallback on both deployment types before broad rollout.
+Keep the default off during internal testing. The [connected preview checks](DEV.md#reproduce-the-checks) use synthetic sign-ins. The [managed app proof](../../../evals/proofs/module-source-managed.proof.test.ts) exercises the feature switch with local services. Neither check changes live flags.

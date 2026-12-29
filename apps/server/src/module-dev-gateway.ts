@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { modulePreviewMode } from "./module-preview.js";
 
 const model = z.strictObject({
   provider: z.string().regex(/^ipr_[a-z0-9]{1,128}$/),
@@ -24,11 +25,11 @@ type Provider = {
   models: Record<string, { name: string; tool_call: boolean; limit?: { context: number; output: number } }>;
 };
 
-export function takePreviewProviders(env: NodeJS.ProcessEnv): Record<string, Provider> {
+export function takePreviewProviders(env: NodeJS.ProcessEnv, host = env.OPENWORK_HOST): Record<string, Provider> {
   const raw = env.OPENWORK_DEV_MODULE_GATEWAY;
   if (!raw) return {};
   delete env.OPENWORK_DEV_MODULE_GATEWAY;
-  if (env.OPENWORK_DEV_MODE !== "1" || env.OPENWORK_REMOTE_ACCESS !== "0" || env.OPENWORK_HOST !== "127.0.0.1") {
+  if (modulePreviewMode(env, host) !== "current") {
     throw new Error("Account previews need an isolated local OpenWork server.");
   }
   try {

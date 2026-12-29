@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { allowStructuredAttachments } from "@openwork/types/modules";
 import { deniedAttachment, includesAttachment } from "./attachment-policy.js";
 import type { CorrectionScope } from "./module-speech.js";
+import { modulePreviewMode } from "./module-preview.js";
 import { desktopConfigSchema, isLocalModelProviderId, localModelsAllowed, type DesktopConfig } from "@openwork/types/den/desktop-policies-runtime";
 import { PRIVATE_VALUE_EVENTS_ROUTE, PRIVATE_VALUE_FILLS_ROUTE, privateValueFillReportResponseSchema, type PrivateValueEventReport, type PrivateValueFillReport } from "@openwork/types/den/private-value-fills";
 import { PRIVATE_VALUE_LAYERS_CAPABILITY_HEADER, privateValueLayersSchema, type PrivateValueLayers } from "@openwork/types/den/private-value-layers";
@@ -762,32 +763,38 @@ class ManagedDesktopPolicy {
     return Boolean(flag && await flag.ready && flag.generation === this.generation);
   }
 
-  async allowsModuleServices(scope: CorrectionScope) {
+  async allowsModuleServices(scope?: CorrectionScope) {
     const session = this.session;
-    if (scope === "local") return session === null;
-    if (!session || session.orgId !== scope.organizationId || new URL(session.baseUrl).origin !== scope.denOrigin) return false;
+    if (!session) return (!scope || scope === "local") && modulePreviewMode(process.env, this.config.host) !== null;
+    if (scope === "local") return false;
     const generation = this.generation;
-    const org = await this.readDenJson(session, "/v1/org?view=settings", generation);
-    this.identityChanged(generation);
-    return isRecord(org) && isRecord(org.organization) && org.organization.id === scope.organizationId &&
-      isRecord(org.currentMember) && org.currentMember.userId === scope.userId &&
-      isRecord(org.features) && org.features.openworkModules === true;
+    try {
+      if (scope && (session.orgId !== scope.organizationId || new URL(session.baseUrl).origin !== scope.denOrigin)) return false;
+      const org = await this.readDenJson(session, "/v1/org?view=settings", generation);
+      return generation === this.generation && isRecord(org) && isRecord(org.organization) && org.organization.id === session.orgId &&
+        isRecord(org.currentMember) && typeof org.currentMember.id === "string" && !!org.currentMember.id.trim() &&
+        typeof org.currentMember.userId === "string" && !!org.currentMember.userId.trim() &&
+        (!scope || org.currentMember.userId === scope.userId) &&
+        isRecord(org.features) && Object.hasOwn(org.features, "openworkModules") && org.features.openworkModules === true;
+    } catch {
+      return false;
+    }
   }
 
   async authorizeLocalTranscription() {
     const generation = this.generation;
-    if (this.session) {
-      const [policy, enabled] = await Promise.all([
-        this.current().catch(() => null), this.organizationFeatureEnabled("openworkModules"),
-      ]);
-      if (!policy || !enabled || !localModelsAllowed(policy)) {
-        throw new ApiError(403, "speech_unavailable", "Your organization has not allowed this local speech service.");
-      }
+    const [enabled, localAllowed] = await Promise.all([
+      this.allowsModuleServices(),
+      this.session ? this.current().then(policy => !!policy && localModelsAllowed(policy)).catch(() => false) : true,
+    ]);
+    this.identityChanged(generation);
+    if (!enabled || !localAllowed) {
+      throw new ApiError(403, "speech_unavailable", "Your organization has not allowed this local speech service.");
     }
     return () => this.identityChanged(generation);
   }
 
-  private async organizationFeatureEnabled(key: "privateValues" | "officeVisualReview" | "mediaUnderstanding" | "windowsLocalSandbox" | "openworkModules"): Promise<boolean> {
+  private async organizationFeatureEnabled(key: "privateValues" | "officeVisualReview" | "mediaUnderstanding" | "windowsLocalSandbox"): Promise<boolean> {
     const session = this.session;
     const generation = this.generation;
     if (!session) return false;

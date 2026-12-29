@@ -5,6 +5,9 @@ import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "next/navigation";
 import { AudioLines, MapPinned, Mic, NotebookPen, Plus } from "lucide-react";
 import { compose, createPartHost, PublicParts, type ClientApp, type Icon, type Release } from "@openwork/ui/modules";
+import { requestJson } from "../../_lib/den-flow";
+import { parseOrgContextPayload } from "../../_lib/den-org";
+import { ORG_SCOPE_HEADER } from "../../_lib/org-scope";
 
 type Pin = { organization: string; app: string; digest: string };
 type Catalog = Omit<Release, "digest">;
@@ -30,9 +33,20 @@ const glyph = (icon: Icon) => typeof icon === "string"
 
 export function dashboardScope(pin: Pin, session: Session) {
   const { organization, activeOrg, member, user, enabled, changing } = session;
-  if (!pin.digest || !pin.app || !organization || !member?.id || !user || !enabled || changing ||
+  if (!pin.digest || !pin.app || !organization || !member?.id || !user || enabled !== true || changing ||
       organization !== pin.organization || activeOrg !== organization || member.userId !== user) return null;
   return [pin.digest, pin.app, organization, member.id, user];
+}
+
+async function dashboardGrant(pin: Pin, session: Session, signal: AbortSignal) {
+  const { response, payload } = await requestJson("/v1/org?view=settings", {
+    method: "GET", headers: { [ORG_SCOPE_HEADER]: pin.organization }, cache: "no-store", signal,
+  }, 8000);
+  const context = response.ok ? parseOrgContextPayload(payload) : null;
+  return context?.features.openworkModules === true
+    && context.organization.id === pin.organization
+    && context.currentMember.id === session.member?.id
+    && context.currentMember.userId === session.user;
 }
 
 export async function loadDashboard(pin: Pin, signal: AbortSignal, read: () => Promise<Loader | null>): Promise<ClientApp | null> {
@@ -63,9 +77,13 @@ function ReviewedDashboard({ children, session, pin = configuration, read = impo
   const approved = useQuery({
     queryKey: ["dashboard-ui", ...(scope ?? [])],
     enabled: !!scope, gcTime: 0, staleTime: Infinity, retry: false,
-    queryFn: ({ signal }) => {
+    refetchInterval: 30_000, refetchOnWindowFocus: "always", refetchOnReconnect: "always", networkMode: "always",
+    queryFn: async ({ client, queryKey, signal }) => {
       if (!scope || typeof window === "undefined" || new URLSearchParams(window.location.search).get("openwork-ui") === "native") return null;
-      return loadDashboard(pin, signal, read);
+      const allowed = await dashboardGrant(pin, session, signal).catch(() => false);
+      signal.throwIfAborted();
+      if (!allowed) return null;
+      return client.getQueryData<ClientApp | null>(queryKey) ?? loadDashboard(pin, signal, read);
     },
   });
   const app = scope && approved.isSuccess && !approved.isPlaceholderData ? approved.data : null;
