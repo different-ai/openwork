@@ -50,7 +50,7 @@ test("the local provider applies and withdraws Quiet in place and honors reviewe
               <textarea />
               <TextToolAggregateGroup parts={[{
                 type: "dynamic-tool", toolName: "read", toolCallId: "success", state: "output-available",
-                input: { filePath: "/demo/plan.txt" }, output: "<content>Plan</content>",
+                input: { path: "/demo/plan.txt" }, output: "Read file /demo/plan.txt, lines 1-1\n1: Plan",
               }]} />
               <TextToolAggregateGroup parts={[{
                 type: "dynamic-tool", toolName: "read", toolCallId: "failed", state: "output-error",

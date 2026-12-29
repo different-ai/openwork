@@ -162,9 +162,23 @@ type GroupProps = {
   className?: string
 }
 
+function completeV2Read(output: string) {
+  const [header, ...rows] = output.split("\n")
+  if (!rows.length) return /^Read (?:file .+, 0 lines|directory .+, 0 entries)$/.test(header)
+
+  const range = /^Read (file .+, lines|directory .+, entries) ([1-9]\d*)-([1-9]\d*)$/.exec(header)
+  if (!range) return false
+  const first = Number(range[2])
+  const last = Number(range[3])
+  if (!Number.isSafeInteger(last) || last - first + 1 !== rows.length) return false
+  if (range[1].startsWith("directory ")) return rows.every(row => row.length > 0 && !row.startsWith("[Output truncated."))
+  return rows.every((row, index) => row.startsWith(String(first + index) + ": ") && !/\(line truncated to \d+ chars\)$/.test(row))
+}
+
 function successfulRead(part: AnyToolPart) {
   if (getToolFamily(part) !== "read" || part.state !== "output-available" || part.preliminary ||
       part.approval || readImagesOf(part).length || typeof part.output !== "string") return false
+  if (part.output.startsWith("Read ")) return completeV2Read(part.output)
   const body = part.output.trim().replace(/^<path>[^<>]*<\/path>\s*/, "")
   return /^(?:<type>file<\/type>\s*)?<content>[\s\S]*<\/content>$/.test(body)
     || /^(?:<type>directory<\/type>\s*)?<entries>[\s\S]*<\/entries>$/.test(body)
