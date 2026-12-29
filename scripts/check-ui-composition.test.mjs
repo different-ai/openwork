@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inScope, linkNatives, ratchet, regressions, scanUI, snapshot } from "./check-ui-composition.mjs";
+import { compareContracts } from "./check-ui-compatibility.mjs";
 import { contracts, generate } from "./generate-ui-parts.mjs";
 
 const file = "apps/app/src/Review.tsx";
@@ -188,4 +189,47 @@ test("a portable button belongs to its typed host, with no allowance for unmount
   const paths = new Map([["chat.reply", { editable: ["label","action"], data: ["label","invoke"] }]]);
   assert.deepEqual(scanUIFields(nativeFile, template, paths), []);
   assert.match(scanUIFields(nativeFile, template.replace("{label}</button>", "Ignored</button>"), paths)[0].message, /ignores editable label/);
+});
+
+test("published decisions survive file moves, additions and compatible type aliases", () => {
+  const before = new Map([["first.ts", `type ReactNode = string
+    type State = "idle" | "loading"
+    export type Parts = { "settings.list": { state: State; slots: { content: ReactNode } } }`]]);
+  const after = new Map([["second.ts", `type ReactNode = string
+    type Current = "idle"
+    export type Parts = { "settings.list": { slots: { content: ReactNode; footer: ReactNode }; state: Current; total: number };
+      "settings.list.empty": { title: string } }`]]);
+  assert.deepEqual(compareContracts(before, after), []);
+  assert.deepEqual(compareContracts(new Map(), after), []);
+});
+
+test("reject removed hosts, lost edits, weaker protections and incompatible inputs including nested slots", () => {
+  const old = `type ReactNode = string
+    type State = "ready" | "paused"
+    type EditableField<T> = T
+    export type Parts = {
+      "settings.gone": { label: string }
+      "settings.row": { label: string; state: State }
+      /** @preserve */
+      "settings.notice": { value: boolean }
+      "app.frame": { slots: { sidebar: ReactNode; main: ReactNode } }
+      "chat.history": { density: EditableField<"compact" | "full"> }
+    }`;
+  const current = `type ReactNode = string
+    type State = "ready" | "paused" | "pending"
+    type EditableField<T> = T
+    export type Parts = {
+      "settings.row": { state: State }
+      "settings.notice": { value: boolean }
+      "app.frame": { slots: { main: ReactNode } }
+      "chat.history": { density: EditableField<"compact" | "expanded"> }
+    }`;
+  const issues = compareContracts(new Map([["old.ts", old]]), new Map([["new.ts", current]]));
+  const text = issues.map(issue => issue.message).join("\n");
+  assert.match(text, /settings.gone is a published UI path/);
+  assert.match(text, /settings.row lost supported edits label/);
+  assert.match(text, /settings.row no longer supplies compatible host props for label, state/);
+  assert.match(text, /settings.notice changed its host protection/);
+  assert.match(text, /app.frame no longer supplies compatible host props for slots/);
+  assert.match(text, /chat.history removed a supported value for density/);
 });

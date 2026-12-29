@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { checkGenerated, publicPartModules as modules } from "./generate-ui-parts.mjs";
+import { checkPublishedParts } from "./check-ui-compatibility.mjs";
 import { checkUIFields, nativePath } from "./check-ui-fields.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -288,6 +289,7 @@ async function main(args) {
   if (args.includes("--base")) {
     const base = args[args.indexOf("--base") + 1];
     const sha = git(root, "rev-parse", "--verify", "--end-of-options", base + "^{commit}").trim();
+    failures.push(...await checkPublishedParts(git, sha));
     const previous = git(root, "ls-tree", "--name-only", sha, "--", ledger).trim();
     if (previous) failures.push(...regressions(existing, JSON.parse(git(root, "show", sha + ":" + ledger))));
   }

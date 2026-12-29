@@ -19,9 +19,14 @@ test("reviewed sources reuse the application and services with separate Office a
   const waitForDraft = async () => probe.eventually(() => probe.composer(), {
     label: "the active composer received a draft", within: 35_000, until: value => /project notes/i.test(value.draftText),
   });
-  const choose = async (name: string) => {
+  const choose = async (name: "Office" | "Field Sales") => {
     await click("Switch OpenWork app");
     await user.click({ role: "menuitem", label: name });
+    await see(name === "Office" ? "Visit reports" : "Log a visit");
+    await probe.eventually(async () => (await inspect()).state.app.id, {
+      label: "the new app has registered its inspection surface", within: 10_000,
+      until: id => id === (name === "Office" ? "office" : "field"),
+    });
   };
   const preview = async (edit: object) => {
     const { revision } = await inspect();
@@ -164,7 +169,6 @@ test("reviewed sources reuse the application and services with separate Office a
   await step("switch app version, save a visit and check authorization independently", async () => {
     const before = await inspect();
     await choose("Field Sales");
-    await see("Log a visit");
     await user.notSee(button("Visit reports"));
     expect((await microphone()).props.icon).toBe("waveform");
     await expect(agent.run("modules.ui.preview", { revision: before.revision, edit: { restore: true } })).rejects.toThrow();
@@ -180,7 +184,6 @@ test("reviewed sources reuse the application and services with separate Office a
     await user.see({ role: "textbox", label: "Customer" }, { value: "Unsaved customer" });
     expect((await microphone()).props.icon).toBe("mic");
     await choose("Office");
-    await see("Visit reports");
     await click("Visit reports");
     await user.see({ text: "Garden Room" });
     await user.see({ text: "Only reviewers can approve visits." });

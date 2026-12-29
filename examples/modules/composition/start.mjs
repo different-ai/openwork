@@ -1,16 +1,17 @@
 import { randomUUID } from "node:crypto"
-import { execFile, spawn } from "node:child_process"
+import { spawn } from "node:child_process"
 import { once } from "node:events"
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { parseArgs, promisify } from "node:util"
+import { parseArgs } from "node:util"
 import { launchHeadlessWeb } from "../../../packages/world/src/headless-web.ts"
 import { isolatedRuntimeEnvironment } from "../../../evals/packages/env/src/app-web-runtime.ts"
 import { readRelease } from "../../../packages/module-host/source/release.mjs"
 import { demoBoard } from "./adapters/board.mjs"
 import { startServices } from "./services.mjs"
+import { saveSnapshot } from "./snapshot.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(here, "../../..")
@@ -67,22 +68,19 @@ const runtime = await launchHeadlessWeb({
 cleanup.defer(() => runtime.stop())
 console.log("Open the local workspace at " + runtime.manifest.webUrl)
 console.log("Apps: " + review.apps.map(app => app.name + " " + app.version).join(", "))
-console.log(speech ? "Enable Team dictation in Customize app to use local Whisper." : "No speech service installed. Use --whisper /path/to/python for local transcription.")
+if (review.services.some(service => service.id === "dictation")) {
+  console.log(speech ? "Enable Team dictation in Customize app to use local Whisper." : "No speech service installed. Use --whisper /path/to/python for local transcription.")
+}
+if (board) console.log("Open Library to try the " + (mode === "read" ? "read-only" : "editable") + " sample board.")
 console.log(values.database ? "Saved notes and reports use the selected demo database." : "Notes and reports are in memory and disappear when the demo stops.")
 if (values.snapshots && process.stdin.isTTY) {
   const folder = resolve(values.snapshots)
   await mkdir(folder, { recursive: true, mode: 0o700 })
-  const cli = join(repoRoot, "packages/cli/bin/openwork.mjs")
   const inspect = async () => {
     try {
-      const { stdout } = await promisify(execFile)(process.execPath, [cli, "inspect", "ui", "--json"], {
-        env: { OPENWORK_SERVER_TOKEN: runtime.manifest.token, OPENWORK_SERVER_URL: runtime.manifest.openworkUrl },
-      })
-      const view = JSON.parse(stdout)
-      const file = join(folder, "ui-" + Date.now() + ".json")
-      await writeFile(file, JSON.stringify(view, null, 2) + "\n", { mode: 0o600, flag: "wx" })
-      console.log(view.state.app.name + " saved to " + file)
-    } catch { console.error("Could not save a UI snapshot. Open this workspace and try again.") }
+      const { name, file } = await saveSnapshot(folder, runtime.manifest)
+      console.log(name + " saved to " + file)
+    } catch { console.error("Could not save a UI snapshot. Keep this workspace open in exactly one window and try again.") }
   }
   process.stdin.on("data", inspect)
   cleanup.defer(() => { process.stdin.off("data", inspect); process.stdin.pause() })
