@@ -4,12 +4,12 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, useState } from "react";
 import { compose, createPartHost, PublicParts, type ClientExports } from "@openwork/ui/modules";
-import { moduleView, type ModuleView } from "@openwork/types/modules";
+import { moduleSet, moduleView, type ModuleView } from "@openwork/types/modules";
 import { InstalledBehavior } from "../src/react-app/kernel/modules/installed-behavior";
 import type { ReactSessionComposer } from "../src/react-app/domains/session/surface/composer/composer";
 
 import { composerPolicies, composerControls } from "../src/react-app/kernel/modules/composer-policy";
-import { withRegistry } from "../src/react-app/kernel/modules/manifest-ui";
+import { withRegistry, type RegistryChoice } from "../src/react-app/kernel/modules/manifest-ui";
 import { inspectPresentation } from "../src/react-app/kernel/modules/presentation";
 
 const ownsDom = !GlobalRegistrator.isRegistered && typeof document === "undefined";
@@ -109,12 +109,12 @@ async function mount(initial = "Private draft", grant?: React.ContextType<typeof
       onExpandPastedText={noop} onRemovePastedText={noop} {...overrides}
     />;
   }
-  async function show(changes: ClientExports | null, overrides: Partial<Props> = {}, modules: ModuleView[] = []) {
+  async function show(changes: ClientExports | null, overrides: Partial<Props> = {}, modules: ModuleView[] = [], previews?: Map<string, number>) {
     const { parts, report } = resolve(changes ?? {});
     expect(report.features.some(feature => feature.error)).toBe(false);
     await act(async () => root.render(
       <QueryClientProvider client={cache}>
-        <ModulesContext.Provider value={{ current: () => true, enabled: changes !== null, modules, revision: 1, layout: null, setLayout: noop, run: async () => "" }}>
+        <ModulesContext.Provider value={{ current: () => true, enabled: changes !== null, modules, previews, revision: 1, layout: null, setLayout: noop, run: async () => "" }}>
           <PublicParts environment={changes ? environment : null} plan={parts}>
             <PlatformProvider value={platform}><TooltipProvider>
               <InstalledBehavior.Provider value={grant}><Session overrides={overrides} /></InstalledBehavior.Provider>
@@ -357,6 +357,66 @@ test("a local recognition fixture survives toolbar restore, discards cleanly and
     await ui.close();
     recognition.mockRestore();
   }
+});
+
+test("conflicting replacements and rewrites preserve the native composer and ordered additions in either order", async () => {
+  const modules = moduleSet.parse(["alpha", "beta"].map(id => ({
+    id, name: id, version: "1", reason: "Edit text",
+    permissions: ["composer.style", "composer.replace", "composer.rewrite", "composer.insert"],
+    surfaces: { composer: { placeholder: "Prompt " + id, rewrite: "edit" } },
+    actions: [
+      { id: "edit", kind: "local", title: "Rewrite " + id, input: "text", code: "return input.text.toUpperCase()" },
+      { id: "add", kind: "insert", title: "Add " + id, text: "Note" },
+    ],
+    placements: [
+      { target: "composer.button.send", position: "before", action: "add" },
+      { target: "composer.button.send", position: "replace", action: "add" },
+      { target: "composer.button.send", position: "after", action: "add" },
+      { target: "composer.button.voice", position: "replace", action: "add" },
+    ],
+  }))).map(module => moduleView.parse({ ...module, hosting: "client" }));
+  const ui = await mount();
+  try {
+    await ui.show({});
+    await settle();
+    const editor = find(prompt);
+    const native = editor.getAttribute("aria-placeholder");
+    const ids = () => [...document.querySelectorAll('[data-public-ui^="registry/"]')].map(el => el.getAttribute("data-public-ui"));
+    for (const ordered of [modules, [...modules].reverse()]) {
+      const previews = new Map([["beta", 2], ["alpha", 1]]);
+      for (const active of [previews, undefined]) {
+        const report = await ui.show({}, {}, ordered, active);
+        const [policy] = composerPolicies();
+        const registryChoices: RegistryChoice[] = [];
+        const tree = withRegistry(report.tree, ordered, null, policy, { previews: active, registryChoices });
+        const composer = tree.children[2];
+        expect(find(prompt)).toBe(editor);
+        expect(editor.getAttribute("aria-placeholder")).toBe(active ? "Prompt beta" : native);
+        expect(editor.textContent).toBe("Private draft");
+        for (const child of composer.children.flatMap(item => [item, ...item.children])) {
+          if (child.id.startsWith("registry/") || ["composer.button.send", "composer.button.voice"].includes(child.id)) {
+            expect(!!document.querySelector(`[data-public-ui="${child.id}"]`)).toBe(child.visible);
+          }
+        }
+        for (const target of ["composer.rewrite", "composer.button.send.replacement", "composer.button.voice.replacement"]) {
+          expect(registryChoices.find(item => item.target === target)).toMatchObject({
+            conflict: !active, selected: active ? "registry/beta" : "openwork",
+          });
+        }
+        if (active) expect(ids()).toContain("registry/beta/rewrite/button/edit");
+        else expect(ids()).toEqual([0, 2].flatMap(index => ordered.map(item => "registry/" + item.id + "/placement/" + index)));
+      }
+    }
+    const question = await ui.show({}, { questionPlaceholder: "Answer here" }, [modules[0]]);
+    expect(editor.getAttribute("aria-placeholder")).toBe("Answer here");
+    const [policy] = composerPolicies();
+    const tree = withRegistry(question.tree, [modules[0]], null, policy);
+    expect(tree.children[2].owners.placeholder).toBeUndefined();
+    await ui.show({}, {}, modules);
+    await act(async () => find(send).click());
+    expect(ui.sent).toEqual(["Private draft"]);
+    expect(ui.errors).toEqual([]);
+  } finally { await ui.close(); }
 });
 
 test("registered parent views and placement eligibility agree with the real composer in each draft state", async () => {

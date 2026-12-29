@@ -3,7 +3,7 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, useState, type ReactNode } from "react";
 import type { Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { moduleView } from "@openwork/types/modules";
+import { moduleSet, moduleView, type ModuleView } from "@openwork/types/modules";
 import { compose, createPartHost, PublicPart, PublicParts, type ClientApp, type UI } from "@openwork/ui/modules";
 import type { ArtifactFileService } from "../src/react-app/domains/session/artifacts/artifact-file-service";
 
@@ -80,12 +80,12 @@ const rows = artifactRows([], [], [], ["Budget", "Tasks"].map(title => ({
   id: title.toLowerCase(), title, columns: ["Item", "Value"], rows: [["Private cell", "1"]], origin: "private",
 })));
 
-function Gallery() {
-  const { presentation, searchHint } = artifactDeclarations([registry]);
+function Gallery({ modules = [registry], previews }: { modules?: ModuleView[]; previews?: Map<string, number> }) {
+  const { presentation, searchHint } = artifactDeclarations(modules, { previews });
   const [layout, setLayout] = useState(presentation?.layout);
   const [search, setSearch] = useState("");
   const [id, setId] = useState<string | null>(null);
-  return <ModulesContext.Provider value={{ current: () => true, enabled: true, modules: [registry], layout: layout ?? null, setLayout, revision: 1, run: async () => "" }}>
+  return <ModulesContext.Provider value={{ current: () => true, enabled: true, modules, previews, layout: layout ?? null, setLayout, revision: 1, run: async () => "" }}>
     <ArtifactGallery active layout={layout} showLayoutControls searchHint={searchHint} searchInput={null} search={search}
       onSearch={setSearch} loading={false} hasRows groups={groupArtifacts(rows, search)} selected={selectedArtifact(rows, id)}
       detailVisible onSelect={row => setId(row.id)} creating={false} onCreate={() => {}} />
@@ -97,6 +97,31 @@ function get<T extends HTMLElement = HTMLElement>(selector: string, parent: Pare
   if (!element) throw new Error("Expected element " + selector);
   return element;
 }
+
+test("competing search replacements leave the native filter usable until a preview is approved", async () => {
+  const modules = moduleSet.parse(["alpha", "beta"].map(id => ({
+    id, version: "1", name: id, permissions: ["artifacts.style"], reason: "Change the gallery layout",
+    actions: [{ id: "grid", title: id + " grid", kind: "layout", layout: "grid" }],
+    placements: [{ target: "artifacts.search", position: "replace", action: "grid" }],
+  }))).map(module => moduleView.parse({ ...module, hosting: "client" }));
+  const search = '[data-public-ui="artifacts.search"]';
+  const replacement = '[data-public-ui="registry/beta/placement/0"]';
+  for (const ordered of [modules, [...modules].reverse()]) {
+    await mount(<Gallery modules={ordered} previews={new Map([["beta", 1]])} />);
+    expect(container.querySelector(search)).toBeNull();
+    expect(get(replacement).textContent).toBe("beta grid");
+    await mount(<Gallery modules={ordered} />);
+    expect(container.querySelector("[data-module-action]")).toBeNull();
+    const input = get<HTMLInputElement>(search);
+    expect(input.placeholder).toBe("Search artifacts");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "bud");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(get("li").textContent).toContain("Budget");
+    expect(container.querySelectorAll("li")).toHaveLength(1);
+  }
+});
 
 test("gallery composition preserves registry placements, native selection and a focused filter when restored", async () => {
   const { host, apply, restore } = await mount(<Gallery />);

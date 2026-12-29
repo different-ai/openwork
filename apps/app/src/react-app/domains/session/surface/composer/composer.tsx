@@ -1921,6 +1921,8 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const controls = composerControls({
     surface: "session", combined, ready: canSend, recording: dictation.active, recovering: Boolean(dictation.error),
     toolbar, attachments: !props.registeredSession, registry: moduleSlots.registry,
+    nativePrompt: props.questionPlaceholder != null || followUpSuggestion != null || props.answeringQuestion,
+    nativeTone: !!(props.answeringQuestion || props.questionPlaceholder),
   });
   const view = moduleSlots.view && !props.disabled && !props.busy && !props.stopping && !props.editing
     && !props.answeringQuestion && !props.questionPlaceholder && !props.attachments.length && !props.pastedText.length
@@ -1958,7 +1960,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
             </div>
           ) : null}
 
-          <div className={`px-4 pt-3 pb-2${props.answeringQuestion || props.questionPlaceholder ? "" : moduleSlots.toneClass}`}>
+          <div className={`px-4 pt-3 pb-2${controls.nativeTone ? "" : moduleSlots.toneClass}`}>
             {view ? <ComposerView view={view} editorRef={editorRef} text={props.draft} dictation={dictation}
               onChange={handleEditorChange} onSubmit={handleEditorSubmit} disabled={sendPreparing} label={t("composer.run_task")} /> : <>
             <LexicalPromptEditor
@@ -1968,7 +1970,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               pastedText={pastedTextTokens}
               attachments={attachmentTokens}
               submitDisabled={props.disabled}
-              placeholder={props.questionPlaceholder ?? followUpSuggestion ?? (!props.answeringQuestion ? moduleSlots.placeholder : undefined) ?? extensionPlaceholder ?? t("composer.placeholder")}
+              placeholder={props.questionPlaceholder ?? followUpSuggestion ?? (controls.nativePrompt ? undefined : moduleSlots.placeholder) ?? extensionPlaceholder ?? t("composer.placeholder")}
               placeholderShortcut={followUpSuggestion ? "Tab" : undefined}
               onChange={handleEditorChange}
               onInlineMentionChange={inlineSuggestions || computers?.length ? handleInlineMentionChange : undefined}

@@ -55,13 +55,11 @@ export function useComposerModuleSlots(chat: string | undefined, root: RefObject
   const liveScope = useRef(scope);
   liveScope.current = scope;
 
-  const { placeholder, tone, showSendLabel, view, plus, voice } = composerDeclarations(modules);
-  const rewriter = modules.find(module => module.permissions.includes("composer.rewrite") && module.surfaces?.composer?.rewrite);
-  const rewrite = rewriter?.actions.find(action => action.id === rewriter.surfaces?.composer?.rewrite && action.kind === "local" && action.input === "text");
+  const { placeholder, tone, showSendLabel, view, plus, voice, owners, rewrite } = composerDeclarations(modules, runtime);
   const toolbar = showSendLabel || modules.some(module => module.placements?.some(item => item.target.startsWith("composer.")));
   return {
     scope, placeholder, toolbar, showSendLabel, view, voice, plus, rewrite, registry: modules.length > 0,
-    rewriteId: rewriter && rewrite && actionId(rewriter, rewrite.id, "rewrite"),
+    rewriteId: owners.rewrite && rewrite && actionId(owners.rewrite, rewrite.id, "rewrite"),
     hasButtons: Boolean(rewrite) || modules.some((module) => module.actions.some((action) => module.surfaces?.composer?.buttons?.includes(action.id))),
     toneClass: tone === "accent" ? " [&_[data-composer-editor]]:text-dls-accent dark:[&_[data-composer-editor]]:text-foreground"
       : tone === "muted" ? " [&_[data-composer-editor]]:text-muted-foreground" : "",
@@ -291,7 +289,7 @@ export function TextComposer({
   const combined = moduleSlots.voice.when === "empty" && !onStop && !stopping && !sending && !question;
   const controls = composerControls({
     surface: "text", combined, ready: canSend, recording: dictation.active, recovering: Boolean(dictation.error),
-    toolbar, registry: moduleSlots.registry,
+    toolbar, registry: moduleSlots.registry, nativePrompt: !!question, nativeTone: !!question,
   });
   const view = !disabled && !sending && !question && !onStop && !images?.busy && !images?.items.length
     && !references.length && !status && moduleSlots.view;

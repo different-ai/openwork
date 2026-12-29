@@ -22,7 +22,7 @@ type Runtime = {
   revision: number;
   run: (moduleId: string, action: string, text?: string) => Promise<string>;
   layout: Layout | null;
-  setLayout: (layout: Layout) => void;
+  setLayout: (layout: Layout, moduleId: string) => void;
 };
 
 export function moduleInstance(runtime: Runtime, id: string) {
@@ -249,9 +249,9 @@ export function ModuleProvider({ children, enabled, preview }: {
   }, [approved, cache, epoch, review]);
 
   const [layout, setLayoutChoice] = useState<{ epoch: typeof epoch; moduleId: string; value: Layout } | null>(null);
-  const setLayout = useCallback((value: Layout) => {
+  const setLayout = useCallback((value: Layout, moduleId: string) => {
     if (!epoch?.isCurrent() || currentEpoch.current !== epoch) return;
-    const owner = approved.find(module => module.permissions.includes("artifacts.style")
+    const owner = approved.find(module => module.id === moduleId && module.permissions.includes("artifacts.style")
       && module.actions.some(action => action.kind === "layout" && action.layout === value));
     if (owner && decisionFor(reviewDecisions(review.read(), epoch.revision), owner) === "allowed") {
       setLayoutChoice({ epoch, moduleId: owner.id, value });

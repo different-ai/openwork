@@ -45,10 +45,10 @@ function ModulePreview({ scope, reviewing, children }: { scope: string | null; r
     previews: new Map(layers?.map(layer => [layer.manifest.id, layer.generation])),
     modules: [...local, ...managed.modules.filter(module => !local.some(item => item.id === module.id))],
     layout: preview?.layout ?? (local.some(module => module.surfaces?.artifacts) ? null : managed.layout),
-    setLayout: (layout: "grid" | "list") => {
+    setLayout: (layout: "grid" | "list", moduleId: string) => {
       if (current.current !== visit || !managed.current()) return;
       if (local.some(module => module.permissions.includes("artifacts.style"))) setState(value => value?.visit === visit ? { ...value, layout } : value);
-      else managed.setLayout(layout);
+      else managed.setLayout(layout, moduleId);
     },
   }, [active, local, managed, preview?.layout, layers, visit]);
 
@@ -74,6 +74,7 @@ function ModulePreview({ scope, reviewing, children }: { scope: string | null; r
           schema: clientModuleSchema(),
           rules: [
             "Use composer.style for native style or adjacent buttons, composer.replace for replacements, artifacts.style for Artifacts and library.add for Library sections.",
+            "One approved module can own an exclusive control. Conflicts keep the native control. The newest accepted preview for the control takes priority. See registryChoices in modules.ui.inspect.",
             "Use modifications for composer.button.plus (hidden or files). The Plus control only accepts modifications.",
             "Draft input needs composer.read, insertion needs composer.insert, and chat sends need composer.send. Only the person can approve draft access or a send.",
             "A composer view binds composer.draft, dictation.toggle and composer.send. A local audio.transcribe@1 provider needs speech.local and a device-approved binding.",

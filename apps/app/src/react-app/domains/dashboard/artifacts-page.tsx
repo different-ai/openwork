@@ -42,8 +42,8 @@ export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTar
 }) {
   const surfaceActive = useArtifactSurfaceActive();
   const active = routeActive && surfaceActive;
-  const { modules, layout, enabled } = useModules();
-  const { artifactModules, presentation, searchHint } = artifactDeclarations(modules);
+  const { modules, layout, enabled, previews } = useModules();
+  const { artifactModules, presentation, searchHint } = artifactDeclarations(modules, { previews });
   const artifactLayout = (artifactModules.length ? layout : null) ?? presentation?.layout;
   const grid = artifactLayout === "grid";
   const sort = presentation?.sort;
