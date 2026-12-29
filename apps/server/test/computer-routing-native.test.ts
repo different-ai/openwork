@@ -10,6 +10,8 @@ import { serve } from "../src/serve-node.js";
 import { computerBridgeFixture, computersFixture } from "./fixtures/computers.js";
 import { createComputerService } from "../src/computers/service.js";
 import { nativeAccess } from "../src/computers/native-access.js";
+import { answerNativePrompt } from "../src/computers/native-decisions.js";
+import { nativePromptSchema } from "@openwork/types/computer-picker";
 import { runChatCommand } from "../../../packages/cli/src/terminal/chat.mjs";
 import { randomUUID } from "node:crypto";
 import { nativeShellLabel, type NativeRunInput } from "../src/computers/native-chat.js";
@@ -201,11 +203,16 @@ test("a picker-bound Native shell asks for every command with its computer and w
       assert.equal(waiting.metadata?.computer, label);
       assert.equal(waiting.metadata?.command, command);
       assert.equal(waiting.metadata?.cwd, workdir);
+      const prompt = nativePromptSchema.parse(waiting.metadata?.nativePrompt);
+      assert.equal(prompt.computerId, `native:${target.id}`);
+      assert.equal(prompt.task, true);
       assert.equal(dispatched.length, count);
       await assert.rejects(access(join(directory, file)), { code: "ENOENT" });
       await assert.rejects(access(join(workdir, file)), { code: "ENOENT" });
-      const reply = await native.fetchJson(`/api/session/${sessionID}/permission/${waiting.id}/reply`, { method: "POST", directory, body: { decision: "once" } });
-      assert.equal(reply.status, 204, JSON.stringify(reply.json));
+      const reply = async () => (await native.fetchJson(`/api/session/${sessionID}/permission/${waiting.id}/reply`, {
+        method: "POST", directory, body: { decision: "once" },
+      })).status === 204;
+      assert.ok(count === 0 ? await reply() : await answerNativePrompt({ prompt, requestId: waiting.id, mode: "auto", duration: "task" }, reply));
     }
     const settled = await until(async () => {
       const state = await messages();
@@ -215,6 +222,8 @@ test("a picker-bound Native shell asks for every command with its computer and w
     assert.match(settled, /This chat now runs on this computer/);
     const sent = { id: target.id, grantId: target.grantId, call: { command, workdir, timeoutMs: input.timeout } };
     assert.deepEqual(dispatched, [sent, sent]);
+    const rule = nativeAccess(directory, sessionID, `native:${target.id}`, target.grantId);
+    await until(async () => !rule.describe().taskMode, "The completed task still has command access");
     assert.deepEqual(await pending(), []);
     assert.equal(await service.binding(directory, sessionID), null);
     await access(join(directory, file));

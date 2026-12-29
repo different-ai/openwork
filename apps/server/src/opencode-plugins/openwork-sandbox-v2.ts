@@ -18,6 +18,11 @@ import { isNativeChatBinding, nativeShellToolInput } from "../computers/native-c
 import { computerPermissionsSchema, nativeChatSandboxConflict } from "../computers/permissions.js";
 
 const modeSchema = z.enum(["off", "tools", "only"]);
+const taskEnded = z.enum(["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]);
+const executionSession = z.object({ sessionID: z.string() });
+const taskEvent = z.object({
+  type: taskEnded, data: executionSession.optional(), properties: executionSession.optional(), sessionID: z.string().optional(),
+});
 export type SandboxToolMode = z.infer<typeof modeSchema>;
 const resultSchema = z.object({
   content: z.array(z.object({ type: z.literal("text"), text: z.string().max(32_000) })).max(8),
@@ -74,6 +79,7 @@ type CatalogEntry = Partial<HostNativeTool> & { id: string };
 export type SandboxPluginContext = {
   options: unknown;
   location?: { directory?: string };
+  event?: { subscribe(options: { types: (typeof taskEnded.options)[number][]; signal: AbortSignal }): AsyncIterable<unknown> };
   tool: {
     transform(callback: (editor: { list(): readonly CatalogEntry[]; remove(id: string): void; add(tool: HostNativeTool): void }) => void): Promise<Registration>;
     reload(): Promise<void>;
@@ -96,7 +102,7 @@ export type SandboxPluginContext = {
   session: {
     get?(input: { sessionID: string }): Promise<{ parentID?: string; location?: { directory?: string } } | undefined>;
     hook: {
-    (name: "prompt", callback: () => Promise<void>): Promise<Registration>;
+    (name: "prompt", callback: (event?: { sessionID?: string }) => Promise<void>): Promise<Registration>;
     (name: "context" | "generate" | "compaction", callback: (event: SandboxInferenceEvent) => Promise<void>): Promise<Registration>;
   } };
 };
@@ -199,7 +205,8 @@ export async function setupSandboxTools(context: SandboxPluginContext, dependenc
   });
   let prompt: Registration;
   try {
-    prompt = await context.session.hook("prompt", async () => {
+    prompt = await context.session.hook("prompt", async event => {
+      if (event?.sessionID) computers?.beginTask(event.sessionID);
       const next = await offeredMode();
       const previousComputerStatus = computerStatus;
       computerStatus = await computers?.status() ?? "off";
@@ -263,7 +270,20 @@ export async function setupSandboxTools(context: SandboxPluginContext, dependenc
       }
     }));
   }
+  const turns = new AbortController();
+  async function watchTasks() {
+    if (!context.event || !computers) return;
+    for await (const raw of context.event.subscribe({ types: taskEnded.options, signal: turns.signal })) {
+      const parsed = taskEvent.safeParse(raw);
+      if (!parsed.success) continue;
+      const event = parsed.data;
+      const id = event.data?.sessionID ?? event.properties?.sessionID ?? event.sessionID;
+      if (id) computers.endTask(id);
+    }
+  }
+  void watchTasks().catch(() => {});
   return async () => {
+    turns.abort();
     closed = true;
     try { for (const hook of inference) await hook.dispose(); await prompt.dispose(); await computers?.close(); } finally {
       try { await registration.dispose(); } finally { await servers?.dispose(); await guard?.dispose(); }
@@ -302,12 +322,13 @@ export default {
         async select(location, input, signal) {
           return z.object({ text: z.string() }).parse(await request({ operation: "computer-select", ...location, directory: location.directory ?? directory, input }, signal)).text;
         },
-        async permissions(location, name, input, signal) {
-          return z.object({ approval: computerPermissionsSchema.nullable() }).parse(await request({ operation: "computer-permissions", ...location, directory: location.directory ?? directory, name, input }, signal)).approval;
+        async endTask(taskId) { await request({ operation: "computer-task-ended", taskId }); },
+        async permissions(location, name, input, signal, promptId) {
+          return z.object({ approval: computerPermissionsSchema.nullable() }).parse(await request({ operation: "computer-permissions", ...location, directory: location.directory ?? directory, name, input, promptId }, signal)).approval;
         },
-        async execute(location, { bindingId, label, autoRevision, accessVersion }, name, input, signal) {
+        async execute(location, { bindingId, label, autoRevision, accessVersion, nativePrompt }, name, input, signal) {
           const lostReply = () => computerOutcomeUnknown(label, signal.aborted);
-          const response = await request({ operation: "computer-execute", ...location, directory: location.directory ?? directory, bindingId, autoRevision, accessVersion, name, input }, signal, lostReply);
+          const response = await request({ operation: "computer-execute", ...location, directory: location.directory ?? directory, bindingId, autoRevision, accessVersion, promptId: nativePrompt?.id, name, input }, signal, lostReply);
           const parsed = z.object({ result: resultSchema }).safeParse(response);
           if (!parsed.success) throw new Error(lostReply());
           return parsed.data.result;

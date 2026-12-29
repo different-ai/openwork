@@ -1,10 +1,12 @@
 import { mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { THIS_COMPUTER_ID, type SessionComputerSelectResponse, type SessionComputerState } from "@openwork/types/computer-picker";
 import { afterEach, expect, test, vi } from "vitest";
 import { ApprovalService } from "../src/approvals.js";
 import { computersSandboxConflict, computersSandboxRequired } from "../src/computers/tool-names.js";
+import { nativePromptScope, takeNativeDecision } from "../src/computers/native-decisions.js";
 import { ApiError } from "../src/errors.js";
 import { ReloadEventStore } from "../src/events.js";
 import { createV2SessionHomes } from "../src/opencode-v2-session-home.js";
@@ -190,6 +192,48 @@ test("non-native session ids return 404 and native ids without a running engine 
   expect(picker.select).not.toHaveBeenCalled();
 });
 
+test("only a matching live native request can be answered with an owner decision", async () => {
+  const prompt = { id: randomUUID(), scope: nativePromptScope("command", "task"), computerId: `native:rdv_${"2".repeat(26)}`, task: true, version: "current" };
+  const decision = { prompt, requestId: "per_native", mode: "auto", duration: "task" };
+  const path = `/workspace/project/session/${rootId}/computer/approval`;
+  const endpoint = `/api/session/${rootId}/permission`;
+  const name = "Build box · Native shell";
+  const replies: unknown[] = [];
+  const apply = vi.fn(() => true);
+  const { picker, invoke, config, workspace, requireClientScope } = await routeFixture(async request => {
+    const url = new URL(request.url);
+    if (url.pathname === `/api/session/${rootId}`) return Response.json({ data: { id: rootId } });
+    if (url.pathname === endpoint) return Response.json({ data: [{
+      sessionID: rootId, id: decision.requestId, action: "shell",
+      metadata: { computer: name, nativeShell: true, openworkConfirmRemoteCommand: true, nativePrompt: prompt },
+    }] });
+    if (url.pathname !== `${endpoint}/${decision.requestId}/reply` || request.method !== "POST") return new Response(null, { status: 404 });
+    replies.push(await request.json());
+    void takeNativeDecision(prompt.id, "command", "task").then(pending => pending?.apply(apply));
+    return new Response(null, { status: 204 });
+  });
+  await createV2SessionHomes(config, async () => null).created(rootId, workspace.path);
+  const row = {
+    name, id: prompt.computerId, native: true as const, kind: "desktop" as const, provider: "openwork_desktop" as const, host: null,
+    online: true, platform: null, lastActiveAt: null, lastInteractedAt: null, selectable: true, unavailableReason: null,
+    accessMode: "ask" as const, accessVersion: prompt.version,
+  };
+  picker.state.mockResolvedValue({ ...state, computers: [row] });
+  for (const mismatch of [{ id: randomUUID() }, { scope: "b".repeat(64) }, { version: "old" }, { computerId: "native:another" }]) {
+    await expect(invoke("POST", path, JSON.stringify({ ...decision, prompt: { ...prompt, ...mismatch } }))).rejects.toMatchObject({ status: 409 });
+  }
+  picker.state.mockResolvedValueOnce({ ...state, computers: [{ ...row, requiresReselection: true }] });
+  await expect(invoke("POST", path, JSON.stringify(decision))).rejects.toMatchObject({ status: 409 });
+  expect(replies).toEqual([]);
+  expect(await takeNativeDecision(prompt.id, "command", "task")).toBeUndefined();
+  expect((await invoke("POST", path, JSON.stringify(decision))).status).toBe(200);
+  expect(replies).toEqual([{ decision: "once" }]);
+  expect(apply).toHaveBeenCalledExactlyOnceWith(decision);
+  expect(await takeNativeDecision(prompt.id, "command", "task")).toBeUndefined();
+  expect(requireClientScope.mock.calls.every(([, scope]) => scope === "owner")).toBe(true);
+  expect(picker.select).not.toHaveBeenCalled();
+});
+
 test("the real server enforces auth, collaborator scope and writable mode, and uses the standard workspace error", async () => {
   const { config } = await fixture();
   const tokens = new TokenService(config);
@@ -211,6 +255,9 @@ test("the real server enforces auth, collaborator scope and writable mode, and u
   });
   expect(elevated.status).toBe(403);
   expect(await elevated.json()).toMatchObject({ code: "forbidden", details: { required: "owner", scope: "collaborator" } });
+  const inline = await fetch(`${baseUrl}${selectPath}/approval`, { method: "POST", headers: auth(collaborator.token), body });
+  expect(inline.status).toBe(403);
+  expect(await inline.json()).toMatchObject({ code: "forbidden", details: { required: "owner", scope: "collaborator" } });
   const viewerList = await fetch(`${baseUrl}${listPath}`, { headers: auth(viewer.token) });
   expect(viewerList.status).toBe(403);
   expect(await viewerList.json()).toMatchObject({ code: "forbidden", details: { required: "collaborator", scope: "viewer" } });

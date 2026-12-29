@@ -165,6 +165,7 @@ import {
   refreshWorkspaceRunningJobs,
   seedSessionState,
   seedSessionStatus,
+  settlePermissionState,
   sessionHistoryCredential,
   sessionJobsKey,
   statusKey as reactStatusKey,
@@ -3694,6 +3695,12 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                     permissionScope={props.permissionScope}
                     busy={props.permissionReplyBusy}
                     respondPermission={props.respondPermission}
+                    approveNative={props.client && props.activePermission.sessionID === props.sessionId && computerTarget.visible ? async decision => {
+                      if (!props.client) throw new Error(t("composer.native_continue_failed"));
+                      await props.client.approveNativeCommand(props.workspaceId, props.sessionId, decision);
+                      settlePermissionState(props.workspaceId, props.sessionId, decision.requestId);
+                      computerTarget.refresh();
+                    } : undefined}
                     safeStringify={props.safeStringify}
                   />
                   </div>

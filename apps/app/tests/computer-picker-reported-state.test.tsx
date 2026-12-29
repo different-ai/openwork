@@ -169,6 +169,26 @@ test("a one-off target can receive a timed grant without moving the thread", asy
   expect(onSelect).not.toHaveBeenCalled();
 });
 
+test("a running task shows the host's Full access and can revoke it without switching computers", async () => {
+  const pc = computer("native:example", "Windows PC · Native shell", {
+    native: true, platform: "win32", accessMode: "ask", taskMode: "full", accessVersion: "approved",
+  });
+  const onAccess = mock(() => {});
+  const { trigger, open, onSelect } = await mountPicker({
+    computers: [studio, pc], onAccess, lockedReason: "Wait for this chat to finish.", lockedCode: "busy",
+  });
+  expect(trigger.textContent).toContain("Windows PC");
+  const access = element('[data-testid="native-command-approvals"]', await open());
+  expect(access.textContent).toContain("Full access for this task");
+  await click(access);
+  const dialog = element('[role="alertdialog"]', document);
+  const revoke = [...dialog.querySelectorAll("button")].find(item => item.textContent === "Revoke access");
+  if (!revoke) throw new Error("Missing revoke button");
+  await click(revoke);
+  expect(onAccess).toHaveBeenCalledWith(pc.id, { mode: "ask", version: "approved", duration: "15m" });
+  expect(onSelect).not.toHaveBeenCalled();
+});
+
 test("persistent access requires an explicit duration choice and confirmation", async () => {
   const pc = computer("native:example", "Windows PC · Native shell", { native: true, platform: "win32", accessMode: "ask", accessVersion: "fresh" });
   const onAccess = mock(() => {});

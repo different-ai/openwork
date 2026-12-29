@@ -5,6 +5,7 @@ import {
   sessionComputerSelectResponseSchema,
   sessionComputerStateSchema,
   type NativeAccess,
+  type NativeDecision,
   type SessionComputerSelectResponse,
   type SessionComputerState,
 } from "@openwork/types/computer-picker";
@@ -1939,6 +1940,11 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         { token, hostToken, redirect: "error", timeoutMs: timeouts.status },
       ));
     },
+    approveNativeCommand: async (workspaceId: string, sessionId: string, decision: NativeDecision) =>
+      z.object({ accepted: z.literal(true) }).parse(await requestJson<unknown>(
+        baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/session/${encodeURIComponent(sessionId)}/computer/approval`,
+        { token, hostToken, method: "POST", body: decision, redirect: "error", timeoutMs: 45_000 },
+      )),
     setSessionComputer: async (workspaceId: string, sessionId: string, computerId: string, access?: NativeAccess): Promise<SessionComputerSelectResponse> =>
       sessionComputerSelectResponseSchema.parse(await requestJson<unknown>(
         baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/session/${encodeURIComponent(sessionId)}/computer`,

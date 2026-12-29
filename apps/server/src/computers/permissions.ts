@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { nativePromptSchema } from "@openwork/types/computer-picker";
 import { computerToolSchemas, type SandboxToolName } from "../sandbox-tool-host.js";
 import type { NativeRunInput } from "./native-chat.js";
 import { shellPermissions } from "./shell-permissions.js";
@@ -8,6 +9,7 @@ type PermissionRequest = z.infer<typeof requestSchema>;
 export const computerPermissionsSchema = z.object({
   bindingId: z.string(), label: z.string(), native: z.literal(true).optional(),
   autoRevision: z.uuid().optional(), accessVersion: z.string().optional(),
+  nativePrompt: nativePromptSchema.optional(),
   fileCommand: z.string().optional(),
   requests: z.array(requestSchema).min(1),
 });

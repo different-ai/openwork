@@ -146,7 +146,7 @@ test("a laptop owner runs a native build check on another computer from an exist
     await probe.eventually(async () => !(await visible('[data-testid="composer-computer-picker"]')).some(row => row.text.includes("Custom approvals")),
       { within: 10_000, label: "the approval exception ends" });
     const prompt = "Check the build computer's directory again after revocation.";
-    await world.script(prompt, "pwd -P", target);
+    await world.script(prompt, "pwd -P", target, "/bin/pwd");
     await person.type("composer", prompt);
     await person.click("Run task");
     await person.see("Allow once", { timeoutMs: 45_000 });
@@ -156,8 +156,71 @@ test("a laptop owner runs a native build check on another computer from an exist
     expect(restored).toBe(true);
     evidence.recordAssertionEvidence("Approval restored", "Before revocation: pwd completed on Build box. After: pwd -P paused on Build box with Allow once and the chat stays on its current computer.", restored);
     await person.screenshot();
+  });
+  await step("the owner chooses Auto for this task directly on the command", async () => {
+    await person.click({ role: "combobox", label: "Command approvals in this chat" });
+    await person.click({ role: "option", label: "Auto" });
+    const card = (await visible("[data-permission-approval]")).map(item => item.text).join(" ");
+    const ready = card.includes("This task") && card.includes("Build box") && card.includes("pwd -P") && !await world.result("pwd -P", target);
+    expect(ready).toBe(true);
+    evidence.recordAssertionEvidence("No early run", "Build box: pwd -P is still waiting with Auto and This task selected.", ready);
+    await person.screenshot();
+  });
+  await step("one approval runs both checks and leaves Travel MacBook selected", async () => {
+    await person.click({ role: "button", label: "Allow and continue" });
+    const second = await probe.eventually(() => world.result("/bin/pwd", target), {
+      within: 45_000, label: "the next check on the same computer completes without another click",
+    });
+    const first = await world.result("pwd -P", target);
+    const receipts = [first, second].filter(item => item?.status === "completed" && item.output?.includes(world.hostDirectory));
+    const local = await visible('[data-testid="composer-computer-picker"][data-computer-selected="this-computer"]');
+    const ok = receipts.length === 2 && local.length === 1;
+    evidence.recordAssertionEvidence("Two host results, one decision", `${receipts.length} checks returned ${world.hostDirectory}. Laptop selected: ${local.length === 1}.`, ok);
+    expect(ok).toBe(true);
+    await person.see("Run task", { timeoutMs: 30_000 });
+    await person.screenshot();
+  });
+  await step("the next task asks again for the same computer", async () => {
+    const prompt = "Check the logical directory on the build computer in a new task.";
+    await world.script(prompt, "pwd -L", target);
+    await person.type("composer", prompt);
+    await person.click("Run task");
+    await person.see("Allow once", { timeoutMs: 45_000 });
+    const card = (await visible("[data-permission-approval]")).map(item => item.text).join(" ");
+    const paused = card.includes("Build box") && card.includes("pwd -L") && !await world.result("pwd -L", target);
+    evidence.recordAssertionEvidence("The task grant ended", `pwd -L paused before execution on Build box: ${paused}.`, paused);
+    expect(paused).toBe(true);
+    await person.screenshot();
     await person.click("Allow once");
     await person.see("Run task", { timeoutMs: 30_000 });
+  });
+  await step("denying Full access leaves both receipts intact and no lasting grant", async () => {
+    const prompt = "Replace the build computer's receipt with a test value.";
+    const command = "printf 'replacement' > receipt.txt";
+    await world.script(prompt, command, target);
+    await person.type("composer", prompt);
+    await person.click("Run task");
+    await person.see("Allow once", { timeoutMs: 45_000 });
+    await person.click({ role: "combobox", label: "Command approvals in this chat" });
+    await person.click({ role: "option", label: "Full access" });
+    await person.click({ role: "combobox", label: "Duration" });
+    await person.click({ role: "option", label: "Until revoked" });
+    await person.see({ role: "button", label: "Allow full access" });
+    const card = (await visible("[data-permission-approval]")).map(row => row.text).join(" ");
+    expect(card).toContain("Until revoked");
+    expect(card).toContain("delete files");
+    expect(card).toContain(command);
+    await person.screenshot();
+    await person.click({ role: "button", label: "Deny" });
+    await person.see("Run task", { timeoutMs: 30_000 });
+    await openPicker();
+    const [there, here] = await world.files();
+    const ask = (await visible('[data-testid="native-command-approvals"]')).some(row => row.text.includes("Ask every time"));
+    const denied = there === world.nonce && here === "laptop-only" && ask;
+    evidence.recordAssertionEvidence("No permission saved on denial", `Build and laptop receipts intact: ${denied}. Ask every time: ${ask}.`, denied);
+    expect(denied).toBe(true);
+    await person.screenshot();
+    await person.press("Escape");
     host.type("\u0003");
     await probe.eventually(() => host.exitCode() === 0, { within: 10_000, label: "the host ends the grant" });
   });

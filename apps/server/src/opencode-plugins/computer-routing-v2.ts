@@ -25,12 +25,13 @@ export const computerBindingSchema = z.object({
   revision: z.uuid().optional(), nativeGrantId: nativeChatGrantIdSchema.optional(), platform: nativeChatPlatformSchema.optional(),
 });
 type ComputerBinding = z.infer<typeof computerBindingSchema>;
-type Location = { sessionId: string; directory?: string };
+type Location = { sessionId: string; directory?: string; taskId?: string };
 export type ComputerRouting = {
   status(): Promise<ComputerStatus>;
   binding(location: Location): Promise<ComputerBinding | null>;
   select(location: Location, input: z.infer<typeof controlInput>, signal: AbortSignal): Promise<string>;
-  permissions(location: Location, name: string, input: unknown, signal: AbortSignal): Promise<ComputerPermissions | null>;
+  permissions(location: Location, name: string, input: unknown, signal: AbortSignal, afterPrompt?: string): Promise<ComputerPermissions | null>;
+  endTask?(taskId: string): Promise<void>;
   execute(location: Location, approval: ComputerPermissions, name: string, input: unknown, signal: AbortSignal): Promise<SandboxEngineResult>;
 };
 
@@ -62,13 +63,21 @@ export function computerInstruction(binding: ComputerBinding, mode: SandboxToolM
 }
 
 export function computerRouting(context: SandboxPluginContext, dependencies: ComputerRouting) {
+  const tasks = new Map<string, string>();
+  const prompted = new Set<string>();
+  function endTask(sessionID: string) {
+    const id = tasks.get(sessionID);
+    tasks.delete(sessionID);
+    if (id && prompted.delete(id)) void dependencies.endTask?.(id).catch(() => {});
+  }
   const root = async (sessionID: string): Promise<Location> => {
     const seen = new Set<string>();
     while (context.session.get && !seen.has(sessionID) && seen.size < 32) {
       seen.add(sessionID);
       const session = await context.session.get({ sessionID });
       if (!session) break;
-      if (!session.parentID) return { sessionId: sessionID, directory: session.location?.directory };
+      if (!session.parentID) return { sessionId: sessionID, directory: session.location?.directory,
+        ...(seen.size === 1 && tasks.has(sessionID) && { taskId: tasks.get(sessionID) }) };
       sessionID = session.parentID;
     }
     throw new Error("OpenWork couldn't check where this chat runs. Nothing ran on this computer.");
@@ -94,7 +103,7 @@ export function computerRouting(context: SandboxPluginContext, dependencies: Com
         const common = { sessionID: call.sessionID, agent: call.agent, source, save: [] };
         async function recheck() {
           const current = await root(call.sessionID);
-          if (closed || current.sessionId !== location.sessionId || current.directory !== location.directory || await status() !== "enabled") throw new Error(computerBindingChanged);
+          if (closed || current.sessionId !== location.sessionId || current.directory !== location.directory || current.taskId !== location.taskId || await status() !== "enabled") throw new Error(computerBindingChanged);
           call.signal.throwIfAborted();
         }
         if (input.change) {
@@ -116,6 +125,7 @@ export function computerRouting(context: SandboxPluginContext, dependencies: Com
         if (new Set(exclusive.map(job => job.computer)).size !== exclusive.length) throw new Error("Choose one command per computer for private shells or sandboxes.");
         const approvals = await Promise.allSettled(jobs.map(job => dependencies.permissions(location, "run_on", job, call.signal)));
         let previousDecision = Promise.resolve();
+        const earlierPrompt = new Map<string, string>();
         const execute = async (index: number) => {
           const job = jobs[index];
           const prepared = approvals[index];
@@ -138,20 +148,32 @@ export function computerRouting(context: SandboxPluginContext, dependencies: Com
           if (job.background) resources.push(job.timeout ? `Run in background for up to ${job.timeout / 1000} seconds` : "Run in background until completion or cancellation");
           else if (job.timeout) resources.push(`Timeout: ${job.timeout / 1000} seconds`);
           if (job.session) resources.push(`Private shell: ${job.session}`);
+          let ticket = approval;
           const decision = previousDecision.then(async () => {
             call.signal.throwIfAborted();
+            const prior = earlierPrompt.get(job.computer);
+            if (prior && approval.native && !approval.autoRevision) {
+              const current = await dependencies.permissions(location, "run_on", job, call.signal, prior);
+              if (!current?.native || current.bindingId !== approval.bindingId || current.label !== approval.label) throw new Error(computerBindingChanged);
+              ticket = current;
+            }
+            if (ticket.nativePrompt) {
+              earlierPrompt.set(job.computer, ticket.nativePrompt.id);
+              if (location.taskId) prompted.add(location.taskId);
+            }
             if (file && approval.native) await permission.assert({ ...common, action: job.editFile ? "edit" : "read", resources: [file], metadata: { computer: approval.label } });
             if (job.searchFile && approval.native) await permission.assert({ ...common, action: "grep", resources: [job.searchFile.text], metadata: { computer: approval.label } });
             await permission.assert({
               ...common, action: request.action, resources,
               metadata: { computer: approval.label, command, cwd: job.workdir, oneOff: true, nativeShell: approval.native,
-                ...(!approval.native || !approval.autoRevision ? { openworkConfirmRemoteCommand: true } : {}) },
+                ...(ticket.nativePrompt && location.sessionId === call.sessionID && { nativePrompt: ticket.nativePrompt }),
+                ...(!ticket.native || !ticket.autoRevision ? { openworkConfirmRemoteCommand: true } : {}) },
             });
           });
           previousDecision = decision.catch(() => {});
           await decision;
           await recheck();
-          const result = await dependencies.execute(location, approval, "run_on", job, call.signal);
+          const result = await dependencies.execute(location, ticket, "run_on", job, call.signal);
           const output = result.content.map(c => c.text).join("\n");
           const exit = result.metadata?.exitCode;
           const status = typeof exit === "number" && (!approval.native || (exit === 0 && !result.metadata?.truncated))
@@ -182,8 +204,20 @@ export function computerRouting(context: SandboxPluginContext, dependencies: Com
   let permissionHook: ReturnType<typeof installPermissionHook>;
   let closed = false;
   return {
-    control, routes, bindingFor, assertNotNative, status,
-    async close() { closed = true; await (await permissionHook)?.dispose(); },
+    control, routes, bindingFor, assertNotNative, status, endTask,
+    beginTask(sessionID: string) {
+      endTask(sessionID);
+      tasks.set(sessionID, crypto.randomUUID());
+      if (tasks.size > 512) {
+        const oldest = tasks.keys().next();
+        if (!oldest.done) endTask(oldest.value);
+      }
+    },
+    async close() {
+      closed = true;
+      for (const id of tasks.keys()) endTask(id);
+      await (await permissionHook)?.dispose();
+    },
     async execute(id: string, value: unknown, call: SandboxToolCall, offeredStatus: ComputerStatus, readMode: () => Promise<SandboxToolMode>, catalogMode: SandboxToolMode = "off") {
       if (!routes(id) && !nativeBlocksTool(id)) return null;
       if (closed) throw new Error(computerApprovalUnavailable);
@@ -223,6 +257,7 @@ export function computerRouting(context: SandboxPluginContext, dependencies: Com
         }
       } else if (approval.native) throw new Error(computerBindingChanged);
       const nativeInput = native?.input;
+      if (approval.nativePrompt && location.taskId) prompted.add(location.taskId);
       const permission = context.permission;
       if (!permission?.assert || !call.messageID || !call.id) throw new Error(computerApprovalUnavailable);
       for (const { action, resources, save, confirm } of approval.requests) {
@@ -236,6 +271,7 @@ export function computerRouting(context: SandboxPluginContext, dependencies: Com
           action, resources, save,
           metadata: {
             computer: approval.label, ...(confirm && !(native && approval.autoRevision) ? { openworkConfirmRemoteCommand: true } : {}),
+            ...(native && approval.nativePrompt && location.sessionId === call.sessionID && { nativePrompt: approval.nativePrompt }),
             ...(nativeInput ? { nativeShell: true, command: nativeInput.command, ...(nativeInput.workdir !== undefined ? { cwd: nativeInput.workdir } : {}) } : {}),
           },
         });
@@ -243,6 +279,8 @@ export function computerRouting(context: SandboxPluginContext, dependencies: Com
       call.signal.throwIfAborted();
       if (native) await assertNativeAvailable();
       const currentLocation = await root(call.sessionID);
+      if (native && (currentLocation.taskId !== location.taskId || currentLocation.sessionId !== location.sessionId
+        || currentLocation.directory !== location.directory)) throw new Error(computerBindingChanged);
       if (closed) throw new Error(computerApprovalUnavailable);
       call.signal.throwIfAborted();
       return dependencies.execute(currentLocation, approval, id, value, call.signal);

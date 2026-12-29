@@ -30,6 +30,20 @@ export const nativeAccessSchema = z.strictObject({
   version: z.string().min(1).max(128),
 })
 export type NativeAccess = z.infer<typeof nativeAccessSchema>
+export const nativePromptSchema = z.strictObject({
+  id: z.uuid(),
+  scope: z.string().length(64),
+  computerId: z.string().startsWith("native:").max(256),
+  version: nativeAccessSchema.shape.version,
+  task: z.boolean(),
+})
+export const nativeDecisionSchema = z.strictObject({
+  requestId: z.string().min(1).max(256).regex(/^[A-Za-z0-9_-]+$/),
+  prompt: nativePromptSchema,
+  mode: nativeApprovalSchema.exclude(["ask"]),
+  duration: z.union([nativeAccessSchema.shape.duration, z.literal("task")]),
+})
+export type NativeDecision = z.infer<typeof nativeDecisionSchema>
 
 /** One row of the list a person picks a computer from, whatever kind of computer it is. */
 export const pickerComputerSchema = z.object({
@@ -38,6 +52,7 @@ export const pickerComputerSchema = z.object({
   kind: z.enum(PICKER_COMPUTER_KINDS),
   native: z.literal(true).optional(),
   accessMode: nativeApprovalSchema.optional(),
+  taskMode: nativeApprovalSchema.optional(),
   accessVersion: z.string().optional(),
   accessPersistent: z.boolean().optional(),
   accessExpires: z.number().optional(),

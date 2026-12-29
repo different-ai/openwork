@@ -59,12 +59,13 @@ export async function nativeComputerChat(seed: Seed, { place }: { place: Place }
       share: () => terminals.shareForChat(laptop),
       shared: terminals.codeShown,
       files: () => Promise.all([output(terminals.hostHome), output(workspacePath)]),
-      async script(promptMarker: string, command: string, computer?: string) {
+      async script(promptMarker: string, command: string, computer?: string, next?: string) {
         const response = await fetch(`${mock.url}/admin/agent-workloads`, {
           method: "POST", headers: { "content-type": "application/json" },
           body: JSON.stringify({ workloads: [{ promptMarker, latestUserTurn: true,
             finalReply: "No result.", finalReplyFrom: "last-tool-text",
-            steps: [computer ? { tool: "runs_on", arguments: { jobs: [{ computer, command }] } } : { tool: "shell", arguments: { command } }],
+            steps: [command, ...(next ? [next] : [])].map(command => computer
+              ? { tool: "runs_on", arguments: { jobs: [{ computer, command }] } } : { tool: "shell", arguments: { command } }),
           }] }),
         });
         if (!response.ok) throw new Error(`Could not prepare the shell turn: HTTP ${response.status}`);
@@ -72,7 +73,8 @@ export async function nativeComputerChat(seed: Seed, { place }: { place: Place }
       async result(command: string, computer?: string) {
         const { data } = await chat.snapshot(sessionId);
         return data?.messages.flatMap(message => message.parts).findLast(part =>
-          (computer ? part.tool === "runs_on" && JSON.stringify(part.input.jobs)?.includes(computer)
+          (computer ? part.tool === "runs_on" && Array.isArray(part.input.jobs) && part.input.jobs.some((job: unknown) =>
+            job && typeof job === "object" && "computer" in job && job.computer === computer && "command" in job && job.command === command)
             : part.tool === "shell" && part.input.command === command) && ["completed", "error"].includes(part.status));
       },
       async [Symbol.asyncDispose]() { await resources.disposeAsync(); },

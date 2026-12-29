@@ -1,4 +1,6 @@
-import { sessionComputerSelectRequestSchema, type SessionComputerState } from "@openwork/types/computer-picker";
+import { nativeDecisionSchema, nativePromptSchema, sessionComputerSelectRequestSchema, type SessionComputerState } from "@openwork/types/computer-picker";
+import { z } from "zod";
+import { answerNativePrompt } from "../computers/native-decisions.js";
 import { defaultComputerPicker } from "../computers/picker.js";
 import type { EngineV2Preview } from "../engine-v2-preview.js";
 import { ApiError } from "../errors.js";
@@ -11,6 +13,11 @@ const privateJson = (value: unknown) => Response.json(value, { headers: { "Cache
 const sessionNotFound = () => new ApiError(404, "session_not_found", "Session not found");
 const sessionUnavailable = () => new ApiError(503, "session_unavailable", "OpenWork couldn't check where this chat runs. Try again in a moment.");
 const nativeId = /^ses_[A-Za-z0-9_-]+$/;
+const promptChanged = () => new ApiError(409, "approval_changed", "This request or computer changed. Check the computer and ask again.");
+const pendingNative = z.object({
+  id: z.string(), sessionID: z.string(), action: z.literal("shell"),
+  metadata: z.object({ nativeShell: z.literal(true), openworkConfirmRemoteCommand: z.literal(true), computer: z.string(), nativePrompt: nativePromptSchema }),
+});
 
 type RouteDependencies = {
   engineV2Preview: Pick<EngineV2Preview, "connection"> & { status(): { chatRouting?: boolean } };
@@ -24,12 +31,16 @@ async function resolveSessionTarget(config: ServerConfig, preview: RouteDependen
   const connection = preview.connection();
   if (!connection) throw sessionUnavailable();
   const authorization = `Basic ${Buffer.from(`${connection.username}:${connection.password}`).toString("base64")}`;
-  const readNative = async (path: string): Promise<unknown> => {
+  const requestNative = (path: string, body?: string) => {
     const url = new URL(path, connection.url);
     url.searchParams.set("location[directory]", workspace.path);
-    const response = await loopbackFetch(url, {
-      headers: { authorization }, redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+    return loopbackFetch(url, {
+      method: body ? "POST" : "GET", body, headers: { authorization, ...(body && { "Content-Type": "application/json" }) },
+      redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
     }).catch(() => { throw sessionUnavailable(); });
+  };
+  const readNative = async (path: string): Promise<unknown> => {
+    const response = await requestNative(path);
     if (response.status === 404) throw sessionNotFound();
     if (!response.ok) throw sessionUnavailable();
     return response.json().catch(() => { throw sessionUnavailable(); });
@@ -49,7 +60,7 @@ async function resolveSessionTarget(config: ServerConfig, preview: RouteDependen
       const expectedHome = await homes.canonical(workspace.path);
       const sessionHome = rootId === sessionId ? home : await homes.stored(sessionId);
       if (home !== expectedHome || (sessionHome !== null && sessionHome !== expectedHome)) throw sessionNotFound();
-      return { directory: directory ?? workspace.path, rootId };
+      return { directory: directory ?? workspace.path, rootId, readNative, requestNative };
     }
     if (typeof session.parentID !== "string" || !nativeId.test(session.parentID)) throw sessionUnavailable();
     rootId = session.parentID;
@@ -85,5 +96,37 @@ export function registerSessionComputerRoutes(
     const target = await resolveSessionTarget(config, engineV2Preview, workspace, ctx.params.sessionId, ctx.request.signal);
     if (parsed.data.access) return privateJson(await picker.select(target.directory, target.rootId, parsed.data.computerId, parsed.data.access));
     return privateJson(await picker.select(target.directory, target.rootId, parsed.data.computerId));
+  });
+
+  addRoute(routes, "POST", "/workspace/:id/session/:sessionId/computer/approval", "client", async ctx => {
+    ensureWritable(config);
+    requireClientScope(ctx, "owner");
+    const workspace = await resolveWorkspaceWithoutBootstrap(config, ctx.params.id);
+    const parsed = nativeDecisionSchema.safeParse(await ctx.request.json().catch(() => null));
+    if (!parsed.success) throw new ApiError(400, "invalid_payload", "Choose a valid command approval.");
+    const { requestId, prompt, duration } = parsed.data;
+    const target = await resolveSessionTarget(config, engineV2Preview, workspace, ctx.params.sessionId, ctx.request.signal);
+    if (target.rootId !== ctx.params.sessionId || (duration === "task" && !prompt.task)) throw promptChanged();
+    const path = `/api/session/${target.rootId}/permission`;
+    const [state, pending] = await Promise.all([picker.state(target.directory, target.rootId), target.readNative(path)]);
+    const computer = state.computers.find(c => c.native && c.id === prompt.computerId);
+    if (!computer?.selectable || computer.requiresReselection || state.lockedReason || state.status !== "enabled"
+      || computer.accessVersion !== prompt.version || computer.accessMode !== "ask") throw promptChanged();
+    const list = z.object({ data: z.array(z.unknown()) }).safeParse(pending);
+    const item = list.success && list.data.data.some(value => {
+      const row = pendingNative.safeParse(value);
+      if (!row.success || row.data.id !== requestId || row.data.sessionID !== target.rootId) return false;
+      const { computer: label, nativePrompt: actual } = row.data.metadata;
+      return (label === computer.name || label === `${computer.name} (…${computer.id.slice(-6)})`)
+        && actual.id === prompt.id && actual.scope === prompt.scope && actual.computerId === prompt.computerId
+        && actual.version === prompt.version && actual.task === prompt.task;
+    });
+    if (!item) throw promptChanged();
+    const accepted = await answerNativePrompt(parsed.data, async () => {
+      const reply = await target.requestNative(`${path}/${encodeURIComponent(requestId)}/reply`, JSON.stringify({ decision: "once" }));
+      return reply.status === 204;
+    });
+    if (!accepted) throw promptChanged();
+    return privateJson({ accepted });
   });
 }

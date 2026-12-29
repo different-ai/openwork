@@ -10,12 +10,15 @@ import { createComputerService } from "./computers/service.js";
 import { computersSandboxConflict } from "./computers/tool-names.js";
 import { computerApprovalUnavailable } from "./computers/messages.js";
 import { computerRunQuery } from "./computers/native-chat.js";
+import { endNativeTask } from "./computers/native-access.js";
+import { waitForNativeDecision } from "./computers/native-decisions.js";
 
 const requestSchema = z.object({
-  operation: z.enum(["status", "prompt", "execute", "host", "office-review-enabled", "computers-status", "computer-binding", "computer-select", "computer-permissions", "computer-execute"]), directory: z.string().min(1).max(4096),
+  operation: z.enum(["status", "prompt", "execute", "host", "office-review-enabled", "computers-status", "computer-binding", "computer-select", "computer-permissions", "computer-execute", "computer-task-ended"]), directory: z.string().min(1).max(4096),
   name: z.string().min(1).max(80).optional(), input: z.unknown().optional(), bindingId: z.string().min(1).max(256).optional(),
   sessionId: z.string().min(1).max(256).optional(), callId: z.string().min(1).max(256).optional(),
   autoRevision: z.uuid().optional(), accessVersion: z.string().max(128).optional(),
+  taskId: z.uuid().optional(), promptId: z.uuid().optional(),
 }).strict();
 
 export async function createSandboxToolsBridge(
@@ -53,6 +56,10 @@ export async function createSandboxToolsBridge(
         return Response.json({ allowed: true });
       }
       if (call.operation === "computers-status") return Response.json(await computers.status());
+      if (call.operation === "computer-task-ended" && call.taskId) {
+        endNativeTask(call.taskId);
+        return Response.json({ accepted: true });
+      }
       if (call.operation === "computer-binding" || call.operation === "computer-select" || call.operation === "computer-permissions" || call.operation === "computer-execute") {
         if (!call.sessionId) return new Response(null, { status: 400 });
         if (call.operation === "computer-select") {
@@ -65,9 +72,10 @@ export async function createSandboxToolsBridge(
         if (call.operation === "computer-binding") return Response.json({ binding: await computers.binding(call.directory, call.sessionId) });
         if (!call.name) return new Response(null, { status: 400 });
         if (call.operation === "computer-permissions") {
+          if (call.promptId) await waitForNativeDecision(call.promptId);
           if (call.name !== "run_on" && call.name !== "change_computer" && !await computers.binding(call.directory, call.sessionId)) return Response.json({ approval: null });
           if ((await runtime.status(call.directory)).mode !== "off") throw new Error(computersSandboxConflict);
-          return Response.json({ approval: await computers.routePermissions(call.directory, call.sessionId, call.name, call.input) }, { headers: { "Cache-Control": "no-store" } });
+          return Response.json({ approval: await computers.routePermissions(call.directory, call.sessionId, call.name, call.input, call.taskId) }, { headers: { "Cache-Control": "no-store" } });
         }
         if (!call.bindingId) throw new Error(computerApprovalUnavailable);
         if ((await runtime.status(call.directory)).mode !== "off") throw new Error(computersSandboxConflict);

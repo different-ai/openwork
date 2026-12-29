@@ -193,6 +193,7 @@ export function ComputerPicker(props: ComputerPickerProps) {
   const [nativeChoice, setNativeChoice] = useState<ComputerPickerRow | null>(null);
   const [accessChoice, setAccessChoice] = useState<PickerComputer | null>(null);
   const configurable = props.computers.filter(c => c.native && c.accessVersion && c.selectable)
+    .map(c => c.taskMode && props.lockedCode === "busy" ? { ...c, accessMode: c.taskMode } : c)
     .sort((a, b) => a.name.localeCompare(b.name));
   const elevated = configurable.filter(c => c.accessMode && c.accessMode !== "ask");
   const full = elevated.filter(c => c.accessMode === "full");
@@ -365,7 +366,8 @@ export function ComputerPicker(props: ComputerPickerProps) {
             {configurable.map(c => <DropdownMenuItem key={c.id} className={actionClass} data-testid="native-command-approvals"
               disabled={pending} onClick={() => setAccessChoice(c)}>
               <span className="truncate">{accessName(c)}</span>
-              <span className="ms-auto shrink-0 text-xs text-gray-11">{approvalName(c.accessMode ?? "ask")}</span>
+              <span className="ms-auto shrink-0 text-xs text-gray-11">{c.taskMode && lockedCode === "busy"
+                ? t("composer.native_task_mode", { mode: approvalName(c.taskMode) }) : approvalName(c.accessMode ?? "ask")}</span>
               <ChevronRight className="size-4" aria-hidden="true" />
             </DropdownMenuItem>)}
           </DropdownMenuGroup> : null}

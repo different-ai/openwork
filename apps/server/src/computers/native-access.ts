@@ -3,11 +3,14 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { openworkConfigDir } from "@openwork/paths";
 import { nativeApprovalSchema } from "@openwork/types/computer-picker";
-import type { NativeAccess, NativeApproval } from "@openwork/types/computer-picker";
+import type { NativeAccess, NativeApproval, NativeDecision } from "@openwork/types/computer-picker";
 import { nativeChatApprovalId, type NativeRunInput } from "./native-chat.js";
 
-type Rule = { persistent?: boolean; mode: NativeApproval; expires: number; revision: string; repeated: Set<string> };
+type Rule = { persistent?: boolean; taskId?: string; mode: NativeApproval; expires: number; revision: string; repeated: Set<string> };
 const rules = new Map<string, Rule>();
+export function endNativeTask(taskId: string) {
+  for (const [key, rule] of rules) if (rule.taskId === taskId) rules.delete(key);
+}
 const digest = (values: string[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
 
 function isBasicCheck(platform: string | undefined, input: NativeRunInput) {
@@ -53,10 +56,12 @@ export function nativeAccess(directory: string, rootId: string, id: string, gran
     }
     return reset("ask", Infinity);
   };
-  const describe = () => {
+  const effective = (rule: Rule, taskId?: string) => rule.taskId && rule.taskId !== taskId ? "ask" : rule.mode;
+  const describe = (taskId?: string) => {
     const rule = current();
     return {
-      accessMode: rule.mode,
+      accessMode: effective(rule, taskId),
+      ...(rule.taskId && { taskMode: rule.mode }),
       ...(rule.persistent && { accessPersistent: true }),
       accessVersion: digest([key, rule.revision]),
       ...(Number.isFinite(rule.expires) ? { accessExpires: rule.expires } : {}),
@@ -64,6 +69,14 @@ export function nativeAccess(directory: string, rootId: string, id: string, gran
   };
   return {
     describe,
+    applyDecision({ mode, duration, prompt }: NativeDecision, taskId?: string) {
+      const state = describe(taskId);
+      if (state.accessMode !== "ask" || prompt.computerId !== id || state.accessVersion !== prompt.version) return false;
+      if (duration !== "task") return this.set({ mode, duration, version: prompt.version });
+      if (!taskId || !prompt.task) return false;
+      reset(mode, Infinity).taskId = taskId;
+      return true;
+    },
     set({ mode, duration, version }: NativeAccess) {
       if (describe().accessVersion !== version) return false;
       if (duration === "persistent" && mode !== "ask") {
@@ -79,16 +92,16 @@ export function nativeAccess(directory: string, rootId: string, id: string, gran
       reset(mode, mode === "ask" || duration === "chat" ? Infinity : Date.now() + (duration === "hour" ? 60 : 15) * 60_000);
       return true;
     },
-    auto(platform: string | undefined, input: NativeRunInput) {
+    auto(platform: string | undefined, input: NativeRunInput, taskId?: string) {
       const rule = current();
-      if (rule.mode === "ask") return undefined;
+      if (effective(rule, taskId) === "ask") return undefined;
       if (rule.mode === "full" || isBasicCheck(platform, input)
         || (rule.mode === "auto" && (lowRisk(platform, input) || rule.repeated.has(nativeChatApprovalId(key, input))))) return rule.revision;
       return undefined;
     },
-    remember(input: NativeRunInput, version: string) {
+    remember(input: NativeRunInput, version: string, taskId?: string) {
       const rule = current();
-      if (rule.mode === "auto" && describe().accessVersion === version) {
+      if (effective(rule, taskId) === "auto" && describe().accessVersion === version) {
         rule.repeated.add(nativeChatApprovalId(key, input));
       }
     },

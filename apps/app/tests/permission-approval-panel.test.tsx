@@ -42,6 +42,23 @@ describe("truthful upload approval choices", () => {
 });
 
 describe("computer-routed approvals", () => {
+  test("only native prompts from this chat offer scoped access, always starting with one command", () => {
+    const nativePrompt = { id: crypto.randomUUID(), scope: "a".repeat(64), version: "current", computerId: "native:build", task: true };
+    const metadata = { computer: "Build box", nativeShell: true, openworkConfirmRemoteCommand: true, command: "pwd", nativePrompt };
+    const request = { ...permission([], "shell"), metadata, patterns: ["pwd"] };
+    const props = { permission: request, respondPermission() {}, async approveNative() {} };
+    const html = renderToStaticMarkup(<PermissionApprovalPanel {...props} />);
+    expect(html).toContain("Just this command");
+    expect(html).toContain("Allow once");
+    expect(html).not.toContain("Allow full access");
+    for (const other of [
+      <PermissionApprovalPanel {...props} permissionScope="once" />,
+      <PermissionApprovalPanel {...props} sourceTitle="Another chat" />,
+      <PermissionApprovalPanel {...props} permission={{ ...request, metadata: { ...metadata, nativeShell: false } }} />,
+      <PermissionApprovalPanel {...props} permission={{ ...request, patterns: ["different"] }} />,
+    ]) expect(renderToStaticMarkup(other)).not.toContain("Just this command");
+  });
+
   test("a one-off native command names its target and makes the unchanged default clear", () => {
     const request = { ...permission([], "shell"), metadata: { computer: "Workshop", nativeShell: true, oneOff: true }, patterns: ["pwd"] };
     const html = renderToStaticMarkup(<PermissionApprovalPanel permission={request} respondPermission={() => {}} />);

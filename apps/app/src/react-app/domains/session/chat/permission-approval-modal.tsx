@@ -3,6 +3,8 @@ import { ChevronRight, Lock, RefreshCcw, ShieldAlert, ShieldCheck } from "lucide
 import { Fragment, useId, useMemo } from "react";
 import type { RemoteSessionPending } from "@openwork/types/automations";
 import { computerToolCallSchema, type ComputerToolCall } from "@openwork/types/den/computers";
+import { nativePromptSchema, type NativeDecision } from "@openwork/types/computer-picker";
+import { NativeCommandApproval } from "./native-command-approval";
 
 import { ComposerApprovalActions, ComposerApprovalHeader, ComposerApprovalPanel } from "@/react-app/design-system/composer-approval-panel";
 import { Button } from "@/components/ui/button";
@@ -35,6 +37,7 @@ type PermissionApprovalModalProps = {
   permission: PendingPermission;
   sourceTitle?: string;
   permissionScope?: "once";
+  approveNative?: (decision: NativeDecision) => Promise<void>;
   respondPermission?: (requestID: string, reply: "once" | "always" | "reject", remember?: "always") => void;
   safeStringify?: (value: unknown) => string;
 } | {
@@ -372,6 +375,15 @@ export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
     if (remote) remote.onDecision(decision);
     else if (local) local.respondPermission?.(local.permission.id, decision);
   };
+  if (!onceOnly && local?.approveNative && permission?.protocol === "v2" && !permission.evaluation
+      && permission.permission === "shell" && metadata.nativeShell === true && metadata.openworkConfirmRemoteCommand === true
+      && typeof metadata.computer === "string" && metadata.computer.trim() && title && presentation && !fileSend
+      && !local.sourceTitle && permission.patterns.length && permission.patterns[0] === metadata.command) {
+    const prompt = nativePromptSchema.safeParse(metadata.nativePrompt);
+    if (prompt.success) return <NativeCommandApproval key={permission.id} requestId={permission.id} prompt={prompt.data}
+      title={title} message={presentation.message} scope={permission.patterns.join("\n")} disabled={disabled}
+      approve={local.approveNative} respond={respond} />;
+  }
 
   return (
     <ComposerApprovalPanel data-permission-approval="" role={onceOnly ? "group" : undefined} aria-labelledby={onceOnly ? titleId : undefined}>

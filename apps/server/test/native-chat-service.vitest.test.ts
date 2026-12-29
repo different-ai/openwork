@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { THIS_COMPUTER_ID } from "@openwork/types/computer-picker";
+import { THIS_COMPUTER_ID, nativePromptSchema } from "@openwork/types/computer-picker";
 import { listedComputerSchema } from "@openwork/types/den/computers";
 import { computerBindingChanged } from "../src/computers/messages.js";
 import { nativeShellReadOnly, nativeShellUnavailable, type NativeRunInput } from "../src/computers/native-chat.js";
@@ -12,6 +12,7 @@ import { computerRouting } from "../src/opencode-plugins/computer-routing-v2.js"
 import type { SandboxPluginContext, SandboxToolMode } from "../src/opencode-plugins/openwork-sandbox-v2.js";
 import { computersFixture } from "./fixtures/computers.js";
 import { nativeAccess } from "../src/computers/native-access.js";
+import { answerNativePrompt, waitForNativeDecision } from "../src/computers/native-decisions.js";
 
 const target = { id: `rdv_${"1".repeat(26)}`, grantId: "b77dce68-57dd-4557-9001-8600f529619a", label: "Build laptop", platform: "darwin" };
 const replacementGrant = "b77dce68-57dd-4557-9001-8600f529619b";
@@ -64,11 +65,14 @@ function fixture(readOnly = false) {
     async status() { return (await service.status()).status; },
     binding,
     select: (_location, input) => service.select(directory, sessionId, input.computer),
-    async permissions(_location, name, input) {
-      const approval = await service.routePermissions(directory, sessionId, name, input);
+    async permissions(location, name, input, _signal, prior) {
+      if (prior) await waitForNativeDecision(prior);
+      const approval = await service.routePermissions(directory, sessionId, name, input, location.taskId);
       return approval && computerPermissionsSchema.parse(approval);
     },
-    execute: (_location, approval, name, input, callSignal) => service.execute(directory, sessionId, approval.bindingId, name, input, callSignal, approval),
+    execute: (location, approval, name, input, callSignal) => service.execute(directory, sessionId, approval.bindingId, name, input, callSignal, {
+      ...approval, promptId: approval.nativePrompt?.id, taskId: location.taskId,
+    }),
   });
   const call = { sessionID: sessionId, signal, id: "shell-call", messageID: "shell-message" };
   const routeShell = () => routing.execute("shell", shell, call, "enabled", readMode);
@@ -81,7 +85,7 @@ function fixture(readOnly = false) {
   };
   const jobs = (jobs: unknown[]) => routing.control("off").execute({ jobs }, call);
   const change = (computer: string, renameTo?: string) => routing.control("off").execute({ change: { computer, renameTo } }, call);
-  return { den, service, binding, select, selectedBinding, execute, assert, routeShell, runsOn, jobs, signal, config, allowNativeShell, readMode, expectNoFallback, change, applyRename, executor };
+  return { den, service, routing, binding, select, selectedBinding, execute, assert, routeShell, runsOn, jobs, signal, config, allowNativeShell, readMode, expectNoFallback, change, applyRename, executor };
 }
 
 test("switch and rename always request consent and reject a replaced grant or a changed device name", async () => {
@@ -150,6 +154,105 @@ test("a grant replacement between the prompt and dispatch cannot receive the old
   f.assert.mockImplementation(async () => { f.den.nativeTargets.mockResolvedValue([{ ...target, grantId: replacementGrant }]); });
   const result = await f.jobs([{ computer: nativeId, command: "pwd" }]);
   expect(JSON.stringify(result)).toContain(computerBindingChanged);
+  expect(f.den.runNative).not.toHaveBeenCalled();
+});
+
+test("inline Auto waits for acceptance, remembers this command for one task and expires at the next prompt", async () => {
+  const f = fixture();
+  f.den.runNative.mockResolvedValue({ output: "ok", exitCode: 0, truncated: false });
+  const job = { computer: nativeId, command: "make check" };
+  const prepare = (taskId?: string) => f.service.routePermissions(directory, sessionId, "run_on", job, taskId);
+  const approval = await prepare("first");
+  if (!approval?.nativePrompt) throw new Error("Expected a scoped prompt");
+  const prompt = approval.nativePrompt;
+  const decision = { requestId: "per_check", mode: "auto" as const, duration: "task" as const, prompt };
+  const reply = Promise.withResolvers<boolean>();
+  const accepted = answerNativePrompt(decision, () => reply.promise);
+  expect(await answerNativePrompt(decision, async () => true)).toBe(false);
+  const run = f.service.execute(directory, sessionId, approval.bindingId, "run_on", job, f.signal, {
+    promptId: prompt.id, taskId: "first", accessVersion: prompt.version,
+  });
+  expect((await prepare("first"))?.autoRevision).toBeUndefined();
+  expect(f.den.runNative).not.toHaveBeenCalled();
+  reply.resolve(true);
+  expect(await accepted).toBe(true);
+  await run;
+  expect(f.den.runNative).toHaveBeenCalledOnce();
+  const repeat = await prepare("first");
+  expect(repeat?.autoRevision).toBeTruthy();
+  expect((await prepare("next"))?.autoRevision).toBeUndefined();
+  expect((await prepare())?.autoRevision).toBeUndefined();
+  if (!repeat) throw new Error("Expected the approved repeat");
+  await expect(f.service.execute(directory, sessionId, repeat.bindingId, "run_on", job, f.signal, {
+    ...repeat, taskId: "next",
+  })).rejects.toThrow(computerBindingChanged);
+  const access = nativeAccess(directory, sessionId, nativeId, target.grantId);
+  access.set({ mode: "ask", duration: "chat", version: access.describe().accessVersion });
+  expect((await prepare("first"))?.autoRevision).toBeUndefined();
+  expect(await f.binding()).toBeNull();
+});
+
+test("same-host jobs pick up an inline decision without waiting for the first command to finish", async () => {
+  const f = fixture();
+  f.routing.beginTask(sessionId);
+  let accepted: Promise<boolean> | undefined;
+  f.assert.mockImplementationOnce(async ({ metadata }) => {
+    const prompt = nativePromptSchema.parse(metadata.nativePrompt);
+    accepted = answerNativePrompt({ prompt, requestId: "per_first", mode: "reads", duration: "task" }, async () => true);
+  });
+  const release = Promise.withResolvers<void>();
+  f.den.runNative.mockImplementation(async (_device, _grant, input) => {
+    if (input.command === "make check") await release.promise;
+    else release.resolve();
+    return nativeResult;
+  });
+  await f.jobs(["make check", "pwd"].map(command => ({ computer: nativeId, command })));
+  expect(await accepted).toBe(true);
+  expect(f.assert.mock.calls.map(([request]) => request.metadata.openworkConfirmRemoteCommand)).toEqual([true, undefined]);
+  expect(f.den.runNative).toHaveBeenCalledTimes(2);
+  f.routing.beginTask(sessionId);
+  await f.jobs([{ computer: nativeId, command: "pwd" }]);
+  expect(f.assert.mock.calls.at(-1)?.[0].metadata.openworkConfirmRemoteCommand).toBe(true);
+});
+
+test("a pending decision cannot attach to a different command or task on the same device", async () => {
+  const f = fixture();
+  await f.select();
+  for (const swap of ["command", "task"]) {
+    const input = swap === "command" ? { command: "another" } : shell;
+    const first = await f.service.routePermissions(directory, sessionId, "shell", shell, "first");
+    const other = await f.service.routePermissions(directory, sessionId, "shell", input, "first");
+    if (!first?.nativePrompt || !other) throw new Error("Expected two requests");
+    const prompt = first.nativePrompt;
+    const outcome = answerNativePrompt({ requestId: "per_original", prompt, mode: "full", duration: "chat" }, async () => true);
+    await expect(f.service.execute(directory, sessionId, other.bindingId, "shell", input, f.signal, {
+      taskId: swap === "task" ? "another" : "first", promptId: prompt.id, accessVersion: prompt.version,
+    })).rejects.toThrow(computerBindingChanged);
+    expect(await outcome).toBe(false);
+  }
+  expect(f.den.runNative).not.toHaveBeenCalled();
+});
+
+test("a failed reply, a replaced grant and a policy change cannot leave Full access behind", async () => {
+  const f = fixture();
+  await f.select();
+  const access = nativeAccess(directory, sessionId, nativeId, target.grantId);
+  for (const failure of ["reply", "sharing", "policy"]) {
+    const approval = await f.service.routePermissions(directory, sessionId, "shell", shell);
+    if (!approval?.nativePrompt) throw new Error("Expected a native prompt");
+    const prompt = approval.nativePrompt;
+    const result = Promise.withResolvers<boolean>();
+    const answered = answerNativePrompt({ requestId: "per_test", prompt, mode: "full", duration: "chat" }, () => result.promise);
+    if (failure === "sharing") f.den.nativeTargets.mockResolvedValueOnce([{ ...target, grantId: replacementGrant }]);
+    if (failure === "policy") f.allowNativeShell.mockResolvedValueOnce(false);
+    const dispatched = f.service.execute(directory, sessionId, approval.bindingId, "shell", shell, f.signal, {
+      promptId: prompt.id, accessVersion: prompt.version,
+    });
+    result.resolve(failure !== "reply");
+    expect(await answered).toBe(false);
+    await expect(dispatched).rejects.toThrow();
+    expect(access.describe().accessMode).toBe("ask");
+  }
   expect(f.den.runNative).not.toHaveBeenCalled();
 });
 
