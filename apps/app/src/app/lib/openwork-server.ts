@@ -487,6 +487,13 @@ export type OpenworkSandboxStatusResponse = {
   error: { code: SandboxFailureCode; message: string; action: string | null; retryable: boolean } | null;
 };
 
+export type OpenworkSandboxSupportResponse = {
+  state: "ready" | "unchecked" | "turn_on" | "turning_on" | "restart" | "unavailable";
+  message: string | null;
+  action: string | null;
+  canTurnOn: boolean;
+};
+
 export type OpenworkPermissionAction = "allow" | "ask" | "deny";
 export type OpenworkPermissionSource = "engine" | "global" | "openwork" | "workspace";
 export type OpenworkEffectivePermissionKey =
@@ -1662,6 +1669,7 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
     diagnostics: AGENT_CONTEXT_DIAGNOSTICS_REQUEST_TIMEOUT_MS,
     config: 10_000,
     permissionsRead: 8_000,
+    sandboxSupport: 30_000,
     cloudMcpHealth: 12_000,
     cloudMcpProbeHealth: 30_000,
     cloudMcpReconcile: 60_000,
@@ -1998,6 +2006,10 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         `/workspace/${encodeURIComponent(workspaceId)}/sandbox-status/prepare`,
         { token, hostToken, method: "POST", timeoutMs: timeouts.config },
       ),
+    getSandboxSupport: () =>
+      requestJson<OpenworkSandboxSupportResponse>(baseUrl, "/sandbox-support", { token, hostToken, timeoutMs: timeouts.sandboxSupport }),
+    turnOnSandboxSupport: () =>
+      requestJson<OpenworkSandboxSupportResponse>(baseUrl, "/sandbox-support/turn-on", { token, hostToken, method: "POST", timeoutMs: timeouts.sandboxSupport }),
     getRuntimeDisabledProviders: (workspaceId: string) =>
       requestJson<OpenworkRuntimeDisabledProvidersResult>(
         baseUrl,

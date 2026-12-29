@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { OpenworkSandboxSettingsResponse, OpenworkSandboxStatusResponse } from "@/app/lib/openwork-server";
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { OpenworkServerError, type OpenworkServerClient } from "@/app/lib/openwork-server";
 
@@ -74,4 +74,35 @@ export function useSandboxStatus(connection: SandboxConnection, observe: boolean
     refetchInterval: ({ state }) => state.status === "error" ? false : sandboxStatusPollInterval(state.data, settledMs),
   });
   return { status, queryKey };
+}
+
+export function sandboxSupportQueryKey(client: OpenworkServerClient | null) {
+  return ["openwork-server", client?.baseUrl, "sandbox-support"];
+}
+
+export function useSandboxSupport(client: OpenworkServerClient | null) {
+  const queryClient = useQueryClient();
+  const queryKey = sandboxSupportQueryKey(client);
+  const support = useQuery({
+    queryKey,
+    queryFn: async () => {
+      if (!client) return null;
+      try {
+        return await client.getSandboxSupport();
+      } catch (error) {
+        if (error instanceof OpenworkServerError && error.status === 404) return null;
+        throw error;
+      }
+    },
+    enabled: Boolean(client),
+    retry: false,
+    staleTime: 0,
+    refetchOnWindowFocus: "always",
+    refetchInterval: ({ state }) => state.data?.state === "turning_on" ? 2_000 : false,
+  });
+  const turnOn = useMutation({
+    mutationFn: async () => client ? client.turnOnSandboxSupport() : null,
+    onSuccess: (next) => queryClient.setQueryData(queryKey, next),
+  });
+  return { support, turnOn };
 }

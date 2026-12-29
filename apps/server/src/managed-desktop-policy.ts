@@ -91,7 +91,7 @@ function transientTransportReason(error: unknown): DenRetryReason | null {
 }
 
 export const SANDBOX_FRESHNESS_MS = 60_000;
-type SandboxAccess = { enabled: boolean; scope: string; hostDenied: boolean; hostPolicyVerified: boolean; useRequired: boolean };
+type SandboxAccess = { enabled: boolean; available?: boolean; scope: string; hostDenied: boolean; hostPolicyVerified: boolean; useRequired: boolean };
 type SandboxVerification = "verified" | "refreshing" | "checking" | "unavailable";
 export type SandboxSettingsSnapshot = SandboxSettings & {
   effectiveUseSandbox: boolean;
@@ -534,7 +534,7 @@ class ManagedDesktopPolicy {
       }
       const available = process.platform !== "win32" || (process.arch === "x64" && await this.organizationFeatureEnabled("windowsLocalSandbox"));
       this.identityChanged(generation);
-      const access = { ...this.sandboxAuthority(), enabled: available && !this.sandboxRulesRestrictive, scope };
+      const access = { ...this.sandboxAuthority(), enabled: available && !this.sandboxRulesRestrictive, available, scope };
       this.sandboxVerification = "verified";
       this.sandboxRetryDelayMs = 0;
       this.sandboxRetryAt = 0;

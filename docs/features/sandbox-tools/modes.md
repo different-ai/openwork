@@ -119,6 +119,25 @@ sandbox." / "It needs a Mac with Apple silicon.").
 Starts (or restarts after a failure) preparation in the background and returns the status. Used by Retry.
 Idempotent while a preparation is running. Collaborator scope; refuses when the mode is off.
 
+### `GET /sandbox-support`
+
+Whether this computer can run the sandbox, whatever the settings are. Settings hides Use and Force when it can't,
+unless they are already on or required.
+
+```ts
+type SandboxSupportResponse = {
+  state: "ready" | "unchecked" | "turn_on" | "turning_on" | "restart" | "unavailable";
+  message: string | null;
+  action: string | null;
+  canTurnOn: boolean; // only for OpenWork on the same computer
+};
+```
+
+Linux answers `unchecked` and keeps both switches; a missing `/dev/kvm` still shows when the sandbox starts.
+
+`POST /sandbox-support/turn-on` starts Windows setup and returns the new state. It needs the computer's own token.
+See [Windows setup](../windows-local-sandbox/README.md#setup).
+
 ## Lifecycle
 
 - **Prewarm.** Preparation starts when a setting is turned on, when the app starts with a setting on, and when a
