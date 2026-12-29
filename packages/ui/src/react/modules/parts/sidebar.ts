@@ -25,9 +25,21 @@ export type Parts = {
   "sidebar.projects.recent.options": { label: string; Icon: Glyph; sortBy: "name" | "created" | "activity"; scheduled: "shown" | "grouped" | "hidden" }
   "sidebar.projects.groups.heading": { label: string; Icon: Glyph; expanded: boolean; count: number; invoke: () => void }
   "sidebar.projects.groups.create": { label: string; Icon: Glyph; empty: boolean; invoke: () => void }
+  /** @preserve */
+  "sidebar.projects.groups.naming": { kind: "create" | "rename" }
+  /** @preserve */
+  "sidebar.projects.groups.naming.heading": { kind: "create" | "rename"; title: string }
+  /** @preserve */
+  "sidebar.projects.groups.naming.name": { kind: "create" | "rename"; placeholder: string }
+  /** @preserve */
+  "sidebar.projects.groups.naming.cancel": { kind: "create" | "rename"; label: string }
+  /** @preserve */
+  "sidebar.projects.groups.naming.save": { kind: "create" | "rename"; label: string; disabled: boolean }
   "sidebar.projects.groups.item": { expanded: boolean; sourceCount: number }
   "sidebar.projects.groups.item.edit": { label: string; Icon: Glyph; invoke: () => void }
   "sidebar.projects.groups.item.empty": { label: string; Icon: Glyph; invoke: () => void }
+  /** @preserve */
+  "sidebar.projects.groups.item.edit.save": { label: string; disabled: boolean }
   "sidebar.workspaces.create": { label: string; Icon: Glyph; invoke: () => void }
   /** @preserve */
   "sidebar.workspaces.item": { selected: boolean; expanded: boolean; loading: boolean; error: boolean; invoke: () => void }

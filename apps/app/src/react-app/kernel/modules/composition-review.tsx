@@ -8,7 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { glyph } from "./composition";
 import type { ComposerPolicy } from "./composer-policy";
 
-export type Draft = { revision: string; edits: Decisions; provider: string | null; policies?: ComposerPolicy[] };
+export type Draft = { revision: string; edits: Decisions; reset?: boolean; provider: string | null; policies?: ComposerPolicy[] };
 type Installed = { name: string; source: string; action?: string };
 type Change = { target: string; label: string; before: string; after: string; reset?: boolean };
 
@@ -300,7 +300,7 @@ export function CompositionReview({ current: active, app, draft, installed, prov
       </div>
       <DialogFooter className="grid grid-cols-2 gap-2 max-sm:[&>button]:h-auto max-sm:[&>button]:min-h-8 max-sm:[&>button]:px-1 max-sm:[&>button]:whitespace-normal sm:flex">
         <Button size="sm" variant="ghost" onClick={() => update({ restore: true })}>Restore OpenWork UI</Button>
-        <Button size="sm" variant="ghost" className="sm:me-auto" onClick={() => onChange({ ...draft, edits: defaultsFor(app) })}>App defaults</Button>
+        <Button size="sm" variant="ghost" className="sm:me-auto" onClick={() => onChange({ ...draft, edits: defaultsFor(app), reset: true })}>App defaults</Button>
         <Button size="sm" variant="outline" onClick={onCancel}>Cancel</Button>
         <Button size="sm" disabled={unavailable && serviceChanged} onClick={onApply}>Apply changes</Button>
       </DialogFooter>

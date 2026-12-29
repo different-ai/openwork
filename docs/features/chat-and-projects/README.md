@@ -16,7 +16,7 @@ Switching creates OpenWork Chat inside your web workspace's saved storage. It st
 
 ## Sections across projects
 
-A section appears once in **Sections**. When North and South both have a group named Sales, **Sales** lists chats from both projects. They are the same rows as in Recent chats, with activity, archive and the chat menu, and each opens in its original location. A linked side chat reopens in its original pane. Sections start open. A collapsed one stays collapsed and shows a dot when a chat inside needs you or is unread.
+Each section is its own group in the sidebar with the same look as **Pinned**, and nothing appears until you have one. When North and South both have a group named Sales, **Sales** lists chats from both projects. They are the same rows as in Recent chats, with activity, archive and the chat menu, and each opens in its original location. A linked side chat reopens in its original pane. Sections start open. A collapsed one stays collapsed and shows a dot when a chat inside needs you or is unread.
 
 - **Drag a chat** onto a section to file it, from one section to another to move it, or back to **Recent chats** to take it out of every section. Selected chats move together, and **Undo** follows a move out of a section. **Remove from section** in the chat menu does the same for one section.
 - A filed chat is listed in its section and leaves Recent chats. A pinned one also stays under Pinned.
@@ -24,11 +24,11 @@ A section appears once in **Sections**. When North and South both have a group n
 - Names match regardless of capitalization or surrounding spaces. **Sales** and **Enterprise Sales** stay separate. A chat appears only once even if several links point to it.
 - New assignments appear automatically. If South renames Sales to Deals, its assigned chats appear under Deals. North keeps Sales. In the section editor, use the menu beside a project to manage only its original group.
 - **Move to project section** changes the original assignment within that project, including in Classic. For chat-only projects, **Move to project** changes the project assignment. Owned side chats follow their main chat.
-- **Add to section** links a chat without moving it. **Sections → +** creates a personal list. Personal lists with a matching name also contribute to the same row. Removing a personal list preserves the original chats and groups. **Undo** restores the list.
+- **Add to section** links a chat without moving it. **New section** asks for a name and creates an empty personal list. Find it in the **Recent chats** menu, in **Add to section**, or as the **+** that appears when you point at a section heading. Right-click a list to rename it, add several chats at once or remove it. **•••** on its heading opens the same choices in one dialog. Personal lists with a matching name share one section. Removing a personal list preserves the original chats and groups. **Undo** restores the list.
 
-Personal lists and direct links are saved on this device for the current profile and organization. Unavailable or archived chats stay hidden until they return. An empty section shows **Drag chats here**. Switching to Classic hides the lists and keeps them for the next switch back.
+Personal lists and direct links are saved on this device for the current profile and organization. Unavailable or archived chats stay hidden until they return. An empty section shows just its name until you drop a chat on it. Switching to Classic hides the lists and keeps them for the next switch back.
 
-[Projects and sections](groups.png) ([before](groups-before.png)) · [Manage Sales across projects](group-editor.png)
+[Projects and sections](groups.png) ([before](groups-before.png)) · [New section](new-section.png) ([before](new-section-before.png)) · [Manage Sales across projects](group-editor.png)
 
 ## Recent chats
 

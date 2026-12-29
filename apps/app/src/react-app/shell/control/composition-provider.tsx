@@ -54,23 +54,26 @@ function staticAllowed(scope: string | null) {
 }
 const identityOf = ({ id, version, name }: ClientApp) => ({ id, version, name });
 
-export function CompositionProvider({ scope, workspace: selectedWorkspace, reviewing, children }: {
+export function CompositionProvider({ scope: registryScope, workspace: selectedWorkspace, reviewing, children }: {
   scope: string | null; workspace?: string | null; reviewing: boolean; children: ReactNode;
 }) {
   const registry = useModules();
   const registryKey = JSON.stringify([registry.revision, registry.layout, registry.modules.map(item => [item.id, moduleInstance(registry, item.id)])]);
   const navigate = useNavigate();
   const location = useLocation();
-  const granted = registry.current;
+  const installedGrant = staticDigest ? undefined : registry.extensions;
+  const granted = installedGrant?.current ?? registry.current;
+  const scope = installedGrant?.scope ?? registryScope;
   const organizationSession = !selectedWorkspace && !!registry.extensions && !staticDigest && scope !== "local" && location.pathname === "/session";
   const eligible = (!!selectedWorkspace || organizationSession) && !!scope && granted() && !nativeOnly;
-  const session = useMemo(() => eligible ? crypto.randomUUID() : null, [eligible, granted, scope]);
-  const { ui: extensions, persistent, behaviors } = useInstalledExtensions(staticDigest ? undefined : registry.extensions, session, granted);
+  const session = useMemo(() => eligible ? crypto.randomUUID() : null, [eligible, granted, scope, selectedWorkspace]);
+  const { ui: extensions, persistent, behaviors, staged, failed } = useInstalledExtensions(installedGrant?.connection, session, granted);
   const workspace = selectedWorkspace || (organizationSession && extensions ? "" : null);
   const backToChat = workspace ? workspaceSessionRoute(workspace) : "/session";
   const digest = extensions?.release.digest ?? staticDigest;
   const org = extensions?.release.organizationId ?? staticOrg;
-  const allowed = useCallback(() => extensions ? extensions.current() : staticAllowed(scope), [extensions, scope]);
+  const lifetime = extensions?.visit;
+  const allowed = useCallback(() => lifetime ? lifetime.current() : staticAllowed(scope), [lifetime, scope]);
   const enabled = eligible && allowed();
   const imported = useQuery({
     queryKey: ["reviewed-ui", digest, scope, session], enabled: enabled && !extensions, retry: false, staleTime: Infinity, gcTime: 0,
@@ -90,12 +93,13 @@ export function CompositionProvider({ scope, workspace: selectedWorkspace, revie
   });
   const installed = catalog.isSuccess ? catalog.data.provider : null;
   const refreshCatalog = catalog.refetch;
-  const store = useMemo(() => release && scope && workspace !== null
-    ? compositionStore(release, scope, workspace) : null, [release, scope, workspace]);
+  const definitions = lifetime?.preferences ?? release;
+  const store = useMemo(() => definitions && scope && workspace !== null
+    ? compositionStore(definitions, scope, workspace) : null, [definitions, scope, workspace]);
   const raw = useSyncExternalStore(store?.subscribe ?? noop, store?.read ?? empty, empty);
   const preference = useMemo(() => store?.decode(raw), [store, raw]);
   const app = preference?.app;
-  const activate = enabled ? extensions?.activate ?? imported.data?.activate : null;
+  const activate = enabled && !extensions ? imported.data?.activate : null;
   const voice = useMemo(() => recordingStore(store), [store, app]);
   const recording = useSyncExternalStore(voice.subscribe, voice.read, () => false);
   const visit = useMemo(() => crypto.randomUUID(), [voice]);
@@ -148,9 +152,10 @@ export function CompositionProvider({ scope, workspace: selectedWorkspace, revie
     },
   });
   const saved = useMemo(() => {
+    if (extensions && preference) return { ...preference, app: extensions.release.apps[0] };
     if (!preference || !activate) return preference;
     return selected.data ? { ...preference, app: selected.data } : undefined;
-  }, [preference, activate, selected.data]);
+  }, [extensions, preference, activate, selected.data]);
   const loadedApp = saved?.app;
   const available = useMemo(() => extensions && loadedApp
     ? Object.fromEntries(loadedApp.sources.filter(source => !source.failed).map(source => [source.id, [...source.permissions]]))
@@ -188,7 +193,7 @@ export function CompositionProvider({ scope, workspace: selectedWorkspace, revie
       if (input.app && activePage) navigate(backToChat, { replace: true });
     } catch (error) { toast.error(error instanceof Error ? error.message : "Review the current app first."); }
   }
-  const access = useCallback((source: string): ComponentServices => {
+  const reviewedAccess = useCallback((source: string): ComponentServices => {
     const permissions = loadedApp?.sources.find(item => item.id === source && !item.failed)?.permissions ?? [];
     return {
       discover: async signal => {
@@ -202,6 +207,7 @@ export function CompositionProvider({ scope, workspace: selectedWorkspace, revie
       },
     };
   }, [loadedApp, services, refreshScopedServices, voice]);
+  const access = lifetime?.access ?? reviewedAccess;
   const provider = saved?.provider;
   const ui: SourceUI | null = release && saved && resolved && services && workspace !== null ? {
     instance: visit, resolved, apps: release.apps.map(identityOf), app: saved.app, revision, locked: locked || applying, current, report: voice.report,
@@ -214,8 +220,12 @@ export function CompositionProvider({ scope, workspace: selectedWorkspace, revie
       return {
         ...resolved.report.state, services: { [source]: resolved.report.state.services?.[source] ?? [] }, Button: SourceButton,
         ...access(source),
-        close: () => { if (current()) navigate(backToChat); },
-        reportRecording: live => { if (current()) voice.report(id, live); },
+        close: () => { if (current() && (!lifetime || lifetime.active(source))) navigate(backToChat); },
+        reportRecording: live => {
+          if (!current()) return;
+          if (lifetime) lifetime.report(source, id, live, voice.report);
+          else voice.report(id, live);
+        },
       };
     },
     speech: provider ? {
@@ -236,7 +246,9 @@ export function CompositionProvider({ scope, workspace: selectedWorkspace, revie
   );
   const canInspect = scope && workspace !== null && granted() && (scope !== "local" || (!getVerifiedDenIdentity() && !readDenSettings().authToken));
   useModuleUiControlSurface(canInspect && selectedWorkspace ? scope : null, selectedWorkspace, visit, granted);
-  const environment = useMemo(() => canInspect ? { host: createPartHost(resolved?.parts, current, store?.holdEditing, access), glyph, primitives, observedElements } : null, [canInspect, current, store, access]);
+  const environment = useMemo(() => canInspect ? {
+    host: createPartHost(resolved?.parts, current, store?.holdEditing, access, lifetime?.active), glyph, primitives, observedElements,
+  } : null, [canInspect, current, store, access, lifetime]);
   const inspect = useRef<(path?: string) => object>(() => ({}));
   inspect.current = path => {
     if (workspace === null || !canInspect || !granted() || voice.signal().aborted || (store && !current())) throw new Error("Inspect the active app again.");
@@ -294,9 +306,12 @@ export function CompositionProvider({ scope, workspace: selectedWorkspace, revie
     },
   });
   useControlActions(actions);
+  const problem = failed || (enabled && (imported.isError || selected.isError))
+    ? "The reviewed apps failed to load. Reload OpenWork or ask your administrator to check this release."
+    : staged ? "Extension update available. Save your work, then refresh Web or restart Desktop." : null;
   return <SourceContext.Provider value={ui}>
     {withdrawn && <Navigate to={backToChat} replace />}
-    <SourceProblem.Provider value={enabled && (imported.isError || selected.isError) ? "The reviewed apps failed to load. Reload OpenWork or ask your administrator to check this release." : null}>
+    <SourceProblem.Provider value={problem}>
       <InstalledBehavior.Provider value={persistent}>
         <InstalledBehaviors.Provider value={behaviors}>
           <PublicParts environment={environment} plan={resolved?.parts} recording={recording}>{children}</PublicParts>
@@ -304,6 +319,6 @@ export function CompositionProvider({ scope, workspace: selectedWorkspace, revie
       </InstalledBehavior.Provider>
     </SourceProblem.Provider>
     {draft && ui && !locked && !applying && <CompositionReview provider={provider ?? null} app={ui.app} current={ui.resolved} draft={draft} installed={installed}
-      project={view => project(view, draft.policies ?? [])} onChange={setPending} onCancel={() => setPending(null)} onApply={() => save({ edits: draft.edits, provider: draft.provider })} />}
+      project={view => project(view, draft.policies ?? [])} onChange={setPending} onCancel={() => setPending(null)} onApply={() => save({ edits: draft.edits, reset: draft.reset, provider: draft.provider })} />}
   </SourceContext.Provider>;
 }

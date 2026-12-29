@@ -1628,7 +1628,7 @@ function proposeAutomation(rawArgs: unknown, context: OpenCodeContext): object {
     kind: "automation-proposal",
     proposal,
     created: false,
-    limitation: "Nothing is created until the person reviews the card. The card offers the places this member can run it: Desktop runs only while a signed-in desktop is connected; Cloud runs headlessly in OpenWork Cloud when the organization and member have Cloud available.",
+    limitation: "This Automation is not on yet. The person opens the card now in the chat to see its instructions, choose where it runs, and turn it on. Say that in those terms and never name a button. Desktop runs only while a signed-in desktop is connected; Cloud runs headlessly in OpenWork Cloud when the organization and member have Cloud available.",
   };
 }
 

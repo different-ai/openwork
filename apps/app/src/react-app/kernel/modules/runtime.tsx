@@ -18,7 +18,7 @@ type Runtime = {
   modules: ModuleView[];
   previews?: ReadonlyMap<string, number>;
   grant?: string | null;
-  extensions?: ExtensionConnection;
+  extensions?: { connection: ExtensionConnection; scope: string; current: () => boolean };
   revision: number;
   run: (moduleId: string, action: string, text?: string) => Promise<string>;
   layout: Layout | null;
@@ -146,7 +146,7 @@ export function ModuleProvider({ children, enabled, preview }: {
       const state = cache.getQueryState<typeof member | null>(scope.featureKey);
       return scope.isCurrent() && freshGrant(state, ORG_FEATURE_STALE_MS) && state?.data === member;
     };
-    return { scope, queryKey, isCurrent, extensions: scope.extensions(member.memberId) };
+    return { scope, queryKey, isCurrent, extensions: { connection: scope.extensions(member.memberId), scope: member.reviewScope, current: isCurrent } };
   }, [cache, scope, member]);
   const discovery = useQuery({
     queryKey: grant?.queryKey ?? ["den", "modules"],
@@ -261,12 +261,13 @@ export function ModuleProvider({ children, enabled, preview }: {
   const current = useCallback(() => !!epoch && currentEpoch.current === epoch && epoch.isCurrent(), [epoch]);
   const runtime = useMemo((): Runtime => {
     if (!epoch || revision === undefined) {
+      if (grant) return { ...emptyRuntime, extensions: grant.extensions };
       return development ? { ...emptyRuntime, enabled: true, current: development, grant: "local" } : emptyRuntime;
     }
     return {
       enabled: true, current, modules: approved, revision, run, layout: activeLayout, setLayout, grant: reviewScope, extensions: epoch.grant.extensions,
     };
-  }, [approved, revision, run, activeLayout, setLayout, reviewScope, epoch, development, current]);
+  }, [approved, revision, run, activeLayout, setLayout, reviewScope, epoch, grant, development, current]);
 
   return (
     <ModulesContext.Provider value={runtime}>

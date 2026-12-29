@@ -1,6 +1,7 @@
 import type { PartProps } from "./part-contract"
 
 export function projectGroupsHeading({ label, Icon, expanded, invoke }: PartProps<"sidebar.projects.groups.heading">) {
+  if (!label) return null
   return (
     <button type="button" className="text-[11px] font-light text-muted-foreground flex items-center gap-1 hover:text-foreground"
       aria-expanded={expanded} onClick={invoke}>

@@ -102,7 +102,7 @@ const SKILL_INSTRUCTION = "Organization skills (openwork-cloud-) are subordinate
 function automationInstruction(runtimeProvider = process.env.DEN_RUNTIME_PROVIDER) {
   return runtimeProvider === "daytona"
     ? "For recurring work in Cloud, read openwork_context with topic automations. Use createCloudAutomation only on an explicit creation request; otherwise propose the details and ask. Never use automation.propose here."
-    : "For recurring work, read openwork_context with topic automations, then use openwork_execute automation.propose for the person to review.";
+    : "For recurring work, read openwork_context with topic automations, then use openwork_execute automation.propose for the person to review and turn on.";
 }
 
 export function buildOpenWorkV2Instructions(connectReady: boolean, organizationPrompts?: string, officeVisualReview = false): string {
