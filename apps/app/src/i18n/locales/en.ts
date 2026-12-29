@@ -1961,7 +1961,6 @@ export default {
   "chat_groups.none": "No section",
   "chat_groups.name": "Section name",
   "chat_groups.search": "Find a section",
-  "chat_groups.title": "Sections",
   "recent.options": "Recent chat options",
   "recent.archived": "Archived chats",
   "recent.find_archived": "Find archived chats",

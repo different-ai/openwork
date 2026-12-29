@@ -10,7 +10,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
-  SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSubItem,
+  SidebarGroup, SidebarMenuButton, SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSubItem,
 } from "@/components/ui/sidebar";
 import { toast } from "@/components/ui/sonner";
 import { t } from "@/i18n";
@@ -29,11 +29,11 @@ import type { FeedEntry } from "./session-feed";
 import { SessionDropZone, SessionSectionContext, type DraggedSession } from "./session-reorder";
 import { OUTCOME_DOT_NEEDS_ACTION, OUTCOME_DOT_UNREAD } from "./session-row-controls";
 import { sessionSelectionKey, useSessionSelectionStore } from "./session-selection-store";
-import { SIDEBAR_HEADER_ICON_BUTTON, SidebarDisclosureChevron } from "./sidebar-lanes";
-import { COMPACT_MENU_CONTENT_CLASS } from "./compact-menu-style";
+import { SIDEBAR_HEADER_ICON_BUTTON, SIDEBAR_SECTION_LABEL, SidebarDisclosureChevron } from "./sidebar-lanes";
 import { isNeedsAttentionSessionStatus, MAX_SESSIONS_PREVIEW } from "./utils";
 
 const changed = "openwork:chat-groups";
+const HEADING_CONTROL = "shrink-0 opacity-0 group-hover/heading:opacity-100 group-has-focus-visible/heading:opacity-100 pointer-coarse:opacity-100";
 function subscribe(listener: () => void) {
   window.addEventListener(changed, listener);
   window.addEventListener("storage", listener);
@@ -134,7 +134,6 @@ export function ChatGroupsSection({ controls, index, editor, setEditor, renderAc
   setEditor: (group: GroupEntry | ChatSection | null) => void;
 }) {
   const { groups, sections, chats, key, readable } = index;
-  const [collapsed, setCollapsed] = useState(false);
   const [renaming, setRenaming] = useState<GroupEntry | null>(null);
   const closed = useSessionManagementStore(state => state.collapsedSectionKeys);
   const setClosed = useSessionManagementStore(state => state.setSectionCollapsed);
@@ -149,7 +148,6 @@ export function ChatGroupsSection({ controls, index, editor, setEditor, renderAc
     if (!update(key, current => "sources" in group
       ? saveSectionLinks(current, group, links)
       : saveGroup(current, { id: group.id, label, links }))) return;
-    setCollapsed(false);
     setClosed(sectionKey(label), false);
     if (controls.targets) useSessionSelectionStore.getState().clear();
     close();
@@ -175,67 +173,71 @@ export function ChatGroupsSection({ controls, index, editor, setEditor, renderAc
   };
   const createButton = (
     <PublicPart path="sidebar.projects.groups.create" value={{
-      label: t("chat_groups.new"), Icon: Plus, empty: sections.length === 0, invoke: create,
+      label: sections.length ? t("chat_groups.new") : "", Icon: Plus, empty: sections.length === 0, invoke: create,
     }}>
-      {({ label, Icon, empty, invoke }) => empty
-        ? <SidebarMenuButton onClick={invoke} className="ps-3 text-sm text-muted-foreground"><Icon />{label}</SidebarMenuButton>
-        : <button type="button" className={cn("ms-auto", SIDEBAR_HEADER_ICON_BUTTON)} onClick={invoke}
+      {({ label, Icon, empty, invoke }) => !label ? null : empty
+        ? <SidebarMenuButton onClick={invoke} className="ps-0 text-sm text-muted-foreground"><Icon />{label}</SidebarMenuButton>
+        : <button type="button" className={cn(SIDEBAR_HEADER_ICON_BUTTON, HEADING_CONTROL)} onClick={invoke}
             aria-label={label} title={label}><Icon className="size-3.5" /></button>}
     </PublicPart>
   );
-  return <div data-chat-groups className="mt-3">
-    {sections.length ? <div className="flex h-6 items-center pe-2 ps-3">
-      <PublicPart path="sidebar.projects.groups.heading" value={{
-        label: t("chat_groups.title"), Icon: ChevronRight, expanded: !collapsed, count: sections.length, invoke: () => setCollapsed(!collapsed),
+  const anyOpen = sections.some(section => !closed.includes(section.key));
+  return <div data-chat-groups>
+    <SidebarGroup className="items-start px-3 pt-4 empty:hidden">
+      {sections.length > 0 && <PublicPart path="sidebar.projects.groups.heading" value={{
+        label: "", Icon: ChevronRight, expanded: anyOpen, count: sections.length,
+        invoke: () => sections.forEach(section => setClosed(section.key, anyOpen)),
       }}>
         {projectGroupsHeading}
-      </PublicPart>
-      {collapsed && <SectionAttention chats={sections.flatMap(section => groupMembers(section, chats))} />}
-      {createButton}
-    </div> : createButton}
-    {!readable && <p role="alert" className="px-3 text-xs text-destructive">{t("chat_groups.storage_error")}</p>}
-    {!collapsed && sections.length > 0 && <SidebarMenu>
-      {sections.map(section => {
-        const members = groupMembers(section, chats);
-        const open = members.length > 0 && !closed.includes(section.key);
-        const drop = (session: DraggedSession) => {
-          setClosed(section.key, false);
-          moveChats(index, draggedKeys(session), { leave: sections.filter(item => item.key === session.section), join: section },
-            t("chat_groups.moved", { name: section.label }));
-        };
-        return <SidebarMenuItem key={section.key}>
-          <SessionDropZone data-chat-section={section.key} className="rounded-md data-session-drop-target:bg-sidebar-accent" accepts={session => !inSection(section, draggedKey(session))} onDropSession={drop}>
-            <Collapsible open={open} onOpenChange={next => setClosed(section.key, !next)}>
-              <ActionContextMenu actions={menu(section)} contentClassName={cn("w-56", COMPACT_MENU_CONTENT_CLASS)}
-                render={<div className="group/collection flex items-center rounded-md pe-3 hover:bg-sidebar-accent focus-within:bg-sidebar-accent data-popup-open:bg-sidebar-accent" />}>
-                <CollapsibleTrigger render={<SidebarMenuButton className="min-w-0 flex-1 gap-1.5 bg-transparent! ps-3 text-[13px]" />}>
-                  <PublicPart path="sidebar.projects.groups.item" value={{ expanded: open, sourceCount: section.sources.length }}>
-                    <span className="min-w-0 truncate" title={section.label}>{section.label}</span>
-                  </PublicPart>
-                  {members.length > 0 && <SidebarDisclosureChevron expanded={open} />}
-                  {!open && <SectionAttention chats={members} />}
-                </CollapsibleTrigger>
-                <PublicPart path="sidebar.projects.groups.item.edit" value={{ label: t("chat_groups.edit"), Icon: MoreHorizontal, invoke: () => edit(section) }}>
-                  {({ label, Icon, invoke }) => <button type="button" className={cn(SIDEBAR_HEADER_ICON_BUTTON, "shrink-0 text-muted-foreground opacity-0 group-hover/collection:opacity-100 group-focus-within/collection:opacity-100 pointer-coarse:opacity-100")} onClick={invoke}
-                    aria-label={`${label}: ${section.label}`} title={label}>
-                    <Icon className="size-3.5" />
-                  </button>}
+      </PublicPart>}
+      {!sections.length && createButton}
+      {!readable && <p role="alert" className="text-xs text-destructive">{t("chat_groups.storage_error")}</p>}
+    </SidebarGroup>
+    {sections.map(section => {
+      const members = groupMembers(section, chats);
+      const open = members.length > 0 && !closed.includes(section.key);
+      const drop = (session: DraggedSession) => {
+        setClosed(section.key, false);
+        moveChats(index, draggedKeys(session), { leave: sections.filter(item => item.key === session.section), join: section },
+          t("chat_groups.moved", { name: section.label }));
+      };
+      return <SidebarGroup key={section.key} className="pb-0 pt-4">
+        <SessionDropZone data-chat-section={section.key} className="rounded-md data-session-drop-target:bg-sidebar-accent" accepts={session => !inSection(section, draggedKey(session))} onDropSession={drop}>
+          <Collapsible open={open} onOpenChange={next => setClosed(section.key, !next)}>
+            <ActionContextMenu actions={menu(section)} contentClassName="w-56" render={<div className="group/heading flex h-6 items-center pe-2 ps-3" />}>
+              <CollapsibleTrigger className={cn(SIDEBAR_SECTION_LABEL, "flex h-6 min-w-0 flex-1 items-center gap-1 text-start hover:text-foreground")}>
+                <PublicPart path="sidebar.projects.groups.item" value={{ expanded: open, sourceCount: section.sources.length }}>
+                  <span className="min-w-0 truncate" title={section.label}>{section.label}</span>
                 </PublicPart>
-              </ActionContextMenu>
-              <CollapsibleContent>
-                {open && <SessionSectionContext.Provider value={{
-                  key: section.key,
-                  contains: session => inSection(section, draggedKey(session)),
-                  remove: session => moveChats(index, [draggedKey(session)], { leave: [section] }, t("chat_groups.chat_removed", { name: section.label })),
-                }}>
-                  <SectionChats section={section} members={members} {...rows} />
-                </SessionSectionContext.Provider>}
-              </CollapsibleContent>
-            </Collapsible>
-          </SessionDropZone>
-        </SidebarMenuItem>;
-      })}
-    </SidebarMenu>}
+                {members.length > 0 && <span className={open ? HEADING_CONTROL : undefined}><SidebarDisclosureChevron expanded={open} /></span>}
+                {!open && <SectionAttention chats={members} />}
+              </CollapsibleTrigger>
+              <PublicPart path="sidebar.projects.groups.item.edit" value={{ label: t("chat_groups.edit"), Icon: MoreHorizontal, invoke: () => edit(section) }}>
+                {({ label, Icon, invoke }) => <button type="button" className={cn(SIDEBAR_HEADER_ICON_BUTTON, HEADING_CONTROL)} onClick={invoke}
+                  aria-label={`${label}: ${section.label}`} title={label}>
+                  <Icon className="size-3.5" />
+                </button>}
+              </PublicPart>
+              {createButton}
+            </ActionContextMenu>
+            <CollapsibleContent>
+              {open && <SessionSectionContext.Provider value={{
+                key: section.key,
+                contains: session => inSection(section, draggedKey(session)),
+                remove: session => moveChats(index, [draggedKey(session)], { leave: [section] }, t("chat_groups.chat_removed", { name: section.label })),
+              }}>
+                <SectionChats section={section} members={members} {...rows} />
+              </SessionSectionContext.Provider>}
+            </CollapsibleContent>
+          </Collapsible>
+          {members.length === 0 && <PublicPart path="sidebar.projects.groups.item.empty" value={{ label: "", Icon: Plus, invoke: () => edit(section) }}>
+            {({ label, Icon, invoke }) => label ? <SidebarMenuButton className="h-7 ps-7 pe-3 text-[13px] text-muted-foreground" onClick={invoke}>
+              <Icon />{label}
+            </SidebarMenuButton> : null}
+          </PublicPart>}
+        </SessionDropZone>
+      </SidebarGroup>;
+    })}
     {controls.targets && !editor && <Dialog open onOpenChange={open => { if (!open) close(); }}>
       <DialogContent className="sm:max-w-sm">
         <DialogHeader><DialogTitle>{t("chat_groups.add")}</DialogTitle></DialogHeader>

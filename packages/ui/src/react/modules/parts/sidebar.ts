@@ -37,6 +37,7 @@ export type Parts = {
   "sidebar.projects.groups.naming.save": { kind: "create" | "rename"; label: string; disabled: boolean }
   "sidebar.projects.groups.item": { expanded: boolean; sourceCount: number }
   "sidebar.projects.groups.item.edit": { label: string; Icon: Glyph; invoke: () => void }
+  "sidebar.projects.groups.item.empty": { label: string; Icon: Glyph; invoke: () => void }
   /** @preserve */
   "sidebar.projects.groups.item.edit.save": { label: string; disabled: boolean }
   "sidebar.workspaces.create": { label: string; Icon: Glyph; invoke: () => void }

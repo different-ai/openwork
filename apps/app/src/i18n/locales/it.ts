@@ -2610,7 +2610,6 @@ export default {
   "chat_groups.none": "Nessuna sezione",
   "chat_groups.name": "Nome sezione",
   "chat_groups.search": "Cerca una sezione",
-  "chat_groups.title": "Sezioni",
   "recent.options": "Opzioni chat recenti",
   "recent.archived": "Chat archiviate",
   "recent.find_archived": "Cerca tra le chat archiviate",

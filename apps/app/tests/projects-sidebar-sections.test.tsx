@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router";
 import type { SidebarSessionItem, WorkspaceSessionGroup } from "../src/app/types";
 import type { RecentChatOptions } from "../src/react-app/domains/session/sidebar/chat-projects";
 import type { ChatHistoryStatus } from "../src/react-app/domains/session/sidebar/session-feed";
+import type { Platform } from "../src/react-app/kernel/platform";
 
 const ownsDom = typeof window === "undefined";
 if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" });
@@ -83,9 +84,9 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister();
 });
 
-async function openSidebar({ statuses = {}, inventory = folders, history, targets = null }: {
+async function openSidebar({ statuses = {}, inventory = folders, history, targets = null, showContextMenu }: {
   statuses?: Record<string, string>; inventory?: WorkspaceSessionGroup[]; history?: ChatHistoryStatus;
-  targets?: { workspaceId: string; sessionId: string }[] | null;
+  targets?: { workspaceId: string; sessionId: string }[] | null; showContextMenu?: Platform["showContextMenu"];
 } = {}) {
   container = document.createElement("div");
   document.body.append(container);
@@ -110,7 +111,7 @@ async function openSidebar({ statuses = {}, inventory = folders, history, target
     />;
   }
   root = createRoot(container);
-  await act(async () => root?.render(<MemoryRouter><PlatformProvider value={createDefaultPlatform()}>
+  await act(async () => root?.render(<MemoryRouter><PlatformProvider value={{ ...createDefaultPlatform(), showContextMenu }}>
     <ShellConfigProvider><SidebarProvider><App /></SidebarProvider></ShellConfigProvider><Toaster />
   </PlatformProvider></MemoryRouter>));
 }
@@ -190,6 +191,37 @@ async function nameNewSection(name: string) {
   await fill(fields[0], name);
   await click(button("Create section", dialog));
 }
+
+test("each section is its own group with the same heading as Pinned, and nothing shows without one", async () => {
+  useSessionManagementStore.setState({ pinnedIds: ["Budget"] });
+  await openSidebar();
+  const pinned = Array.from(container.querySelectorAll("[data-global-pinned-sessions] span")).find(item => item.textContent === "Pinned")!;
+  const groups = Array.from(container.querySelectorAll("[data-chat-groups] [data-sidebar=group]:not(:empty)"));
+  expect(groups.map(group => group.querySelector("button")?.textContent)).toEqual(["Sales", "Legal"]);
+  for (const group of groups) {
+    for (const name of pinned.classList) expect(group.querySelector("button")!.classList.contains(name)).toBe(true);
+    expect(group.closest("[data-projects]")).toBeNull();
+  }
+  await act(async () => useSessionManagementStore.setState({ groupsByWorkspace: {} }));
+  expect(container.querySelector("[data-chat-groups]")!.textContent).toBe("");
+  await click(button("Recent chat options"));
+  await click(button("New section"));
+  await nameNewSection("Travel");
+  expect(section("travel").textContent).toBe("Travel");
+});
+
+test("on desktop, right-clicking a section opens the system menu", async () => {
+  localStorage.setItem(storageKey, JSON.stringify([{ id: "mine", label: "Travel", links: [] }]));
+  const system = mock(async (_: Parameters<NonNullable<Platform["showContextMenu"]>>[0]) => "rename");
+  await openSidebar({ showContextMenu: system });
+  const target = section("travel").querySelector("button")!;
+  await act(async () => { target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 12, clientY: 34 })); });
+  expect(system.mock.calls[0]?.[0]).toMatchObject({ point: { x: 12, y: 34 }, items: [
+    { id: "rename", label: "Rename section" }, { id: "add-chats", label: "Add chats" }, { type: "separator" }, { id: "remove", label: "Remove section" },
+  ] });
+  expect(document.querySelectorAll('[role="menu"]')).toHaveLength(0);
+  expect(document.querySelector<HTMLInputElement>('[role="dialog"] input')?.value).toBe("Travel");
+});
 
 test("New section asks only for a name and starts empty, ready for a drop", async () => {
   await openSidebar();

@@ -2857,6 +2857,7 @@ export type UI = {
           edit?: PartChange<Parts["sidebar.projects.groups.item.edit"], false> & {
             save?: PartChange<Parts["sidebar.projects.groups.item.edit.save"], true>
           }
+          empty?: PartChange<Parts["sidebar.projects.groups.item.empty"], false>
           showMore?: PartChange<Parts["sidebar.projects.groups.item.showMore"], false>
         }
         naming?: PartChange<Parts["sidebar.projects.groups.naming"], true> & {
@@ -4840,6 +4841,7 @@ export const partDefinitions = {
   "sidebar.projects.groups.naming.save": { fields: ["label"], data: ["disabled","kind","label"], preserve: true },
   "sidebar.projects.groups.item": { fields: ["visible"], data: ["expanded","sourceCount"], preserve: false },
   "sidebar.projects.groups.item.edit": { fields: ["action","icon","label","visible"], data: ["Icon","invoke","label"], preserve: false },
+  "sidebar.projects.groups.item.empty": { fields: ["action","icon","label","visible"], data: ["Icon","invoke","label"], preserve: false },
   "sidebar.projects.groups.item.edit.save": { fields: ["label"], data: ["disabled","label"], preserve: true },
   "sidebar.workspaces.create": { fields: ["action","icon","label","visible"], data: ["Icon","invoke","label"], preserve: false },
   "sidebar.workspaces.item": { fields: ["action"], data: ["error","expanded","invoke","loading","selected"], preserve: true },

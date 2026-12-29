@@ -2576,7 +2576,6 @@ export default {
   "chat_groups.none": "Aucune section",
   "chat_groups.name": "Nom de la section",
   "chat_groups.search": "Rechercher une section",
-  "chat_groups.title": "Sections",
   "recent.options": "Options des discussions récentes",
   "recent.archived": "Discussions archivées",
   "recent.find_archived": "Rechercher dans les archives",
