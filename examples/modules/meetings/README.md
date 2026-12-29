@@ -27,8 +27,8 @@ Use a test Den instance with its database migrated, the matching Web host and De
 3. **Choose model** loads the caller's eligible Gateway routes. **Extract actions** sends meeting data to that model and can incur charges. Both people see the result. **My items** filters it by assignee.
 4. Open **Share meeting → Invite to app**. Choose **External guest**, a verified external test address and a one-day expiry. Leave the defaults private. Give access to just one note with **Edit** and one task with **View**. Choose **Create app invite**, confirm, and use **Copy link**. Creating the link sends no email. The host needs current organization admin access, a recent sign-in and permission to share outside the organization.
 5. Open the link in a third profile. Sign in as the test guest. They see those two records and the meeting title. Edit the note here and confirm both members see it. The guest gains no organization membership or model access.
-6. From the owner’s profile, **Change access** to view only, then **Revoke**. The editor disappears, then the app closes. A fourth account should be unable to use a forwarded link.
-7. For finer member access, choose **Teammate** and set a different level on each item. This replaces that member’s meeting role. The separate **Create guest link** action shares the entire notes collection read-only for seven days.
+6. From the owner's profile, **Change access** to view only, then **Revoke**. The editor disappears, then the app closes. A fourth account should be unable to use a forwarded link.
+7. For finer member access, choose **Teammate** and set a different level on each item. This replaces that member's meeting role. The separate **Create guest link** action shares the entire notes collection read-only for seven days.
 
 ![Selecting specific items in Meetings](../../../packages/docs/images/extensions/app-access.png)
 

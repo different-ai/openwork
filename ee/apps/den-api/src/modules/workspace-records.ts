@@ -10,14 +10,13 @@ export function projection(state: WorkspaceState, rules: Rules, forAgent = false
   const mayRead = (row: Row) => permits(rules, pathOf(row), "read") &&
     (!forAgent || !state.agentRules || permits(state.agentRules, pathOf(row), "read"))
   const permitted = new Set(state.rows.filter(mayRead).map(row => row.id))
-  // Agent replies can quote any record or directory entry in the original prompt.
   if (permits(rules, ["people"], "read") &&
     (!forAgent || !state.agentRules || permits(state.agentRules, ["people"], "read"))) permitted.add("people")
-  const independent = (id: string) => (state.sources?.[id] ?? []).every(source => permitted.has(source))
-  const rows = state.rows.filter(row => permitted.has(row.id) && (independent(row.id) ||
+  const canReadSources = (id: string) => (state.sources?.[id] ?? []).every(source => permitted.has(source))
+  const rows = state.rows.filter(row => permitted.has(row.id) && (canReadSources(row.id) ||
     (!forAgent && rules.some(rule => samePath(rule.path, pathOf(row))))))
-  const turns = state.turns.filter(turn => independent(turn.id))
-  const pending = state.pending && independent(state.pending.id) && Date.parse(state.pending.expiresAt) > Date.now()
+  const turns = state.turns.filter(turn => canReadSources(turn.id))
+  const pending = state.pending && canReadSources(state.pending.id) && Date.parse(state.pending.expiresAt) > Date.now()
     ? state.pending : null
   return { rows, turns, pending }
 }

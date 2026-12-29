@@ -81,7 +81,6 @@ export async function sync(tx: Tx, room: Resource, input: Extract<WorkspaceOpera
   const present = rosterAccess && room.allowed("workspace.presence")
   const now = Date.now()
   if (present && input.present && (!room.seenAt || room.seenAt.getTime() < now - presenceMs / 3)) {
-    // A team heartbeat is never an independent grant. Authorization always rejoins current teams.
     const seenAt = new Date(now)
     await tx.insert(members).values({ ...room.scope, memberId: room.memberId, role: "team", seenAt })
       .onDuplicateKeyUpdate({ set: { seenAt } })
