@@ -1844,8 +1844,9 @@ async function executeExternalConnector(input: Parameters<typeof executeExternal
             }
           : {}),
       }
-      return diagnostic.code === "MCP_REQUEST_TIMEOUT" || diagnostic.code === "MCP_LIFECYCLE_DEADLINE"
-        ? markConnectorFailure(result, "timeout") : result
+      if (diagnostic.code === "MCP_REQUEST_TIMEOUT" || diagnostic.code === "MCP_LIFECYCLE_DEADLINE") return markConnectorFailure(result, "timeout")
+      if (diagnostic.phase === "MCP_TOOL_DISCOVERY" && !authErrorCode) return markConnectorFailure(result, "catalog_error")
+      return result
     }
     if (authErrorCode) {
       return {

@@ -21,3 +21,11 @@ test("connector outcome distinguishes reauthorization, policy, upstream, timeout
     final_outcome: "error", reason: "needs_reauthorization", responsible: "user_account",
   })
 })
+
+test("a proxy discovery exception is distinct from a provider failure after dispatch", () => {
+  const diagnostic = { code: "MCP_HTTP_503", phase: "MCP_TOOL_DISCOVERY" }
+  assert.equal(connectorExceptionFailure({ diagnostic }), "catalog_error")
+  assert.equal(connectorExceptionFailure({ diagnostic: { ...diagnostic, phase: "MCP_TOOL_EXECUTION" } }), "provider_error")
+  assert.equal(connectorExceptionFailure({ diagnostic: { ...diagnostic, code: "MCP_REQUEST_TIMEOUT" } }), "timeout")
+  assert.equal(connectorExceptionFailure({ diagnostic: { ...diagnostic, code: "MCP_PROVIDER_AUTH_REQUIRED" } }), "needs_reauthorization")
+})
