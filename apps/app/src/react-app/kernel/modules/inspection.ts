@@ -1,7 +1,8 @@
 import type { Choice, ItemDecision, PublicNode } from "@openwork/ui/modules";
+import type { RegistryChoice } from "./manifest-ui";
 
 type Change = { target: string; before: string | null; after: string | null };
-type DecisionTree = { tree: PublicNode; items: ItemDecision[]; choices: Choice[]; preview: Change[] | null };
+type DecisionTree = { tree: PublicNode; items: ItemDecision[]; choices: Choice[]; registryChoices?: RegistryChoice[]; preview: Change[] | null };
 
 export function inspectionBranch(input: DecisionTree, requested?: string): DecisionTree {
   if (!requested || requested === "app") return input;
@@ -27,6 +28,7 @@ export function inspectionBranch(input: DecisionTree, requested?: string): Decis
   return {
     tree,
     choices: input.choices.filter(targets),
+    registryChoices: input.registryChoices?.filter(({ target }) => ids.has(target.slice(0, target.lastIndexOf(".")))),
     items: input.items.filter(item => ids.has(item.id)),
     preview: input.preview?.filter(targets) ?? null,
   };

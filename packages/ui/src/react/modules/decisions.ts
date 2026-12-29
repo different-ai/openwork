@@ -3,6 +3,11 @@ import type { Composition } from "./resolve"
 
 export type Edit = { item: string; enabled: boolean } | { feature: string; enabled: boolean } | { target: string; owner: string | null } | { restore: true }
 
+export function resolveExclusive<T extends { owner: string }>(active: readonly T[], requested?: string) {
+  const chosen = requested ? active.find(item => item.owner === requested) : active.length === 1 ? active[0] : undefined
+  return { chosen, conflict: active.length > 1 && !chosen && requested !== "openwork" }
+}
+
 export function defaultsFor(app: ClientApp): Decisions {
   return { disabled: [...(app.defaults?.disabled ?? [])].sort(), choose: { ...app.defaults?.choose } }
 }

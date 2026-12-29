@@ -558,7 +558,7 @@ function SessionContextMenu({
   if (!useCanManageSession()) return children;
 
   return (
-    <ActionContextMenu actions={actions} render={children} contentClassName="w-56" />
+    <ActionContextMenu actions={actions} render={children} />
   );
 }
 
@@ -2928,7 +2928,7 @@ function SideChatSubRow({ session, workspaceId, parentId, workspaceName }: {
       data-open-in-split={pane ? "true" : undefined}
       className={cn("min-w-0", isDragging && "opacity-40")}
     >
-      <ActionContextMenu actions={actions} contentClassName={cn("w-56", COMPACT_MENU_CONTENT_CLASS)} render={<div className="relative min-w-0" />}>
+      <ActionContextMenu actions={actions} render={<div className="relative min-w-0" />}>
         <PublicPart path="sidebar.chats.sideChat.row" value={{ selected: isActive, split: Boolean(pane), invoke: open }}>
           {({ invoke }) => (
             <SidebarMenuSubButton

@@ -12,7 +12,7 @@ import { InstalledBehavior, InstalledBehaviors } from "@/react-app/kernel/module
 import { useInstalledExtensions } from "@/react-app/kernel/modules/use-installed-extensions";
 import { compositionStore, recordingStore } from "@/react-app/kernel/modules/composition-store";
 import { CompositionReview, type Draft } from "@/react-app/kernel/modules/composition-review";
-import { withRegistry } from "@/react-app/kernel/modules/manifest-ui";
+import { withRegistry, type RegistryChoice } from "@/react-app/kernel/modules/manifest-ui";
 import { composerPolicies, type ComposerPolicy } from "@/react-app/kernel/modules/composer-policy";
 import { moduleInstance, useModules } from "@/react-app/kernel/modules/runtime";
 import { inspectionBranch } from "@/react-app/kernel/modules/inspection";
@@ -115,8 +115,11 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
   }
   function project(view: Composition, policies: ComposerPolicy[]) {
     const policy = policies.length === 1 ? policies[0] : undefined;
-    const tree = withRegistry(view.report.tree, registry.modules, registry.layout, policy);
-    return { ...view, report: { ...view.report, tree } };
+    const registryChoices: RegistryChoice[] = [];
+    const tree = withRegistry(view.report.tree, registry.modules, registry.layout, policy, {
+      previews: registry.previews, registryChoices, reviewedSpeech: !!ui?.speech,
+    });
+    return { ...view, report: { ...view.report, tree, registryChoices } };
   }
   const active = useRef(visit);
   active.current = visit;
@@ -261,7 +264,9 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
     const preview = draft ? project(compose(app, view.report.state, draft.edits), policies) : null;
     const changes = preview ? diff(merged.report.tree, preview.report.tree) : null;
     const tree = attachParts(merged.report.tree, view.parts, true);
-    const branch = inspectionBranch({ tree, items: view.report.items, choices: view.report.choices, preview: changes }, path);
+    const branch = inspectionBranch({
+      tree, items: view.report.items, choices: view.report.choices, registryChoices: merged.report.registryChoices, preview: changes,
+    }, path);
     return {
       ...view.report, ...branch, tree: inspectPresentation(branch.tree, environment?.host, policies.length === 1 ? policies[0] : undefined),
       revision: publicRevision(policies), composers: policies, release: release?.digest ?? null,
@@ -301,8 +306,9 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
       const edits = propose(resolved.report, saved.edits, input.edit);
       const next = compose(saved.app, resolved.report.state, edits);
       setPending({ revision, edits, provider: saved.provider, policies });
-      const changes = diff(project(resolved, policies).report.tree, project(next, policies).report.tree);
-      return { status: "awaiting_review", changes, choices: next.report.choices };
+      const { tree, choices, registryChoices } = project(next, policies).report;
+      const changes = diff(project(resolved, policies).report.tree, tree);
+      return { status: "awaiting_review", changes, choices, registryChoices };
     },
   });
   useControlActions(actions);

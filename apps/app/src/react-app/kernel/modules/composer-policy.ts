@@ -7,6 +7,8 @@ type Input = {
   toolbar?: boolean;
   attachments?: boolean;
   registry?: boolean;
+  nativePrompt?: boolean;
+  nativeTone?: boolean;
 };
 
 export type ComposerPolicy = {
@@ -18,6 +20,8 @@ export type ComposerPolicy = {
   voicePlacements: boolean;
   nativeVoice: boolean;
   registry: boolean;
+  nativePrompt: boolean;
+  nativeTone: boolean;
 };
 
 const mounted = new WeakMap<HTMLElement, ComposerPolicy>();
@@ -35,6 +39,8 @@ export function composerControls(input: Input) {
     voicePlacements: placements && !nativeVoice,
     nativeVoice,
     registry: input.registry !== false,
+    nativePrompt: !!input.nativePrompt,
+    nativeTone: !!input.nativeTone,
   };
   return {
     ...policy,

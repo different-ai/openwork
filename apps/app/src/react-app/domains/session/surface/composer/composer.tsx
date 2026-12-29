@@ -1921,6 +1921,8 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const controls = composerControls({
     surface: "session", combined, ready: canSend, recording: dictation.active, recovering: Boolean(dictation.error),
     toolbar, attachments: !props.registeredSession, registry: moduleSlots.registry,
+    nativePrompt: props.questionPlaceholder != null || followUpSuggestion != null || props.answeringQuestion,
+    nativeTone: !!(props.answeringQuestion || props.questionPlaceholder),
   });
   const view = moduleSlots.view && !props.disabled && !props.busy && !props.stopping && !props.editing
     && !props.answeringQuestion && !props.questionPlaceholder && !props.attachments.length && !props.pastedText.length

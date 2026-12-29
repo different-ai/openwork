@@ -1,6 +1,7 @@
 import { GATEWAY_QUOTA_ADAPTER, inferenceErrorTransportMetadata, PROVIDER_BUDGET_ERROR_CODE } from "@openwork/types/den/inference";
 import { CLOUD_CHAT_MAX_FILES, CLOUD_CHAT_MAX_PATH_LENGTH, cloudChatSessionIdSchema, cloudChatStoredFileInfoSchema, cloudChatStoredFileName, cloudRunSchema } from "@openwork/types/den/remote-sessions";
 import { z } from "zod";
+import { providerKeyErrorCode } from "./inference-access";
 import { readGatewayUsageScope } from "./gateway-usage-scope";
 import { DenApiError, resolveDenBaseUrls } from "./den";
 import { createOpencodeClient } from "@opencode-ai/sdk/v2/client";
@@ -1475,6 +1476,11 @@ export function mapV2SessionError(value: unknown): UnknownError | ApiError {
     ?? readString(readRecord(data, "response"), "body") ?? readString(readRecord(value, "response"), "body");
   if (statusCode !== undefined) {
     const metadata = inferenceErrorTransportMetadata(value);
+    if (!responseBody && (statusCode === 401 || statusCode === 403)) {
+      const code = providerKeyErrorCode(readString(data, "code") ?? readString(readRecord(data, "error"), "code")
+        ?? readString(value, "code") ?? readString(readRecord(value, "error"), "code"));
+      if (code) metadata.providerKeyErrorCode = code;
+    }
     const rawHeaders = readRecord(data, "responseHeaders");
     const responseHeaders: Record<string, string> = {};
     for (const [key, header] of Object.entries(rawHeaders ?? {})) {

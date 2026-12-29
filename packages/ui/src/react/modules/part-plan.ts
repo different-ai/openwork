@@ -1,3 +1,4 @@
+import { resolveExclusive } from "./decisions"
 import type { ComponentType } from "react"
 import type { Decisions, Icon, ViewState } from "./contract"
 import { partDefinitions } from "./parts.generated"
@@ -173,12 +174,10 @@ export function resolveParts(offers: PartOffer[], changes: Partial<Decisions>, c
         continue
       }
       const target = path + "." + field
-      const current = candidates.filter(c => c.active)
-      const pin = changes.choose?.[target]
-      const chosen = pin ? current.find(c => c.owner === pin) : current.length === 1 ? current[0] : undefined
+      const { chosen, conflict } = resolveExclusive(candidates.filter(c => c.active), changes.choose?.[target])
       choices.push({
         target, candidates: candidates.map(c => ({ owner: c.owner, value: describe(c.value), visible: c.active })),
-        selected: chosen?.owner ?? native, conflict: current.length > 1 && !chosen && pin !== native,
+        selected: chosen?.owner ?? native, conflict,
       })
       if (!chosen) continue
       const { id, value, owner } = chosen

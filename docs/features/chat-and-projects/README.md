@@ -28,7 +28,7 @@ Each section is its own group in the sidebar with the same look as **Pinned**, a
 
 Personal lists and direct links are saved on this device for the current profile and organization. Unavailable or archived chats stay hidden until they return. An empty section shows just its name until you drop a chat on it. Switching to Classic hides the lists and keeps them for the next switch back.
 
-[Projects and sections](groups.png) ([before](groups-before.png)) · [New section](new-section.png) ([before](new-section-before.png)) · [Manage Sales across projects](group-editor.png)
+[Projects and sections](groups.png) ([before](groups-before.png)) · [New section](new-section.png) ([before](new-section-before.png)) · [Manage Sales across projects](group-editor.png) · [Right-click menu in a browser](right-click-menu.png) ([beside the macOS menu](right-click-menu-native.png))
 
 ## Recent chats
 

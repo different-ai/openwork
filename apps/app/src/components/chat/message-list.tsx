@@ -1186,7 +1186,6 @@ const UserMessage = React.memo(
           <ActionContextMenu
             tabIndex={0}
             actions={menuActions}
-            contentClassName="w-56"
             className="!select-text"
             render={
               <div
@@ -2173,7 +2172,6 @@ function MessageGroup({
       <RenderedReplyProseContext.Provider value={renderedProse}>
       <ActionContextMenu
         actions={replyMenuActions}
-        contentClassName="w-56"
         className="!select-text"
         render={(
           <div
