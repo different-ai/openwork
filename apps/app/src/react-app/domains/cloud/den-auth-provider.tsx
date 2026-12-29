@@ -231,6 +231,9 @@ export function DenAuthProvider({ children }: DenAuthProviderProps) {
     const token = settings.authToken?.trim() ?? "";
     const organizationId = settings.activeOrgId?.trim() ?? "";
     const verifiedCredential = verifiedCredentialRef.current;
+    const cliSession = token && organizationId && settings.apiBaseUrl && !readOrgSelectionPending().pending
+      ? { token, baseUrl: settings.apiBaseUrl, orgId: organizationId } : null;
+    window.__OPENWORK_ELECTRON__?.updateCliSession?.(cliSession, false);
 
     if (
       !verifiedCredential
@@ -277,6 +280,9 @@ export function DenAuthProvider({ children }: DenAuthProviderProps) {
         && settings.baseUrl === confirmedSettings.baseUrl && settings.apiBaseUrl === confirmedSettings.apiBaseUrl) {
         verifiedCredentialRef.current = { token, organizationId: confirmedOrganizationId, baseUrl: settings.baseUrl, apiBaseUrl: settings.apiBaseUrl };
         updateVerifiedIdentity({ principalId, organizationId: confirmedOrganizationId });
+        if (cliSession && cliSession.orgId === confirmedOrganizationId && !readOrgSelectionPending().pending) {
+          window.__OPENWORK_ELECTRON__?.updateCliSession?.(cliSession, true);
+        }
       } else {
         verifiedCredentialRef.current = null;
         updateVerifiedIdentity(null);

@@ -35,6 +35,7 @@ import { createUpdatePolicyReader, readDesktopUpdateMode, UPDATE_POLICY_PENDING_
 import { createUpdateGraceStore, UPDATE_GRACE_FILENAME } from "./update-grace.mjs";
 import { resolveCompatibleArchitectureDownloadUrl } from "./os-version-gate.mjs";
 import { registerUpdaterIpc, resolveAppVersion } from "./updater.mjs";
+import { syncCliSession } from "./cli-session.mjs";
 import { createUiControlServer } from "./ui-control-server.mjs";
 import { createPrivateTextFilter } from "./private-text-filter.mjs";
 import { createApplicationMenu } from "./app-menu.mjs";
@@ -1357,6 +1358,19 @@ const IDLE_ROUTER_INFO = Object.freeze({
   lastStderr: null,
 });
 
+function updateCliSession(session, verified = false) {
+  if (!app.isPackaged || isDevMode || BLANK_SLATE_LAUNCH.enabled || APP_IDENTIFIER !== TAURI_APP_IDENTIFIER) return;
+  try {
+    syncCliSession(os.homedir(), session, verified);
+  } catch {
+    console.warn("Could not update the local CLI sign-in");
+  }
+}
+ipcMain.on("openwork:cli-session", (event, session, verified) => {
+  if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) return;
+  updateCliSession(session, verified === true);
+});
+
 let mainWindow = null;
 let mainWindowInView = null;
 const pendingDeepLinks = [];
@@ -2648,6 +2662,7 @@ const desktopCommandHandlers = {
       assertDesktopBootstrapSender(event);
       return setDesktopBootstrapFromIpc.runExclusive(async () => {
         setDesktopBootstrapFromIpc.clearPreApprovals();
+        updateCliSession(null);
         await computerTerminalHost.clearCredential();
         return workspaceStore.clearDesktopBootstrapConfig();
       });
@@ -2693,6 +2708,7 @@ const desktopCommandHandlers = {
       setDesktopBootstrapFromIpc.clearPreApprovals();
       desktopAnalytics?.configure(null, "");
       await computerTerminalHost.clearCredential();
+      updateCliSession(null);
       return executeNukeFreshStart({
         app,
         session,
@@ -2845,6 +2861,7 @@ const desktopCommandHandlers = {
   "resetOpenworkState": async (event, ...args) => {
       return setDesktopBootstrapFromIpc.runExclusive(async () => {
         setDesktopBootstrapFromIpc.clearPreApprovals();
+        updateCliSession(null);
         await computerTerminalHost.clearCredential();
         return workspaceStore.resetOpenworkState();
       });

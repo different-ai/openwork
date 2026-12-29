@@ -227,6 +227,7 @@ export async function withRecentSignIn<T>(context: Context, session: Session, ru
     if (!(error instanceof ApiError) || !error.needsRecentSignIn) throw error
     const previous = session.source === "profile" && session.profile ? readStore(context.io).profiles[session.profile] : undefined
     if (!session.profile || !previous) {
+      if (session.source === "desktop") throw new CliError("recent_sign_in_required", `This needs a recent sign-in. ${SIGN_IN_AGAIN}`)
       const fromEnvironment = session.source === "OPENWORK_API_TOKEN" || session.source === "OPENWORK_API_KEY"
       throw new CliError("recent_sign_in_required", fromEnvironment
         ? `This needs a recent sign-in, and ${session.source} cannot sign in again. Unset ${session.source}, then: ${SIGN_IN_AGAIN}`

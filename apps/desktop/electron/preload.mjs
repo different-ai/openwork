@@ -207,7 +207,12 @@ function openDesktopFetchStream(url, init, notify) {
 }
 
 contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
-  ...(process.isMainFrame ? { openFetchStream: openDesktopFetchStream } : {}),
+  ...(process.isMainFrame ? {
+    openFetchStream: openDesktopFetchStream,
+    updateCliSession(session, verified) {
+      ipcRenderer.send("openwork:cli-session", session, verified);
+    },
+  } : {}),
   invokeDesktop(command, ...args) {
     return ipcRenderer.invoke("openwork:desktop", command, ...args);
   },

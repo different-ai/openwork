@@ -1,5 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
+import { desktopSession } from "./desktop-session.ts"
 import { CliError, type Io } from "./io.ts"
 import { field, isRecord, optionalText } from "./json.ts"
 
@@ -15,14 +16,14 @@ export type Profile = {
   createdAt: string
 }
 
-export type Store = { active: string | null; profiles: Record<string, Profile> }
+export type Store = { desktopDisabled?: boolean; active: string | null; profiles: Record<string, Profile> }
 
 export type Session = {
   baseUrl: string
   auth: { kind: "token" | "apiKey"; value: string }
   orgId: string | null
   requestedOrg: string | null
-  source: "OPENWORK_API_KEY" | "OPENWORK_API_TOKEN" | "profile" | "openwork-bootstrap"
+  source: "OPENWORK_API_KEY" | "OPENWORK_API_TOKEN" | "profile" | "openwork-bootstrap" | "desktop"
   profile: string | null
 }
 
@@ -77,7 +78,7 @@ export function readStore(io: Io): Store {
   }
   const wanted = optionalText(parsed, "active")
   const active = wanted && profiles[wanted] ? wanted : null
-  return { active, profiles }
+  return { active, profiles, ...(field(parsed, "desktopDisabled") === true ? { desktopDisabled: true } : {}) }
 }
 
 /** Saved sign-ins are bearer secrets: an owner-only file whose tokens are never printed. */
@@ -94,7 +95,7 @@ function expired(expiresAt: string | null): boolean {
   return expiresAt !== null && Date.parse(expiresAt) <= Date.now()
 }
 
-function bootstrapProfile(io: Io): Profile | null {
+export function bootstrapProfile(io: Io): Profile | null {
   const path = io.env.OPENWORK_CREDENTIALS_PATH || join(configDir(io), "credentials.json")
   if (!existsSync(path)) return null
   try {
@@ -135,5 +136,7 @@ export function resolveSession(io: Io, flags: { profile?: string; org?: string }
   if (bootstrap && !expired(bootstrap.expiresAt)) {
     return { baseUrl: normalizeBaseUrl(bootstrap.baseUrl), auth: { kind: "token", value: bootstrap.accessToken }, orgId: null, requestedOrg, source: "openwork-bootstrap", profile: null }
   }
+  const desktop = !store.desktopDisabled && desktopSession(io, requestedOrg)
+  if (desktop) return desktop
   throw new CliError("not_signed_in", "You are not signed in. Run `openwork auth login`, or set OPENWORK_API_KEY.")
 }

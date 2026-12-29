@@ -65,6 +65,7 @@ export function authHeaders(session: Session): Record<string, string> {
 }
 
 function rejectedCredential(session: Session): string {
+  if (session.source === "desktop") return "Desktop sign-in expired. Sign in to Desktop or run `openwork auth login --force`."
   if (session.source === "profile") return "Your sign-in is no longer valid. Run `openwork auth login`."
   if (session.source === "openwork-bootstrap") return "The sign-in saved by `openwork-bootstrap login` is no longer valid. Run `openwork auth login`."
   return `${session.source} was rejected. Check its value.`
