@@ -8,6 +8,7 @@ import {
   OPENWORK_MODELS_ALLOWANCE_SOURCE,
   hasOpenWorkModelsAllowanceHttpMarker,
 } from "@openwork/types/den/inference";
+import { KEYLESS_LIMIT_CODE } from "./keyless-provider.js";
 
 export const GATEWAY_QUOTA_MESSAGE = "You have reached your AI Gateway usage limit.";
 const MAX_ERROR_BYTES = 16_384;
@@ -52,6 +53,12 @@ export async function isOpenWorkModelsAllowanceResponse(base: URL, url: URL, res
   return record(body) && record(body.error)
     && body.error.code === OPENWORK_MODELS_ALLOWANCE_ERROR_CODE
     && body.error.source === OPENWORK_MODELS_ALLOWANCE_SOURCE;
+}
+
+export async function isKeylessLimitResponse(base: URL, url: URL, response: Response): Promise<boolean> {
+  if (response.status !== 429 || url.origin !== base.origin || !url.pathname.startsWith(`${base.pathname}/`)) return false;
+  const body = await readBoundedJson(response);
+  return record(body) && record(body.error) && body.error.code === KEYLESS_LIMIT_CODE;
 }
 
 async function readBoundedJson(response: Response): Promise<unknown> {

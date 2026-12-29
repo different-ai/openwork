@@ -120,9 +120,11 @@ import {
 } from "./session-admission-outcome";
 import { describeOpencodeSessionError, interruptedTaskRecoveryPrompt, latestSessionErrorMessage, presentOpencodeSessionError, sessionErrorPresentationFromUIMessage } from "@/react-app/domains/session/sync/session-error";
 import { TaskRecovery } from "@/components/chat/task-recovery";
+import { FreeModelQuestion } from "./composer/free-model-question";
 import { SignInHandoffNotice } from "@/react-app/domains/cloud/sign-in-handoff-notice";
 import { RemoteAccessAsk } from "@/react-app/domains/devices/remote-access-ask";
 import { autoAccessRefreshEvent, autoAccessWallFromError, preflightAutoSubmission, type AutoAccessBlock } from "@/app/lib/inference-access";
+import { answerFreeModel, askForFreeModel, chatHasImages, freeModelQuestionOpen, useFreeModelChain } from "../models/free-model-chain";
 import { isAutoModel, isRetiredStarterModel } from "@/react-app/domains/models/model-catalog";
 import { modelRefKey } from "../models/model-collections-store";
 import { useLocal } from "@/react-app/kernel/local-provider";
@@ -244,6 +246,7 @@ import { connectPluginsForComposer, EMPTY_CONNECT_CAPABILITY_INVENTORY } from "@
 import {
   composerAutoSendMarkedAt,
   consumeComposerAutoSend,
+  markComposerAutoSend,
   consumeComposerAutoSendPayload,
   type ComposerAutoSendPayload,
   getComposerAutoSendPayload,
@@ -816,6 +819,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     providerCatalog: props.providerCatalog,
     onFallbackVariantChange: props.onModelVariantChange,
   });
+  const freeModelNotice = useFreeModelChain((state) => state.notices[props.sessionId] ?? null);
+  const freeModelQuestion = freeModelNotice?.options.length ? freeModelNotice : null;
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const handleModelPickerOpenChange = useCallback((open: boolean) => {
     setModelPickerOpen(open);
@@ -1669,6 +1674,17 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     const client = props.client;
     const agent = options.agent !== undefined ? options.agent : getSessionAgentSelection(props.sessionId, props.selectedAgent);
     const messageId = nextDraft.messageId ?? createPromptMessageID();
+    if (freeModelQuestionOpen(props.sessionId)) answerFreeModel(props.sessionId, null);
+    const askForNextFreeModel = (wall: AutoAccessBlock["wall"]) => askForFreeModel({
+      sessionId: props.sessionId, engine: props.opencodeBaseUrl, model: sessionModel.selectedModel, failure: { wall },
+      images: nextDraft.attachments.some((attachment) => attachment.kind === "image") || chatHasImages(baseRenderedMessages),
+      onAnswer: () => {
+        if (options.consumeQueuedItem) {
+          cloudQueueBlockedRef.current = false;
+          dispatchQueuedDrain(props.sessionId, { type: "user_retry" });
+        } else if (composerSessionHasContent(useComposerStateStore.getState().sessions[props.sessionId])) markComposerAutoSend(props.sessionId);
+      },
+    });
     const rememberRejection = async (wall: AutoAccessBlock["wall"]) => {
       if (!client) return;
       const queued = getComposerQueuedDrafts(useComposerStateStore.getState(), props.sessionId);
@@ -1719,7 +1735,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           if (origin === "composer") {
             blockFirstSubmit(firstSubmitErrorReason(freeBlock.wall, "policy"), firstSubmitErrorDetail(freeBlock.wall));
           }
-          await rememberRejection(freeBlock.wall);
+          if (!askForNextFreeModel(freeBlock.wall)) await rememberRejection(freeBlock.wall);
         }
         dispatchQueuedDrain(props.sessionId, { type: "send_result", itemId, outcome: freeBlock.outcome, at: Date.now() });
         return freeBlock;
@@ -1804,7 +1820,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           blockFirstSubmit(firstSubmitErrorReason(nextError, "policy"), firstSubmitErrorDetail(wall));
         }
         turn?.reject(nextError);
-        await rememberRejection(wall);
+        if (!askForNextFreeModel(wall)) await rememberRejection(wall);
         dispatchQueuedDrain(props.sessionId, { type: "send_result", itemId, outcome: "blocked", at: Date.now() });
         window.dispatchEvent(new Event(autoAccessRefreshEvent));
         return { outcome: "blocked", reason: "auto-access", wall };
@@ -1978,6 +1994,12 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         focusedComposer.blur();
       }
       if (result.outcome === "blocked" && "wall" in result) {
+        if (freeModelQuestionOpen(props.sessionId)) {
+          restore();
+          if (useComposerStateStore.getState().sessions[props.sessionId]?.draft !== savedComposer.draft) answerFreeModel(props.sessionId, null);
+          setAwaitingAssistantBaseline(null);
+          return;
+        }
         useComposerStateStore.getState().settleAutoAccessWall(sessionOwner, nextDraft.messageId, result.wall);
         setAwaitingAssistantBaseline(null);
         return;
@@ -2029,9 +2051,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       return;
     }
     if (!draft.trim() && !attachments.length) return;
-    if (!consumeComposerAutoSend(props.sessionId)) return;
+    if (!autoSending || !consumeComposerAutoSend(props.sessionId)) return;
     void handleSend();
-  }, [archived, archiveStateKnown, archiveHeld, attachments.length, autoSendPayload, chatStreaming, draft, handleSend, model.transitionState, waitingForStarter, sessionModelUnavailable, sessionModelPending, starterRecheck, props.sessionId, sessionOwner]);
+  }, [archived, archiveStateKnown, archiveHeld, attachments.length, autoSending, autoSendPayload, chatStreaming, draft, handleSend, model.transitionState, waitingForStarter, sessionModelUnavailable, sessionModelPending, starterRecheck, props.sessionId, sessionOwner]);
 
   const sendInlinePrompt = useCallback(async (message: string) => {
     if (!message.trim() || archived || !archiveStateKnown || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return false;
@@ -2379,7 +2401,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     if (archived || !archiveStateKnown) return;
     if (sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return;
     if (cloudQueueBlockedRef.current) return;
-    if (queuedItems.length === 0 || autoSending || stopping) return;
+    if (queuedItems.length === 0 || autoSending || stopping || freeModelQuestion) return;
     const nextItem = getNextComposerQueuedDraft(useComposerStateStore.getState(), props.sessionId, sessionOwner, getQueuedSendGeneration(props.sessionId));
     if (!nextItem) return;
     if (!nextItem.steer && (chatStreaming || liveStatus.type !== "idle")) return;
@@ -2405,7 +2427,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         if (getQueuedSendGeneration(props.sessionId) !== generation) nextDraft.attachments.forEach(revokeAttachmentPreview);
       }
     })();
-  }, [archived, archiveStateKnown, autoSending, chatStreaming, cloudQueueRetryVersion, liveStatus.type, props.opencodeBaseUrl, props.sessionId, queuedDrainState, queuedItems, inboxClient, sendDraft, sendingQueued, sessionModelPending, sessionOwner, stopping]);
+  }, [archived, archiveStateKnown, autoSending, chatStreaming, cloudQueueRetryVersion, freeModelQuestion, liveStatus.type, props.opencodeBaseUrl, props.sessionId, queuedDrainState, queuedItems, inboxClient, sendDraft, sendingQueued, sessionModelPending, sessionOwner, stopping]);
 
   useEffect(() => {
     if (props.cloudMcpSubmissionState.status !== "failed") {
@@ -3598,6 +3620,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         modelUnavailable={sessionModelUnavailable}
         modelUnavailableMessage={sessionModelUnavailable ? props.modelUnavailableMessage : null}
         modelRecoveryScope={props.modelRecoveryScope}
+        freeModelNotice={freeModelNotice}
+        onDismissFreeModelNotice={() => answerFreeModel(props.sessionId, null)}
         organizationModelsEmpty={props.organizationModelsEmpty}
         statusLabel={statusLabel(liveStatus, chatStreaming)}
         modelPickerOpen={modelPickerOpen}
@@ -3645,9 +3669,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         pastedText={pasteParts}
         onExpandPastedText={handleExpandPastedText}
         onRemovePastedText={handleRemovePastedText}
-          compactTopSpacing={Boolean((props.todos ?? []).some((todo) => todo.content.trim()) || props.activePermission || computerRequest || queuedItems.length > 0 || subagentTrackerShown || backgroundTasksShown)}
+          compactTopSpacing={Boolean(freeModelQuestion || (props.todos ?? []).some((todo) => todo.content.trim()) || props.activePermission || computerRequest || queuedItems.length > 0 || subagentTrackerShown || backgroundTasksShown)}
           topAccessory={
-            (approvalsEnabled && !archived) || (props.todos ?? []).some((todo) => todo.content.trim()) || props.activePermission || computerRequest || queuedItems.length > 0 || subagentTrackerShown || backgroundTasksShown ? (
+            (approvalsEnabled && !archived) || (freeModelQuestion && !archived) || (props.todos ?? []).some((todo) => todo.content.trim()) || props.activePermission || computerRequest || queuedItems.length > 0 || subagentTrackerShown || backgroundTasksShown ? (
               <div>
                 {queuedItems.length > 0 ? (
                   <QueuedMessagesPanel
@@ -3703,6 +3727,12 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                     respondPermission={props.respondPermission}
                     safeStringify={props.safeStringify}
                   />
+                  </div>
+                ) : null}
+                {freeModelQuestion && !archived ? (
+                  <div data-composer-interaction="free-model">
+                    <FreeModelQuestion question={freeModelQuestion} selectedModel={sessionModel.selectedModel} selectedTitle={sessionModel.modelLabel}
+                      onChoose={(next) => handleModelChange(next, null)} onAnswer={(next) => answerFreeModel(props.sessionId, next)} />
                   </div>
                 ) : null}
                 {approvalsEnabled && !archived && extensions.renderChatApprovalDock?.(completedAt, props.isControlTarget, continueAfterChatApproval)}

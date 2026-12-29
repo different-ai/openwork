@@ -6,7 +6,7 @@ import {
   type AutoRouterReplyRoute,
 } from "@openwork/types/den/auto-router";
 import { isOpaqueProviderId } from "@openwork/ui/provider-icon";
-import { AUTO_MODEL_ID, modelMakerId, SMART_MODEL_FALLBACK_NAME } from "@/react-app/domains/models/model-catalog";
+import { AUTO_MODEL_ID, isKeylessModel, modelMakerId, SMART_MODEL_FALLBACK_NAME } from "@/react-app/domains/models/model-catalog";
 
 function field(value: unknown, key: string): unknown {
   return value && typeof value === "object" ? Reflect.get(value, key) : undefined;
@@ -49,8 +49,9 @@ export function mergeReplyMetadata(previous: unknown, next: unknown) {
 
 function replyProviderMark(providerID: string | undefined, modelID: string | undefined, title?: string) {
   if (providerID === AUTO_ROUTER_PROVIDER_ID) return "openwork";
-  if (providerID && !isOpaqueProviderId(providerID) && !/^gwm_/i.test(providerID)) return providerID;
-  return modelMakerId({ providerID: providerID ?? "", modelID: modelID ?? "", title }) ?? undefined;
+  const model = { providerID: providerID ?? "", modelID: modelID ?? "", title };
+  if (providerID && !isKeylessModel(model) && !isOpaqueProviderId(providerID) && !/^gwm_/i.test(providerID)) return providerID;
+  return modelMakerId(model) ?? undefined;
 }
 
 export function replyModelProvider(

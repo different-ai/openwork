@@ -55,6 +55,15 @@
       "override": "provider options.baseURL"
     },
     {
+      "host": "api.kilo.ai",
+      "kind": "fetched",
+      "components": ["server"],
+      "purpose": "With the keylessModels feature on: the public list of free chat models that need no account or key, read at start and every six hours, and chat requests after a person chooses one of them.",
+      "requirement": "optional",
+      "blockedEffect": "The free Kilo models are not offered or cannot answer; every other model remains usable.",
+      "override": "OPENWORK_DISABLE_HOSTED_MODELS removes these models"
+    },
+    {
       "host": "api.openai.com",
       "kind": "fetched",
       "components": ["renderer", "server", "den"],

@@ -43,6 +43,7 @@ export const openworkPdfAttachmentsPluginPath = () => openworkPluginPath("openwo
 export const openworkPrivateValuesPluginPath = () => openworkPluginPath("openwork-private-values");
 export const openworkPrivateValuesV2PluginPath = () => openworkPluginPath("openwork-private-values-v2");
 export const openworkTitleRecoveryPluginPath = () => openworkPluginPath("openwork-title-recovery");
+export const openworkKeylessDefaultPluginPath = () => openworkPluginPath("openwork-keyless-default");
 export const openworkGatewayQuotaPluginPath = () => openworkPluginPath("openwork-gateway-quota");
 export const openworkGatewayQuotaV2PluginPath = () => openworkPluginPath("openwork-gateway-quota-v2");
 export const openworkProviderSyncV2PluginPath = () => {

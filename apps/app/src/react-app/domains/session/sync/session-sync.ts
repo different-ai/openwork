@@ -35,6 +35,8 @@ import {
   presentOpencodeSessionError,
   taskRunErrorAnalytics,
 } from "./session-error";
+import { askAfterFreeModelError, askAfterFreeModelRetries } from "./free-model-fallback";
+import { chatHasImages } from "../models/free-model-chain";
 import { observeTaskTurnSnapshot, observeTaskTurnTool, sessionTurnMessageId, taskTurns, taskTurnScope } from "./task-turn-analytics";
 import {
   parseDynamicToolUIPart,
@@ -373,6 +375,8 @@ export const snapshotKey = (workspaceId: string, sessionId: string) =>
   ["react-session-snapshot", workspaceId, sessionId] as const;
 export const transcriptKey = (workspaceId: string, sessionId: string) =>
   ["react-session-transcript", workspaceId, sessionId] as const;
+export const transcriptHasImages = (workspaceId: string, sessionId: string) =>
+  chatHasImages(getReactQueryClient().getQueryData<UIMessage[]>(transcriptKey(workspaceId, sessionId)) ?? []);
 export const statusKey = (workspaceId: string, sessionId: string) =>
   ["react-session-status", workspaceId, sessionId] as const;
 export const todoKey = (workspaceId: string, sessionId: string) =>
@@ -1451,9 +1455,10 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     const sessionId = sessionIdFromProperties(event.properties);
     if (sessionId) {
       const sessionError = sessionErrorFromProperties(event.properties);
+      const turnModel = taskTurns.model(taskTurnScope(entry.input.baseUrl, sessionId));
       const credentialRun = entry.gatewayUsageRuns.get(sessionId);
       const failedModel = credentialRun && !credentialRun.completed && !credentialRun.failed && credentialRun.providerId && credentialRun.modelId
-        ? credentialRun : taskTurns.model(taskTurnScope(entry.input.baseUrl, sessionId));
+        ? credentialRun : turnModel;
       const errorPresentation = presentOpencodeSessionError(sessionError, undefined, {
         providerID: failedModel?.providerId, modelID: failedModel?.modelId,
       });
@@ -1470,6 +1475,8 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
           messageId: sessionTurnMessageId(event.properties), aborted: errorPresentation.kind === "aborted",
         });
       if (terminal?.outcome === "errored") trackTaskFailed(sessionId, terminal.duration);
+      askAfterFreeModelError({ sessionId, baseUrl: entry.input.baseUrl, token: entry.openworkToken, model: turnModel,
+        hasImages: () => transcriptHasImages(workspaceId, sessionId) }, errorPresentation);
       notifyDesktopEvent({ type: "task.failed", sessionId, errorText });
       useSessionActivityStore.getState().setError(workspaceId, sessionId, errorText);
       stopTrackingLiveSession(entry, sessionId);
@@ -1517,6 +1524,9 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
     const props = (event.properties ?? {}) as { sessionID?: string; status?: SessionStatus };
     if (!props.sessionID || !props.status) return;
     applySessionRunStatus(entry, workspaceId, props.sessionID, props.status, { source: "stream" });
+    const { sessionID } = props;
+    void askAfterFreeModelRetries({ sessionId: sessionID, baseUrl: entry.input.baseUrl, token: entry.openworkToken, hasImages: () => transcriptHasImages(workspaceId, sessionID),
+      model: taskTurns.model(taskTurnScope(entry.input.baseUrl, sessionID)) }, props.status).catch(() => undefined);
     return;
   }
 

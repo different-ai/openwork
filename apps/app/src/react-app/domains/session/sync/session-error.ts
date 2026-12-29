@@ -1,9 +1,11 @@
 import { isManagedGatewayTransport } from "./inference-error-transport";
 import { GATEWAY_QUOTA_ADAPTER, PROVIDER_BUDGET_ERROR_CODE } from "@openwork/types/den/inference";
 import { gatewayModelCredentialSetId } from "@/app/lib/gateway-usable-model";
+import { KEYLESS_PROVIDER_ID } from "@/app/constants";
 import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX, type GatewayModelAuthorization } from "@/app/types";
 import type { DispatchAction } from "@/components/chat/message-list-provider";
 import type { UIMessage } from "ai";
+import { t } from "@/i18n";
 import { autoAccessWallFromError, autoAccessWallSchema, autoWallCopy, canRetryAutoAccessWall, type AutoAccessWall } from "@/app/lib/inference-access";
 import { parseGatewayUsageError, gatewayUsageErrorEvidenceSchema, type GatewayUsageErrorEvidence } from "../../cloud/gateway-usage-state";
 import { openWorkModelsLimitSchema, parseOpenWorkModelsLimitError, type OpenWorkModelsLimit } from "../../cloud/usage-limit-state";
@@ -13,7 +15,7 @@ import { GATEWAY_USAGE_LIMIT_ERROR_CODE, GATEWAY_USAGE_LIMIT_MESSAGE } from "@op
 import { safeStringify } from "../../../../app/utils";
 import { normalizeErrorText } from "../../../../lib/error-text";
 
-export type OpencodeSessionErrorKind = "aborted" | "provider-timeout" | "provider-incomplete" | "provider-unavailable" | "provider-access-denied" | "provider-credentials" | "rate-limited" | "gateway-usage-limit" | "provider-budget-exceeded" | "conversation-too-long" | "output-invalid" | "output-limit" | "attachment-unsupported" | "network-unavailable" | "provider-unreachable" | "provider-connection-dropped" | "model-unavailable" | "workspace-unavailable" | "free-model-limit" | "disk-full" | "database-error" | "gateway-auth-required" | "sandbox-trial-ended" | "gateway-provider-authentication-failed" | "gateway-provider-permission-denied" | "gateway-selection-required" | "session-group-assignment" | "config-invalid" | "generic";
+export type OpencodeSessionErrorKind = "aborted" | "provider-timeout" | "provider-incomplete" | "provider-unavailable" | "provider-access-denied" | "provider-credentials" | "rate-limited" | "gateway-usage-limit" | "provider-budget-exceeded" | "conversation-too-long" | "output-invalid" | "output-limit" | "attachment-unsupported" | "network-unavailable" | "provider-unreachable" | "provider-connection-dropped" | "model-unavailable" | "workspace-unavailable" | "free-model-limit" | "keyless-limit" | "disk-full" | "database-error" | "gateway-auth-required" | "sandbox-trial-ended" | "gateway-provider-authentication-failed" | "gateway-provider-permission-denied" | "gateway-selection-required" | "session-group-assignment" | "config-invalid" | "generic";
 
 export function sessionErrorAnalyticsProperties(
   kind: OpencodeSessionErrorKind,
@@ -33,7 +35,7 @@ const reasonsByKind = {
   "conversation-too-long": "conversation_too_long", "output-invalid": "output_invalid", "output-limit": "output_limit",
   "attachment-unsupported": "attachment_unsupported", "network-unavailable": "network_unavailable",
   "provider-unreachable": "provider_unreachable", "provider-connection-dropped": "provider_connection_dropped",
-  "model-unavailable": "model_unavailable", "workspace-unavailable": "workspace_unavailable", "free-model-limit": "free_model_limit",
+  "model-unavailable": "model_unavailable", "workspace-unavailable": "workspace_unavailable", "free-model-limit": "free_model_limit", "keyless-limit": "allowance_exhausted",
   "disk-full": "disk_full", "database-error": "database_error", "gateway-auth-required": "gateway_auth_required",
   "sandbox-trial-ended": "sandbox_trial_ended", "gateway-provider-authentication-failed": "gateway_provider_authentication_failed",
   "gateway-provider-permission-denied": "gateway_provider_permission_denied", "gateway-selection-required": "gateway_selection_required",
@@ -78,7 +80,7 @@ const normalizedCodes = {
   sandbox_trial_ended: "sandbox_trial_ended", provider_authentication_failed: "gateway_provider_authentication_failed",
   provider_permission_denied: "gateway_provider_permission_denied", desktop_update_required: "auto_access_wall",
   email_verification_required: "auto_access_wall", anonymous_limit_exceeded: "allowance_exhausted",
-  free_allowance_exhausted: "allowance_exhausted", anonymous_new_identity_capped: "allowance_exhausted",
+  free_allowance_exhausted: "allowance_exhausted", promotion_model_limit_reached: "allowance_exhausted", anonymous_new_identity_capped: "allowance_exhausted",
   anonymous_capacity_exceeded: "auto_access_wall", anonymous_unavailable: "auto_access_wall", free_auto_busy: "auto_access_wall",
   free_not_enrolled: "auto_access_wall", free_not_offered: "auto_access_wall", admin_disabled: "auto_access_wall",
   managed_models_disabled_for_dpa: "auto_access_wall", desktop_app_required: "auto_access_wall", model_sync_pending: "auto_access_wall",
@@ -236,6 +238,7 @@ export type OpencodeSessionErrorPresentation = {
 };
 
 export const GATEWAY_AUTH_REQUIRED_ERROR_CODE = "openwork_auth_required";
+const KEYLESS_LIMIT_CODE = "PROMOTION_MODEL_LIMIT_REACHED";
 export const GATEWAY_AUTH_REQUIRED_TITLE = "Sign in to keep using this model";
 
 export const interruptedTaskRecoveryPrompt = [
@@ -373,6 +376,7 @@ function errorTitle(kind: OpencodeSessionErrorKind, fallback: string) {
   if (kind === "provider-connection-dropped") return "Connection to the model dropped";
   if (kind === "model-unavailable") return "This model isn’t available";
   if (kind === "free-model-limit") return "The free starter model is busy right now";
+  if (kind === "keyless-limit") return t("session.keyless_limit_title");
   if (kind === "gateway-auth-required") return GATEWAY_AUTH_REQUIRED_TITLE;
   if (kind === "sandbox-trial-ended") return "This sandbox trial has ended";
   if (kind === "gateway-provider-authentication-failed") return "The provider rejected its credential";
@@ -415,6 +419,7 @@ function errorDescription(kind: OpencodeSessionErrorKind, gatewayAuth: GatewayAu
   if (kind === "free-model-limit") {
     return "Too many people are using the free model at once. Wait a few minutes and try again, or connect your own model provider in Settings → AI Providers to keep working.";
   }
+  if (kind === "keyless-limit") return t("session.keyless_limit_detail");
   if (kind === "gateway-auth-required") {
     return gatewayAuth?.message ?? "Your sign-in for this provider is missing or was revoked. Connect it again, then retry.";
   }
@@ -539,6 +544,7 @@ export function sessionErrorAction({ kind, gatewayAuthorization }: OpencodeSessi
     case "provider-unreachable":
     case "model-unavailable":
     case "rate-limited":
+    case "keyless-limit":
     case "gateway-usage-limit":
     case "provider-budget-exceeded":
     case "gateway-provider-authentication-failed":
@@ -721,11 +727,14 @@ export function presentOpencodeSessionError(
   const gatewayAuth = detectGatewayAuthRequired(error, fields);
   const gatewayProviderAuth = detectGatewayProviderAuthFailure(fields);
   const gatewaySelection = safeStringify(error)?.includes("gateway_selection_required") === true;
+  const keylessLimit = safeStringify(error)?.includes(KEYLESS_LIMIT_CODE) === true;
+  const keylessModelGone = failedModel?.providerID === KEYLESS_PROVIDER_ID
+    && [402, 404, 410].includes(fields.status ?? Number(/\bHTTP (\d{3})\b/i.exec(fields.message ?? "")?.[1]));
   const gatewayUsage = parseGatewayUsageError(error);
   const openworkModelsLimit = gatewayUsage ? null : parseOpenWorkModelsLimitError(error);
   const providerBudget = fields.status === 429 && hasProviderBudgetMarker(error, fields.responseBody, failedModel?.providerID);
   const gatewayUsageLimit = openworkModelsLimit ? null : gatewayUsage ? { providerLimit: Boolean(gatewayUsage.details.provider) } : detectGatewayUsageLimitFromText(fields);
-  const classified = gatewayProviderAuth?.kind ?? (gatewayAuth ? "gateway-auth-required" : gatewaySelection ? "gateway-selection-required" : openworkModelsLimit ? "generic" : providerBudget ? "provider-budget-exceeded" : gatewayUsageLimit ? "gateway-usage-limit" : sessionErrorKind(fields.name, fields.message, fields.code, fields.responseBody, fields.status));
+  const classified = gatewayProviderAuth?.kind ?? (gatewayAuth ? "gateway-auth-required" : gatewaySelection ? "gateway-selection-required" : keylessLimit ? "keyless-limit" : keylessModelGone ? "model-unavailable" : openworkModelsLimit ? "generic" : providerBudget ? "provider-budget-exceeded" : gatewayUsageLimit ? "gateway-usage-limit" : sessionErrorKind(fields.name, fields.message, fields.code, fields.responseBody, fields.status));
   const credentialCopy = classified === "provider-credentials"
     || (classified === "generic" && !openworkModelsLimit && (fields.status === null || fields.status === 401))
     ? providerCredentialCopy(fields) : null;

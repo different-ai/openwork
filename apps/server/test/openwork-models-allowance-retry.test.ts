@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { APICallError } from "@ai-sdk/provider";
 import { OPENWORK_MODELS_ALLOWANCE_ERROR_CODE, openWorkModelsAllowanceErrorBody } from "@openwork/types/den/inference";
+import { KEYLESS_LIMIT_CODE, KEYLESS_MODELS_URL, KEYLESS_PROVIDER_ID } from "../src/keyless-provider.js";
 import { OpenWorkGatewayQuota } from "../src/opencode-plugins/openwork-gateway-quota.js";
 
 const base = "https://models.example.invalid/api/v1";
@@ -10,10 +11,10 @@ const allowance = () => Response.json(openWorkModelsAllowanceErrorBody(), { stat
   "retry-after": "4200", "x-openwork-limit-window-type": "five_hour",
 } });
 
-async function wrapped(provider: Record<string, unknown>) {
-  const config = { provider: { openwork: provider } };
+async function wrapped(provider: Record<string, unknown>, id = "openwork") {
+  const config = { provider: { [id]: provider } };
   await (await OpenWorkGatewayQuota()).config(config);
-  const options = config.provider.openwork.options;
+  const options = config.provider[id].options;
   assert.ok(typeof options === "object" && options !== null && "fetch" in options && typeof options.fetch === "function");
   const fetcher: unknown = options.fetch;
   if (typeof fetcher !== "function") throw new Error("missing fetch");
@@ -63,4 +64,17 @@ test("other providers named openwork-free or custom fetches are left alone", asy
   await (await OpenWorkGatewayQuota()).config(config);
   assert.equal(config.provider["openwork-free"]?.options && "fetch" in config.provider["openwork-free"].options, false);
   assert.deepEqual(config.provider.openwork?.options, { baseURL: base, fetch: "custom" });
+});
+
+test("a used-up free Kilo limit is answered once, while a busy model can still be retried", async () => {
+  const fetcher = await wrapped({ options: { baseURL: KEYLESS_MODELS_URL } }, KEYLESS_PROVIDER_ID);
+  const answer = (code: unknown) => withFetch(
+    () => Response.json({ error: { code, message: "Explore 500 other models" }, error_type: "rate_limit_exceeded" }, { status: 429 }),
+    () => fetcher(`${KEYLESS_MODELS_URL}/chat/completions`).then((response) => response, (reason: unknown) => reason),
+  );
+  const error = await answer(KEYLESS_LIMIT_CODE);
+  assert.ok(APICallError.isInstance(error) && error.isRetryable === false);
+  assert.match(String(error.responseBody), new RegExp(KEYLESS_LIMIT_CODE));
+  assert.doesNotMatch(`${error.message} ${error.responseBody}`, /\d|rate.?limit|too many requests/i);
+  assert.ok(await answer(429) instanceof Response);
 });

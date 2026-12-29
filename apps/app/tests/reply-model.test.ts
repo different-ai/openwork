@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import type { UIMessage } from "ai"
 import { replyModelLabel, replyModelProvider } from "../src/react-app/domains/session/sync/reply-model"
 import { AUTO_MODEL_ID } from "../src/react-app/domains/models/model-catalog"
+import { KEYLESS_PROVIDER_ID } from "../src/app/constants"
 
 function reply(model: object): UIMessage {
   return { id: "reply", role: "assistant", parts: [], metadata: { opencode: { replyModel: model } } }
@@ -18,6 +19,11 @@ test("direct provider replies use their provider mark", () => {
   const message = reply({ providerID: "anthropic", modelID: "claude-sonnet", name: "Claude Sonnet", resolved: true })
   expect(replyModelLabel(message)).toBe("Claude Sonnet")
   expect(replyModelProvider(message)).toBe("anthropic")
+})
+
+test("a free model without a key shows its maker, not the service that relays it", () => {
+  expect(replyModelProvider(reply({ providerID: KEYLESS_PROVIDER_ID, modelID: "reflection/beam-contributor" }))).toBe("reflection-ai")
+  expect(replyModelProvider(reply({ providerID: KEYLESS_PROVIDER_ID, modelID: "kilo-auto/free" }))).toBe("kilo")
 })
 
 test("opaque gateway ids are neither labels nor provider monograms", () => {

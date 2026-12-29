@@ -6,6 +6,8 @@ export type ComposerAutoSendPayload = {
   composer: ComposerSessionState;
 };
 
+export const SESSION_WIDE_AUTO_SEND = "session-wide";
+
 export function composerAutoSendScopeKey(input: {
   draftScope: string | null;
   opencodeBaseUrl: string;
@@ -79,13 +81,14 @@ export function consumeComposerAutoSend(sessionId: string, scopeKey?: string): b
 }
 
 export function getComposerAutoSendPayload(sessionId: string, scopeKey: string): ComposerAutoSendPayload | null {
-  return pendingScopedAutoSends.get(sessionId.trim())?.get(scopeKey) ?? null;
+  const scoped = pendingScopedAutoSends.get(sessionId.trim());
+  return scoped?.get(scopeKey) ?? scoped?.get(SESSION_WIDE_AUTO_SEND) ?? null;
 }
 
 export function consumeComposerAutoSendPayload(sessionId: string, scopeKey: string): ComposerAutoSendPayload | null {
   const payload = getComposerAutoSendPayload(sessionId, scopeKey);
   if (!payload) return null;
-  consumeComposerAutoSend(sessionId, scopeKey);
+  consumeComposerAutoSend(sessionId, payload.scopeKey);
   return payload;
 }
 
@@ -93,5 +96,5 @@ export function hasComposerAutoSend(sessionId: string, scopeKey?: string): boole
   const id = sessionId.trim();
   if (scopeKey === undefined) return pendingLegacyAutoSendSessionIds.has(id);
   const scoped = pendingScopedAutoSends.get(id);
-  return scoped?.has(scopeKey) === true;
+  return scoped?.has(scopeKey) === true || scoped?.has(SESSION_WIDE_AUTO_SEND) === true;
 }

@@ -3,12 +3,13 @@ import type { ModelOption, ModelRef } from "@/app/types";
 import { getModelBehaviorSummary } from "@/app/lib/model-behavior";
 import type { DesktopAppRestrictionChecker } from "@/app/cloud/desktop-app-restrictions";
 import { freeAutoSwitchedOff } from "@/app/lib/inference-access";
+import { t } from "@/i18n";
 import { getConnectedProviderItems } from "@/react-app/infra/provider-list-query";
 import { filterCloudManagedModelOptions, markDisabledModelOptions, mergeModelOptions } from "../connections/provider-auth/assigned-model-options";
 import { isCloudManagedProviderKey } from "../connections/provider-auth/cloud-provider-config";
 import { filterEntitledModelOptions, hideBuiltInZenFallback, isProviderAllowedByDesktopPolicy } from "../connections/provider-auth/provider-policy";
 import { modelRefKey } from "../session/models/model-collections-store";
-import { freeAutoCoveredByOpenWorkModels, isAutoModel, isFreeAutoModel, withAutoDefaultPin, withImportedModelMetadata, type ModelCatalogOption, type ModelPickerCatalogState, type RetainedModelSelection } from "./model-catalog";
+import { freeAutoCoveredByOpenWorkModels, isAutoModel, isFreeAutoModel, isKeylessModel, withAutoDefaultPin, withImportedModelMetadata, type ModelCatalogOption, type ModelPickerCatalogState, type RetainedModelSelection } from "./model-catalog";
 
 type ProviderList = Parameters<typeof getConnectedProviderItems>[0];
 
@@ -21,7 +22,7 @@ export function runtimeModelOptions(data: ProviderList, isNewProvider: (provider
     const summary = getModelBehaviorSummary(provider.id, model, null, provider.name);
     const ref = { providerID: provider.id, modelID: id };
     return {
-      ...ref, title: model.name || id, description: provider.name,
+      ...ref, title: model.name || id, description: isKeylessModel(ref) ? t("models.keyless_provider") : provider.name,
       behaviorTitle: summary.title, behaviorLabel: summary.label, behaviorDescription: summary.description,
       behaviorValue: summary.value, behaviorOptions: summary.options,
       isFree: isAutoModel(ref) || costsNothing(model),

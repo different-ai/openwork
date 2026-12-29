@@ -1,6 +1,7 @@
 import { APICallError } from "@ai-sdk/provider";
 import { OPENWORK_MODELS_ALLOWANCE_MESSAGE, openWorkModelsAllowanceErrorBody } from "@openwork/types/den/inference";
-import { gatewayBase, gatewayQuotaBody, gatewayQuotaHeaders, gatewayQuotaResponse, isOpenWorkModelsAllowanceResponse, openWorkModelsBase, record } from "../gateway-quota.js";
+import { gatewayBase, gatewayQuotaBody, gatewayQuotaHeaders, gatewayQuotaResponse, isKeylessLimitResponse, isOpenWorkModelsAllowanceResponse, openWorkModelsBase, record } from "../gateway-quota.js";
+import { KEYLESS_LIMIT_CODE, KEYLESS_LIMIT_MESSAGE, KEYLESS_MODELS_URL, KEYLESS_PROVIDER_ID } from "../keyless-provider.js";
 
 type Fetch = (input: Parameters<typeof fetch>[0], init?: RequestInit) => Promise<Response>;
 
@@ -37,6 +38,17 @@ export const OpenWorkGatewayQuota = async () => ({
       }
       if (!record(provider.options)) continue;
       const options = provider.options;
+      if (id === KEYLESS_PROVIDER_ID && options.baseURL === KEYLESS_MODELS_URL && options.fetch === undefined) {
+        options.fetch = noRetryFetch(new URL(KEYLESS_MODELS_URL), isKeylessLimitResponse, (url, response) => new APICallError({
+          message: KEYLESS_LIMIT_MESSAGE,
+          url: `${url.origin}${url.pathname}`,
+          requestBodyValues: undefined,
+          statusCode: response.status,
+          responseBody: JSON.stringify({ error: { code: KEYLESS_LIMIT_CODE, message: KEYLESS_LIMIT_MESSAGE } }),
+          isRetryable: false,
+        }));
+        continue;
+      }
       const base = gatewayBase(id, options.baseURL);
       if (!base || options.fetch !== undefined) continue;
       options.fetch = noRetryFetch(base, gatewayQuotaResponse, (url, response, quota) => new APICallError({
