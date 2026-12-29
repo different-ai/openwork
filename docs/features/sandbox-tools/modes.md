@@ -11,6 +11,8 @@ security boundary of Force (formerly "sandbox only"); nothing here loosens it.
 | **Use OpenWork Sandbox** | Gives the agent a separate, safe space on this computer for risky work. Your usual tools keep working. | Adds `sandbox_shell/read/write/edit/glob/grep` next to the normal tools. Nothing is removed. |
 | **Force OpenWork Sandbox** | Everything the agent runs stays inside the sandbox. It can only reach this project and your authorized folders. | Today's sandbox-only: the six tools are replaced by guest versions under the same names, nothing falls back to the computer, and computer use, the built-in browser and MCP are blocked as in design.md section 4. |
 
+- With the `sandboxConnectors` rollout on, Force can also keep skills and the connectors a person turns on. See
+  [Connectors with Force](../sandbox-connectors/README.md). With it off, the table above is the whole contract.
 - Force implies Use. Turning Force on turns Use on; turning Use off turns Force off.
 - Both settings are off by default; Use is opt-in unless required by the organization.
 - The organization can require Use and/or Force. A requirement locks that switch on the desktop with

@@ -12,6 +12,7 @@ import { t } from "@/i18n";
 import { sandboxEffectiveMode } from "@/react-app/kernel/sandbox-chat";
 import { sandboxSettingsQuery, useSandboxSettings, useSandboxStatus } from "@/react-app/infra/use-sandbox";
 import { LayoutSectionItem, LayoutSectionItemDescription, LayoutSectionItemFootnote, LayoutSectionItemHeader, LayoutSectionItemHeaderActions, LayoutSectionItemTitle, LayoutSectionTitle } from "../settings-layout";
+import { SandboxConnectors } from "./sandbox-connectors";
 import { sandboxEditableToggleUpdate, sandboxPanelState, sandboxRetryStarted, sandboxSavedChoiceMatches, sandboxStatusView, sandboxToggleUpdate, type SandboxToggle } from "./sandbox-panel-state";
 
 import type { SettingsWorkspaceState } from "../state/workspace-discovery";
@@ -143,6 +144,7 @@ export function SandboxPanel({ client: workspaceClient, workspaceId, workspaceSt
       {row ? <>
         <SandboxSwitch setting="use" checked={row.use} note={row.useNote} saving={saving("use")} onChange={(checked) => saveToggle({ setting: "use", checked })} />
         <SandboxSwitch setting="force" checked={row.force} note={row.forceNote} saving={saving("force")} onChange={(checked) => saveToggle({ setting: "force", checked })} />
+        <SandboxConnectors client={client} workspaceId={workspaceId} enabled={row.force} />
         {row.pending ? <LayoutSectionItemFootnote><span role="status" data-testid="sandbox-pending">{t("sandbox.pending")} {row.pending === "sandbox" ? t("sandbox.pending_sandbox") : t("sandbox.pending_computer")}</span></LayoutSectionItemFootnote> : null}
         {row.verification === "checking" ? <LayoutSectionItemFootnote>{t("sandbox.checking")}</LayoutSectionItemFootnote> : null}
         {row.verification === "unavailable" ? <LayoutSectionItemFootnote>{t("sandbox.verification_unavailable")} <Retry onClick={() => void settings.refetch()} disabled={settings.isFetching} /></LayoutSectionItemFootnote> : null}

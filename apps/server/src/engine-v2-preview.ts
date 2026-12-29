@@ -3,6 +3,7 @@ import { createAutomationEngines, type AutomationEngineRequest } from "./automat
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
 import { assertSandboxEngineIdle, probeV2EngineIdle, sandboxPolicyPending } from "./sandbox-engine-transition.js";
 import { localSandboxRuntime } from "./local-sandbox-runtime.js";
+import { activeSandboxConnectors, isSandboxConnector, type SandboxConnector } from "./sandbox-connectors.js";
 import { applySandboxSettings, readAppliedSandboxSettings, readSandboxSettings } from "./sandbox-settings-store.js";
 import { withEngineSwitchFence } from "./engine-switch-fence.js";
 import { createEngineSystemProxy } from "./engine-system-proxy.js";
@@ -680,20 +681,23 @@ export function planWorkspaceMcpReconcile(input: {
   reconnect: ReadonlySet<string>;
   backedOff: (name: string, fingerprint: string) => boolean;
   hostPolicy: WorkspaceMcpHostPolicy;
+  connectors?: readonly SandboxConnector[];
 }): WorkspaceMcpReconcilePlan {
-  const desired = input.hostPolicy === "sandbox_only" ? new Map<string, WorkspaceMcpDesiredEntry>() : input.configured;
+  const desired = input.hostPolicy === "sandbox_only"
+    ? new Map([...input.configured].filter(([name, entry]) => isSandboxConnector(input.connectors ?? [], name, entry.config)))
+    : input.configured;
   const plan: WorkspaceMcpReconcilePlan = { remove: [], update: [], register: [], restart: [], clearAttempts: [] };
   for (const [name, appliedFingerprint] of input.applied) {
     const wanted = desired.get(name);
     if (!wanted) plan.remove.push(name);
     else if (wanted.fingerprint !== appliedFingerprint) {
       if (input.hostPolicy === "unavailable") plan.remove.push(name);
-      else if (input.hostPolicy === "allowed" && !input.backedOff(name, wanted.fingerprint)) {
+      else if (!input.backedOff(name, wanted.fingerprint)) {
         plan.update.push({ name, entry: wanted });
       }
     }
   }
-  if (input.hostPolicy !== "allowed") return plan;
+  if (input.hostPolicy === "unavailable") return plan;
   for (const [name, entry] of desired) {
     const status = input.live?.get(name);
     if (input.applied.has(name) && input.applied.get(name) !== entry.fingerprint) continue;
@@ -921,16 +925,22 @@ export function createEngineV2Preview(options: {
       background,
       needsMutation,
     });
+    const connectors = hostPolicy === "sandbox_only" ? await activeSandboxConnectors(config, location.workspaceId) : [];
     const plan = hostPolicy === "allowed"
       ? optimistic
-      : planWorkspaceMcpReconcile({ configured, applied, live, reconnect, backedOff, hostPolicy });
+      : planWorkspaceMcpReconcile({ configured, applied, live, reconnect, backedOff, hostPolicy, connectors });
+    const assertMayConnect = async (name: string) => {
+      if (hostPolicy !== "sandbox_only") return managedDesktopPolicy(config).assertHostExecution();
+      if (isSandboxConnector(await activeSandboxConnectors(config, location.workspaceId), name, configured.get(name)?.config)) return;
+      throw new ApiError(403, "sandbox_only", "This connector is off while Force OpenWork Sandbox is on.");
+    };
     const remove = async (name: string) => {
       const result = await active.fetchJson(`/api/experimental/mcp/${encodeURIComponent(name)}`, { method: "DELETE", directory, timeoutMs: 15_000 });
       if (result.status !== 204 && result.status !== 404) throw new Error(`OpenCode v2 MCP removal failed (${result.status})`);
       applied.delete(name);
     };
     const register = async (name: string, mcpConfig: Record<string, unknown>, fingerprint: string) => {
-      await managedDesktopPolicy(config).assertHostExecution();
+      await assertMayConnect(name);
       const status = await active.fetchJson(`/api/experimental/mcp/${encodeURIComponent(name)}`, {
         method: "PUT", body: { config: mcpConfig }, directory, timeoutMs: 30_000,
       }).then((result) => result.status, (error) => { warn(`MCP ${name}: ${errorMessage(error)}`); return 0; });
@@ -943,7 +953,7 @@ export function createEngineV2Preview(options: {
       applied.set(name, fingerprint);
     };
     const restart = async (name: string, fingerprint: string) => {
-      await managedDesktopPolicy(config).assertHostExecution();
+      await assertMayConnect(name);
       attempts.set(name, { fingerprint, at: Date.now() });
       warn(`MCP ${name}: connection ${live?.get(name) ?? "missing"}; reconnecting`);
       await reconnectWorkspaceMcp(active, directory, name);
