@@ -1236,8 +1236,8 @@ function ProjectsList({ groups, projects, feed, history, sections, filedKeys, ar
         {!home && <PublicPart path="sidebar.projects.missingHome" value={{ label: t("projects.missing_home") }}>
           {({ label }) => <p role="status" className="px-3 py-1 text-xs text-muted-foreground">{label}</p>}
         </PublicPart>}
-        {chatGroups}
       </SidebarGroup>
+      {chatGroups}
       {recent}
     </PublicPart>
   );

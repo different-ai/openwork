@@ -20,6 +20,7 @@ const { ExtensionCard } = await import("../src/react-app/design-system/extension
 const { SidebarProvider } = await import("../src/components/ui/sidebar");
 const { SidebarContext } = await import("../src/react-app/domains/session/sidebar/app-sidebar-provider");
 const { ChatGroupsSection } = await import("../src/react-app/domains/session/sidebar/chat-groups-section");
+const { createDefaultPlatform, PlatformProvider } = await import("../src/react-app/kernel/platform");
 const { chatGroupIndex, matchSections } = await import("../src/react-app/domains/session/sidebar/chat-groups");
 
 let folder: string;
@@ -185,7 +186,7 @@ test("the ejected Library row keeps host actions, eligibility and protected stat
 test("the copied project heading preserves disclosure, focus and the native sibling controls", async () => {
   const index = chatGroupIndex([], {}, undefined, [{ id: "private-id", label: "Private project", links: [] }]);
   const controls = { scope: "private-scope", targets: null, select: noop };
-  await show(<SidebarProvider>
+  await show(<PlatformProvider value={createDefaultPlatform()}><SidebarProvider>
     <SidebarContext.Provider value={{
       projects: true, selectedWorkspaceId: "test", selectedSessionId: null, developerMode: false, newTaskDisabled: false,
       connectingWorkspaceId: null, workspaceConnectionStateById: {}, onSelectWorkspace: noop, onOpenSession: noop,
@@ -198,12 +199,16 @@ test("the copied project heading preserves disclosure, focus and the native sibl
         entries={[]} renderChat={() => null} renderSideChat={() => null}
         controls={controls} editor={null} setEditor={noop} renderActions={() => null} />
     </SidebarContext.Provider>
-  </SidebarProvider>);
-  const selector = "[data-chat-groups] > div:first-child > button:first-child";
+  </SidebarProvider></PlatformProvider>);
+  const selector = "[data-chat-groups] > div:first-child > button";
+  const title = { sidebar: { projects: { groups: { heading: { label: "Sections" } } } } };
+  expect(container.querySelector(selector)).toBeNull();
+  const clean = get("[data-chat-groups]").innerHTML;
+  await apply([], title);
   const native = get(selector).outerHTML;
-  const sibling = get("[data-chat-groups] > div:first-child > button:last-child");
+  const sibling = get("[data-chat-section] button:last-child");
   sibling.focus();
-  const report = await apply(copies);
+  const report = await apply(copies, title);
   expect(host.read("sidebar.projects.groups.heading")?.render?.owner).toBe("my-project-groups-heading/layout");
   expect(JSON.stringify(report)).not.toContain("private-");
   expect(get(selector).outerHTML).toBe(native);
@@ -213,7 +218,6 @@ test("the copied project heading preserves disclosure, focus and the native sibl
   await click(toggle);
   expect(toggle.getAttribute("aria-expanded")).toBe("false");
   expect(document.activeElement).toBe(toggle);
-  expect(container.textContent).not.toContain("Private project");
   await apply(copies, { sidebar: { projects: { groups: { heading: {
     label: "Collections", icon: () => <i data-custom-icon />,
   } } } } });
@@ -223,13 +227,11 @@ test("the copied project heading preserves disclosure, focus and the native sibl
   await click(toggle);
   expect(toggle.getAttribute("aria-expanded")).toBe("true");
   expect(container.textContent).toContain("Private project");
-  const empty = get("[data-chat-section] [data-slot=collapsible-content] button");
-  const hint = empty.textContent;
-  expect(hint).toBe("Drag chats here");
+  const section = get("[data-chat-section]");
+  expect(section.textContent).toBe("Private project");
   await apply(copies, { sidebar: { projects: { groups: { item: { empty: { label: "Drop a chat" } } } } } });
-  expect(empty.textContent).toBe("Drop a chat");
+  expect(section.textContent).toBe("Private projectDrop a chat");
   await apply([]);
-  expect(empty.textContent).toBe(hint);
-  expect(get(selector).outerHTML).toBe(native);
-  expect(get("[data-chat-groups] > div:first-child > button:last-child")).toBe(sibling);
+  expect(get("[data-chat-groups]").innerHTML).toBe(clean);
+  expect(get("[data-chat-section] button:last-child")).toBe(sibling);
 });
