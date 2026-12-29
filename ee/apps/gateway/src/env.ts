@@ -166,13 +166,15 @@ const planetscale: PlanetScaleCredentials | null =
       }
     : null;
 
+const upstreamTimeoutConfigured = process.env.GATEWAY_UPSTREAM_TIMEOUT_MS !== undefined || process.env.INFERENCE_UPSTREAM_TIMEOUT_MS !== undefined
+
 export const env = {
   freeAuto: readAutoConfig(process.env),
   gatewayEnabled: gatewayDeployment.enabled,
   upstreamTimeoutMs: parsed.GATEWAY_UPSTREAM_TIMEOUT_MS,
   port: parsed.PORT,
-  managedUpstreamTimeoutMs: process.env.GATEWAY_UPSTREAM_TIMEOUT_MS !== undefined || process.env.INFERENCE_UPSTREAM_TIMEOUT_MS !== undefined
-    ? parsed.GATEWAY_UPSTREAM_TIMEOUT_MS : 120000,
+  managedUpstreamTimeoutMs: upstreamTimeoutConfigured ? parsed.GATEWAY_UPSTREAM_TIMEOUT_MS : 120000,
+  persistentUpstreamTimeoutMs: upstreamTimeoutConfigured ? parsed.GATEWAY_UPSTREAM_TIMEOUT_MS : 24 * 60 * 60_000,
   streamIdleMs: parsed.GATEWAY_STREAM_IDLE_MS,
   responseStartMs: parsed.GATEWAY_RESPONSE_START_MS,
   responseHeartbeatMs: parsed.GATEWAY_RESPONSE_HEARTBEAT_MS,

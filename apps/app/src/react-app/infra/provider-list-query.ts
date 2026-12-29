@@ -162,7 +162,7 @@ function saveProviderList(directory: string | null | undefined, value: ProviderL
     },
   };
   try {
-    storage.setItem(savedProviderListKey(directory), JSON.stringify(saved));
+    storage.setItem(savedProviderListKey(directory), JSON.stringify(saved, (key, item: unknown) => key.startsWith("ow_persist_") ? undefined : item));
   } catch {
   }
 }

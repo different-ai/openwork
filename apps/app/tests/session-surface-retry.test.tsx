@@ -9,7 +9,9 @@ import type { ComposerDraft, ModelRef } from "../src/app/types";
 import type { OpenworkSessionHistory } from "../src/app/lib/openwork-server";
 import type { PartHost } from "@openwork/ui/modules";
 
+const runtimeQueueMicrotask = globalThis.queueMicrotask;
 GlobalRegistrator.register({ url: "https://web.example/" });
+globalThis.queueMicrotask = runtimeQueueMicrotask;
 const previousAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 const { createRoot } = await import("react-dom/client");
@@ -67,10 +69,10 @@ afterEach(async () => {
 });
 // React Query reports cache changes on a timer by default, which can fire after act() has returned.
 notifyManager.setScheduler(queueMicrotask);
-afterAll(() => {
+afterAll(async () => {
   notifyManager.setScheduler((notify) => setTimeout(notify, 0));
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previousAct);
-  GlobalRegistrator.unregister();
+  await GlobalRegistrator.unregister();
 });
 
 const draftText = "Retry this message exactly once";
@@ -154,7 +156,7 @@ async function openSurface(
     return { composer: value.sessions[sessionId]?.draft ?? "", failed: Object.values(value.failedDrafts).flat().map((entry) => entry.draft) };
   };
   const owner = sessionHistoryIdentity({ draftScope: "fixture-scope", opencodeBaseUrl, runtimeWorkspaceId: "workspace_fixture", sessionId }).owner;
-  const waitForFirstSend = () => act(async () => markComposerAutoSend(sessionId, { scopeKey: owner, composer: {
+  const waitForFirstSend = (persistent?: ComposerDraft["persistent"]) => act(async () => markComposerAutoSend(sessionId, { scopeKey: owner, persistent, composer: {
     draft: draftText, plainTextOnly: true, attachments: [], mentions: {}, pasteParts: [], revertMessageId: null,
   } }));
   return { sessionId, waitForFirstSend, host, attempts, edit, click, finish, state, seedFailedTurn, seedRunningJob, render, respond, cachedJobs: () => queries.getQueryData(jobsKey) };
@@ -256,6 +258,36 @@ for (const newerDraft of [false, true]) for (const retrySucceeds of [false, true
     expect(surface.attempts).toHaveLength(2);
     expect(surface.state()).toEqual({ composer: newerDraft ? otherText : retrySucceeds ? "" : draftText,
       failed: newerDraft && !retrySucceeds ? [draftText] : [] });
+  });
+}
+
+for (const change of ["none", "newer draft", "revoked", "model", "provider"] as const) {
+  test(`Retry sending preserves Persistent and checks the original route and approval (change: ${change})`, async () => {
+    const surface = await openSurface();
+    let approved = true;
+    const persistent = { ...fixtureModel, current: () => approved, pin: "research:1:" + "f".repeat(64), variant: "ow_persist_" + "e".repeat(24) };
+    await surface.waitForFirstSend(persistent);
+    await surface.render(false);
+    expect(surface.attempts[0]?.persistent).toBe(persistent);
+    if (change === "newer draft") await surface.edit(otherText);
+    await surface.finish(false, new Error("Could not load models."));
+    expect(surface.attempts).toHaveLength(1);
+    expect(surface.host.querySelector(retrySelector)?.getAttribute("aria-label")).toBe("Retry with Persistent");
+    if (change === "revoked") approved = false;
+    if (change === "model" || change === "provider") {
+      await surface.render(false, { ...fixtureModel, [change === "model" ? "modelID" : "providerID"]: "other" });
+    }
+    await surface.click(retrySelector);
+    if (change === "none" || change === "newer draft") {
+      expect(surface.attempts[1]?.persistent).toBe(persistent);
+      expect(surface.attempts[1]?.text).toBe(draftText);
+      await surface.finish(true);
+      expect(surface.state()).toEqual({ composer: change === "newer draft" ? otherText : "", failed: [] });
+    } else {
+      expect(surface.attempts).toHaveLength(1);
+      expect([surface.state().composer, ...surface.state().failed].filter(Boolean)).toEqual([draftText]);
+      expect(surface.host.querySelector('[data-testid="session-error-card"]')?.textContent).toContain("Choose another effort");
+    }
   });
 }
 

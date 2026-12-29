@@ -35,6 +35,14 @@ function validJson(value: unknown) {
 
 const jsonObject = z.preprocess(value => validJson(value) ? value : null, z.record(z.string(), z.unknown()))
 
+export const extensionVariant = z.strictObject({
+  id: z.literal("persistent"),
+  behavior: z.literal("openai.responses.persistent"),
+  model: z.literal("gpt-6.3-astra"),
+  deadline: z.literal("24h"),
+})
+export type ModelVariant = z.infer<typeof extensionVariant>
+
 export const extensionManifest = z.strictObject({
   format: z.literal(1),
   id: slug,
@@ -42,6 +50,7 @@ export const extensionManifest = z.strictObject({
   version,
   permissions: z.array(bindingPermission).max(6).refine(distinct),
   requiredPermissions: z.array(permissionKeySchema).max(64).refine(distinct),
+  variants: z.array(extensionVariant).length(1).optional(),
   backend: z.strictObject({
     binding: slug,
     descriptor: jsonObject,
@@ -54,7 +63,9 @@ export const extensionRelease = extensionManifest.extend({
     sha256: digest,
     code: z.string().min(1).max(MAX_EXTENSION_CODE_BYTES).regex(/^[^\ud800-\udfff]+$/u),
   }).optional(),
-}).refine(value => Boolean(value.client || value.backend), "Include a client or a backend.")
+}).refine(value => value.variants
+  ? !value.client && !value.backend && !value.permissions.length && !value.requiredPermissions.length
+  : Boolean(value.client || value.backend), "Include a client or backend, or install a standalone model variant.")
   .refine(value => value.backend ? value.backend.descriptor.id === value.id : value.permissions.length === 0,
     "Check the service identity and requested permissions.")
 
@@ -67,6 +78,18 @@ export const extensionPin = z.strictObject({
 export const extensionCatalog = z.strictObject({
   ...member,
   installations: z.array(extensionPin).max(MAX_EXTENSIONS).refine(items => distinct(items.map(item => item.id))),
+})
+
+export const modelBehaviorCatalog = z.strictObject({
+  ...member,
+  persistent: z.strictObject({
+    pin: z.string().regex(/^[a-z][a-z0-9-]{0,63}:[1-9][0-9]{0,9}:[a-f0-9]{64}$/),
+    variant: z.string().regex(/^ow_persist_[a-f0-9]{24}$/),
+    gateways: z.array(z.strictObject({
+      providerID: z.string().regex(/^ipr_[0-9a-z]{26}$/),
+      modelID: z.string().max(240).regex(/^gwm_[a-zA-Z0-9_-]+$/),
+    })).max(512),
+  }).optional(),
 })
 
 export const extensionAudience = z.discriminatedUnion("mode", [

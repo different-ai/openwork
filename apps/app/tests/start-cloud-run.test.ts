@@ -201,3 +201,16 @@ test("concurrent submissions on one draft admit only one start", async () => {
   expect(f.creates).toHaveLength(1)
   expect(f.sends).toHaveLength(1)
 })
+
+test("only explicit Persistent sends include an approved variant, and switching effort changes the retry key", async () => {
+  const f = fixture()
+  const model = { providerId: "openwork", modelId: "configured-model" } satisfies CloudChatTurn["model"]
+  const persistent = { ...model, variant: "ow_persist_" + "a".repeat(24) }
+  f.wrongReceipt(true)
+  await expect(f.run("Review notes", null, "member-a", { model: persistent })).rejects.toThrow()
+  await expect(f.run("Review notes", null, "member-a", { model: persistent })).rejects.toThrow()
+  await expect(f.run("Review notes", null, "member-a", { model })).rejects.toThrow()
+  expect(f.sends.map(turn => turn.model)).toEqual([persistent, persistent, model])
+  expect(f.sends[0].messageId).toBe(f.sends[1].messageId)
+  expect(f.sends[0].messageId).not.toBe(f.sends[2].messageId)
+})

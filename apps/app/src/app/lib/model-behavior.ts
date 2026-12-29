@@ -1,7 +1,50 @@
-import type { ProviderListItem } from "../types";
-import type { ModelBehaviorOption } from "../types";
+import { persistentModelSchema, type CloudChatTurn, type PersistentModel } from "@openwork/types/den/remote-sessions";
+import type { ModelBehaviorOption, ModelOption, ModelRef, PersistentTurn, ProviderListItem } from "../types";
 import { t } from "../../i18n";
 import { FAST_DEFAULT_VARIANT, FAST_VARIANT_PREFIX, fastVariantId } from "@openwork/types/cloud-model-fast";
+
+export const persistentUnavailable = "Persistent is no longer available for this model. Choose another effort before sending.";
+export const reservedEffort = (value?: string | null) =>
+  value?.startsWith("ow_persist_") === true || value?.startsWith(FAST_VARIANT_PREFIX + "variant/ow_persist_") === true;
+
+export function persistentCapability(model: ProviderListItem["models"][string]): PersistentModel | undefined {
+  const entries = Object.entries(model.variants ?? {}).filter(([id]) => reservedEffort(id));
+  if (entries.length !== 1) return;
+  const [variant, settings] = entries[0];
+  if (settings.disabled || !("openworkPersistent" in settings)) return;
+  return persistentModelSchema.safeParse({ variant, pin: settings.openworkPersistent }).data;
+}
+
+export function persistentMatches(grant: PersistentModel | undefined, capability: PersistentModel | undefined) {
+  return !!grant && grant.variant === capability?.variant && grant.pin === capability.pin;
+}
+
+export function persistentOption(
+  model: ModelOption | undefined, grant: (PersistentModel & { current(): boolean }) | undefined,
+): PersistentTurn | undefined {
+  if (!model || model.disabled || !grant || !persistentMatches(grant, model.persistent) || !grant.current()) return;
+  return { providerID: model.providerID, modelID: model.modelID, pin: grant.pin, variant: grant.variant, current: grant.current };
+}
+
+export function currentPersistentTurn(turn: PersistentTurn, model: ModelRef | null | undefined) {
+  return turn.current() && turn.modelID === model?.modelID && turn.providerID === model.providerID;
+}
+
+export function turnEffort(
+  model: ModelRef | null | undefined, saved: string | null | undefined, turn?: PersistentTurn,
+) {
+  if (!turn) return reservedEffort(saved) ? null : saved;
+  if (!currentPersistentTurn(turn, model)) throw new Error(persistentUnavailable);
+  return turn.variant;
+}
+
+export function cloudTurnEffort(model: CloudChatTurn["model"], turn: PersistentTurn, options: readonly ModelOption[]) {
+  const selected = options.find(item => item.providerID === model?.providerId && item.modelID === model.modelId);
+  if (!model || selected?.disabled || !persistentMatches(turn, selected?.persistent)) throw new Error(persistentUnavailable);
+  const variant = turnEffort({ providerID: model.providerId, modelID: model.modelId }, null, turn);
+  if (!variant) throw new Error(persistentUnavailable);
+  return { ...model, variant };
+}
 
 type ProviderModel = ProviderListItem["models"][string];
 
@@ -24,11 +67,11 @@ function defaultBehaviorOption(): ModelBehaviorOption {
 }
 
 export const normalizeModelBehaviorValue = (value: string | null) => {
-  return value?.trim() ? value : null;
+  return value?.trim() && !reservedEffort(value.trim()) ? value : null;
 };
 
 const getVariantKeys = (model: ProviderModel | undefined) => Object.entries(model?.variants ?? {})
-  .filter(([, value]) => value.disabled !== true).map(([key]) => key);
+  .filter(([key, value]) => !reservedEffort(key) && value.disabled !== true).map(([key]) => key);
 
 export const FAST_PRICING_WARNING = "Fast uses priority processing at higher pricing. Effort is unchanged.";
 

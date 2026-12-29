@@ -1,4 +1,6 @@
 /** @jsxImportSource react */
+import { currentPersistentTurn, persistentUnavailable, reservedEffort } from "@/app/lib/model-behavior";
+import { controlSessionModel } from "../control/list-control-sessions";
 import { memoWithLatestHandlers } from "@/react-app/infra/latest-functions";
 import { sessionLayout } from "@openwork/ui/modules";
 import { PublicPart } from "@/react-app/kernel/modules/public-part";
@@ -274,7 +276,8 @@ function sanitizedInspectorDiagnosticText(value: string) {
 
 const MESSAGE_NOT_SENT = "Message not sent. Your text was kept so you can send it again.";
 
-type DirectSessionRetry = { kind: "draft"; draft: ComposerSessionState } | { kind: "resume"; prompt: string };
+type DraftSessionRetry = { kind: "draft"; draft: ComposerSessionState; persistent?: ComposerDraft["persistent"] };
+type DirectSessionRetry = DraftSessionRetry | { kind: "resume"; prompt: string };
 type SessionError = SessionErrorCardError & { retry?: DirectSessionRetry };
 
 export type SessionSurfaceProps = {
@@ -1470,6 +1473,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     return "ready";
   }, [admissionOutcome, admissionOutcomeUnresolved, autoSending, evalThreadStatus, liveStatus, queuedDrainState.phase.kind, sending]);
   const composerBusy = chatStreaming || status === "submitted";
+  const activeVariant = composerBusy && snapshotSession ? controlSessionModel(snapshotSession)?.variant : null;
+  const persistentActive = reservedEffort(activeVariant);
   const runModeBusy = composerBusy || preparingCloudTools || Boolean(props.activePermission || props.activeQuestion);
   const computerTarget = useSessionComputer({
     client: props.client,
@@ -1704,6 +1709,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       if (archived || !archiveStateKnown) throw new Error("This session is read-only. Restore it before sending.");
       if (sessionModelPending) throw new Error("The conversation's model is still loading. Retry shortly.");
       nextDraft = await resolveDraftCommand(nextDraft, props.listCommands);
+      if (nextDraft.persistent && (!currentPersistentTurn(nextDraft.persistent, sessionModel.selectedModel) ||
+        nextDraft.command || nextDraft.mode !== "prompt" || options.steer || options.queue)) {
+        throw new Error(persistentUnavailable);
+      }
       if (nextDraft.unknownCommand) options.onUnknownCommand?.();
       if (getQueuedSendGeneration(props.sessionId) !== generation) throw new Error("Send cancelled by Stop.");
       const identity = readDenSettings();
@@ -1880,7 +1889,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     return true;
   }, [archived, archiveStateKnown, buildDraft, clearComposer, persistedDraftKey, props.opencodeBaseUrl, props.sessionId]);
 
-  const handleSend = useCallback(async (sourceComposer?: ComposerSessionState, steer = false, retry?: ComposerSessionState, queue = false, firstTurn?: ComposerAutoSendPayload) => {
+  const handleSend = useCallback(async (sourceComposer?: ComposerSessionState, steer = false, retry?: DraftSessionRetry, queue = false, firstTurn?: Pick<ComposerAutoSendPayload, "bindingRevision" | "persistent">) => {
     if (archived || !archiveStateKnown || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return;
     if ([...pendingSendsRef.current.values()].includes(sessionOwner)) return;
     if (!sourceComposer && !retry && !queue && answerThreadQuestionRef.current && await answerQuestionFromComposer()) return;
@@ -1889,9 +1898,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     const composerCheckpoint = composerState.sessions[props.sessionId];
     if (retry) {
       if (activeSessionOwnerRef.current !== sessionOwner || getComposerSessionDraftScope(props.sessionId) !== persistedDraftKey) return;
-      const location = failedComposerLocation(composerState, props.sessionId, sessionOwner, retry);
+      const location = failedComposerLocation(composerState, props.sessionId, sessionOwner, retry.draft);
       if (!location) return;
-      sourceComposer = location === "failedDrafts" ? retry : undefined;
+      sourceComposer = location === "failedDrafts" ? retry.draft : undefined;
     }
     const submittedComposer = sourceComposer ?? composerCheckpoint;
     const originalDraft = submittedComposer?.draft ?? draft;
@@ -1908,13 +1917,15 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       delivery: steer ? "steer" : "queue",
       expectedBindingRevision: firstTurn?.bindingRevision ?? props.readPromptBindingRevision?.(),
     } satisfies DurablePrompt : undefined;
+    const persistent = retry?.persistent ?? firstTurn?.persistent;
     const nextDraft = {
       ...buildDraft(text, sentAttachments, savedComposer),
+      ...(persistent ? { persistent } : {}),
       messageId: createPromptMessageID(),
     };
     dispatchQueuedDrain(props.sessionId, { type: "user_retry" });
     if (!claimQueuedSend(props.sessionId, nextDraft.messageId, true)) return;
-    if (retry && !consumeFailedComposer(props.sessionId, sessionOwner, retry)) {
+    if (retry && !consumeFailedComposer(props.sessionId, sessionOwner, retry.draft)) {
       dispatchQueuedDrain(props.sessionId, { type: "send_error", itemId: nextDraft.messageId });
       return;
     }
@@ -1965,7 +1976,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       const location = restoreFailedComposer({ sessionId: props.sessionId, owner: sessionOwner, draft: savedComposer,
         cleared: clearedComposer, scope: persistedDraftKey });
       if (location === "composer") props.onDraftChange(nextDraft);
-      return { kind: "draft", draft: savedComposer };
+      return { kind: "draft", draft: savedComposer, persistent };
     };
     let sentAsCommand = Boolean(nextDraft.command);
     if (sentAttachments.length) setAttachmentsUploading(true);
@@ -2077,13 +2088,21 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     const savedComposer = snapshotComposerSessionState(current);
     const queuedDraft = withoutRevertTarget(buildDraft(savedComposer.draft.trim(), savedComposer.attachments, savedComposer));
     if (!queuedDraft) return;
+    if (persistentActive && activeVariant && isDesktopRuntime() && isOpencodeV2Client(opencodeClient)) {
+      const messageID = createPromptMessageID();
+      appendQueuedDraft(props.sessionId, { ...queuedDraft, messageId: messageID });
+      clearComposer();
+      const turnID = baseRenderedMessages.findLast(message => message.role === "user")?.id;
+      if (turnID) void opencodeClient.wakePersistentRest({ sessionID: props.sessionId, turnID, variant: activeVariant, messageID });
+      return;
+    }
     appendQueuedDraft(props.sessionId, queuedDraft, steer ? {
       owner: sessionOwner,
       generation: getQueuedSendGeneration(props.sessionId),
       agent: getSessionAgentSelection(props.sessionId, props.selectedAgent),
     } : undefined);
     clearComposer();
-  }, [archived, archiveStateKnown, appendQueuedDraft, buildDraft, clearComposer, handleSend, inboxClient, props.opencodeBaseUrl, props.selectedAgent, props.sessionId, sessionOwner]);
+  }, [activeVariant, archived, archiveStateKnown, appendQueuedDraft, baseRenderedMessages, buildDraft, clearComposer, handleSend, inboxClient, opencodeClient, persistentActive, props.opencodeBaseUrl, props.selectedAgent, props.sessionId, sessionOwner]);
 
   const handleSteer = useCallback(async () => {
     if (pendingStopsRef.current.has(sessionOwner)) return;
@@ -2558,13 +2577,13 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     label: "Send the composer prompt",
     description: "Send the draft of the composer the person currently has focused to that session. Focus-bound: if focus moved since composer.set_text, the draft goes to the newly focused session. Disabled while that session is mid-turn. To message another session use session.send.",
     sideEffect: "mutation",
-    disabled: archived || !archiveStateKnown || archiveHeld || sessionModelPending || sessionModelUnavailable || (!draft.trim() && attachments.length === 0) || model.transitionState !== "idle" || queuedDrainState.phase.kind === "admission_unknown",
+    disabled: archived || !archiveStateKnown || archiveHeld || persistentActive || sessionModelPending || sessionModelUnavailable || (!draft.trim() && attachments.length === 0) || model.transitionState !== "idle" || queuedDrainState.phase.kind === "admission_unknown",
     targetRef: composerShellRef,
     execute: async () => {
       await handleSend();
       return true;
     },
-  }), [archived, archiveStateKnown, archiveHeld, attachments.length, draft, handleSend, model.transitionState, queuedDrainState.phase.kind, sessionModelUnavailable, sessionModelPending]);
+  }), [archived, archiveStateKnown, archiveHeld, attachments.length, draft, handleSend, model.transitionState, persistentActive, queuedDrainState.phase.kind, sessionModelUnavailable, sessionModelPending]);
   useControlAction(props.isControlTarget ? composerSendControlAction : null);
 
   const composerStopControlAction = useMemo<OpenworkControlAction>(() => ({
@@ -2936,7 +2955,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const canRetryFailedTurn = recoveryWritable && status === "ready" && !chatStreaming && !resuming
     && queuedDrainState.phase.kind !== "admission_unknown";
   const retryDirect = canRetryFailedTurn && (retryOwner === "direct" || retryOwner === "gateway-direct") && directRetry
-    ? directRetry.kind === "draft" ? () => { void handleSend(undefined, false, directRetry.draft); }
+    ? directRetry.kind === "draft" ? () => { void handleSend(undefined, false, directRetry); }
       : () => { void handleResumeInterrupted(directRetry.prompt); }
     : undefined;
   const gatewayPrompt = usageError?.presentation?.recoveryPrompt;
@@ -3310,7 +3329,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     error={error}
     onDismiss={handleDismissError}
     onRetry={retryDirect}
-    retryLabel={directRetry?.kind === "resume" ? "Retry task" : "Retry sending"}
+    retryLabel={directRetry?.kind === "resume" ? "Retry task" : directRetry?.persistent ? "Retry with Persistent" : "Retry sending"}
     onChangeModel={handleModelChange}
     onOpenModelPicker={recoveryWritable ? handleOpenModelPicker : undefined}
     dispatchAction={recoveryWritable ? handleMessageListDispatchAction : undefined}
@@ -3567,6 +3586,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           mentions={mentions}
           onDraftChange={handleComposerDraftChange}
         onSend={async () => { await handleSend(); }}
+        onPersistentSend={async persistent => { await handleSend(undefined, false, undefined, false, { persistent }); }}
+        persistentActive={persistentActive}
         onSteer={handleSteer}
         childConversation={Boolean(snapshot?.session.parentID)}
         onQueue={handleQueue}
@@ -3577,7 +3598,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         steering={steering}
         followUpDefault={local.prefs.followUpDefault}
         answeringQuestion={answeringThreadQuestion}
-        questionPlaceholder={answerThreadQuestionRef.current ? t("composer.placeholder_question") : undefined}
+        questionPlaceholder={answerThreadQuestionRef.current ? t("composer.placeholder_question") : persistentActive ? "Queue a message for after this task" : undefined}
         submissionPreparing={preparingCloudTools || sending || autoSending || computerTarget.pending}
         queuedCount={queuedItems.length}
         disabled={!archiveStateKnown || archiveHeld || model.transitionState !== "idle" || sessionModelPending || sendBlockedByModel || queuedDrainState.phase.kind === "admission_unknown"}
@@ -3651,7 +3672,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                   <QueuedMessagesPanel
                     items={queuedItems}
                     onRemove={inboxClient ? (id) => { void withdrawInboxItem(id, false); } : removeQueuedDraft}
-                    onSendNow={inboxClient ? undefined : sendQueuedDraftNow}
+                    onSendNow={inboxClient || persistentActive ? undefined : sendQueuedDraftNow}
                     onReorder={inboxClient ? undefined : reorderQueuedItems}
                     onRestore={inboxClient ? (id) => { void withdrawInboxItem(id, true); } : undefined}
                     onEdit={editQueuedDraft}

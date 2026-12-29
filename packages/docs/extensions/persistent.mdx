@@ -1,0 +1,163 @@
+---
+title: "Offer Persistent in the Effort picker"
+sidebarTitle: "Persistent reasoning"
+description: "Give a pilot group a one-message option for GPT-6.3 Astra through an approved OpenAI Responses route."
+---
+
+<Warning>
+  **Alpha.** OpenWork extensions are off by default. OpenAI's [persistent reasoning beta](https://developers.openai.com/api/docs/guides/persistent-reasoning/) requires provider access. One turn can use more tokens and tools than a standard message. Verify the account, budget and endpoint before sending anything.
+</Warning>
+
+The example adds **Persistent** to the regular chat composer on Desktop and Web. An authorized member selects GPT-6.3 Astra, opens **Effort** and chooses **Persistent** for one message. Choose **Default** or another available effort to change your mind before sending. **Stop** also cancels a wait.
+
+![The model picker showing the 24-hour deadline and cost warning](/images/extensions/persistent-effort.png)
+
+## Build a behavior without shipping JavaScript
+
+Use the [checkout prerequisites](/extensions/overview#set-up-the-examples). The example has a minimal manifest and one typed export.
+
+<CodeGroup>
+```json openwork.json
+{
+  "id": "astra-persistent",
+  "name": "Persistent reasoning",
+  "version": "1.0.0",
+  "client": "behavior.ts",
+  "permissions": [],
+  "requiredPermissions": []
+}
+```
+
+```ts behavior.ts
+import type { ModelVariant } from "@openwork/types/extensions"
+
+export const variants = [{
+  id: "persistent",
+  behavior: "openai.responses.persistent",
+  model: "gpt-6.3-astra",
+  deadline: "24h",
+}] satisfies ModelVariant[]
+```
+</CodeGroup>
+
+The CLI reads this literal array without executing it. For this alpha, keep the export in its own entry. The build accepts type imports and the single supported variant. Functions, dynamic expressions, extra exports and mixing the variant with UI or backend code are unsupported. The release contains data only. The host implements authorization, transport and cancellation.
+
+Run these commands from the repository root.
+
+```sh
+cli=packages/cli/bin/openwork.mjs
+out="$(mktemp -d)"
+node "$cli" extensions build examples/modules/persistent --out "$out/release.json"
+node "$cli" extensions review "$out/release.json" --json
+cat "$out/release.json"
+```
+
+Inspect the ID, version, variant, empty permissions and digest. The example carries no client bundle, service, credentials or model grant.
+
+## Assign one tester
+
+Follow the [organization installation prerequisites](/extensions/install). A recently signed-in administrator can run the pilot without joining it. Use the same shell as above. Review the dry run before running the final command.
+
+```sh
+node "$cli" auth whoami
+node "$cli" org list
+printf 'Test organization ID > '
+read -r org
+node "$cli" members list --org "$org"
+printf 'Test membership ID > '
+read -r tester
+printf 'Reviewed release digest > '
+read -r approved
+node "$cli" extensions install "$out/release.json" --org "$org" --approve "$approved" --members "$tester" --dry-run
+node "$cli" extensions install "$out/release.json" --org "$org" --approve "$approved" --members "$tester"
+```
+
+The tester needs the effective `openworkModules` grant, the assigned release and an eligible route below. Restart Desktop or refresh Web to load a new release. A model name alone cannot enable Persistent. If two behavior releases target the same member, OpenWork hides the option until the administrator resolves the conflict.
+
+## Approve a route as an operator
+
+First verify that the upstream account and endpoint support the beta. Policy files record that decision. They do not probe a paid model or authorize ordinary model use. Keep them outside the checkout, readable by the host and writable only by its operator. Use absolute paths and replace files atomically. Substitute real IDs for every placeholder below.
+
+### Gateway on Web or Desktop
+
+Use a granted OpenAI Responses model through `@ai-sdk/openai` with tool calls and reasoning enabled. Configure the same `OPENWORK_PERSISTENT_ROUTES_FILE` on Den API and Gateway. For Cloud chats, deploy the matching runner and use the Gateway model catalog. A pilot rule can bind a single member.
+
+```json
+[
+  {
+    "organizationId": "<organization ID>",
+    "orgMembershipId": "<membership ID>",
+    "gatewayProviderId": "<inference provider ID>",
+    "modelGroupId": "<model group ID>",
+    "credentialSetId": "<credential set ID>",
+    "modelId": "gpt-6.3-astra",
+    "endpoint": "https://api.openai.com/v1/responses"
+  }
+]
+```
+
+Use the exact HTTPS Responses endpoint that Gateway resolves. A proxy must implement this protocol. The host checks the underlying model ID, even if the picker displays an alias. Custom model profiles, Chat Completions and provider lookalikes are unsupported. Maintain exactly one matching rule. Omitting `orgMembershipId` makes the route eligible for all otherwise authorized members. Existing Gateway permissions, limits and metering still apply.
+
+### A direct provider on Desktop
+
+A signed-in local workspace can use a separately configured Responses provider with the bundled OpenCode 2.4.6 engine. Keep the credential in the existing host provider store. Use a distinct provider ID such as `local-openai`, npm package `@ai-sdk/openai`, `options.transport` set to `"http"` and a model explicitly named `gpt-6.3-astra`. Configure its base URL, for example `https://api.openai.com/v1`. A built-in provider with only a key, a Gateway key or an account override in custom headers cannot qualify.
+
+The provider section in the existing OpenCode configuration can look like this. The host supplies the matching credential separately.
+
+```json
+{
+  "provider": {
+    "local-openai": {
+      "npm": "@ai-sdk/openai",
+      "name": "Team Responses",
+      "options": { "baseURL": "https://api.openai.com/v1", "transport": "http" },
+      "models": {
+        "gpt-6.3-astra": {
+          "name": "GPT-6.3 Astra",
+          "reasoning": true,
+          "tool_call": true
+        }
+      }
+    }
+  }
+}
+```
+
+Set `OPENWORK_PERSISTENT_DIRECT_FILE` in the environment of the local OpenWork server. Supply the signed-in Den API base URL without a trailing slash. Use the SHA-256 fingerprint of the exact provider key, in lowercase hexadecimal. Never include the key in the release or policy.
+
+```json
+[
+  {
+    "den": "https://work.example.org/api/den",
+    "organizationId": "<organization ID>",
+    "memberId": "<membership ID>",
+    "providerID": "local-openai",
+    "modelID": "gpt-6.3-astra",
+    "endpoint": "https://api.openai.com/v1/responses",
+    "keySha256": "<64 hex characters>"
+  }
+]
+```
+
+A key rotation requires a new fingerprint. The provider bills direct calls. Gateway budgets and usage reports cover Gateway traffic only. Web cannot use credentials from an employee’s Mac.
+
+## What happens during a turn
+
+The engine sends a stateless Responses request with `reasoning.experimental.persistent.deadline` set to `"24h"`, no fixed effort, the hosted clock and the existing tools. It requests encrypted reasoning and appends the ordered response output and tool results to continue the same turn. OpenWork rechecks access before dispatch. An authorization change can cancel a turn. Work already accepted upstream may still incur charges.
+
+The original cutoff includes tool time. An admitted step can deliver its final answer after that cutoff. OpenWork withholds new client tool calls until the response is complete and the deadline is checked. The host never extends the deadline automatically or starts a fresh prompt to emulate continuation. Runtime, network and request limits may end the task sooner. This alpha does not recover in-flight turns after a host restart.
+
+The separate `openwork_rest` tool waits on the host without model calls. Stop cancels the timer. Queueing a follow-up can wake a running wait once. On Desktop, the host receives an authenticated notification with IDs only. The draft stays on the client until sent. If that signal fails, the draft stays queued. Cloud chat uses its existing inbox. This integration uses HTTP. Messages are queued for a later turn. OpenAI’s [mid-turn steering protocol](https://developers.openai.com/api/docs/guides/steering) uses WebSockets and is outside this alpha.
+
+## Diagnose or withdraw
+
+Run `node "$cli" extensions why astra-persistent --org "$org"` in the tester's session to check installation access. If the release is available but the option is absent, check the active account, workspace, exact route, model grant and engine. Missing or ambiguous approvals disable the option. It is unavailable for slash commands, child conversations or an already busy composer.
+
+To pause the pilot, use the first command. To remove the reviewed release, use the second.
+
+```sh
+node "$cli" extensions audience astra-persistent --org "$org" --none
+node "$cli" extensions remove astra-persistent --org "$org" --approve "$approved"
+```
+
+Active clients revalidate access. If the first release download times out, OpenWork retries the same approved revision while keeping the option hidden. **Retry with Persistent** checks the original selection again and keeps the draft if access has changed. If a selection expires before sending, choose another effort. New installations require a refresh or restart.

@@ -32,9 +32,10 @@ import { featureAnalytics } from "./analytics";
 import { nativeSkillAnalyticsIdentity } from "@openwork/product-analytics";
 import { AUTO_ROUTER_SESSION_ROUTES_KEY, autoRouterReplyRoutes } from "@openwork/types/den/auto-router";
 import { SESSION_LINK_METADATA_KEY, SESSION_PROMPT_SENDER_KEY, readSessionLink, sessionLinkMetadata, type SessionLink } from "@openwork/types/session-link";
-import { parseOpenworkWorkspaceIdFromUrl, type OpenworkSessionHistory } from "./openwork-server";
+import { isLoopbackOpenworkServerUrl, parseOpenworkWorkspaceIdFromUrl, type OpenworkSessionHistory } from "./openwork-server";
 import { isDesktopRuntime } from "./runtime-env";
-import type { McpStatusMap, OpencodeEvent } from "../types";
+import type { McpStatusMap, OpencodeEvent, PersistentTurn } from "../types";
+import { currentPersistentTurn, persistentCapability, persistentMatches, persistentUnavailable, reservedEffort } from "./model-behavior";
 import { normalizeDirectoryPath } from "../utils";
 import { t } from "../../i18n";
 import { dispatchProviderCatalogChanged } from "./provider-events";
@@ -235,6 +236,7 @@ type PromptParameters = SessionParameters & {
   tools?: Record<string, boolean>;
   system?: string;
   variant?: string;
+  persistent?: PersistentTurn;
   reasoning_effort?: string;
   expectedBindingRevision?: string | null;
   delivery?: PromptDelivery;
@@ -1334,8 +1336,11 @@ function mapV2Model(value: unknown): Model | null {
   const outputCapabilities = stringArray(rawCapabilities?.output);
   const toolcall = rawCapabilities?.tools === true;
   const released = readNumber(rawTime, "released");
-  const variants = Object.fromEntries((Array.isArray(value.variants) ? value.variants : []).flatMap((variant) => {
+  const available = Array.isArray(value.variants) ? value.variants : [];
+  const persistent = available.filter(variant => reservedEffort(readString(variant, "id")));
+  const variants = Object.fromEntries(available.flatMap((variant) => {
     const id = readString(variant, "id");
+    if (reservedEffort(id) && (value.enabled === false || persistent.length !== 1 || rawCapabilities?.tools === false || rawCapabilities?.reasoning === false)) return [];
     return id ? [[id, readRecord(variant, "settings") ?? {}]] : [];
   }));
   return {
@@ -2787,6 +2792,20 @@ export function createClientV2(
     }
     return result;
   };
+  const wakePersistentRest = async ({ sessionID, turnID, variant, messageID }: {
+    sessionID: string; turnID: string; variant: string; messageID: string;
+  }) => {
+    if (!workspaceMount || !auth.token || !isLoopbackOpenworkServerUrl(baseUrl) || externalOperations ||
+        !/^ow_persist_[a-f0-9]{24}$/.test(variant) || !/^ses_[\w-]{1,128}$/.test(sessionID) ||
+        !/^msg_[\w-]{1,128}$/.test(turnID) || !/^msg_[a-f0-9]{26}$/.test(messageID) || messageID === turnID) return false;
+    try {
+      const input = { sessionID, turnID, variant, messageID };
+      const { response, payload } = await request("POST", "/api/rpc/openwork.persistent/wake", { input }, AbortSignal.timeout(2500));
+      return response.ok && isRecord(payload) && isRecord(payload.output) && payload.output.woke === true;
+    } catch {
+      return false;
+    }
+  };
   const refreshPluginAgents = async (signal?: AbortSignal) =>
     request("POST", `/api/rpc/${PLUGIN_AGENT_RPC}/refresh`, { input: {} }, signal);
   let lastDiscovery = 0;
@@ -3281,6 +3300,7 @@ export function createClientV2(
       parameters: SetSessionModelParameters,
       options?: RequestOptions,
     ): Promise<FieldsResult<Record<string, never>>> => {
+      if (reservedEffort(parameters.variant)) return unsupportedResult(baseUrl, "model.persistent", persistentUnavailable);
       const modelResult = await request(
         "POST",
         `/api/session/${encodeURIComponent(parameters.sessionID)}/model`,
@@ -3297,6 +3317,19 @@ export function createClientV2(
       parameters: PromptParameters,
       options?: RequestOptions,
     ): Promise<FieldsResult<Record<string, never>>> => {
+      const turn = parameters.persistent;
+      if (turn || reservedEffort(parameters.variant)) {
+        if (!turn || !currentPersistentTurn(turn, parameters.model) || turn.variant !== parameters.variant || parameters.delivery === "steer") {
+          return unsupportedResult(baseUrl, "model.persistent", persistentUnavailable);
+        }
+        const catalog = await request("GET", "/api/model", undefined, options?.signal);
+        if (!catalog.response.ok) return failedResult(catalog);
+        const routes = responseItems(catalog.payload).map(mapV2Model)
+          .filter(model => model?.providerID === turn.providerID && model.id === turn.modelID);
+        if (routes.length !== 1 || !routes[0] || !persistentMatches(turn, persistentCapability(routes[0])) || !turn.current()) {
+          return unsupportedResult(baseUrl, "model.persistent", persistentUnavailable);
+        }
+      }
       if (externalOperations) {
         const path = `/api/session/${encodeURIComponent(parameters.sessionID)}/prompt`;
         const parts = parameters.parts ?? [];
@@ -3397,6 +3430,7 @@ export function createClientV2(
           { value: parameters.system }, options?.signal);
         if (!instructions.response.ok) return failedResult(instructions);
       }
+      if (turn && !turn.current()) return unsupportedResult(baseUrl, "model.persistent", persistentUnavailable);
       const text = v2PromptText(parameters.parts ?? []);
       const promptResult = await request(
         "POST",
@@ -3404,9 +3438,11 @@ export function createClientV2(
         {
           text,
           ...(parameters.messageID ? { id: parameters.messageID } : {}),
-          delivery: "steer",
+          delivery: turn ? "queue" : "steer",
           ...(skills.length ? { skills } : {}),
-          metadata: { openwork: { showReasoning: readShowThinkingPreference(), ...(readActivitySummaryPreference() ? { activitySummary: true } : {}) } },
+          metadata: { openwork: { showReasoning: readShowThinkingPreference(), ...(readActivitySummaryPreference() ? { activitySummary: true } : {}),
+            ...(turn ? { persistentVariant: turn.variant, persistentProviderID: turn.providerID, persistentModelID: turn.modelID } : {}),
+          } },
         },
         options?.signal,
       ).catch((cause: unknown) => {
@@ -3997,6 +4033,7 @@ export function createClientV2(
     listUndeliveredInput,
     cancelUndeliveredInput,
     interruptWithInbox,
+    wakePersistentRest,
     durableInbox,
     archivedSessions: externalOperations?.archivedSessions,
     generateWithSmallModel,

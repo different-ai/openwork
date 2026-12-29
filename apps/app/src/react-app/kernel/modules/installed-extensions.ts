@@ -7,6 +7,7 @@ import {
   type ExtensionCatalog, type ExtensionPin,
 } from "@openwork/types/extensions";
 import { z } from "zod";
+import type { PersistentModel } from "@openwork/types/den/remote-sessions";
 import type { DenClient } from "@/app/lib/den";
 import type { ReviewedApps } from "./reviewed";
 
@@ -22,7 +23,13 @@ type Activate = (host: typeof peers, call: Call) => Promise<unknown>;
 type Client = Pick<DenClient, "requestOrganization">;
 type Member = Omit<ExtensionCatalog, "installations">;
 type Check = () => boolean;
-export type Installations = { digest: string; pins: ExtensionPin[] };
+export type Installations = {
+  digest: string;
+  pins: ExtensionPin[];
+  persistent?: PersistentModel;
+  pendingBehavior?: true;
+};
+type Behavior = { target: ExtensionPin; persistent?: PersistentModel };
 const unavailable = () => new Error("This extension is unavailable. Reload OpenWork or contact your administrator.");
 const location = (pin: ExtensionPin) => `${path}/${pin.id}/${pin.revision}/${pin.digest}`;
 const matching = (a: ExtensionPin, b: ExtensionPin) => a.id === b.id && a.version === b.version
@@ -52,9 +59,26 @@ async function activateBundle(code: string, call: Call, current: Check, signal: 
 
 export function extensionSession(client: Client, organizationId: string, userId: string) {
   const pins = new Map<string, ExtensionPin[]>();
+  const behaviors = new Map<string, Behavior | null>();
   return (memberId: string) => {
     const sameMember = (value: Member) => value.organizationId === organizationId && value.userId === userId && value.memberId === memberId;
     const active = (pin: ExtensionPin) => pins.get(memberId)?.some(item => matching(item, pin)) === true;
+
+    async function behavior(catalog: ExtensionCatalog, signal: AbortSignal): Promise<Behavior | null> {
+      const previous = behaviors.get(memberId);
+      if (previous === null) return null;
+      const candidates = catalog.installations.filter(pin => !pin.client && pin.actions.length === 0);
+      if (candidates.length !== 1) return null;
+      const target = candidates[0];
+      if (previous && !matching(previous.target, target)) return null;
+      if (previous?.persistent) return previous;
+      const release = await read(target, signal);
+      if (!release) return { target };
+      if (release.variants?.[0]?.behavior !== "openai.responses.persistent") return null;
+      const pin = [target.id, target.revision, target.digest].join(":");
+      const hash = await sha256([organizationId, memberId, pin].join(":"));
+      return { target, persistent: { pin, variant: "ow_persist_" + hash.slice(0, 24) } };
+    }
 
     async function discover(current: Check, signal: AbortSignal): Promise<Installations> {
       check(current, signal);
@@ -66,21 +90,36 @@ export function extensionSession(client: Client, organizationId: string, userId:
       const approved = catalog.installations.filter(pin => pin.client && pin.actions.every(action => action.startsWith("rpc-" + pin.id + ".")));
       const selected = (pins.get(memberId) ?? approved).filter(pin => approved.some(item => matching(item, pin)))
         .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-      const digest = await sha256(JSON.stringify(selected));
+      const [digest, choice] = await Promise.all([
+        sha256(JSON.stringify(selected)),
+        behavior(catalog, signal).catch(() => null),
+      ]);
       check(current, signal);
       pins.set(memberId, selected);
-      return { digest, pins: selected };
+      behaviors.set(memberId, choice);
+      const result: Installations = { digest, pins: selected };
+      if (choice?.persistent) result.persistent = choice.persistent;
+      else if (choice) result.pendingBehavior = true;
+      return result;
     }
 
-    async function load(pin: ExtensionPin, call: Call, current: Check, signal: AbortSignal) {
-      check(current, signal);
-      const response = await client.requestOrganization(organizationId, location(pin), { signal }, 30_000);
+    async function read(pin: ExtensionPin, signal: AbortSignal) {
+      const response = await client.requestOrganization(organizationId, location(pin), { signal }, 30_000).catch(() => null);
+      signal.throwIfAborted();
+      if (!response || response.status === 408 || response.status === 429 || response.status >= 500) return;
       if (!response.ok) throw unavailable();
       const snapshot = extensionSnapshot.parse(await response.json());
       if (!sameMember(snapshot) || !matching(pin, snapshot.pin)) throw unavailable();
       const release = await verifyExtensionRelease(snapshot.release, pin.digest);
-      if (!release.client || release.id !== pin.id || release.name !== pin.name || release.version !== pin.version ||
+      if (Boolean(release.client) !== pin.client || release.id !== pin.id || release.name !== pin.name || release.version !== pin.version ||
           (!release.backend && pin.actions.length)) throw unavailable();
+      return release;
+    }
+
+    async function load(pin: ExtensionPin, call: Call, current: Check, signal: AbortSignal) {
+      check(current, signal);
+      const release = await read(pin, signal);
+      if (!release?.client) throw unavailable();
       return activateBundle(release.client.code, call, current, signal);
     }
 

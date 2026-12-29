@@ -85,11 +85,11 @@ export function createCloudEngineOperations(input: {
       return { id: chat.sessionId, title: chat.title, time: { created, updated: created } }
     },
 
-    async prompt({ sessionID: sessionId, messageID, text, context, files: parts, agent, model, expectedBindingRevision, delivery, signal }) {
+    async prompt({ sessionID: sessionId, messageID, text, context, files: parts, agent, model, variant, expectedBindingRevision, delivery, signal }) {
       assertActive()
       const files = cloudFilesFromParts(parts)
       const pickedAgent = cloudTurnAgent(agent)
-      const pickedModel = cloudTurnModel(model)
+      const pickedModel = cloudTurnModel(model, variant)
       const promptContext = cloudTurnContext(context)
       const turn: CloudChatTurn = {
         prompt: cloudTurnPrompt(text, files.length),

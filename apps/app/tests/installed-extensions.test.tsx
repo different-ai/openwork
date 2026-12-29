@@ -1,7 +1,7 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, type ReactNode } from "react";
+import { act, useContext, type ReactNode } from "react";
 import type { Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { extensionDigest, sha256, type ExtensionPin, type ExtensionRelease } from "@openwork/types/extensions";
@@ -14,6 +14,7 @@ if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" });
 const { createRoot } = await import("react-dom/client");
 const { writeDenSettings } = await import("../src/app/lib/den");
 const { DenAuthContext, publishVerifiedDenIdentity } = await import("../src/react-app/kernel/den-auth-context");
+const { InstalledBehavior } = await import("../src/react-app/kernel/modules/installed-behavior");
 const { ModuleProvider } = await import("../src/react-app/kernel/modules/runtime");
 const { useSourceUI, useSourceProblem } = await import("../src/react-app/kernel/modules/composition");
 const { CompositionProvider } = await import("../src/react-app/shell/control/composition-provider");
@@ -59,6 +60,7 @@ let cache: QueryClient;
 let root: Root;
 let host: HTMLDivElement;
 let ui: ReturnType<typeof useSourceUI>;
+let effort: React.ContextType<typeof InstalledBehavior>;
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -82,6 +84,7 @@ afterAll(async () => {
 
 function Native() {
   ui = useSourceUI();
+  effort = useContext(InstalledBehavior);
   const message = useSourceProblem();
   const page = ui?.resolved.pages[0];
   const Page = page?.item.render;
@@ -118,7 +121,7 @@ async function refresh(key: string) {
 
 function server(reply?: (request: Request) => Promise<Response>) {
   const snapshots = new Map<string, unknown>([[pinned, { ...actor, pin, release }]]);
-  const config = { granted: true, catalog: [pin], status: 200, availability: 200, calls: 0, reads: 0, imports: 0, snapshots };
+  const config = { granted: true, catalog: [pin], status: 200, availability: 200, snapshotStatus: 200, calls: 0, reads: 0, imports: 0, snapshots };
   interceptRequests(async (input, init) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
@@ -135,7 +138,7 @@ function server(reply?: (request: Request) => Promise<Response>) {
       }
       if (snapshots.has(url.pathname)) {
         config.imports++;
-        return Response.json(snapshots.get(url.pathname));
+        return Response.json(snapshots.get(url.pathname), { status: config.snapshotStatus });
       }
       if (url.pathname === pinned + "/call" && request.method === "POST") {
         const body = await request.json();
@@ -537,4 +540,123 @@ test.each(["hosted cloud", "organization without workspace"])("%s opens a scoped
     setHostedWebRuntimeSource(null);
     delete window.__OPENWORK_GATEWAY__;
   }
+});
+
+test("model-only releases pin one verified behavior to the current member without activating client code", async () => {
+  const state = server();
+  const release = {
+    format: 1, id: "research", name: "Research", version: "1.0.0", permissions: [], requiredPermissions: [],
+    variants: [{ id: "persistent", behavior: "openai.responses.persistent", model: "gpt-6.3-astra", deadline: "24h" }],
+  } satisfies ExtensionRelease;
+  const digest = await extensionDigest(release);
+  const install = (revision: number, snapshot = release) => {
+    const pin = { id: release.id, name: release.name, version: release.version, revision, digest, client: false, actions: [] };
+    state.snapshots.set([path, pin.id, revision, digest].join("/"), { ...actor, release: snapshot, pin });
+    state.catalog = [pin];
+  };
+  install(1);
+  await show();
+  const approved = effort;
+  const expected = "research:1:" + digest;
+  const hash = await sha256([actor.organizationId, actor.memberId, expected].join(":"));
+  expect(approved?.pin).toBe(expected);
+  expect(approved?.variant).toBe("ow_persist_" + hash.slice(0, 24));
+  expect(approved?.current()).toBe(true);
+  expect(ui).toBeNull();
+  expect(host.querySelector('[aria-label="Native"]')).not.toBeNull();
+  await refresh("installed-extensions");
+  expect(state.imports).toBe(1);
+  expect(approved?.current()).toBe(true);
+  install(2);
+  await refresh("installed-extensions");
+  expect(approved?.current()).toBe(false);
+  expect(effort).toBeUndefined();
+  await show("restart");
+  expect(effort?.pin).toBe("research:2:" + digest);
+  const updated = effort;
+  state.granted = false;
+  await refresh("module-member-access");
+  expect(updated?.current()).toBe(false);
+  expect(effort).toBeUndefined();
+  state.granted = true;
+  install(3, { ...release, name: "Different release" });
+  await show("bad-integrity");
+  expect(effort).toBeUndefined();
+  expect(ui).toBeNull();
+});
+
+test("a temporary behavior snapshot failure retries only the same pin, without a grant until verified", async () => {
+  const state = server();
+  const release = {
+    format: 1, id: "research", name: "Research", version: "1.0.0", permissions: [], requiredPermissions: [],
+    variants: [{ id: "persistent", behavior: "openai.responses.persistent", model: "gpt-6.3-astra", deadline: "24h" }],
+  } satisfies ExtensionRelease;
+  const digest = await extensionDigest(release);
+  function install(revision: number) {
+    const pin = { id: release.id, name: release.name, version: release.version, revision, digest, client: false, actions: [] };
+    state.snapshots.set([path, pin.id, revision, digest].join("/"), { ...actor, release, pin });
+    state.catalog = [pin];
+  }
+  const pending = () => cache.getQueriesData<{ pendingBehavior?: boolean }>({
+    queryKey: ["den", "installed-extensions"],
+  }).some(([, data]) => data?.pendingBehavior);
+
+  install(1);
+  state.snapshotStatus = 502;
+  await show();
+  expect(effort).toBeUndefined();
+  expect(pending()).toBe(true);
+  state.snapshotStatus = 200;
+  await refresh("installed-extensions");
+  expect(effort?.pin).toBe("research:1:" + digest);
+  expect(effort?.current()).toBe(true);
+  expect(pending()).toBe(false);
+
+  state.snapshotStatus = 504;
+  await show("unavailable");
+  expect(effort).toBeUndefined();
+  expect(pending()).toBe(true);
+  state.snapshotStatus = 200;
+  install(2);
+  await refresh("installed-extensions");
+  expect(effort).toBeUndefined();
+  expect(pending()).toBe(false);
+
+  state.snapshotStatus = 403;
+  await show("forbidden");
+  expect(effort).toBeUndefined();
+  expect(pending()).toBe(false);
+  state.snapshotStatus = 200;
+  await refresh("installed-extensions");
+  expect(effort).toBeUndefined();
+  expect(state.imports).toBe(4);
+});
+
+test("withdrawing one model behavior preserves the independent React extension and its live RPC", async () => {
+  const state = server();
+  const release = {
+    format: 1, id: "research", name: "Research", version: "1.0.0", permissions: [], requiredPermissions: [],
+    variants: [{ id: "persistent", behavior: "openai.responses.persistent", model: "gpt-6.3-astra", deadline: "24h" }],
+  } satisfies ExtensionRelease;
+  const digest = await extensionDigest(release);
+  const capability = { id: release.id, name: release.name, version: release.version, revision: 1, digest, client: false, actions: [] };
+  state.snapshots.set(path + "/research/1/" + digest, { ...actor, release, pin: capability });
+  state.catalog = [pin, capability];
+  await show();
+  const previous = ui;
+  const approved = effort;
+  const button = host.querySelector("button");
+  expect(approved?.current()).toBe(true);
+  expect(host.textContent).toBe("Read brief");
+  state.catalog = [pin];
+  await refresh("installed-extensions");
+  expect(approved?.current()).toBe(false);
+  expect(effort).toBeUndefined();
+  expect(previous?.current()).toBe(true);
+  expect(host.querySelector("button")).toBe(button);
+  expect(state.imports).toBe(2);
+  await act(async () => button?.click());
+  await settle();
+  expect(state.calls).toBe(1);
+  expect(host.textContent).toBe("Welcome!");
 });

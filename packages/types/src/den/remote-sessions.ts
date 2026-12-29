@@ -130,12 +130,20 @@ const cloudChatModelLabelSchema = z.string()
 
 export const cloudChatVariantIdSchema = z.string().regex(/^[a-z0-9_-]{1,40}$/)
 
+export const persistentVariantSchema = z.string().regex(/^ow_persist_[a-f0-9]{24}$/)
+export const persistentModelSchema = z.strictObject({
+  pin: z.string().regex(/^[a-z][a-z0-9-]{0,63}:[1-9][0-9]{0,9}:[a-f0-9]{64}$/),
+  variant: persistentVariantSchema,
+})
+export type PersistentModel = z.infer<typeof persistentModelSchema>
+
 export const cloudChatModelSchema = z.object({
   id: cloudChatModelIdSchema,
   name: cloudChatModelLabelSchema,
   provider: cloudChatModelLabelSchema.optional(),
   protocol: z.enum(["openai", "openai-responses", "anthropic", "google"]),
   variants: z.array(z.object({ id: cloudChatVariantIdSchema })).max(40).optional(),
+  persistent: persistentModelSchema.optional(),
 }).meta({ ref: "CloudChatModel" })
 export type CloudChatModel = z.infer<typeof cloudChatModelSchema>
 
@@ -163,6 +171,7 @@ export const cloudChatTurnSchema = z.object({
   model: z.strictObject({
     providerId: z.literal("openwork"),
     modelId: cloudChatModelIdSchema,
+    variant: persistentVariantSchema.optional(),
   }).optional(),
 }).meta({ ref: "CloudChatTurn" })
 export type CloudChatTurn = z.infer<typeof cloudChatTurnSchema>

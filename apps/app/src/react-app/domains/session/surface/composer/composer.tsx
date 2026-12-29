@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { currentPersistentTurn, persistentUnavailable } from "@/app/lib/model-behavior";
 import { useSessionExtensions } from "@/react-app/kernel/session-extensions";
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
@@ -16,7 +17,7 @@ import { ComposerSendButton } from "./composer-send-button";
 import fuzzysort from "fuzzysort";
 import { toast } from "@/components/ui/sonner";
 import type { CloudImportedPlugin, CloudImportedPluginFile } from "@/app/cloud/import-state";
-import type { ComposerAttachment, McpServerEntry, McpStatus, McpStatusMap, ModelOption, ModelRef, SkillCard, SlashCommandOption } from "@/app/types";
+import type { ComposerAttachment, McpServerEntry, McpStatus, McpStatusMap, ModelOption, ModelRef, PersistentTurn, SkillCard, SlashCommandOption } from "@/app/types";
 import { t } from "@/i18n";
 import { useComposerStateStore } from "../composer-state-store";
 import {
@@ -114,6 +115,8 @@ type ComposerProps = CloudCatalogControls & {
   onDraftChange: (value: string, options?: { preserveAttachments?: boolean }) => void;
   firstTaskStarter?: StarterVariant;
   onSend: () => void | Promise<void>;
+  onPersistentSend?: (choice: PersistentTurn) => void | Promise<void>;
+  persistentActive?: boolean;
   onSteer: () => void | Promise<void>;
   onQueue: () => void | Promise<void>;
   onStop: () => void | Promise<void>;
@@ -388,10 +391,17 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const panelRef = useRef<HTMLDivElement | null>(null);
   const imeComposingRef = useRef(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const moduleSlots = useComposerModuleSlots(JSON.stringify([
+  const scope = JSON.stringify([
     props.sessionId, props.draftScopeKey, props.draftFocusKey, props.modelRecoveryScope,
     props.cloudModelCatalog, props.computerMentions?.selectedId, props.selectedAgent,
-  ]), rootRef);
+  ]);
+  const moduleSlots = useComposerModuleSlots(scope, rootRef);
+  const effortScope = JSON.stringify([scope, props.modelVariant]);
+  const [effort, setEffort] = useState<{ scope: string; turn: PersistentTurn }>();
+  if (effort && effort.scope !== effortScope) setEffort(undefined);
+  const persistent = effort?.scope === effortScope ? effort.turn : undefined;
+  const canChoosePersistent = !!props.onPersistentSend && !props.registeredSession && !props.childConversation && !props.busy && !props.stopping
+    && !props.submissionPreparing && !props.answeringQuestion && !props.editing && !props.modelSelectionPending && !props.modelUnavailable;
   const speechDictation = useDesktopSpeechDictation();
   const provisionalDraft = useRef<{ sessionId: ComposerProps["sessionId"] } | null>(null);
   const dictationInput = () => rootRef.current?.querySelector<HTMLElement>("[contenteditable='true']") ?? null;
@@ -530,10 +540,11 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       submissionPreparing: current.submissionPreparing,
       modifier: options.queue,
       followUpDefault: current.followUpDefault,
+      persistentActive: current.persistentActive,
       answeringQuestion: current.answeringQuestion,
     });
     if (module) {
-      if (action !== "send") throw new Error("This chat isn’t ready to send.");
+      if (persistent || action !== "send") throw new Error("This chat isn’t ready to send.");
       submissionPending.current = true;
       try {
         if (module.text !== current.draft) flushSync(() => current.onDraftChange(module.text));
@@ -551,11 +562,24 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       toast.error(catalog.cloudCatalogMessage || "Couldn’t load models. Try again.");
       return;
     }
+    if (persistent && action) {
+      if (action !== "send" || !canChoosePersistent || !current.onPersistentSend || current.busy || !currentPersistentTurn(persistent, current.selectedModel)) {
+        toast.error(persistentUnavailable);
+        return;
+      }
+      if (current.draft.trimStart().startsWith("/")) {
+        toast.error("Persistent applies to chat messages. Remove the command or choose another effort.");
+        return;
+      }
+      setEffort(undefined);
+      await current.onPersistentSend(persistent);
+      return;
+    }
     if (action === "send") void current.onSend();
     else if (action === "steer") void current.onSteer();
     else if (action === "queue") void current.onQueue();
     else if (firstSubmit) blockFirstSubmit(...firstSubmitBlock(current.disabled ? current.disabledReasons : current.preparingReasons));
-  }, [catalog, catalogUnavailable, dictation, props.childConversation, props.busy, props.disabled, props.editing, props.draft, props.attachments, props.onSend, props.onSteer, props.onQueue, props.submissionPreparing, props.stopping]);
+  }, [catalog, catalogUnavailable, persistent, canChoosePersistent, dictation, props.childConversation, props.busy, props.disabled, props.editing, props.draft, props.attachments, props.onSend, props.onSteer, props.onQueue, props.submissionPreparing, props.stopping]);
 
   const showStop = props.busy && !props.editing;
 
@@ -1887,7 +1911,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       const offset = editorRef.current?.draftSelectionRange()?.end ?? current.draft.length;
       current.onDraftChange(`${current.draft.slice(0, offset)}${text}${current.draft.slice(offset)}`);
     },
-    send: props.busy || catalogUnavailable ? undefined : (text: string) => handleEditorSubmit({ queue: false }, {
+    send: props.busy || catalogUnavailable || persistent ? undefined : (text: string) => handleEditorSubmit({ queue: false }, {
       text,
       current: () => moduleCurrent() && !moduleAvailability.current.catalogUnavailable && !latestProps.current.busy,
     }),
@@ -2145,6 +2169,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                         onOpenChange={props.onModelPickerOpenChange}
                         onChange={(model, variant) => {
                           if (!props.steering && !props.modelSelectionPending) {
+                            setEffort(undefined);
                             props.onModelChange(model, variant);
                             if (props.modelRecoveryScope) useModelRecoveryStore.getState().clear(modelRecoveryChatKey(props.modelRecoveryScope, props.sessionId));
                           }
@@ -2154,6 +2179,8 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                         openWorkModelsEntitled={props.openWorkModelsEntitled}
                         openWorkModelsSyncing={props.openWorkModelsSyncing}
                         fallbackOptions={catalog?.cloudCatalogState === "loading" ? undefined : props.modelOptions}
+                        persistent={persistent}
+                        onPersistentChange={canChoosePersistent || persistent ? turn => setEffort(turn && { scope: effortScope, turn }) : undefined}
                         behaviorValue={props.modelVariant}
                         behaviorLabel={props.modelVariantLabel}
                         behaviorOptions={props.modelBehaviorOptions}
@@ -2199,6 +2226,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                 </ModuleSlot>}
                 {controls.send && <ModuleSlot target="composer.button.send" {...moduleControls} active={controls.placements}>
                 <ComposerSendButton
+                  persistentActive={props.persistentActive}
                   showLabel={toolbar && moduleSlots.showSendLabel}
                   mode={props.stopping ? "stopping" : showStop ? "stop" : sendPreparing ? "preparing" : "send"}
                   ready={(canSend || canSubmitVoice) && !props.disabled}

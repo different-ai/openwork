@@ -25,12 +25,12 @@ function provider(providerId: string, npm: string, models: CloudAgentGatewaySumm
   return { id: createDenTypeId("inferenceProvider"), providerId, status: "active", providerConfig: { npm }, models }
 }
 
-function fixture(configured: string | undefined, summaries: CloudAgentGatewaySummary[]) {
+function fixture(configured: string | undefined, summaries: CloudAgentGatewaySummary[], persistent?: ReadonlyMap<string, { pin: string; variant: string }>) {
   const reads: { scope: typeof actor; readOnly: boolean }[] = []
   const service = createCloudAgentGatewayModelService({
     snapshot: async (scope, options) => {
       reads.push({ scope, readOnly: Boolean(options?.readOnly) })
-      return { memberId: "fixture-member", gatewayBaseUrl: "https://gateway.example.com", summaries }
+      return { memberId: "fixture-member", gatewayBaseUrl: "https://gateway.example.com", summaries, persistent }
     },
     memberKey: async () => { assert.fail("Catalog reads must not issue model keys") },
   })
@@ -59,6 +59,29 @@ const unknownMetadata = {
   capabilities: { tools: null, reasoning: null, attachment: null, temperature: null, input: null, output: null },
   variants: [],
 }
+
+test("only a live approved OpenAI Responses alias carries a persistent grant and catalog settings cannot forge it", async () => {
+  const pin = "clock:2:" + "a".repeat(64)
+  const variant = "ow_persist_" + "b".repeat(24)
+  const settings = { openworkPersistent: pin, reasoningEffort: "high" }
+  const config = { id: "astra", openworkPersistent: pin, variants: { [variant]: settings, high: settings } }
+  const allowed = { ...fixtureModel("Astra"), upstreamModelId: "gpt-6.3-astra", config }
+  const other = { ...fixtureModel("Other", group, createDenTypeId("inferenceProviderModel")), config }
+  const profile = { ...allowed, ...fixtureModel("Profile"), config, modelProfile: true as const, upstreamModelId: allowed.upstreamModelId }
+  const proxy = { ...fixtureModel("Compatible", group, createDenTypeId("inferenceProviderModel")), config, upstreamModelId: allowed.upstreamModelId }
+  const approved = new Map([allowed, other, profile, proxy].map(row => [row.id, { pin, variant }]))
+  const catalog = fixture(allowed.id, [
+    provider("openai", "@ai-sdk/openai", [allowed, other, profile]),
+    provider("proxy", "@ai-sdk/openai-compatible", [proxy]),
+  ], approved)
+  const { models } = await catalog.catalog(actor)
+  assert.deepEqual(models.filter(row => row.persistent).map(row => [row.id, row.persistent]), [[allowed.id, { pin, variant }]])
+  assert.deepEqual(models.find(row => row.id === allowed.id)?.variants, [{ id: "high", effort: "high" }])
+  const publicCatalog = cloudChatComposerSchema.parse({ modelId: allowed.id, models, agents: ["build", "plan"] })
+  assert.deepEqual(publicCatalog.models?.find(row => row.id === allowed.id)?.persistent, { pin, variant })
+  approved.clear()
+  assert.equal((await catalog.catalog(actor)).models.some(row => row.persistent), false)
+})
 
 test("profile aliases are selectable but never substitute for an unavailable cloud default", async () => {
   const missing = fixtureModel("Missing")

@@ -182,3 +182,20 @@ describe("Cloud model choices", () => {
     });
   }
 });
+
+test("only a matching Responses route can carry the explicitly chosen persistent model behavior", async () => {
+  const { cloudTurnEffort, persistentOption } = await import("../src/app/lib/model-behavior");
+  const grant = { pin: "research:1:" + "e".repeat(64), variant: "ow_persist_" + "a".repeat(24) };
+  const model = { providerId: "openwork", modelId: "gwm_approved" } as const;
+  const route = { id: model.modelId, name: "Astra", persistent: grant };
+  const options = cloudModelOptions({ modelId: model.modelId, agents: ["build"],
+    models: [{ ...route, protocol: "openai-responses" }, { ...route, id: "gwm_other", protocol: "openai" }],
+  });
+  const turn = persistentOption(options[0], { ...grant, current: () => true });
+  if (!turn) throw new Error("Expected an approved model");
+  expect(options[1].persistent).toBeUndefined();
+  expect(cloudTurnEffort(model, turn, options)).toEqual({ ...model, variant: grant.variant });
+  expect(() => cloudTurnEffort(model, turn, [])).toThrow("Choose another effort");
+  expect(() => cloudTurnEffort({ ...model, modelId: "gwm_other" }, turn, options)).toThrow("Choose another effort");
+  expect(() => cloudTurnEffort(model, { ...turn, current: () => false }, options)).toThrow("Choose another effort");
+});

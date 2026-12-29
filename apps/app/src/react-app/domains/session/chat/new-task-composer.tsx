@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { cloudTurnEffort } from "@/app/lib/model-behavior";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { isCloudEngineScope } from "@/react-app/kernel/cloud-engine";
 import { PublicPart } from "@/react-app/kernel/modules/public-part";
@@ -9,7 +10,7 @@ import type { Agent } from "@opencode-ai/sdk/v2/client";
 import type { CloudImportedPlugin } from "@/app/cloud/import-state";
 import type { CloudChatTurn } from "@openwork/types/den/remote-sessions";
 import type { OpenworkServerClient } from "@/app/lib/openwork-server";
-import type { ComposerAttachment, McpServerEntry, McpStatusMap, ModelOption, ModelRef, SkillCard, SlashCommandOption } from "@/app/types";
+import type { ComposerAttachment, McpServerEntry, McpStatusMap, ModelOption, ModelRef, PersistentTurn, SkillCard, SlashCommandOption } from "@/app/types";
 import { t } from "@/i18n";
 import { TaskRecovery } from "@/components/chat/task-recovery";
 import { toast } from "@/components/ui/sonner";
@@ -133,6 +134,7 @@ export type NewTaskComposerProps = {
 };
 
 export type NewTaskComposerHandoff = {
+  persistent?: PersistentTurn;
   destination?: NewSessionDestination;
   draftKey?: string | null;
   submitted: ComposerSessionState;
@@ -179,7 +181,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
   const ownedDraftKey = cloudThread?.draftKey ?? context?.draftOwnerKey;
   const draftOwnerKey = ownedDraftKey ?? "legacy";
   const workspaceFiles = cloudThread?.workspaceFiles ?? context;
-  const [fileReview, setFileReview] = useState<{ paths: string[]; key: string } | null>(null);
+  const [fileReview, setFileReview] = useState<{ paths: string[]; key: string; persistent?: PersistentTurn } | null>(null);
   const findWorkspaceFiles = workspaceFiles?.client && workspaceFiles.workspaceId ? workspaceFiles.searchFiles : emptyFiles;
   const searchCloudFiles = useCallback(async (query: string) => {
     const files = await findWorkspaceFiles(query);
@@ -511,7 +513,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
   const cloudSendPending = Boolean(inCloud && !cloudBlock && (cloudThread?.sendPending || (needsCloudModel && !cloudOptions.error)));
   const cloudSendDisabled = inCloud && Boolean(cloudBlock || cloudSendPending || needsCloudModel);
 
-  const handleRunTask = async (confirmedKey?: string) => {
+  const handleRunTask = async (confirmedKey?: string, persistent?: PersistentTurn) => {
     const submissionHolder = continuationHolderRef.current;
     const originalDraft = submissionHolder.state.draft;
     if (submittingRef.current || controlsBusy || submissionHolder.frozen || (!originalDraft.trim() && !submissionHolder.state.attachments.length)) return;
@@ -532,7 +534,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
       return;
     }
     if (paths.length && !confirmedKey) {
-      if (workspaceFiles?.client && workspaceFiles.workspaceId) setFileReview({ paths, key: reviewKey });
+      if (workspaceFiles?.client && workspaceFiles.workspaceId) setFileReview({ paths, key: reviewKey, persistent });
       else {
         blockFirstSubmit("attachment", "file_review");
         setDestinationError("Attach these files from your device before sending to Cloud.");
@@ -561,6 +563,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
         const turn = {
           ...await prepareCloudDraft(prepared, text),
           ...(registeredSession ? {} : cloudOptions.turn),
+          ...(persistent ? { model: cloudTurnEffort(cloudOptions.turn.model, persistent, cloudOptions.settings.modelOptions) } : {}),
           ...(promptContext ? { promptContext } : {}),
         };
         if (continuationHolderRef.current !== submissionHolder || submissionHolder.frozen) return;
@@ -599,6 +602,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
     }
     try {
       const work = props.onRunTask(resolved, submitted.attachments, {
+        ...(persistent ? { persistent } : {}),
         destination: context?.destination,
         draftKey,
         submitted,
@@ -794,6 +798,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
       mentions={mentions}
       onDraftChange={handleDraftChange}
       onSend={handleRunTask}
+      onPersistentSend={!inCloud && context?.destination?.parent ? undefined : turn => handleRunTask(undefined, turn)}
       onSteer={keepDraftUntilIdle}
       onQueue={keepDraftUntilIdle}
       onStop={submissionPreparing ? noop : cloudThread?.onStop ?? noop}
@@ -838,7 +843,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
     <div className={inCloud ? "min-w-0" : undefined}>
       {fileReview && inCloud ? <ConfirmCloudFiles paths={fileReview.paths} close={() => setFileReview(null)} send={() => {
         setFileReview(null);
-        void handleRunTask(fileReview.key);
+        void handleRunTask(fileReview.key, fileReview.persistent);
       }} /> : null}
       {foldersSupported ? folderReview.dialog : null}
       {inCloud ? (

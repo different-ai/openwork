@@ -234,6 +234,8 @@ test("relay transparently forwards /gateway/api/v1/providers/* requests with sho
   const calls = []
   const gwOrigin = gatewayOrigin(gateway.serviceDetails.url)
   const providerId = `ipr_${"a".repeat(26)}`
+  const pin = "test-persistent:1:" + "a".repeat(64)
+  const timeout = t.mock.method(AbortSignal, "timeout")
   const token = `ow_gw_cc_${"A".repeat(32)}.${"B".repeat(43)}`
   const beta = "interleaved-thinking-2025-05-14,thinking-binding-controls-2026-08-01"
   const relay = callbackRelay({
@@ -260,7 +262,12 @@ test("relay transparently forwards /gateway/api/v1/providers/* requests with sho
   const base = `http://127.0.0.1:${relay.address().port}`
   const baseHeaders = { "x-openwork-chat-owner": owner, "x-openwork-chat-relay": "1" }
 
+  const persistent = { ...baseHeaders, authorization: "Bearer " + token, "x-openwork-persistent": pin }
   for (const [method, path, headers] of [
+    ["POST", `/gateway/api/v1/providers/${providerId}/responses`, { ...persistent, "x-openwork-persistent": "invalid" }],
+    ["POST", `/gateway/api/v1/providers/${providerId}/responses?extra=1`, persistent],
+    ["POST", `/gateway/api/v1/providers/${providerId}/models/responses`, persistent],
+    ["POST", `/gateway/api/v1/providers/${providerId}/messages`, persistent],
     ["GET", `/gateway/api/v1/providers/${providerId}/messages`, { ...baseHeaders, "x-api-key": token }],
     ["POST", `/gateway/api/v1/providers/${providerId}/messages`, baseHeaders],
     ["POST", `/gateway/api/v1/providers/${providerId}/messages`, { ...baseHeaders, "x-api-key": "ow_gw_permanent_key_rejected" }],
@@ -315,6 +322,12 @@ test("relay transparently forwards /gateway/api/v1/providers/* requests with sho
   assert.equal(calls[1].url, `${gwOrigin}/api/v1/providers/${providerId}/models/gwm_gemini:streamGenerateContent?alt=sse`)
   assert.equal(calls[1].headers["x-goog-api-key"], token)
   assert.equal(calls[1].body, '{"contents":[]}')
+  const responses = `/api/v1/providers/${providerId}/responses`
+  const response = await fetch(base + "/gateway" + responses, { method: "POST", headers: persistent, body: "{}" })
+  assert.equal(await response.text(), "data: ok\n\n")
+  assert.equal(calls[2].url, gwOrigin + responses)
+  assert.equal(calls[2].headers["x-openwork-persistent"], pin)
+  assert.deepEqual(timeout.mock.calls.map(call => call.arguments[0]), [180_000, 180_000, 86_400_000])
 })
 
 test("shared chat operations pin the existing private runner and the chat port", () => {

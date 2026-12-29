@@ -1,11 +1,12 @@
 import { and, asc, count, eq, gt, inArray, isNotNull, isNull, sql } from "@openwork-ee/den-db/drizzle"
+import { persistentApproval } from "@openwork-ee/den-db/persistent-approval"
 import { lockFeatureForMutation } from "@openwork-ee/den-db/organization-features"
 import { AuthSessionTable, ExtensionInstallationsTable as installs, ExtensionWriteReservationsTable as reservations, MemberTable, OrganizationTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { readOrganizationMetadata } from "@openwork/types/den/managed-models-policy"
 import {
   extensionAssigned, extensionAudience, extensionCatalog, extensionManifest, extensionPin, extensionSourceCatalog, extensionStatus,
-  MAX_EXTENSIONS, sha256, verifyExtensionRelease, type ExtensionAudience, type ExtensionAudienceChange,
+  MAX_EXTENSIONS, modelBehaviorCatalog, sha256, verifyExtensionRelease, type ExtensionAudience, type ExtensionAudienceChange,
   type ExtensionChange, type ExtensionInvocation, type ExtensionManifest, type ExtensionPin, type ExtensionSnapshot,
 } from "@openwork/types/extensions"
 import { db } from "../db.js"
@@ -64,7 +65,7 @@ async function access(principal: Principal, source = false, write = false) {
 }
 
 function pinFor(organizationId: string, reference: Reference, manifest: ExtensionManifest, client: boolean, source = false) {
-  if (reference.id !== manifest.id || (!client && !manifest.backend)) throw new InstallationError(503, "invalid_installation")
+  if (reference.id !== manifest.id || (!client && !manifest.backend && !manifest.variants)) throw new InstallationError(503, "invalid_installation")
   let actions: string[] = []
   try {
     actions = backendActions(manifest, organizationId)
@@ -101,6 +102,26 @@ export async function listInstallations(principal: Principal, source = false) {
     }
   }
   return (source ? extensionSourceCatalog : extensionCatalog).parse({ ...actor, installations })
+}
+
+export async function modelBehaviors(principal: Principal, signal: AbortSignal) {
+  await access(principal)
+  const actor = normalizeActor(principal.actor)
+  const { organizationId, userId, memberId } = actor
+  const approve = () => persistentApproval(db, env.features, { organizationId, orgMembershipId: memberId, userId })
+  const selected = await approve()
+  if (!selected) return modelBehaviorCatalog.parse(actor)
+  const { cloudAgentGatewayCatalogModels } = await import("../workbot/gateway-model.js")
+  const models = env.gatewayEnabled
+    ? await withPrimaryReads(() => cloudAgentGatewayCatalogModels({ organizationId, userId })).catch(() => [])
+    : []
+  signal.throwIfAborted()
+  const gateways = models.flatMap(model => model.protocol === "openai-responses" &&
+    model.persistent?.pin === selected.pin && model.persistent.variant === selected.variant
+    ? [{ providerID: model.gatewayProviderId, modelID: model.id }] : [])
+  await access(principal)
+  if ((await approve())?.pin !== selected.pin) throw new InstallationError(403, "forbidden")
+  return modelBehaviorCatalog.parse({ ...actor, persistent: { ...selected, gateways } })
 }
 
 function atPin(actor: Actor, ref: Reference) {
