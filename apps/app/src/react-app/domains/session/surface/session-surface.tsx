@@ -128,8 +128,6 @@ import { TaskRecovery } from "@/components/chat/task-recovery";
 import { SignInHandoffNotice } from "@/react-app/domains/cloud/sign-in-handoff-notice";
 import { RemoteAccessAsk } from "@/react-app/domains/devices/remote-access-ask";
 import { autoAccessRefreshEvent, autoAccessWallFromError, preflightAutoSubmission, type AutoAccessBlock } from "@/app/lib/inference-access";
-import { recentProviderRejection, type ProviderRejection } from "../../connections/provider-auth/credential-health";
-import { isCloudManagedProviderKey } from "../../connections/provider-auth/cloud-provider-config";
 import { isAutoModel, isRetiredStarterModel } from "@/react-app/domains/models/model-catalog";
 import { modelRefKey } from "../models/model-collections-store";
 import { useLocal } from "@/react-app/kernel/local-provider";
@@ -168,6 +166,7 @@ import { deriveOpenTargets, deriveSessionFileEvidence, sameOpenTargets, type Ope
 import { usePanelTabStore } from "@/react-app/domains/session/panel/panel-tab-store";
 import {
   markSessionSnapshotFetchStart,
+  recentSessionRejection,
   sessionMetadataKey,
   reconcileFailureDegradedThreshold,
   refreshWorkspaceRunningJobs,
@@ -278,6 +277,7 @@ function sanitizedInspectorDiagnosticText(value: string) {
 
 const MESSAGE_NOT_SENT = "Message not sent. Your text was kept so you can send it again.";
 
+type ProviderRejection = NonNullable<ReturnType<typeof recentSessionRejection>>;
 type DraftSessionRetry = { kind: "draft"; rejection?: ProviderRejection; draft: ComposerSessionState; persistent?: ComposerDraft["persistent"] };
 type DirectSessionRetry = DraftSessionRetry | { kind: "resume"; rejection?: ProviderRejection; prompt: string };
 type SessionError = SessionErrorCardError & { retry?: DirectSessionRetry };
@@ -1893,8 +1893,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
 
   const warnBeforeResend = useCallback((retry: DirectSessionRetry) => {
     const selected = sessionModel.selectedModel;
-    if (gatewaySelected || isAutoModel(selected) || isCloudManagedProviderKey(selected.providerID)) return false;
-    const rejection = recentProviderRejection(props.workspaceId, selected.providerID, selected.modelID);
+    if (gatewaySelected || isAutoModel(selected)) return false;
+    const rejection = recentSessionRejection(props.workspaceId, props.opencodeBaseUrl, selected);
     if (!rejection || rejection === retry.rejection) return false;
     const credentials = "status" in rejection;
     const message = credentials ? "Check your model connection" : "Check access to this model";
@@ -1913,7 +1913,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       blockFirstSubmit(credentials ? "auth" : "policy", credentials ? "provider_credentials" : "provider_access_denied");
     }
     return true;
-  }, [gatewaySelected, props.workspaceId, sessionModel.selectedModel, setError]);
+  }, [gatewaySelected, props.opencodeBaseUrl, props.workspaceId, sessionModel.selectedModel, setError]);
 
   const handleSend = useCallback(async (sourceComposer?: ComposerSessionState, steer = false, retry?: DraftSessionRetry, queue = false, firstTurn?: Pick<ComposerAutoSendPayload, "bindingRevision" | "persistent">) => {
     if (archived || !archiveStateKnown || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return;
@@ -1949,7 +1949,6 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       ...(persistent ? { persistent } : {}),
       messageId: createPromptMessageID(),
     };
-    // Check before clearing the editor, claiming the queue or starting a task.
     const original = retry?.draft ?? submittedComposer ?? savedComposer;
     if (!steer && !queue && !nextDraft.command && nextDraft.mode === "prompt"
       && warnBeforeResend({ kind: "draft", draft: original, persistent, rejection: retry?.rejection })) {

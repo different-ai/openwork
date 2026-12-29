@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { z } from "zod";
+import { isCloudManagedProviderKey } from "./cloud-provider-config";
 
 export type ProviderCredentialHealth = "unverified" | "verified" | "rejected";
 
@@ -29,10 +30,9 @@ export function providerCredentialScope(baseUrl: string): string {
 }
 
 type ModelDenial = { modelId: string; observedAt: number };
-export type ProviderRejection = ModelDenial | z.infer<typeof entrySchema>;
+type ProviderRejection = ModelDenial | z.infer<typeof entrySchema>;
 
 type CredentialHealthState = {
-  // Only the most recent denied model per connection. Never persist access decisions.
   modelDenials: Record<string, ModelDenial>;
   denyModel: (workspaceId: string, providerId: string, modelId: string, startedAt: number) => void;
   entries: Record<string, z.infer<typeof entrySchema>>;
@@ -129,6 +129,7 @@ export const useProviderCredentialHealth = create<CredentialHealthState>()(persi
 }));
 
 export function recentProviderRejection(workspaceId: string, providerId: string, modelId: string): ProviderRejection | undefined {
+  if (isCloudManagedProviderKey(providerId)) return;
   const key = credentialHealthKey(workspaceId, providerId);
   const { entries, modelDenials } = useProviderCredentialHealth.getState();
   const entry = entries[key];

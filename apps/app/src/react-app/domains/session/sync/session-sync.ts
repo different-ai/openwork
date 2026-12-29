@@ -8,7 +8,7 @@ import { readGatewayUsageScope } from "@/app/lib/gateway-usage-scope";
 import { refreshGatewayUsageAfterCompletion } from "../../cloud/gateway-usage-refresh";
 import { gatewayUsageQueryPrefix } from "../../cloud/gateway-usage-state";
 import { mergeReplyMetadata, replyModelFromInfo, replyStoppedFromInfo } from "./reply-model";
-import { providerCredentialScope, useProviderCredentialHealth } from "../../connections/provider-auth/credential-health";
+import { providerCredentialScope, recentProviderRejection, useProviderCredentialHealth } from "../../connections/provider-auth/credential-health";
 import { isProviderCredentialRejection } from "./session-error";
 import { closeSessionBrowserTabs } from "@/app/lib/desktop";
 import { observeFeatureTool } from "@/app/lib/analytics";
@@ -2525,6 +2525,12 @@ async function refreshSessionTodos(workspaceId: string, sessionId: string) {
   const queryKey = [...todoKey(workspaceId, sessionId), "hydration"];
   await queryClient.cancelQueries({ queryKey });
   await queryClient.invalidateQueries({ queryKey });
+}
+
+export function recentSessionRejection(workspaceId: string, baseUrl: string, model: { providerID: string; modelID: string }) {
+  const scope = useProviderCredentialHealth.getState().workspaceScopes[workspaceId];
+  if (scope && scope !== providerCredentialScope(baseUrl)) return;
+  return recentProviderRejection(workspaceId, model.providerID, model.modelID);
 }
 
 export function observeProviderCredentialMessages(workspaceId: string, messages: ReadonlyArray<{
