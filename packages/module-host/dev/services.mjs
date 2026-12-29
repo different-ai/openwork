@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { check, createHost, fingerprint, listen, operation, z } from "../index.mjs"
 import { readRelease } from "../source/release.mjs"
 import { installFunctions, installService } from "../source/server.mjs"
@@ -26,7 +27,7 @@ function model(mode, input) {
 
 // No profile or Gateway credential enters this installation. The caller runs
 // this module in a fresh worker per reviewed release and provides narrow ports.
-export async function serveModules({ directory, digest, database, localAccount, speech, inference }, remote) {
+export async function serveModules({ directory, digest, database, localAccount, speech, inference, grants = [] }, remote) {
   const { review } = readRelease(directory, digest)
   check(review.organizationId === "local", "invalid_release")
   const { organizationId: org, userId: actor, installation: app } = localAccount
@@ -38,6 +39,9 @@ export async function serveModules({ directory, digest, database, localAccount, 
     const permissions = resourcePermissions.filter(name => inference || name !== "models.generate")
     const actions = new Set()
     const operations = []
+    const delegated = []
+    const agentId = "chat-" + randomUUID()
+    check(Array.isArray(grants) && grants.length <= 64 && new Set(grants).size === grants.length, "invalid_tool_grant")
     let provider = null
     if (inference) {
       operations.push(model("chat", { text: z.string().min(1).max(16_384) }))
@@ -45,8 +49,18 @@ export async function serveModules({ directory, digest, database, localAccount, 
     }
     for (const source of review.services) {
       if (source.functions) {
+        const selected = source.functions.filter(fn => fn.tool && grants.includes(source.id + "." + fn.name))
+        for (const fn of selected) {
+          delegated.push({ source: source.id, export: fn.name, action: fn.action })
+          actions.add(fn.action)
+        }
+        const delegate = !selected.length ? undefined : {
+          ...localAccount, actorId: agentId,
+          permissions: source.permissions.filter(key => key === "identity.read" || key === "storage.read"),
+        }
         const typed = await installFunctions(host, directory, digest, source.id, {
-          localAccount, permissions, beforeCommit: signal => remote("confirm", null, signal),
+          localAccount, permissions, tools: selected.map(fn => fn.name), delegate,
+          beforeCommit: signal => remote("confirm", null, signal),
         })
         cleanup.defer(typed.uninstall)
         if (Object.hasOwn(services, source.id)) {
@@ -68,6 +82,7 @@ export async function serveModules({ directory, digest, database, localAccount, 
         services.composer = [transcribe]
       }
     }
+    check(delegated.length === grants.length, "invalid_tool_grant")
     if (!actions.size) {
       await cleanup.disposeAsync()
       return { binding: null, close: async () => {} }
@@ -79,8 +94,22 @@ export async function serveModules({ directory, digest, database, localAccount, 
     host.install(org, app, { allowed })
     const token = host.issue({ org, actor, app, actions: allowed, ttl: 3_600_000 })
     cleanup.defer(() => host.revoke(token))
+    let agent
+    if (delegated.length) {
+      const granted = delegated.map(row => row.action)
+      host.account(org, agentId, { kind: "agent", member: actor, allowed: granted })
+      const credential = host.issue({ org, actor: agentId, app, actions: granted, ttl: 3_600_000 })
+      cleanup.defer(() => host.revoke(credential))
+      agent = {
+        token: credential, grants: delegated,
+        identity: { org, actor: agentId, app, kind: "agent", member: actor },
+      }
+    }
+    function assertBound(secret) {
+      check(secret === token || (agent && secret === agent.token), "access_denied")
+    }
     async function verify(secret, signal) {
-      check(secret === token, "access_denied")
+      assertBound(secret)
       await remote("confirm", null, signal)
     }
     const endpoint = await listen({
@@ -89,7 +118,7 @@ export async function serveModules({ directory, digest, database, localAccount, 
         return host.discover(secret)
       },
       async invoke(secret, action, input, request, external, options) {
-        check(secret === token, "access_denied")
+        assertBound(secret)
         await remote("verify", null, options.signal)
         const result = await host.invoke(secret, action, input, request, external, options)
         await remote("current", null, options.signal)
@@ -98,6 +127,7 @@ export async function serveModules({ directory, digest, database, localAccount, 
     })
     cleanup.defer(endpoint.close)
     return {
+      agent,
       binding: { origin: endpoint.origin, digest, token, member: actor, scope: "local", provider, services,
         localAccount: { organizationId: org, installation: app } },
       close: () => cleanup.disposeAsync(),

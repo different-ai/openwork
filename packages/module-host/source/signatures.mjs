@@ -161,7 +161,9 @@ function describe(symbol, checker, read, name, id) {
   const tool = tags.length === 1
   expect(!tool || !ts.isVariableDeclaration(declaration) || declaration.parent.declarations.length === 1,
     "Give each @tool function its own declaration.")
-  return { name, action, title, tool, parameters, result }
+  const description = tool ? ts.displayPartsToString(symbol.getDocumentationComment(checker)).replace(/\s+/g, " ").trim() : ""
+  expect(description.length <= 1024 && !/[\p{Cc}\p{Cf}]/u.test(description), name + " needs a plain-text tool description of at most 1,024 characters.")
+  return { name, action, title, tool, ...(description && { description }), parameters, result }
 }
 
 // Only a reviewed entry's value exports form the boundary. No author code runs here.

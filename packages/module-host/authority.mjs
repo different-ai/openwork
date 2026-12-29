@@ -83,7 +83,7 @@ export function authority(store, clock) {
       if (token.exact) check(token.exact === fingerprint({ action, input, request: requestId }), "wrong_delegation")
     }
     return {
-      settings, allowed, now, expires: token.expires,
+      settings, allowed, memberActions: owner.allowed, now, expires: token.expires,
       generation: fingerprint([settings.revision, token.memberVersion, token.appVersion]),
       identity,
     }

@@ -751,7 +751,7 @@ The file format, areas and rules are described in
 
 ## OpenWork modules
 
-From a workspace checkout, run `node packages/cli/bin/openwork.mjs dev ./my-app --account current --once` for an offline review of a typed deployment. Omit `--once` to approve the digest and start the local app. Extension inference and the native chat picker use the current CLI member's granted Gateway models. Real requests can incur charges. Read the [account preview guide](../../docs/features/openwork-modules/DEV.md) for storage, model selection, permissions, optional dictation and reload behavior.
+From a workspace checkout, run `node packages/cli/bin/openwork.mjs dev ./my-app --account current --once` for an offline review of a typed deployment. Omit `--once` to approve the digest and start the local app. Extension inference and the native chat picker use the current CLI member's granted Gateway models. Real requests can incur charges. Use `--grant-tools notes.search,notes.get` to give native chat read-only access through specifically approved `@tool` exports. The default grants none. Read the [account preview guide](../../docs/features/openwork-modules/DEV.md) for storage, model selection, permissions, optional dictation and reload behavior.
 
 Start with an `openwork.json` module directory. `dev` watches for changes; `--once` validates a single revision. A client-only preview asks for review in the local OpenWork window. A sync writes to the selected organization. Choose one of `--preview` and `--sync`.
 

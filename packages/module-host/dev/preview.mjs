@@ -63,7 +63,13 @@ export async function watch({ file, initial, approve, report, replace, signal, i
   }
 }
 
-export async function run({ file, initial, account, home, model, whisper, report, approve }, stop) {
+export function approvedTools({ services }, requested) {
+  return services.flatMap(service => (service.functions ?? [])
+    .filter(fn => fn.tool && requested.includes(service.id + "." + fn.name))
+    .map(fn => service.id + "." + fn.name))
+}
+
+export async function run({ file, initial, account, home, model, whisper, grants = [], report, approve }, stop) {
   const chosen = selectModel(account.models, model)
   const cleanup = new AsyncDisposableStack()
   const controller = new AbortController()
@@ -85,10 +91,13 @@ export async function run({ file, initial, account, home, model, whisper, report
     const speech = await whisperService(whisper, cleanup)
     cleanup.defer(async () => { await active?.close() })
     let last = initial
-    async function start(approved, ports) {
-      const session = await launch({ state, approved, account, relay, speech, ports })
+    let lastGrants = []
+    async function start(approved, ports, allowed = grants) {
+      const selectedTools = approvedTools(approved.metadata, allowed)
+      const session = await launch({ state, approved, account, relay, speech, ports, grants: selectedTools })
       active = session
       last = approved
+      lastGrants = selectedTools
       session.ended.then(() => {
         if (active === session && !controller.signal.aborted) {
           failure = new Error("The local preview stopped unexpectedly.")
@@ -101,13 +110,14 @@ export async function run({ file, initial, account, home, model, whisper, report
       if (speech && approved.metadata.services.some(service => service.id === "dictation")) offered.add("dictation.transcribe@1")
       const unavailable = [...new Set(approved.metadata.clients.flatMap(client => client.permissions.filter(action => !offered.has(action))))]
       report({
-        type: ports ? "reloaded" : "ready", url: session.webUrl, digest: approved.digest, database: state.database,
+        type: ports ? "reloaded" : "ready", grantedTools: selectedTools, url: session.webUrl, digest: approved.digest, database: state.database,
         organizationId: account.organizationId, userId: account.userId, model: selected, models: account.models, unavailable,
         message: [
           "Open " + session.webUrl, "Member " + account.userId + " in " + account.organizationId,
           "Extension model " + chosen.name + " (" + selected + ")", "Local storage " + state.database,
           native.length + " granted chat models. Pick a Gateway model in the composer.",
           ...native.map(row => "  " + row.provider + "/" + row.model + "   " + row.name),
+          ...selectedTools.map(name => "Chat can read your saved records through " + name),
           ...unavailable.map(name => name === "dictation.transcribe@1" ? "Local dictation is off. Supply --whisper <python> to enable it." : "Unavailable in this preview: " + name),
           "Gateway requests use your account and may incur charges. Save edits before approving a reload.",
           "Watching for changes. Press Ctrl+C to stop. The local service grant expires after one hour.",
@@ -124,7 +134,7 @@ export async function run({ file, initial, account, home, model, whisper, report
         return true
       } catch {
         report({ type: "rollback", message: "The new preview could not start. Restoring the previous build." })
-        await start(last, ports)
+        await start(last, ports, approvedTools(approved.metadata, lastGrants))
         return false
       }
     }

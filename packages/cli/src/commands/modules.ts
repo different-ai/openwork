@@ -16,7 +16,7 @@ const SLUG = /^[a-z][a-z0-9-]{0,47}$/
 const memberView = moduleView
 export type ModuleFlags = {
   devOnce: boolean; devSync: boolean; devPreview: boolean
-  devAccount?: string; devApproval?: string; devWhisper?: string
+  devAccount?: string; devApproval?: string; devWhisper?: string; devGrantTools?: string
   surface?: string; epoch?: string; uiPath?: string; revision?: string; edit?: string
 }
 type ModuleContext = Context & { flags: ModuleFlags }
@@ -250,8 +250,8 @@ async function previewClient(context: Context, manifest: ModuleManifest, target?
 
 export async function dev(context: ModuleContext): Promise<void> {
   const directory = oneArg(context, "module directory")
-  const { devOnce, devSync, devPreview, dryRun, org, devAccount, devApproval, devWhisper, model } = context.flags
-  if ([devAccount, devApproval, devWhisper, model].some(value => value !== undefined)) {
+  const { devOnce, devSync, devPreview, dryRun, org, devAccount, devApproval, devWhisper, devGrantTools, model } = context.flags
+  if ([devAccount, devApproval, devWhisper, devGrantTools, model].some(value => value !== undefined)) {
     return (await import("../dev-preview.ts")).preview(context, directory)
   }
   const target = surfaceTarget(context.flags)

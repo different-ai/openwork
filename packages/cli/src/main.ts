@@ -232,7 +232,7 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     run: { usage: "secrets run <name> -- <command> [arguments]", summary: "Run a command with a command-line secret in its environment; its output is shown with the value replaced", run: secrets.run },
   },
   dev: {
-    "": { usage: `dev <dir> [--once] [--preview ${UI_SURFACE} | --sync --org <test-org-id-or-slug> | --account current [--approve <digest>] [--model <provider/model>] [--whisper <python>]]`, summary: "Preview a reviewed app with your account, watch a module or sync to a test organization", run: async (context) => (await import("./commands/modules.ts")).dev(context) },
+    "": { usage: `dev <dir> [--once] [--preview ${UI_SURFACE} | --sync --org <test-org-id-or-slug> | --account current [--approve <digest>] [--model <provider/model>] [--whisper <python>] [--grant-tools <module.export,...>]]`, summary: "Preview a reviewed app with your account, watch a module or sync to a test organization", run: async (context) => (await import("./commands/modules.ts")).dev(context) },
   },
   publish: {
     "": { usage: "publish <dir> [--dry-run] [--force]", summary: "Review and publish a module to the organization", run: async (context) => (await import("./commands/modules.ts")).publish(context) },
@@ -319,7 +319,7 @@ const TEXT_OPTIONS = [
   "credential-set", "credentials", "url", "auth", "routine", "size", "agent", "channel", "as", "allow", "block", "ask", "storage", "input", "workflow", "run", "filter", "args",
   "header", "prefix", "rule", "api", "login", "program", "env", "username", "data", "link", "via", "key",
   "poll", "wait", "set", "instructions-file", "every", "model", "until", "for", "project", "template", "port-mode", "server-version",
-  "surface", "epoch", "path", "revision", "edit", "account", "approve", "whisper",
+  "surface", "epoch", "path", "revision", "edit", "account", "approve", "whisper", "grant-tools",
 ] as const
 const OPTIONS_EVERY_COMMAND_TAKES = new Set(["json", "profile", "org", "dry-run", "force", "help", "version"])
 
@@ -468,6 +468,7 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       devAccount: textOption(values, "account"),
       devApproval: textOption(values, "approve"),
       devWhisper: textOption(values, "whisper"),
+      devGrantTools: textOption(values, "grant-tools"),
       surface: textOption(values, "surface"),
       epoch: textOption(values, "epoch"),
       uiPath: textOption(values, "path"),

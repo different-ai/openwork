@@ -32,4 +32,4 @@ parentPort.on("message", message => {
   else request?.reject(new Fault(message.status === 403 ? 403 : 502, "operation_denied", "Check access to this service."))
 })
 const runtime = await serveModules(workerData, remote)
-parentPort.postMessage({ ready: true, binding: runtime.binding })
+parentPort.postMessage({ ready: true, binding: runtime.binding, agent: runtime.agent })

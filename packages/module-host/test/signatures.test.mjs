@@ -203,3 +203,19 @@ test("unsupported wire types never degrade to unconstrained validators", async t
   const deep = "Array<".repeat(30) + "number" + ">".repeat(30)
   await assert.rejects(inspect("export async function save(data: " + deep + ") {}"), /depth limit/)
 })
+
+test("only opted-in functions publish their reviewed JSDoc summary to tool discovery", async t => {
+  const inspect = await fixture(t, {})
+  const contracts = await inspect(`
+    /** Private implementation hint. */
+    export async function ordinary() { return 1 }
+    /** Search saved titles.
+     * Read details using the matching ID.
+     * @tool
+     */
+    export async function searchNotes(term: string) { return [term] }
+  `)
+  assert.equal(contracts.find(row => row.name === "ordinary").description, undefined)
+  assert.equal(contracts.find(row => row.name === "searchNotes").description, "Search saved titles. Read details using the matching ID.")
+  await assert.rejects(() => inspect("/** " + "A".repeat(1025) + "\n * @tool\n */\nexport async function longText() {}"), /plain-text tool description/)
+})

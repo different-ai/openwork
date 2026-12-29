@@ -56,3 +56,35 @@ test("account preview options cannot be confused with a manifest preview or orga
   }
   assert.deepEqual(cli.calls, [])
 })
+
+test("chat delegation requires an explicit qualified list of opt-in named functions in the reviewed build", async t => {
+  const cli = harness()
+  const { root, server } = await project(t)
+  await writeFile(server, `
+    /** @tool */
+    export async function searchMeetings(query: string) { return [query] }
+    /** @tool */
+    export async function getMeeting(id: string) { return { id } }
+    export async function getTitle() { return "private" }
+  `)
+  const args = ["dev", root, "--account", "current", "--json", "--once"]
+  assert.equal(await cli.run(...args), 0, cli.err.join("\n"))
+  const review = JSON.parse(cli.out.at(-1)!)
+  const names = ["notes.getMeeting", "notes.searchMeetings"]
+  assert.deepEqual(review.tools.slice().sort(), names)
+  assert.deepEqual(review.grantedTools, [])
+  const selected = names.join(",")
+  assert.equal(await cli.run(...args, "--grant-tools", selected, "--approve", review.digest), 0)
+  const enabled = JSON.parse(cli.out.at(-1)!)
+  assert.deepEqual(enabled.grantedTools, names)
+  assert.match(enabled.message, /shared with the chat model/)
+  assert.equal(enabled.digest, review.digest)
+  for (const invalid of ["notes.getTitle", "getMeeting", "other.getMeeting", "notes.*", selected + ",", selected + ",notes.getMeeting"]) {
+    assert.equal(await cli.run(...args, "--grant-tools", invalid), 1, invalid)
+    assert.match(cli.err.at(-1)!, /invalid_tool_grant/)
+  }
+  assert.equal(await cli.run(...args, "--grant-tools", selected, "--grant-tools", selected), 1)
+  assert.equal(await cli.run("dev", root, "--grant-tools", selected, "--once"), 1)
+  assert.equal(await cli.run(...args, "--grant-tools", selected, "--sync", "--org", "test"), 1)
+  assert.equal(cli.calls.length, 0)
+})

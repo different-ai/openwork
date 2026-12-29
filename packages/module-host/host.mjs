@@ -30,10 +30,10 @@ export function createHost({ filename = ":memory:", clock = Date.now, providerTi
   }
 
   function discover(secret, external = true) {
-    const { allowed, identity, expires } = access.resolve(secret)
+    const { allowed, memberActions, identity, expires } = access.resolve(secret)
     return { identity, expires, operations: allowed.flatMap(action => {
       const op = registry.get(action)
-      return op && (!external || op.visibility === "external") && (!op.discover || op.discover(identity, allowed))
+      return op && (!external || op.visibility === "external") && (!op.discover || op.discover(identity, allowed, memberActions))
         ? [structuredClone(op.description)] : []
     }) }
   }
@@ -53,12 +53,13 @@ export function createHost({ filename = ":memory:", clock = Date.now, providerTi
       const grant = access.resolve(secret, action, raw, request, actor => { identity = actor })
       generation = grant.generation
       check(op && (!external || op.visibility === "external"), "unavailable", "This operation is unavailable.", 404)
-      if (op.discover) check(op.discover(identity, grant.allowed), "access_denied")
+      if (op.discover) check(op.discover(identity, grant.allowed, grant.memberActions), "access_denied")
       input = parse(op.input, raw)
     } catch (error) { report(error) }
     const { org, actor, app } = identity
     const key = [org, actor, app, action, request]
-    const hash = generation + ":" + fingerprint(op.revision ? ["functions:1", op.revision, input] : input)
+    const revision = op.receiptRevision?.(identity) ?? op.revision
+    const hash = generation + ":" + fingerprint(revision ? ["functions:1", revision, input] : input)
     const pinnedRules = new Map()
     function checkReceipt(record) {
       check(record.input.includes(":"), "reconciliation_required", "This request predates authority tracking. Check the original outcome.", 409)
@@ -102,7 +103,7 @@ export function createHost({ filename = ":memory:", clock = Date.now, providerTi
         const child = registry.get(entry.action)
         check(child && op.dependencies.includes(entry.action), "unavailable")
         const grant = access.resolve(secret, entry.action, entry.input, entry.request)
-        check(!child.discover || child.discover(identity, grant.allowed), "access_denied")
+        check(!child.discover || child.discover(identity, grant.allowed, grant.memberActions), "access_denied")
         const needsInput = (child.authorize && !child.contextOnly) || child.policy || grant.settings.required[entry.action]?.length
         if (needsInput) check(Object.hasOwn(entry, "input"), "policy_denied")
         context(false, () => {}, { ...entry, op: child })

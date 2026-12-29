@@ -48,7 +48,7 @@ export interface HeadlessWebLaunchOptions {
   env?: NodeJS.ProcessEnv;
   browserHostSuffix?: string;
   v2Only?: boolean;
-  preview?: { gateway: string; services?: string };
+  preview?: { gateway: string; services?: string; mcp?: string };
 }
 
 export interface HeadlessWebHandle {
@@ -881,6 +881,7 @@ export async function launchHeadlessWeb(options: HeadlessWebLaunchOptions): Prom
     ...env,
     ...(options.preview ? {
       OPENWORK_DEV_MODULE_GATEWAY: options.preview.gateway,
+      OPENWORK_DEV_MODULE_MCP: options.preview.mcp,
       OPENWORK_UI_SERVICES: options.preview.services,
     } : {}),
     OPENWORK_DEV_MODE: "1",

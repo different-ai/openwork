@@ -15,9 +15,9 @@ const receipt = z.object({
 })
 const mediaType = z.string().regex(/^[a-z0-9+.-]+\/[a-z0-9+.-]+$/i).max(128)
 
-function collection(ctx, kind, permit) {
+function collection(ctx, kind, permit, delegated) {
   const { app, actor, member } = ctx.identity
-  const bucket = fingerprint([kind, app, actor, member])
+  const bucket = fingerprint([kind, app, delegated ? member : actor, member])
   const pending = new Map()
   const read = key => pending.get(key) ?? ctx.atomic(tx => tx.get(bucket, key))
   ctx.beforeCommit(tx => {
@@ -51,13 +51,14 @@ function collection(ctx, kind, permit) {
   }
 }
 
-export function resources(ctx, permissions) {
+export function resources(ctx, permissions, delegate) {
   function permit(permission) {
     ctx.check()
-    check(permissions.includes(permission), "missing_resource", "This module cannot use that resource.")
+    check(permissions.includes(permission) && (!delegate || delegate.permissions.includes(permission)),
+      "missing_resource", "This module cannot use that resource.")
   }
-  const records = collection(ctx, "storage", permit)
-  const files = collection(ctx, "blobs", permit)
+  const records = collection(ctx, "storage", permit, delegate)
+  const files = collection(ctx, "blobs", permit, delegate)
   let generation = 0
   return Object.freeze({
     request() {

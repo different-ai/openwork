@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { connect } from "../client.mjs"
-import { build, selectModel, watch } from "../dev/preview.mjs"
+import { approvedTools, build, selectModel, watch } from "../dev/preview.mjs"
 import { workspaceState } from "../dev/state.mjs"
 import { localServices } from "../dev/worker-client.mjs"
 import { publish } from "../source/build.mjs"
@@ -201,4 +201,18 @@ test("loss of membership after the initial check rolls back both handoff storage
   assert.deepEqual(checks, Array(3).fill(["verify", "confirm", "current"]).flat())
   assert.deepEqual(audit(), ["started", "operation_denied", "succeeded"])
   assert.deepEqual(revisions(), [1, 1])
+})
+
+test("a launch rollback cannot restore withdrawn tools or add newly requested ones to the old installation", () => {
+  const metadata = (tools, hidden) => ({
+    services: [{ id: "ledger", functions: [
+      ...tools.map(name => ({ name, tool: true })), { name: hidden, tool: false },
+    ] }],
+  })
+  const oldRelease = metadata(["summary", "lookup"], "list")
+  const approved = metadata(["summary", "list"], "lookup")
+  const previous = approvedTools(oldRelease, ["ledger.summary", "ledger.lookup"])
+  const remaining = approvedTools(approved, previous)
+  assert.deepEqual(approvedTools(oldRelease, remaining), ["ledger.summary"])
+  assert.deepEqual(approvedTools(approved, []), [])
 })

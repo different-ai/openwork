@@ -25,7 +25,7 @@ export async function localServices(options, { verify, confirm = verify, current
   worker.once("exit", fail)
   worker.on("message", async message => {
     if (message.closed) return stopped.resolve()
-    if (message.ready) return started.resolve(message.binding)
+    if (message.ready) return started.resolve({ binding: message.binding, agent: message.agent })
     if (message.cancel) return active.get(message.cancel)?.abort()
     const { id, method, value } = message
     if (closing || !Number.isSafeInteger(id) || active.has(id)) return
@@ -48,8 +48,8 @@ export async function localServices(options, { verify, confirm = verify, current
   })
   const timer = setTimeout(fail, 20_000)
   try {
-    const binding = await started.promise
-    return { binding, ended: ended.promise, async close() {
+    const { binding, agent } = await started.promise
+    return { binding, agent, ended: ended.promise, async close() {
       if (closing) return
       closing = true
       for (const controller of active.values()) controller.abort()

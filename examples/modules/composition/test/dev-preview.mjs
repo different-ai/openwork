@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
+import { DatabaseSync } from "node:sqlite"
 import { dirname, join, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
@@ -32,6 +33,10 @@ const catalog = [provider, ...Object.entries(variants).map(([id, label]) => ({
   providerConfig: { npm: "@ai-sdk/" + id, api: origin.replace("ipr_field", "ipr_" + id) },
   models: [{ ...provider.models[0], id: "gwm_" + id, name: label + " trial" }],
 }))]
+const enableTools = process.argv.includes("--tools")
+const toolGrant = "handoff.readHandoff"
+const toolTrace = { enabled: enableTools, available: [], invoked: 0, read: false, metadataChecks: 0 }
+let withdrawn = false
 const sent = []
 const calls = []
 const events = []
@@ -58,7 +63,14 @@ const io = {
       assert.equal(method, "POST")
       const payload = JSON.parse(body)
       const native = body.includes("Talk to the team")
-      const answer = native ? "The team agrees." : "The delivery is teal."
+      const tools = payload.tools?.map(tool => tool.function?.name).filter(Boolean) ?? []
+      const available = tools.filter(name => name.includes("handoff"))
+      if (withdrawn && tools.length && native) toolTrace.afterReload = available
+      else if (available.length) toolTrace.available = available
+      if (native) console.log("offered tools", tools.length, available, payload.messages?.map(m => m.role))
+      const fromTool = payload.messages?.find(m => m.role === "tool" && JSON.stringify(m.content).includes("A teal delivery is due tomorrow."))
+      if (fromTool) toolTrace.read = true
+      const answer = !native ? "The delivery is teal." : withdrawn ? "Only regular tools remain." : fromTool ? "The saved handoff says teal." : "The team agrees."
       const model = payload.model
       const item = { model, stream: !!payload.stream, native }
       sent.push(item)
@@ -66,6 +78,19 @@ const io = {
       const frame = { id: "chatcmpl-ow", model, created: Math.floor(Date.now() / 1000) }
       if (!payload.stream) return Response.json({ ...frame, object: "chat.completion",
         choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: answer } }] })
+      if (enableTools && available.length && native && !fromTool && !toolTrace.invoked) {
+        const name = available[0]
+        toolTrace.invoked++
+        const deltas = [
+          { role: "assistant", tool_calls: [{ index: 0, id: "call_ow_read", type: "function", function: { name, arguments: "" } }] },
+          { tool_calls: [{ index: 0, function: { arguments: JSON.stringify({ id: "current" }) } }] }, {},
+        ]
+        const chunks = deltas.map((delta, i) =>
+          "data: " + JSON.stringify({ ...frame, object: "chat.completion.chunk", choices: [
+            { delta, index: 0, finish_reason: i === 2 ? "tool_calls" : null },
+          ] }) + "\n\n")
+        return new Response(chunks.join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } })
+      }
       const chunks = [{ role: "assistant" }, { content: answer }, {}].map((delta, i) =>
         "data: " + JSON.stringify({ ...frame, object: "chat.completion.chunk", choices: [
           { delta, index: 0, finish_reason: i === 2 ? "stop" : null },
@@ -104,7 +129,7 @@ await cp(resolve(here, "../handoff"), join(app, "handoff"), { recursive: true })
 await writeFile(join(app, "deployment.json"), JSON.stringify({
   organizationId: "local", apps: [{ name: "Office", id: "office", version: "1.0.0", modules: ["handoff"] }],
 }))
-const args = ["dev", app, "--account", "current", "--model", "ipr_field/gwm_field", "--json"]
+const args = ["dev", app, "--account", "current", "--model", "ipr_field/gwm_field", "--json", ...(enableTools ? ["--grant-tools", toolGrant] : [])]
 const button = (page, name) => page.getByRole("button", { name, exact: true })
 const event = async type => {
   for (let i = 0; i < 1000; i++) {
@@ -131,12 +156,23 @@ try {
   assert.equal(sent.length, 0)
   assert.equal(ready.userId, user.id)
   assert.equal(ready.organizationId, org.id)
+  assert.deepEqual(ready.grantedTools, enableTools ? [toolGrant] : [])
   browser = await chromium.launch({ executablePath: process.env.OPENWORK_TEST_CHROMIUM, headless: true, chromiumSandbox: true,
     args: ["--use-mock-keychain", "--disable-background-networking", "--no-first-run"] })
   page = await browser.newPage({ viewport: { width: 1440, height: 960 } })
   page.setDefaultTimeout(12_000)
   const failures = []
   page.on("pageerror", err => failures.push(err.name))
+  page.on("response", async response => {
+    const path = new URL(response.url()).pathname
+    if (!response.ok() || !/\/(opencode2\/api\/mcp|mcp)$/.test(path)) return
+    const body = await response.text().catch(() => "")
+    if (!body) return
+    if (/authorization|Bearer |"apiKey"|"token"|127\.0\.0\.1:\d+\/mcp/i.test(body) || body.includes(key) || body.includes(secret)) {
+      failures.push("Private credentials in model context metadata")
+    }
+    toolTrace.metadataChecks++
+  })
   await page.route("**/*", route => {
     const url = new URL(route.request().url())
     if (url.protocol.startsWith("http") && !["127.0.0.1", "localhost"].includes(url.hostname)) return route.abort()
@@ -165,7 +201,22 @@ try {
   await composer.click()
   await page.keyboard.type("Talk to the team")
   await button(page, "Run task").click()
-  await page.getByText("The team agrees.", { exact: true }).first().waitFor({ timeout: 33_000 })
+  await page.getByText(enableTools ? "The saved handoff says teal." : "The team agrees.", { exact: true }).first().waitFor({ timeout: 33_000 })
+  assert.equal(toolTrace.available.length, enableTools ? 1 : 0)
+  assert.equal(toolTrace.invoked, enableTools ? 1 : 0)
+  assert.equal(toolTrace.read, enableTools)
+  if (enableTools) {
+    const storage = new DatabaseSync(ready.database, { readOnly: true })
+    try {
+      const rows = storage.prepare("SELECT actor,member,org FROM audit WHERE operation=? AND status='succeeded' AND actor<>member")
+        .all("rpc-handoff.read-handoff@1")
+      assert.equal(rows.length, 1)
+      assert.equal(rows[0].member, user.id)
+      assert.equal(rows[0].org, org.id)
+      assert.match(rows[0].actor, /^chat-/)
+      toolTrace.attributed = true
+    } finally { storage.close() }
+  }
   await screen("answer")
   assert.ok(sent.some(row => row.model === "gwm_field" && !row.stream))
   assert.ok(sent.some(row => row.model === "gwm_office" && row.stream && row.native))
@@ -191,6 +242,10 @@ try {
   await writeFile(client, "export const invalid = {")
   await event("invalid")
   await button(page, "Shift handoff").waitFor()
+  if (enableTools) {
+    const server = join(app, "handoff", "server.ts")
+    await writeFile(server, (await readFile(server, "utf8")).replace("* @tool", ""))
+  }
   await writeFile(client, code.replaceAll("Shift handoff", "Route notebook"))
   const next = await event("review")
   assert.notEqual(next.digest, digest)
@@ -200,13 +255,28 @@ try {
   const applied = await event("reloaded")
   assert.equal(applied.url, ready.url)
   assert.equal(applied.digest, next.digest)
+  assert.deepEqual(applied.grantedTools, [])
+  assert.equal(applied.database, ready.database)
   await button(page, "Route notebook").waitFor({ timeout: 45_000 })
   await button(page, "Route notebook").click()
   await page.getByText("Saved version 1", { exact: true }).waitFor()
   assert.equal(await page.getByRole("textbox", { name: /What should/ }).inputValue(), "A teal delivery is due tomorrow.")
   await screen("reload")
+  if (enableTools) {
+    withdrawn = true
+    await button(page, "Back to chat").click()
+    await button(page, "Change model").click()
+    await page.getByText("Office Notes", { exact: true }).filter({ visible: true }).first().click()
+    await composer.click()
+    await page.keyboard.type("Talk to the team again")
+    await page.keyboard.press("Enter")
+    await page.getByText("Only regular tools remain.", { exact: true }).first().waitFor({ timeout: 33_000 })
+    assert.deepEqual(toolTrace.afterReload, [])
+    assert.ok(toolTrace.metadataChecks > 0)
+    await screen("withdrawn")
+  }
   assert.deepEqual(failures, [])
-  await writeFile(join(output, "result.json"), JSON.stringify({ initial: digest, applied: next.digest, sent, calls, failures }, null, 2))
+  await writeFile(join(output, "result.json"), JSON.stringify({ initial: digest, applied: next.digest, sent, calls, failures, toolTrace }, null, 2))
   console.log("Verified the CLI, native chat over four protocols, an extension call, reviewed reload and durable storage.")
 } catch (error) {
   if (page && !page.isClosed()) await screen("failure").catch(() => {})

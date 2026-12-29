@@ -220,12 +220,12 @@ export const CHECKS = [
   },
   {
     name: "module-broker",
-    command: ["pnpm", "--dir", "apps/server", "exec", "node", "--conditions=development", "--import", "tsx", "--test", "test/module-boundaries.test.ts", "test/module-dev-gateway.test.ts", "test/module-service-retry.test.ts", "test/ui-control-surfaces.test.ts"],
+    command: ["pnpm", "--dir", "apps/server", "exec", "node", "--conditions=development", "--import", "tsx", "--test", "test/module-boundaries.test.ts", "test/module-dev-gateway.test.ts", "test/module-dev-mcp.test.ts", "test/module-tool-mcp.test.ts", "test/module-tool-delegated.test.mjs", "test/module-service-retry.test.ts", "test/ui-control-surfaces.test.ts"],
     fix: "Check module broker grants, receipt replay and selected UI surfaces in the local server.",
   },
   {
     name: "module-account",
-    command: ["node", "--test", "--test-concurrency=2", "packages/module-host/test/dev-gateway.test.mjs", "packages/module-host/test/dev-preview.test.mjs"],
+    command: ["node", "--test", "--test-concurrency=2", "packages/module-host/test/dev-gateway.test.mjs", "packages/module-host/test/dev-preview.test.mjs", "packages/module-host/test/delegated-tools.test.mjs"],
     fix: "Check current account preview, membership, native chat relay and reviewed source reload.",
   },
   {
