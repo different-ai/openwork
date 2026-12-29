@@ -42,6 +42,8 @@ export interface SeedAppWebOptions {
   headless?: boolean;
   /** Report a hover-capable mouse even where headless Chrome finds no pointer device. See `ChromeSurfaceOptions.mouse`. */
   mouse?: boolean;
+  /** Use a synthetic device in local headless Chrome. Optionally supply a test WAV. */
+  fakeMicrophone?: true | string;
 }
 
 /** A test-owned real app-web stack. This is distinct from seed.web(), which drives Den. */
@@ -276,6 +278,7 @@ export async function appWeb(options: SeedAppWebOptions & { place: Place }): Pro
         startUrl: "about:blank",
         headless: options.headless ?? true,
         mouse: options.mouse,
+        fakeMicrophone: options.fakeMicrophone,
       });
       if (browser.handle.kind !== "chrome") throw new Error("App-web requires a chrome handle.");
       browser.handle.meta = { ...browser.handle.meta, actualSourceSha: localSourceSha };

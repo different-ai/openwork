@@ -413,7 +413,7 @@ export default {
   "settings.appearance_hint": "ตามระบบหรือบังคับโหมดสว่าง/มืด",
   "settings.audit_log_title": "บันทึกการตรวจสอบ",
   "settings.auto_compact": "บีบอัดบริบทอัตโนมัติ",
-  "settings.auto_compact_desc": "ควบคุม compaction.auto ของ OpenCode สำหรับพื้นที่ทำงานนี้ รีโหลด engine หลังเปลี่ยน",
+  "settings.auto_compact_desc": "สรุปข้อความเก่าโดยอัตโนมัติเมื่อบริบทใกล้เต็ม ใช้เป็นค่าเริ่มต้นสำหรับทุกพื้นที่ทำงาน โหลดเอนจินใหม่หลังเปลี่ยนการตั้งค่า",
   "settings.auto_update_desc": "ดาวน์โหลดอัปเดตอัตโนมัติ (จะถามก่อนติดตั้ง)",
   "settings.auto_update_title": "อัปเดตอัตโนมัติ",
   "settings.background_checks_desc": "OpenWork ตรวจสอบเสมอตอนเปิดแอป ตรวจสอบเพิ่มอีกวันละครั้ง",

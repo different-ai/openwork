@@ -37,6 +37,7 @@ type PageScope = {
   refreshPending: boolean;
 };
 const EMPTY: UIMessage[] = [];
+export const HISTORY_RETENTION_MS = 30 * 60_000;
 
 function nativeId(id: string) {
   const messageId = id.endsWith(":steps") ? id.slice(0, -6) : id;
@@ -106,7 +107,7 @@ export async function readSessionHistoryPage(client: QueryClient, input: {
         return { snapshot, messages: snapshotToUIMessages(snapshot), source: EMPTY };
       },
       staleTime: 0,
-      gcTime: 15_000,
+      gcTime: HISTORY_RETENTION_MS,
       retry: false,
       structuralSharing: false,
       networkMode: "always",

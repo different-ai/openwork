@@ -4,6 +4,7 @@ import { RefreshCcw } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 
 type SettingsContentProps = {
   children: React.ReactNode;
@@ -80,16 +81,20 @@ type SettingsPanelToolbarStatusProps = {
 
 export function SettingsPanelToolbarStatus(props: SettingsPanelToolbarStatusProps) {
   return (
-    <div
-      className={cn(
-        "flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs shadow-sm",
-        props.tone ?? "bg-gray-4/60 text-gray-11 border-gray-7/50",
+    <PublicPart path="settings.page.update.status" value={{ spinning: Boolean(props.spinning), Icon: RefreshCcw }}>
+      {({ Icon }) => (
+        <div
+          className={cn(
+            "flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs shadow-sm",
+            props.tone ?? "bg-gray-4/60 text-gray-11 border-gray-7/50",
+          )}
+          title={props.title}
+        >
+          {props.spinning ? <Icon size={12} className="animate-spin" /> : null}
+          <span className="tabular-nums whitespace-nowrap">{props.children}</span>
+        </div>
       )}
-      title={props.title}
-    >
-      {props.spinning ? <RefreshCcw size={12} className="animate-spin" /> : null}
-      <span className="tabular-nums whitespace-nowrap">{props.children}</span>
-    </div>
+    </PublicPart>
   );
 }
 
@@ -97,20 +102,19 @@ type SettingsPanelToolbarButtonProps = {
   disabled?: boolean;
   title?: string;
   onClick?: () => void;
-  children: React.ReactNode;
+  children: string;
 };
 
 export function SettingsPanelToolbarButton(props: SettingsPanelToolbarButtonProps) {
   return (
-    <Button
-      variant="outline"
-      size="sm"
-      onClick={props.onClick}
-      disabled={props.disabled}
-      title={props.title}
-    >
-      {props.children}
-    </Button>
+    <PublicPart path="settings.page.update.button" value={{ label: props.children, disabled: Boolean(props.disabled) }}>
+      {({ label }) => (
+        <Button type="button" variant="outline" size="sm" onClick={props.onClick}
+          disabled={props.disabled} title={props.title}>
+          {label}
+        </Button>
+      )}
+    </PublicPart>
   );
 }
 

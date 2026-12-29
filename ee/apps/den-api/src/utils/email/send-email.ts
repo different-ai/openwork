@@ -1,4 +1,4 @@
-import { EmailSendError, emailSubjects, renderEmailHtml, sendEmail as sendSharedEmail, type EmailSendConfig, type EmailTemplate, type SendEmailInput } from "@openwork/email"
+import { EmailSendError, sendEmail as sendSharedEmail, type EmailSendConfig, type EmailTemplate, type SendEmailInput } from "@openwork/email/transport"
 import { env } from "../../env.js"
 import { appLogger } from "../../observability/logger.js"
 
@@ -70,6 +70,7 @@ export async function sendEmail<Template extends EmailTemplate>(
   input: Omit<SendEmailInput<Template>, "config">,
 ) {
   const to = input.to.trim()
+  const { emailSubjects, renderEmailHtml } = await import("@openwork/email")
   const subject = input.subject ?? emailSubjects[input.template](input.props)
 
   logger.info("sending email", {

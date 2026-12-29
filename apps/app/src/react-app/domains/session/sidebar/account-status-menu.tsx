@@ -33,6 +33,7 @@ import { Input } from "@/components/ui/input";
 import { OpenWorkMark } from "@/components/chat/capability-call-line";
 import { cn } from "@/lib/utils";
 import { t } from "@/i18n";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { usePlatform } from "../../../kernel/platform";
 import { isDenSessionRestoring, useDenAuth } from "../../cloud/den-auth-provider";
 import { useDesktopRestriction, useOrgRestrictions } from "../../cloud/desktop-config-provider";
@@ -72,20 +73,22 @@ type StatusDotVariant = "connected" | "loading" | "partial" | "disconnected";
 
 function StatusDot({ variant }: { variant: StatusDotVariant }) {
   return (
-    <span className="relative flex size-2 shrink-0 items-center justify-center">
-      {variant === "loading" ? (
-        <span className="absolute inline-flex size-full animate-ping rounded-full bg-amber-9/35" />
-      ) : null}
-      <span
-        className={cn(
-          "relative inline-flex size-2 rounded-full",
-          variant === "connected" && "bg-green-9",
-          variant === "loading" && "bg-amber-9",
-          variant === "partial" && "bg-amber-9",
-          variant === "disconnected" && "bg-red-9",
-        )}
-      />
-    </span>
+    <PublicPart path="sidebar.account.indicator" value={{ variant }}>
+      <span className="relative flex size-2 shrink-0 items-center justify-center">
+        {variant === "loading" ? (
+          <span className="absolute inline-flex size-full animate-ping rounded-full bg-amber-9/35" />
+        ) : null}
+        <span
+          className={cn(
+            "relative inline-flex size-2 rounded-full",
+            variant === "connected" && "bg-green-9",
+            variant === "loading" && "bg-amber-9",
+            variant === "partial" && "bg-amber-9",
+            variant === "disconnected" && "bg-red-9",
+          )}
+        />
+      </span>
+    </PublicPart>
   );
 }
 
@@ -327,70 +330,112 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
     void denAuth.refresh();
   };
 
+  const manualFields = !signedIn && !restoringSession && manualAuthOpen ? (
+    <>
+      <PublicPart path="sidebar.account.manual.code" value={{}} active={false}>
+        {!props.directSignIn ? (
+          <label htmlFor="account-paste-signin-code" className="text-[11px] text-muted-foreground">
+            {t("den.signin_link_label")}
+          </label>
+        ) : null}
+        <Input
+          id={props.directSignIn ? undefined : "account-paste-signin-code"}
+          aria-label={props.directSignIn ? t("den.signin_link_label") : undefined}
+          value={pasteCode}
+          onChange={(event) => manualCode.setCode(event.currentTarget.value)}
+          placeholder={t("den.signin_link_placeholder")}
+          className={props.directSignIn ? "h-8 text-sm" : "h-11 text-base lg:h-9 lg:text-sm"}
+          disabled={pasteBusy}
+        />
+      </PublicPart>
+      <PublicPart path="sidebar.account.manual.submit" value={{}} active={false}>
+        <Button
+          type="button"
+          size="sm"
+          className={props.directSignIn ? undefined : "h-11 max-lg:h-11"}
+          disabled={pasteBusy || !pasteCode.trim()}
+          onClick={() => void submitPastedCode()}
+        >
+          {pasteBusy ? t("den.finishing") : t("den.finish_signin")}
+        </Button>
+      </PublicPart>
+      {pasteError ? <p className="text-[11px] text-destructive">{pasteError}</p>
+        : props.directSignIn ? null : <p className="text-[11px] leading-snug text-muted-foreground">{t("den.signin_link_hint")}</p>}
+    </>
+  ) : null;
+
   return (
     <div className="flex w-full items-center gap-1">
     <DropdownMenu>
       {props.directSignIn && !signedIn && !restoringSession ? (
-        <button
-          ref={triggerRef}
-          type="button"
-          data-testid="account-status-menu"
-          data-runtime-state={runtimeStatus?.variant}
-          data-connect-state={connectStatus?.state}
-          className="group flex min-w-0 flex-1 items-center gap-2 rounded-lg ps-1.5 pe-2 py-1.5 text-left transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11"
-          onClick={openSignIn}
-        >
-          <span className="flex size-6 shrink-0 items-center justify-center text-sidebar-foreground">
-            <OpenWorkMark className="size-4" />
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-[12px] font-medium text-sidebar-foreground">Sign in</span>
-            <span className="block truncate text-[10.5px] leading-tight text-muted-foreground">{serverLabel}</span>
-          </span>
-          <ArrowRight size={13} className="shrink-0 text-muted-foreground opacity-0 transition-all group-hover:translate-x-0.5 group-hover:opacity-100 group-focus-visible:opacity-100" aria-hidden="true" />
-        </button>
-      ) : <DropdownMenuTrigger
-        render={
+        <PublicPart path="sidebar.account.signIn" value={{}} active={false}>
           <button
             ref={triggerRef}
             type="button"
             data-testid="account-status-menu"
             data-runtime-state={runtimeStatus?.variant}
             data-connect-state={connectStatus?.state}
-            className="flex min-w-0 flex-1 items-center gap-2 rounded-lg ps-1.5 pe-2 py-1.5 text-left transition-colors hover:bg-sidebar-accent max-lg:min-h-11"
-            aria-label={signedIn ? `${accountLabel} — account and status` : "Account and status"}
-            title={connectNeedsAttention
-              ? openWorkConnectAttentionTitle(connectStatus.description)
-              : connectStatus
-                ? `${runtimeStatus ? `${runtimeStatus.label} · ` : ""}OpenWork Connect: ${connectStatus.label}`
-                : runtimeStatus?.label}
+            className="group flex min-w-0 flex-1 items-center gap-2 rounded-lg ps-1.5 pe-2 py-1.5 text-left transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-lg:min-h-11"
+            onClick={openSignIn}
           >
-              {signedIn ? (
-                <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-primary/15 text-[10px] font-semibold text-primary">
-                  {accountInitials(user.name, user.email)}
-                </span>
-              ) : (
-                <span className="flex size-6 shrink-0 items-center justify-center rounded-full border border-dashed border-border text-muted-foreground">
-                  <UserRound size={13} />
-                </span>
-              )}
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[12px] font-medium text-sidebar-foreground">
-                  {accountLabel}
-                </span>
-                <span className="block truncate text-[10.5px] leading-tight text-muted-foreground">
-                  {accountDetail}
-                </span>
-              </span>
-              {connectNeedsAttention ? (
-                <span className="flex size-4 shrink-0 items-center justify-center">
-                  <StatusDot variant="disconnected" />
-                </span>
-              ) : null}
+            <span className="flex size-6 shrink-0 items-center justify-center text-sidebar-foreground">
+              <OpenWorkMark className="size-4" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[12px] font-medium text-sidebar-foreground">Sign in</span>
+              <span className="block truncate text-[10.5px] leading-tight text-muted-foreground">{serverLabel}</span>
+            </span>
+            <ArrowRight size={13} className="shrink-0 text-muted-foreground opacity-0 transition-all group-hover:translate-x-0.5 group-hover:opacity-100 group-focus-visible:opacity-100" aria-hidden="true" />
           </button>
-        }
-      />}
-      <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label="Account menu"><MoreHorizontal size={14} /></Button>} />
+        </PublicPart>
+      ) : (
+        <PublicPart path="sidebar.account.trigger" value={{}} anchor={triggerRef}>
+          <DropdownMenuTrigger
+            render={
+              <button
+                ref={triggerRef}
+                type="button"
+                data-testid="account-status-menu"
+                data-runtime-state={runtimeStatus?.variant}
+                data-connect-state={connectStatus?.state}
+                className="flex min-w-0 flex-1 items-center gap-2 rounded-lg ps-1.5 pe-2 py-1.5 text-left transition-colors hover:bg-sidebar-accent max-lg:min-h-11"
+                aria-label={signedIn ? `${accountLabel} — account and status` : "Account and status"}
+                title={connectNeedsAttention
+                  ? openWorkConnectAttentionTitle(connectStatus.description)
+                  : connectStatus
+                    ? `${runtimeStatus ? `${runtimeStatus.label} · ` : ""}OpenWork Connect: ${connectStatus.label}`
+                    : runtimeStatus?.label}
+              >
+                  {signedIn ? (
+                    <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-primary/15 text-[10px] font-semibold text-primary">
+                      {accountInitials(user.name, user.email)}
+                    </span>
+                  ) : (
+                    <span className="flex size-6 shrink-0 items-center justify-center rounded-full border border-dashed border-border text-muted-foreground">
+                      <UserRound size={13} />
+                    </span>
+                  )}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[12px] font-medium text-sidebar-foreground">
+                      {accountLabel}
+                    </span>
+                    <span className="block truncate text-[10.5px] leading-tight text-muted-foreground">
+                      {accountDetail}
+                    </span>
+                  </span>
+                  {connectNeedsAttention ? (
+                    <span className="flex size-4 shrink-0 items-center justify-center">
+                      <StatusDot variant="disconnected" />
+                    </span>
+                  ) : null}
+              </button>
+            }
+          />
+        </PublicPart>
+      )}
+      <PublicPart path="sidebar.account.menu" value={{ label: "Account menu", Icon: MoreHorizontal }}>
+        {({ label, Icon }) => <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={label}><Icon size={14} /></Button>} />}
+      </PublicPart>
       <DropdownMenuContent side="top" align="start" className={props.directSignIn ? cn("w-60", COMPACT_MENU_CONTENT_CLASS) : "w-72"}>
         {signedIn ? (
           <div className="px-2 py-1.5 text-[11px] text-muted-foreground">{user.email}</div>
@@ -464,164 +509,140 @@ export function AccountStatusMenu(props: AccountStatusMenuProps) {
         ) : null}
 
         {connectNeedsAttention && !controlSettingsBlocked ? (
-          <DropdownMenuItem
-            onClick={() => props.onOpenDiagnostics
-              ? props.onOpenDiagnostics()
-              : navigate(props.developerMode ? "/settings/debug" : "/settings/advanced/agent-access")}
-          >
-            <Stethoscope className="size-3.5" />
-            Run diagnostics
-          </DropdownMenuItem>
+          <PublicPart path="sidebar.account.diagnostics" value={{ label: "Run diagnostics", Icon: Stethoscope }}>
+            {({ label, Icon }) => (
+              <DropdownMenuItem
+                onClick={() => props.onOpenDiagnostics
+                  ? props.onOpenDiagnostics()
+                  : navigate(props.developerMode ? "/settings/debug" : "/settings/advanced/agent-access")}
+              >
+                <Icon className="size-3.5" />
+                {label}
+              </DropdownMenuItem>
+            )}
+          </PublicPart>
         ) : null}
         {promoVisible ? (
-          <DropdownMenuItem
-            onClick={() => {
-              hideOpenWorkModelsPromo();
-              if (!denAuth.isSignedIn) {
-                navigate("/settings/cloud-account");
-                markDesktopSignInInitiated();
-              }
-              platform.openLink(getOpenWorkModelsActionUrl(denAuth.isSignedIn));
-            }}
-          >
-            <Sparkles className={props.directSignIn ? "size-3.5" : "size-3.5 text-blue-11"} />
-            {props.directSignIn ? "OpenWork Models" : (
-              <span className="flex min-w-0 flex-col">
-                <span>OpenWork Models</span>
-                <span className="text-[10.5px] text-muted-foreground">hosted frontier models</span>
-              </span>
+          <PublicPart path="sidebar.account.models" value={{ label: "OpenWork Models", Icon: Sparkles }}>
+            {({ label, Icon }) => (
+              <DropdownMenuItem
+                onClick={() => {
+                  hideOpenWorkModelsPromo();
+                  if (!denAuth.isSignedIn) {
+                    navigate("/settings/cloud-account");
+                    markDesktopSignInInitiated();
+                  }
+                  platform.openLink(getOpenWorkModelsActionUrl(denAuth.isSignedIn));
+                }}
+              >
+                <Icon className={props.directSignIn ? "size-3.5" : "size-3.5 text-blue-11"} />
+                {props.directSignIn ? label : (
+                  <span className="flex min-w-0 flex-col">
+                    <span>{label}</span>
+                    <span className="text-[10.5px] text-muted-foreground">hosted frontier models</span>
+                  </span>
+                )}
+              </DropdownMenuItem>
             )}
-          </DropdownMenuItem>
+          </PublicPart>
         ) : null}
         {(connectNeedsAttention && !controlSettingsBlocked) || promoVisible ? <DropdownMenuSeparator /> : null}
 
-        {props.onOpenComputers ? <DropdownMenuItem onClick={props.onOpenComputers}><Monitor className="size-3.5" />My Computers</DropdownMenuItem> : null}
+        {props.onOpenComputers ? (
+          <PublicPart path="sidebar.account.computers" value={{ label: "My Computers", Icon: Monitor }}>
+            {({ label, Icon }) => <DropdownMenuItem onClick={props.onOpenComputers}><Icon className="size-3.5" />{label}</DropdownMenuItem>}
+          </PublicPart>
+        ) : null}
         {props.showSettingsButton !== false ? (
-          <DropdownMenuItem onClick={openSettings}>
-            <Settings className="size-3.5" />
-            {controlSettingsBlocked ? t("settings.tab_cloud_account") : t("status.settings")}
-          </DropdownMenuItem>
+          <PublicPart path="sidebar.account.settings" active={!controlSettingsBlocked} value={{ label: controlSettingsBlocked ? t("settings.tab_cloud_account") : t("status.settings"), Icon: Settings }}>
+            {({ label, Icon }) => <DropdownMenuItem onClick={openSettings}><Icon className="size-3.5" />{label}</DropdownMenuItem>}
+          </PublicPart>
         ) : null}
         {organization && !controlSettingsBlocked ? (
-          <DropdownMenuItem onClick={() => organization.open()} onPointerEnter={organization.warm} onPointerLeave={organization.cancel} onFocus={organization.warm} onBlur={organization.cancel}>
-            <Building2 className="size-3.5" />
-            {t("status.organization_setting")}
-          </DropdownMenuItem>
+          <PublicPart path="sidebar.account.organization" value={{ label: t("status.organization_setting"), Icon: Building2 }}>
+            {({ label, Icon }) => (
+              <DropdownMenuItem onClick={() => organization.open()} onPointerEnter={organization.warm} onPointerLeave={organization.cancel} onFocus={organization.warm} onBlur={organization.cancel}>
+                <Icon className="size-3.5" />
+                {label}
+              </DropdownMenuItem>
+            )}
+          </PublicPart>
         ) : null}
         {shellConfig.docsButton ? (
-          <DropdownMenuItem onClick={openDocs}>
-            <BookOpen className="size-3.5" />
-            {t("status.docs")}
-          </DropdownMenuItem>
+          <PublicPart path="sidebar.account.docs" value={{ label: t("status.docs"), Icon: BookOpen }}>
+            {({ label, Icon }) => <DropdownMenuItem onClick={openDocs}><Icon className="size-3.5" />{label}</DropdownMenuItem>}
+          </PublicPart>
         ) : null}
         {shellConfig.feedbackButton && props.onSendFeedback ? (
-          <DropdownMenuItem onClick={props.onSendFeedback}>
-            <MessageCircleMore className="size-3.5" />
-            {t("status.feedback")}
-          </DropdownMenuItem>
+          <PublicPart path="sidebar.account.feedback" value={{ label: t("status.feedback"), Icon: MessageCircleMore }}>
+            {({ label, Icon }) => <DropdownMenuItem onClick={props.onSendFeedback}><Icon className="size-3.5" />{label}</DropdownMenuItem>}
+          </PublicPart>
         ) : null}
         {signedIn ? (
-          <DropdownMenuItem onClick={props.onSignOut ?? logOut}>
-            <LogOut className="size-3.5" />
-            Log out
-          </DropdownMenuItem>
+          <PublicPart path="sidebar.account.signOut" value={{}} active={false}>
+            <DropdownMenuItem onClick={props.onSignOut ?? logOut}>
+              <LogOut className="size-3.5" />
+              Log out
+            </DropdownMenuItem>
+          </PublicPart>
         ) : restoringSession ? null : props.directSignIn ? (
           <>
             <DropdownMenuSeparator />
-            <DropdownMenuItem closeOnClick={false} aria-expanded={manualAuthOpen} aria-controls="account-manual-auth-panel" onClick={() => setManualAuthOpen((open) => !open)}>
-              <KeyRound className="size-3.5" />
-              {manualAuthOpen ? t("den.hide_signin_code") : t("den.paste_signin_code")}
-            </DropdownMenuItem>
-            {manualAuthOpen ? (
-              <div
-                id="account-manual-auth-panel"
-                className="flex flex-col gap-2 px-2 pb-2 pt-1"
-                onPointerDown={(event) => event.stopPropagation()}
-                onKeyDown={(event) => event.stopPropagation()}
-              >
-                <Input
-                  aria-label={t("den.signin_link_label")}
-                  value={pasteCode}
-                  onChange={(event) => manualCode.setCode(event.currentTarget.value)}
-                  placeholder={t("den.signin_link_placeholder")}
-                  className="h-8 text-sm"
-                  disabled={pasteBusy}
-                />
-                <Button type="button" size="sm" disabled={pasteBusy || !pasteCode.trim()} onClick={() => void submitPastedCode()}>
-                  {pasteBusy ? t("den.finishing") : t("den.finish_signin")}
-                </Button>
-                {pasteError ? <p className="text-[11px] text-destructive">{pasteError}</p> : null}
-              </div>
+            <PublicPart path="sidebar.account.manual.toggle" value={{ expanded: manualAuthOpen }}>
+              <DropdownMenuItem closeOnClick={false} aria-expanded={manualAuthOpen} aria-controls="account-manual-auth-panel" onClick={() => setManualAuthOpen((open) => !open)}>
+                <KeyRound className="size-3.5" />
+                {manualAuthOpen ? t("den.hide_signin_code") : t("den.paste_signin_code")}
+              </DropdownMenuItem>
+            </PublicPart>
+            {manualFields ? (
+              <PublicPart path="sidebar.account.manual.panel" value={{}} active={false}>
+                <div
+                  id="account-manual-auth-panel"
+                  className="flex flex-col gap-2 px-2 pb-2 pt-1"
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onKeyDown={(event) => event.stopPropagation()}
+                >
+                  {manualFields}
+                </div>
+              </PublicPart>
             ) : null}
           </>
         ) : (
-          <div
-            className="flex flex-col gap-2 px-2 py-2"
-            onPointerDown={(event) => event.stopPropagation()}
-            onKeyDown={(event) => event.stopPropagation()}
-          >
-            <Button
-              type="button"
-              className="h-11 w-full justify-between px-3 text-sm"
-              onClick={openSignIn}
-              data-testid="account-cloud-signin-button"
+          <PublicPart path="sidebar.account.manual.panel" value={{}} active={false}>
+            <div
+              className="flex flex-col gap-2 px-2 py-2"
+              onPointerDown={(event) => event.stopPropagation()}
+              onKeyDown={(event) => event.stopPropagation()}
             >
-              <span className="inline-flex min-w-0 items-center gap-2">
-                <UserRound className="size-3.5" />
-                <span className="truncate">{t("den.service_signin", { service: display.serviceName })}</span>
-              </span>
-              <ArrowUpRight className="size-3.5" />
-            </Button>
-
-            <button
-              type="button"
-              className="flex h-8 w-full items-center justify-between rounded-xl px-2 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground"
-              onClick={() => setManualAuthOpen((open) => !open)}
-              aria-expanded={manualAuthOpen}
-              aria-controls="account-manual-auth-panel"
-            >
-              <span>
-                {manualAuthOpen ? t("den.hide_signin_code") : t("den.paste_signin_code")}
-              </span>
-              {manualAuthOpen ? (
-                <ChevronUp className="size-3.5" />
-              ) : (
-                <ChevronDown className="size-3.5" />
-              )}
-            </button>
-
-            {manualAuthOpen ? (
-              <div id="account-manual-auth-panel" className="flex flex-col gap-2">
-                <label htmlFor="account-paste-signin-code" className="text-[11px] text-muted-foreground">
-                  {t("den.signin_link_label")}
-                </label>
-                <Input
-                  id="account-paste-signin-code"
-                  value={pasteCode}
-                  onChange={(event) => manualCode.setCode(event.currentTarget.value)}
-                  placeholder={t("den.signin_link_placeholder")}
-                  className="h-11 text-base lg:h-9 lg:text-sm"
-                  disabled={pasteBusy}
-                />
+              <PublicPart path="sidebar.account.signIn" value={{}} active={false}>
                 <Button
                   type="button"
-                  size="sm"
-                  className="h-11 max-lg:h-11"
-                  disabled={pasteBusy || !pasteCode.trim()}
-                  onClick={() => void submitPastedCode()}
+                  className="h-11 w-full justify-between px-3 text-sm"
+                  onClick={openSignIn}
+                  data-testid="account-cloud-signin-button"
                 >
-                  {pasteBusy ? t("den.finishing") : t("den.finish_signin")}
+                  <span className="inline-flex min-w-0 items-center gap-2">
+                    <UserRound className="size-3.5" />
+                    <span className="truncate">{t("den.service_signin", { service: display.serviceName })}</span>
+                  </span>
+                  <ArrowUpRight className="size-3.5" />
                 </Button>
-                {pasteError ? (
-                  <p className="text-[11px] text-destructive">{pasteError}</p>
-                ) : (
-                  <p className="text-[11px] leading-snug text-muted-foreground">
-                    {t("den.signin_link_hint")}
-                  </p>
-                )}
-              </div>
-            ) : null}
-          </div>
+              </PublicPart>
+              <PublicPart path="sidebar.account.manual.toggle" value={{ expanded: manualAuthOpen }}>
+                <button
+                  type="button"
+                  className="flex h-8 w-full items-center justify-between rounded-xl px-2 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground"
+                  onClick={() => setManualAuthOpen((open) => !open)}
+                  aria-expanded={manualAuthOpen}
+                  aria-controls="account-manual-auth-panel"
+                >
+                  <span>{manualAuthOpen ? t("den.hide_signin_code") : t("den.paste_signin_code")}</span>
+                  {manualAuthOpen ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+                </button>
+              </PublicPart>
+              {manualFields ? <div id="account-manual-auth-panel" className="flex flex-col gap-2">{manualFields}</div> : null}
+            </div>
+          </PublicPart>
         )}
       </DropdownMenuContent>
     </DropdownMenu>

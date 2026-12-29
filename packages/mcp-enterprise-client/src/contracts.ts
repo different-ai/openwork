@@ -74,6 +74,7 @@ export interface EnterpriseMcpOAuthDiscoveryPort {
 export type EnterpriseMcpOAuthCredential = {
   tokens: StoredOAuthTokens
   expiresAt?: EnterpriseMcpEpochMs
+  savedAt?: EnterpriseMcpEpochMs
   revision: string
 }
 
@@ -216,6 +217,7 @@ export type EnterpriseMcpConnectInput = {
   connection: EnterpriseMcpConnection
   redirectUri: string
   authorizationId?: string
+  reauthorize?: boolean
 }
 
 export type EnterpriseMcpConnectResult =

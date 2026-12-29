@@ -1,6 +1,7 @@
 import { createServer } from "node:http"
 import { Readable } from "node:stream"
 import { pipeline } from "node:stream/promises"
+import { persistentPin } from "../persistent.mjs"
 
 const routes = new Set([
   "GET /computers", "POST /execute",
@@ -77,6 +78,11 @@ export function callbackRelay({ origin, gatewayOrigin: gateway, token, org, requ
         res.writeHead(403).end()
         return
       }
+      const pin = req.headers["x-openwork-persistent"]
+      if (pin !== undefined && (!persistentPin(pin) || match[2] || !/^\/api\/v1\/providers\/ipr_[0-9a-z]{26}\/responses$/.test(match[1]))) {
+        res.writeHead(403).end()
+        return
+      }
       if (!gateway) {
         res.writeHead(503).end()
         return
@@ -87,7 +93,7 @@ export function callbackRelay({ origin, gatewayOrigin: gateway, token, org, requ
         const response = await request(`${gateway}${match[1]}${match[2] ?? ""}`, {
           method: "POST",
           redirect: "manual",
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(180_000)]),
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(pin ? 86_400_000 : 180_000)]),
           headers: buildGatewayRequestHeaders(req),
           body: Readable.toWeb(req),
           duplex: "half",

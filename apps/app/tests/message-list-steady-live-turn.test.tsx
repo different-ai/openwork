@@ -16,6 +16,7 @@ afterAll(() => {
 
 const { PlatformProvider, createDefaultPlatform } = await import("../src/react-app/kernel/platform")
 const { MessageListProvider } = await import("../src/components/chat/message-list-provider")
+const { AUTOMATION_CHAT_CARDS } = await import("../src/react-app/domains/automations/automation-chat-extension")
 const { MessageList, ActivityLayoutContext } = await import("../src/components/chat/message-list")
 const { compactActivityLayout } = await import("../src/react-app/domains/session/surface/compact-activity")
 const { ComposerSubagentTracker, useComposerSubagentParts } = await import("../src/react-app/domains/session/surface/composer/composer-subagent-tracker")
@@ -76,6 +77,7 @@ function liveTurnView(status: "streaming" | "ready", content: UIMessage[] = mess
     children: createElement(DenAuthProvider, { children: createElement(PlatformProvider, {
       value: createDefaultPlatform(),
       children: createElement(MemoryRouter, null, createElement(DesktopConfigProvider, null, createElement(MessageListProvider, {
+        automationCards: AUTOMATION_CHAT_CARDS,
         workspaceId: fixtureWorkspace, sessionId: "session_fixture",
         showThinking: false, developerMode: false, displaySuggestions: false, providerConnectedCount: 0,
         dispatchAction: () => {}, setPrompt: () => {}, onRevertToUserMessage: () => {},

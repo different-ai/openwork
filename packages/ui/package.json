@@ -3,6 +3,11 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./modules": {
+      "types": "./src/react/modules/index.ts",
+      "development": "./src/react/modules/index.ts",
+      "default": "./src/react/modules/index.ts"
+    },
     "./sandbox-trial-notice": {
       "types": "./src/react/sandbox-trial-notice.tsx",
       "default": "./src/react/sandbox-trial-notice.tsx"

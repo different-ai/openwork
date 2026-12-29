@@ -21,6 +21,7 @@ import { db } from "../../db.js"
 import { checkEntitlement, enterpriseSoldByCard, getOrganizationEntitlements, parseOrganizationPlan } from "../../entitlements.js"
 import { env } from "../../env.js"
 import { clientFeatures, clientFeaturesSchema } from "../../feature-response.js"
+import { moduleAccess } from "../../modules/registry.js"
 import { deploymentCapabilities } from "../../gateway-deployment.js"
 import { automationAvailabilityFor, headlessAutomationsConfigured } from "../../automations/organization-availability.js"
 import { cloudComputerSizeMachines } from "../../workers/cloud-runtime.js"
@@ -783,7 +784,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
       const cloudEnabled = cloudHostingAvailable({ orgMode: env.orgMode, openworkWebEnabled: env.openworkWebEnabled })
         && (await getOpenWorkWebAccess(payload.organization.id)).hasAccess
         && payload.currentMember.openworkWeb
-      const [directory, ssoRows, scimRows] = await Promise.all([
+      const [directory, ssoRows, scimRows, openworkModules] = await Promise.all([
         view === "settings" ? null : loadOrganizationDirectory(payload.organization.id),
         db
           .select({ id: SsoConnectionTable.id })
@@ -795,6 +796,11 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
           .from(ScimProviderTable)
           .where(eq(ScimProviderTable.organizationId, payload.organization.id))
           .limit(1),
+        features.openworkModules === true && moduleAccess({
+          organizationId: payload.organization.id,
+          memberId: payload.currentMember.id,
+          userId: payload.currentMember.userId,
+        }).catch(() => false),
       ])
       const serviceReadiness = await cachedOrganizationServiceReadiness()
       const mapEnabled = features.deploymentCapabilitiesView && memberPermissions.keys.has("organization.update")
@@ -834,7 +840,7 @@ export function registerOrgCoreRoutes<T extends { Variables: OrgRouteVariables }
         },
         plan: parseOrganizationPlan(currentOrganization.metadata),
         entitlements: getOrganizationEntitlements(currentOrganization.metadata),
-        features: clientFeatures(features),
+        features: clientFeatures({ ...features, openworkModules }),
         capabilities: {
           auditLogs: env.auditVisibilityEnabled,
           gatewayDashboard: true,

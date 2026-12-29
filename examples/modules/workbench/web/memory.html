@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Company memory · OpenWork</title><link rel="stylesheet" href="/base.css"><link rel="stylesheet" href="/memory.css">
+<script type="module" src="/memory.mjs"></script>
+</head>
+<body>
+<header><a href="/apps" class="brand">OpenWork</a><span class="crumb">Company memory</span><span id="health" class="status">Checking archive</span></header>
+<main class="wrap">
+  <div class="title"><div><span class="eyebrow">Office archive</span><h1>Find a source</h1></div></div>
+  <form><input type="search" aria-label="Search approved excerpts" minlength="3" maxlength="100" value="delivery" required>
+  <button class="primary">Search</button></form>
+  <p class="subtle">Only excerpts approved for your account leave the file server.</p>
+  <p role="alert" hidden></p>
+  <div id="results" aria-live="polite"></div>
+</main>
+</body>
+</html>

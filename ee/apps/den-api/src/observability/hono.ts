@@ -67,7 +67,11 @@ export function createRequestAccessLogMiddleware(logger: AppLogger = appLogger.c
         http_route: route,
         http_status_code: status,
       })
-      const outcome = httpOutcome(status)
+      const draining = thrownError === undefined && status === 503 && route === "/mcp/agent"
+        && c.req.method === "POST" && c.res.headers.get("x-openwork-mcp-reason") === "subscription_draining"
+      const outcome = draining
+        ? { http_status_class: "5xx", final_outcome: "draining", reason: "subscription_draining" }
+        : httpOutcome(status)
       countOutcome("openwork.den.requests", { http_route: route, ...outcome })
       logger.info("request completed", {
         ...outcome,

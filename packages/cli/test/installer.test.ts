@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 import { runInNewContext } from "node:vm"
-import { buildCliTarGz } from "../../../ee/apps/landing/lib/pack-cli.ts"
+import { buildCliTarGz } from "../scripts/pack-cli.ts"
 
 const route = readFileSync(new URL("../../../ee/apps/landing/app/cli/install.sh/route.ts", import.meta.url), "utf8")
 const match = route.match(/const installScript = (`[\s\S]*?`);/)
@@ -91,6 +91,16 @@ esac
       const help = spawnSync(join(binDir, "openwork"), ["--help"], { encoding: "utf8", timeout: 10_000 })
       assert.equal(help.status, 0, help.stderr)
       helpOut = help.stdout
+      const example = fileURLToPath(new URL("../../../examples/modules/local-notes", import.meta.url))
+      for (const args of [["dev", example, "--once"], ["publish", example, "--dry-run"]]) {
+        const packaged = spawnSync(join(binDir, "openwork"), [...args, "--json"], {
+          cwd: dir, env: { HOME: dir, PATH: process.env.PATH }, encoding: "utf8", timeout: 10_000,
+        })
+        assert.equal(packaged.status, 0, packaged.stderr)
+        const result = JSON.parse(packaged.stdout)
+        assert.equal(result.manifest.id, "local-notes")
+        assert.equal(args[0] === "dev" ? result.valid : result.dryRun, true)
+      }
     }
     const requests = readFileSync(trace, "utf8").trim().split("\n").filter(Boolean)
     return { ...result, requests, dist, tarball, versionOut, helpOut, decoyInvoked: existsSync(decoyMarker) }

@@ -1,3 +1,4 @@
+import { extractWWWAuthenticateParams } from "@modelcontextprotocol/client"
 import { z } from "zod"
 import type {
   EnterpriseMcpDiagnosticSink,
@@ -77,11 +78,13 @@ export function classifyEnterpriseMcpRequest(url: URL, init?: RequestInit): Ente
 
 export type EnterpriseMcpRequestObserver = {
   fetch: EnterpriseMcpFetch
+  restoreRequestFailure(failure: ReturnType<EnterpriseMcpRequestObserver["lastRequestFailure"]>): void
   lastRequestPhase(): EnterpriseMcpRequestPhase | null
   lastFailedRequestPhase(): EnterpriseMcpRequestPhase | null
   lastRequestFailure(): {
     requestPhase: EnterpriseMcpRequestPhase
     httpStatus?: number
+    oauthChallenge?: ReturnType<typeof extractWWWAuthenticateParams>
     bearerChallenge: boolean
     insufficientScope: boolean
     invalidToken: boolean
@@ -107,6 +110,11 @@ export function createEnterpriseMcpRequestObserver(input: {
   }
 
   return {
+    restoreRequestFailure: (failure) => {
+      lastFailedRequestPhase = failure?.requestPhase ?? null
+      lastRequestFailure = failure
+      if (failure) lastRequestPhase = failure.requestPhase
+    },
     lastRequestPhase: () => lastRequestPhase,
     lastFailedRequestPhase: () => lastFailedRequestPhase,
     lastRequestFailure: () => lastRequestFailure,
@@ -131,22 +139,25 @@ export function createEnterpriseMcpRequestObserver(input: {
           ? AbortSignal.any([init.signal, input.signal])
           : input.signal
         const response = await input.fetch(rawUrl, { ...init, signal })
+        const responseBodyExcerpt = !response.ok && isMcpRequestPhase(requestPhase)
+          ? await boundedRedactedResponseBodyExcerpt(response)
+          : undefined
         if (!response.ok) {
           lastFailedRequestPhase = requestPhase
           const challenge = response.headers.get("www-authenticate")?.toLowerCase() ?? ""
           lastRequestFailure = {
             requestPhase,
             httpStatus: response.status,
+            ...(response.status === 403 && challenge && isMcpRequestPhase(requestPhase)
+              ? { oauthChallenge: extractWWWAuthenticateParams(response) } : {}),
             bearerChallenge: challenge.includes("bearer"),
-            insufficientScope: challenge.includes("insufficient_scope"),
+            insufficientScope: challenge.includes("insufficient_scope")
+              || (response.status === 403 && /\binsufficient_scope\b/i.test(responseBodyExcerpt ?? "")),
             invalidToken: challenge.includes("invalid_token"),
           }
         } else if (isMcpRequestPhase(requestPhase)) {
           lastRequestFailure = null
         }
-        const responseBodyExcerpt = !response.ok && isMcpRequestPhase(requestPhase)
-          ? await boundedRedactedResponseBodyExcerpt(response)
-          : undefined
         emitDiagnostic({
           kind: "request",
           connectionId: input.connectionId,

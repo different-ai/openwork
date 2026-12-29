@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import path from "node:path";
-import { app, BrowserWindow, ipcMain } from "electron";
+import { app, BrowserWindow, ipcMain, session } from "electron";
+import { DRAFT_OWNER_KEY } from "@openwork/browser-tabs";
 import { createBrowserPanel } from "../../electron/browser-panel.mjs";
 
 app.setPath("userData", process.env.OPENWORK_BROWSER_TEST_PROFILE);
@@ -12,12 +14,18 @@ async function run() {
   if (process.platform === "darwin") app.dock.hide();
   const loading = Promise.withResolvers();
   const finish = Promise.withResolvers();
+  let referenceLoads = 0;
   const server = createServer(async (request, response) => {
     if (request.url === "/slow") {
       loading.resolve();
       await finish.promise;
     }
     response.setHeader("Content-Type", "text/html");
+    if (request.url.startsWith("/read/")) {
+      referenceLoads++;
+      response.end('<!doctype html><title>Reference</title><p>Reference page</p>');
+      return;
+    }
     response.end('<!doctype html><label>Name<input></label><button onclick="this.textContent=document.querySelector(\'input\').value">Submit</button>');
   });
   server.listen(0, "127.0.0.1");
@@ -25,7 +33,7 @@ async function run() {
   const url = `http://127.0.0.1:${server.address().port}/`;
   const host = new BrowserWindow({ show: false, webPreferences: { preload: path.join(import.meta.dirname, "browser-concurrency-host.cjs") } });
   let websiteRules = [{ action: "webfetch", resource: "*", effect: "deny", source: "Everyone" }];
-  const panel = createBrowserPanel({ getWindow: () => host, readWebsiteRules: async () => websiteRules });
+  const panel = createBrowserPanel({ getWindow: () => host, idleDelayMs: 150, memoryDelayMs: 250, readWebsiteRules: async () => websiteRules });
   panel.registerIpc(ipcMain);
   await host.loadURL("about:blank");
   const ui = (expression) => host.webContents.executeJavaScript(`window.browser.${expression}`);
@@ -61,6 +69,163 @@ async function run() {
     ],
   });
 
+  if (process.env.OPENWORK_BROWSER_SCENARIO === "phone-passkeys") {
+    websiteRules = [];
+    assert.equal(await ui("refreshWebsiteRules()"), true);
+    // Nothing goes on screen: the sheet is made and drawn, never shown, and the
+    // host says it is visible unless a step says otherwise.
+    BrowserWindow.prototype.show = () => {};
+    let minimized = false;
+    panel.registerWindowShortcuts(host);
+    host.isVisible = () => true;
+    host.isMinimized = () => minimized;
+    const browserSession = session.fromPartition("persist:openwork-browser");
+    const qrCode = `FIDO:/${"0123456789".repeat(17)}`;
+    const contents = () => host.contentView.children[0].webContents;
+    const frame = () => contents().mainFrame;
+    const ask = (from = frame()) => browserSession.emit("webauthn-hybrid-request", {}, { relyingPartyId: "localhost", requestType: "get", qrCode, frame: from });
+    const codes = async (expected, label) => {
+      await delay(150);
+      assert.equal(BrowserWindow.getAllWindows().filter((item) => item !== host && item.getParentWindow() === host).length, expected, label);
+    };
+    await ui(`selectSession(${JSON.stringify(DRAFT_OWNER_KEY)})`);
+    await ui(`show(${JSON.stringify(DRAFT_OWNER_KEY)})`);
+    await ui(`createTab(${JSON.stringify(url)}, ${JSON.stringify(DRAFT_OWNER_KEY)})`);
+    await delay(300);
+
+    ask();
+    await codes(0, "off: no code");
+    assert.equal(await ui("phonePasskeys(true)"), true);
+    ask();
+    await codes(1, "on: one code");
+    await ui('claimDraft("chat")');
+    await codes(1, "a draft that becomes a conversation keeps its code");
+    await ui("hide()");
+    await codes(0, "hidden panel: no code");
+    await ui('show("chat")');
+    await codes(1, "shown panel: the code is back");
+    minimized = true;
+    host.emit("minimize");
+    await codes(0, "minimized window: no code");
+    minimized = false;
+    host.emit("restore");
+    await codes(1, "restored window: the code is back");
+    await ui('selectSession("other")');
+    await codes(0, "another conversation: no code");
+    await ui('selectSession("chat")');
+    await ui('show("chat")');
+    await codes(1, "back in the conversation: the code is back");
+    browserSession.emit("webauthn-hybrid-request-completed", {}, { relyingPartyId: "localhost", frame: frame() });
+    await codes(0, "completed: no code");
+
+    ask();
+    await codes(1, "asked again");
+    await contents().loadURL(`${url}next`);
+    await codes(0, "navigated: no code");
+    ask();
+    await codes(1, "the new page can ask");
+    contents().forcefullyCrashRenderer();
+    await codes(0, "crashed: no code");
+    await contents().loadURL(url);
+
+    const page = await task("chat", "observe", {});
+    ask();
+    await codes(1, "the person sees the code while an agent works");
+    const stopped = await panel.browserTask({ sessionId: "chat", operation: "observe", args: { tabId: page.tabId } });
+    assert.equal(stopped.code, "paused", "the agent waits for the person");
+    assert.doesNotMatch(JSON.stringify([stopped, await ui("state()")]), /FIDO/);
+    assert.equal(await ui("phonePasskeys(false)"), false);
+    await codes(0, "turned off: no code");
+    console.log("Phone passkey code followed its tab.");
+    server.close();
+    app.exit(0);
+    return;
+  }
+
+  if (process.env.OPENWORK_BROWSER_SCENARIO === "memory") {
+    const denyRules = websiteRules;
+    websiteRules = [];
+    assert.equal(await ui("refreshWebsiteRules()"), true);
+    const waitForLiveCount = async (expected) => {
+      const deadline = performance.now() + 3000;
+      while (panel.liveTabCount() !== expected && performance.now() < deadline) await delay(50);
+      assert.equal(panel.liveTabCount(), expected);
+    };
+    await ui('selectSession("lookup")');
+    await ui('show("lookup")');
+    const reference = await task("lookup", "open", { url: url + "read/one" });
+    const original = host.contentView.children[0].webContents;
+    await ui('endTurn("lookup")');
+    await delay(450);
+    assert.equal(original.isDestroyed(), false, "visible reference pages stay live");
+    await ui("hide()");
+    await waitForLiveCount(0);
+    assert.equal(original.isDestroyed(), true, "completed idle lookup must release its native page");
+    assert.equal(panel.liveTabCount(), 0);
+    const sleeping = (await task("lookup", "tabs")).tabs;
+    assert.equal(sleeping.length, 1);
+    assert.equal(sleeping[0].tabId, reference.tabId);
+    assert.equal(sleeping[0].status, "suspended");
+    const foreign = await panel.browserTask({ sessionId: "other", operation: "observe", args: { tabId: reference.tabId } });
+    assert.equal(foreign.ok, false);
+    websiteRules = denyRules;
+    assert.equal(await ui("refreshWebsiteRules()"), true);
+    const denied = await panel.browserTask({ sessionId: "lookup", operation: "observe", args: { tabId: reference.tabId } });
+    assert.equal(denied.code, "website_blocked");
+    websiteRules = [];
+    assert.equal(await ui("refreshWebsiteRules()"), true);
+    assert.equal(referenceLoads, 1);
+    assert.equal(panel.liveTabCount(), 0);
+    await ui('show("lookup")');
+    await capture("lookup", reference.tabId, "return to sleeping page");
+    assert.equal(referenceLoads, 2);
+    const restored = host.contentView.children[0].webContents;
+    assert.equal(restored.getURL(), url + "read/one");
+    assert.equal((await ui("state()")).activeTabId, reference.tabId);
+
+    await ui('endTurn("lookup")');
+    await ui("hide()");
+    await waitForLiveCount(0);
+    assert.equal(restored.isDestroyed(), true);
+    await capture("lookup", reference.tabId, "agent resumes a sleeping page", { width: 1280, height: 800 });
+    assert.equal(panel.liveTabCount(), 1);
+    assert.equal(referenceLoads, 3);
+    await ui('endTurn("lookup")');
+    await waitForLiveCount(0);
+    const again = await task("lookup", "open", { url: url + "read/one" });
+    assert.equal(again.tabId, reference.tabId);
+    assert.equal(referenceLoads, 4);
+    await ui('closeSession("lookup")');
+
+    await ui('selectSession("guarded")');
+    await ui('show("guarded")');
+    const form = await task("guarded", "open", { url: url + "form" });
+    await ui('endTurn("guarded")');
+    await ui(`createTab("${url}read/manual", "guarded")`);
+    const manual = host.contentView.children[0].webContents;
+    while (manual.getURL() !== url + "read/manual") await once(manual, "did-navigate");
+    const guarded = await task("guarded", "open", { url: url + "read/task" });
+    await ui("hide()");
+    await delay(650);
+    assert.equal(panel.liveTabCount(), 3, "forms, personal tabs and unfinished tasks stay live");
+    await ui('endTurn("guarded")');
+    await ui('show("guarded")');
+    await delay(450);
+    assert.equal((await ui("state()")).activeTabId, guarded.tabId);
+    assert.equal(panel.liveTabCount(), 3, "showing the tab cancels pending suspension");
+    await ui("hide()");
+    await waitForLiveCount(2);
+    assert.equal(manual.isDestroyed(), false);
+    await ui(`selectTab("${form.tabId}")`);
+    await ui('show("guarded")');
+    assert.equal(host.contentView.children[0].webContents.getURL(), url + "form");
+    await ui('closeSession("guarded")');
+    panel.destroy();
+    server.close();
+    process.stdout.write("Browser memory saver released and restored idle tabs\n");
+    return;
+  }
+
   await ui('selectSession("alpha")');
   await ui('show("alpha")');
   assert.equal(await ui("refreshWebsiteRules()"), true);
@@ -69,12 +234,14 @@ async function run() {
   websiteRules = [];
   assert.equal(await ui("refreshWebsiteRules()"), true);
   const a = await task("alpha", "open", { url });
+  const firstPage = host.contentView.children[0].webContents;
   const first = await capture("alpha", a.tabId, "first conversation");
   await ui("hide()");
   await ui('selectSession("beta")');
   await ui('show("beta")');
   const b = await task("beta", "open", { url });
   assert.notEqual(a.tabId, b.tabId);
+  const secondPage = host.contentView.children[0].webContents;
   const second = await capture("beta", b.tabId, "second conversation");
   await Promise.all([submit("alpha", first), submit("beta", second)]);
   const forbidden = await panel.browserTask({ sessionId: "beta", operation: "observe", args: { tabId: a.tabId } });
@@ -95,6 +262,38 @@ async function run() {
   assert.ok(hidden.nativeViews.every(view => !view.attached && !view.poppedOut));
 
   await ui('show("alpha")');
+  // Park an idle page while a different conversation has a capture in flight.
+  assert.equal(firstPage.getBackgroundThrottling(), false);
+  const read = firstPage.executeJavaScriptInIsolatedWorld;
+  firstPage.executeJavaScriptInIsolatedWorld = async (...args) => {
+    firstPage.executeJavaScriptInIsolatedWorld = read;
+    await ui("hide()");
+    await delay(350);
+    assert.equal(firstPage.getBackgroundThrottling(), false);
+    assert.equal(secondPage.getBackgroundThrottling(), true);
+    assert.equal(await secondPage.executeJavaScript("document.hidden"), true);
+    return read.apply(firstPage, args);
+  };
+  await capture("alpha", a.tabId, "active while another hidden tab idles");
+  assert.equal(firstPage.executeJavaScriptInIsolatedWorld, read);
+  const resumed = await capture("beta", b.tabId, "resumed after idle");
+  assert.equal(secondPage.getBackgroundThrottling(), false);
+  assert.ok(resumed.elements.some(item => item.role === "button" && item.name === "beta"));
+  await delay(350);
+  assert.equal(firstPage.getBackgroundThrottling(), true);
+  await ui('show("alpha")');
+  assert.equal(firstPage.getBackgroundThrottling(), false);
+  assert.equal(secondPage.getBackgroundThrottling(), true);
+  // Direct browser control also needs a painting page between commands.
+  await ui(`restore(${JSON.stringify(b.tabId)}, "beta")`);
+  await delay(350);
+  assert.equal(secondPage.getBackgroundThrottling(), false);
+  await ui(`release(${JSON.stringify(b.tabId)}, "beta")`);
+  await delay(350);
+  assert.equal(secondPage.getBackgroundThrottling(), true);
+  await capture("beta", b.tabId, "wake after releasing direct browser control");
+  assert.equal(secondPage.getBackgroundThrottling(), false);
+
   const extra = await task("alpha", "open", { url: url + "other", disposition: "new" });
   await capture("alpha", a.tabId, "another tab selected");
   const shown = await ui("state()");

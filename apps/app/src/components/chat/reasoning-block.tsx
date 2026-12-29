@@ -7,6 +7,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
+import { MarkdownMediaLinksOnly } from "@/components/markdown/markdown"
 import { MessageContent } from "@/components/ui/message"
 import { TextSentenceLine, TrailingChevron } from "@/components/chat/activity-rail"
 import { textThoughtLabel } from "@/lib/text-activity"
@@ -30,13 +31,15 @@ export function ReasoningBlock({ text, isStreaming, className, disclosureKey, du
         <TrailingChevron open={open} />
       </CollapsibleTrigger>
       <CollapsibleContent className="h-(--collapsible-panel-height) overflow-hidden transition-[height] duration-150 ease-out data-starting-style:h-0 data-ending-style:h-0 [&[hidden]:not([hidden='until-found'])]:hidden">
-        <MessageContent
-          markdown
-          isStreaming={isStreaming}
-          className="text-muted-foreground prose mt-1 w-full min-w-0 rounded-lg bg-transparent p-0 text-sm"
-        >
-          {text}
-        </MessageContent>
+        <MarkdownMediaLinksOnly>
+          <MessageContent
+            markdown
+            isStreaming={isStreaming}
+            className="text-muted-foreground prose mt-1 w-full min-w-0 rounded-lg bg-transparent p-0 text-sm"
+          >
+            {text}
+          </MessageContent>
+        </MarkdownMediaLinksOnly>
       </CollapsibleContent>
     </Collapsible>
   )

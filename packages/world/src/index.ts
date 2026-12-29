@@ -12,6 +12,7 @@ export * from "./script-world.ts";
 export * from "./cli.ts";
 export * from "./headless-web-helpers.ts";
 export * from "./headless-web.ts";
+export * from "./isolated-web.ts";
 export * from "./standalone-cli.ts";
 export * from "./events.ts";
 export * from "./preflight.ts";

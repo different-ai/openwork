@@ -8,13 +8,19 @@ import test from "node:test";
 import { promisify } from "node:util";
 import electron from "electron";
 
-test("browser tasks keep working across conversation and panel changes", async (t) => {
+test("browser tasks keep working across conversation and panel changes", (t) => run(t, "concurrency"));
+test("browser memory saver releases only idle reference pages and restores them on demand", (t) => run(t, "memory"));
+
+test("a phone passkey code follows its real tab", { skip: process.platform !== "darwin" && "offered only on a Mac" }, (t) => run(t, "phone-passkeys"));
+
+async function run(t, scenario) {
   const profile = await mkdtemp(path.join(tmpdir(), "openwork-browser-concurrency-"));
   t.after(() => rm(profile, { recursive: true, force: true }));
-  const env = { ...process.env, OPENWORK_BROWSER_TEST_PROFILE: profile };
+  const env = { ...process.env, OPENWORK_BROWSER_TEST_PROFILE: profile, OPENWORK_BROWSER_SCENARIO: scenario };
   delete env.ELECTRON_RUN_AS_NODE;
   const fixture = fileURLToPath(new URL("./fixtures/browser-concurrency.mjs", import.meta.url));
-  const { stdout } = await promisify(execFile)(electron, [fixture], { env, timeout: 25000, killSignal: "SIGKILL" });
-  assert.match(stdout, /Browser sessions stayed independent/);
+  const { stdout, stderr } = await promisify(execFile)(electron, [fixture], { env, timeout: 25000, killSignal: "SIGKILL" });
+  assert.match(stdout, { memory: /Browser memory saver/, "phone-passkeys": /Phone passkey code followed its tab/ }[scenario] ?? /Browser sessions stayed independent/);
+  assert.doesNotMatch(stderr, /restore idle browser tab failed/);
   t.diagnostic(stdout.trim());
-});
+}

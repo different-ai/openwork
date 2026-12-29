@@ -125,6 +125,8 @@ const retiredClientFeaturesSchema = z.object({
   desktopSystemProxy: retired,
   officeOutlinePreview: retired,
   automationArchiveRestore: retired,
+  automationSimpleReview: retired,
+  unifiedFileActions: retired,
   teamSettingsSidebar: z.literal(false).default(false).meta({
     deprecated: true,
     description: "Fixed false compatibility value for the removed team sidebar; not configurable.",
@@ -147,6 +149,7 @@ const retiredCloudClientFeaturesSchema = z.object({
   clientAccessControls: retiredCloudOnly,
   computerGrants: retiredCloudOnly,
   durableDesktopAnalytics: retiredCloudOnly,
+  gatewayIpNotifications: retiredCloudOnly,
   landingAdConsent: retiredCloudOnly,
   landingDownloadLinkEmail: retiredCloudOnly,
   mcpLibrary: retiredCloudOnly,

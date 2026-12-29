@@ -26,6 +26,7 @@ import {
   safeStringify,
 } from "../../../../app/utils";
 import { usePlatform } from "../../../kernel/platform";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import {
   authorizedFoldersReducer,
   buildAuthorizedFoldersStatus,
@@ -44,6 +45,7 @@ import {
 } from "../settings-layout";
 
 export type AuthorizedFoldersPanelProps = {
+  scope?: string;
   workspaceState: SettingsWorkspaceState;
   onRetryDiscovery: () => void;
   openworkServerClient: OpenworkServerClient | null;
@@ -69,48 +71,57 @@ function getFolderName(folder: string) {
 function AuthorizedFolderItem(props: AuthorizedFolderItemProps) {
   const isWorkspaceRoot = props.folder === props.workspaceRootFolder;
   const folderName = getFolderName(props.folder);
+  const disabled = props.authorizedFoldersLoading || props.authorizedFoldersSaving || !props.canWriteConfig;
 
   return (
     <li className="flex flex-row items-center justify-between gap-3 rounded-2xl border border-dls-border px-4 py-3">
-      <div className="flex min-w-0 gap-3">
-        <div className="min-w-0 flex flex-col gap-2">
-          <div className="flex items-center gap-2">
-            <Folder size={16} className="shrink-0 text-muted-foreground" />
-            <span className="truncate text-sm font-medium text-dls-text">{folderName}</span>
-            {isWorkspaceRoot ? (
-              <span className="shrink-0 rounded-full border border-dls-border bg-dls-hover px-2 py-0.5 text-xs font-medium text-muted-foreground">
-                {t("context_panel.workspace_root_badge")}
-              </span>
-            ) : null}
+      <PublicPart path="settings.folders.row" value={{ root: isWorkspaceRoot, Icon: Folder }}>
+        {({ Icon }) => (
+          <div className="flex min-w-0 gap-3">
+            <div className="min-w-0 flex flex-col gap-2">
+              <div className="flex items-center gap-2">
+                <Icon size={16} className="shrink-0 text-muted-foreground" />
+                <span className="truncate text-sm font-medium text-dls-text">{folderName}</span>
+                {isWorkspaceRoot ? (
+                  <span className="shrink-0 rounded-full border border-dls-border bg-dls-hover px-2 py-0.5 text-xs font-medium text-muted-foreground">
+                    {t("context_panel.workspace_root_badge")}
+                  </span>
+                ) : null}
+              </div>
+              <span className="truncate font-mono text-xs text-muted-foreground ps-6">{props.folder}</span>
+            </div>
           </div>
-          <span className="truncate font-mono text-xs text-muted-foreground ps-6">{props.folder}</span>
-        </div>
-      </div>
+        )}
+      </PublicPart>
       {!isWorkspaceRoot ? (
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          className="shrink-0 text-muted-foreground hover:text-destructive"
-          onClick={() => void props.onRemove(props.folder)}
-          disabled={props.authorizedFoldersLoading || props.authorizedFoldersSaving || !props.canWriteConfig}
-          aria-label={t("context_panel.remove_folder", undefined, { name: folderName })}
-        >
-          <X size={14} />
-        </Button>
+        <PublicPart path="settings.folders.row.remove" value={{ disabled }}>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="shrink-0 text-muted-foreground hover:text-destructive"
+            onClick={() => void props.onRemove(props.folder)}
+            disabled={disabled}
+            aria-label={t("context_panel.remove_folder", undefined, { name: folderName })}
+          >
+            <X size={14} />
+          </Button>
+        </PublicPart>
       ) : (
-        <Tooltip>
-          <TooltipTrigger
-            render={(
-              <span
-                className="inline-flex shrink-0 items-center text-muted-foreground mr-2"
-                tabIndex={0}
-              >
-                <Info className="size-4" />
-              </span>
-            )}
-          />
-          <TooltipContent>{t("context_panel.always_available")}</TooltipContent>
-        </Tooltip>
+        <PublicPart path="settings.folders.row.rootNotice" value={{}}>
+          <Tooltip>
+            <TooltipTrigger
+              render={(
+                <span
+                  className="inline-flex shrink-0 items-center text-muted-foreground mr-2"
+                  tabIndex={0}
+                >
+                  <Info className="size-4" />
+                </span>
+              )}
+            />
+            <TooltipContent>{t("context_panel.always_available")}</TooltipContent>
+          </Tooltip>
+        </PublicPart>
       )}
     </li>
   );
@@ -163,8 +174,9 @@ export function AuthorizedFoldersPanel(props: AuthorizedFoldersPanelProps) {
   const workspaceRootFolder = serverWorkspaceRoot || props.selectedWorkspaceRoot.trim();
   const visibleAuthorizedFolders = useMemo(() => {
     const root = workspaceRootFolder;
+    if (props.scope) return authorizedFolders.filter((folder) => folder !== root);
     return root ? [root, ...authorizedFolders.filter((folder) => folder !== root)] : authorizedFolders;
-  }, [authorizedFolders, workspaceRootFolder]);
+  }, [authorizedFolders, props.scope, workspaceRootFolder]);
 
   useEffect(() => {
     const openworkClient = props.openworkServerClient;
@@ -288,95 +300,112 @@ export function AuthorizedFoldersPanel(props: AuthorizedFoldersPanelProps) {
     performance.mark("openwork:permissions:folders-ready");
   }, [ready]);
 
+  const pickerDisabled = loading || loadFailed || authorizedFoldersSaving || !canPickAuthorizedFolder;
+  const picker = (placement: "header" | "empty") => (
+    <PublicPart path="settings.folders.picker" value={{ placement, Icon: Plus, disabled: pickerDisabled }}>
+      {({ Icon }) => (
+        <Button onClick={() => void pickAuthorizedFolder()} disabled={pickerDisabled}>
+          <Icon className="size-4" />
+          Add folder
+        </Button>
+      )}
+    </PublicPart>
+  );
+  const retry = (scope: "discovery" | "list", onRetry: () => void) => (
+    <PublicPart path="settings.folders.retry" value={{ scope, label: t("common.retry") }}>
+      {({ label }) => <Button variant="link" size="sm" className="h-auto px-1" onClick={onRetry}>{label}</Button>}
+    </PublicPart>
+  );
+
   return (
     <section ref={markReady} data-testid="authorized-folders-panel" data-ready={ready ? "true" : undefined}>
-    <LayoutSectionItem className="gap-6">
-      <LayoutSectionItemHeader>
-        <LayoutSectionItemTitle>
-          {t("context_panel.authorized_folders")}
-        </LayoutSectionItemTitle>
-        <LayoutSectionItemDescription>
-          {t("context_panel.authorized_folders_desc")}
-        </LayoutSectionItemDescription>
-        {canUseNativeFilePicker ? (
-          <LayoutSectionItemHeaderActions>
-            <Button
-              onClick={() => void pickAuthorizedFolder()}
-              disabled={loading || loadFailed || authorizedFoldersSaving || !canPickAuthorizedFolder}
-            >
-              <Plus className="size-4" />
-              Add folder
-            </Button>
-          </LayoutSectionItemHeaderActions>
-        ) : null}
-      </LayoutSectionItemHeader>
-
-      {loading ? <Skeleton className="h-12 w-full" /> : props.workspaceState === "timed-out" || props.workspaceState === "disconnected" ? (
-        <SettingsNotice>
-          {props.workspaceState === "timed-out" ? t("settings.permissions_discovery_timeout") : authorizedFoldersHint} <Button variant="link" size="sm" className="h-auto px-1" onClick={props.onRetryDiscovery}>{t("common.retry")}</Button>
-        </SettingsNotice>
-      ) : loadFailed ? (
-        <SettingsNotice tone="error">
-          {t("sandbox.folders_error")} <Button variant="link" size="sm" className="h-auto px-1" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>{t("common.retry")}</Button>
-        </SettingsNotice>
-      ) : !canReadConfig ? (
-        <SettingsNotice>
-          {authorizedFoldersHint ?? t("context_panel.authorized_folders_no_access")}
-        </SettingsNotice>
-      ) : (
-        <>
-          {visibleAuthorizedFolders.length > 0 ? (
-            <ul className="flex flex-col gap-2">
-              {visibleAuthorizedFolders.map((folder) => (
-                <AuthorizedFolderItem
-                  key={folder}
-                  folder={folder}
-                  workspaceRootFolder={workspaceRootFolder}
-                  authorizedFoldersLoading={authorizedFoldersLoading}
-                  authorizedFoldersSaving={authorizedFoldersSaving}
-                  canWriteConfig={canWriteConfig}
-                  onRemove={removeAuthorizedFolder}
-                />
-              ))}
-            </ul>
-          ) : (
-            <Empty>
-              <EmptyHeader>
-                <EmptyMedia>
-                  <Folder className="text-muted-foreground" />
-                </EmptyMedia>
-                <EmptyTitle>
-                  {t("context_panel.no_external_folders")}
-                </EmptyTitle>
-                <EmptyDescription>
-                  {canUseNativeFilePicker
-                    ? t("context_panel.add_folder_hint")
-                    : t("context_panel.manage_folders_from_workspace")}
-                </EmptyDescription>
-              </EmptyHeader>
+      <PublicPart path="settings.folders" value={{ loading, writable: canWriteConfig }}>
+        <LayoutSectionItem className="gap-6">
+          <LayoutSectionItemHeader>
+            <PublicPart path="settings.folders.heading" value={{ label: t("context_panel.authorized_folders") }}>
+              {({ label }) => <LayoutSectionItemTitle>{label}</LayoutSectionItemTitle>}
+            </PublicPart>
+            <PublicPart path="settings.folders.description" value={{}}>
+              <LayoutSectionItemDescription>
+                {props.scope ?? t("context_panel.authorized_folders_desc")}
+              </LayoutSectionItemDescription>
+            </PublicPart>
             {canUseNativeFilePicker ? (
-              <EmptyContent>
-                <Button
-                  onClick={() => void pickAuthorizedFolder()}
-                  disabled={loading || loadFailed || authorizedFoldersSaving || !canPickAuthorizedFolder}
-                >
-                  <Plus className="size-4" />
-                  Add folder
-                </Button>
-              </EmptyContent>
+              <LayoutSectionItemHeaderActions>{picker("header")}</LayoutSectionItemHeaderActions>
             ) : null}
-            </Empty>
-          )}
+          </LayoutSectionItemHeader>
 
-          {authorizedFoldersStatus ? (
-            <SettingsNotice>{authorizedFoldersStatus}</SettingsNotice>
-          ) : null}
-          {authorizedFoldersError ? (
-            <SettingsNotice tone="error">{authorizedFoldersError}</SettingsNotice>
-          ) : null}
-        </>
-      )}
-    </LayoutSectionItem>
+          {loading ? (
+            <PublicPart path="settings.folders.loading" value={{}}>
+              <Skeleton className="h-12 w-full" />
+            </PublicPart>
+          ) : props.workspaceState === "timed-out" || props.workspaceState === "disconnected" ? (
+            <SettingsNotice>
+              {props.workspaceState === "timed-out" ? t("settings.permissions_discovery_timeout") : authorizedFoldersHint} {retry("discovery", props.onRetryDiscovery)}
+            </SettingsNotice>
+          ) : loadFailed ? (
+            <SettingsNotice tone="error">
+              {t("sandbox.folders_error")} {retry("list", () => setLoadAttempt((attempt) => attempt + 1))}
+            </SettingsNotice>
+          ) : !canReadConfig ? (
+            <PublicPart path="settings.folders.access" value={{}}>
+              <SettingsNotice>
+                {authorizedFoldersHint ?? t("context_panel.authorized_folders_no_access")}
+              </SettingsNotice>
+            </PublicPart>
+          ) : (
+            <>
+              {visibleAuthorizedFolders.length > 0 ? (
+                <PublicPart path="settings.folders.list" value={{ writable: canWriteConfig }}>
+                  <ul className="flex flex-col gap-2">
+                    {visibleAuthorizedFolders.map((folder) => (
+                      <AuthorizedFolderItem
+                        key={folder}
+                        folder={folder}
+                        workspaceRootFolder={workspaceRootFolder}
+                        authorizedFoldersLoading={authorizedFoldersLoading}
+                        authorizedFoldersSaving={authorizedFoldersSaving}
+                        canWriteConfig={canWriteConfig}
+                        onRemove={removeAuthorizedFolder}
+                      />
+                    ))}
+                  </ul>
+                </PublicPart>
+              ) : (
+                <Empty>
+                  <EmptyHeader>
+                    <EmptyMedia>
+                      <Folder className="text-muted-foreground" />
+                    </EmptyMedia>
+                    <PublicPart path="settings.folders.empty.heading" value={{ label: t("context_panel.no_external_folders") }}>
+                      {({ label }) => <EmptyTitle>{label}</EmptyTitle>}
+                    </PublicPart>
+                    {props.scope ? null : <PublicPart path="settings.folders.empty.guidance" value={{ pickerAvailable: canUseNativeFilePicker }}>
+                      <EmptyDescription>
+                        {canUseNativeFilePicker
+                          ? t("context_panel.add_folder_hint")
+                          : t("context_panel.manage_folders_from_workspace")}
+                      </EmptyDescription>
+                    </PublicPart>}
+                  </EmptyHeader>
+                  {canUseNativeFilePicker ? <EmptyContent>{picker("empty")}</EmptyContent> : null}
+                </Empty>
+              )}
+
+              {authorizedFoldersStatus ? (
+                <PublicPart path="settings.folders.status" value={{ saving: authorizedFoldersSaving }}>
+                  <SettingsNotice>{authorizedFoldersStatus}</SettingsNotice>
+                </PublicPart>
+              ) : null}
+              {authorizedFoldersError ? (
+                <PublicPart path="settings.folders.error" value={{}}>
+                  <SettingsNotice tone="error">{authorizedFoldersError}</SettingsNotice>
+                </PublicPart>
+              ) : null}
+            </>
+          )}
+        </LayoutSectionItem>
+      </PublicPart>
     </section>
   );
 }

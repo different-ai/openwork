@@ -14,14 +14,19 @@ import * as notify from "./commands/notify.ts"
 import * as secrets from "./commands/secrets.ts"
 import * as connectors from "./commands/connectors.ts"
 import * as invitations from "./commands/invitations.ts"
+import { join } from "./commands/join.ts"
+import { pair, enroll, rename } from "./commands/enroll.ts"
+import { target } from "./commands/target.ts"
 import * as limits from "./commands/limits.ts"
 import * as members from "./commands/members.ts"
 import * as modelPreferences from "./commands/model-preferences.ts"
 import * as models from "./commands/models.ts"
+import type { ModuleFlags } from "./commands/modules.ts"
 import * as org from "./commands/org.ts"
 import * as permission from "./commands/permission.ts"
 import * as sandboxLink from "./commands/sandbox-link.ts"
 import * as teams from "./commands/teams.ts"
+import { terminal } from "./commands/terminal.ts"
 import * as workbot from "./commands/workbot.ts"
 import type { Context, Flags } from "./context.ts"
 import { AUDIENCE_USAGE } from "./directory.ts"
@@ -29,12 +34,13 @@ import { CliError, processIo, type Io } from "./io.ts"
 
 export const VERSION = "0.1.0"
 
-type CommandFlags = Flags & sandboxLink.SandboxLinkFlags & { strict: boolean; inherit: boolean; allowBlocked: boolean }
+type CommandFlags = Flags & sandboxLink.SandboxLinkFlags & ModuleFlags & { strict: boolean; inherit: boolean; allowBlocked: boolean; none: boolean }
 type Command = { usage: string; summary: string; run(context: Context & { flags: CommandFlags }): Promise<void | number> }
 
 const NOTIFY_OPTIONS = "[--title <text>] [--link <https-url>] [--urgent] [--via auto|desktop,slack,email] [--key <name>]"
 const SANDBOX_LINK_OPTIONS = "[--port-mode native|gateway] [--server-version <40-hex-characters>] [--prompt-key | --file <path>]"
 const TEAM_AUDIENCE = "(--everyone | --teams <ids-or-names>)"
+const UI_SURFACE = "[--surface <surface-id> --epoch <epoch>]"
 
 const COMMANDS: Record<string, Record<string, Command>> = {
   auth: {
@@ -145,6 +151,12 @@ const COMMANDS: Record<string, Record<string, Command>> = {
   },
   computers: {
     list: { usage: "computers list", summary: "List the organization's computers", run: computers.list },
+    pair: { usage: "computers pair [--name <label>] [--from <desktop-name-or-id>]", summary: "Connect a terminal and optionally enable commands from a chat", run: pair },
+    rename: { usage: "computers rename <computer-name-or-id> --name <new-name>", summary: "Change a desktop’s name in OpenWork only", run: rename },
+    enroll: { usage: "computers enroll [--base-url <url>]", summary: "Host a terminal with a private pairing code instead of signing in", run: enroll },
+    target: { usage: "computers target <folder> --name <label> --from <computer-name-or-id> [--write]", summary: "Make this folder available to chats on your other computer in a sandbox", run: target },
+    join: { usage: "computers join --name <label> [--from <computer-name-or-id>]", summary: "Share a terminal while this command runs; --from also lets chats on one of your desktops run native shell commands", run: join },
+    terminal: { usage: "computers terminal <id>", summary: "Open a terminal on your own computer that is sharing", run: terminal },
     create: { usage: `computers create ${AUDIENCE_USAGE} [--size <small|medium|large>] | computers create --name <name> [--size <small|medium|large>] [--team <id-or-name>]`, summary: "Set up a cloud computer for everyone, teams or people who have none, or with --name create a shared computer that belongs to the organization", run: computers.create },
     sizes: { usage: "computers sizes", summary: "List the cloud computer sizes and which ones this deployment has set up", run: computers.sizes },
     grant: { usage: "computers grant <id-or-name> <email> | computers grant <id-or-name> --agent <id-or-name> | computers grant <id-or-name> --team <id-or-name>", summary: "Grant a shared computer to one member, one agent or one team", run: computers.grant },
@@ -223,6 +235,39 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     request: { usage: 'secrets request <name> <METHOD> <https-url> [--data <text> | --file <path>] [--header "Name: value"]', summary: "Send a request with an API key that stays in OpenWork Cloud; the response is shown with the key replaced", run: secrets.request },
     run: { usage: "secrets run <name> -- <command> [arguments]", summary: "Run a command with a command-line secret in its environment; its output is shown with the value replaced", run: secrets.run },
   },
+  dev: {
+    "": { usage: `dev <dir> [--once] [--preview ${UI_SURFACE} | --sync --org <test-org-id-or-slug> | --account current [--approve <digest>] [--model <provider/model>] [--whisper <python>] [--grant-tools <module.export,...>]]`, summary: "Preview a reviewed app with your account, watch a module or sync to a test organization", run: async (context) => (await import("./commands/modules.ts")).dev(context) },
+  },
+  publish: {
+    "": { usage: "publish <dir> [--dry-run] [--force]", summary: "Review and publish a module to the organization", run: async (context) => (await import("./commands/modules.ts")).publish(context) },
+  },
+  inspect: {
+    surfaces: { usage: "inspect surfaces", summary: "List the connected local windows and their workspace IDs", run: async (context) => (await import("./commands/modules.ts")).inspectSurfaces(context) },
+    ui: { usage: `inspect ui [--path <public-path>] ${UI_SURFACE}`, summary: "Print the current public UI tree or one branch, revision, source owners and conflicts", run: async (context) => (await import("./commands/modules.ts")).inspectUI(context) },
+  },
+  preview: {
+    ui: { usage: `preview ui --revision <revision> --edit <json> ${UI_SURFACE} [--dry-run]`, summary: "Propose one UI change for a person to review in the local app", run: async (context) => (await import("./commands/modules.ts")).previewUI(context) },
+  },
+  extensions: {
+    sdk: { usage: "extensions sdk --out <openwork.d.ts>", summary: "Generate TypeScript definitions for model behaviors and shared workspaces", run: async (context) => (await import("./commands/extensions.ts")).sdk(context) },
+    build: { usage: "extensions build <dir> --out <release.json>", summary: "Build an alpha extension from local source without running it", run: async (context) => (await import("./commands/extensions.ts")).build(context) },
+    client: { usage: "extensions client <source> --out <backend.d.ts>", summary: "Generate TypeScript declarations for openwork:backend", run: async (context) => (await import("./commands/extensions.ts")).client(context) },
+    review: { usage: "extensions review <source> [--out <release.json>] [--org <id> --provider <id-or-openai>]", summary: "Review a local, HTTPS or commit-pinned Git release before approval", run: async (context) => (await import("./commands/extensions.ts")).review(context) },
+    list: { usage: "extensions list --org <id>", summary: "List organization extension installations and digests as an administrator", run: async (context) => (await import("./commands/extensions.ts")).list(context) },
+    install: { usage: "extensions install <source> --org <id> --approve <digest> [--members <ids-emails-or-names> | --everyone | --none] [--dry-run]", summary: "Choose an audience on first install. Upgrades and rollbacks keep the current audience.", run: async (context) => (await import("./commands/extensions.ts")).install(context) },
+    audience: { usage: "extensions audience <id> --org <id> [--add <people> | --remove <people> | --members <people> | --everyone | --none] [--dry-run]", summary: "Show or edit assignment using comma-separated member IDs, emails or exact names", run: async (context) => (await import("./commands/extensions.ts")).audience(context) },
+    why: { usage: "extensions why <id> --org <id>", summary: "Check your own access to an extension and how to use it", run: async (context) => (await import("./commands/extensions.ts")).why(context) },
+    remove: { usage: "extensions remove <id> --org <id> --approve <digest> [--dry-run]", summary: "Remove an approved release from one organization", run: async (context) => (await import("./commands/extensions.ts")).remove(context) },
+  },
+  modules: {
+    list: { usage: "modules list", summary: "List installed modules", run: async (context) => (await import("./commands/modules.ts")).list(context) },
+    show: { usage: "modules show <id>", summary: "Show an installed module's member-visible manifest", run: async (context) => (await import("./commands/modules.ts")).show(context) },
+    fork: { usage: "modules fork composer.button.voice <new-dir> [--dry-run]", summary: "Export the editable voice button and its upstream revision locally", run: async (context) => (await import("./commands/modules.ts")).fork(context) },
+    diff: { usage: "modules diff <dir>", summary: "Compare a local button with this version of OpenWork", run: async (context) => (await import("./commands/modules.ts")).diff(context) },
+    source: { usage: "modules source <id>", summary: "Read a complete editable module manifest as a publisher", run: async (context) => (await import("./commands/modules.ts")).source(context) },
+    remove: { usage: "modules remove <id> [--dry-run] [--force]", summary: "Remove an installed module", run: async (context) => (await import("./commands/modules.ts")).remove(context) },
+    run: { usage: "modules run <id> <action> [text] [--dry-run]", summary: "Run an installed module action with your own permissions", run: async (context) => (await import("./commands/modules.ts")).run(context) },
+  },
   config: {
     areas: { usage: "config areas", summary: "List the configuration areas you can export or import", run: config.areas },
     pull: { usage: "config pull [--areas <a,b>] [--out <file>]", summary: "Download the organization's configuration as a file", run: config.pull },
@@ -289,6 +334,7 @@ const TEXT_OPTIONS = [
   "credential-set", "credentials", "url", "auth", "routine", "size", "agent", "channel", "as", "allow", "block", "ask", "storage", "input", "workflow", "run", "filter", "args",
   "header", "prefix", "rule", "api", "login", "program", "env", "username", "data", "link", "via", "key",
   "poll", "wait", "set", "instructions-file", "every", "model", "until", "for", "project", "template", "port-mode", "server-version",
+  "surface", "epoch", "path", "revision", "edit", "account", "approve", "whisper", "grant-tools",
 ] as const
 const OPTIONS_EVERY_COMMAND_TAKES = new Set(["json", "profile", "org", "dry-run", "force", "help", "version"])
 
@@ -308,6 +354,7 @@ function parse(argv: string[]) {
       help: { type: "boolean", short: "h" },
       version: { type: "boolean", short: "v" },
       everyone: { type: "boolean" },
+      none: { type: "boolean" },
       strict: { type: "boolean" },
       inherit: { type: "boolean" },
       "allow-blocked": { type: "boolean" },
@@ -325,13 +372,15 @@ function parse(argv: string[]) {
       write: { type: "boolean" },
       "ask-first": { type: "boolean" },
       once: { type: "string" },
+      sync: { type: "boolean" },
+      preview: { type: "boolean" },
       ...Object.fromEntries(TEXT_OPTIONS.map((option) => [option, { type: "string" } as const])),
     } as const
-    const permissionOptions = { ...options, once: { type: "boolean" } } as const
-    const forPermission = argv.includes("permission") && parseArgs({
-      args: argv, allowPositionals: true, strict: false, options: permissionOptions,
-    }).positionals[0] === "permission"
-    return parseArgs({ args: argv, allowPositionals: true, options: forPermission ? permissionOptions : options })
+    const booleanOnceOptions = { ...options, once: { type: "boolean" } } as const
+    const resource = argv.includes("permission") || argv.includes("dev") ? parseArgs({
+      args: argv, allowPositionals: true, strict: false, options: booleanOnceOptions,
+    }).positionals[0] : undefined
+    return parseArgs({ args: argv, allowPositionals: true, options: resource === "permission" || resource === "dev" ? booleanOnceOptions : options, tokens: true })
   } catch (error) {
     throw new CliError("usage", error instanceof Error ? error.message : String(error))
   }
@@ -349,11 +398,11 @@ function report(io: Io, json: boolean, error: unknown): void {
     : `Error: ${failure.message}${failure.code === "usage" ? "\nRun `openwork --help` for the commands." : ""}`)
 }
 
-/** Run one command, shaped `openwork <resource> <verb>`. Returns the exit code: 0 on success, 1 on any failure. */
+/** Run one command. Returns the exit code: 0 on success, 1 on any failure. */
 export async function main(argv: string[], io: Io = processIo()): Promise<number> {
   let json = !io.interactive || argv.includes("--json")
   try {
-    const { values, positionals } = parse(argv)
+    const { values, positionals, tokens } = parse(argv)
     json = !io.interactive || values.json === true
     if (values.version) {
       io.out(VERSION)
@@ -366,15 +415,23 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
     }
     const verbs = COMMANDS[resource]
     if (!verbs) throw new CliError("usage", `Unknown command "${resource}".`)
-    if (!verb) {
+    const standalone = verbs[""]
+    if (!verb && !standalone) {
       io.out(helpText(resource))
       return 0
     }
-    const nested = rest[0] === undefined ? undefined : verbs[`${verb} ${rest[0]}`]
-    const command = nested ?? verbs[verb]
-    const args = nested ? rest.slice(1) : rest
+    const nested = !verb || rest[0] === undefined ? undefined : verbs[`${verb} ${rest[0]}`]
+    const command = standalone ?? nested ?? (verb === undefined ? undefined : verbs[verb])
+    const args = standalone ? positionals.slice(1) : nested ? rest.slice(1) : rest
     if (!command) throw new CliError("usage", `Unknown command "${resource} ${verb}". Try: ${Object.keys(verbs).join(", ")}.`)
     refuseOptionsTheCommandDoesNotTake(command, Object.keys(values))
+    if (command.run === join || command.run === pair || command.run === enroll || command.run === rename
+      || resource === "dev" || resource === "inspect" || resource === "preview" || resource === "extensions") {
+      const optionNames = tokens.flatMap(token => token.kind === "option" ? [token.name] : [])
+      if (new Set(optionNames).size !== optionNames.length) {
+        throw new CliError("usage", `Use each option once. Usage: openwork ${command.usage}`)
+      }
+    }
     const flags: CommandFlags = {
       json,
       force: values.force === true,
@@ -404,6 +461,7 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       cursor: textOption(values, "cursor"),
       format: textOption(values, "format"),
       everyone: values.everyone === true,
+      none: values.none === true,
       strict: values.strict === true,
       inherit: values.inherit === true,
       allowBlocked: values["allow-blocked"] === true,
@@ -421,7 +479,19 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       for: textOption(values, "for"),
       write: values.write === true,
       askFirst: values["ask-first"] === true,
-      permissionOnce: values.once === true,
+      permissionOnce: resource === "permission" && values.once === true,
+      devOnce: resource === "dev" && values.once === true,
+      devSync: values.sync === true,
+      devPreview: values.preview === true,
+      devAccount: textOption(values, "account"),
+      devApproval: textOption(values, "approve"),
+      devWhisper: textOption(values, "whisper"),
+      devGrantTools: textOption(values, "grant-tools"),
+      surface: textOption(values, "surface"),
+      epoch: textOption(values, "epoch"),
+      uiPath: textOption(values, "path"),
+      revision: textOption(values, "revision"),
+      edit: textOption(values, "edit"),
       until: textOption(values, "until"),
       eventOnly: values["event-only"] === true,
       timezone: textOption(values, "timezone"),

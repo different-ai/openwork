@@ -9,6 +9,7 @@ import {
   formatModelRef,
   parseModelRef,
 } from "../../app/utils";
+import { reservedEffort } from "../../app/lib/model-behavior";
 import { normalizeModelBehaviorValue } from "../../app/lib/model-behavior";
 
 export const storedDefaultModelChangedEvent = "openwork.defaultModelChanged";
@@ -58,7 +59,7 @@ export function readWorkspaceDefaultModel(scope: WorkspaceModelScope | null): Wo
 
 export function setWorkspaceDefaultModel(scope: WorkspaceModelScope | null, model: ModelRef, variant: string | null = null): boolean {
   const key = workspaceDefaultModelKey(scope);
-  if (!key || !model.providerID || !model.modelID || typeof window === "undefined") return false;
+  if (!key || !model.providerID || !model.modelID || reservedEffort(variant?.trim()) || typeof window === "undefined") return false;
   try {
     window.localStorage.setItem(key, JSON.stringify({ model: { providerID: model.providerID, modelID: model.modelID }, variant }));
     window.dispatchEvent(new Event(workspaceDefaultModelChangedEvent));

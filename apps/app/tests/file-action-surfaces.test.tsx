@@ -130,17 +130,13 @@ function query<T extends Element = HTMLElement>(selector: string, within: Parent
   return required(within.querySelector<T>(selector));
 }
 
-test("Markdown chip context and chevron keep the legacy popover when disabled, and the shared menu needs no query provider until Open with is expanded", async () => {
+test("Markdown chips open the shared menu, which needs no query provider until Open with is expanded", async () => {
   const f = fixture({ local: true });
-  const markdown = (flag: boolean) => <OpenTargetProvider unifiedFileActionsEnabled={flag} workspaceRoot={workspaceRoot}
+  const markdown = <OpenTargetProvider workspaceRoot={workspaceRoot}
     fileActionController={f.controller} openTargets={[file]} onOpenTarget={() => {}}>
     <MarkdownBlock text="[Report](report.txt) and `report.txt`" />
   </OpenTargetProvider>;
-  await f.render(markdown(false), false);
-  await rightClick(query("[data-openwork-link-href]"));
-  expect(labels()).toEqual([]);
-  await click(button("Open in panel"));
-  await f.render(markdown(true), false);
+  await f.render(markdown, false);
   const trigger = button(`File actions for ${path}`);
   const openers = [() => click(trigger), () => rightClick(query("[data-openwork-link-href]")), () => press(query("[data-openwork-inline-code-path]"), "F10", true)];
   for (const open of openers) {
@@ -150,14 +146,14 @@ test("Markdown chip context and chevron keep the legacy popover when disabled, a
     await eventually(() => expect(labels()).toEqual([]));
   }
   expect(f.loadCompatibleApps).not.toHaveBeenCalled();
-  await f.render(markdown(true));
+  await f.render(markdown);
   await click(button(`File actions for ${path}`));
   await press(item("Open with"), "ArrowRight");
   await eventually(() => expect(labels()).toContain("Fixture Editor"));
   expect(f.loadCompatibleApps).toHaveBeenCalledWith(`${workspaceRoot}/${path}`);
 });
 
-test("Office review is gated independently of unified file actions and falls back on unreadable files", async () => {
+test("Office review keeps its own gate and falls back on unreadable files", async () => {
   const f = fixture();
   const used = spyOn(den, "markFeatureUsed").mockImplementation(() => {});
   try {
@@ -206,16 +202,16 @@ test("switching between the saved workbook preview and editor retains unsaved ce
   expect(save).not.toHaveBeenCalled();
 });
 
-test("the viewer header retains legacy actions off and shares file and URL actions on", async () => {
+test("the viewer header shares file and URL actions, and offers only Download without a workspace connection", async () => {
   const f = fixture();
-  const panel = (target: typeof url, flag: boolean) => <ArtifactPanel client={f.client} workspaceId="work" workspaceRoot={workspaceRoot} sessionId="chat" onClose={() => {}}
+  const panel = (target: typeof url, connected: boolean) => <ArtifactPanel client={f.client} workspaceId="work" workspaceRoot={workspaceRoot} sessionId="chat" onClose={() => {}}
     tab={{ id: target.id, type: "artifact", label: target.name, preview: target.preview, target }}
-    fileActionController={f.controller} unifiedFileActionsEnabled={flag} />;
-  for (const [target, old, current] of [[file, ["Download"], ["Download", "Copy path"]], [url, ["Open externally"], ["Open in browser", "Copy link"]]] as const) {
-    await f.render(panel(target, false));
-    await click(button("Artifact actions"));
-    expect(labels()).toEqual([...old]);
-    await press(item(old[0]), "Escape");
+    fileActionController={connected ? f.controller : undefined} />;
+  await f.render(panel(file, false));
+  await click(button("Artifact actions"));
+  expect(labels()).toEqual(["Download"]);
+  await press(item("Download"), "Escape");
+  for (const [target, current] of [[file, ["Download", "Copy path"]], [url, ["Open in browser", "Copy link"]]] as const) {
     await f.render(panel(target, true));
     await click(button(`File actions for ${target.name}`));
     expect(labels()).toEqual([...current]);
@@ -297,11 +293,11 @@ test("only a read-only viewer offers the Preview and Code switch and Reload file
   await eventually(() => expect(query("iframe", container).getAttribute("srcdoc")).toBe("<h1>Second</h1>"));
 });
 
-test("compact file and URL rows keep their primary actions and have sibling overflow buttons only with the flag on", async () => {
+test("compact file and URL rows keep their primary actions and have sibling overflow buttons only with a controller", async () => {
   const f = fixture();
   const onOpenFile = mock(() => {});
-  const panel = (flag: boolean) => <PanelEmpty view="files" compact files={[url, file]} onOpenFiles={() => {}}
-    onOpenFile={onOpenFile} onShowChooser={() => {}} fileActionController={flag ? f.controller : undefined} />;
+  const panel = (connected: boolean) => <PanelEmpty view="files" compact files={[url, file]} onOpenFiles={() => {}}
+    onOpenFile={onOpenFile} onShowChooser={() => {}} fileActionController={connected ? f.controller : undefined} />;
   await f.render(panel(false), false);
   expect(container.querySelectorAll("section button")).toHaveLength(2);
   await click(query("section button"));
@@ -336,12 +332,12 @@ const attachmentCases = [
   { part: filePart(path, `file:///remote/root/${inboxPath}`, "text/plain"), tone: "user", selector: "[data-attachment-chip] button", action: "Download", overflow: true },
 ] as const;
 
-function message(file: FileUIPart, tone: "user" | "assistant", f: ReturnType<typeof fixture>, flag: boolean) {
+function message(file: FileUIPart, tone: "user" | "assistant", f: ReturnType<typeof fixture>, connected = true) {
   return <MessageListProvider workspaceId="work" sessionId="chat" showThinking={false} developerMode={false}
     displaySuggestions={false} providerConnectedCount={0} dispatchAction={() => {}} setPrompt={() => {}}
     onRevertToUserMessage={() => {}} onEditUserMessage={() => {}}
     onMcpReconnect={async () => { throw new Error("No connector fixture"); }} onMcpReopenAuthorization={async () => {}}
-    unifiedFileActionsEnabled={flag} fileActionController={f.controller}>
+    fileActionController={connected ? f.controller : undefined}>
     <ActionContextMenu actions={[{ type: "item", id: "message", label: "Message action", onSelect: () => {} }]}>
       <FileMessage part={file} tone={tone} />
     </ActionContextMenu>
@@ -349,13 +345,13 @@ function message(file: FileUIPart, tone: "user" | "assistant", f: ReturnType<typ
 }
 
 for (const { part, tone, selector, action, overflow } of attachmentCases) {
-  test(`${tone} attachment ${part.filename} owns its pointer and keyboard actions only with the flag enabled`, async () => {
+  test(`${tone} attachment ${part.filename} owns its pointer and keyboard actions only with a controller`, async () => {
     const f = fixture({ native: true });
     await f.render(message(part, tone, f, false), false);
     expect(container.querySelector(`[aria-label="File actions for ${part.filename}"]`)).toBeNull();
     await rightClick(query(selector));
     expect(f.showContextMenu).toHaveBeenCalledTimes(1);
-    await f.render(message(part, tone, f, true), false);
+    await f.render(message(part, tone, f), false);
     expect(Boolean(container.querySelector(`[aria-label="File actions for ${part.filename}"]`))).toBe(overflow);
     for (const open of [() => rightClick(query(selector)), () => press(query(selector), "F10", true), () => press(query(selector), "ContextMenu")]) {
       expect((await open()).defaultPrevented).toBe(true);
@@ -385,15 +381,15 @@ for (const { part, tone, selector, action, overflow } of attachmentCases) {
   });
 }
 
-test("unnamed attachments keep the data and URL titles in both flag states", async () => {
+test("unnamed attachments keep the data and URL titles with and without a controller", async () => {
   const f = fixture();
   const unnamedImage: FileUIPart = { type: "file", mediaType: "image/png", url: inlineImage };
   const unnamedLink: FileUIPart = { type: "file", mediaType: "application/octet-stream", url: "https://example.test/download" };
-  for (const enabled of [false, true]) {
-    await f.render(<>{message(unnamedImage, "user", f, enabled)}{message(unnamedLink, "user", f, enabled)}</>, false);
+  for (const connected of [false, true]) {
+    await f.render(<>{message(unnamedImage, "user", f, connected)}{message(unnamedLink, "user", f, connected)}</>, false);
     expect(button("Expand Attached file").title).toBe("Attached file");
     expect(query("[data-attachment-chip]").textContent).toContain(unnamedLink.url);
-    if (enabled) {
+    if (connected) {
       await click(button("File actions for Attached file"));
       await click(item("Download"));
       await click(button(`File actions for ${unnamedLink.url}`));
@@ -404,7 +400,7 @@ test("unnamed attachments keep the data and URL titles in both flag states", asy
 
 test("a local file mention gets native actions only after the owning workspace verifies it", async () => {
   const f = fixture({ local: true });
-  await f.render(message(filePart(path, fileUrl, "text/plain"), "user", f, true), false);
+  await f.render(message(filePart(path, fileUrl, "text/plain"), "user", f), false);
   expect(f.client.resolveArtifacts).not.toHaveBeenCalled();
   await rightClick(query(`button[title="Open ${path} in Artifacts"]`));
   await eventually(() => expect(labels()).toEqual(["Open in panel", "Open in default app", "Open with", "Reveal in Finder", "Save a copy…", "Copy path"]));
@@ -416,7 +412,7 @@ test("inbox Download uses remote workspace bytes and a revoked blob reports that
   const f = fixture();
   const anchorClick = spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
   try {
-    await f.render(message(filePart(path, `file:///remote/root/${inboxPath}`, "text/plain"), "user", f, true), false);
+    await f.render(message(filePart(path, `file:///remote/root/${inboxPath}`, "text/plain"), "user", f), false);
     await click(button(`File actions for ${path}`));
     await click(item("Download"));
     await eventually(() => expect(anchorClick).toHaveBeenCalledTimes(1));
@@ -424,7 +420,7 @@ test("inbox Download uses remote workspace bytes and a revoked blob reports that
     expect(f.client.downloadWorkspaceFile).toHaveBeenCalledWith("work", inboxPath, { fileScope: "workspace", sessionId: "chat" });
     const revoked = URL.createObjectURL(new Blob(["lost"]));
     URL.revokeObjectURL(revoked);
-    await f.render(message(filePart("Lost attachment", revoked, "text/plain"), "user", f, true), false);
+    await f.render(message(filePart("Lost attachment", revoked, "text/plain"), "user", f), false);
     await click(button("File actions for Lost attachment"));
     await click(item("Download"));
     await eventually(() => expect(f.onError).toHaveBeenCalledWith({ title: "This attachment is no longer available in this session." }));
@@ -434,51 +430,47 @@ test("inbox Download uses remote workspace bytes and a revoked blob reports that
   }
 });
 
-test("the viewer and the Working folder host both wire their catalog menu behind the flag", async () => {
+test("the viewer and the Working folder host both wire their catalog menu", async () => {
   const f = fixture();
   const onOpen = mock<(target: OpenTarget) => void>(() => {});
   const conversationFile = { ...file, fileScope: "conversation", id: `file:conversation:${path}`, resolvedPath: `/fixture/chat/${path}` } as const;
   const conversationTab = { id: conversationFile.id, type: "artifact", label: path, preview: "text", target: conversationFile } as const;
-  for (const flag of [false, true]) {
-    await act(async () => usePanelTabStore.getState().openTab("viewer", conversationTab));
-    await f.render(<ArtifactPanel client={f.client} workspaceId="work" workspaceRoot={workspaceRoot} sessionId="viewer" onClose={() => {}}
-      tab={conversationTab} fileActionController={f.controller} unifiedFileActionsEnabled={flag} />);
-    await click(button("Show workspace files"));
-    const viewerRow = () => query(`[data-item-path="${path}"]`, required(container.querySelector("file-tree-container")?.shadowRoot));
-    await eventually(() => expect(viewerRow()).toBeTruthy());
-    if (flag) await eventually(() => expect(viewerRow().getAttribute("aria-selected")).toBe("false"));
-    await rightClick(viewerRow());
-    await eventually(() => expect(labels()).toEqual(flag ? ["Open in panel", "Download", "Copy path"] : ["Download"]));
-    await click(item("Download"));
-    await eventually(() => expect(f.client.downloadWorkspaceFile).toHaveBeenLastCalledWith("work", path,
-      flag ? { fileScope: "workspace", sessionId: "chat" } : { fileScope: "conversation", sessionId: "viewer" }));
-    if (flag) {
-      await eventually(() => expect(viewerRow().getAttribute("aria-selected")).toBe("false"));
-      await click(viewerRow());
-      const panel = usePanelTabStore.getState().sessions.viewer;
-      const opened = panel?.tabs.find(tab => tab.id === panel.activeTabId);
-      expect(opened).toMatchObject({ type: "artifact", target: { value: path, fileScope: "workspace" } });
-    }
-    await f.render(<SidePanel sessionId="working-folder" client={f.client} workspaceId="work" workspaceRoot={workspaceRoot}
-      onClose={() => {}} onOpenFiles={() => {}} onShowEmptyChooser={() => {}} emptyView="files" compactChrome
-      onOpenFile={onOpen} fileActionController={f.controller} unifiedFileActionsEnabled={flag} />);
-    const folderRow = () => query(`[data-item-path="${path}"]`, required(container.querySelector("file-tree-container")?.shadowRoot));
-    await eventually(() => expect(folderRow()).toBeTruthy());
-    expect(container.textContent).toContain("Working folder");
-    await rightClick(folderRow());
-    await eventually(() => expect(labels()).toEqual(flag ? ["Open in panel", "Download", "Copy path"] : []));
-    await press(flag ? item("Copy path") : folderRow(), "Escape");
-    await click(folderRow());
-    await eventually(() => expect(onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ value: path })));
-    expect(onOpen.mock.calls.at(-1)?.[0]?.fileScope).toBe(flag ? "workspace" : undefined);
-  }
+  await act(async () => usePanelTabStore.getState().openTab("viewer", conversationTab));
+  await f.render(<ArtifactPanel client={f.client} workspaceId="work" workspaceRoot={workspaceRoot} sessionId="viewer" onClose={() => {}}
+    tab={conversationTab} fileActionController={f.controller} />);
+  await click(button("Show workspace files"));
+  const viewerRow = () => query(`[data-item-path="${path}"]`, required(container.querySelector("file-tree-container")?.shadowRoot));
+  await eventually(() => expect(viewerRow()).toBeTruthy());
+  await eventually(() => expect(viewerRow().getAttribute("aria-selected")).toBe("false"));
+  await rightClick(viewerRow());
+  await eventually(() => expect(labels()).toEqual(["Open in panel", "Download", "Copy path"]));
+  await click(item("Download"));
+  await eventually(() => expect(f.client.downloadWorkspaceFile).toHaveBeenLastCalledWith("work", path,
+    { fileScope: "workspace", sessionId: "chat" }));
+  await eventually(() => expect(viewerRow().getAttribute("aria-selected")).toBe("false"));
+  await click(viewerRow());
+  const panel = usePanelTabStore.getState().sessions.viewer;
+  const opened = panel?.tabs.find(tab => tab.id === panel.activeTabId);
+  expect(opened).toMatchObject({ type: "artifact", target: { value: path, fileScope: "workspace" } });
+  await f.render(<SidePanel sessionId="working-folder" client={f.client} workspaceId="work" workspaceRoot={workspaceRoot}
+    onClose={() => {}} onOpenFiles={() => {}} onShowEmptyChooser={() => {}} emptyView="files" compactChrome
+    onOpenFile={onOpen} fileActionController={f.controller} />);
+  const folderRow = () => query(`[data-item-path="${path}"]`, required(container.querySelector("file-tree-container")?.shadowRoot));
+  await eventually(() => expect(folderRow()).toBeTruthy());
+  expect(container.textContent).toContain("Working folder");
+  await rightClick(folderRow());
+  await eventually(() => expect(labels()).toEqual(["Open in panel", "Download", "Copy path"]));
+  await press(item("Copy path"), "Escape");
+  await click(folderRow());
+  await eventually(() => expect(onOpen).toHaveBeenLastCalledWith(expect.objectContaining({ value: path })));
+  expect(onOpen.mock.calls.at(-1)?.[0]?.fileScope).toBe("workspace");
 });
 
 test("tree menu ignores opening scroll and releases its capturing listener on every exit", async () => {
   const f = fixture();
   const tree = (workspaceId = "work", selectedPath = "") => <WorkspaceFileTree client={f.client} workspaceId={workspaceId}
     workspaceName="Fixture" selectedPath={selectedPath} onOpenFile={() => {}}
-    unifiedMenu={{ controller: f.controller, surface: "viewer-tree" }} />;
+    fileMenu={{ controller: f.controller, surface: "viewer-tree" }} />;
   await f.render(tree());
   const shadow = () => required(container.querySelector("file-tree-container")?.shadowRoot);
   const row = () => query(`button[data-item-path="${path}"]`, shadow());
@@ -524,35 +516,22 @@ test("tree menu ignores opening scroll and releases its capturing listener on ev
 });
 
 for (const surface of ["viewer-tree", "working-folder-tree"] as const) {
-  test(`${surface} keeps its legacy behavior off and uses the exact workspace file and shadow focus with the flag on`, async () => {
+  test(`${surface} uses the exact workspace file and restores focus inside the tree`, async () => {
     const f = fixture();
-    const legacy = mock(() => {});
-    const tree = (flag: boolean, selectedPath = "") => <>
+    const tree = (selectedPath = "") => <>
       <button type="button">Outside the tree</button>
       <WorkspaceFileTree client={f.client} workspaceId="work" workspaceName="Fixture" selectedPath={selectedPath} onOpenFile={() => {}}
-        fileActions={surface === "viewer-tree" ? [{ id: "legacy", label: "Legacy tree action", run: legacy }] : undefined}
-        unifiedMenu={flag ? { controller: f.controller, surface } : undefined} />
+        fileMenu={{ controller: f.controller, surface }} />
     </>;
-    await f.render(tree(false));
+    await f.render(tree());
     const shadow = await (async () => {
       await eventually(() => expect(container.querySelector("file-tree-container")?.shadowRoot).toBeTruthy());
       return required(container.querySelector("file-tree-container")?.shadowRoot);
     })();
     const row = () => query<HTMLButtonElement>(`button[data-item-path="${path}"]`, shadow);
     await eventually(() => expect(row()).toBeTruthy());
-    await rightClick(row());
-    if (surface === "viewer-tree") {
-      await eventually(() => expect(labels()).toEqual(["Legacy tree action"]));
-      await click(query('[role="menuitem"]', container));
-      expect(legacy).toHaveBeenCalledTimes(1);
-    } else {
-      expect(labels()).toEqual([]);
-      await press(row(), "Escape");
-    }
     const menuButton = query('[data-type="context-menu-trigger"]', shadow);
     await eventually(() => expect(menuButton.getAttribute("aria-expanded")).toBe("false"));
-    await f.render(tree(true));
-    await eventually(() => expect(row()).toBeTruthy());
     const freeze = spyOn(DOMRect, "fromRect");
     try {
       await rightClick(row());
@@ -577,7 +556,7 @@ for (const surface of ["viewer-tree", "working-folder-tree"] as const) {
     await eventually(() => expect(shadow.activeElement).toBe(row()));
     await rightClick(row());
     await eventually(() => expect(labels()).toContain("Download"));
-    await f.render(tree(true, path));
+    await f.render(tree(path));
     await eventually(() => expect(labels()).toEqual([]));
     const outside = button("Outside the tree");
     const focus = spyOn(row(), "focus");

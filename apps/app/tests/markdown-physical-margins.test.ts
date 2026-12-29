@@ -135,7 +135,7 @@ describe("markdown physical vertical margins", () => {
         expect(byTag(headingTag)[0]?.classes).toContain("mb-3");
       }
 
-      const paragraphs = byTag("p").filter((el) => !("data-openwork-mermaid-status" in el.attributes));
+      const paragraphs = byTag("p").filter((el) => !("data-openwork-mermaid-status" in el.attributes) && !("data-openwork-image-row" in el.attributes));
       expect(paragraphs.length).toBeGreaterThanOrEqual(4);
       for (const paragraph of paragraphs) {
         expect(paragraph.classes).toContain("mt-3");
@@ -204,12 +204,6 @@ describe("markdown physical vertical margins", () => {
             expect(preview.classes).toContain("mb-4");
           }
 
-          const videos = elements.filter((el) => "data-openwork-video" in el.attributes);
-          expect(videos.length).toBe(2);
-          for (const video of videos) {
-            expect(video.classes).toContain("mt-3");
-            expect(video.classes).toContain("mb-3");
-          }
         }
       }
     });

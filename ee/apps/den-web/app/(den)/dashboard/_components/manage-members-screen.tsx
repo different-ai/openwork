@@ -1,5 +1,6 @@
 "use client";
 
+import { PublicPart } from "@openwork/ui/modules";
 import { memberPage } from "./member-page";
 import { billingInvitation, clearBillingInvitation, saveBillingInvitation } from "../_lib/billing-recovery";
 import { dashboardLocation, isAppDashboard, replaceDashboardLocation } from "../../_lib/dashboard-host";
@@ -343,8 +344,10 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
   if (orgBusy && !orgContext) {
     return (
       <div className="mx-auto max-w-[1200px] px-6 py-8 md:px-8">
-        <DenSkeleton className="mb-6 h-6 w-28" />
-        <RowListSkeleton rows={5} />
+        <PublicPart path="dashboard.members.loading" value={{ collection: section }}>
+          <DenSkeleton className="mb-6 h-6 w-28" />
+          <RowListSkeleton rows={5} />
+        </PublicPart>
       </div>
     );
   }
@@ -352,9 +355,11 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
   if (!orgContext || !activeOrg) {
     return (
       <div className="mx-auto max-w-[1200px] px-6 py-8 md:px-8">
-        <div className="rounded-[28px] border border-red-200 bg-red-50 px-6 py-4 text-[15px] text-red-700">
-          {orgError ?? "Organization details are unavailable."}
-        </div>
+        <PublicPart path="dashboard.members.unavailable" value={{ collection: section }}>
+          <div className="rounded-[28px] border border-red-200 bg-red-50 px-6 py-4 text-[15px] text-red-700">
+            {orgError ?? "Organization details are unavailable."}
+          </div>
+        </PublicPart>
       </div>
     );
   }
@@ -637,7 +642,13 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
         <DenButton size="sm" variant="secondary" icon={access.canInviteMembers ? Plus : Lock} disabled={!access.canInviteMembers} title={!access.canInviteMembers ? permissionLockReason("invitations.manage") : undefined} onClick={() => setShowInviteForm(true)}>Add member</DenButton>
       </div>
     : shownTab === "teams"
-      ? <DenButton size="sm" variant="secondary" icon={access.canManageTeams ? Plus : Lock} disabled={!access.canManageTeams} title={!access.canManageTeams ? permissionLockReason("teams.manage") : undefined} onClick={() => { resetTeamEditor(); setShowTeamForm((current) => !current); }}>Create team</DenButton>
+      ? <PublicPart path="dashboard.members.teams.create" value={{ label: "Create team", disabled: !access.canManageTeams }}>
+          {({ label }) => (
+            <DenButton size="sm" variant="secondary" icon={access.canManageTeams ? Plus : Lock} disabled={!access.canManageTeams}
+              title={!access.canManageTeams ? permissionLockReason("teams.manage") : undefined}
+              onClick={() => { resetTeamEditor(); setShowTeamForm((current) => !current); }}>{label}</DenButton>
+          )}
+        </PublicPart>
       : canCreateRole({ canManageTeams: access.canManageTeams, canManagePermissions: access.canManagePermissions })
         ? <DenButton size="sm" variant="secondary" icon={Plus} href={getNewRoleRoute(orgSlug)} data-testid="roles-create">Create role</DenButton>
         : <DenButton size="sm" variant="secondary" icon={Lock} disabled title={permissionLockReason("permissions.manage")}>Create role</DenButton>;
@@ -645,9 +656,13 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
   return (
     <DashboardPageTemplate
       icon={Users}
-      title={SECTION_TITLES[section]}
+      title={(
+        <PublicPart path="dashboard.members.heading" value={{ title: SECTION_TITLES[section], collection: section }}>
+          {({ title }) => title}
+        </PublicPart>
+      )}
       description={null}
-      action={headerAction}
+      action={<PublicPart path="dashboard.members.actions" value={{ collection: section }}>{headerAction}</PublicPart>}
     >
       <OrgLimitDialog
         open={Boolean(limitDialogError)}
@@ -757,22 +772,40 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
 
           {pages > 1 ? (
             <nav aria-label="Member pages" className="flex items-center justify-end gap-3 py-3">
-              <DenButton variant="secondary" size="sm" disabled={page === 0} onClick={() => setPageIndex(page - 1)}>Previous</DenButton>
+              <PublicPart path="dashboard.members.pagination.previous" value={{
+                label: "Previous", disabled: page === 0, invoke: () => { if (page > 0) setPageIndex(page - 1); },
+              }}>
+                {({ label, invoke }) => <DenButton variant="secondary" size="sm" disabled={page === 0} onClick={invoke}>{label}</DenButton>}
+              </PublicPart>
               <span aria-live="polite" className="text-[13px]">Page {page + 1} of {pages}</span>
-              <DenButton variant="secondary" size="sm" disabled={page + 1 >= pages} onClick={() => setPageIndex(page + 1)}>Next</DenButton>
+              <PublicPart path="dashboard.members.pagination.next" value={{
+                label: "Next", disabled: page + 1 >= pages, invoke: () => { if (page + 1 < pages) setPageIndex(page + 1); },
+              }}>
+                {({ label, invoke }) => <DenButton variant="secondary" size="sm" disabled={page + 1 >= pages} onClick={invoke}>{label}</DenButton>}
+              </PublicPart>
             </nav>
           ) : null}
           <RowList label="Members" header={(
             <div data-testid="members-column-header">
               <RowListHeader lead="Member" menu>
                 <RowLaneLabel lane={memberRoleLane}>Role</RowLaneLabel>
-                <RowLaneLabel lane={memberJoinedLane}>Joined</RowLaneLabel>
+                <RowLaneLabel lane={memberJoinedLane}>
+                  <PublicPart path="dashboard.members.joinedHeading" value={{ label: "Joined" }}>
+                    {({ label }) => label}
+                  </PublicPart>
+                </RowLaneLabel>
                 {webPerMember ? <RowLaneLabel lane={memberWebLane}>Web</RowLaneLabel> : null}
               </RowListHeader>
             </div>
           )}>
 
-            {visibleMembers.length === 0 ? <p className="border-b border-[var(--den-list-line)] py-4 text-[13px] text-[var(--dls-text-secondary)]" role="status">{memberFilter.trim() ? "No members match your filter." : "No members yet."}</p> : null}
+            {visibleMembers.length === 0 ? (
+              <p className="border-b border-[var(--den-list-line)] py-4 text-[13px] text-[var(--dls-text-secondary)]" role="status">
+                <PublicPart path="dashboard.members.empty" value={{ filtered: !!memberFilter.trim(), label: memberFilter.trim() ? "No members match your filter." : "No members yet." }}>
+                  {({ label }) => label}
+                </PublicPart>
+              </p>
+            ) : null}
             {visibleMembers.map((member) => {
               const roleState = memberRoleState(member);
               const ownRole = memberRoleEntry(roleState, roles);
@@ -995,7 +1028,9 @@ export function ManageMembersScreen({ section }: { section: MembersSection }) {
 
             {visibleTeams.length === 0 ? (
               <div className="border-b border-[var(--den-list-line)] py-4 text-[13px] text-[var(--dls-text-secondary)]" role="status">
-                {teamFilter.trim() ? "No teams match your filter." : "No teams yet."}
+                <PublicPart path="dashboard.members.teams.empty" value={{ filtered: !!teamFilter.trim(), label: teamFilter.trim() ? "No teams match your filter." : "No teams yet." }}>
+                  {({ label }) => label}
+                </PublicPart>
               </div>
             ) : (
               visibleTeams.map((team) => {

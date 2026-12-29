@@ -10,6 +10,7 @@ import { desktopBridge } from "@/app/lib/desktop"
 import { SecretField, type SecretFieldHandle } from "@/components/secret-field"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
+import { PublicPart } from "@/react-app/kernel/modules/public-part"
 import { settingsNavigationFromPathname } from "@/react-app/shell/workspace-routes"
 
 import { browserSecretKindLabel } from "../panel/browser-secrets"
@@ -525,12 +526,34 @@ function ValuesRequest({ sessionId, request, site, use, fills }: { sessionId: st
 
 export function ComputerRequestPanel({ sessionId, request }: { sessionId: string; request: ComputerRequest }) {
   const cleared = usePrivateInputCleared(sessionId)
-  if (request.reason === "script" && request.script) return <ScriptRequest sessionId={sessionId} request={request} script={request.script} />
-  if (request.reason === "files" && request.files) return <FilesRequest sessionId={sessionId} request={request} files={request.files} />
-  if (request.reason === "credential" && request.credential?.fills) return <ValuesRequest key={`${sessionId}\n${request.id}\n${cleared}`} sessionId={sessionId} request={request} site={request.credential.site} use={request.credential.use} fills={request.credential.fills} />
-  if (request.reason === "credential" && request.credential?.secret) return <SecretRequest sessionId={sessionId} request={request} site={request.credential.site} secret={request.credential.secret} />
-  if (request.reason === "credential" && request.credential) return <CredentialRequest sessionId={sessionId} request={request} credential={request.credential} />
-  return <SetupRequest sessionId={sessionId} request={request} />
+  const key = JSON.stringify([sessionId, request.id])
+  if (request.reason === "script" && request.script) {
+    return <PublicPart key={key} path="computers.request.script" value={{}}>
+      <ScriptRequest sessionId={sessionId} request={request} script={request.script} />
+    </PublicPart>
+  }
+  if (request.reason === "files" && request.files) {
+    const { names, save } = request.files
+    return <PublicPart key={key} path="computers.request.files" value={{ operation: save && names.length === 1 ? "save" : names.length ? "share" : "browse" }}>
+      <FilesRequest sessionId={sessionId} request={request} files={request.files} />
+    </PublicPart>
+  }
+  if (request.reason === "credential" && request.credential?.fills) {
+    return <PublicPart key={`${key}\n${cleared}`} path="computers.request.privateInputs" value={{}}>
+      <ValuesRequest sessionId={sessionId} request={request} site={request.credential.site} use={request.credential.use} fills={request.credential.fills} />
+    </PublicPart>
+  }
+  if (request.reason === "credential" && request.credential?.secret) {
+    return <PublicPart key={key} path="computers.request.savedSecret" value={{}}>
+      <SecretRequest sessionId={sessionId} request={request} site={request.credential.site} secret={request.credential.secret} />
+    </PublicPart>
+  }
+  if (request.reason === "credential" && request.credential) {
+    return <PublicPart key={key} path="computers.request.credential" value={{}}>
+      <CredentialRequest sessionId={sessionId} request={request} credential={request.credential} />
+    </PublicPart>
+  }
+  return <SetupRequest key={key} sessionId={sessionId} request={request} />
 }
 
 function SetupRequest({ sessionId, request }: { sessionId: string; request: ComputerRequest }) {
@@ -565,7 +588,9 @@ function SetupRequest({ sessionId, request }: { sessionId: string; request: Comp
             <Monitor size={16} strokeWidth={1.9} />
           </div>
           <div className="min-w-0">
-            <div className="text-[13px] font-medium leading-5 text-dls-text">Set up computer use</div>
+            <PublicPart path="computers.request.setup.heading" value={{ label: "Set up computer use", remote }}>
+              {({ label }) => <div className="text-[13px] font-medium leading-5 text-dls-text">{label}</div>}
+            </PublicPart>
             <div className="mt-0.5 text-[12px] leading-5 text-dls-secondary">
               {remote ? request.detail || `${request.computer} needs a desktop connection.` : <>Turn on the macOS permissions to continue working in {appLabel(request.appId)}.</>}
             </div>
@@ -574,10 +599,14 @@ function SetupRequest({ sessionId, request }: { sessionId: string; request: Comp
           </div>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
-          <Button type="button" variant="ghost" size="sm" disabled={busy !== null} aria-busy={busy === "dismiss"} data-testid="session-computer-request-dismiss" onClick={() => void answer("dismiss")}>
-            Not now
-          </Button>
-          <Button type="button" size="sm" data-testid="session-computer-request-setup" onClick={openSetup}>Set up</Button>
+          <PublicPart path="computers.request.setup.dismiss" value={{ disabled: busy !== null }}>
+            <Button type="button" variant="ghost" size="sm" disabled={busy !== null} aria-busy={busy === "dismiss"} data-testid="session-computer-request-dismiss" onClick={() => void answer("dismiss")}>
+              Not now
+            </Button>
+          </PublicPart>
+          <PublicPart path="computers.request.setup.settings" value={{ label: "Set up" }}>
+            {({ label }) => <Button type="button" size="sm" data-testid="session-computer-request-setup" onClick={openSetup}>{label}</Button>}
+          </PublicPart>
         </div>
       </div>
     </div>

@@ -1,5 +1,9 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { allowStructuredAttachments } from "@openwork/types/modules";
+import { deniedAttachment, includesAttachment } from "./attachment-policy.js";
+import type { CorrectionScope } from "./module-speech.js";
+import { modulePreviewMode } from "./module-preview.js";
 import { desktopConfigSchema, isLocalModelProviderId, localModelsAllowed, type DesktopConfig } from "@openwork/types/den/desktop-policies-runtime";
 import { PRIVATE_VALUE_EVENTS_ROUTE, PRIVATE_VALUE_FILLS_ROUTE, privateValueFillReportResponseSchema, type PrivateValueEventReport, type PrivateValueFillReport } from "@openwork/types/den/private-value-fills";
 import { PRIVATE_VALUE_LAYERS_CAPABILITY_HEADER, privateValueLayersSchema, type PrivateValueLayers } from "@openwork/types/den/private-value-layers";
@@ -11,6 +15,7 @@ import { getRunnerCredential, setRunnerCredential } from "./computers/runner-cre
 import { createComputersDen } from "./computers/den.js";
 import { externalFetch } from "./server-fetch.js";
 import { createPersonalAgentsFeatureLookup } from "./personal-agents-feature.js";
+import { createOrganizationFeatureLookup } from "./organization-feature-lookup.js";
 import { ApiError } from "./errors.js";
 import { clearManagedDesktopPolicy, readGlobalRuntimeOpencodeConfig, writeManagedDesktopPolicy } from "./runtime-opencode-config-store.js";
 import type { ManagedPolicyAction } from "./managed-policy-rules.js";
@@ -91,7 +96,7 @@ function transientTransportReason(error: unknown): DenRetryReason | null {
 }
 
 export const SANDBOX_FRESHNESS_MS = 60_000;
-type SandboxAccess = { enabled: boolean; scope: string; hostDenied: boolean; hostPolicyVerified: boolean; useRequired: boolean };
+type SandboxAccess = { enabled: boolean; available?: boolean; scope: string; hostDenied: boolean; hostPolicyVerified: boolean; useRequired: boolean };
 type SandboxVerification = "verified" | "refreshing" | "checking" | "unavailable";
 export type SandboxSettingsSnapshot = SandboxSettings & {
   effectiveUseSandbox: boolean;
@@ -116,6 +121,7 @@ class ManagedDesktopPolicy {
   private session: CloudProviderDenSession | null = null;
   readonly computersDen = createComputersDen(() => this.session, { runnerCredential: () => getRunnerCredential(this.config) });
   hasDenSession() { return this.session !== null; }
+  uiSessionGeneration() { return this.generation; }
   async verifyComputerSharingMember(baseUrl: string, organizationId: string, memberId: string) {
     const session = this.session;
     const generation = this.generation;
@@ -145,6 +151,7 @@ class ManagedDesktopPolicy {
     return { mode: await this.desktopUpdateModeCache.read(origin) };
   }
   private readonly lookupPersonalAgentsFeature = createPersonalAgentsFeatureLookup(externalFetch);
+  private readonly lookupSandboxConnectorsFeature = createOrganizationFeatureLookup(externalFetch, "sandboxConnectors");
   private installed: { generation: number; policy: DesktopConfig | null } | undefined;
   private appliedManagedOpencodeConfig: string | null = null;
   managedOpencodeConfigApplied(hash: string | null): void { this.appliedManagedOpencodeConfig = hash; }
@@ -320,6 +327,15 @@ class ManagedDesktopPolicy {
       `Your organization's agent permissions restrict folders outside the workspace (set for ${restrictive.source}). OpenCode v1 cannot enforce this policy. Use the default OpenCode v2 engine to continue.`);
   }
   async assertRequest(request: Request, path: string, engine = false): Promise<void> {
+    const rules = process.env.OPENWORK_REQUIRED_ATTACHMENT_RULES;
+    if (rules !== undefined && await includesAttachment(request, path, engine)) {
+      const session = this.session;
+      const generation = this.generation;
+      if (!session || !allowStructuredAttachments(rules, session.orgId, new URL(session.baseUrl).origin)) throw deniedAttachment();
+      const verified = await this.readDenJson(session, "/v1/org?view=settings", generation).catch(() => null);
+      this.identityChanged(generation);
+      if (!isRecord(verified) || !isRecord(verified.organization) || verified.organization.id !== session.orgId) throw deniedAttachment();
+    }
     if (sandboxHostRequest(request.method, path, engine)) await this.assertHostExecution();
     if (!engine && request.method === "POST" && path === "/experimental/ui-control/request") {
       const value: unknown = await request.clone().json().catch(() => null);
@@ -534,7 +550,7 @@ class ManagedDesktopPolicy {
       }
       const available = process.platform !== "win32" || (process.arch === "x64" && await this.organizationFeatureEnabled("windowsLocalSandbox"));
       this.identityChanged(generation);
-      const access = { ...this.sandboxAuthority(), enabled: available && !this.sandboxRulesRestrictive, scope };
+      const access = { ...this.sandboxAuthority(), enabled: available && !this.sandboxRulesRestrictive, available, scope };
       this.sandboxVerification = "verified";
       this.sandboxRetryDelayMs = 0;
       this.sandboxRetryAt = 0;
@@ -602,6 +618,14 @@ class ManagedDesktopPolicy {
     await this.verifySandboxHostAuthority();
     if (this.isolationTransition || (await readAppliedSandboxSettings(this.config)).forceSandbox || this.isolationTransition || this.sandboxOrgForce) throw this.sandboxOnly();
     this.identityChanged(generation);
+  }
+
+  async sandboxConnectorAccess(): Promise<"allowed" | "organization" | "off"> {
+    const generation = this.generation;
+    if (!await this.lookupSandboxConnectorsFeature.check(this.session)) return "off";
+    try { await this.verifySandboxHostAuthority(); }
+    catch (error) { return error instanceof ApiError && error.code === "sandbox_only" ? "organization" : "off"; }
+    return generation === this.generation ? "allowed" : "off";
   }
 
   cachedPersonalAgentsEnabled(): boolean {
@@ -737,6 +761,37 @@ class ManagedDesktopPolicy {
   async mediaUnderstandingEnabled(expected: CloudProviderDenSession): Promise<boolean> {
     const flag = this.mediaUnderstandingFeature(expected);
     return Boolean(flag && await flag.ready && flag.generation === this.generation);
+  }
+
+  async allowsModuleServices(scope?: CorrectionScope) {
+    const session = this.session;
+    if (!session) return (!scope || scope === "local") && modulePreviewMode(process.env, this.config.host) !== null;
+    if (scope === "local") return false;
+    const generation = this.generation;
+    try {
+      if (scope && (session.orgId !== scope.organizationId || new URL(session.baseUrl).origin !== scope.denOrigin)) return false;
+      const org = await this.readDenJson(session, "/v1/org?view=settings", generation);
+      return generation === this.generation && isRecord(org) && isRecord(org.organization) && org.organization.id === session.orgId &&
+        isRecord(org.currentMember) && typeof org.currentMember.id === "string" && !!org.currentMember.id.trim() &&
+        typeof org.currentMember.userId === "string" && !!org.currentMember.userId.trim() &&
+        (!scope || org.currentMember.userId === scope.userId) &&
+        isRecord(org.features) && Object.hasOwn(org.features, "openworkModules") && org.features.openworkModules === true;
+    } catch {
+      return false;
+    }
+  }
+
+  async authorizeLocalTranscription() {
+    const generation = this.generation;
+    const [enabled, localAllowed] = await Promise.all([
+      this.allowsModuleServices(),
+      this.session ? this.current().then(policy => !!policy && localModelsAllowed(policy)).catch(() => false) : true,
+    ]);
+    this.identityChanged(generation);
+    if (!enabled || !localAllowed) {
+      throw new ApiError(403, "speech_unavailable", "Your organization has not allowed this local speech service.");
+    }
+    return () => this.identityChanged(generation);
   }
 
   private async organizationFeatureEnabled(key: "privateValues" | "officeVisualReview" | "mediaUnderstanding" | "windowsLocalSandbox"): Promise<boolean> {

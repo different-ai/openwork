@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { personalAgentDetailSchema } from "@openwork/types/den/personal-agents";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -11,10 +11,11 @@ import type { SessionPageProps } from "../src/react-app/domains/session/chat/ses
 const ownsDom = !GlobalRegistrator.isRegistered && typeof document === "undefined";
 const actEnvironment = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
 
-beforeAll(() => {
-  if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/", width: 1440, height: 900 });
-  Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
-});
+if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/", width: 1440, height: 900 });
+await import("lexical");
+await import("@lexical/react/LexicalComposer.js");
+const { SessionPage } = await import("../src/react-app/domains/session/chat/session-page");
+Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 
 afterAll(async () => {
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", actEnvironment);
@@ -84,7 +85,6 @@ test("Sam can open an agent’s details from the compact chat header without rep
   const { agentToolsKey } = await import("../src/react-app/domains/agents/use-agent-permissions");
   const { agentListKey } = await import("../src/react-app/domains/agents/use-agents");
   const { DesktopConfigProvider } = await import("../src/react-app/domains/cloud/desktop-config-provider");
-  const { SessionPage } = await import("../src/react-app/domains/session/chat/session-page");
   const { DenAuthContext } = await import("../src/react-app/kernel/den-auth-context");
   const { createDefaultPlatform, PlatformProvider } = await import("../src/react-app/kernel/platform");
   const { SessionExtensionsProvider } = await import("../src/react-app/kernel/session-extensions");
@@ -195,7 +195,6 @@ test.each([false, true])("split view and parent-owned side chats (parentSideChat
   const { DesktopConfigProvider } = await import("../src/react-app/domains/cloud/desktop-config-provider");
   const { ShellConfigProvider } = await import("../src/react-app/shell/shell-config");
   const { BootStateProvider } = await import("../src/react-app/shell/boot-state");
-  const { SessionPage } = await import("../src/react-app/domains/session/chat/session-page");
   const { useWorkbenchStore, workbenchSessionKey } = await import("../src/react-app/domains/session/chat/workbench-store");
   const { useSessionManagementStore } = await import("../src/react-app/domains/session/sidebar/session-management-store");
   const { requestSessionDialog } = await import("../src/react-app/shell/session-actions-bus");
@@ -270,7 +269,7 @@ test.each([false, true])("split view and parent-owned side chats (parentSideChat
     useSessionManagementStore.setState({ promotedSideChatIdsByWorkspace: {}, groupsByWorkspace: { [workspace.id]: { groups: [{ id: "review", label: "Review group" }], assignments: {} } } });
     const sessionSurface = await import("../src/react-app/domains/session/surface/session-surface");
     const fixtureFetch = spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({}));
-    const surfaceSpy = spyOn(sessionSurface, "SessionSurface").mockImplementation(() => <div data-fixture-conversation />);
+    const surfaceSpy = spyOn(sessionSurface, "SessionSurface").mockImplementation(() => <div data-fixture-conversation data-composer-editor contentEditable />);
     const selectionSideChat = await import("../src/react-app/domains/session/links/selection-side-chat");
     const selectionSpy = spyOn(selectionSideChat, "SelectionSideChat").mockImplementation(() => <div data-fixture-selection-side-chat />);
     try {
@@ -375,6 +374,19 @@ test.each([false, true])("split view and parent-owned side chats (parentSideChat
       await act(async () => document.querySelectorAll<HTMLElement>('[data-workbench-pane-header="secondary"]')[1]?.querySelector("button")?.focus());
       await pressArchive();
       expect(archive).toHaveBeenCalledTimes(beforeDraftChord);
+
+      const mainPrompt = container.querySelector('[data-workbench-pane="primary"] [data-composer-editor]');
+      expect(mainPrompt).not.toBeNull();
+      await click('[data-workbench-pane-focused="true"] button', "Close pane");
+      await act(async () => { await Bun.sleep(40); });
+      expect(useWorkbenchStore.getState().secondary?.sessionId).toBe(side.sessionId);
+      expect(document.activeElement === mainPrompt).toBe(true);
+
+      await act(async () => container.querySelector<HTMLElement>('[data-workbench-pane="secondary"] button')?.focus());
+      await act(async () => useWorkbenchStore.getState().archiveTab(side));
+      await act(async () => { await Bun.sleep(40); });
+      expect(useWorkbenchStore.getState().secondary).toBeNull();
+      expect(document.activeElement === mainPrompt).toBe(true);
     } finally { selectionSpy.mockRestore(); surfaceSpy.mockRestore(); fixtureFetch.mockRestore(); }
   } finally {
     await act(async () => root.unmount());

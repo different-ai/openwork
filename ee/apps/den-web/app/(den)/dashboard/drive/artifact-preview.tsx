@@ -1,5 +1,6 @@
 "use client";
 
+import { PublicPart } from "@openwork/ui/modules";
 import { useQuery } from "@tanstack/react-query";
 import { AppWindow, ArrowUpRight, ChevronRight, Database, HardDrive, RefreshCw } from "lucide-react";
 import { DenButton } from "../../_components/ui/button";
@@ -23,35 +24,65 @@ export function ArtifactPreview({ scope, orgId, folder, href, close }: {
   const preview = query.data;
   const stamp = preview?.savedAt ? "Saved " + new Date(preview.savedAt).toLocaleString() : undefined;
   return <div className={DASHBOARD_PAGE_CLASS + " grid gap-5"}>
-    <nav aria-label="Folder path" className="flex min-w-0 items-center gap-2 text-[13px]">
-      <DenButton variant="plain" size="inline" icon={HardDrive} onClick={close}>My Drive</DenButton>
-      <ChevronRight size={14} />
-      <AppWindow size={16} /><span>Artifact</span>
-    </nav>
-    <DenPageHeader size="compact" title={preview?.title ?? folder.title}
-      description={preview?.description && preview.description !== preview.text ? preview.description : undefined}
-      className="max-sm:flex-col max-sm:gap-3 max-sm:[&>div]:ml-0"
-      action={<div className="flex items-center gap-2">
-        <DenButton size="sm" variant="ghost" icon={RefreshCw} aria-label="Refresh preview" disabled={query.isFetching} onClick={() => void query.refetch()} />
-        <DenButton size="sm" href={href} icon={ArrowUpRight}>Open artifact</DenButton>
-      </div>} />
-    {query.error ? <DenNotice tone="error" presentation="inline" message={query.error.message} /> : null}
-    {query.isPending ? <ItemRowsSkeleton label="Opening artifact" rows={3} /> : null}
+    <PublicPart path="dashboard.drive.artifact.breadcrumbs" value={{}}>
+      <nav aria-label="Folder path" className="flex min-w-0 items-center gap-2 text-[13px]">
+        <PublicPart path="dashboard.drive.artifact.breadcrumbs.home" value={{ label: "My Drive" }}>
+          {({ label }) => <DenButton variant="plain" size="inline" icon={HardDrive} onClick={close}>{label}</DenButton>}
+        </PublicPart>
+        <ChevronRight size={14} />
+        <AppWindow size={16} /><span>Artifact</span>
+      </nav>
+    </PublicPart>
+    <PublicPart path="dashboard.drive.artifact.heading" value={{}}>
+      <DenPageHeader size="compact" title={preview?.title ?? folder.title}
+        description={preview?.description && preview.description !== preview.text ? preview.description : undefined}
+        className="max-sm:flex-col max-sm:gap-3 max-sm:[&>div]:ml-0"
+        action={<div className="flex items-center gap-2">
+          <PublicPart path="dashboard.drive.artifact.refresh" value={{ disabled: query.isFetching, label: "Refresh preview" }}>
+            {({ label }) => <DenButton size="sm" variant="ghost" icon={RefreshCw} aria-label={label} disabled={query.isFetching} onClick={() => void query.refetch()} />}
+          </PublicPart>
+          <PublicPart path="dashboard.drive.artifact.open" value={{ label: "Open artifact" }}>
+            {({ label }) => <DenButton size="sm" href={href} icon={ArrowUpRight}>{label}</DenButton>}
+          </PublicPart>
+        </div>} />
+    </PublicPart>
+    {query.error ? <PublicPart path="dashboard.drive.artifact.error" value={{}}>
+      <DenNotice tone="error" presentation="inline" message={query.error.message} />
+    </PublicPart> : null}
+    {query.isPending ? <PublicPart path="dashboard.drive.artifact.loading" value={{}}>
+      <ItemRowsSkeleton label="Opening artifact" rows={3} />
+    </PublicPart> : null}
     {preview && !query.error ? <>
-      <ItemSection variant="rule" title="Preview">
-        <div className="min-w-0 overflow-auto py-3 wrap-anywhere"><WorkflowMarkdownPreview markdown={preview.text} /></div>
-      </ItemSection>
-      {preview.sync ? <DenNotice presentation="inline" tone="neutral" message={preview.sync === "retrying"
-        ? "The latest changes haven’t reached My Drive yet. Check the available storage. OpenWork will try again."
-        : "Saving changes to My Drive…"} /> : null}
-      <ItemSection title="Storage" meta={stamp}>
-        <ItemPanel>
-          <ItemRow logo={<AppWindow size={18} strokeWidth={1.5} />} title="App" status={formatBytes(preview.appBytes)} statusOnNarrow />
-          {preview.collections.length || preview.databaseBytes ? <ItemRow logo={<Database size={18} strokeWidth={1.5} />}
-            title="Database" description={preview.collections.join(", ")} wrapDescription
-            status={formatBytes(preview.databaseBytes)} statusOnNarrow /> : null}
-        </ItemPanel>
-      </ItemSection>
+      <PublicPart path="dashboard.drive.artifact.preview" value={{ title: "Preview" }}>
+        {({ title }) => (
+          <ItemSection variant="rule" title={title}>
+            <div className="min-w-0 overflow-auto py-3 wrap-anywhere"><WorkflowMarkdownPreview markdown={preview.text} /></div>
+          </ItemSection>
+        )}
+      </PublicPart>
+      {preview.sync ? <PublicPart path="dashboard.drive.artifact.sync" value={{}}>
+        <DenNotice presentation="inline" tone="neutral" message={preview.sync === "retrying"
+          ? "The latest changes haven’t reached My Drive yet. Check the available storage. OpenWork will try again."
+          : "Saving changes to My Drive…"} />
+      </PublicPart> : null}
+      <PublicPart path="dashboard.drive.artifact.storage" value={{ title: "Storage" }}>
+        {({ title }) => (
+          <ItemSection title={title} meta={stamp}>
+            <ItemPanel>
+              <PublicPart path="dashboard.drive.artifact.storage.app" value={{ title: "App" }}>
+                {({ title }) => <ItemRow logo={<AppWindow size={18} strokeWidth={1.5} />} title={title} status={formatBytes(preview.appBytes)} statusOnNarrow />}
+              </PublicPart>
+              {preview.collections.length || preview.databaseBytes ? <PublicPart path="dashboard.drive.artifact.storage.database" value={{ title: "Database" }}>
+                {({ title }) => (
+                  <ItemRow logo={<Database size={18} strokeWidth={1.5} />}
+                    title={title} description={preview.collections.join(", ")} wrapDescription
+                    status={formatBytes(preview.databaseBytes)} statusOnNarrow />
+                )}
+              </PublicPart> : null}
+            </ItemPanel>
+          </ItemSection>
+        )}
+      </PublicPart>
     </> : null}
   </div>;
 }

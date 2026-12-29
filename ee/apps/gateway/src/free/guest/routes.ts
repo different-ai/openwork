@@ -100,7 +100,7 @@ export function registerAnonymousInferenceRoutes(app: Hono, dependencies = defau
         journeyHash: freeAutoJourneyHash(c.req.header("x-openwork-free-journey")) ?? undefined, observationRateHash: ipHash },
         versionError: null, minimumVersion: null, currentVersion: "" }
     }
-    const guest = token && address ? verifyAnonymousToken(token, address, config) : null
+    const guest = token && address ? verifyAnonymousToken(token, config) : null
     if (!guest || guest.credentialHash || !address) return { error: desktopFreeGateError(401, "invalid_anonymous_token") }
     const gate = await checkDesktopFreeRequest(c.req.raw, bodyHash, gateDependencies, guest)
     if (gate.error) return { error: gate.error }

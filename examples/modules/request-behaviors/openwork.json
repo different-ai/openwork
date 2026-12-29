@@ -1,0 +1,8 @@
+{
+  "name": "request-behaviors",
+  "version": "1.0.0",
+  "server": "server.ts",
+  "permissions": [
+    "models.request.modify"
+  ]
+}

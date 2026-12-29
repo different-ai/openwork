@@ -8,7 +8,7 @@ An organization connects one private S3-compatible location. Each member gets **
 
 ## Try it with one organization
 
-1. Apply Den migration `0262_personal_drives` and update Den, the web app, Workbot, the headless runner and the artifact storage cell. Use the same Den callback connection the runner uses for other authenticated callbacks. In the platform feature controls, enable `personalDrives` for the pilot organization only.
+1. Apply Den migration `0267_personal_drives` and update Den, the web app, Workbot, the headless runner and the artifact storage cell. Use the same Den callback connection the runner uses for other authenticated callbacks. In the platform feature controls, enable `personalDrives` for the pilot organization only.
 2. Create a private bucket or reserve a fresh prefix. Grant the storage principal `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on objects below that prefix. Include permission to copy within the prefix for direct uploads. The adapter never needs to enumerate the bucket or change its ACL.
 3. In **Organization settings → General → Personal drives**, select **Connect storage**. Enter the endpoint origin, region, bucket, optional path and both keys. For example, use `https://s3.us-east-1.amazonaws.com`, `us-east-1`, `team-storage` and `openwork`. Choose path-style addressing for a service that expects the bucket in the request path. Choose a per-member quota. The default is 10 GiB.
 4. Keep **Direct uploads** off for private networks. Only Den needs to reach storage. Enabling it lets a browser send a signed PUT directly to storage. Allow PUT and the browser's content type in bucket CORS for the exact Den web origin. Cloud requires a public HTTPS origin. Self-hosted deployments can use private endpoints.

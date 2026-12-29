@@ -8,6 +8,7 @@ import { sessionTokenMatches } from "../session-token.js"
 import { effectiveGatewayGrants, memberGatewayTeams } from "./inference-provider-lifecycle.js"
 import { buildGatewayModelConfig, buildGatewayProviderConfig, gatewayConfigurationError, gatewayModelConfigurationError } from "./inference-provider-config.js"
 import { providerInventoryReadiness, providerInventoryRevision } from "./provider-inventory-revision.js"
+import { ProviderInventoryError } from "./provider-inventory-error.js"
 import { readLiteLlmSettings } from "./litellm-settings.js"
 
 export type ProviderInventoryPrincipal = {
@@ -20,7 +21,7 @@ export type ProviderInventoryPrincipal = {
 
 export async function readProviderInventoryMarker(principal: ProviderInventoryPrincipal): Promise<string | null> {
   const state = await cache.inventory.providerState(principal)
-  if (state?.revoked) throw new Error("Provider inventory is no longer authorized.")
+  if (state?.revoked) throw new ProviderInventoryError("session_revoked")
   return state?.generation ?? null
 }
 
@@ -32,9 +33,8 @@ export async function readProviderInventoryRevision(principal: ProviderInventory
     const [member] = await tx.select({ id: MemberTable.id }).from(MemberTable)
       .innerJoin(OrganizationTable, eq(OrganizationTable.id, MemberTable.organizationId))
       .where(and(eq(MemberTable.id, principal.memberId), eq(MemberTable.userId, principal.userId), eq(MemberTable.organizationId, principal.organizationId), isNull(MemberTable.removedAt)))
-    if (!session || !member) {
-      throw new Error("Provider inventory is no longer authorized.")
-    }
+    if (!session) throw new ProviderInventoryError("session_revoked")
+    if (!member) throw new ProviderInventoryError("membership_removed")
     const providers = await tx.select().from(GatewayProviderTable).where(and(eq(GatewayProviderTable.organization_id, principal.organizationId), eq(GatewayProviderTable.status, "active")))
     const ids = providers.map((provider) => provider.id)
     const groups = ids.length ? await tx.select().from(GatewayModelGroupTable).where(and(inArray(GatewayModelGroupTable.gateway_provider_id, ids), eq(GatewayModelGroupTable.status, "active"))) : []

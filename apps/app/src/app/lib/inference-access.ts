@@ -2,6 +2,16 @@ import { z } from "zod";
 import type { ModelRef } from "../types";
 import { AUTO_MODEL_ID, AUTO_PROVIDER_ID, isAutoModel } from "@/react-app/domains/models/model-catalog";
 
+export function providerKeyErrorCode(value: unknown) {
+  if (typeof value !== "string" || value.length > 64) return null;
+  switch (value.trim().toLowerCase()) {
+    case "invalid_api_key": return "invalid_api_key";
+    case "expired_api_key":
+    case "api_key_expired": return "api_key_expired";
+    default: return null;
+  }
+}
+
 export const desktopFreeAccessStatusSchema = z.object({
   state: z.enum(["ready", "update_required", "unavailable", "exhausted"]),
   code: z.string().nullable(),

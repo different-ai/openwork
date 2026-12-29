@@ -78,7 +78,7 @@ const computerRefusal = {
 } satisfies Omit<ComputerRefusal, "outcome">
 const unavailableDesktop = {
   layer: "computer", code: "sandbox_unavailable", changeableBy: "no_one",
-  message: "Ada's desktop can't take work from other computers because it can't run the OpenWork sandbox.",
+  message: "Sandbox unavailable on Ada's desktop. For native commands, check Settings → Devices on that computer.",
 } satisfies Omit<ComputerRefusal, "outcome">
 
 async function reportDesktop() {

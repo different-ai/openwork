@@ -1,4 +1,5 @@
 import { OpenCodeWorkerd } from "@opencode/sdk/workerd"
+import { registerPersistent } from "@openwork/agent-rules/plugins/persistent"
 import { agentToolPermission, assertAgentToolPermission, createAgentTools } from "./agent-tools.mjs"
 import { createBindingStore } from "./bindings.mjs"
 import { assertCloudConnectorPermission, connectorDescriptors } from "./connectors.mjs"
@@ -8,7 +9,7 @@ import { durableContextPlugin } from "./durable-context.mjs"
 import { createDelegation } from "./delegation.mjs"
 import { catalogUnavailable, loadModelCatalog, modelOptions, nativeModel } from "./model.mjs"
 import { scheduleDrain } from "./queue-alarm.mjs"
-import { sharedPlugins } from "./plugins/shared.mjs"
+import { sharedPlugin, sharedPlugins } from "./plugins/shared.mjs"
 import { createRunStore } from "./runs.mjs"
 import { skillPlugin } from "./skills.mjs"
 import { computerPlugin } from "./tools.mjs"
@@ -24,9 +25,13 @@ export function isChatOwner(owner) {
   return typeof owner === "string" && ownerPattern.test(owner)
 }
 
+function catalogSnapshot(catalog) {
+  return { modelId: catalog.modelId, models: catalog.models.map(({ persistent, ...model }) => ({ ...model, name: model.name ?? model.id })) }
+}
+
 async function saveCatalog(storage, owner, catalog) {
   const snapshot = JSON.stringify(catalog).length < 110_000
-    ? catalog
+    ? catalogSnapshot(catalog)
     : {
         modelId: catalog.modelId,
         models: catalog.models.map(({ id, protocol, gatewayProviderId }) => ({
@@ -106,7 +111,7 @@ export class DurableChat {
           catalogError = cause
           // Snapshot IDs describe engine storage, not grants. Den still authorizes inference.
           const saved = await storage.get(catalogKey(resolved))
-          return saved ? { modelId: saved.modelId, models: saved.models.map(model => ({ ...model, name: model.name ?? model.id })) } : null
+          return saved ? catalogSnapshot(saved) : null
         }),
         (async () => {
           const fresh = await agentTools?.loadManifest()
@@ -119,7 +124,7 @@ export class DurableChat {
       if (storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session_v2'").toArray().length) {
         const claims = storage.sql.exec("SELECT id FROM session_v2 WHERE time_suspended IS NOT NULL AND parent_id IS NULL").toArray()
         for (const { id } of claims) {
-          if (!await runs.isDraining(id)) continue
+          if (!await runs.isDraining(id) && !await runs.activePersistent(id)) continue
           await storage.put(interruptedPrefix + id, true)
           storage.sql.exec("UPDATE session_v2 SET time_suspended = NULL, resume_attempts = 0 WHERE id = ?", id)
         }
@@ -164,12 +169,23 @@ export class DurableChat {
       approvalMode: async context => (await delegation.inheritedContext(context.sessionID, context)).approval,
     }), durableContextPlugin())
     plugins.push(...sharedPlugins())
-    const options = modelOptions(this.env, owner, catalog)
+    const { persistent, ...options } = modelOptions(this.env, owner, catalog)
+    if (persistent) plugins.push(sharedPlugin({
+      id: "openwork-chat-persistent",
+      async setup(ctx) {
+        let cleanup
+        persistent.attach(async () => {
+          if (!cleanup) cleanup = await registerPersistent(ctx, persistent)
+          else await ctx.model.reload()
+        })
+        return async () => cleanup?.()
+      },
+    }))
     const config = { ...options.config, experimental: { subagent_depth: delegation.depthLimit } }
     const host = await OpenCodeWorkerd.create({ ...options, config, storage: this.engineStorage, plugins })
     try {
       await delegation.attachHost(host)
-      return { host, delegation, hasAgentTools }
+      return { host, delegation, hasAgentTools, persistent }
     } catch (cause) {
       await host.close()
       throw cause

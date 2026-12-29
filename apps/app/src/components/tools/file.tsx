@@ -1,3 +1,4 @@
+import { PublicPart } from "@openwork/ui/modules"
 import type { ReadToolPart, WriteToolPart } from "@/lib/build-in-tools"
 import { parseFilename } from "@/components/tools/path"
 
@@ -11,7 +12,9 @@ export function ReadFileTool({ part }: ReadFileToolProps) {
   if (part.state === "output-error") {
     return (
       <div>
-        <span className="text-muted-foreground">Read attempted {filename}</span> 
+        <PublicPart path="tools.read.error" value={{}}>
+          <span className="text-muted-foreground">Read attempted {filename}</span>
+        </PublicPart>
       </div>
     )
   }
@@ -25,19 +28,23 @@ export function ReadFileTool({ part }: ReadFileToolProps) {
   if (output.type === "directory") {
     return (
       <div>
-        <span className="text-muted-foreground">Listing {filename}</span>
+        <PublicPart path="tools.read.directory" value={{ label: "Listing" }}>
+          {({ label }) => <span className="text-muted-foreground">{label} {filename}</span>}
+        </PublicPart>
       </div>
     )
   }
 
   return (
     <div>
-      <span className="text-muted-foreground">Read {filename}</span>
+      <PublicPart path="tools.read.summary" value={{ label: "Read" }}>
+        {({ label }) => <span className="text-muted-foreground">{label} {filename}</span>}
+      </PublicPart>
       {output.lineRange && output.truncated ? (
-        <>
+        <PublicPart path="tools.read.range" value={{}}>
           {" "}
           <span className="text-muted-foreground">L{output.lineRange.firstLine}-{output.lineRange.lastLine}</span>
-        </>
+        </PublicPart>
       ) : null}
     </div>
   )
@@ -53,7 +60,9 @@ export function WriteFileTool({ part }: WriteFileToolProps) {
   if (part.state === "output-error") {
     return (
       <div>
-        <span className="text-muted-foreground">Write attempted {filename}</span> 
+        <PublicPart path="tools.write.error" value={{}}>
+          <span className="text-muted-foreground">Write attempted {filename}</span>
+        </PublicPart>
       </div>
     )
   }
@@ -64,7 +73,9 @@ export function WriteFileTool({ part }: WriteFileToolProps) {
 
   return (
     <div>
-      <span className="text-muted-foreground">Write {filename}</span> 
+      <PublicPart path="tools.write.summary" value={{ label: "Write" }}>
+        {({ label }) => <span className="text-muted-foreground">{label} {filename}</span>}
+      </PublicPart>
     </div>
   )
 }

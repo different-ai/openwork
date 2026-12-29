@@ -1430,15 +1430,6 @@ export async function streamedMarkdown(seed: Seed) {
     async rejectSubmission() {
       await seed.evalIn(app, () => window.__openworkSubmissionFault?.release());
     },
-    async videoState(play = false) {
-      return seed.evalIn(app, browserScript(async (play) => {
-        const video = document.querySelector<HTMLVideoElement>('video[data-openwork-video-path="clip.mp4"]');
-        if (!video) return null;
-        if (play) await video.play();
-        return { controls: video.controls, autoplay: video.autoplay, ready: video.readyState >= 2,
-          paused: video.paused, time: video.currentTime, error: video.error?.message ?? null };
-      }, [play]), { awaitPromise: true });
-    },
   };
 }
 

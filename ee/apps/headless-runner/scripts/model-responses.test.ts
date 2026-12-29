@@ -133,6 +133,81 @@ test("a streamed Chat Completions call says it is the browser as soon as its vie
   assert.deepEqual(seen, googleSeen)
 })
 
+for (const [code, expected, retryable] of [
+  ["http_403", "model_http_403", false],
+  ["upstream_access_denied", "model_http_403", false],
+  ["provider_permission_denied", "model_http_403", false],
+  ["context_length_exceeded", "model_http_413", false],
+  ["insufficient_quota", "model_http_402", false],
+  ["private-provider-code", "model_failed", false],
+  ["http_429", "model_http_429", true],
+  ["upstream_rate_limited", "model_http_429", true],
+  [429, "model_http_429", true],
+  ["http_503", "model_http_503", true],
+  ["upstream_unavailable", "model_http_503", true],
+] as const) {
+  test(`Chat Completions preserves the failure class for streamed ${code} without exposing provider data`, async () => {
+    const { calls, fetch } = recorder(() => sse([{ error: { code, type: "api_error", message: "private provider text", extra: "private metadata" } }]))
+    const delays: number[] = []
+    const model = openAIModel({ baseUrl: "https://gateway.test/v1", maxOutputTokens: 100, fetch, sleep: async ms => { delays.push(ms) } })
+    await assert.rejects(model.complete(request({ onText: () => undefined })), (error: unknown) => {
+      assert.ok(error instanceof ModelError)
+      assert.equal(error.code, expected)
+      assert.equal(error.retryable, retryable)
+      assert.doesNotMatch(`${error.message} ${error.detail}`, /private/)
+      return true
+    })
+    assert.equal(calls.length, retryable ? 3 : 1)
+    assert.deepEqual(delays, retryable ? [1000, 2000] : [])
+  })
+}
+
+test("Chat Completions resets partial text before a successful retry and keeps usage", async () => {
+  const { calls, fetch } = recorder(() => sse(calls.length === 1
+    ? [{ choices: [{ delta: { content: "Par" } }] }, { error: { type: "overloaded_error" } }]
+    : [{ choices: [{ delta: { content: "Done" }, finish_reason: "stop" }] }, { choices: [], usage: { prompt_tokens: 3, completion_tokens: 1 } }]))
+  const written: string[] = []
+  const step = await openAIModel({ baseUrl: "https://gateway.test/v1", maxOutputTokens: 100, fetch, sleep: async () => undefined })
+    .complete(request({ onText: delta => written.push(delta), onReset: () => written.push("(reset)") }))
+  assert.deepEqual(written, ["Par", "(reset)", "Done"])
+  assert.equal(step.text, "Done")
+  assert.deepEqual(step.usage, { inputTokens: 3, cachedInputTokens: 0, outputTokens: 1 })
+})
+
+test("Chat Completions shares the retry limit across HTTP and streamed errors", async () => {
+  const { calls, fetch } = recorder(() => calls.length % 2
+    ? new Response(null, { status: 503, headers: { "retry-after": "4" } })
+    : sse([{ error: { code: "rate_limit_exceeded" } }]))
+  const delays: number[] = []
+  const model = openAIModel({ baseUrl: "https://gateway.test/v1", maxOutputTokens: 100, fetch, sleep: async ms => { delays.push(ms) } })
+  await assert.rejects(model.complete(request({ onText: () => undefined })), { code: "model_http_503", retryable: true })
+  assert.equal(calls.length, 3)
+  assert.deepEqual(delays, [4000, 2000])
+})
+
+test("Chat Completions stops reading on a terminal error even after a finish reason", async () => {
+  let cancelled = false
+  const { calls, fetch } = recorder(() => new Response(new ReadableStream({
+    start(controller) {
+      const frames = ': processing\n\ndata: {"choices":[{"finish_reason":"stop"}]}\n\ndata: {"error":{"code":"http_403"}}\n\n'
+      controller.enqueue(new TextEncoder().encode(frames))
+    },
+    cancel() { cancelled = true },
+  })))
+  const model = openAIModel({ baseUrl: "https://gateway.test/v1", maxOutputTokens: 100, fetch })
+  await assert.rejects(model.complete(request({ onText: () => undefined })), { code: "model_http_403", retryable: false })
+  assert.equal(calls.length, 1)
+  await settle()
+  assert.equal(cancelled, true)
+})
+
+test("Chat Completions still retries a stream that ends without a finish reason or an error", async () => {
+  const { calls, fetch } = recorder(() => sse([{ choices: [{ delta: { content: "Par" } }] }]))
+  const model = openAIModel({ baseUrl: "https://gateway.test/v1", maxOutputTokens: 100, fetch, sleep: async () => undefined })
+  await assert.rejects(model.complete(request({ onText: () => undefined })), { code: "model_stream_interrupted", retryable: true })
+  assert.equal(calls.length, 3)
+})
+
 test("only a call's own top-level view counts, and only a desktop view", () => {
   assert.equal(streamedView('{"view":"browser"'), "browser")
   assert.equal(streamedView('{"view":"brow'), null)

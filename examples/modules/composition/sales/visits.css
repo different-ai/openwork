@@ -1,0 +1,15 @@
+.ow-visits { max-width: 780px; margin: 0 auto; padding: clamp(16px,5vw,56px) 24px; font-size: 14px; line-height: 1.55; }
+.ow-visits .ow-visit-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.ow-visits .ow-visit-bar span,.ow-visits .muted { color:var(--muted-foreground); font-size:13px; }
+.ow-visits h1 { font-size:clamp(26px,4vw,38px); line-height:1.25; letter-spacing:-.04em; font-weight:620; margin:24px 0 28px; }
+.ow-visits h2 { font-weight:600; font-size:16px; }
+.ow-visits h3 { font-size:17px; font-weight:600; }
+.ow-visits article { overflow-wrap:anywhere; border-top:1px solid var(--border); margin-top:14px; padding-top:16px; }
+.ow-visits p { margin:8px 0; }
+.ow-visits form { display:grid; gap:16px; grid-template-columns:repeat(auto-fit,minmax(min(212px,100%),1fr)); background:var(--muted); padding:20px; border-radius:16px; margin-bottom:28px; }
+.ow-visits form label { display:grid; gap:6px; font-weight:500; }
+.ow-visits .wide { grid-column:1/-1; }
+.ow-visits form :is(input,select,textarea,button) { min-width:0; padding:10px 14px; background:var(--background); border:1px solid var(--border); border-radius:10px; font-size:16px; font-weight:400; }
+.ow-visits form button { cursor:pointer; background:var(--primary); color:var(--primary-foreground); font-weight:600; }
+.ow-visits form button:disabled { opacity:.6; }
+.ow-visits [role=alert] { color:var(--destructive); }

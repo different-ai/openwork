@@ -1,8 +1,10 @@
+import type { RequestBehavior } from "@openwork-ee/den-db/persistent-approval"
 import type { HeadlessModelAccess, HeadlessModelCatalog } from "@openwork-ee/headless-protocol"
 import { isLiteLlmProviderId, isSupportedGatewayNpm, parseGatewayModelAlias } from "@openwork-ee/gateway-catalog"
 import { WORKBOT_DEFAULT_MODEL_ID } from "@openwork/types/den/workbot-settings"
 import type { WorkbotAccessReason } from "@openwork/types/den/workbot-settings"
 import type { GatewayProviderSummary } from "@openwork/types/den/gateway"
+import type { PersistentModel } from "@openwork/types/den/remote-sessions"
 import { gatewayModelConfigurationError, gatewayProviderUrl, readProviderConfigNpm } from "../llm/inference-provider-config.js"
 
 export type CloudAgentGatewayActor = { organizationId: string; userId: string }
@@ -26,6 +28,8 @@ type GatewayModel<Protocol extends CloudChatGatewayProtocol> = {
   gatewayProviderId: string
   baseUrl: string
   protocol: Protocol
+  persistent?: PersistentModel & { scheduled?: RequestBehavior["plan"] }
+  behaviors?: RequestBehavior[]
 }
 export type CloudAgentGatewayModel = GatewayModel<CloudAgentGatewayProtocol>
 type CloudChatGatewayModel = GatewayModel<CloudChatGatewayProtocol>
@@ -85,7 +89,14 @@ function memberLiteLlmModel<Model extends CloudChatGatewayModel>(models: Model[]
   return matches.length === 1 ? matches[0] : undefined
 }
 
-export type CloudAgentGatewaySnapshot = { memberId: string; gatewayBaseUrl: string; summaries: CloudAgentGatewaySummary[]; memberModelAliases?: boolean }
+export type CloudAgentGatewaySnapshot = {
+  memberId: string
+  gatewayBaseUrl: string
+  summaries: CloudAgentGatewaySummary[]
+  memberModelAliases?: boolean
+  persistent?: ReadonlyMap<string, NonNullable<CloudChatGatewayModel["persistent"]>>
+  behaviors?: RequestBehavior[]
+}
 export type CloudAgentGatewayDeps = {
   snapshot: (actor: CloudAgentGatewayActor, options?: { readOnly: true }) => Promise<CloudAgentGatewaySnapshot>
   memberKey: (actor: CloudAgentGatewayActor, memberId: string) => Promise<string>
@@ -115,7 +126,12 @@ export function createCloudAgentGatewayModelService(deps: CloudAgentGatewayDeps)
     },
     async catalogModels(actor: CloudAgentGatewayActor): Promise<CloudChatGatewayModel[]> {
       const snapshot = await deps.snapshot(actor, { readOnly: true })
-      return projectGatewayModels(snapshot.summaries, snapshot.gatewayBaseUrl, cloudChatGatewayProtocol)
+      return projectGatewayModels(snapshot.summaries, snapshot.gatewayBaseUrl, cloudChatGatewayProtocol).map(model => {
+        const persistent = snapshot.persistent?.get(model.id)
+        if (model.modelProfile || model.provider !== "openai" || model.protocol !== "openai-responses") return model
+        return { ...model, ...(persistent && { persistent }),
+          ...(snapshot.behaviors?.length && { behaviors: snapshot.behaviors }) }
+      })
     },
     access(actor: CloudAgentGatewayActor, model: string): Promise<CloudAgentGatewayAccess> {
       return accessModel(actor, model, cloudAgentGatewayProtocol)
@@ -128,7 +144,7 @@ export function createCloudAgentGatewayModelService(deps: CloudAgentGatewayDeps)
 
 const databaseDeps: CloudAgentGatewayDeps = {
   async snapshot(actor, options) {
-    const [{ and, asc, eq, isNull }, { AuthUserTable, GatewayProviderTable, MemberTable, OrganizationTable }, { normalizeDenTypeId }, { db }, { env }, { gatewaySummary }, { scheduleLiteLlmProvisioning }, { isLiteLlmProviderId, isTrueFoundryProviderId }, { scheduleTrueFoundryProvisioning }] = await Promise.all([
+    const [{ and, asc, eq, isNull }, { AuthUserTable, GatewayProviderTable, MemberTable, OrganizationTable }, { normalizeDenTypeId }, { db }, { env }, { gatewaySummary, readGatewaySummaries }, { scheduleLiteLlmProvisioning }, { isLiteLlmProviderId, isTrueFoundryProviderId }, { scheduleTrueFoundryProvisioning }] = await Promise.all([
       import("@openwork-ee/den-db/drizzle"), import("@openwork-ee/den-db/schema"), import("@openwork-ee/utils/typeid"),
       import("../db.js"), import("../env.js"), import("../llm/gateway-matrix.js"), import("../llm/litellm-issued.js"), import("@openwork-ee/gateway-catalog"),
       import("../llm/truefoundry-sync.js"),
@@ -138,25 +154,57 @@ const databaseDeps: CloudAgentGatewayDeps = {
     const { standardProcessingAllowed } = await import("../restricted-processing.js")
     if (!await standardProcessingAllowed(organizationId)) throw new CloudAgentGatewayAccessError("gateway_not_configured")
     const userId = normalizeDenTypeId("user", actor.userId)
-    const [member] = await db.select({ id: MemberTable.id }).from(MemberTable)
+    const primary = Boolean(options?.readOnly)
+    const reader = primary ? db.$primary : db
+    const [member] = await reader.select({ id: MemberTable.id }).from(MemberTable)
       .innerJoin(OrganizationTable, eq(OrganizationTable.id, MemberTable.organizationId))
       .innerJoin(AuthUserTable, eq(AuthUserTable.id, MemberTable.userId))
       .where(and(eq(MemberTable.organizationId, organizationId), eq(MemberTable.userId, userId), isNull(MemberTable.removedAt)))
       .limit(1)
     if (!member) throw new Error("cloud_agent_gateway_member_not_found")
-    const providers = await db.select().from(GatewayProviderTable)
+    const providers = await reader.select().from(GatewayProviderTable)
       .where(and(eq(GatewayProviderTable.organization_id, organizationId), eq(GatewayProviderTable.status, "active")))
       .orderBy(asc(GatewayProviderTable.id))
     const summaries: CloudAgentGatewaySummary[] = []
+    const persistent = new Map<string, NonNullable<CloudChatGatewayModel["persistent"]>>()
+    const approval = primary && providers.some(provider => provider.provider_id === "openai")
+      ? await import("@openwork-ee/den-db/persistent-approval").then(({ persistentApproval }) =>
+        persistentApproval(db, env.features, { organizationId, userId, orgMembershipId: member.id }))
+      : undefined
+    const behaviors = primary && providers.some(provider => provider.provider_id === "openai")
+      ? await import("@openwork-ee/den-db/persistent-approval").then(({ requestBehaviorApprovals }) =>
+        requestBehaviorApprovals(db, env.features, { organizationId, userId, orgMembershipId: member.id }))
+      : []
+    const reads = approval
+      ? await readGatewaySummaries({ identities: false, manage: false, memberId: member.id, organizationId, providers, primary: true })
+      : undefined
     for (const provider of providers) {
-      const summary = await gatewaySummary(provider, member.id, env.gatewayPublicBaseUrl, false)
+      const summary = await gatewaySummary(provider, member.id, env.gatewayPublicBaseUrl, false, { primary }, reads)
+      const rows = reads?.providers.get(provider.id)
+      if (approval && rows && provider.provider_id === "openai") {
+        const { gatewayPersistentEndpoint, gatewayPersistentModel, supportsGatewayPersistentResponses } = await import("@openwork-ee/gateway-upstreams/upstream")
+        const { persistentGatewayRoute } = await import("@openwork-ee/den-db/persistent-approval")
+        const endpoint = gatewayPersistentEndpoint(provider)
+        for (const usable of summary.models) {
+          if (!endpoint || usable.modelProfile || usable.upstreamModelId !== gatewayPersistentModel) continue
+          const alias = parseGatewayModelAlias(usable.id)
+          if (!alias || alias.modelGroupId !== usable.modelGroupId || alias.credentialSetId !== usable.credentialSetId) continue
+          const model = rows.catalogModels.find(row => row.id === alias.gatewayProviderModelId)
+          const group = rows.groups.find(row => row.id === alias.modelGroupId && row.status === "active")
+          if (!model || !group || !supportsGatewayPersistentResponses({ provider, model, profile: group.profile }, endpoint)) continue
+          if (await persistentGatewayRoute({ organizationId, orgMembershipId: member.id, gatewayProviderId: provider.id,
+            modelGroupId: alias.modelGroupId, credentialSetId: alias.credentialSetId, modelId: model.model_id, endpoint }, approval.modelRoute)) {
+            persistent.set(usable.id, { pin: approval.pin, variant: approval.variant, ...(approval.scheduled && { scheduled: approval.scheduled }) })
+          }
+        }
+      }
       if (!options?.readOnly && (summary.models.length || summary.authorizationRequests.length)) {
         if (isLiteLlmProviderId(provider.provider_id)) scheduleLiteLlmProvisioning(provider, member.id)
         if (isTrueFoundryProviderId(provider.provider_id)) scheduleTrueFoundryProvisioning(provider, member.id)
       }
       summaries.push(summary)
     }
-    if (options?.readOnly) return { memberId: member.id, gatewayBaseUrl: env.gatewayPublicBaseUrl, summaries }
+    if (options?.readOnly) return { memberId: member.id, gatewayBaseUrl: env.gatewayPublicBaseUrl, summaries, persistent, behaviors }
     const { organizationFeatureEnabled } = await import("../features.js")
     const memberModelAliases = await organizationFeatureEnabled(organizationId, "workbotLitellmMemberModel", { userId })
     return { memberId: member.id, gatewayBaseUrl: env.gatewayPublicBaseUrl, summaries, memberModelAliases }

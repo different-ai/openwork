@@ -6,13 +6,15 @@ A computer is a place work can run: a personal Mac, PC or Linux desktop, a regis
 
 ## Who can send work where
 
+This table describes regular computer routing, not the separate [Native shell option](#native-shell-for-a-chat).
+
 | From | To a personal computer | To a registered cloud computer |
 |---|---|---|
 | A desktop chat on another of my computers | Yes, in its sandbox, in the folders I shared with that computer | Yes, the whole computer once I allowed it (Daytona, Freestyle) |
 | Workbot | Yes, in its sandbox, when I allowed Workbot on that computer | No |
 | A cloud computer | Only Workbot's. A registered cloud computer runs no agent of its own, so it never sends work | No |
 
-A computer can send and take work at the same time. Work never hops: the computer that takes it runs the call in its sandbox, which has no network, and Den refuses a call whose source and target are the same computer.
+A computer can send and take work at the same time. Work never hops: a personal computer that takes regular routed work runs it in its sandbox, which has no network. Den refuses a call whose source and target are the same computer.
 
 ## The two Den pages
 
@@ -101,7 +103,8 @@ Every allowed sender gets the same folders. The sandbox runs Linux (Alpine) with
 ### Windows and Linux
 
 - **Sending** work works from any desktop: macOS, Windows and Linux use the same code path and need no sandbox.
-- **Taking** work needs the sandbox: an Apple silicon Mac, or Linux (x64 or arm64) with KVM. An Intel Mac, Windows, and Linux without KVM show the sentence and never advertise that they can take work.
+- **Taking work in Desktop** needs an Apple silicon Mac or Linux (x64 or arm64) with KVM.
+- **Taking work without Desktop** uses the [headless chat target](../../../packages/cli/README.md#use-this-computer-from-an-existing-chat). It also supports Windows x64 with Windows Hypervisor Platform and the Windows sandbox preview enabled. The owner shares one project as `/workspace` with one desktop. After confirmation, select the target in the chat header.
 
 ## Rules, revoke and activity
 
@@ -111,7 +114,7 @@ Every allowed sender gets the same folders. The sandbox runs Linux (Alpine) with
 
 1. What other devices can do on computers. This is the existing remote-tasks setting.
 2. Agents on other computers can run code on members' computers. Until an admin chooses, it follows the first rule, so nothing changes for existing organizations. Once chosen it is independent: an admin can allow sending a task to a Mac and block running tools on it.
-3. Work arriving on personal computers runs in the sandbox. Required. It can't be turned off because OpenWork has no way to run arriving work outside the sandbox on a personal computer.
+3. Work sent through regular routing to personal computers runs in the sandbox. This requirement can't be turned off; the separate native shell option does not change it.
 
 ![Sources on a computer](computer-sources.png)
 
@@ -123,7 +126,7 @@ Accepted work writes an activity entry on the target: "Travel MacBook was allowe
 
 Every door uses `packages/computers` (`decide`) and the same Den service.
 
-- **A desktop chat.** Name the computer in a prompt. The agent calls `runs_on`, which lists the person's other laptops and cloud computers by name with their state (a laptop that is offline says when it was last seen), then sends that chat's shell, read, write, edit, glob and grep there.
+- **A desktop chat.** Ask "Run this test on Windows PC and keep working on MacBook" or "Check the builds on my computers in parallel." A one-off run leaves the chat's selection alone. Ask to switch when you want subsequent tools to run there too.
 - **Workbot.** `computers:list` shows computers and whether they take work from the chat. `computers:shell`, `computers:read`, `computers:write`, `computers:edit`, `computers:glob` and `computers:grep` send a call to a personal computer and return its result.
 - **The chat header.** Open the picker from the computer icon in the chat header (desktop, web or mobile). The main header's icon also shows whether OpenWork is connected. In side-by-side chats, each pane has its own picker. You can also type `@` and the computer's name in the message box and choose it from the suggestions. Both ways set the same per-chat choice as `runs_on`, using the computer's id. The chat then sends shell, read, write, edit, glob and grep there. Calls to another computer go through the same checks and approvals below.
 
@@ -166,9 +169,15 @@ For sorting by last use, OpenWork stores only a time per computer id on this com
 
 If the computers can't be checked, for example offline, a chat that was already pointed at another computer keeps showing it and the picker is locked until the list loads again. If `computers` is turned off, or the person signs out, a chat that was pointed at another computer or at the local sandbox goes back to running its tools on this computer, as it did before this picker existed for chats pointed with `runs_on`.
 
-OpenWork Web instances are not listed. The choice applies to file and shell tools. Connectors keep running where the chat is.
+OpenWork Web instances are not listed. Regular routing applies to file and shell tools. If you've separately enabled [Native shell](#native-shell-for-a-chat), it appears as a distinct row. Connectors keep running where the chat is.
 
-**Settings > Devices** has two separate settings. Under **What other devices can do on this computer**, you choose whether they can start tasks here and whether they can also open sessions you started here. Under **Run code from my other computers**, a separate switch lets a chat on another of your computers run commands and use shared folders here. Turning one on doesn't turn on the other: a computer can accept remote tasks and still need setup before you can pick it.
+### One-off work
+
+`runs_on` with `routes: true` lists the current selection, IDs, access modes and setup issues. Use `jobs` with up to eight exact target IDs, one operation per computer. The sandbox and native routes for the same device count as one computer. Use the ordinary shell alongside these jobs for the local part of a test when the chat is local. A refusal or failure on one target is reported separately. Never rerun a command whose outcome is unknown without checking the host first.
+
+Each job takes a command or an absolute file path for a read, literal search or exact replacement. Regular jobs use the computer's existing folder grants and permissions. Native jobs require their own live grant. A one-off job never changes the saved chat selection.
+
+Under **Settings > Devices > What other devices can do on this computer**, you choose whether other devices can start tasks here and open sessions you started here. The separate **Run code from my other computers** switch lets a chat on another of your computers run commands and use shared folders in the sandbox. Neither setting enables [Native shell](#native-shell-for-a-chat).
 
 ## Checks before work runs
 
@@ -196,6 +205,8 @@ Remote MCP and connector tools keep running on the computer where the chat is, w
 - Picked up and not reported: the outcome is unknown, it may have finished, and the message says to check on that computer before running it again. The computer that picked it up can report late, and the result can then be read by its id.
 
 ## What follows the chat, and what doesn't
+
+For regular computer routing (not [Native shell](#native-shell-for-a-chat)):
 
 Follows: shell (foreground, up to two minutes), read, write, edit, glob (list) and grep (search). Files are UTF-8 text up to 128 KB, and output is capped at 32,000 bytes.
 
@@ -238,13 +249,21 @@ For work sent to a personal computer, Den keeps the call (the command, or the pa
 
 Every allowed sender gets the same folders.
 - Internet access or the host's installed programs inside the sandbox.
-- Windows, Intel Macs and Linux without KVM as targets.
+- Windows Desktop as a receiving app for sandboxed work, Intel Mac sandbox hosts and Linux sandbox hosts without KVM. [Native shell](#native-shell-for-a-chat) does not need a microVM.
 - Choosing a computer from the chat header in agent chats or Workbot. Those chats run in the cloud and have no per-chat computer; name the computer instead.
 - Turning off the sandbox requirement for personal computers.
 - A per-chat sandbox switch. The sandbox setting applies to every chat on this computer.
 - Sending a request to another person, such as a computer owner or admin, from the picker. The setup dialog gives you steps or a message to copy instead.
-- Remote background commands, attachments, the file browser, skills and MCP read, write or search on another computer.
+- Background commands on regular routes, attachments, the file browser, skills and MCP read, write or search on another computer. Use a native job for background commands.
 - Folding old sign-ins of two computers that share a name and were used in the same period.
+
+## Native shell for a chat
+
+Native shell is separate from sandboxed routing and interactive terminal viewing. On the host, open **Settings → Devices → Computer terminals** and explicitly allow agent access from one named computer you own in the same organization, or use `openwork computers join --name 'Studio Mac' --from MacBook` in the native runner. Keep sharing active; stopping on the host revokes access. Neither a regular computer grant nor a terminal access code grants this access. The `computers` and `computerTerminals` features and the `nativeTerminals` and `runCode` organization rules must allow it.
+
+On the named source, choose **Native shell** in the chat's computer picker or confirm a switch in the main chat. You can also ask the chat to rename a desktop you own. The confirmation shows the old and new OpenWork names. The OS name stays the same.
+
+Native shell asks for every command by default. The chat owner can set temporary approvals independently for each computer. Updated hosts support background jobs and private shells. See [Computer terminals](../computer-terminals/README.md#command-approvals) for limits and revocation.
 
 ## Try it
 
@@ -258,7 +277,7 @@ Cloud: set `DAYTONA_API_KEY` or `FREESTYLE_API_KEY` for the local server and reg
 
 ## Turning it off on self-hosted deployments
 
-To turn Computers off on a self-hosted deployment, set `DEN_FEATURE_COMPUTERS=false` (the Helm setting is `config.features.computers: false`) or turn it off in `/admin` when no operator lock is set. Both Den pages return to their previous screens and the settings sections disappear. Member, source and runner routes return 404. Within about half a minute, `runs_on` and routing disappear on the next prompt, bound chats run locally again, and a computer that was taking work stops asking for it. The desktop stops sending the machine key and stops advertising that it can take work. Stored choices, rules, shared folders and machine keys stay.
+To turn Computers off on a self-hosted deployment, set `DEN_FEATURE_COMPUTERS=false` (the Helm setting is `config.features.computers: false`) or turn it off in `/admin` when no operator lock is set. Both Den pages return to their previous screens and the settings sections disappear. Member, source and runner routes return 404. Within about half a minute, `runs_on` disappears on the next prompt and a computer that was taking work stops asking for it. A chat set to Native shell refuses commands until you explicitly choose another computer or restore access. The desktop stops sending the machine key and stops advertising that it can take work. Stored choices, rules, shared folders and machine keys stay.
 
 On OpenWork Cloud, admins can still turn off running code from other computers in Organization settings, and owners can still revoke access to their own computers.
 

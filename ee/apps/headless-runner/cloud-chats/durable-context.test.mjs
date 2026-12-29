@@ -24,8 +24,8 @@ const hook = registerHooks({ resolve(specifier, context, nextResolve) {
     throw error
   }
 } })
-const [{ durableContextPlugin }, { OpenCode }, { Plugin }, { computerPlugin }] = await Promise.all([
-  import("./durable-context.mjs"), import("@opencode/sdk"), import("@opencode/plugin"), import("./tools.mjs"),
+const [{ durableContextPlugin }, { OpenCode }, { Plugin }, { computerPlugin }, { sharedPlugins }] = await Promise.all([
+  import("./durable-context.mjs"), import("@opencode/sdk"), import("@opencode/plugin"), import("./tools.mjs"), import("./plugins/shared.mjs"),
 ]).finally(() => hook.deregister())
 
 const engine = "You are an AI agent running in OpenCode, a coding agent harness."
@@ -210,6 +210,56 @@ test("a Claude follow-up preserves the system prefix, signed reasoning and tool 
     assert.equal(result.role, "user")
     const { type, tool_use_id, content } = result.content[0]
     assert.deepEqual({ type, tool_use_id, content }, { type: "tool_result", tool_use_id: toolID, content: "Fixture result" })
+  } finally {
+    await host.close()
+  }
+})
+
+test("Cloud keeps both tool results in history and sends one copy with both call IDs", { timeout: 25_000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), "openwork-tool-replay-"))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const modelId = "gwm_messages"
+  const env = { OPENWORK_CHAT_DEN_URL: "http://127.0.0.1:8789/", OPENWORK_CHAT_CELL_DIGEST: "unit-scope" }
+  const adapter = modelOptions(env, "org_member:usr_member", { modelId, models: [
+    { id: modelId, name: "Fixture", protocol: "anthropic" },
+  ] })
+  const output = "Repeated file matches. ".repeat(200)
+  const ids = ["toolu_first", "toolu_second"]
+  const requests = []
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(url, `${env.OPENWORK_CHAT_DEN_URL}v1/internal/cloud-chats/messages`)
+    requests.push(JSON.parse(init.body))
+    if (requests.length === 1) return messagesStream(ids.map(id => ({
+      start: { type: "tool_use", id, name: "grep", input: {} },
+      deltas: [{ type: "input_json_delta", partial_json: "{}" }],
+    })), "tool_use")
+    return messagesStream([{ start: { type: "text", text: "" }, deltas: [{ type: "text_delta", text: "Finished" }] }], "end_turn")
+  })
+  const tool = Plugin.define({ id: "fixture-search", async setup(ctx) {
+    const registration = await ctx.tool.transform(editor => {
+      for (const { id } of editor.list()) editor.remove(id)
+      editor.add({ name: "grep", description: "Search files.", input: { type: "object", properties: {} }, options: { codemode: false },
+        async execute() { return { content: [text(output)] } },
+      })
+    })
+    return () => registration.dispose()
+  } })
+  const host = await OpenCode.create({
+    fetch: adapter.fetch, models: { fetch: false, snapshot: false },
+    config: { directory, project: false, claude: false, content: JSON.stringify(adapter.config) },
+    instructions: { claude: false }, fs: { filewatcher: false, fff: false }, plugins: [...sharedPlugins(), tool],
+  })
+  try {
+    const session = await host.sessions.create({ title: "Repeated results", location: { directory } })
+    await host.sessions.prompt({ sessionID: session.id, text: "Search twice." })
+    await host.experimental.session.wait({ sessionID: session.id })
+    const results = requests[1].messages.flatMap(message => message.content.filter(part => part.type === "tool_result"))
+    assert.deepEqual(results.map(part => part.tool_use_id), ids)
+    assert.equal(results[0].content, output)
+    assert.match(results[1].content, /toolu_first/)
+    assert.ok(results[1].content.length < 100)
+    const history = await host.sessions.context({ sessionID: session.id })
+    assert.equal(JSON.stringify(history).split(output).length - 1, 2)
   } finally {
     await host.close()
   }

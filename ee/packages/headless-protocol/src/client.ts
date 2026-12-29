@@ -65,7 +65,7 @@ export type HeadlessRunnerDeps = {
   config: HeadlessRunnerConfig
   fetch: typeof fetch
   mintToken: (
-    input: HeadlessRunnerActor & { ttlMs?: number; sessionId?: string; messageId?: string; readOnly?: boolean; scopes?: readonly string[]; model?: string; modelAccessRequired?: boolean },
+    input: HeadlessRunnerActor & { ttlMs?: number; sessionId?: string; messageId?: string; readOnly?: boolean; turnReadOnly?: boolean; scopes?: readonly string[]; model?: string; modelAccessRequired?: boolean },
   ) => Promise<{ token: string; resumeGrant?: string; model?: string; modelAccess?: HeadlessModelAccess; indexCapability?: string }>
   modelAccessRequired?: (actor: HeadlessRunnerActor) => Promise<boolean> | boolean
   modelAccess?: (actor: HeadlessRunnerActor, selection?: { model?: string; modelAccessRequired?: boolean }) => Promise<HeadlessModelAccess | undefined>
@@ -569,6 +569,7 @@ export function createHeadlessRunnerClient(deps: HeadlessRunnerDeps) {
           ...(model ? { model } : {}),
           ...(modelAccessRequired ? { modelAccessRequired: true } : {}),
           ...(input.readOnly || input.mcpReadOnly ? { readOnly: true } : {}),
+          ...(input.mcpReadOnly && !input.readOnly ? { turnReadOnly: false } : {}),
           ...(input.mcpScopes?.length ? { scopes: input.mcpScopes } : {}),
         })
         const modelAccess = issued.modelAccess ?? await deps.modelAccess?.(actor, { ...(model ? { model } : {}), ...(modelAccessRequired ? { modelAccessRequired: true } : {}) })

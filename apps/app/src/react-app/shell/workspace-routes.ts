@@ -1,5 +1,12 @@
 import type { SettingsTab } from "../../app/types";
 
+export function organizationModuleRoute({ pathname, search }: { pathname: string; search?: string }) {
+  if (pathname !== "/session" || !search) return;
+  const pages = new URLSearchParams(search).getAll("openwork-module");
+  if (pages.length !== 1 || !/^organization\/\d+\.\d+\.\d+(?:\/[a-z][a-z0-9-]{0,63}){3}$/.test(pages[0])) return;
+  return "/session?openwork-module=" + pages[0];
+}
+
 export function workspaceSessionRoute(workspaceId: string, sessionId?: string | null) {
   const workspace = encodeURIComponent(workspaceId.trim());
   const session = sessionId?.trim();
@@ -15,6 +22,10 @@ export function workspaceSettingsRoute(
   return `/workspace/${encodeURIComponent(workspaceId.trim())}/settings/${tab}`;
 }
 
+export function projectSettingsPath(groupId?: string) {
+  return groupId ? `project/${encodeURIComponent(groupId)}` : "project";
+}
+
 export function settingsReturnRoute(
   selectedWorkspaceId: string,
   navigationWorkspaceId: string | null,
@@ -25,6 +36,16 @@ export function settingsReturnRoute(
     ? navigationSessionId
     : null;
   return workspaceSessionRoute(selectedWorkspaceId, returnSessionId);
+}
+
+export function projectSettingsReturnRoute(
+  selectedWorkspaceId: string,
+  navigationWorkspaceId: string | null,
+  navigationSessionId: string | null,
+  draftGroup?: string | null,
+) {
+  const route = settingsReturnRoute(navigationWorkspaceId ?? selectedWorkspaceId, navigationWorkspaceId, navigationSessionId);
+  return draftGroup && !navigationSessionId ? `${route}?draftGroup=${encodeURIComponent(draftGroup)}` : route;
 }
 
 export function settingsNavigationFromPathname(pathname: string, tab: SettingsTab | string) {

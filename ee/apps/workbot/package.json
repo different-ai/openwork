@@ -24,6 +24,7 @@
     "test:conversation-mentions": "tsx --conditions=development --test scripts/conversation-mentions.test.ts",
     "test:teaching-steps": "tsx --conditions=development --test scripts/teaching-steps.test.ts",
     "test:cloud-coding": "esbuild scripts/cloud-coding.test.tsx --bundle --conditions=development --platform=node --format=cjs --jsx=automatic --external:react --external:react-dom --external:@tanstack/react-query --external:zod --outfile=node_modules/.cache/cloud-coding.test.cjs && node node_modules/.cache/cloud-coding.test.cjs",
+    "test:run-card": "esbuild scripts/run-card.test.tsx --bundle --conditions=development --platform=node --format=cjs --jsx=automatic --external:react --external:react-dom --external:@tanstack/react-query --external:zod --outfile=node_modules/.cache/run-card.test.cjs && node node_modules/.cache/run-card.test.cjs",
     "test:app-auth": "tsx --conditions=development --test scripts/app-auth.test.ts",
     "test:calendar-connections": "esbuild scripts/calendar-connections.test.ts --bundle --conditions=development --platform=node --format=cjs --jsx=automatic --external:react --external:react-dom --external:@tanstack/react-query --external:zod --outfile=node_modules/.cache/calendar-connections.test.cjs && node node_modules/.cache/calendar-connections.test.cjs"
   },

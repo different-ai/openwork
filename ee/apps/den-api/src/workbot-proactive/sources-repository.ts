@@ -5,7 +5,7 @@ import { isDenTypeId, normalizeDenTypeId, type DenTypeId } from "@openwork-ee/ut
 import type { AgentReadToolInput } from "@openwork/automations/agent-read-tools"
 import { db } from "../db.js"
 import { env } from "../env.js"
-import { createExternalMcpLifecycleDeadline } from "../capability-sources/external-mcp-client.js"
+import { createExternalMcpLifecycleDeadline } from "../capability-sources/external-mcp-lifecycle.js"
 import { getExternalMcpConnection, listExternalMcpConnections, listUsableExternalMcpConnections, type ExternalMcpConnectionRow } from "../capability-sources/external-mcp-connections.js"
 import { isToolDisabled } from "../capability-sources/external-mcp-tool-policy.js"
 import { listNativeProviderUsableEntries } from "../capability-sources/native-provider-connections.js"

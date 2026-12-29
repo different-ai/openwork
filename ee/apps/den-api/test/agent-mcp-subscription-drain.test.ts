@@ -3,7 +3,10 @@ import { getEventListeners } from "node:events"
 import { test, type TestContext } from "node:test"
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client"
 import { McpServer } from "@modelcontextprotocol/server"
-import { createScopedAgentMcpHttpHandlers, type AgentMcpAudience } from "../src/mcp/agent-http.js"
+import { Hono } from "hono"
+import { createRequestAccessLogMiddleware } from "../src/observability/hono.js"
+import { createAppLogger } from "../src/observability/logger.js"
+import { createScopedAgentMcpHttpHandlers, subscriptionsDrainingResponse, type AgentMcpAudience } from "../src/mcp/agent-http.js"
 
 const memberA = { organizationId: "organization", userId: "a" }
 const memberB = { organizationId: "organization", userId: "b" }
@@ -168,4 +171,23 @@ test("the execution handler refuses subscriptions", timeout, async (t) => {
   const body = await (await refusal.promise).json() as { error: { code: number } }
   assert.equal(body.error.code, -32603)
   assert.equal(client.autoOpenedSubscription, undefined)
+})
+
+test("only a deliberate subscription refusal is reported as draining", async () => {
+  const outcomes: unknown[] = []
+  const logger = createAppLogger({
+    write: () => {},
+    emitProviderLog: (_, __, fields) => outcomes.push([fields.http_status_code, fields.final_outcome, fields.reason]),
+  })
+  const app = new Hono()
+  app.use("*", createRequestAccessLogMiddleware(logger))
+  app.post("/mcp/agent", c => c.req.query("restart")
+    ? subscriptionsDrainingResponse(1)
+    : new Response(null, { status: 503, headers: { "Retry-After": "1" } }))
+  await app.request("/mcp/agent?restart=1", { method: "POST" })
+  await app.request("/mcp/agent", { method: "POST", headers: { "X-OpenWork-MCP-Reason": "subscription_draining" } })
+  assert.deepEqual(outcomes, [
+    [503, "draining", "subscription_draining"],
+    [503, "failed", undefined],
+  ])
 })

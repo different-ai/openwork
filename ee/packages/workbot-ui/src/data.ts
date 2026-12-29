@@ -496,6 +496,7 @@ const connectionsSchema = z.object({
     name: z.string(),
     app: z.enum(["gmail", "googleCalendar", "slack", "microsoft", "other"]).catch("other"),
     ready: z.boolean(),
+    connectedAt: z.string().nullable().optional(),
     connectUrl: z.string().nullable(),
     nativeProviderKey: z.string().nullable().optional(),
     connectMode: z.enum(["inline", "external", "admin"]).optional(),

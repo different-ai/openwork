@@ -1,0 +1,7 @@
+{
+  "id": "owned",
+  "name": "My microphone",
+  "version": "1.0.0",
+  "client": "client.ts",
+  "permissions": []
+}

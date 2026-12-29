@@ -189,7 +189,7 @@ export function hasFreshMcpAuthorization(
   return connection?.connectedForMe === true
     && typeof connection.connectedAt === "string"
     && connection.connectedAt.length > 0
-    && connection.connectedAt !== previousConnectedAt
+    && (!previousConnectedAt || connection.connectedAt > previousConnectedAt)
 }
 
 export async function waitForFreshMcpAuthorization(input: {

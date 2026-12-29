@@ -1,0 +1,6 @@
+{
+  "id": "board",
+  "name": "Project board",
+  "client": "./board.tsx",
+  "permissions": ["board.list@1", "board.move@1"]
+}

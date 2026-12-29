@@ -1,0 +1,42 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { AutoAccessRejected } from "@/app/lib/inference-access";
+import { AttachmentUploadError } from "./attachment-upload-error";
+import { firstSubmitErrorDetail, firstSubmitErrorReason } from "./first-submit-error";
+
+const accessWalls = [
+  { state: "update", code: "desktop_update_required", minimumVersion: "0.18.0" },
+  { state: "unavailable", code: "anonymous_unavailable" },
+  { state: "limit", code: "anonymous_limit_exceeded", resetsAt: "2026-12-28T00:00:00.000Z" },
+  { state: "not_offered", code: "free_not_enrolled" },
+] as const;
+
+test("first-submit detail distinguishes Auto access walls without changing the coarse policy reason", () => {
+  for (const wall of accessWalls) {
+    assert.equal(firstSubmitErrorDetail(wall), wall.code);
+    assert.equal(firstSubmitErrorDetail(new AutoAccessRejected(wall)), wall.code);
+    assert.equal(firstSubmitErrorReason(wall, "policy"), "policy");
+  }
+});
+
+test("first-submit detail never emits an arbitrary code or message", () => {
+  const message = "raw diagnostic /private/path test@example.org";
+  assert.equal(firstSubmitErrorDetail({ code: "untrusted_name", message }), "unknown");
+  assert.equal(firstSubmitErrorDetail({ data: { code: "untrusted_name", message } }), "unknown");
+  assert.equal(firstSubmitErrorDetail(new Error(message)), "unknown");
+});
+
+test("first-submit coarse reasons still classify known failures and honor the caller fallback", () => {
+  assert.equal(firstSubmitErrorReason(new AttachmentUploadError("Upload failed")), "attachment");
+  assert.equal(firstSubmitErrorReason({ name: "APIError", data: { statusCode: 401 } }), "auth");
+  assert.equal(firstSubmitErrorReason(new Error("getaddrinfo ENOTFOUND provider.example.org")), "network");
+  const unknown = new Error("Unexpected failure");
+  assert.equal(firstSubmitErrorReason(unknown), "runtime");
+  assert.equal(firstSubmitErrorReason(unknown, "attachment"), "attachment");
+});
+
+test("provider payment blocks keep the billing detail without raw account text", () => {
+  const error = { name: "APIError", data: { statusCode: 402, message: "Private account details" } };
+  assert.equal(firstSubmitErrorReason(error), "policy");
+  assert.equal(firstSubmitErrorDetail(error), "provider_payment_required");
+});

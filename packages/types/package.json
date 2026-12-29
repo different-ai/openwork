@@ -106,6 +106,46 @@
       "development": "./src/openwork-affordance.ts",
       "default": "./src/openwork-affordance.ts"
     },
+    "./model-behavior": {
+      "types": {
+        "openwork-build": "./dist/types/src/model-behavior.d.ts",
+        "default": "./src/model-behavior.ts"
+      },
+      "development": "./src/model-behavior.ts",
+      "default": "./src/model-behavior.ts"
+    },
+    "./extension-workspace": {
+      "types": {
+        "openwork-build": "./dist/types/src/extension-workspace.d.ts",
+        "default": "./src/extension-workspace.ts"
+      },
+      "development": "./src/extension-workspace.ts",
+      "default": "./src/extension-workspace.ts"
+    },
+    "./resource-access": {
+      "types": {
+        "openwork-build": "./dist/types/src/resource-access.d.ts",
+        "default": "./src/resource-access.ts"
+      },
+      "development": "./src/resource-access.ts",
+      "default": "./src/resource-access.ts"
+    },
+    "./extensions": {
+      "types": {
+        "openwork-build": "./dist/types/src/extensions.d.ts",
+        "default": "./src/extensions.ts"
+      },
+      "development": "./src/extensions.ts",
+      "default": "./src/extensions.ts"
+    },
+    "./modules": {
+      "types": {
+        "openwork-build": "./dist/types/src/modules.d.ts",
+        "default": "./src/modules.ts"
+      },
+      "development": "./src/modules.ts",
+      "default": "./src/modules.ts"
+    },
     "./plugin-agents": {
       "types": {
         "openwork-build": "./dist/types/src/plugin-agents.d.ts",
@@ -161,6 +201,30 @@
       },
       "development": "./src/automation-schedule.ts",
       "default": "./src/automation-schedule.ts"
+    },
+    "./automation-run-card": {
+      "types": {
+        "openwork-build": "./dist/types/src/automation-run-card.d.ts",
+        "default": "./src/automation-run-card.ts"
+      },
+      "development": "./src/automation-run-card.ts",
+      "default": "./src/automation-run-card.ts"
+    },
+    "./automation-run-text": {
+      "types": {
+        "openwork-build": "./dist/types/src/automation-run-text.d.ts",
+        "default": "./src/automation-run-text.ts"
+      },
+      "development": "./src/automation-run-text.ts",
+      "default": "./src/automation-run-text.ts"
+    },
+    "./automation-run-groups": {
+      "types": {
+        "openwork-build": "./dist/types/src/automation-run-groups.d.ts",
+        "default": "./src/automation-run-groups.ts"
+      },
+      "development": "./src/automation-run-groups.ts",
+      "default": "./src/automation-run-groups.ts"
     },
     "./workflows": {
       "types": {

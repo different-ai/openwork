@@ -105,7 +105,7 @@ export function subscriptionsDrainingResponse(id: string | number | null): Respo
       code: -32000,
       message: "Den is restarting. Open the subscription again to keep receiving list changes.",
     },
-  }, { status: 503, headers: { "content-type": "application/json", "retry-after": "1" } })
+  }, { status: 503, headers: { "content-type": "application/json", "retry-after": "1", "x-openwork-mcp-reason": "subscription_draining" } })
 }
 
 export function createScopedAgentMcpHttpHandlers(

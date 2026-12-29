@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Computer pool · OpenWork</title><link rel="stylesheet" href="/base.css"><link rel="stylesheet" href="/fleet.css">
+<script type="module" src="/fleet.mjs"></script></head>
+<body>
+<header><a href="/apps" class="brand">OpenWork</a><span class="crumb">Computers</span><span class="status">Local test fleet</span></header>
+<main class="wrap">
+  <div class="title"><div><span class="eyebrow">Development</span><h1>Computer pool</h1></div>
+    <button id="refresh">Refresh</button></div>
+  <p role="alert" hidden></p>
+  <form class="panel">
+    <label>Revision<select id="revisions"></select></label>
+    <label>Required device<select id="profiles"></select></label>
+    <label>Time limit<select id="minutes"><option value="5">5 minutes</option><option value="15">15 minutes</option><option value="30">30 minutes</option></select></label>
+    <button class="primary" disabled>Reserve</button>
+  </form>
+  <p class="subtle" id="price"></p>
+  <div class="split">
+    <section class="panel"><h2>My reservations</h2><div id="orders"></div></section>
+    <section class="panel" id="preview" aria-live="polite"><h2>Revision preview</h2>
+    <p class="subtle">Open a reservation to inspect a module in a separate worker.</p></section>
+  </div>
+</main>
+</body>
+</html>

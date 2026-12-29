@@ -1,0 +1,125 @@
+declare module "@openwork/sdk" {
+  export type ModelAvailability = {
+    route: { protocol: string }
+    model: { capabilities: readonly string[] }
+  }
+
+  export type ModelRequest = {
+    instructions?: string
+    max_output_tokens?: number
+    reasoning?: { effort?: string, experimental?: object }
+    tools?: readonly object[]
+  }
+
+  export type ModelBehavior = {
+    label: string
+    description?: string
+    available?(context: ModelAvailability): boolean
+    configure(context: { request: ModelRequest }): ModelRequest
+    onEvent?(event: { type: "provider.rest", wakeAt: number }, context: {
+      session: { sleepUntil(wakeAt: number): Promise<void> }
+    }): Promise<void>
+  }
+}
+
+declare module "openwork:workspace" {
+  export type Role = "admin" | "editor" | "participant" | "viewer" | "limited"
+  export type Action = "read" | "create" | "update" | "delete" | "use"
+  export type Path = readonly string[]
+  export type Rule = {
+    path: Path
+    access: "none" | "viewer" | "participant" | "editor" | readonly Action[]
+  }
+  export type Access = { resources: readonly Rule[] }
+  export type Invitation = Access & { expiresIn?: "1d" | "7d" | "30d" }
+  export type Fields = Record<string, string | number | boolean | null>
+  export type Row<T extends Fields> = {
+    id: string
+    revision: number
+    by: string
+    origin: "agent" | "member" | "guest"
+    data: T
+    path: Path
+  }
+  export type Person = { memberId: string; name: string; role: Role; resources?: readonly Rule[] }
+  export type GuestLink = {
+    id: string
+    url: string
+    email: string
+    collection: string
+    expiresAt: string
+    resources?: readonly Rule[]
+  }
+  export type GuestRecord = {
+    id: string
+    revision: number
+    path: Path
+    collection: string
+    data: Fields
+    canUpdate: boolean
+    canDelete: boolean
+  }
+  export type GuestPageProps = {
+    name: string
+    rows: readonly GuestRecord[]
+    creatable: readonly Path[]
+    create(collection: Path, data: Fields): Promise<void>
+    update(row: GuestRecord, data: Fields): Promise<void>
+    remove(row: GuestRecord): Promise<void>
+  }
+  export type Resource = { id: string; name: string; role: Role; revision: number }
+  export type Turn = { id: string; by: string; model: string; message: string }
+  export type Workspace = {
+    status: "loading" | "ready" | "offline" | "revoked"
+    memberId: string
+    spaces: readonly Resource[]
+    current: Resource | null
+    members: readonly Person[]
+    guests: readonly GuestLink[]
+    teams: readonly { teamId: string; resources: readonly Rule[] }[]
+    agentAccess: readonly Rule[]
+    canCreate: boolean
+    canEdit: boolean
+    canShare: boolean
+    canInvite: boolean
+    canInviteToApp: boolean
+    canAsk: boolean
+    can(path: Path, action: Action): boolean
+    refresh(): Promise<void>
+    create(name: string): Promise<string>
+    share(email: string, access: Exclude<Role, "admin" | "limited"> | Access): Promise<void>
+    shareTeam(teamId: string, access: Access): Promise<void>
+    revokeTeam(teamId: string): Promise<void>
+    setAgentAccess(access: Access | null): Promise<void>
+    revoke(memberId: string): Promise<void>
+    invite(email: string, access: string | Invitation): Promise<void>
+    changeGuest(id: string, access: Access): Promise<void>
+    withdraw(id: string): Promise<void>
+    delete(): Promise<void>
+  }
+  export type Collection<T extends Fields> = {
+    rows: readonly Row<T>[]
+    path: Path
+    rejected: number
+    create(data: T): Promise<void>
+    update(row: Row<T>, data: T): Promise<void>
+    remove(row: Row<T>): Promise<void>
+  }
+  export type SharedAgent = {
+    turns: readonly (Turn & { reply: string })[]
+    pending: (Turn & { expiresAt: string }) | null
+    models(): Promise<readonly { id: string; name: string }[]>
+    send(message: string, options: { model: string; collect?: string }): Promise<void>
+    stop(): Promise<void>
+  }
+  export type WorkspaceHooks = {
+    useWorkspace(id?: string | null): Workspace
+    usePresence(space: Workspace): readonly Person[]
+    useCollection<T extends Fields>(space: Workspace, collection: string, accepts: (data: Fields) => data is T, parent?: Path): Collection<T>
+    useAgent(space: Workspace): SharedAgent
+  }
+  export const useWorkspace: WorkspaceHooks["useWorkspace"]
+  export const useCollection: WorkspaceHooks["useCollection"]
+  export const usePresence: WorkspaceHooks["usePresence"]
+  export const useAgent: WorkspaceHooks["useAgent"]
+}

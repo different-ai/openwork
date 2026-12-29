@@ -9,6 +9,7 @@ import {
 } from "@openwork/features"
 
 const graduated = [
+  "browserMemorySaver", "idleBrowserThrottling",
   "googleCalendarRecurrence", "googleDrivePdfText", "plainFreeModel", "settledSessions",
   "appToolRepair", "publicApps", "appSites", "composerBackgroundTasks", "agentQuestions",
   "steadyLiveTurn", "ssoPerOrganization", "superAdminPermissionSet", "desktopPersonalConnectors",
@@ -57,6 +58,7 @@ const graduated = [
   "onboardingEmails", "poppyDiscovery", "toolPermissions", "usageAlertEmails",
   "adminComputerSetup", "agentSlackDm", "browserToolApprovals", "clientAccessControls",
   "computerGrants", "durableDesktopAnalytics", "toolActivityHistory",
+  "gatewayIpNotifications", "unifiedFileActions", "automationSimpleReview",
 ]
 
 test("completed rollouts are retired rather than permanently enabled flags", () => {
@@ -92,6 +94,7 @@ test("old operator locks cannot turn graduated features off or enter the active 
 const removed = [
   "connectEngineTools", "connectStandardTools", "connectionMcpServers",
   "sandboxGateway", "workbotDocumentEditing", "administratorRecovery",
+  "sideChatActions", "sideQuestions", "singleSlotSidePane",
 ]
 
 test("removed experiments cannot be enabled with old operator locks", () => {

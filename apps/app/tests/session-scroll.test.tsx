@@ -773,8 +773,33 @@ describe("session reading position", () => {
     expect(load).not.toHaveBeenCalled();
     view.layout.placeholders[0].id = "history-prefix";
     await view.render();
-    view.wheel(1050);
     expect(load.mock.calls).toEqual([["older"]]);
+  });
+
+  test("after the reader scrolls, older pages keep loading until three screens are ready above", async () => {
+    const load = mock(async () => {});
+    const pages = { version: {}, hasOlder: true, hasNewer: false, loading: false, failed: false, load };
+    const view = fixture("owner-a", { historyPages: pages, windowReady: true });
+    view.layout.complete = false;
+    await view.render();
+    // Opening a conversation costs no extra reads.
+    expect(load).not.toHaveBeenCalled();
+    view.wheel(500);
+    expect(load).toHaveBeenCalledTimes(1);
+    const grow = async (height: number) => {
+      for (const message of view.layout.messages) message.top += height;
+      view.layout.messages.unshift({ id: `older-${height}`, top: 0, height });
+      view.layout.height += height;
+      pages.version = {};
+      await act(async () => { await Promise.resolve(); });
+      await view.render();
+      runFrames();
+    };
+    pages.version = {};
+    await view.render();
+    expect(load).toHaveBeenCalledTimes(2);
+    await grow(4000);
+    expect(load).toHaveBeenCalledTimes(2);
   });
 
   test.each([false, true])("older paging reaches the loaded boundary while its first groups are virtualized (reserved prefix: %s)", async (reserved) => {
@@ -810,7 +835,7 @@ describe("session reading position", () => {
       pages.version = {};
       await view.render();
       expect(state("a", "owner-a")).toMatchObject({ scrollTop: 300, anchor: { messageId: "first", offset: 0 } });
-      expect(load).toHaveBeenCalledTimes(1);
+      expect(load).toHaveBeenCalledTimes(2);
     }
   });
 

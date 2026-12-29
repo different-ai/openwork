@@ -19,7 +19,6 @@ import { startLifecycleEmailLoop } from "./lifecycle-emails/index.js"
 import { startCloudIdleStopLoop } from "./workers/cloud-lifecycle.js"
 import { startWorkerProvisioningReconcileLoop } from "./workers/reconciler.js"
 import { startGithubSyncWorker } from "./workers/github-sync.js"
-import { externalMcpClientRuntimeName } from "./capability-sources/external-mcp-client-runtime.js"
 import { startAutomationSchedulerLoop } from "./automations/scheduler-loop.js"
 import { startModelsAnalyticsExportLoop } from "./models-analytics-export.js"
 import { externalToolCatalogCacheUsage } from "./mcp/external-tool-catalog-cache.js"
@@ -48,7 +47,6 @@ export function startBackgroundWork() {
     }
     return
   }
-  appLogger.info("external mcp implementation selected", { component: "server", runtime: externalMcpClientRuntimeName })
   const redisCacheConfig = describeRedisCacheConfig(env.databaseRedisUrl)
   appLogger.info("redis cache configured", {
     component: "server",

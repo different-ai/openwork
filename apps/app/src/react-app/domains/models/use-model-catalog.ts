@@ -1,3 +1,4 @@
+import { isOpencodeV2Client } from "@/app/lib/opencode-v2-adapter";
 import { freeAutoSwitchedOff } from "@/app/lib/inference-access";
 import { useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import type { CloudImportedProvider } from "@/app/cloud/import-state";
@@ -77,7 +78,8 @@ export function useModelCatalog(input: UseModelCatalogInput): ModelCatalogView {
     return () => window.removeEventListener(newProvidersEvent, refresh);
   }, [refreshOnProviderChange, refetch]);
 
-  const runtime = useMemo(() => providers.data?.all ? runtimeModelOptions(providers.data, input.isNewProvider) : null, [providers.data, input.isNewProvider]);
+  const liveEngine = Boolean(input.client && isOpencodeV2Client(input.client) && providers.isSuccess && !providers.isPlaceholderData && !providers.isPaused);
+  const runtime = useMemo(() => providers.data?.all ? runtimeModelOptions(providers.data, input.isNewProvider, liveEngine) : null, [providers.data, input.isNewProvider, liveEngine]);
   const restrictToCloud = checkRestriction({ restriction: "allowCustomProviders" });
   const autoPresent = Boolean(runtime?.some(isAutoModel) || input.fallbackOptions?.some(isAutoModel) || (input.current && isAutoModel(input.current)));
   const { query: autoQuery } = useAutoAccess(autoPresent);

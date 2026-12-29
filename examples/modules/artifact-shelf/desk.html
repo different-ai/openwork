@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Artifact shelf</title><link rel="stylesheet" href="/style.css"><script type="module" src="/view.mjs"></script>
+</head>
+<body>
+  <header><strong>OpenWork</strong><span>North Studio</span><button id="exit" hidden>Sign out</button></header>
+  <main>
+    <form id="login" hidden><label>Owner key<input type="password" name="key" autocomplete="off" required></label><button>Open shelf</button></form>
+    <p role="alert" hidden></p>
+    <div id="app" hidden>
+      <div class="actions"><h1>Artifact shelf</h1><button id="add" class="primary">New note</button></div>
+      <div class="layout">
+        <section aria-label="Your notes">
+          <label class="search"><input type="search" aria-label="Search titles" placeholder="Search titles"></label>
+          <nav aria-label="Notes"></nav>
+        </section>
+        <article>
+          <form id="edit">
+            <div class="actions"><small id="source">New note</small><button type="button" id="reset">Reset</button></div>
+            <label><input id="title" aria-label="Title" placeholder="Untitled note" maxlength="96" required></label>
+            <label><textarea id="body" aria-label="Body" rows="9" maxlength="6000" placeholder="Write something to share…" required></textarea></label>
+            <div class="actions"><span id="hint">Only you can see this note.</span><button id="save" class="primary">Save privately</button></div>
+          </form>
+          <section id="sharing" hidden>
+            <h2>Guest access</h2>
+            <form id="invite">
+              <label>Recipient email<input type="email" name="email" required maxlength="254" value="visitor@example.invalid"></label>
+              <button>Share for one hour</button>
+            </form>
+            <div id="active" hidden>
+              <div class="actions"><span id="target"></span><button id="revoke">Stop sharing</button></div>
+              <label>Item ID in the guest reader<input readonly id="item"></label>
+              <button id="copy">Copy ID</button>
+            </div>
+            <p>Only the saved revision is shared. Saving another edit ends access. This demo sends no emails.</p>
+          </section>
+        </article>
+      </div>
+    </div>
+    <p role="status"></p>
+  </main>
+</body>
+</html>

@@ -65,3 +65,21 @@ test("sign-in and unknown browser history cannot lead back into an earlier accou
   const unknown = recordView(trail, { ...second, key: "external" }, "POP");
   expect(unknown.visits).toHaveLength(1);
 });
+
+test("an address edited in place settles on the new page instead of updating forever", () => {
+  const first = recordView({ visits: [], index: -1 }, { key: "default", pathname: "/session/a" }, "POP");
+  const second = recordView(first, { key: "default", pathname: "/session/b" }, "POP");
+  expect(second.visits).toEqual([{ key: "default", pathname: "/session/b" }]);
+  expect(recordView(second, { key: "default", pathname: "/session/b" }, "POP")).toBe(second);
+});
+
+test("organization app pages keep a Back destination and discard unrelated query values", () => {
+  const chat = { key: "start", pathname: "/session" };
+  const page = { key: "app", pathname: "/session", search: "?openwork-module=organization/1.0.0/demo/main/home&token=omit" };
+  const visits = recordView(recordView(start, chat, "POP"), page, "PUSH");
+  const changes: number[] = [];
+  viewControls(visits, delta => changes.push(delta)).onNavigate("back");
+  expect(changes).toEqual([-1]);
+  expect(JSON.stringify(visits)).not.toContain("omit");
+  expect(viewControls(recordView(visits, chat, "POP"), () => {}).canGoForward).toBe(true);
+});

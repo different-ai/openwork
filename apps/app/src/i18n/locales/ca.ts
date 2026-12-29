@@ -412,7 +412,7 @@ export default {
   "settings.appearance_hint": "Segueix el sistema o força el mode clar/fosc.",
   "settings.audit_log_title": "Registre d'auditoria",
   "settings.auto_compact": "Compactació automàtica del context",
-  "settings.auto_compact_desc": "Controla OpenCode compaction.auto per a aquest workspace. Torna a carregar el motor després de canviar-lo.",
+  "settings.auto_compact_desc": "Resumeix els missatges antics quan s’omple el context. És el valor per defecte de tots els espais de treball. Torna a carregar el motor després de canviar-lo.",
   "settings.auto_update_desc": "Descarrega les actualitzacions automàticament (et demana",
   "settings.auto_update_title": "Actualització automàtica",
   "settings.background_checks_desc": "OpenWork sempre comprova si hi ha actualitzacions en arrencar. També ho comprova un cop",

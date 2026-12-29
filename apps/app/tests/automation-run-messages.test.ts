@@ -11,17 +11,17 @@ const finishedRun: Parameters<typeof automationRunMessages>[0]["run"] = {
   id: "run-1", status: "succeeded", attemptCount: 1, resultSummary: "**Report ready**", finishedAt: 110, updatedAt: 110,
 }
 
-test("receipt messages keep instructions, recorded work, and one Markdown answer in turn order", () => {
-  const messages = automationRunMessages({ run: finishedRun, revision: { instructions: "Summarize today's issues" }, events: [
+test("receipt messages leave out the instructions and keep recorded work and one Markdown answer in turn order", () => {
+  const input = { run: finishedRun, events: [
     event(4, "capability_execution", { messageId: "m2", partId: "p1", tool: "read_issues", connectionName: "Linear", status: "completed", input: { query: "not replayed" }, output: "not replayed" }),
     event(1, "user", { messageId: "m1", text: "Private agent brief and memory. Summarize today's issues" }),
     event(2, "assistant", { messageId: "m2", text: "**Report ready**" }),
     event(3, "capability_search", { name: "search_capabilities" }),
     event(5, "usage", { inputTokens: 50 }),
     event(6, "terminal", { status: "succeeded" }),
-  ] })
+  ] }
+  const messages = automationRunMessages(input)
   expect(messages).toEqual([
-    { id: "event-1-1", role: "user", metadata: { opencode: { created: 101 } }, parts: [{ type: "text", text: "Summarize today's issues" }] },
     { id: "1:m2", role: "assistant", metadata: { opencode: { created: 102 } }, parts: [
       { type: "dynamic-tool", toolName: "Linear.read_issues", toolCallId: "1:p1", state: "output-available", input: {}, output: "" },
       { type: "text", text: "**Report ready**" },

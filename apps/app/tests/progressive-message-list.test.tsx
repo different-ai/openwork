@@ -48,3 +48,23 @@ test("reopening mid-answer keeps the saved row, its neighbors, and the latest tu
   const rendered = openingGroups({ scrollTop: 10_200, anchorMessageId: "message-5", stickyBottom: () => false })
   for (const index of [4, 5, 6, 18, 19]) expect(rendered.has(groups[index])).toBe(true)
 })
+
+test("reserved space below shrinks as newer messages load into it", () => {
+  const reserved = (count: number) => {
+    const html = renderToStaticMarkup(
+      <ProgressiveMessageList
+        groups={groups.slice(0, count)}
+        getGroupKey={key => key}
+        getMessageIds={key => [key]}
+        viewport={{
+          sessionKey: "reserved", scrollRef: { current: null }, historyComplete: false, scrollHeight: 12_000,
+          leadingHeight: 0, trailingHeight: 10_000, stickyBottom: () => false,
+        }}
+        renderGroup={key => <div>{key}</div>}
+      />,
+    )
+    return Number(html.match(/data-thread-placeholder="history-suffix"[^>]*height:(\d+)px/)?.[1])
+  }
+  expect(reserved(4)).toBe(10_000)
+  expect(reserved(20)).toBe(12_000 - 20 * 248)
+})

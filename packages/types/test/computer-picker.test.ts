@@ -43,6 +43,15 @@ test("the picker accepts a session state from an older server without codes, san
   assert.deepEqual(sessionComputerStateSchema.parse(state), state)
 })
 
+test("legacy checks are read as Ask and only current native modes can be selected", () => {
+  assert.equal(pickerComputerSchema.parse({ ...desktop, native: true, accessMode: "reads" }).accessMode, "ask")
+  const select = (mode: string) => sessionComputerSelectRequestSchema.safeParse({
+    computerId: desktop.id, access: { mode, duration: "hour", version: "current" },
+  }).success
+  for (const mode of ["ask", "auto", "full"]) assert.equal(select(mode), true)
+  assert.equal(select("reads"), false)
+})
+
 test("the picker round-trips unavailable and lock codes", () => {
   assert.deepEqual(sessionComputerStateSchema.parse(codedState), codedState)
 })

@@ -149,6 +149,7 @@ const cloudCoding = {
 }
 
 const optionalCapabilities = {
+  DEN_EXTENSION_BINDINGS_FILE: z.string().optional(),
   ...addressesThatDifferFromDenBaseUrl,
   ...firstAdministratorAndSignIn,
   ...email,
@@ -259,6 +260,7 @@ const platformAdministration = {
   DEN_SANDBOX_GATEWAY_MODELS: z.string().optional(),
   DEN_SANDBOX_GATEWAY_API_KEY: z.string().optional(),
   DEN_SANDBOX_CREDIT_USD: z.string().optional(),
+  DEN_GATEWAY_SHARED_AWS_ROLES: z.string().optional(),
   DEN_WORKSPACE_CREATE_LIMIT: z.coerce.number().int().min(0).default(3),
   DEN_WORKSPACE_CREATE_LIMIT_CONTACT: z.string().optional(),
 }

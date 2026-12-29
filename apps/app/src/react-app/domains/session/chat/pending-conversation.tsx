@@ -75,7 +75,7 @@ function DeferredConversationComposer({ conversation, composer }: { conversation
         onOpenPermissions={() => composer?.onOpenSettingsSection?.("permissions")} />}
       onRunTask={(_text, _attachments, handoff) => {
         handoff?.consume?.();
-        return retryPendingConversation(conversation.id, handoff?.submitted);
+        return retryPendingConversation(conversation.id, handoff?.submitted, handoff?.persistent);
       }} />
   </div>;
 }

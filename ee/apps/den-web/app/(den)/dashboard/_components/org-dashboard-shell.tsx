@@ -1,5 +1,7 @@
 "use client";
 
+import { PublicPart } from "@openwork/ui/modules";
+import { DashboardParts } from "../_providers/dashboard-parts";
 import { SandboxTrialNotice } from "./sandbox-trial-notice";
 import { desktopPolicyScreenRemoved } from "../_lib/desktop-policy-screen-rollout";
 import { workbotSettingsInTeams } from "../_lib/workbot-settings-rollout";
@@ -707,121 +709,141 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
               organizationName={runtimeConfig.singleOrgName}
             />
           )}
-          <button
-            type="button"
-            className="rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-[var(--den-shell-sidebar-hover)] hover:text-gray-700 md:hidden"
-            onClick={() => setSidebarOpen(false)}
-            aria-label="Close menu"
-          >
-            <X className="h-5 w-5" />
-          </button>
+          <PublicPart path="dashboard.navigation.collapse" value={{ label: "Close menu", Icon: X }}>
+            {({ label, Icon }) => <button
+              type="button"
+              className="rounded-lg p-1.5 text-gray-400 transition-colors hover:bg-[var(--den-shell-sidebar-hover)] hover:text-gray-700 md:hidden"
+              onClick={() => setSidebarOpen(false)}
+              aria-label={label}
+            >
+              <Icon className="h-5 w-5" />
+            </button>}
+          </PublicPart>
         </div>
       </div>
 
-      <nav className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-3 py-5" data-testid="den-org-sidebar">
-        <div className="space-y-5">
-          {navSections.map((section) => (
-            <div key={section.label} data-sidebar-section={section.label.toLowerCase()}>
-              <p className="px-3 pb-2 text-[11px] font-medium text-gray-500">
-                {section.label}
-              </p>
-              <div className="space-y-1">
-                {section.items.map((item) => {
-                  const isDashboardRoot =
-                    activeOrg && item.href === getOrgDashboardRoute(activeOrg.slug);
-                  const childActive = (child: DashboardNavChild) =>
-                    pathname === child.href || pathname.startsWith(`${child.href}/`);
-                  const groupActive = (item.href !== "#" && (
-                    pathname === item.href || (!isDashboardRoot && pathname.startsWith(`${item.href}/`))
-                  )) || (item.children ?? []).some(childActive);
-                  const selected =
-                    item.href !== "#" &&
-                    (item.children
-                      ? groupActive
-                      : isDashboardRoot || item.exact
-                        ? pathname === item.href
-                        : pathname === item.href
-                          || pathname.startsWith(`${item.href}/`)
-                          || (item.matchHrefs ?? []).some(
-                            (href) => pathname === href || pathname.startsWith(`${href}/`),
-                          ));
+      <PublicPart path="dashboard.navigation" value={{}}>
+        <nav className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-3 py-5" data-testid="den-org-sidebar">
+          <div className="space-y-5">
+            {navSections.map((section) => (
+              <div key={section.label} data-sidebar-section={section.label.toLowerCase()}>
+                <p className="px-3 pb-2 text-[11px] font-medium text-gray-500">
+                  <PublicPart path="dashboard.navigation.heading" value={{ label: section.label }}>
+                    {({ label }) => label}
+                  </PublicPart>
+                </p>
+                <div className="space-y-1">
+                  {section.items.map((item) => {
+                    const isDashboardRoot =
+                      activeOrg && item.href === getOrgDashboardRoute(activeOrg.slug);
+                    const childActive = (child: DashboardNavChild) =>
+                      pathname === child.href || pathname.startsWith(`${child.href}/`);
+                    const groupActive = (item.href !== "#" && (
+                      pathname === item.href || (!isDashboardRoot && pathname.startsWith(`${item.href}/`))
+                    )) || (item.children ?? []).some(childActive);
+                    const selected =
+                      item.href !== "#" &&
+                      (item.children
+                        ? groupActive
+                        : isDashboardRoot || item.exact
+                          ? pathname === item.href
+                          : pathname === item.href
+                            || pathname.startsWith(`${item.href}/`)
+                            || (item.matchHrefs ?? []).some(
+                              (href) => pathname === href || pathname.startsWith(`${href}/`),
+                            ));
 
-                  return (
-                    <div key={item.label}>
-                      <Link
-                        href={item.href}
-                        data-testid={item.testId}
-                        aria-current={selected ? "page" : undefined}
-                        onClick={(event) => {
-                          setSidebarOpen(false);
-                          if (workbot.interceptNavigation(item.href)) event.preventDefault();
-                        }}
-                        onPointerEnter={() => prefetch(item.href)}
-                        onFocus={() => prefetch(item.href)}
-                        className={`flex min-w-0 items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-[13px] tracking-[-0.1px] transition-colors ${
-                          selected
-                            ? "bg-[var(--den-shell-nav-selected)] text-[color:var(--den-shell-nav-selected-ink)] [font-weight:var(--den-shell-nav-selected-weight)]"
-                            : "text-gray-500 hover:bg-[var(--den-shell-nav-hover)] hover:text-gray-700"
-                        }`}
-                      >
-                        <span className="flex min-w-0 items-center gap-3">
-                          <item.icon className="h-4 w-4 shrink-0" strokeWidth={1.8} />
-                          <span className="min-w-0 truncate">{item.label}</span>
-                        </span>
-                        <span className="flex shrink-0 items-center gap-1.5">
-                          {item.locked ? (
-                            <span className="flex shrink-0 text-gray-500" role="img" aria-label={item.locked} title={item.locked} data-testid="nav-locked">
-                              <LockKeyhole className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden />
+                    return (
+                      <div key={item.label}>
+                        <PublicPart path="dashboard.navigation.item" value={{ selected: !!selected, locked: !!item.locked, expanded: !!item.children && groupActive, attention: !!item.attention }}>
+                          <Link
+                            href={item.href}
+                            data-testid={item.testId}
+                            aria-current={selected ? "page" : undefined}
+                            onClick={(event) => {
+                              setSidebarOpen(false);
+                              if (workbot.interceptNavigation(item.href)) event.preventDefault();
+                            }}
+                            onPointerEnter={() => prefetch(item.href)}
+                            onFocus={() => prefetch(item.href)}
+                            className={`flex min-w-0 items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-[13px] tracking-[-0.1px] transition-colors ${
+                              selected
+                                ? "bg-[var(--den-shell-nav-selected)] text-[color:var(--den-shell-nav-selected-ink)] [font-weight:var(--den-shell-nav-selected-weight)]"
+                                : "text-gray-500 hover:bg-[var(--den-shell-nav-hover)] hover:text-gray-700"
+                            }`}
+                          >
+                            <span className="flex min-w-0 items-center gap-3">
+                              <PublicPart path="dashboard.navigation.item.glyph" active={!item.locked} value={{ Icon: item.icon, selected: !!selected, locked: !!item.locked }}>
+                                {({ Icon }) => <Icon className="h-4 w-4 shrink-0" strokeWidth={1.8} />}
+                              </PublicPart>
+                              <PublicPart path="dashboard.navigation.item.name" active={!item.locked} value={{ label: item.label, selected: !!selected, locked: !!item.locked }}>
+                                {({ label }) => <span className="min-w-0 truncate">{label}</span>}
+                              </PublicPart>
                             </span>
-                          ) : null}
-                          {item.attention ? (
-                            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" role="img" aria-label={item.attention} title={item.attention} data-testid="nav-attention" />
-                          ) : null}
-                          {item.badge ? (
-                            <span className="shrink-0 rounded-full border border-gray-200 bg-white px-1.5 py-0.5 text-[11px] font-medium leading-3 text-gray-600" data-testid="nav-badge">
-                              {item.badge}
-                            </span>
-                          ) : null}
-                          {item.children ? (
-                            groupActive
-                              ? <ChevronDown className="h-3.5 w-3.5 text-gray-400" strokeWidth={2} />
-                              : <ChevronRight className="h-3.5 w-3.5 text-gray-300" strokeWidth={2} />
-                          ) : null}
-                        </span>
-                      </Link>
-                      {item.children && groupActive ? (
-                        <div className="ml-[22px] mt-1 min-w-0 space-y-0.5 border-l border-[var(--den-shell-line)] pl-3">
-                          {item.children.map((child) => (
-                            <Link
-                              key={child.label}
-                              href={child.href}
-                              onClick={() => setSidebarOpen(false)}
-                              className={`flex min-w-0 items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-[13px] tracking-[-0.1px] transition-colors ${
-                                childActive(child)
-                                  ? "font-medium text-gray-900"
-                                  : "text-gray-500 hover:text-gray-700"
-                              }`}
-                            >
-                              <span className="min-w-0 truncate">{child.label}</span>
-                              <span className="flex shrink-0 items-center gap-1.5">
-                                {child.badge ? (
-                                  <span className="shrink-0 rounded-full border border-gray-200 bg-white px-1.5 py-0.5 text-[11px] font-medium leading-3 text-gray-600" data-testid="nav-badge">
-                                    {child.badge}
+                            <span className="flex shrink-0 items-center gap-1.5">
+                              {item.locked ? (
+                                <PublicPart path="dashboard.navigation.item.lock" value={{}}>
+                                  <span className="flex shrink-0 text-gray-500" role="img" aria-label={item.locked} title={item.locked} data-testid="nav-locked">
+                                    <LockKeyhole className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden />
                                   </span>
-                                ) : null}
-                              </span>
-                            </Link>
-                          ))}
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                })}
+                                </PublicPart>
+                              ) : null}
+                              {item.attention ? (
+                                <PublicPart path="dashboard.navigation.item.attention" value={{}}>
+                                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" role="img" aria-label={item.attention} title={item.attention} data-testid="nav-attention" />
+                                </PublicPart>
+                              ) : null}
+                              {item.badge ? (
+                                <PublicPart path="dashboard.navigation.item.count" value={{}}>
+                                  <span className="shrink-0 rounded-full border border-gray-200 bg-white px-1.5 py-0.5 text-[11px] font-medium leading-3 text-gray-600" data-testid="nav-badge">
+                                    {item.badge}
+                                  </span>
+                                </PublicPart>
+                              ) : null}
+                              {item.children ? (
+                                groupActive
+                                  ? <ChevronDown className="h-3.5 w-3.5 text-gray-400" strokeWidth={2} />
+                                  : <ChevronRight className="h-3.5 w-3.5 text-gray-300" strokeWidth={2} />
+                              ) : null}
+                            </span>
+                          </Link>
+                        </PublicPart>
+                        {item.children && groupActive ? (
+                          <div className="ml-[22px] mt-1 min-w-0 space-y-0.5 border-l border-[var(--den-shell-line)] pl-3">
+                            {item.children.map((child) => (
+                              <Link
+                                key={child.label}
+                                href={child.href}
+                                onClick={() => setSidebarOpen(false)}
+                                className={`flex min-w-0 items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-[13px] tracking-[-0.1px] transition-colors ${
+                                  childActive(child)
+                                    ? "font-medium text-gray-900"
+                                    : "text-gray-500 hover:text-gray-700"
+                                }`}
+                              >
+                                <PublicPart path="dashboard.navigation.child" value={{ label: child.label, selected: childActive(child) }}>
+                                  {({ label }) => <span className="min-w-0 truncate">{label}</span>}
+                                </PublicPart>
+                                <span className="flex shrink-0 items-center gap-1.5">
+                                  {child.badge ? (
+                                    <span className="shrink-0 rounded-full border border-gray-200 bg-white px-1.5 py-0.5 text-[11px] font-medium leading-3 text-gray-600" data-testid="nav-badge">
+                                      {child.badge}
+                                    </span>
+                                  ) : null}
+                                </span>
+                              </Link>
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          ))}
-        </div>
-      </nav>
+            ))}
+          </div>
+        </nav>
+      </PublicPart>
 
       <div className="mt-auto shrink-0 p-3" data-testid="den-org-sidebar-footer">
         {isSingleOrgMode ? connectedAppsLink() : null}
@@ -838,106 +860,127 @@ export function OrgDashboardShell({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div data-den-shell="" className="flex min-h-screen flex-col bg-[var(--den-shell-canvas)] md:h-screen md:flex-row">
-      <WorkspaceFavicon metadata={orgContext?.organization.metadata} />
-      <aside className="hidden min-h-0 shrink-0 overflow-hidden border-r border-[var(--den-shell-line)] bg-[var(--den-shell-sidebar)] md:flex md:h-screen md:w-[260px] md:flex-col">
-        {sidebarContent}
-      </aside>
+    <DashboardParts session={{
+      activeOrg: activeOrg?.id,
+      organization: orgContext?.organization.id,
+      user: user?.id,
+      member: orgContext?.currentMember,
+      enabled: orgFeatureEnabled(orgContext, "openworkModules"),
+      changing: orgBusy || !!orgError || mutationBusy === "switch-organization",
+    }}>
+      <div data-den-shell="" className="flex min-h-screen flex-col bg-[var(--den-shell-canvas)] md:h-screen md:flex-row">
+        <WorkspaceFavicon metadata={orgContext?.organization.metadata} />
+        <aside className="hidden min-h-0 shrink-0 overflow-hidden border-r border-[var(--den-shell-line)] bg-[var(--den-shell-sidebar)] md:flex md:h-screen md:w-[260px] md:flex-col">
+          {sidebarContent}
+        </aside>
 
-      {sidebarOpen ? (
-        <div className="fixed inset-0 z-50 md:hidden">
-          <div className="absolute inset-0 bg-black/30" onClick={() => setSidebarOpen(false)} aria-hidden />
-          <aside className="relative z-10 flex h-full min-h-0 w-[280px] max-w-[85vw] flex-col overflow-hidden bg-[var(--den-shell-sidebar)] shadow-xl">
-            {sidebarContent}
-          </aside>
-        </div>
-      ) : null}
-
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className={`flex ${SHELL_BAR_HEIGHT} shrink-0 items-center justify-between border-b border-[var(--den-shell-line)] bg-[var(--den-shell-topbar)] px-4 md:px-8`}>
-          <div className="flex min-w-0 items-center gap-3 md:hidden">
-            <button
-              type="button"
-              className="rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900 md:hidden"
-              onClick={() => setSidebarOpen(true)}
-              aria-label="Open menu"
-            >
-              <Menu className="h-5 w-5" />
-            </button>
-            <span className="truncate text-[14px] tracking-[-0.1px] text-gray-900 md:hidden">{pageTitle}</span>
+        {sidebarOpen ? (
+          <div className="fixed inset-0 z-50 md:hidden">
+            <div className="absolute inset-0 bg-black/30" onClick={() => setSidebarOpen(false)} aria-hidden />
+            <aside className="relative z-10 flex h-full min-h-0 w-[280px] max-w-[85vw] flex-col overflow-hidden bg-[var(--den-shell-sidebar)] shadow-xl">
+              {sidebarContent}
+            </aside>
           </div>
+        ) : null}
 
-          <>
-              <div className="flex shrink-0 justify-center px-2 md:justify-start md:px-0 lg:min-w-0 lg:flex-1 lg:pr-4">
-                <DenSearchBar
-                  ref={searchBarRef}
-                  onOpen={() => handleCommandPaletteOpenChange(true)}
-                />
-              </div>
-
-              <div className="flex shrink-0 items-center gap-1">
-                {showFeedbackLink ? (
-                  <a
-                    href={feedbackHref}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] text-gray-500 transition-colors hover:bg-gray-50 hover:text-gray-700"
-                  >
-                    <MessageSquare className="h-4 w-4" />
-                    <span className="hidden sm:inline">Feedback</span>
-                  </a>
-                ) : null}
-                <a
-                  href={OPENWORK_DOCS_URL}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] text-gray-500 transition-colors hover:bg-gray-50 hover:text-gray-700"
+        <div className="flex min-w-0 flex-1 flex-col">
+          <header className={`flex ${SHELL_BAR_HEIGHT} shrink-0 items-center justify-between border-b border-[var(--den-shell-line)] bg-[var(--den-shell-topbar)] px-4 md:px-8`}>
+            <div className="flex min-w-0 items-center gap-3 md:hidden">
+              <PublicPart path="dashboard.navigation.expand" value={{ label: "Open menu", Icon: Menu }}>
+                {({ label, Icon }) => <button
+                  type="button"
+                  className="rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900 md:hidden"
+                  onClick={() => setSidebarOpen(true)}
+                  aria-label={label}
                 >
-                  <FileText className="h-4 w-4" />
-                  <span className="hidden sm:inline">Docs</span>
-                </a>
-                <Suspense fallback={null}>
-                </Suspense>
-                <DownloadOpenWorkButton
-                  key={`${activeOrg?.id}:${pathname}`}
-                  organization={access.isAdmin && orgContext?.capabilities.installLinks && activeOrg ? activeOrg : undefined}
-                />
-              </div>
-          </>
-        </header>
-
-        <main className="flex-1 overflow-y-auto bg-[var(--den-shell-canvas)] scroll-pb-28">
-          {showSandboxNotice ? (
-            <SandboxTrialNotice key={activeOrg.id} orgId={activeOrg.id} memberId={orgContext.currentMember.id} />
-          ) : null}
-          {setupPending && setupOrganizationId === activeOrg?.id ? (
-            <div className="border-b border-[var(--den-shell-line)] px-4 py-3 text-sm md:px-6">
-              <Link href={onboardingRoute} className="font-medium text-gray-900 underline underline-offset-4">Back to setup</Link>
+                  <Icon className="h-5 w-5" />
+                </button>}
+              </PublicPart>
+              <PublicPart path="dashboard.pageHeading" value={{}}>
+                <span className="truncate text-[14px] tracking-[-0.1px] text-gray-900 md:hidden">{pageTitle}</span>
+              </PublicPart>
             </div>
-          ) : null}
-          {children}
-        </main>
-      </div>
 
-      <DenCommandPalette
-        open={commandPaletteOpen}
-        onOpenChange={handleCommandPaletteOpenChange}
-        interceptNavigation={workbot.interceptNavigation}
-      />
-      {workbot.dialog}
+            <>
+                <div className="flex shrink-0 justify-center px-2 md:justify-start md:px-0 lg:min-w-0 lg:flex-1 lg:pr-4">
+                  <PublicPart path="dashboard.search" value={{}}>
+                    <DenSearchBar
+                      ref={searchBarRef}
+                      onOpen={() => handleCommandPaletteOpenChange(true)}
+                    />
+                  </PublicPart>
+                </div>
 
-      {shouldShowProfilePrompt && user ? (
-        <UserProfileDialog
-          key={user.id}
-          user={user}
-          descriptor="Change how your name appears in the organization"
-          onCancel={() => setProfilePromptDismissed(true)}
-          onSave={async (input) => {
-            await updateUserProfile(input);
-            setProfilePromptDismissed(true);
-          }}
+                <div className="flex shrink-0 items-center gap-1">
+                  {showFeedbackLink ? (
+                    <PublicPart path="dashboard.feedback" value={{ label: "Feedback", Icon: MessageSquare }}>
+                      {({ label, Icon }) => <a
+                        href={feedbackHref}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] text-gray-500 transition-colors hover:bg-gray-50 hover:text-gray-700"
+                      >
+                        <Icon className="h-4 w-4" />
+                        <span className="hidden sm:inline">{label}</span>
+                      </a>}
+                    </PublicPart>
+                  ) : null}
+                  <PublicPart path="dashboard.docs" value={{ label: "Docs", Icon: FileText }}>
+                    {({ label, Icon }) => <a
+                      href={OPENWORK_DOCS_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] text-gray-500 transition-colors hover:bg-gray-50 hover:text-gray-700"
+                    >
+                      <Icon className="h-4 w-4" />
+                      <span className="hidden sm:inline">{label}</span>
+                    </a>}
+                  </PublicPart>
+                  <Suspense fallback={null}>
+                  </Suspense>
+                  <PublicPart path="dashboard.download" value={{}}>
+                    <DownloadOpenWorkButton
+                      key={`${activeOrg?.id}:${pathname}`}
+                      organization={access.isAdmin && orgContext?.capabilities.installLinks && activeOrg ? activeOrg : undefined}
+                    />
+                  </PublicPart>
+                </div>
+            </>
+          </header>
+
+          <main className="flex-1 overflow-y-auto bg-[var(--den-shell-canvas)] scroll-pb-28">
+            {showSandboxNotice ? (
+              <SandboxTrialNotice key={activeOrg.id} orgId={activeOrg.id} memberId={orgContext.currentMember.id} />
+            ) : null}
+            {setupPending && setupOrganizationId === activeOrg?.id ? (
+              <div className="border-b border-[var(--den-shell-line)] px-4 py-3 text-sm md:px-6">
+                <Link href={onboardingRoute} className="font-medium text-gray-900 underline underline-offset-4">Back to setup</Link>
+              </div>
+            ) : null}
+            <PublicPart path="dashboard.body" value={{}}>{children}</PublicPart>
+          </main>
+        </div>
+
+        <DenCommandPalette
+          open={commandPaletteOpen}
+          onOpenChange={handleCommandPaletteOpenChange}
+          interceptNavigation={workbot.interceptNavigation}
         />
-      ) : null}
-    </div>
+        {workbot.dialog}
+
+        {shouldShowProfilePrompt && user ? (
+          <UserProfileDialog
+            key={user.id}
+            user={user}
+            descriptor="Change how your name appears in the organization"
+            onCancel={() => setProfilePromptDismissed(true)}
+            onSave={async (input) => {
+              await updateUserProfile(input);
+              setProfilePromptDismissed(true);
+            }}
+          />
+        ) : null}
+      </div>
+    </DashboardParts>
   );
 }

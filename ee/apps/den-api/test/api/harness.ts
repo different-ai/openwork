@@ -270,7 +270,7 @@ export type FakeMcpDecision = { reply: true } | { reply: false; status: number; 
 
 export async function startFakeMcpServer(options: {
   tools: FakeMcpTool[]
-  decide?: (entry: { path: string; rpcMethod: string; authorization: string; rpcId: Json }) => FakeMcpDecision
+  decide?: (entry: { path: string; rpcMethod: string; authorization: string; rpcId: Json; params: Json }) => FakeMcpDecision
   toolResult?: (entry: { path: string; authorization: string; tool: string }) => { isError: boolean; text: string }
 }) {
   const wire: WireEntry[] = []
@@ -290,7 +290,7 @@ export async function startFakeMcpServer(options: {
     const sessionId = rpcMethod === "initialize"
       ? randomBytes(16).toString("hex")
       : typeof sessionHeader === "string" ? sessionHeader : undefined
-    const decision = options.decide?.({ path, rpcMethod, authorization, rpcId }) ?? { reply: true }
+    const decision = options.decide?.({ path, rpcMethod, authorization, rpcId, params }) ?? { reply: true }
     if (!decision.reply) {
       wire.push({ path, rpcMethod, authorization, status: decision.status, sessionId })
       response.writeHead(decision.status, decision.headers ?? {}).end(decision.body ?? "")
@@ -333,8 +333,12 @@ export async function startFakeOAuthMcpServer(options: { responseIssuer?: boolea
   const scopesSupported = options.challengeScopes ?? ["mcp:read"]
   const requests: { method: string; path: string }[] = []
   let refusal: { status: number; body: Json } | null = null
+  let includeRefreshToken = true
   const issued = new Set<string>()
+  const expired = new Set<string>()
   const codes = new Set<string>()
+  const registeredRedirects = new Map<string, string[]>()
+  const forgottenClients = new Set<string>()
   let counter = 0
   let issuer = ""
   const json = (response: ServerResponse, status: number, body: Json, headers: Record<string, string> = {}): void => {
@@ -365,12 +369,15 @@ export async function startFakeOAuthMcpServer(options: { responseIssuer?: boolea
     if (url.pathname === "/register" && request.method === "POST") {
       const body = parseJson(raw)
       counter += 1
+      registeredRedirects.set(`fake-client-${counter}`, strings(field(body, "redirect_uris")))
       json(response, 201, { client_id: `fake-client-${counter}`, client_id_issued_at: Math.floor(Date.now() / 1000), redirect_uris: field(body, "redirect_uris") === undefined ? [] : parseJson(JSON.stringify(field(body, "redirect_uris"))), token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] })
       return
     }
     if (url.pathname === "/authorize" && request.method === "GET") {
       const redirectUri = url.searchParams.get("redirect_uri")
       if (!redirectUri) return json(response, 400, { error: "invalid_request" })
+      const registered = registeredRedirects.get(url.searchParams.get("client_id") ?? "")
+      if (registered && !registered.includes(redirectUri)) return json(response, 400, { error: "invalid_request", error_description: "redirect_uri is not registered" })
       counter += 1
       const code = `fake-code-${counter}`
       codes.add(code)
@@ -384,16 +391,18 @@ export async function startFakeOAuthMcpServer(options: { responseIssuer?: boolea
     }
     if (url.pathname === "/token" && request.method === "POST") {
       const form = new URLSearchParams(raw)
+      if (forgottenClients.has(form.get("client_id") ?? "")) return json(response, 401, { error: "invalid_client", error_description: "Client not found" })
       const code = form.get("code") ?? ""
       if (form.get("grant_type") === "authorization_code" && !codes.delete(code)) return json(response, 400, { error: "invalid_grant" })
       counter += 1
       const token = `fake-access-${counter}`
       issued.add(token)
-      json(response, 200, { access_token: token, token_type: "Bearer", expires_in: 3600, refresh_token: `fake-refresh-${counter}`, scope: "mcp:read" })
+      json(response, 200, { access_token: token, token_type: "Bearer", expires_in: 3600, ...(includeRefreshToken ? { refresh_token: `fake-refresh-${counter}` } : {}), scope: "mcp:read" })
       return
     }
     if (url.pathname === "/mcp") {
       const bearer = (request.headers.authorization ?? "").replace(/^Bearer /, "")
+      if (expired.has(bearer)) return json(response, 403, { error: "API token has expired or the request contains an invalid API token" })
       if (!issued.has(bearer)) {
         const scope = options.challengeScopes ? `, scope="${options.challengeScopes.join(" ")}"` : ""
         response.writeHead(401, { "www-authenticate": `Bearer resource_metadata="${issuer}/.well-known/oauth-protected-resource"${scope}` }).end()
@@ -423,6 +432,19 @@ export async function startFakeOAuthMcpServer(options: { responseIssuer?: boolea
     refuseMcp(answer: { status: number; body: Json } | null) {
       refusal = answer
     },
+    expireAccessToken(token: string) {
+      if (!issued.has(token)) throw new Error("fake server did not issue this token")
+      expired.add(token)
+    },
+    omitRefreshToken() {
+      includeRefreshToken = false
+    },
+    forgetClientsAndGrants() {
+      for (const clientId of registeredRedirects.keys()) forgottenClients.add(clientId)
+      registeredRedirects.clear()
+      issued.clear()
+    },
+    registeredRedirectUris: () => [...registeredRedirects.values()].flat(),
   }
 }
 

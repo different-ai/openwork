@@ -7,7 +7,20 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { useWorkbotConnect, WorkbotConnectAction } from "../../../packages/workbot-ui/src/connect.js"
 import { setWorkbotHost } from "../../../packages/workbot-ui/src/host.js"
 import type { WorkbotConnection } from "../../../packages/workbot-ui/src/data.js"
-import { readConnectionResult } from "../../../packages/workbot-ui/src/connect-result.js"
+import { hasFreshConnectionResult, readConnectionResult } from "../../../packages/workbot-ui/src/connect-result.js"
+
+test("closing consent or returning from Den cannot complete a reconnect with the previous ready credential", () => {
+  const before = { ready: true, connectedAt: "2026-12-23T15:00:00.000Z" }
+  const after = { ready: true, connectedAt: "2026-12-23T15:00:01.000Z" }
+  assert.equal(hasFreshConnectionResult(before, { ...before }), false)
+  assert.equal(hasFreshConnectionResult(before, { ready: true, connectedAt: "2026-12-23T14:59:59.000Z" }), false)
+  assert.equal(hasFreshConnectionResult(before, { ...after, ready: false }), false)
+  assert.equal(hasFreshConnectionResult(before, after), true)
+  assert.equal(hasFreshConnectionResult({ ready: false, connectedAt: null }, after), true)
+  assert.equal(hasFreshConnectionResult({ ready: true }, after), false)
+  assert.equal(hasFreshConnectionResult({ ready: true }, { ready: true }), false)
+  assert.equal(hasFreshConnectionResult({ ready: false }, { ready: true }), true)
+})
 
 test("only the same consent window, callback origin, attempt and connection may wake readiness", () => {
   const popup = {}

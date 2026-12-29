@@ -2,7 +2,23 @@ import { strict as assert } from "node:assert"
 import { test } from "node:test"
 import { installDashboardHost } from "../../_lib/dashboard-host"
 import { navigateMcpAuthorization, openMcpAuthorizationTab } from "./mcp-authorization-url"
-import { pollMcpAuthorization } from "./mcp-account-authorization-state"
+import { hasFreshMcpAuthorization, pollMcpAuthorization } from "./mcp-account-authorization-state"
+
+test("a reconnect keeps waiting for a new credential even if the old one is ready", async () => {
+  const previousConnectedAt = "2026-12-23T15:00:00.000Z"
+  const poll = (connectedAt: string | null, closed = false, now = 12, ready = true) => pollMcpAuthorization({
+    authorizationWindow: { closed }, startedAt: 10, timeoutMs: 20, now: () => now,
+    readConnected: async () => ready && hasFreshMcpAuthorization({ connectedAt }, previousConnectedAt),
+  })
+  assert.equal(await poll(previousConnectedAt), "pending")
+  assert.equal(await poll("2026-12-23T14:59:59.000Z"), "pending")
+  assert.equal(await poll(previousConnectedAt, true), "window_closed")
+  assert.equal(await poll(previousConnectedAt, false, 31), "timeout")
+  assert.equal(await poll("2026-12-23T15:00:01.000Z", false, 12, false), "pending")
+  assert.equal(await poll("2026-12-23T15:00:01.000Z", true), "connected")
+  assert.equal(hasFreshMcpAuthorization({ connectedAt: null }, null), false)
+  assert.equal(hasFreshMcpAuthorization({ connectedAt: previousConnectedAt }, null), true)
+})
 
 test("hosted authorization opens only a verified provider URL and waits for a scoped read", async () => {
   const urls: string[] = []

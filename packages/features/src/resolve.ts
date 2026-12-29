@@ -118,7 +118,10 @@ export const RETIRED_FEATURE_KEYS = [
   "onboardingEmails", "poppyDiscovery", "toolPermissions", "usageAlertEmails",
   "adminComputerSetup", "agentSlackDm", "browserToolApprovals", "clientAccessControls",
   "computerGrants", "durableDesktopAnalytics", "toolActivityHistory",
+  "gatewayIpNotifications", "unifiedFileActions", "automationSimpleReview",
+  "sideChatActions", "sideQuestions", "singleSlotSidePane",
   "administratorRecovery",
+  "browserMemorySaver", "idleBrowserThrottling",
 ] as const
 
 export function isFeatureKey(value: string): value is FeatureKey {

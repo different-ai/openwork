@@ -24,6 +24,7 @@ export function browserSpeechConstructor(): BrowserSpeechConstructor | undefined
   return window.SpeechRecognition ?? window.webkitSpeechRecognition
 }
 function speechError(error: string) {
+  if (error === "provider-unavailable") return "Local transcription is unavailable. Check the speech service or remove the module."
   if (error === "model-unavailable") return "The local speech model couldn’t download. Check your connection and free disk space, then try again."
   if (error === "finalization-timeout") return "Dictation took too long to finish. Review the captured words before sending."
   if (error === "not-allowed" || error === "service-not-allowed") return "Allow microphone access in your browser."

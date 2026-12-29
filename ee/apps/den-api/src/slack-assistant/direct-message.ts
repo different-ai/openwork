@@ -100,11 +100,11 @@ export async function workbotSlackAppReady(organizationId: string, deps: Pick<Wo
 }
 
 export async function resolveWorkbotDirectMessageTarget(
-  input: { organizationId: string; userId: string },
+  input: { organizationId: string; userId: string; teamId?: string },
   deps: Pick<WorkbotDirectMessageDeps, "installations" | "linkedSlackUser"> = defaultWorkbotDirectMessageDeps,
 ): Promise<WorkbotDirectMessageTarget> {
   if (!isDenTypeId("organization", input.organizationId) || !isDenTypeId("user", input.userId)) return { ok: false, reason: "member_not_linked" }
-  const installations = await deps.installations(input.organizationId)
+  const installations = (await deps.installations(input.organizationId)).filter((entry) => input.teamId === undefined || entry.teamId === input.teamId)
   if (!installations.length) return { ok: false, reason: "slack_app_not_installed" }
   for (const installation of installations) {
     const slackUserId = await deps.linkedSlackUser({ organizationId: input.organizationId, userId: input.userId, installation })

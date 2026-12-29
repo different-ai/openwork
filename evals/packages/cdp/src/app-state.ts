@@ -106,11 +106,18 @@ const PROBE_EXPRESSION = browserScript((value) => {
   const settingsSurface = /\/workspace\/[^/?#]+\/(settings|extensions)/.test(route)
     && (text.includes("Back to app") || text.includes("Library") || text.includes("Extensions") || text.includes("Preferences") || text.includes("Permissions"));
   const activitySurface = Boolean(document.querySelector("[data-activity-page] button"));
+  const artifactsSurface = [...document.querySelectorAll("[data-artifacts-workspace] :is(input, button):enabled")]
+    .some(control => control.getClientRects().length > 0 && !control.closest("[hidden], [inert]"));
+  const moduleSurface = [...document.querySelectorAll("[data-source-page]")].some(page => {
+    const root = page.firstElementChild?.shadowRoot ?? page;
+    return [...root.querySelectorAll(":is(input, textarea, button):enabled, a[href]")]
+      .some(control => control.getClientRects().length > 0 && !control.closest("[hidden], [inert]"));
+  });
   const surface = welcome
     ? "welcome"
-    : (taskUi || settingsSurface || activitySurface) && workspaceId && !needsWorkspace
+    : (taskUi || settingsSurface || activitySurface || artifactsSurface || moduleSurface) && workspaceId && !needsWorkspace
       ? "workspace"
-      : taskUi || needsWorkspace || activitySurface
+      : taskUi || needsWorkspace || activitySurface || artifactsSurface
         ? "no-workspace"
         : null;
   return {

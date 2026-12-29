@@ -4,7 +4,9 @@ import { createRunQualityTracker } from "./analytics-run-quality.js";
 import { toolCallOutcomes } from "./analytics-feature-tools.js";
 import { createTaskTurnTracker, type TaskTurnProperties } from "./analytics-task-turns.js";
 
-function fixture() {
+type TurnCallbacks = Pick<Parameters<typeof createTaskTurnTracker>[0], "onOutput" | "onCompleted">;
+
+function fixture(callbacks?: TurnCallbacks) {
   const values = new Map<string, string>();
   const storage = { getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => { values.set(key, value); },
@@ -19,12 +21,101 @@ function fixture() {
     persistEnabled: () => enabled, now,
     uuid: () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, "0")}`,
     capture: (event, properties) => events.push({ event, properties }),
+    ...callbacks,
   });
   return { tracker: newTracker(), newTracker, events, values,
     set time(value: number) { time = value; }, set enabled(value: boolean) { enabled = value; } };
 }
 
 const model = { providerId: "direct", modelId: "test-model" };
+
+test("output callbacks distinguish first visible output from first text across parallel scopes", () => {
+  const output: Parameters<NonNullable<TurnCallbacks["onOutput"]>>[] = [];
+  const completed: Parameters<NonNullable<TurnCallbacks["onCompleted"]>>[] = [];
+  const { tracker, events, values } = fixture({
+    onOutput: (...args) => output.push(args),
+    onCompleted: (...args) => completed.push(args),
+  });
+  const left = "raw-scope-left";
+  const right = "raw-scope-right";
+  const parent = "raw-parent";
+  const reply = "raw-reply";
+  const finalReply = "raw-final-reply";
+  const first = tracker.start(left, parent, "composer", model, {});
+  const second = tracker.start(right, parent, "composer", model, {});
+  tracker.assistant(left, reply, parent);
+  tracker.assistant(right, reply, parent);
+  tracker.tool(left, reply, "raw-tool-call");
+  assert.equal(tracker.output(left, reply, false), true);
+  assert.equal(tracker.output(right, reply, true), true);
+  tracker.assistant(left, finalReply, parent);
+  assert.equal(tracker.output(left, finalReply, true), false);
+
+  // Replaying a snapshot must not report either milestone again.
+  tracker.assistant(left, reply, parent);
+  tracker.output(left, reply, false);
+  tracker.assistant(left, finalReply, parent);
+  tracker.output(left, finalReply, true);
+  tracker.output(right, reply, true);
+  assert.deepEqual(output, [[first, true, false], [second, true, true], [first, false, true]]);
+  assert.deepEqual(completed, []);
+  assert.doesNotMatch(JSON.stringify([...values]), /raw-/);
+
+  tracker.completeTurn(second);
+  tracker.complete(left, finalReply);
+  tracker.complete(left, finalReply);
+  assert.deepEqual(completed, [[right, [reply], second], [left, [reply, finalReply], first]]);
+  assert.doesNotMatch(JSON.stringify(events), /raw-/);
+});
+
+test("completion callbacks exclude tool-only completions, errors with text, and stopped turns", () => {
+  const completed: Parameters<NonNullable<TurnCallbacks["onCompleted"]>>[] = [];
+  const { tracker, events } = fixture({ onCompleted: (...args) => completed.push(args) });
+  const scope = "session";
+  for (const [id, text] of [["tool-only", false], ["errored", true], ["stopped", true]] as const) {
+    tracker.start(scope, id, "composer", model, {});
+    tracker.assistant(scope, `${id}-reply`, id);
+    tracker.output(scope, `${id}-reply`, text);
+    if (id === "errored") tracker.fail(scope, () => ({ reason: "rate_limited" }), { messageId: id, aborted: false });
+    if (id === "stopped") tracker.interrupted(scope, id);
+    tracker.complete(scope, id);
+  }
+  assert.deepEqual(events.filter(({ event }) => event.startsWith("task_run_")).map(({ event }) => event), [
+    "task_run_completed", "task_run_errored", "task_run_stopped",
+  ]);
+  assert.deepEqual(completed, []);
+});
+
+test("an unclassified early error still has a reason when the turn is accepted", () => {
+  const { tracker, events } = fixture();
+  const id = tracker.start("session", "prompt", "composer", model, {});
+  tracker.fail("session", () => ({}), { messageId: "prompt", aborted: false });
+  tracker.accept(id);
+  const failure = events.find(({ event }) => event === "task_run_errored");
+  assert.equal(failure?.properties.reason, "unknown");
+  assert.equal(failure?.properties.reason_source, "none");
+});
+
+test("untyped streaming deltas do not prove a reply or make a completed task rateable", () => {
+  const output: string[] = [];
+  const rated: string[] = [];
+  const { tracker } = fixture({
+    onOutput: id => output.push(id),
+    onCompleted: (_scope, _messages, id) => rated.push(id),
+  });
+  const hidden = tracker.start("a", "prompt", "composer", model, {});
+  const visible = tracker.start("b", "prompt", "composer", model, {});
+  for (const scope of ["a", "b"]) {
+    tracker.assistant(scope, "reply", "prompt");
+    tracker.output(scope, "reply", true, false);
+  }
+  tracker.completeTurn(hidden);
+  assert.deepEqual(output, []);
+  tracker.output("b", "reply", true);
+  tracker.completeTurn(visible);
+  assert.deepEqual(output, [visible]);
+  assert.deepEqual(rated, [visible]);
+});
 
 test("overlapping admissions in one session retain distinct outcomes and reply evidence", () => {
   const { tracker, events } = fixture();

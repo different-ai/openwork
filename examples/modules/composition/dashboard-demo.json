@@ -1,0 +1,13 @@
+{
+  "organizationId": "demo-org",
+  "apps": [
+    {
+      "id": "operations",
+      "name": "Operations",
+      "version": "1.0.0",
+      "modules": [
+        "dashboard"
+      ]
+    }
+  ]
+}

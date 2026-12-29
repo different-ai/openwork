@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { proxyV2ProviderInference, type ProviderConnectCache } from "./opencode-v2-inference-proxy.js";
 import { serve } from "./serve-node.js";
 import { externalFetch } from "./server-fetch.js";
+import { desktopRoutes, type DesktopRoute, type PersistentHost } from "./persistent-models.js";
 import type { CloudProviderDenSession } from "./cloud-provider-sync.js";
 
 type InventoryFetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -26,7 +27,9 @@ function json(value: unknown, status = 200): Response {
   return Response.json(value, { status, headers: { "cache-control": "no-store" } });
 }
 
-export async function createV2ProviderSessionBridge(current: () => CloudProviderDenSession | null, options: { fetch?: InventoryFetch } = {}) {
+export async function createV2ProviderSessionBridge(current: () => CloudProviderDenSession | null, options: { fetch?: InventoryFetch; behaviors?: PersistentHost } = {}) {
+  let snapshot: { identity: string; routes: DesktopRoute[]; expires: number } | undefined;
+  let checking: { identity: string; result: Promise<DesktopRoute[]> } | undefined;
   const token = randomBytes(32).toString("base64url");
   const inferenceSecret = randomBytes(32);
   const inferenceKey = (identity: string) => `ow_local_${createHmac("sha256", inferenceSecret).update(identity).digest("hex")}`;
@@ -58,6 +61,27 @@ export async function createV2ProviderSessionBridge(current: () => CloudProvider
       apiBaseUrl: session.baseUrl.replace(/\/+$/, ""), orgId: session.orgId, identity,
       inferenceOrigin: url.origin, inferenceKey: inferenceKey(identity),
     } : null);
+    if (path === "/model-behaviors" && options.behaviors) {
+      if (!session || !allowedBase(session.baseUrl) || !options.behaviors.version()) {
+        snapshot = undefined;
+        return json(null);
+      }
+      if (checking?.identity !== identity) {
+        const cancel = new AbortController();
+        active.add(cancel);
+        const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(8000)]);
+        const result = desktopRoutes(options.behaviors, session, url.origin, fetcher, signal)
+          .catch(() => []).finally(() => {
+            active.delete(cancel);
+            if (checking?.result === result) checking = undefined;
+          });
+        checking = { identity, result };
+      }
+      const routes = await checking.result;
+      if (!sameIdentity() || request.signal.aborted) return json(null, 409);
+      snapshot = { identity, routes, expires: Date.now() + 25000 };
+      return json({ identity, routes });
+    }
     if (!allowedPath(path)) return json(null, 404);
     if (!session) return json(null, 401);
     if (request.headers.get(IDENTITY_HEADER) !== identity) return json({ error: "provider_identity_changed" }, 409);
@@ -177,7 +201,22 @@ export async function createV2ProviderSessionBridge(current: () => CloudProvider
   } });
   return {
     url: `http://127.0.0.1:${server.port}/session`, token,
+    behaviorChoice(providerID: string, modelID: string, variant: string) {
+      const session = current();
+      if (!session || !snapshot || snapshot.expires <= Date.now() || snapshot.identity !== providerSessionIdentity(session)) return;
+      const matches = snapshot.routes.filter(route => route.providerID === providerID && route.modelID === modelID && route.variant === variant);
+      const row = matches[0];
+      if (matches.length !== 1 || !row?.plan) return;
+      return { pin: row.pin, variant, behaviorId: row.plan.id, label: row.plan.label, description: row.plan.description };
+    },
+    persistentPin(providerID: string, modelID: string, variant: string) {
+      const session = current();
+      if (!session || !snapshot || snapshot.expires <= Date.now() || snapshot.identity !== providerSessionIdentity(session)) return;
+      const matches = snapshot.routes.filter(route => route.providerID === providerID && route.modelID === modelID && route.variant === variant);
+      return matches.length === 1 ? matches[0].pin : undefined;
+    },
     invalidateInventory: () => {
+      snapshot = undefined;
       forgetConnects();
       for (const invalidate of inventoryListeners) invalidate();
     },

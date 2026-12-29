@@ -1028,6 +1028,9 @@ function safeBaseMessageFor(input: {
     return "The MCP lifecycle failed during initialization."
   }
   if (input.phase === "MCP_TOOL_DISCOVERY") {
+    const status = input.httpStatus === undefined ? "" : ` (HTTP ${input.httpStatus})`
+    if (input.category === "provider_throttled") return `The MCP server is rate limiting OpenWork while listing tools${status}.`
+    if (input.category === "provider_unavailable") return `The MCP server failed or was unavailable while listing tools${status}.`
     return input.code === "MCP_CATALOG_CURSOR_LOOP"
       ? "The MCP server repeated a tool-catalog cursor, so OpenWork stopped safely."
       : "OpenWork could not retrieve a complete, valid MCP tool catalog."
@@ -2481,13 +2484,6 @@ export function catalogDiagnosticError(input: {
     message: safeMessageFor({ phase: "MCP_TOOL_DISCOVERY", category: "mcp_catalog", code: input.code }),
   }
   return new ExternalMcpDiagnosticError(diagnostic)
-}
-
-export function lifecycleDeadlineDiagnosticError(input: {
-  tracker: ExternalMcpDiagnosticTracker
-  phase: ExternalMcpDiagnosticPhase
-}): ExternalMcpDiagnosticError {
-  return input.tracker.error(new ExternalMcpLifecycleDeadlineError(), input.phase)
 }
 
 export function providerToolDiagnosticError(input: {
