@@ -118,13 +118,15 @@ export function extensionSession(client: Client, organizationId: string, userId:
     function bind(pin: ExtensionPin, granted: Check, withdraw: () => void) {
       const lifetime = new AbortController();
       const current = () => !lifetime.signal.aborted && granted() && active(pin);
+      let started = false;
       async function activate() {
         const { signal } = lifetime;
         check(current, signal);
         const release = await read(pin, signal).catch(() => { throw unavailable(); });
         check(current, signal);
         if (!release) return;
-        if (!release.client) throw unavailable();
+        if (!release.client || started) throw unavailable();
+        started = true;
         return activateBundle(release.client.code, call, current, signal);
       }
 
@@ -156,7 +158,7 @@ export function extensionSession(client: Client, organizationId: string, userId:
         throw new Error("The service couldn’t confirm the result. Keep this page open and check for changes before trying again.");
       }
 
-      return { activate, current, call, dispose: () => lifetime.abort() };
+      return { activate, current, call, started: () => started, dispose: () => lifetime.abort() };
     }
 
     return { organizationId, discover, bind, behavior };

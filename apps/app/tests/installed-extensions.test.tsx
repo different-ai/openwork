@@ -11,6 +11,7 @@ import type { DenAuthStore } from "../src/react-app/kernel/den-auth-context";
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" });
+const { PublicPart, useLayoutProtection } = await import("@openwork/ui/modules");
 const { createRoot } = await import("react-dom/client");
 const { writeDenSettings } = await import("../src/app/lib/den");
 const { DenAuthContext, publishVerifiedDenIdentity } = await import("../src/react-app/kernel/den-auth-context");
@@ -107,11 +108,11 @@ async function settle() {
   for (let i = 0; i < 5; i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
 }
 
-async function show(key = "first") {
+async function show(key = "first", extra?: ReactNode) {
   await act(async () => root.render(<QueryClientProvider client={cache}>
     <MemoryRouter initialEntries={["/workspace/workspace/session"]}>
       <DenAuthContext value={auth}>
-        <ModuleProvider key={key} enabled preview={preview}><Native /></ModuleProvider>
+        <ModuleProvider key={key} enabled preview={preview}><Native />{extra}</ModuleProvider>
       </DenAuthContext>
     </MemoryRouter>
   </QueryClientProvider>));
@@ -142,9 +143,11 @@ function server(reply?: (request: Request) => Promise<Response>) {
       }
       if (snapshots.has(url.pathname)) {
         config.imports++;
-        return Response.json(snapshots.get(url.pathname), { status: config.snapshotStatus });
+        const snapshot = snapshots.get(url.pathname);
+        if (snapshot instanceof Promise) return snapshot;
+        return Response.json(snapshot, { status: config.snapshotStatus });
       }
-      if (url.pathname === pinned + "/call" && request.method === "POST") {
+      if (url.pathname.startsWith(path + "/demo/") && url.pathname.endsWith("/call") && request.method === "POST") {
         const body = await request.json();
         if (body.action !== "rpc-demo.read-brief@1" || body.input.name !== "Demo" || body.request !== "demo:1") throw new Error("Wrong invocation");
         config.calls++;
@@ -162,6 +165,30 @@ function server(reply?: (request: Request) => Promise<Response>) {
   return config;
 }
 
+function Layout() {
+  return <PublicPart path="sidebar.viewSwitch" required={["workspaces", "feed"]}
+    value={{ label: "Sections", view: "workspaces", slots: { workspaces: <span />, feed: <span /> } }}>
+    {({ slots }) => <nav>{slots.workspaces}{slots.feed}</nav>}
+  </PublicPart>;
+}
+
+function Editor() {
+  useLayoutProtection(true);
+  return null;
+}
+
+async function addTheme(state: ReturnType<typeof server>) {
+  const code = 'export default () => ({features:{main:{newSession:{label:"Start here"}}}})';
+  const release = {
+    id: "theme", name: "Theme", version: "1.0.0", format: 1, permissions: [], requiredPermissions: [],
+    client: { abi: 1, code, sha256: await sha256(code) },
+  } satisfies ExtensionRelease;
+  const target = { ...pin, id: release.id, name: release.name, actions: [], digest: await extensionDigest(release) };
+  state.snapshots.set([path, target.id, 1, target.digest].join("/"), { ...actor, pin: target, release });
+  state.catalog.push(target);
+  return target;
+}
+
 async function addNotes(state: ReturnType<typeof server>) {
   const code = `export default ({ react }) => {
     function Notes() {
@@ -171,7 +198,8 @@ async function addNotes(state: ReturnType<typeof server>) {
       }, [])
       return react.createElement("textarea", { "aria-label": "Notes" })
     }
-    return {features:{main:{content:{notes:{label:"Notes", render: Notes}}}}}
+    function Frame({ children }) { return react.createElement("aside", { "data-notes-frame": true }, children) }
+    return {features:{main:{ui:{sidebar:{viewSwitch:{wrap:Frame}}},content:{notes:{label:"Notes", render: Notes}}}}}
   }`;
   const release = {
     id: "notes", name: "Notes", version: "1.0.0", format: 1, permissions: [], requiredPermissions: [],
@@ -296,6 +324,120 @@ test.each([true, false])("new React assignments are staged until restart (initia
   await show("restart");
   expect(host.querySelector('[aria-label="Notes"]')).toBeTruthy();
   expect(host.textContent).not.toContain("restart");
+});
+
+test.each([false, true])("withdrawal releases only the removed source's recording (another active: %s)", async both => {
+  const state = server();
+  await addNotes(state);
+  await show();
+  const retained = ui?.props("demo", "content/demo/main/home");
+  const removed = ui?.props("notes", "content/notes/main/notes");
+  await act(async () => {
+    if (both) retained?.reportRecording(true);
+    removed?.reportRecording(true);
+  });
+  expect(ui?.locked).toBe(true);
+  state.catalog = [pin];
+  await refresh("installed-extensions");
+  expect(ui?.resolved.report.state.recording).toBe(both);
+  expect(ui?.locked).toBe(both);
+  await act(async () => removed?.reportRecording(false));
+  expect(ui?.locked).toBe(both);
+  await act(async () => retained?.reportRecording(false));
+  expect(ui?.locked).toBe(false);
+  await act(async () => removed?.reportRecording(true));
+  expect(ui?.locked).toBe(false);
+});
+
+test("a revoked layout leaves immediately even while a retained recording protects other layouts", async () => {
+  const state = server();
+  await addNotes(state);
+  await show("first", <Layout />);
+  expect(host.querySelector("[data-notes-frame]")).toBeTruthy();
+  const retained = ui?.props("demo", "content/demo/main/home");
+  await act(async () => retained?.reportRecording(true));
+  state.catalog = [pin];
+  await refresh("installed-extensions");
+  expect(ui?.locked).toBe(true);
+  expect(host.querySelectorAll("[data-notes-frame]")).toHaveLength(0);
+  expect(host.querySelector("nav")).toBeTruthy();
+});
+
+test("a temporary choice survives sibling withdrawal and editing still prevents changes", async () => {
+  const state = server();
+  await addNotes(state);
+  const theme = await addTheme(state);
+  await show();
+  const enabled = () => ui?.resolved.report.features.find(feature => feature.id === "theme/main")?.enabled;
+  const toggle = async () => {
+    await act(async () => ui?.review?.());
+    await settle();
+    const toggle = [...document.querySelectorAll("label")].find(label => label.textContent?.includes("Enable Theme"))?.querySelector("input");
+    if (!toggle) throw new Error("Missing theme control");
+    await act(async () => toggle.click());
+    const apply = [...document.querySelectorAll("button")].find(button => button.textContent === "Apply changes");
+    if (!apply) throw new Error("Missing apply button");
+    await act(async () => apply.click());
+    await settle();
+  };
+  expect(enabled()).toBe(true);
+  await toggle();
+  expect(enabled()).toBe(false);
+  await show("first", <Editor />);
+  state.catalog = [pin, theme];
+  await refresh("installed-extensions");
+  expect(enabled()).toBe(false);
+  await toggle();
+  expect(enabled()).toBe(false);
+  expect(document.querySelector("[role=dialog]")).toBeTruthy();
+  await show();
+  const apply = [...document.querySelectorAll("button")].find(button => button.textContent === "Apply changes");
+  await act(async () => apply?.click());
+  await settle();
+  expect(enabled()).toBe(true);
+});
+
+test("a failed activation never repeats an attempted write on fresh catalog reads", async () => {
+  const state = server();
+  const code = `export default async (_, call) => {
+    await call("rpc-demo.read-brief@1", { name: "Demo" }, { request: "demo:1" })
+    throw new Error("failed after dispatch")
+  }`;
+  const broken = { ...release, client: { abi: 1, code, sha256: await sha256(code) } } satisfies ExtensionRelease;
+  const target = { ...pin, digest: await extensionDigest(broken) };
+  state.catalog = [target];
+  state.snapshots.set([path, pin.id, 1, target.digest].join("/"), { ...actor, pin: target, release: broken });
+  await show();
+  expect(state.calls).toBe(1);
+  expect(host.textContent).toContain("failed to load");
+  await refresh("installed-extensions");
+  await refresh("modules");
+  await refresh("installed-extensions");
+  state.availability = 503;
+  await refresh("installed-extensions");
+  state.availability = 200;
+  await refresh("installed-extensions");
+  expect(state.calls).toBe(1);
+  expect(state.imports).toBe(1);
+  expect(host.textContent).toContain("restart");
+});
+
+test("a service grant change stages the new client and never restores the stale callback", async () => {
+  const state = server();
+  await addNotes(state);
+  await show();
+  const check = edit("Notes");
+  const old = ui?.props(pin.id, "demo");
+  state.catalog[0] = { ...pin, actions: [] };
+  await refresh("installed-extensions");
+  expect(host.textContent).toContain("restart");
+  state.catalog[0] = pin;
+  await refresh("installed-extensions");
+  check();
+  await expect(old?.call(pin.actions[0], {})).rejects.toThrow();
+  expect(host.querySelector("button")).toBeNull();
+  expect(state.imports).toBe(2);
+  expect(state.calls).toBe(0);
 });
 
 test("the signed-in composition mounts a separately built React bundle, scopes RPC and withdraws a revoked member", async () => {
@@ -580,6 +722,7 @@ test("a failed snapshot leaves the healthy extension active and denies the faile
 test.each(["hosted cloud", "organization without workspace"])("%s opens a scoped page from the production sidebar", async mode => {
   const hosted = mode === "hosted cloud";
   const state = server();
+  await addNotes(state);
   state.granted = false;
   const { useLocation } = await import("react-router");
   const { readActiveWorkspaceId, writeActiveWorkspaceId } = await import("../src/react-app/shell/session-memory");
@@ -639,7 +782,7 @@ test.each(["hosted cloud", "organization without workspace"])("%s opens a scoped
     await refresh("org-features");
     for (let i = 0; i < 5 && !host.querySelector(selector); i++) await settle();
     expect(host.querySelector("main")).toBe(native);
-    expect(host.querySelector("[data-extension-pins]")?.getAttribute("data-extension-pins")).toBe("demo@1.0.0");
+    expect(host.querySelector("[data-extension-pins]")?.getAttribute("data-extension-pins")).toBe("demo@1.0.0,notes@1.0.0");
     await act(async () => host.querySelector<HTMLButtonElement>(selector)?.click());
     await settle();
     const destination = (hosted ? prefix + "/modules/" : "/session?openwork-module=") + "organization/1.0.0/demo/main/home";
@@ -650,8 +793,16 @@ test.each(["hosted cloud", "organization without workspace"])("%s opens a scoped
     await act(async () => host.querySelector<HTMLButtonElement>("[data-source-page] button")?.click());
     await settle();
     expect(host.querySelector("[data-source-page]")?.textContent).toBe("Welcome!");
-    expect(state.imports).toBe(1);
+    expect(state.imports).toBe(2);
     expect(state.calls).toBe(1);
+    const stale = ui?.props("notes", "content/notes/main/notes");
+    const check = edit("Draft");
+    state.catalog = [pin];
+    await refresh("installed-extensions");
+    await act(async () => stale?.close());
+    check();
+    expect(host.querySelector("main")?.getAttribute("data-location")).toBe(destination);
+    expect(state.imports).toBe(2);
     if (!hosted) {
       const active = ui;
       if (!active) throw new Error("Organization UI did not mount");
@@ -680,6 +831,38 @@ test.each(["hosted cloud", "organization without workspace"])("%s opens a scoped
     setHostedWebRuntimeSource(null);
     delete window.__OPENWORK_GATEWAY__;
   }
+});
+
+test("a stale model snapshot cannot grant access after a replacement or roll the picker back", async () => {
+  const state = server();
+  state.catalog = [];
+  await show();
+  const first = Promise.withResolvers<Response>();
+  const release = {
+    format: 1, id: "research", name: "Research", version: "1.0.0", permissions: [], requiredPermissions: [],
+    variants: [{ id: "persistent", behavior: "openai.responses.persistent", model: "gpt-6.3-astra", deadline: "24h" }],
+  } satisfies ExtensionRelease;
+  const digest = await extensionDigest(release);
+  const initial = { id: release.id, name: release.name, version: release.version, revision: 1, digest, client: false, actions: [] };
+  const updated = { ...initial, revision: 2 };
+  state.catalog = [initial];
+  state.snapshots.set([path, initial.id, 1, digest].join("/"), first.promise);
+  await refresh("installed-extensions");
+  expect(state.imports).toBe(1);
+  expect(effort).toBeUndefined();
+  state.catalog = [updated];
+  state.snapshots.set([path, updated.id, 2, digest].join("/"), { ...actor, pin: updated, release });
+  await refresh("installed-extensions");
+  const choice = effort;
+  expect(choice?.pin).toBe("research:2:" + digest);
+  first.resolve(Response.json({ ...actor, pin: initial, release }));
+  await settle();
+  expect(effort?.pin).toBe(choice?.pin);
+  state.catalog = [initial];
+  await refresh("installed-extensions");
+  expect(choice?.current()).toBe(false);
+  expect(effort).toBeUndefined();
+  expect(state.imports).toBe(2);
 });
 
 test("model-only releases pin one verified behavior to the current member without activating client code", async () => {

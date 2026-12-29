@@ -72,7 +72,8 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
   const backToChat = workspace ? workspaceSessionRoute(workspace) : "/session";
   const digest = extensions?.release.digest ?? staticDigest;
   const org = extensions?.release.organizationId ?? staticOrg;
-  const allowed = useCallback(() => extensions ? extensions.current() : staticAllowed(scope), [extensions, scope]);
+  const lifetime = extensions?.visit;
+  const allowed = useCallback(() => lifetime ? lifetime.current() : staticAllowed(scope), [lifetime, scope]);
   const enabled = eligible && allowed();
   const imported = useQuery({
     queryKey: ["reviewed-ui", digest, scope, session], enabled: enabled && !extensions, retry: false, staleTime: Infinity, gcTime: 0,
@@ -92,14 +93,14 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
   });
   const installed = catalog.isSuccess ? catalog.data.provider : null;
   const refreshCatalog = catalog.refetch;
-  const store = useMemo(() => release && scope && workspace !== null
-    ? compositionStore(release, scope, workspace) : null, [release, scope, workspace]);
+  const definitions = lifetime?.preferences ?? release;
+  const store = useMemo(() => definitions && scope && workspace !== null
+    ? compositionStore(definitions, scope, workspace) : null, [definitions, scope, workspace]);
   const raw = useSyncExternalStore(store?.subscribe ?? noop, store?.read ?? empty, empty);
   const preference = useMemo(() => store?.decode(raw), [store, raw]);
   const app = preference?.app;
   const activate = enabled && !extensions ? imported.data?.activate : null;
-  const lifetime = extensions?.visit;
-  const voice = useMemo(() => recordingStore(store), [lifetime ?? store, lifetime ?? app]);
+  const voice = useMemo(() => recordingStore(store), [store, app]);
   const recording = useSyncExternalStore(voice.subscribe, voice.read, () => false);
   const visit = useMemo(() => crypto.randomUUID(), [voice]);
   const activePage = workspace === "" ? organizationModuleRoute(location)
@@ -151,9 +152,10 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
     },
   });
   const saved = useMemo(() => {
+    if (extensions && preference) return { ...preference, app: extensions.release.apps[0] };
     if (!preference || !activate) return preference;
     return selected.data ? { ...preference, app: selected.data } : undefined;
-  }, [preference, activate, selected.data]);
+  }, [extensions, preference, activate, selected.data]);
   const loadedApp = saved?.app;
   const available = useMemo(() => extensions && loadedApp
     ? Object.fromEntries(loadedApp.sources.filter(source => !source.failed).map(source => [source.id, [...source.permissions]]))
@@ -191,14 +193,12 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
       if (input.app && activePage) navigate(backToChat, { replace: true });
     } catch (error) { toast.error(error instanceof Error ? error.message : "Review the current app first."); }
   }
-  const access = useCallback((source: string): ComponentServices => {
+  const reviewedAccess = useCallback((source: string): ComponentServices => {
     const permissions = loadedApp?.sources.find(item => item.id === source && !item.failed)?.permissions ?? [];
     return {
       discover: async signal => {
-        if (extensions && permissions.length && !extensions.visit.active(source)) throw new Error("This extension is unavailable.");
         const lifetime = signal ? AbortSignal.any([voice.signal(), signal]) : voice.signal();
         const fresh = await refreshScopedServices(lifetime);
-        if (extensions && permissions.length && !extensions.visit.active(source)) throw new Error("This extension is unavailable.");
         return (fresh.services[source] ?? []).filter(item => permissions.includes(item));
       },
       call: (operation, input, signal, requestId) => {
@@ -206,7 +206,8 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
         return services.call(source, operation, input, signal, requestId);
       },
     };
-  }, [loadedApp, services, refreshScopedServices, voice, extensions]);
+  }, [loadedApp, services, refreshScopedServices, voice]);
+  const access = lifetime?.access ?? reviewedAccess;
   const provider = saved?.provider;
   const ui: SourceUI | null = release && saved && resolved && services && workspace !== null ? {
     instance: visit, resolved, apps: release.apps.map(identityOf), app: saved.app, revision, locked: locked || applying, current, report: voice.report,
@@ -219,8 +220,12 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
       return {
         ...resolved.report.state, services: { [source]: resolved.report.state.services?.[source] ?? [] }, Button: SourceButton,
         ...access(source),
-        close: () => { if (current()) navigate(backToChat); },
-        reportRecording: live => { if (current()) voice.report(id, live); },
+        close: () => { if (current() && (!lifetime || lifetime.active(source))) navigate(backToChat); },
+        reportRecording: live => {
+          if (!current()) return;
+          if (lifetime) lifetime.report(source, id, live, voice.report);
+          else voice.report(id, live);
+        },
       };
     },
     speech: provider ? {
@@ -241,15 +246,9 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
   );
   const canInspect = scope && workspace !== null && granted() && (scope !== "local" || (!getVerifiedDenIdentity() && !readDenSettings().authToken));
   useModuleUiControlSurface(canInspect && selectedWorkspace ? scope : null, selectedWorkspace, visit, granted);
-  const host = useRef({ current, store, access });
-  host.current = { current, store, access };
-  const environment = useMemo(() => {
-    if (!canInspect) return null;
-    const parts = lifetime ? createPartHost(resolved?.parts, lifetime.current,
-      () => host.current.store?.holdEditing() ?? (() => {}), source => host.current.access(source))
-      : createPartHost(resolved?.parts, current, store?.holdEditing, access);
-    return { host: parts, glyph, primitives, observedElements };
-  }, [canInspect, lifetime ?? current, lifetime ?? store, lifetime ?? access]);
+  const environment = useMemo(() => canInspect ? {
+    host: createPartHost(resolved?.parts, current, store?.holdEditing, access, lifetime?.active), glyph, primitives, observedElements,
+  } : null, [canInspect, current, store, access, lifetime]);
   const inspect = useRef<(path?: string) => object>(() => ({}));
   inspect.current = path => {
     if (workspace === null || !canInspect || !granted() || voice.signal().aborted || (store && !current())) throw new Error("Inspect the active app again.");
