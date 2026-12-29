@@ -42,15 +42,16 @@ export function composerDeclarations(modules: ModuleView[], options: Options = {
   const view = owner("composer.render", replace.filter(module => module.surfaces?.composer?.view), options, !policy || policy.surface === "view");
   const styled = modules.filter(module => module.permissions.includes("composer.style"));
   const controls = policy?.surface === "view" ? [] : styled;
+  const fallbackOptions = view ? { previews: options.previews } : options;
   const owners = {
     view,
-    placeholder: owner("composer.placeholder", controls.filter(module => module.surfaces?.composer?.placeholder), options, !policy?.nativePrompt),
+    placeholder: owner("composer.placeholder", controls.filter(module => module.surfaces?.composer?.placeholder), fallbackOptions, !policy?.nativePrompt),
     tone: owner("composer.tone", styled.filter(module => module.surfaces?.composer?.tone), options, !policy?.nativeTone),
-    send: owner("composer.button.send.showLabel", controls.filter(module => module.modifications?.["composer.button.send"]), options, policy?.placements),
-    plus: owner("composer.button.plus.action", replace.filter(module => module.modifications?.["composer.button.plus"]), options, policy?.attachments),
-    voice: owner("composer.button.voice.style", controls.filter(module => module.modifications?.["composer.button.voice"]), options),
+    send: owner("composer.button.send.showLabel", controls.filter(module => module.modifications?.["composer.button.send"]), fallbackOptions, policy?.placements),
+    plus: owner("composer.button.plus.action", replace.filter(module => module.modifications?.["composer.button.plus"]), fallbackOptions, policy?.attachments),
+    voice: owner("composer.button.voice.style", controls.filter(module => module.modifications?.["composer.button.voice"]), fallbackOptions),
     rewrite: policy?.surface === "view" ? undefined
-      : owner("composer.rewrite", modules.filter(module => module.permissions.includes("composer.rewrite") && rewriteAction(module)), options),
+      : owner("composer.rewrite", modules.filter(module => module.permissions.includes("composer.rewrite") && rewriteAction(module)), fallbackOptions),
   };
   return {
     owners,
