@@ -59,6 +59,19 @@ export type SessionFeed = {
   reorderable: boolean;
 };
 
+export type ChatHistoryStatus = "loading" | "failed" | "ready";
+
+export function chatHistoryStatus(
+  groups: readonly WorkspaceSessionGroup[],
+  context: { selectedWorkspaceId: string; workspacesLoading: boolean },
+): ChatHistoryStatus {
+  if (groups.length === 0) return context.workspacesLoading ? "loading" : "ready";
+  const expected = groups.filter(({ workspace }) =>
+    workspace.workspaceType === "local" || workspace.id === context.selectedWorkspaceId);
+  if (expected.some((group) => group.status === "loading")) return "loading";
+  return groups.some((group) => group.status === "error") ? "failed" : "ready";
+}
+
 export type SessionFeedContext = {
   pinnedIds: ReadonlySet<string>;
   attachedSideChatKeys: ReadonlySet<string>;
