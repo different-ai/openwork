@@ -204,7 +204,7 @@ export function ChatGroupsSection({ controls, index, editor, setEditor, renderAc
       return <SidebarGroup key={section.key} className="pb-0 pt-4">
         <SessionDropZone data-chat-section={section.key} className="rounded-md data-session-drop-target:bg-sidebar-accent" accepts={session => !inSection(section, draggedKey(session))} onDropSession={drop}>
           <Collapsible open={open} onOpenChange={next => setClosed(section.key, !next)}>
-            <ActionContextMenu actions={menu(section)} contentClassName="w-56" render={<div className="group/heading flex h-6 items-center pe-2 ps-3" />}>
+            <ActionContextMenu actions={menu(section)} render={<div className="group/heading flex h-6 items-center pe-2 ps-3" />}>
               <CollapsibleTrigger className={cn(SIDEBAR_SECTION_LABEL, "flex h-6 min-w-0 flex-1 items-center gap-1 text-start hover:text-foreground")}>
                 <PublicPart path="sidebar.projects.groups.item" value={{ expanded: open, sourceCount: section.sources.length }}>
                   <span className="min-w-0 truncate" title={section.label}>{section.label}</span>

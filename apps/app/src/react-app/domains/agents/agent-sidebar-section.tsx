@@ -257,7 +257,7 @@ export function AgentSidebarSection() {
                   dragging === row.key && "opacity-40",
                 )}
               >
-                {actions.length > 0 ? <ActionContextMenu actions={actions} render={<div className="contents" />} contentClassName="w-48">{button}</ActionContextMenu> : button}
+                {actions.length > 0 ? <ActionContextMenu actions={actions} render={<div className="contents" />}>{button}</ActionContextMenu> : button}
               </SidebarMenuItem>
             );
           })}
