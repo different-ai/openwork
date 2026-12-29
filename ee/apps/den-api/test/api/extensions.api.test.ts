@@ -266,8 +266,8 @@ function plans(id: string, count: number, version = "1.0.0") {
 
 function atLimit(response: Call) {
   status(response, 409, "per-member behavior limit")
-  assert.equal(field(response.body, "error"), "behavior_plan_limit")
-  assert.match(String(field(response.body, "message")), /32.*per member.*narrow the audience/i)
+  assert.equal(field(response.body, "error"), "custom_model_behavior_limit")
+  assert.match(String(field(response.body, "message")), /32 custom model behaviors per member.*narrow the audience/i)
 }
 
 async function behaviorTeam(name: string) {
@@ -344,7 +344,7 @@ test("ordinary behavior writes serialize two different extensions competing for 
   status(await install(paused, members()), 200, "paused")
   const race = await Promise.all([install(plans("another", 1), everyone), assign(paused, members(member.memberId))])
   assert.deepEqual(race.map(r => r.status).sort(), [200, 409])
-  assert.equal(field(race.find(r => r.status === 409)?.body, "error"), "behavior_plan_limit")
+  assert.equal(field(race.find(r => r.status === 409)?.body, "error"), "custom_model_behavior_limit")
   assert.equal((await grants()).length, 32)
 })
 

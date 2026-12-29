@@ -31,7 +31,7 @@ const pinErrors = {
   502: jsonResponse("The approved service could not be verified or did not return a valid response.", z.object({ error: z.literal("backend_unavailable") })),
 }
 const assignmentConflict = jsonResponse(
-  "Check the current revision and installation limits. For behavior_plan_limit, reduce the number of plans assigned per member.",
+  "Check the current revision and installation limits. For custom_model_behavior_limit, reduce the number of custom model behaviors assigned per member.",
   z.object({ error: z.string(), message: z.string().optional() }),
 )
 
@@ -53,9 +53,9 @@ async function respond<T extends ModuleRouteEnv>(c: Context<T>, operation: (prin
   } catch (error) {
     if (signal.aborted) return c.json({ error: "extension_aborted" }, 504)
     if (error instanceof InstallationError) {
-      if (error.code === "behavior_plan_limit") return c.json({
+      if (error.code === "custom_model_behavior_limit") return c.json({
         error: error.code,
-        message: `This change would exceed the limit of ${MAX_REQUEST_BEHAVIORS} ordinary behavior plans per member. Narrow the audience or remove other plans first.`,
+        message: `This change would exceed the limit of ${MAX_REQUEST_BEHAVIORS} custom model behaviors per member. Narrow the audience or remove other behaviors first.`,
       }, 409)
       return c.json({ error: error.code }, error.status)
     }

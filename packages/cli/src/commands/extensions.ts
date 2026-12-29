@@ -196,7 +196,7 @@ async function put(context: Context, session: Session, target: string, body: unk
       throw new CliError("invalid_model_route", "Check the active model grant, official Responses endpoint and organization-funded credential. Review the connection again with --provider.")
     }
     if (error instanceof ApiError && error.status === 409) {
-      if (error.code === "behavior_plan_limit") throw new CliError(error.code, error.message)
+      if (error.code === "custom_model_behavior_limit") throw new CliError(error.code, error.message)
       throw new CliError("conflict", "The release or audience may have changed. Review the latest selection with --dry-run before retrying.")
     }
     throw error

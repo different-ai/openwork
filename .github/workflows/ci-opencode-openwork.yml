@@ -7,6 +7,7 @@ on:
     branches: [dev]
     paths:
       - "packages/opencode-plugin/**"
+      - "packages/types/src/model-variants.ts"
       - "packages/remote-sessions/**"
       - ".github/workflows/ci-opencode-openwork.yml"
       - ".github/workflows/publish-opencode-plugin.yml"

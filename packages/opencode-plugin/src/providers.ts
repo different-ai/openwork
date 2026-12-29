@@ -1,3 +1,4 @@
+import { catalogReasoning, catalogEffortVariants } from "../../types/src/model-variants.ts"
 import { DenAuthError, DenRequestError, denRequest, isRecord, type DenSession, type Fetch } from "./den.ts"
 import type { ModelCost, ModelInfo, ModelVariant, ProviderInfo } from "./opencode.ts"
 
@@ -191,16 +192,6 @@ function stringList(value: unknown, fallback: readonly string[]): string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string") ? [...value] : [...fallback]
 }
 
-function reasoningEfforts(config: JsonRecord): string[] {
-  const options = Array.isArray(config.reasoning_options) ? config.reasoning_options : []
-  const values = options.flatMap((option) =>
-    isRecord(option) && option.type === "effort" && Array.isArray(option.values)
-      ? option.values.filter((value): value is string => typeof value === "string" && value !== "null")
-      : [],
-  )
-  return [...new Set(values)]
-}
-
 function manualClaude(upstreamModelId: string | null): boolean {
   const id = upstreamModelId ?? ""
   const familyFirst = /(?:claude-)?(opus|sonnet|haiku)-(\d+)(?:[.-](\d+))?/i.exec(id)
@@ -214,16 +205,19 @@ function manualClaude(upstreamModelId: string | null): boolean {
  * Reasoning variants for the effort values the catalog declares, spelled the
  * way OpenCode V2 spells them per protocol (packages/core/src/variant.ts).
  * Gateway model ids are opaque (`gwm_*`), so OpenCode cannot infer these from
- * the id; only the catalog's explicit `reasoning_options` produce variants.
+ * the id; only explicit catalog metadata and configured variants produce choices.
  */
 export function reasoningVariants(pkg: string, config: JsonRecord, upstreamModelId: string | null): ModelVariant[] {
-  if (config.reasoning === false) return []
-  const efforts = reasoningEfforts(config)
+  if (pkg === "@opencode/ai/providers/openai") {
+    return catalogEffortVariants(config, "openai-responses").map(({ id, effort }) => ({
+      id, settings: { reasoningEffort: effort, reasoningSummary: "auto", include: ["reasoning.encrypted_content"] },
+    }))
+  }
+  const { efforts } = catalogReasoning(config)
   if (!efforts.length) return []
   const spell = (settings: (effort: string) => Record<string, unknown>) =>
     efforts.map((effort) => ({ id: effort, settings: settings(effort) }))
   switch (pkg) {
-    case "@opencode/ai/providers/openai":
     case "@opencode/ai/providers/azure/responses":
     case "@opencode/ai/providers/xai":
       return spell((effort) => ({ reasoningEffort: effort, reasoningSummary: "auto", include: ["reasoning.encrypted_content"] }))

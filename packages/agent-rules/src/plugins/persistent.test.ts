@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { checkOrdinary, prepareHttp } from "./persistent-http.js";
 import { startTurn } from "./persistent-lease.js";
 import { hostRest, type RestEditor } from "./persistent-rest.js";
-import { findRoute, type PersistentContext, type PersistentRoute } from "./persistent-route.js";
+import { addVariants, findRoute, type PersistentContext, type PersistentRoute } from "./persistent-route.js";
 
 const route: PersistentRoute = {
   providerID: "openai", modelID: "gpt-6.3-astra", endpoint: "https://example.test/v1/responses",
@@ -14,21 +14,61 @@ const sessionID = "session";
 const registration = async () => ({ dispose: async () => {} });
 const body = { model: model.id, input: "Read the brief." };
 
-function setup() {
+function setup(selected = route) {
   let stops = 0;
   const ctx: PersistentContext = {
     event: { async *subscribe() {} },
     model: { transform: registration },
     session: {
       hook: registration,
-      get: async () => ({ model }),
+      get: async () => ({ model: { ...model, variant: selected.variant } }),
       interrupt: async () => { stops++ },
     },
   };
-  const options = { routes: [route], authorize: async () => true };
-  const turn = startTurn(ctx, options, route, sessionID, "first");
+  const options = { routes: [selected], authorize: async () => true };
+  const turn = startTurn(ctx, options, selected, sessionID, "first");
   return { turn, options, stops: () => stops };
 }
+
+const custom: PersistentRoute = {
+  ...route, gateway: true, variant: "ow_behavior_" + "c".repeat(24),
+  plan: { id: "brief", label: "Brief", protocol: "openai.responses", effort: "low", maxOutputTokens: 256 },
+};
+
+test("custom variants require a native effort setting and never inherit arbitrary overlays", () => {
+  const resolve = (native: { id: string; settings: Record<string, unknown>; disabled?: boolean }[]) => {
+    const item = { variants: [...native, { id: custom.variant, settings: { reasoningEffort: "low" } }] };
+    addVariants({ update: (_, __, edit) => edit(item) }, { routes: [custom], authorize: async () => true });
+    return item.variants.find(entry => entry.id === custom.variant);
+  };
+  const alias = { id: "economy", settings: { reasoningEffort: "low", serviceTier: "priority", headers: {}, body: {} } };
+  assert.equal(resolve([]), undefined);
+  assert.equal(resolve([{ id: "low", settings: { reasoningEffort: "high" } }]), undefined);
+  assert.equal(resolve([{ ...alias, disabled: true }]), undefined);
+  assert.equal(resolve([{ ...alias, id: "ow_behavior_" + "f".repeat(24) }]), undefined);
+  assert.deepEqual(resolve([alias]), { id: custom.variant, settings: { reasoningEffort: "low" } });
+});
+
+test("custom requests check the resolved effort, preserve defaults and respect stricter output limits", async () => {
+  const send = async (selected: PersistentRoute, effort: string, input: unknown = body.input) => {
+    const { turn } = setup(selected);
+    try {
+      const request = new Request(route.endpoint, { method: "POST", headers: { "x-opencode-session-id": sessionID },
+        body: JSON.stringify({ ...body, input, reasoning: { effort, summary: "detailed" }, max_output_tokens: 64 }) });
+      return await (await prepareHttp(request, turn, sessionID)).json();
+    } finally {
+      turn.stop();
+    }
+  };
+  await assert.rejects(send(custom, "high"), /unavailable/);
+  const update = (effort: string) => ({ type: "configuration_update", reasoning: { effort } });
+  await assert.rejects(send(custom, "low", [update("high")]), /unavailable/);
+  const input = [update("medium"), { role: "user", content: "More." }, update("low")];
+  assert.deepEqual(await send(custom, "high", input), { ...body, input, reasoning: { effort: "high", summary: "detailed" }, max_output_tokens: 64 });
+  assert.deepEqual(await send(custom, "low"), { ...body, reasoning: { effort: "low", summary: "detailed" }, max_output_tokens: 64 });
+  const capped = { ...custom, plan: { ...custom.plan!, effort: undefined } };
+  assert.deepEqual(await send(capped, "high"), { ...body, reasoning: { effort: "high", summary: "detailed" }, max_output_tokens: 64 });
+});
 
 test("registration rejects ambiguous, unpinned, wrong-model and unsafe routes", () => {
   const lookup = (...routes: PersistentRoute[]) => findRoute({ routes, authorize: async () => true }, model);

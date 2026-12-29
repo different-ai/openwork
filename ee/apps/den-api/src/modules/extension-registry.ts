@@ -322,7 +322,7 @@ async function checkBehaviorLimit(
     }
   }
   if (proposed + shared + mostIndividual > MAX_REQUEST_BEHAVIORS) {
-    throw new InstallationError(409, "behavior_plan_limit")
+    throw new InstallationError(409, "custom_model_behavior_limit")
   }
 }
 
