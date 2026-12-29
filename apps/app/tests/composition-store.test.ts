@@ -152,3 +152,56 @@ test("unsaved editors and recordings hold independent protection until the last 
   await b.save("", { app: field });
   expect(a.decode(a.read()).app.id).toBe("field");
 });
+
+const key = 'openwork.ui.v1:["org","person","ws"]';
+const target = "composer.button.voice.icon";
+const native = { disabled: [], choose: { [target]: "openwork" } };
+const original = JSON.stringify({
+  selected: "office", revision: "legacy", provider: { source: "voice", release: release.digest },
+  apps: {
+    office: { ...native, version: JSON.stringify(["1", { disabled: [], choose: {} }, [["beta", "old"]]]) },
+    field: { ...native, version: JSON.stringify(["1", { disabled: [], choose: {} }, []]) },
+  },
+});
+
+test("migration is read-only until a fresh locked write and preserves other apps", async () => {
+  const { open, data } = tabs();
+  data.set(key, original);
+  const a = open(), b = open();
+  const raw = a.read();
+  expect(a.decode(raw)).toMatchObject({ edits: native, provider: "voice", revision: "legacy" });
+  const done = a.holdEditing();
+  await expect(b.save(raw, { edits: native })).rejects.toThrow("edits");
+  expect(b.read()).toBe(original);
+  done();
+  await Promise.resolve();
+  await b.save(raw, { provider: null });
+  expect(JSON.parse(b.read()).format).toBe(2);
+  await expect(a.save(raw, { edits: { disabled: [], choose: {} } })).rejects.toThrow("changed");
+  expect(a.decode(a.read())).toMatchObject({ edits: native, provider: null });
+  await a.save(a.read(), { app: field });
+  expect(b.decode(b.read())).toMatchObject({ app: field, edits: native });
+});
+
+test("a scoped record replayed in another workspace, account or organization does not select an app or service", async () => {
+  const { open, storage, locks } = tabs();
+  const store = open();
+  await store.save("", { app: field, provider: "voice" });
+  await store.save(store.read(), { edits: native });
+  for (const other of [
+    open("elsewhere"), open("ws", "other"), compositionStore({ ...release, organizationId: "other" }, "person", "ws", storage, locks),
+  ]) expect(other.decode(store.read())).toMatchObject({ app: office, edits: { disabled: [], choose: {} }, provider: null });
+});
+
+test("invalid and ambiguous legacy identities cannot migrate an owner or erase a sibling app", async () => {
+  for (const version of ["bad", '["1",{},[]]', '["1",{"disabled":[],"choose":{}},[["a","one"],["a","two"]]]']) {
+    const { open, data } = tabs();
+    const invalid = JSON.parse(original);
+    invalid.apps.office.version = version;
+    data.set(key, JSON.stringify(invalid));
+    const store = open();
+    expect(store.decode(store.read()).edits).toEqual({ disabled: [], choose: {} });
+    await store.save(store.read(), { app: field });
+    expect(store.decode(store.read()).edits).toEqual(native);
+  }
+});

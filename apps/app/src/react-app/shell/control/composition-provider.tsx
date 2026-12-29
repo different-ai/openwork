@@ -304,6 +304,6 @@ export function CompositionProvider({ scope, workspace: selectedWorkspace, revie
       </InstalledBehavior.Provider>
     </SourceProblem.Provider>
     {draft && ui && !locked && !applying && <CompositionReview provider={provider ?? null} app={ui.app} current={ui.resolved} draft={draft} installed={installed}
-      project={view => project(view, draft.policies ?? [])} onChange={setPending} onCancel={() => setPending(null)} onApply={() => save({ edits: draft.edits, provider: draft.provider })} />}
+      project={view => project(view, draft.policies ?? [])} onChange={setPending} onCancel={() => setPending(null)} onApply={() => save({ edits: draft.edits, reset: draft.reset, provider: draft.provider })} />}
   </SourceContext.Provider>;
 }

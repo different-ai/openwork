@@ -1,18 +1,5 @@
-import { z } from "zod";
-import { defaultsFor, type ClientApp, type Decisions, type Release } from "@openwork/ui/modules";
-
-const preferences = z.strictObject({
-  selected: z.string(),
-  revision: z.string(),
-  provider: z.strictObject({ source: z.string(), release: z.string() }).nullable(),
-  apps: z.record(z.string(), z.strictObject({
-    version: z.string(), disabled: z.array(z.string()), choose: z.record(z.string(), z.string()),
-  })),
-});
-type Preferences = z.infer<typeof preferences>;
-function appVersion(app: ClientApp) {
-  return JSON.stringify([app.version, defaultsFor(app), app.sources.map(source => [source.id, source.digest])]);
-}
+import type { ClientApp, Decisions, Release } from "@openwork/ui/modules";
+import { appPreferences, readPreferences } from "./composition-preferences";
 
 function browserStorage() {
   try { return window.localStorage; } catch { return null; }
@@ -23,7 +10,7 @@ function browserLocks(): Pick<LockManager, "request"> | null | undefined {
   try { return window.navigator.locks ?? null; } catch { return null; }
 }
 
-type PreferenceEdit = { app?: ClientApp; edits?: Decisions; provider?: string | null };
+type PreferenceEdit = { app?: ClientApp; edits?: Decisions; reset?: boolean; provider?: string | null };
 const busy = "Save or discard file edits, stop recording or finish changing the app in the other window first.";
 
 export function compositionStore(release: Release, scope: string, workspace: string,
@@ -41,12 +28,9 @@ export function compositionStore(release: Release, scope: string, workspace: str
   };
   if (!storage || locks === null) memory = read();
   function decode(raw: string) {
-    let prefs: Preferences;
-    try { prefs = preferences.parse(JSON.parse(raw)); }
-    catch { prefs = { selected: "", revision: "default", provider: null, apps: {} }; }
+    const prefs = readPreferences(raw, key);
     const app = release.apps.find(item => item.id === prefs.selected) ?? release.apps[0];
-    const prior = prefs.apps[app.id];
-    const edits = prior?.version === appVersion(app) ? { disabled: prior.disabled, choose: prior.choose } : defaultsFor(app);
+    const { edits } = appPreferences(app, prefs.apps[app.id]);
     const provider = prefs.provider?.release === release.digest ? prefs.provider.source : null;
     return { app, edits, provider, revision: prefs.revision, prefs };
   }
@@ -60,7 +44,10 @@ export function compositionStore(release: Release, scope: string, workspace: str
       if (!release.apps.includes(edit.app)) throw new Error("This app is no longer installed.");
       prefs.selected = edit.app.id;
     }
-    if (edit.edits) prefs.apps[app.id] = { ...edit.edits, version: appVersion(app) };
+    if (edit.edits) {
+      const prior = edit.reset ? undefined : prefs.apps[app.id];
+      prefs.apps[app.id] = appPreferences(app, prior).save(edit.edits);
+    }
     if (edit.provider !== undefined) prefs.provider = edit.provider ? { source: edit.provider, release: release.digest } : null;
     prefs.revision = crypto.randomUUID();
     const value = JSON.stringify(prefs);
