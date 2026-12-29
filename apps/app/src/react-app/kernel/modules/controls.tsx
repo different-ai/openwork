@@ -184,7 +184,7 @@ function ModuleButton(props: ModuleButtonProps) {
           await send(value);
         } : undefined,
         run: (moduleId, actionId, value) => latest.current.run(moduleId, actionId, value),
-        setLayout: (layout) => latest.current.setLayout(layout, module.id),
+        setLayout: (layout, moduleId) => latest.current.setLayout(layout, moduleId),
         confirm: (message) => new Promise<boolean>((resolve) => {
           if (!current()) { resolve(false); return; }
           const request = { message, resolve };

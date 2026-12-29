@@ -6,7 +6,7 @@ export type ModuleHost = {
   insert?: (text: string) => void;
   send?: (text: string) => Promise<void>;
   run: (moduleId: string, action: string, text?: string) => Promise<string>;
-  setLayout: (layout: "grid" | "list") => void;
+  setLayout: (layout: "grid" | "list", moduleId: string) => void;
   confirm: (message: string) => Promise<boolean>;
   current: () => boolean;
 };
@@ -114,7 +114,7 @@ export async function performAction(module: ModuleView, action: ModuleAction, ho
         requirePermission(module, "artifacts.style");
         if (!installed.layout) throw new Error("This module action does not specify a layout.");
         assertCurrent(host);
-        host.setLayout(installed.layout);
+        host.setLayout(installed.layout, module.id);
         return `Switched artifacts to ${installed.layout} view.`;
       }
     }

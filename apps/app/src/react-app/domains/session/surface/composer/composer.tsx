@@ -1960,7 +1960,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
             </div>
           ) : null}
 
-          <div className={`px-4 pt-3 pb-2${controls.nativeTone ? "" : moduleSlots.toneClass}`}>
+          <div className={`px-4 pt-3 pb-2${props.answeringQuestion || props.questionPlaceholder ? "" : moduleSlots.toneClass}`}>
             {view ? <ComposerView view={view} editorRef={editorRef} text={props.draft} dictation={dictation}
               onChange={handleEditorChange} onSubmit={handleEditorSubmit} disabled={sendPreparing} label={t("composer.run_task")} /> : <>
             <LexicalPromptEditor
@@ -1970,7 +1970,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               pastedText={pastedTextTokens}
               attachments={attachmentTokens}
               submitDisabled={props.disabled}
-              placeholder={props.questionPlaceholder ?? followUpSuggestion ?? (controls.nativePrompt ? undefined : moduleSlots.placeholder) ?? extensionPlaceholder ?? t("composer.placeholder")}
+              placeholder={props.questionPlaceholder ?? followUpSuggestion ?? (!props.answeringQuestion ? moduleSlots.placeholder : undefined) ?? extensionPlaceholder ?? t("composer.placeholder")}
               placeholderShortcut={followUpSuggestion ? "Tab" : undefined}
               onChange={handleEditorChange}
               onInlineMentionChange={inlineSuggestions || computers?.length ? handleInlineMentionChange : undefined}

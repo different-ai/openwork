@@ -268,6 +268,11 @@ test("a member can allow a module and insert a starter without sending the draft
   await step("before: one approved module supplies the composer prompt", async () => {
     await user.navigate(world.home);
     await user.see(action, ready);
+    await user.click("composer");
+    await user.press("Meta+A");
+    await user.press("Backspace");
+    await user.see({ text: "Write meeting notes" }, ready);
+    expect((await probe.composer()).draftText).toBe("");
     expect((await probe.dom('[data-composer-editor][aria-placeholder="Write meeting notes"]')).elements).toHaveLength(1);
     await user.screenshot();
   });
@@ -279,6 +284,7 @@ test("a member can allow a module and insert a starter without sending the draft
     await user.click(approval);
     await user.see(action, ready);
     await user.notSee(approval);
+    await user.see({ text: "Describe your task..." }, ready);
     expect((await probe.dom('[data-composer-editor][aria-placeholder="Describe your task..."]')).elements).toHaveLength(1);
     expect(await agent.run("modules.ui.inspect", { path: "composer" })).toMatchObject({
       registryChoices: expect.arrayContaining([expect.objectContaining({
