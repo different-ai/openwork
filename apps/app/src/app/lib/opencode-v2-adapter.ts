@@ -35,7 +35,7 @@ import { SESSION_LINK_METADATA_KEY, SESSION_PROMPT_SENDER_KEY, readSessionLink, 
 import { isLoopbackOpenworkServerUrl, parseOpenworkWorkspaceIdFromUrl, type OpenworkSessionHistory } from "./openwork-server";
 import { isDesktopRuntime } from "./runtime-env";
 import type { McpStatusMap, OpencodeEvent, PersistentTurn } from "../types";
-import { currentPersistentTurn, persistentCapability, persistentMatches, persistentUnavailable, reservedEffort } from "./model-behavior";
+import { behaviorCapabilities, currentPersistentTurn, isPersistentEffort, persistentCapability, supportsTurn, persistentUnavailable, reservedEffort } from "./model-behavior";
 import { normalizeDirectoryPath } from "../utils";
 import { t } from "../../i18n";
 import { dispatchProviderCatalogChanged } from "./provider-events";
@@ -1337,10 +1337,18 @@ function mapV2Model(value: unknown): Model | null {
   const toolcall = rawCapabilities?.tools === true;
   const released = readNumber(rawTime, "released");
   const available = Array.isArray(value.variants) ? value.variants : [];
-  const persistent = available.filter(variant => reservedEffort(readString(variant, "id")));
+  const counts = new Map<string, number>();
+  let scheduled = 0;
+  for (const entry of available) {
+    const id = readString(entry, "id");
+    if (!id || !reservedEffort(id)) continue;
+    if (isPersistentEffort(id)) scheduled++;
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
   const variants = Object.fromEntries(available.flatMap((variant) => {
     const id = readString(variant, "id");
-    if (reservedEffort(id) && (value.enabled === false || persistent.length !== 1 || rawCapabilities?.tools === false || rawCapabilities?.reasoning === false)) return [];
+    if (id && reservedEffort(id) && (value.enabled === false || counts.get(id) !== 1)) return [];
+    if (isPersistentEffort(id) && (scheduled !== 1 || rawCapabilities?.tools === false || rawCapabilities?.reasoning === false)) return [];
     return id ? [[id, readRecord(variant, "settings") ?? {}]] : [];
   }));
   return {
@@ -3326,7 +3334,9 @@ export function createClientV2(
         if (!catalog.response.ok) return failedResult(catalog);
         const routes = responseItems(catalog.payload).map(mapV2Model)
           .filter(model => model?.providerID === turn.providerID && model.id === turn.modelID);
-        if (routes.length !== 1 || !routes[0] || !persistentMatches(turn, persistentCapability(routes[0])) || !turn.current()) {
+        if (routes.length !== 1 || !routes[0] || !supportsTurn({
+          persistent: persistentCapability(routes[0]), behaviors: behaviorCapabilities(routes[0]),
+        }, turn) || !turn.current()) {
           return unsupportedResult(baseUrl, "model.persistent", persistentUnavailable);
         }
       }

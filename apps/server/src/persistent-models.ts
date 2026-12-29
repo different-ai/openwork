@@ -94,12 +94,23 @@ export async function desktopRoutes(host: PersistentHost, session: CloudProvider
   }
   const catalog = modelBehaviorCatalog.parse(await response.json());
   const { organizationId, memberId, persistent } = catalog;
-  if (!persistent || organizationId !== session.orgId) return [];
-  const { pin, variant, gateways } = persistent;
-  if (variant !== "ow_persist_" + (await sha256([organizationId, memberId, pin].join(":"))).slice(0, 24)) return [];
-  const local = await directRoutes(host, den, catalog, persistent).catch(() => []);
+  if (organizationId !== session.orgId) return [];
+  const ordinary: DesktopRoute[] = [];
+  for (const { pin, variant, plan, gateways } of catalog.behaviors ?? []) {
+    const digest = await sha256([organizationId, memberId, pin, plan.id].join(":"));
+    if (variant !== "ow_behavior_" + digest.slice(0, 24)) return [];
+    for (const { providerID, modelID } of gateways) {
+      ordinary.push({ providerID, modelID, pin, variant, plan, gateway: true,
+        endpoint: origin + "/api/v1/providers/" + providerID + "/responses" });
+    }
+  }
   signal.throwIfAborted();
-  return [...local, ...gateways.map(({ providerID, modelID }) => ({
-    providerID, modelID, pin, variant, gateway: true, endpoint: origin + "/api/v1/providers/" + providerID + "/responses",
+  if (!persistent) return ordinary;
+  const { pin, variant, gateways, scheduled } = persistent;
+  if (variant !== "ow_persist_" + (await sha256([organizationId, memberId, pin].join(":"))).slice(0, 24)) return [];
+  const local = persistent.gatewayOnly ? [] : await directRoutes(host, den, catalog, persistent).catch(() => []);
+  signal.throwIfAborted();
+  return [...ordinary, ...local.map(item => scheduled ? { ...item, scheduled } : item), ...gateways.map(({ providerID, modelID }) => ({
+    providerID, modelID, pin, variant, ...(scheduled && { scheduled }), gateway: true, endpoint: origin + "/api/v1/providers/" + providerID + "/responses",
   }))];
 }

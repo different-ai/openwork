@@ -424,6 +424,7 @@ export type GatewayModelAuthorization = { cloudProviderId: string; credentialSet
 
 export type ModelOption = {
   persistent?: PersistentModel;
+  behaviors?: PersistentModel[];
   providerID: string;
   modelID: string;
   title: string;

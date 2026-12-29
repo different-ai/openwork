@@ -1,5 +1,5 @@
 import { and, asc, count, eq, gt, inArray, isNotNull, isNull, sql } from "@openwork-ee/den-db/drizzle"
-import { persistentApproval } from "@openwork-ee/den-db/persistent-approval"
+import { customerModelRoute, persistentApproval, requestBehaviorApprovals } from "@openwork-ee/den-db/persistent-approval"
 import { lockFeatureForMutation } from "@openwork-ee/den-db/organization-features"
 import { AuthSessionTable, ExtensionInstallationsTable as installs, ExtensionWriteReservationsTable as reservations, MemberTable, OrganizationTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
@@ -65,7 +65,7 @@ async function access(principal: Principal, source = false, write = false) {
 }
 
 function pinFor(organizationId: string, reference: Reference, manifest: ExtensionManifest, client: boolean, source = false) {
-  if (reference.id !== manifest.id || (!client && !manifest.backend && !manifest.variants)) throw new InstallationError(503, "invalid_installation")
+  if (reference.id !== manifest.id || (!client && !manifest.backend && !manifest.variants && !manifest.behaviors)) throw new InstallationError(503, "invalid_installation")
   let actions: string[] = []
   try {
     actions = backendActions(manifest, organizationId)
@@ -109,19 +109,29 @@ export async function modelBehaviors(principal: Principal, signal: AbortSignal) 
   const actor = normalizeActor(principal.actor)
   const { organizationId, userId, memberId } = actor
   const approve = () => persistentApproval(db, env.features, { organizationId, orgMembershipId: memberId, userId })
-  const selected = await approve()
-  if (!selected) return modelBehaviorCatalog.parse(actor)
+  const ordinary = () => requestBehaviorApprovals(db, env.features, { organizationId, orgMembershipId: memberId, userId })
+  const [selected, plans] = await Promise.all([approve(), ordinary()])
+  if (!selected && !plans.length) return modelBehaviorCatalog.parse(actor)
   const { cloudAgentGatewayCatalogModels } = await import("../workbot/gateway-model.js")
   const models = env.gatewayEnabled
     ? await withPrimaryReads(() => cloudAgentGatewayCatalogModels({ organizationId, userId })).catch(() => [])
     : []
   signal.throwIfAborted()
+  const behaviors = plans.map(({ pin, variant, plan }) => ({
+    pin, variant, plan,
+    gateways: models.flatMap(model => model.behaviors?.some(entry => entry.pin === pin && entry.variant === variant)
+      ? [{ providerID: model.gatewayProviderId, modelID: model.id }] : []),
+  })).filter(item => item.gateways.length)
+  const result = { ...actor, ...(behaviors.length && { behaviors }) }
+  await access(principal)
+  if (behaviors.length && JSON.stringify(await ordinary()) !== JSON.stringify(plans)) throw new InstallationError(403, "forbidden")
+  if (!selected) return modelBehaviorCatalog.parse(result)
   const gateways = models.flatMap(model => model.protocol === "openai-responses" &&
     model.persistent?.pin === selected.pin && model.persistent.variant === selected.variant
     ? [{ providerID: model.gatewayProviderId, modelID: model.id }] : [])
-  await access(principal)
   if ((await approve())?.pin !== selected.pin) throw new InstallationError(403, "forbidden")
-  return modelBehaviorCatalog.parse({ ...actor, persistent: { ...selected, gateways } })
+  const { pin, variant, modelRoute, scheduled } = selected
+  return modelBehaviorCatalog.parse({ ...result, persistent: { pin, variant, gateways, ...(scheduled && { scheduled }), ...(modelRoute ? { gatewayOnly: true } : {}) } })
 }
 
 function atPin(actor: Actor, ref: Reference) {
@@ -267,6 +277,25 @@ async function lockAccess(tx: Transaction, principal: Principal) {
   }
 }
 
+async function approveModelRoute(tx: Transaction, principal: Principal, route: NonNullable<ExtensionManifest["modelRoute"]>) {
+  const subject = normalizeActor(principal.actor)
+  const grants = await resolvePermissionsForMember({ ...subject, database: tx })
+  if (!env.gatewayEnabled || !grants.has("gateway_providers.manage")) throw new InstallationError(403, "forbidden")
+  const { supportsGatewayPersistentResponses } = await import("@openwork-ee/gateway-upstreams/upstream")
+  const current = await customerModelRoute(tx, subject.organizationId, route)
+  if (!current || !supportsGatewayPersistentResponses(current, route.endpoint)) {
+    throw new InstallationError(400, "invalid_model_route")
+  }
+}
+
+function expandsAudience(previous: unknown, next: ExtensionAudience) {
+  const before = extensionAudience.parse(previous)
+  if (before.mode === "everyone") return false
+  if (next.mode === "everyone") return true
+  const assigned = new Set(before.members)
+  return next.members.some(id => !assigned.has(id))
+}
+
 async function checkedAudience(tx: Transaction, organizationId: ReturnType<typeof normalizeActor>["organizationId"], audience: ExtensionAudience, previous?: unknown) {
   if (audience.mode === "everyone" || !audience.members.length) return audience
   const ids = audience.members.map(id => normalizeDenTypeId("member", id)).sort()
@@ -292,7 +321,7 @@ export async function changeAudience(principal: Principal, id: string, input: Ex
   return db.transaction(async tx => {
     await lockAccess(tx, principal)
     const [current] = await tx.select({
-      revision: installs.revision, digest: installs.digest, audience: installs.audience, audienceRevision: installs.audienceRevision,
+      revision: installs.revision, digest: installs.digest, manifest: installs.manifest, audience: installs.audience, audienceRevision: installs.audienceRevision,
     }).from(installs).where(key).limit(1).for("update")
     if (!current || current.digest !== input.approvedDigest || current.revision !== input.expectedRevision ||
         current.audienceRevision !== input.expectedAudienceRevision) throw new InstallationError(409, "revision_conflict")
@@ -300,6 +329,10 @@ export async function changeAudience(principal: Principal, id: string, input: Ex
     const { revision, audienceRevision } = current
     if (JSON.stringify(extensionAudience.parse(current.audience)) === JSON.stringify(audience)) {
       return { revision, audienceRevision, unchanged: true }
+    }
+    if (expandsAudience(current.audience, audience)) {
+      const { modelRoute } = extensionManifest.parse(current.manifest)
+      if (modelRoute) await approveModelRoute(tx, principal, modelRoute)
     }
     if (audienceRevision >= 0xffff_ffff) throw new InstallationError(409, "revision_limit")
     signal.throwIfAborted()
@@ -346,6 +379,7 @@ export async function changeInstallation(principal: Principal, input: ExtensionC
       if (!current || current.total >= MAX_EXTENSIONS) throw new InstallationError(409, "extension_limit")
     }
     if (release && previous?.digest === input.approvedDigest) return { revision: previous.revision, unchanged: true }
+    if (release?.modelRoute) await approveModelRoute(tx, principal, release.modelRoute)
     const selected = input.audience ? await checkedAudience(tx, organizationId, input.audience) : undefined
     if (release && !previous?.digest && !selected) throw new InstallationError(400, "audience_required")
     const revision = (previous?.revision ?? 0) + 1

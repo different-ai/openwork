@@ -1,7 +1,11 @@
 import type { RestDecision, RestEditor, WakeSignal } from "./persistent-rest.js";
 import { model } from "./persistent-turn-wire.js";
 
+import { isBehaviorAvailable, modelBehaviorPlan, type ModelBehaviorPlan } from "@openwork/types/model-behavior";
+
 export type PersistentRoute = {
+  plan?: ModelBehaviorPlan;
+  scheduled?: ModelBehaviorPlan;
   providerID: string;
   modelID: string;
   endpoint: string;
@@ -62,12 +66,19 @@ export type PersistentContext = {
 };
 
 export function marked(selection: Model) {
-  return selection.variant?.startsWith("ow_persist_") === true;
+  return /^ow_(?:persist|behavior)_/.test(selection.variant ?? "");
 }
 
 function valid(route: PersistentRoute) {
   const pin = /^([a-z][a-z0-9-]{0,63}):([1-9][0-9]{0,9}):([a-f0-9]{64})$/.exec(route.pin);
-  if (!pin || Number(pin[2]) > 0xffffffff || !/^ow_persist_[a-f0-9]{24}$/.test(route.variant) ||
+  const ordinary = /^ow_behavior_[a-f0-9]{24}$/.test(route.variant);
+  const plan = route.scheduled ?? route.plan;
+  if (ordinary ? (!route.gateway || !route.plan || route.scheduled || plan?.persistent) :
+      (route.plan || (route.scheduled && !route.scheduled.persistent))) return false;
+  if (plan && (!modelBehaviorPlan.safeParse(plan).success ||
+    !isBehaviorAvailable(plan, { route: { protocol: "openai.responses" },
+      model: { capabilities: ordinary ? [] : ["persistent-reasoning"] } }))) return false;
+  if (!pin || Number(pin[2]) > 0xffffffff || (!ordinary && !/^ow_persist_[a-f0-9]{24}$/.test(route.variant)) ||
       !route.providerID || !route.modelID || typeof route.gateway !== "boolean" ||
       (!route.gateway && route.modelID !== model)) return false;
   try {
@@ -84,12 +95,23 @@ export function findRoute(options: PersistentOptions, selection: Model | undefin
   if (!selection || !marked(selection)) return;
   const matches = options.routes.filter(route => selection.providerID === route.providerID &&
     selection.id === route.modelID && selection.variant === route.variant);
-  if (matches.length === 1 && valid(matches[0])) return Object.freeze({ ...matches[0] });
+  if (matches.length !== 1 || !valid(matches[0])) return;
+  const route = { ...matches[0] };
+  if (route.plan) route.plan = Object.freeze({ ...route.plan });
+  if (route.scheduled) {
+    const { persistent } = route.scheduled;
+    if (!persistent) return;
+    route.scheduled = Object.freeze({
+      ...route.scheduled, persistent: Object.freeze({ ...persistent }),
+    });
+  }
+  return Object.freeze(route);
 }
 
 export function sameRoute(a: PersistentRoute, b: PersistentRoute | undefined) {
   return b !== undefined && a.providerID === b.providerID && a.modelID === b.modelID &&
-    a.endpoint === b.endpoint && a.pin === b.pin && a.variant === b.variant && a.gateway === b.gateway && a.binding === b.binding;
+    a.endpoint === b.endpoint && a.pin === b.pin && a.variant === b.variant && a.gateway === b.gateway && a.binding === b.binding &&
+    JSON.stringify(a.plan ?? a.scheduled) === JSON.stringify(b.plan ?? b.scheduled);
 }
 
 export function addVariants(editor: Editor, options: PersistentOptions) {

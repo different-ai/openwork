@@ -19,6 +19,12 @@ const gateway = "ipr_" + "5".repeat(26)
 const modelId = "gwm_" + ["1", "2", "3"].map(n => n.repeat(26)).join("_")
 const model = { id: modelId, name: "Fixture", provider: "openai", protocol: "openai-responses", gatewayProviderId: gateway,
   capabilities: { tools: true, reasoning: true }, variants: [{ id: "high", effort: "high" }] }
+const scheduled = { id: "longWork", label: "Persistent", protocol: "openai.responses",
+  capability: "persistent-reasoning", persistent: { deadline: "24h", clock: true, sleepUntilWake: true },
+  appendInstructions: "Keep a log of sources.", maxOutputTokens: 512 }
+const plan = { id: "economical", label: "Economical", protocol: "openai.responses", effort: "low",
+  maxOutputTokens: 256, appendInstructions: "Check your work." }
+const choice = { pin, variant: "ow_behavior_" + "2".repeat(24), label: plan.label, behaviorId: plan.id }
 const gatewayToken = "ow_gw_cc_fixture"
 const skip = !process.env.WORKERD_BIN || !process.env.NODE_PATH
 
@@ -90,7 +96,7 @@ test("workerd drives one Persistent turn through a native tool, enforces grants 
         switch (req.url) {
           case "/v1/internal/cloud-chats/catalog":
             if (outage) return res.writeHead(503).end()
-            return json({ modelId, models: [enabled ? { ...model, persistent: { pin, variant } } : model] })
+            return json({ modelId, models: [enabled ? { ...model, persistent: { pin, variant, scheduled }, behaviors: [{ ...choice, plan }] } : model] })
           case "/v1/internal/cloud-chats/agent/manifest": return json({ version: "sha256:" + "0".repeat(64), tools: [] })
           case "/v1/internal/cloud-chats/computers": return json({ computers: [] })
           case "/v1/internal/cloud-chats/context": return json({ context: "Sample task." })
@@ -163,6 +169,8 @@ test("workerd drives one Persistent turn through a native tool, enforces grants 
     assert.equal(skills, 1)
     for (const call of calls) {
       assert.equal(call.pin, pin)
+      assert.equal(call.body.max_output_tokens, 512)
+      assert.match(call.body.instructions, /Keep a log of sources\.$/)
       assert.equal(call.body.reasoning.experimental.persistent.deadline, "24h")
       assert.equal(call.body.reasoning.effort, undefined)
       assert.deepEqual(call.body.tools.filter(tool => tool.type === "clock"), [{ type: "clock" }])
@@ -249,8 +257,20 @@ test("workerd drives one Persistent turn through a native tool, enforces grants 
     await request(path + "/prompt", reboot)
     await delay(250)
     assert.equal(calls.length, 10)
+    assert.deepEqual((await variants()).find(entry => entry.id === choice.variant)?.settings?.openworkBehavior, choice)
+    const brief = { ...turn, id: "msg_economical", modelVariant: choice.variant }
+    await request(path + "/prompt", brief)
+    await waitFor(() => idle(brief.id))
+    assert.equal(calls.length, 11)
+    const last = calls.at(-1)
+    assert.equal(last.pin, undefined)
+    assert.equal(last.body.max_output_tokens, 256)
+    assert.equal(last.body.reasoning.effort, "low")
+    assert.match(last.body.instructions, /Check your work\.$/)
+    assert.ok(!last.body.tools.some(tool => tool.name === "openwork_rest" || tool.type === "clock"))
     outage = true
     await host.restart()
     assert.equal(await granted(), undefined)
-    assert.equal(calls.length, 10)
+    assert.equal((await variants()).find(entry => entry.id === choice.variant), undefined)
+    assert.equal(calls.length, 11)
   })

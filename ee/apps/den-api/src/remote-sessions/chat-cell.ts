@@ -247,13 +247,13 @@ const engineModels = z.object({ data: z.array(z.object({
   variants: z.array(z.object({
     id: z.string(),
     disabled: z.boolean().optional(),
-    settings: z.object({ openworkPersistent: z.unknown().optional() }).optional(),
+    settings: z.object({ openworkPersistent: z.unknown().optional(), openworkBehavior: z.object({ pin: z.string(), variant: z.string(), behaviorId: z.string() }).optional() }).optional(),
   })).optional(),
 })) })
 
 export async function supportedPersistentModels(scope: Scope, models: Awaited<ReturnType<LoadCatalog>>["models"], signal?: AbortSignal) {
   const supported = new Set<string>()
-  const candidates = models.filter(model => model.persistent && model.protocol === "openai-responses" && model.provider === "openai"
+  const candidates = models.filter(model => (model.persistent || model.behaviors?.length) && model.protocol === "openai-responses" && model.provider === "openai"
     && model.gatewayProviderId && parseGatewayModelAlias(model.id))
   if (!candidates.length) return supported
   try {
@@ -266,9 +266,16 @@ export async function supportedPersistentModels(scope: Scope, models: Awaited<Re
     if (!bytes) return supported
     const result = engineModels.safeParse(JSON.parse(new TextDecoder().decode(bytes)))
     if (!result.success) return supported
-    for (const { id, persistent } of candidates) {
+    for (const { id, persistent, behaviors } of candidates) {
       const matches = result.data.data.filter(model => model.id === id && model.providerID === "openwork")
-      if (!persistent || matches.length !== 1 || !matches[0]?.enabled) continue
+      if (matches.length !== 1 || !matches[0]?.enabled) continue
+      for (const choice of behaviors ?? []) {
+        const options = matches[0].variants?.filter(item => item.id === choice.variant)
+        const entry = options?.[0]?.settings?.openworkBehavior
+        if (options?.length === 1 && !options[0]?.disabled && entry?.pin === choice.pin &&
+          entry.variant === choice.variant && entry.behaviorId === choice.behaviorId) supported.add(id + ":" + choice.variant)
+      }
+      if (!persistent) continue
       const variants = matches[0].variants?.filter(variant => variant.id === persistent.variant)
       if (variants?.length === 1 && !variants[0]?.disabled && variants[0]?.settings?.openworkPersistent === persistent.pin) {
         supported.add(id)
@@ -336,8 +343,11 @@ export function chatCellDeps(
             const { models } = await loadCatalog({ organizationId: scope.organizationId, userId: scope.userId })
             scope.signal?.throwIfAborted()
             const selected = models.find(entry => entry.id === model.modelId)
-            if (!selected || (model.variant !== undefined && (model.variant !== selected.persistent?.variant
-              || !(await supportedPersistentModels(scope, [selected], scope.signal)).has(selected.id)))) {
+            const variant = model.variant
+            if (!selected || (variant !== undefined && (
+              (variant !== selected.persistent?.variant && !selected.behaviors?.some(choice => choice.variant === variant))
+              || !(await supportedPersistentModels(scope, [selected], scope.signal)).has(
+                variant === selected.persistent?.variant ? selected.id : selected.id + ":" + variant)))) {
               return Response.json(MODEL_NOT_AVAILABLE, { status: 409 })
             }
             modelId = model.modelId

@@ -373,3 +373,41 @@ test("native Effort requires both an active member grant and an exact route, and
   expect(standard).toHaveBeenCalledWith("high");
   expect(change).toHaveBeenCalledTimes(2);
 });
+
+test("the regular Effort menu lists only authorized release labels, alongside the Persistent warning", async () => {
+  const { InstalledBehavior, InstalledBehaviors } = await import("../src/react-app/kernel/modules/installed-behavior");
+  const pin = "team:3:" + "a".repeat(64);
+  const grant = { pin, variant: "ow_persist_" + "e".repeat(24), current: () => true };
+  let active = true;
+  const first = { pin, behaviorId: "quick", variant: "ow_behavior_" + "1".repeat(24), label: "Quick", current: () => active };
+  const second = { pin, behaviorId: "review", variant: "ow_behavior_" + "2".repeat(24), label: "Review", current: () => true };
+  const change = mock(() => {});
+  const menu = (selected = false) => <InstalledBehavior.Provider value={grant}>
+    <InstalledBehaviors.Provider value={[first, second]}>
+      <ModelPickerPanel autoVisible={false} current={gateway} options={[{ ...gateway, persistent: grant,
+        behaviors: [{ ...first, label: "Ignored route label" }, second] }]}
+        behaviorValue={null} onSelect={() => {}} catalogState={{ state: "ready" }}
+        persistent={selected ? { ...first, providerID: gateway.providerID, modelID: gateway.modelID } : undefined}
+        onPersistentChange={change} />
+    </InstalledBehaviors.Provider>
+  </InstalledBehavior.Provider>;
+  const { draw } = await mount(menu());
+  const open = () => act(async () => find('[data-testid="model-effort"]').click());
+  const option = (name: string) => Array.from(document.querySelectorAll("button")).find(el => el.textContent.startsWith(name));
+  await open();
+  expect(option("Ignored route label")).toBeUndefined();
+  expect(option("Persistent")?.textContent).toContain("24 hours");
+  expect(option("Review")?.textContent).toContain("team");
+  expect(option("Quick")?.textContent).not.toContain("24 hours");
+  await act(async () => option("Quick")?.click());
+  expect(change).toHaveBeenCalledWith({ ...first, providerID: gateway.providerID, modelID: gateway.modelID });
+  await draw(menu(true));
+  expect(find('[data-testid="model-effort"]').textContent).toContain("Quick");
+  await open();
+  expect(option("Quick")?.getAttribute("aria-pressed")).toBe("true");
+  active = false;
+  await draw(menu(true));
+  expect(option("Quick")).toBeUndefined();
+  expect(option("Review")).toBeDefined();
+  expect(find('[role="status"]').textContent).toContain("Choose another effort");
+});

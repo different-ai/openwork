@@ -6,7 +6,7 @@ import { ChevronDown } from "lucide-react";
 import { useIsMobile } from "@/hooks/use-mobile";
 import type { ModelOption, ModelRef, PersistentTurn } from "@/app/types";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { currentPersistentTurn, persistentMatches } from "@/app/lib/model-behavior";
+import { currentPersistentTurn, supportsTurn } from "@/app/lib/model-behavior";
 import { ModelPickerPanel } from "@/react-app/domains/models/model-picker-panel";
 import { useModelCatalog, useModelChoice } from "@/react-app/domains/models/use-model-catalog";
 import { useWorkspace } from "@/react-app/shell/workspace-provider";
@@ -65,7 +65,7 @@ function ModelSelectTrigger({ label, ariaLabel = "Change model", fast, disabled 
 }
 
 function persistentLabel(turn: PersistentTurn, selected: ModelOption | undefined) {
-  return currentPersistentTurn(turn, selected) && persistentMatches(turn, selected?.persistent) ? "Persistent" : "Choose effort";
+  return currentPersistentTurn(turn, selected) && supportsTurn(selected, turn) ? turn.label ?? "Persistent" : "Choose effort";
 }
 
 function CloudModelSelect({ open, value, onOpenChange, onChange, disabled, fallbackOptions: options = [], behaviorValue = null, persistent, onPersistentChange,

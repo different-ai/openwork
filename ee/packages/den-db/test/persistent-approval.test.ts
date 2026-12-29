@@ -3,7 +3,7 @@ import { test } from "node:test"
 import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { extensionDigest, sha256, verifyExtensionRelease } from "@openwork/types/extensions"
 import { createDenDb } from "../src/client.ts"
-import { persistentApproval } from "../src/persistent-approval.ts"
+import { persistentApproval, requestBehaviorApprovals } from "../src/persistent-approval.ts"
 
 const actor = {
   organizationId: createDenTypeId("organization"),
@@ -128,4 +128,55 @@ test("a pilot is visible only to assigned members, disjoint assignments coexist"
   assert.equal(await read(), undefined)
   state.rows = [scoped({ mode: "everyone" })]
   assert.equal((await read())?.pin, pin)
+})
+
+test("request behavior pins bind each approved plan to the active member, release, permission and revision", async () => {
+  const { db, state, queries } = fixture()
+  const features = { deployment: "cloud", locks: {} } as const
+  const read = () => requestBehaviorApprovals(db, features, actor)
+  const plans = [
+    { id: "economical", label: "Economical", protocol: "openai.responses", effort: "low", maxOutputTokens: 1400 },
+    { id: "edit", label: "Copy edit", description: "Check grammar", protocol: "openai.responses", appendInstructions: "Check grammar." },
+  ]
+  const approved = await verifyExtensionRelease({
+    id: "review-tools", version: "2.0.0", name: "Review tools", format: 1,
+    permissions: [], requiredPermissions: [], behaviorPermissions: ["models.request.modify"], behaviors: plans,
+  })
+  const hash = await extensionDigest(approved)
+  const version = approved.id + ":2:" + hash
+  const row = [approved.id, 2, hash, approved, audience]
+  state.rows = [row]
+  assert.deepEqual(await read(), [])
+  state.memberFlag = true
+  const grants = await read()
+  assert.equal(grants.length, 2)
+  for (const plan of plans) {
+    const planHash = await sha256([actor.organizationId, actor.orgMembershipId, version, plan.id].join(":"))
+    const grant = grants.find(item => item.behaviorId === plan.id)
+    assert.equal(grant?.variant, "ow_behavior_" + planHash.slice(0, 24))
+    assert.equal(grant?.pin, version)
+    assert.deepEqual(grant?.plan, plan)
+    assert.equal(grant?.label, plan.label)
+    assert.equal(grant?.description, plan.description)
+  }
+  assert.ok(queries.some(q => q.includes("'$.behaviors'") && q.includes("'$.variants'") && q.includes("client")))
+  assert.deepEqual(await requestBehaviorApprovals(db, features, { ...actor, userId: createDenTypeId("user") }), [])
+  state.rows = [[approved.id, 3, hash, approved, audience]]
+  assert.ok((await read()).every(next => !grants.some(prior => prior.variant === next.variant)))
+  for (const changed of [
+    [approved.id, 2, hash, approved, { mode: "members", members: [] }],
+    [approved.id, 2, hash, { ...approved, behaviors: plans.slice(0, 1) }, audience],
+    [approved.id, 2, hash, { ...approved, behaviorPermissions: [] }, audience],
+    [approved.id, 2, digest, manifest, audience],
+    [approved.id, 0, hash, approved, audience],
+  ]) {
+    state.rows = [changed]
+    assert.deepEqual(await read(), [])
+  }
+  state.rows = [row]
+  state.killed = true
+  assert.deepEqual(await read(), [])
+  state.killed = false
+  state.unavailable = true
+  assert.deepEqual(await read(), [])
 })

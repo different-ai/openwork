@@ -3,27 +3,45 @@ import type { ModelBehaviorOption, ModelOption, ModelRef, PersistentTurn, Provid
 import { t } from "../../i18n";
 import { FAST_DEFAULT_VARIANT, FAST_VARIANT_PREFIX, fastVariantId } from "@openwork/types/cloud-model-fast";
 
-export const persistentUnavailable = "Persistent is no longer available for this model. Choose another effort before sending.";
-export const reservedEffort = (value?: string | null) =>
-  value?.startsWith("ow_persist_") === true || value?.startsWith(FAST_VARIANT_PREFIX + "variant/ow_persist_") === true;
+export const persistentUnavailable = "This option is no longer available for this model. Choose another effort before sending.";
+export const isPersistentEffort = (value?: string | null) => value?.startsWith("ow_persist_") === true;
+const reserved = (value: string) => isPersistentEffort(value) || value.startsWith("ow_behavior_");
+export const reservedEffort = (value?: string | null) => {
+  const prefix = FAST_VARIANT_PREFIX + "variant/";
+  return !!value && reserved(value.startsWith(prefix) ? value.slice(prefix.length) : value);
+};
 
 export function persistentCapability(model: ProviderListItem["models"][string]): PersistentModel | undefined {
-  const entries = Object.entries(model.variants ?? {}).filter(([id]) => reservedEffort(id));
+  const entries = Object.entries(model.variants ?? {}).filter(([id]) => isPersistentEffort(id));
   if (entries.length !== 1) return;
   const [variant, settings] = entries[0];
   if (settings.disabled || !("openworkPersistent" in settings)) return;
   return persistentModelSchema.safeParse({ variant, pin: settings.openworkPersistent }).data;
 }
 
+export function behaviorCapabilities(model: ProviderListItem["models"][string]): PersistentModel[] {
+  return Object.entries(model.variants ?? {}).flatMap(([id, settings]) => {
+    if (!id.startsWith("ow_behavior_") || settings.disabled || !("openworkBehavior" in settings)) return [];
+    const choice = persistentModelSchema.safeParse(settings.openworkBehavior).data;
+    return choice?.variant === id && choice.behaviorId ? [choice] : [];
+  });
+}
+
 export function persistentMatches(grant: PersistentModel | undefined, capability: PersistentModel | undefined) {
-  return !!grant && grant.variant === capability?.variant && grant.pin === capability.pin;
+  return !!grant && grant.variant === capability?.variant && grant.pin === capability.pin && grant.behaviorId === capability.behaviorId;
+}
+
+export function supportsTurn(model: Pick<ModelOption, "persistent" | "behaviors"> | undefined, grant: PersistentModel) {
+  if (isPersistentEffort(grant.variant)) return !grant.behaviorId && persistentMatches(grant, model?.persistent);
+  const choices = model?.behaviors?.filter(item => item.variant === grant.variant);
+  return grant.variant.startsWith("ow_behavior_") && !!grant.behaviorId && choices?.length === 1 && persistentMatches(grant, choices[0]);
 }
 
 export function persistentOption(
   model: ModelOption | undefined, grant: (PersistentModel & { current(): boolean }) | undefined,
 ): PersistentTurn | undefined {
-  if (!model || model.disabled || !grant || !persistentMatches(grant, model.persistent) || !grant.current()) return;
-  return { providerID: model.providerID, modelID: model.modelID, pin: grant.pin, variant: grant.variant, current: grant.current };
+  if (!model || model.disabled || !grant || !supportsTurn(model, grant) || !grant.current()) return;
+  return { ...grant, providerID: model.providerID, modelID: model.modelID };
 }
 
 export function currentPersistentTurn(turn: PersistentTurn, model: ModelRef | null | undefined) {
@@ -40,7 +58,7 @@ export function turnEffort(
 
 export function cloudTurnEffort(model: CloudChatTurn["model"], turn: PersistentTurn, options: readonly ModelOption[]) {
   const selected = options.find(item => item.providerID === model?.providerId && item.modelID === model.modelId);
-  if (!model || selected?.disabled || !persistentMatches(turn, selected?.persistent)) throw new Error(persistentUnavailable);
+  if (!model || selected?.disabled || !supportsTurn(selected, turn)) throw new Error(persistentUnavailable);
   const variant = turnEffort({ providerID: model.providerId, modelID: model.modelId }, null, turn);
   if (!variant) throw new Error(persistentUnavailable);
   return { ...model, variant };

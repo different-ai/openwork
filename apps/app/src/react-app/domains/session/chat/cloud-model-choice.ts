@@ -7,9 +7,10 @@ const EMPTY_MODEL_OPTIONS: ModelOption[] = [];
 
 export function cloudModelOptions(catalog?: CloudChatComposer): ModelOption[] {
   if (!catalog) return EMPTY_MODEL_OPTIONS;
-  const models = catalog.models ?? [{ id: catalog.modelId, name: "OpenWork", provider: undefined, protocol: undefined, persistent: undefined }];
-  return models.map(({ id, name, provider, protocol, persistent }) => ({
+  const models = catalog.models ?? [{ id: catalog.modelId, name: "OpenWork", provider: undefined, protocol: undefined, persistent: undefined, behaviors: undefined }];
+  return models.map(({ id, name, provider, protocol, persistent, behaviors }) => ({
     ...(protocol === "openai-responses" && persistent ? { persistent } : {}),
+    ...(protocol === "openai-responses" && behaviors?.length ? { behaviors } : {}),
     providerID: CLOUD_MODEL_PROVIDER,
     modelID: id,
     title: name,

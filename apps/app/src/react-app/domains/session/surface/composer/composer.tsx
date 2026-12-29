@@ -568,7 +568,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
         return;
       }
       if (current.draft.trimStart().startsWith("/")) {
-        toast.error("Persistent applies to chat messages. Remove the command or choose another effort.");
+        toast.error("This option applies to chat messages. Remove the command or choose another effort.");
         return;
       }
       setEffort(undefined);

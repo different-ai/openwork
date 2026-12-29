@@ -1,3 +1,4 @@
+import { modelBehaviorPlan } from "@openwork/types/model-behavior";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { isAbsolute } from "node:path";
@@ -81,7 +82,12 @@ function approvedRoutes(items: unknown, actor: Actor, origin: string): Persisten
     if (!gateway && (/^(?:[il]pr_|openwork(?:$|-))/.test(providerID) || modelID !== "gpt-6.3-astra")) continue;
     if (gateway && (!/^ipr_[a-z0-9]{26}$/.test(providerID) || !/^gwm_[A-Za-z0-9_-]+$/.test(modelID) ||
         endpoint !== origin + "/api/v1/providers/" + providerID + "/responses")) continue;
-    routes.push({ providerID, modelID, endpoint, variant, pin, gateway, binding: binding(actor, key) });
+    const plan = modelBehaviorPlan.safeParse(item.plan).data;
+    const scheduled = modelBehaviorPlan.safeParse(item.scheduled).data;
+    if (item.scheduled !== undefined && !scheduled?.persistent) continue;
+    if (variant.startsWith("ow_behavior_") && (!gateway || !plan || plan.persistent)) continue;
+    routes.push({ providerID, modelID, endpoint, variant, pin, gateway, binding: binding(actor, key),
+      ...(scheduled && { scheduled }), ...(variant.startsWith("ow_behavior_") && plan ? { plan } : {}) });
   }
   return routes.sort((a, b) => a.providerID.localeCompare(b.providerID) || a.modelID.localeCompare(b.modelID));
 }

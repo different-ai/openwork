@@ -142,7 +142,7 @@ export async function createTaskRecovery(
       const metadata = isRecord(item?.metadata) ? item.metadata : undefined;
       const host = isRecord(metadata?.openwork) ? metadata.openwork : undefined;
       return [model?.variant, item?.variant, host?.persistentVariant]
-        .some(value => typeof value === "string" && value.startsWith("ow_persist_"));
+        .some(value => typeof value === "string" && /^ow_(?:persist|behavior)_/.test(value));
     });
     const terminal = persistent || archived || info.outcome === "succeeded" || info.outcome === "failed"
       || Boolean(assistant?.error && !(record.shutdown && aborted));

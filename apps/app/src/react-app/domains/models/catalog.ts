@@ -1,6 +1,6 @@
 import type { CloudImportedProvider } from "@/app/cloud/import-state";
 import type { ModelOption, ModelRef } from "@/app/types";
-import { getModelBehaviorSummary, persistentCapability } from "@/app/lib/model-behavior";
+import { behaviorCapabilities, getModelBehaviorSummary, persistentCapability } from "@/app/lib/model-behavior";
 import type { DesktopAppRestrictionChecker } from "@/app/cloud/desktop-app-restrictions";
 import { freeAutoSwitchedOff } from "@/app/lib/inference-access";
 import { getConnectedProviderItems } from "@/react-app/infra/provider-list-query";
@@ -21,8 +21,9 @@ export function runtimeModelOptions(data: ProviderList, isNewProvider: (provider
     const summary = getModelBehaviorSummary(provider.id, model, null, provider.name);
     const ref = { providerID: provider.id, modelID: id };
     const persistent = liveEngine ? persistentCapability(model) : undefined;
+    const behaviors = liveEngine ? behaviorCapabilities(model) : [];
     return {
-      ...ref, ...(persistent ? { persistent } : {}), title: model.name || id, description: provider.name,
+      ...ref, ...(persistent ? { persistent } : {}), ...(behaviors.length ? { behaviors } : {}), title: model.name || id, description: provider.name,
       behaviorTitle: summary.title, behaviorLabel: summary.label, behaviorDescription: summary.description,
       behaviorValue: summary.value, behaviorOptions: summary.options,
       isFree: isAutoModel(ref) || costsNothing(model),

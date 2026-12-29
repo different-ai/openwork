@@ -1,4 +1,4 @@
-import { lstatSync, writeFileSync } from "node:fs"
+import { lstatSync, readFileSync, writeFileSync } from "node:fs"
 import { basename, dirname } from "node:path"
 import {
   EXTENSION_ABI, extensionManifest, extensionDigest, sha256, verifyExtensionRelease,
@@ -22,6 +22,12 @@ const packaged = import.meta.resolve("#extension-schema") === new URL("./extensi
 const directory = new URL(packaged ? "../module-host/runtime/" : "../../module-host/runtime/", import.meta.url)
 const runtime: Runtime = await import(new URL("release.mjs", directory).href)
 
+export function modelBehaviorTypes() {
+  const file = new URL(packaged ? "./model-behavior-api.ts" : "../../types/src/model-behavior-api.ts", import.meta.url)
+  return 'declare module "@openwork/sdk" {\n' + readFileSync(file, "utf8").trimEnd().split("\n")
+    .map(line => line ? "  " + line : "").join("\n") + "\n}\n"
+}
+
 function invalid(message: string): never {
   throw new CliError("invalid_extension", message)
 }
@@ -36,11 +42,35 @@ function parse(text: string) {
 
 async function build(read: ReturnType<typeof moduleReader>, text: string, typesOnly: boolean) {
   const raw = parse(text)
-  if (!isRecord(raw) || Object.hasOwn(raw, "backend") || Object.hasOwn(raw, "format") || Object.hasOwn(raw, "variants")) {
+  if (!isRecord(raw) || Object.hasOwn(raw, "backend") || Object.hasOwn(raw, "format") || ["variants", "behaviors", "modelRoute", "behaviorPermissions"].some(key => Object.hasOwn(raw, key))) {
     invalid("Use openwork.json for metadata, the client export for variants and backend.json for an optional reviewed binding.")
   }
-  const { client, ...metadata } = raw
+  const { client, server, ...metadata } = raw
   const backend = read("backend.json", true)
+  if (server !== undefined) {
+    if (typeof server !== "string" || !server.endsWith(".ts") || client !== undefined || backend !== undefined || typesOnly) {
+      invalid("Use a standalone TypeScript server entry for model behaviors.")
+    }
+    const source = read(server)
+    try {
+      const { compileModelBehaviors } = await import("./model-behavior.ts")
+      const behaviors = compileModelBehaviors(source, server)
+      const scheduled = behaviors.some(plan => plan.persistent)
+      const result = extensionManifest.safeParse({
+        id: metadata.name, requiredPermissions: [], ...metadata, format: 1, permissions: [],
+        behaviorPermissions: metadata.permissions ?? [], behaviors,
+        ...(scheduled ? { variants: [{
+          id: "persistent", behavior: "openai.responses.persistent", model: "gpt-6.3-astra", deadline: "24h",
+        }] } : {}),
+      })
+      if (!result.success) invalid("Check the extension identity, version and model behavior permissions.")
+      return result.data
+    } catch (error) {
+      if (error instanceof CliError) throw error
+      const reason = error instanceof Error ? error.message.slice(0, 380).replace(/[\p{Cc}\p{Cf}]/gu, " ") : "Check the server entry."
+      invalid("Behavior compilation failed. " + reason)
+    }
+  }
   const result = extensionManifest.safeParse({ ...metadata, format: 1, ...(backend && { backend: parse(backend) }) })
   if (!result.success || backend === "" || (client !== undefined && (typeof client !== "string" || !client))) {
     invalid("Check the id, name, version, client, permissions and requiredPermissions in openwork.json and any backend.json.")

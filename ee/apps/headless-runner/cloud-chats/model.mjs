@@ -1,5 +1,5 @@
 import { callbackHeaders } from "./den-callback.mjs"
-import { createPersistentPolicy, persistentGrant, persistentSignal } from "./persistent.mjs"
+import { behaviorGrants, createPersistentPolicy, persistentGrant, persistentSignal } from "./persistent.mjs"
 
 // The pinned OpenCode SDK maps these packages to its native Chat Completions,
 // Responses, Messages, and Gemini transports, respectively.
@@ -123,10 +123,12 @@ function checkedCatalog(catalog) {
         : {}
       if (flags.reasoning === false && choices?.length) continue
       const persistent = persistentGrant(model)
+      const behaviors = behaviorGrants(model)
       ids.add(id)
       models.push({
         id, name, protocol,
         ...(persistent ? { persistent } : {}),
+        ...(behaviors.length ? { behaviors } : {}),
         ...(provider === undefined ? {} : { provider }),
         ...(gatewayProviderId === undefined ? {} : { gatewayProviderId }),
         ...(typeof supportsThinkingBlockBinding === "boolean" ? { compatibility: { supportsThinkingBlockBinding } } : {}),

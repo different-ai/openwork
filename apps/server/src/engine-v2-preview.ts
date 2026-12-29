@@ -180,6 +180,7 @@ export interface EngineV2Preview {
   reloadConfig(timeoutMs: number): Promise<void>;
   refreshProviders(): Promise<void>;
   refreshGatewayInventory(): void;
+  behaviorChoice?(providerID: string, modelID: string, variant: string): { pin: string; variant: string; behaviorId: string; label: string; description?: string } | undefined;
   persistentPin?(providerID: string, modelID: string, variant: string): string | undefined;
   syncWorkspaceMcp(workspaceId: string, directory: string, options?: { reconnect?: string[]; servers?: string[]; background?: boolean }): Promise<void>;
   settleWorkspaceMcp(workspaceId: string, directory: string, server: string): Promise<void>;
@@ -1697,6 +1698,7 @@ export function createEngineV2Preview(options: {
         && providerSessionIdentity(current) === providerSessionIdentity(session) ? verified : null;
     },
     refreshGatewayInventory: () => { providerSessionBridge?.invalidateInventory(); },
+    behaviorChoice: (provider, model, variant) => providerSessionBridge?.behaviorChoice(provider, model, variant),
     persistentPin: (provider, model, variant) => providerSessionBridge?.persistentPin(provider, model, variant),
     automation, syncWorkspaceMcp, settleWorkspaceMcp, warmWorkspace, settleWorkspaceSkills, stop };
 }

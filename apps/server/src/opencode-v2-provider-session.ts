@@ -201,6 +201,14 @@ export async function createV2ProviderSessionBridge(current: () => CloudProvider
   } });
   return {
     url: `http://127.0.0.1:${server.port}/session`, token,
+    behaviorChoice(providerID: string, modelID: string, variant: string) {
+      const session = current();
+      if (!session || !snapshot || snapshot.expires <= Date.now() || snapshot.identity !== providerSessionIdentity(session)) return;
+      const matches = snapshot.routes.filter(route => route.providerID === providerID && route.modelID === modelID && route.variant === variant);
+      const row = matches[0];
+      if (matches.length !== 1 || !row?.plan) return;
+      return { pin: row.pin, variant, behaviorId: row.plan.id, label: row.plan.label, description: row.plan.description };
+    },
     persistentPin(providerID: string, modelID: string, variant: string) {
       const session = current();
       if (!session || !snapshot || snapshot.expires <= Date.now() || snapshot.identity !== providerSessionIdentity(session)) return;

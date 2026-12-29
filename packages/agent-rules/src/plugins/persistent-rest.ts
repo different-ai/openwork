@@ -1,3 +1,4 @@
+import { behaviorWakeAt } from "@openwork/types/model-behavior";
 import { denied, type ActiveTurn } from "./persistent-lease.js";
 import { record } from "./persistent-turn-wire.js";
 
@@ -49,7 +50,7 @@ export function hostRest(active: Map<string, ActiveTurn>, decide?: RestDecision)
   async function execute(input: unknown, call: Call) {
     const turn = active.get(call.sessionID);
     const seconds = record(input) ? input.seconds : undefined;
-    if (!turn || call.codemode || call.automation || turn.signal.aborted || call.signal.aborted) throw denied();
+    if (!turn || turn.route.plan || call.codemode || call.automation || turn.signal.aborted || call.signal.aborted) throw denied();
     const status = turn.turn.status();
     const wait = waits.get(turn) ?? {};
     if (wait.wake || wait.delivered || (status.state !== "active" && status.state !== "waiting") ||
@@ -57,10 +58,14 @@ export function hostRest(active: Map<string, ActiveTurn>, decide?: RestDecision)
         !status.deadline || Date.now() + seconds * 1000 >= status.deadline) {
       throw new Error("Use one rest at a time and finish before the Persistent deadline.");
     }
+    const now = Date.now();
+    const event = { type: "provider.rest", wakeAt: now + seconds * 1000 };
+    const wakeAt = turn.route.scheduled ? behaviorWakeAt(turn.route.scheduled, event) : event.wakeAt;
+    if (!wakeAt || wakeAt >= status.deadline || wakeAt <= now) throw denied();
     waits.set(turn, wait);
     const signal = AbortSignal.any([call.signal, turn.signal]);
     const result = await new Promise<string | undefined>((resolve, reject) => {
-      const timer = setTimeout(() => settle(), seconds * 1000);
+      const timer = setTimeout(() => settle(), wakeAt - now);
       function abort() {
         clearTimeout(timer);
         wait.wake = undefined;

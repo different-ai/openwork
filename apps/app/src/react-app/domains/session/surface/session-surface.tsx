@@ -1,5 +1,5 @@
 /** @jsxImportSource react */
-import { currentPersistentTurn, persistentUnavailable, reservedEffort } from "@/app/lib/model-behavior";
+import { currentPersistentTurn, persistentUnavailable, isPersistentEffort } from "@/app/lib/model-behavior";
 import { controlSessionModel } from "../control/list-control-sessions";
 import { memoWithLatestHandlers } from "@/react-app/infra/latest-functions";
 import { sessionLayout } from "@openwork/ui/modules";
@@ -1474,7 +1474,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   }, [admissionOutcome, admissionOutcomeUnresolved, autoSending, evalThreadStatus, liveStatus, queuedDrainState.phase.kind, sending]);
   const composerBusy = chatStreaming || status === "submitted";
   const activeVariant = composerBusy && snapshotSession ? controlSessionModel(snapshotSession)?.variant : null;
-  const persistentActive = reservedEffort(activeVariant);
+  const persistentActive = isPersistentEffort(activeVariant);
   const runModeBusy = composerBusy || preparingCloudTools || Boolean(props.activePermission || props.activeQuestion);
   const computerTarget = useSessionComputer({
     client: props.client,
@@ -3329,7 +3329,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     error={error}
     onDismiss={handleDismissError}
     onRetry={retryDirect}
-    retryLabel={directRetry?.kind === "resume" ? "Retry task" : directRetry?.persistent ? "Retry with Persistent" : "Retry sending"}
+    retryLabel={directRetry?.kind === "resume" ? "Retry task" : directRetry?.persistent ? "Retry with " + (directRetry.persistent.label ?? "Persistent") : "Retry sending"}
     onChangeModel={handleModelChange}
     onOpenModelPicker={recoveryWritable ? handleOpenModelPicker : undefined}
     dispatchAction={recoveryWritable ? handleMessageListDispatchAction : undefined}
