@@ -392,6 +392,10 @@ export type UI = {
   }
   automations?: {
     when?: PartCondition
+    chat?: {
+      when?: PartCondition
+      card?: PartChange<Parts["automations.chat.card"], true>
+    }
     detail?: {
       when?: PartCondition
       approval?: {
@@ -3244,6 +3248,7 @@ export const partDefinitions = {
   "automations.detail.history.receipt.error": { fields: [], data: ["reason"], preserve: true },
   "automations.detail.history.receipt.openLocal": { fields: ["label"], data: ["label"], preserve: true },
   "automations.detail.history.receipt.reconnect": { fields: [], data: [], preserve: true },
+  "automations.chat.card": { fields: ["label"], data: ["blocked","label","state"], preserve: true },
   "automations.editor.cancel": { fields: ["label"], data: ["disabled","label"], preserve: true },
   "automations.editor.submit": { fields: [], data: ["disabled"], preserve: true },
   "automations.editor.model": { fields: ["label"], data: ["label","open"], preserve: true },

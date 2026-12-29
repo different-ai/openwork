@@ -7,6 +7,8 @@ type Frequency = "once" | "daily" | "weekly" | "interval" | "calendar"
 
 export type Parts = {
   /** @preserve */
+  "automations.chat.card": { label: string; state: "draft" | "scheduled"; blocked: boolean }
+  /** @preserve */
   "automations.editor.cancel": { label: string; disabled: boolean }
   /** @preserve */
   "automations.editor.submit": { disabled: boolean }

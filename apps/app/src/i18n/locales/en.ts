@@ -3333,6 +3333,7 @@ export default {
   "automation_card.earlier_other": "{count} earlier runs that day",
   "automation_card.scheduled_link": "Scheduled message",
   "automation_card.review_link": "Review schedule",
+  "automation_card.review_and_turn_on": "Review and turn on",
   "automation_card.once": "once",
   "automation_card.not_on_yet": "Not on yet",
   "automation_card.cannot_turn_on": "Can't turn on yet",

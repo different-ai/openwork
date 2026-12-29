@@ -182,7 +182,7 @@ test("a scheduled prompt stays visible when its run is not known or cards are no
 
 test("a nested creation is pinned once after the reply even when the same result was recorded twice", async () => {
   await withTranscript(creationTurn(nestedCreation, recordedCreation), { cards: true }, async (container) => {
-    const links = [...container.querySelectorAll("button")].filter((button) => button.textContent?.trim() === "Scheduled message")
+    const links = [...container.querySelectorAll("button")].filter((button) => button.matches('[data-automation-schedule-card="scheduled"]'))
     expect(links).toHaveLength(1)
     const [link] = links
     expect(container.textContent).toContain(name)

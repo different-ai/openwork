@@ -1468,6 +1468,7 @@ export default {
   "automation_card.earlier_other": "{count} exécutions plus tôt ce jour-là",
   "automation_card.scheduled_link": "Message planifié",
   "automation_card.review_link": "Vérifier la planification",
+  "automation_card.review_and_turn_on": "Vérifier et activer",
   "automation_card.once": "une seule fois",
   "automation_card.not_on_yet": "Pas encore activée",
   "automation_card.cannot_turn_on": "Activation impossible pour l'instant",
