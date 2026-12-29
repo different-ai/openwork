@@ -6,7 +6,7 @@ Enable it for a test member on Windows x64 with hardware virtualization and the 
 
 ## Setup
 
-Settings > Permissions says what this computer still needs. The answer comes from Windows itself: the Windows Hypervisor Platform feature, whether the hypervisor is running, virtualization in firmware, and loading the sandbox runtime. If PowerShell is blocked, OpenWork falls back to checking for `WinHvPlatform.dll`.
+Settings > Permissions says what this computer still needs. The answer comes from Windows itself: the Windows Hypervisor Platform feature, whether the hypervisor is running, virtualization in firmware, and loading the sandbox runtime. The first check after OpenWork starts can take 10 seconds or more, and the answer is then reused. If PowerShell is blocked or takes longer than a minute, OpenWork falls back to checking for `WinHvPlatform.dll`.
 
 | State | What the member sees |
 | --- | --- |

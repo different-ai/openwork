@@ -15,6 +15,7 @@ const FEATURE = "HypervisorPlatform";
 const ENABLED = 1;
 const NEEDS_RESTART = 3010;
 const DECLINED = 1223;
+const PROBE_TIMEOUT_MS = 60_000;
 
 const PROBE = [
   "$ErrorActionPreference = 'Stop'",
@@ -64,7 +65,7 @@ export function createWindowsSandboxSetup({ powershell = runPowerShell, libraryP
   async function probe(): Promise<WindowsSandboxReadiness> {
     const library = await libraryPresent();
     try {
-      const { code, stdout } = await powershell(PROBE, 15_000);
+      const { code, stdout } = await powershell(PROBE, PROBE_TIMEOUT_MS);
       const readiness = code === 0 ? windowsSandboxReadiness(stdout, library) : "unknown";
       if (readiness !== "unknown") {
         known = readiness;
