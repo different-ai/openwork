@@ -64,7 +64,7 @@ export function nativeAccess(directory: string, rootId: string, id: string, gran
       const state = describe();
       if (state.accessVersion !== version) return false;
       if (afterApproval) {
-        if (mode === "ask" || state.accessMode !== "ask") return false;
+        if (mode !== "auto" || duration !== "chat" || state.accessMode !== "ask") return false;
         current().staged = { nonce: afterApproval, until: Date.now() + 60_000, access: { mode, duration, version } };
         return true;
       }

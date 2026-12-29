@@ -285,7 +285,7 @@ test("a local chat runs two approved checks in the native CLI, with independent 
     assert.equal(waiting.metadata?.computer, nativeShellLabel(targets[1]!.label));
     assert.deepEqual(waiting.resources, ["cat marker"]);
     const choice = z.object({ version: z.string(), nonce: z.uuid() }).parse(waiting.metadata?.nativeApproval);
-    assert.ok(auto.set({ mode: "auto", duration: "15m", version: choice.version, afterApproval: choice.nonce }));
+    assert.ok(auto.set({ mode: "auto", duration: "chat", version: choice.version, afterApproval: choice.nonce }));
     assert.equal(auto.describe().accessMode, "ask");
     assert.deepEqual(waiting.save, []);
     await until(() => Promise.resolve(seen.length === 1), "First host never started while the second awaited consent");

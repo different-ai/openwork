@@ -86,16 +86,13 @@ test("a laptop owner runs a native build check on another computer from an exist
     await person.see("Allow once", { timeoutMs: 45_000 });
     const card = (await visible("[data-permission-approval]")).map(item => item.text).join(" ");
     const files = await world.files();
-    const ok = card.includes("Build box") && card.includes("Native shell") && card.includes(command) && files.every(file => file === null);
+    const ok = card.includes("Build box") && card.includes("outside the sandbox") && card.includes(command) && files.every(file => file === null);
     evidence.recordAssertionEvidence("No early write on either machine", `Approval names the computer, native access and exact pipeline: ${ok}. Receipts: ${files.filter(Boolean).length}.`, ok);
     expect(ok).toBe(true);
     await person.screenshot();
   });
   await step("the approved command returns macOS and writes the build computer's own receipt", async () => {
-    await person.click({ testId: "native-future-approvals" });
-    await person.see({ role: "radio", label: "15 minutes" });
-    await person.screenshot();
-    await person.click("Allow once and use Auto");
+    await person.click({ testId: "native-allow-auto" });
     const call = await settle(command);
     const [there, here] = await world.files();
     const ok = call?.status === "completed" && !!call.output?.includes("Darwin") && call.output.includes(world.nonce) && there === world.nonce && here === null;
@@ -165,9 +162,10 @@ test("a laptop owner runs a native build check on another computer from an exist
     await person.type("composer", prompt);
     await person.click("Run task");
     await person.see("Allow once", { timeoutMs: 45_000 });
+    await person.click("Show command");
     const promptText = (await visible("[data-permission-approval]")).map(item => item.text).join(" ");
     const restored = promptText.includes("Build box") && promptText.includes("pwd -P")
-      && promptText.includes("This chat stays on its current computer.");
+      && promptText.includes("Allow and use Auto for this chat");
     expect(restored).toBe(true);
     evidence.recordAssertionEvidence("Approval restored", "Before revocation: pwd completed on Build box. After: pwd -P paused on Build box with Allow once and the chat stays on its current computer.", restored);
     await person.screenshot();

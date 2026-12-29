@@ -35,7 +35,7 @@ export type ComputerRouting = {
 };
 
 function nativeApprovalMetadata(approval: ComputerPermissions) {
-  return approval.approvalNonce ? { nativeApproval: { nonce: approval.approvalNonce, version: approval.accessVersion } } : {};
+  return approval.approvalNonce ? { nativeApproval: { nonce: approval.approvalNonce, version: approval.accessVersion, inspection: approval.nativeInspection } } : {};
 }
 
 const nativeShellOnly = "Use the shell tool for commands and file operations on the selected Native shell computer. Nothing ran.";

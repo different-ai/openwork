@@ -62,13 +62,13 @@ For a host without a member sign-in, run `openwork computers pair` on the truste
 
 ## Command approvals
 
-Start with **Ask**. When a foreground native command pauses, choose **Allow once** or **Deny** without setting anything up. To change how later commands run, open **Future commands** on the approval card, choose a mode and duration, then confirm. The current command still needs your permission. The new setting activates only when that request reaches dispatch, not when you open the card or if you decline it.
+Start with **Ask**. When a foreground native command pauses, choose **Allow once** or **Deny** without setting anything up. Choose **Allow and use Auto for this chat** to approve the displayed command once and let routine checks run on that computer for the rest of the chat. Use **Show command** to inspect a recognized check. Other commands appear in full. The current command still needs your permission. The new setting activates only when that request reaches dispatch, not when you open the card or if you decline it.
 
 The composer shows the current mode for the selected native computer. Click it to change or revoke access between turns. To configure another computer without moving the chat, open the computer menu and choose a host under **Command approvals in this chat**.
 
 | Above the composer | Selected computer’s mode menu |
 | --- | --- |
-| ![Approve the current command once and choose Auto for the next 15 minutes](native-inline.png) | ![Change the approval mode from the composer](native-mode.png) |
+| ![Approve the current command once and choose Auto for the chat](native-inline.png) | ![Change the approval mode from the composer](native-mode.png) |
 
 | Setting | Which commands skip the native prompt? |
 | --- | --- |

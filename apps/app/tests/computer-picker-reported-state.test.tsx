@@ -177,16 +177,20 @@ test("a running one-off command offers future access only for the matching grant
   const { host, render } = createHarness();
   const panel = (version: string) => <PermissionApprovalPanel computerTarget={target} respondPermission={respond}
     permission={{ id: "p", sessionID: "s", permission: "shell", always: [], protocol: "v2", receivedAt: 1, patterns: ["pwd"],
-      metadata: { computer: pc.name, nativeShell: true, command: "pwd", oneOff: true, nativeApproval: { nonce, version } } }} />;
+      metadata: { computer: pc.name, nativeShell: true, command: "pwd", oneOff: true, nativeApproval: { nonce, version, inspection: true } } }} />;
   await render(panel("stale"));
-  expect(host.textContent).not.toContain("Future commands");
+  expect(host.textContent).not.toContain("Allow and use Auto");
   expect(host.textContent).toContain("Allow once");
   await render(panel("fresh"));
-  await click(element('[data-testid="native-future-approvals"]', host));
+  expect(host.textContent).toContain("Allow and use Auto for this chat");
   expect(respond).not.toHaveBeenCalled();
+  expect(host.textContent).toContain("check the current folder on Build box?");
+  expect(host.querySelector("details")?.open).toBe(false);
+  await click(element("summary", host));
+  expect(host.querySelector("details")?.open).toBe(true);
   expect(host.textContent).toContain("pwd");
-  await click([...host.querySelectorAll("button")].find(item => item.textContent === "Allow once and use Auto")!);
-  expect(target.stageAccess).toHaveBeenCalledWith(pc.id, { mode: "auto", duration: "15m", version: "fresh", afterApproval: nonce });
+  await click(element('[data-testid="native-allow-auto"]', host));
+  expect(target.stageAccess).toHaveBeenCalledWith(pc.id, { mode: "auto", duration: "chat", version: "fresh", afterApproval: nonce });
   expect(respond).toHaveBeenCalledWith("p", "once");
   expect(target.select).not.toHaveBeenCalled();
 });

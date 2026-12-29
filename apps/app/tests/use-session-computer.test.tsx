@@ -234,7 +234,7 @@ test("a pending command can stage a choice without unlocking computer changes", 
   const client = fakeClient();
   client.setSessionComputer.mockResolvedValue({ ...selectedState, selectedId: THIS_COMPUTER_ID });
   const view = await mount({ client, workspaceId, sessionId, busy: true });
-  const choice = { mode: "auto", duration: "15m", version: "fresh", afterApproval: "507ed9e6-31d2-475d-b615-468209e91bce" } as const;
+  const choice = { mode: "auto", duration: "chat", version: "fresh", afterApproval: "507ed9e6-31d2-475d-b615-468209e91bce" } as const;
   await view.select(studio.id);
   expect(client.setSessionComputer).not.toHaveBeenCalled();
   await act(async () => { expect(await view.target.stageAccess?.(studio.id, choice)).toBe(true); });

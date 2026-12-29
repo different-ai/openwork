@@ -1,7 +1,6 @@
 import type { NativeAccess, NativeApproval, PickerComputer } from "@openwork/types/computer-picker";
 import { Check, ChevronDown, Clock3, Monitor, ShieldCheck, ShieldQuestion, ShieldAlert, Zap, LockOpen, MessageSquare } from "lucide-react";
 import { useRef, useState } from "react";
-import { ComposerApprovalActions } from "@/react-app/design-system/composer-approval-panel";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -24,8 +23,8 @@ type AccessProps = {
   onAccess(id: string, access: NativeAccess): void;
 };
 
-function AccessOptions({ computer, unavailable, locked, onClose, onAccess, pendingCommand }: AccessProps & { pendingCommand?: boolean }) {
-  const [mode, setMode] = useState<NativeApproval>(pendingCommand ? "auto" : computer.accessMode ?? "ask");
+function AccessOptions({ computer, unavailable, locked, onClose, onAccess }: AccessProps) {
+  const [mode, setMode] = useState<NativeApproval>(computer.accessMode ?? "ask");
   const [duration, setDuration] = useState<NativeAccess["duration"]>(computer.accessPersistent ? "persistent" : "15m");
   const elevated = computer.accessMode && computer.accessMode !== "ask";
   function apply(next: NativeApproval) {
@@ -33,18 +32,8 @@ function AccessOptions({ computer, unavailable, locked, onClose, onAccess, pendi
     onAccess(computer.id, { mode: next, duration, version: computer.accessVersion });
     onClose();
   }
-  const action = pendingCommand ? mode === "full" ? "composer.native_once_full" : mode === "auto" ? "composer.native_once_auto" : "session.allow_once"
-    : mode === "full" ? "composer.native_grant" : "composer.native_save";
   return <>
-    {pendingCommand ? <div className="mx-4 mt-3">
-      <RadioGroup className="grid-cols-3 gap-1 rounded-xl bg-muted p-1" aria-label={t("composer.native_approvals")} value={mode} onValueChange={value => { if (modes.includes(value)) setMode(value); }}>
-        {modes.map(id => <label key={id} className={cn("relative flex min-h-7 cursor-pointer items-center justify-center rounded-lg px-1 text-xs text-muted-foreground has-focus-visible:ring-2 has-focus-visible:ring-ring",
-          id === mode && "bg-background font-medium text-foreground shadow-sm")}>
-          <RadioGroupItem value={id} className="absolute inset-0 size-full rounded-lg opacity-0 after:inset-0" />{approvalName(id)}
-        </label>)}
-      </RadioGroup>
-      <p className="mt-2 text-xs text-muted-foreground">{t(details[mode])}</p>
-    </div> : <RadioGroup className="gap-0.5 px-2" aria-label={t("composer.native_approvals")} value={mode} onValueChange={value => { if (modes.includes(value)) setMode(value); }}>
+    <RadioGroup className="gap-0.5 px-2" aria-label={t("composer.native_approvals")} value={mode} onValueChange={value => { if (modes.includes(value)) setMode(value); }}>
       {modes.map(id => {
         const Icon = rowIcons[id];
         return <label key={id} className={cn("relative flex cursor-pointer items-start gap-2.5 rounded-xl px-3 py-2.5 text-sm transition-colors hover:bg-muted/65 has-focus-visible:ring-2 has-focus-visible:ring-inset has-focus-visible:ring-ring has-disabled:cursor-not-allowed has-disabled:opacity-50",
@@ -56,7 +45,7 @@ function AccessOptions({ computer, unavailable, locked, onClose, onAccess, pendi
           <RadioGroupItem value={id} className="absolute inset-0 size-full rounded-xl opacity-0 after:inset-0" disabled={locked && id !== "ask"} />
         </label>;
       })}
-    </RadioGroup>}
+    </RadioGroup>
     {mode !== "ask" ? <div className="mx-4 mt-2 border-t border-border pt-3">
       <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-muted-foreground"><Clock3 size={13} aria-hidden="true" />{t("composer.native_duration")}</div>
       <RadioGroup className="flex flex-wrap gap-1 rounded-xl bg-muted/75 p-1" aria-label={t("composer.native_duration")} value={duration}
@@ -73,7 +62,7 @@ function AccessOptions({ computer, unavailable, locked, onClose, onAccess, pendi
     <div className="flex flex-wrap items-center justify-end gap-1.5 p-3">
       {elevated ? <Button type="button" className="me-auto text-muted-foreground" size="sm" variant="ghost" disabled={unavailable} onClick={() => apply("ask")}>{t("composer.native_revoke")}</Button> : null}
       <Button type="button" variant="ghost" size="sm" onClick={onClose}>{t("common.cancel")}</Button>
-      {mode !== "ask" || pendingCommand ? <Button type="button" size="sm" disabled={locked || unavailable} onClick={() => apply(mode)}>{t(action)}</Button> : null}
+      {mode !== "ask" ? <Button type="button" size="sm" disabled={locked || unavailable} onClick={() => apply(mode)}>{t(mode === "full" ? "composer.native_grant" : "composer.native_save")}</Button> : null}
     </div>
   </>;
 }
@@ -132,24 +121,23 @@ export function NativeCommandDecision({ target, request, disabled, respond }: {
   target?: ApprovalTarget; request?: { version: string; nonce: string }; disabled?: boolean;
   respond(decision: "once" | "reject"): void;
 }) {
-  const [expanded, setExpanded] = useState(false);
   const computer = request && target?.stageAccess && (!target.lockedReason || target.lockedCode === "busy")
     ? target.computers.find(c => c.native && c.selectable && !c.requiresReselection && c.accessVersion === request.version && c.accessMode === "ask") : undefined;
-  if (expanded && computer && request && target?.stageAccess) {
-    const stage = target.stageAccess;
-    return <div className="-mx-4 -mb-3 border-t border-border">
-      <div className="mx-4 mt-3 text-xs font-medium">{t("composer.native_next")}</div>
-      <AccessOptions computer={computer} name={computer.name} pendingCommand locked={!!disabled} unavailable={false}
-        onClose={() => setExpanded(false)} onAccess={async (id, access) => {
-          if (access.mode === "ask" || await stage(id, { ...access, afterApproval: request.nonce })) respond("once");
-        }} />
-    </div>;
+  const accepting = useRef(false);
+  async function allowWithAuto() {
+    if (!computer || !request || !target?.stageAccess || disabled || accepting.current) return;
+    accepting.current = true;
+    try {
+      const staged = await target.stageAccess(computer.id, {
+        mode: "auto", duration: "chat", version: request.version, afterApproval: request.nonce,
+      });
+      if (staged) respond("once");
+    } finally { accepting.current = false; }
   }
   return <div className="flex flex-wrap items-center justify-end gap-2">
-    {computer ? <Button type="button" size="sm" variant="ghost" className="me-auto gap-1 px-2 text-xs text-muted-foreground" disabled={disabled}
-      data-testid="native-future-approvals" onClick={() => { target?.refresh(); setExpanded(true); }}>
-      <ShieldQuestion className="size-3.5" aria-hidden="true" />{t("composer.native_future")}<ChevronDown className="size-3" aria-hidden="true" />
-    </Button> : null}
-    <ComposerApprovalActions disabled={disabled} onDeny={() => respond("reject")} onAllowOnce={() => respond("once")} />
+    <Button type="button" variant="ghost" size="sm" className="me-auto text-muted-foreground" disabled={disabled} onClick={() => respond("reject")}>{t("session.deny")}</Button>
+    {computer ? <Button type="button" size="sm" variant="outline" disabled={disabled}
+      title={t("composer.native_auto_hint")} data-testid="native-allow-auto" onClick={allowWithAuto}>{t("composer.native_once_auto")}</Button> : null}
+    <Button type="button" size="sm" disabled={disabled} onClick={() => respond("once")}>{t("session.allow_once")}</Button>
   </div>;
 }

@@ -21,6 +21,7 @@ import {
 } from "./native-chat.js";
 import { computerPermissionRequests, nativeChatSandboxConflict, nativeShellPermissionRequest, type ComputerPermissions } from "./permissions.js";
 import { routedComputerTool } from "./tool-names.js";
+import { nativeDecision } from "./native-policy.js";
 import { nativeAccess } from "./native-access.js";
 import { nativeJobs } from "./native-jobs.js";
 
@@ -403,7 +404,10 @@ export function createComputerService(config: ServerConfig, den: ComputerDen, ex
         if (job?.file) approval.fileCommand = call.command;
         const extended = requiresFullAccessForAuto(job);
         approval.autoRevision = access.auto(binding.platform, call, extended);
-        if (!extended && !approval.autoRevision && access.describe().accessMode === "ask") approval.approvalNonce = randomUUID();
+        if (!extended && !approval.autoRevision && access.describe().accessMode === "ask") {
+          approval.approvalNonce = randomUUID();
+          if (nativeDecision("auto", binding.platform, call) === "allow") approval.nativeInspection = true;
+        }
       }
       return approval;
     },

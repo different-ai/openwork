@@ -214,7 +214,7 @@ test("inline access is scoped to the current host grant and never changes the se
   let required = true;
   const { picker, selectById } = fixture({ nativeTargets: async () => [{ ...nativeTarget, grantId }], sandboxRequired: async () => required });
   const access = nativeAccess(directory, root, nativeId, grantId);
-  const choice = { mode: "auto", duration: "15m", version: access.describe().accessVersion, afterApproval: "66f95660-e6ce-473b-b9a9-5a20a54747d6" } as const;
+  const choice = { mode: "auto", duration: "chat", version: access.describe().accessVersion, afterApproval: "66f95660-e6ce-473b-b9a9-5a20a54747d6" } as const;
   const stage = () => picker.select(directory, root, nativeId, choice);
   expect((await stage()).selected).toBe(false);
   required = false;

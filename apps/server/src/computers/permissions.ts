@@ -8,7 +8,7 @@ const requestSchema = z.object({ action: z.string(), resources: z.array(z.string
 type PermissionRequest = z.infer<typeof requestSchema>;
 export const computerPermissionsSchema = z.object({
   bindingId: z.string(), label: z.string(), native: z.literal(true).optional(),
-  approvalNonce: z.uuid().optional(), autoRevision: z.uuid().optional(), accessVersion: z.string().optional(),
+  nativeInspection: z.literal(true).optional(), approvalNonce: z.uuid().optional(), autoRevision: z.uuid().optional(), accessVersion: z.string().optional(),
   fileCommand: z.string().optional(),
   requests: z.array(requestSchema).min(1),
 });

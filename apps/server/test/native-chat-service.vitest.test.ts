@@ -216,7 +216,7 @@ test("an in-flight choice activates only on its own approved command, never on a
   const access = nativeAccess(directory, sessionId, nativeId, target.grantId);
   f.assert.mockImplementationOnce(async ({ metadata }) => {
     const pending = metadata.nativeApproval as { nonce: string; version: string };
-    expect(access.set({ mode: "full", duration: "15m", version: pending.version, afterApproval: pending.nonce })).toBe(true);
+    expect(access.set({ mode: "auto", duration: "chat", version: pending.version, afterApproval: pending.nonce })).toBe(true);
     expect(access.describe().accessMode).toBe("ask");
     throw new Error("Denied");
   });
@@ -225,6 +225,9 @@ test("an in-flight choice activates only on its own approved command, never on a
   await f.routeShell({ command: "pwd" });
   expect(access.describe().accessMode).toBe("ask");
   expect(f.assert.mock.calls[1]?.[0].metadata.openworkConfirmRemoteCommand).toBe(true);
+  expect(f.assert.mock.calls[1]?.[0].metadata.nativeApproval).toMatchObject({ inspection: true });
+  await f.routeShell({ command: 'echo "$(touch marker)"' });
+  expect(f.assert.mock.calls[2]?.[0].metadata.nativeApproval).not.toMatchObject({ inspection: true });
 });
 
 test.each(["expire", "revoke"])("a staged choice cannot survive %s", async change => {
@@ -234,7 +237,7 @@ test.each(["expire", "revoke"])("a staged choice cannot survive %s", async chang
   const ticket = await f.service.routePermissions(directory, sessionId, "run_on", job);
   if (!ticket?.approvalNonce || !ticket.accessVersion) throw new Error("No scoped approval");
   const version = ticket.accessVersion;
-  expect(access.set({ mode: "full", duration: "hour", version, afterApproval: ticket.approvalNonce })).toBe(true);
+  expect(access.set({ mode: "auto", duration: "chat", version, afterApproval: ticket.approvalNonce })).toBe(true);
   const clock = vi.spyOn(Date, "now");
   try {
     if (change === "expire") clock.mockReturnValue(Date.now() + 61_000);
