@@ -72,9 +72,10 @@ function model(mode) {
     const route = ctx.atomic(tx => reserve(tx, mode, operation, source))
     const payload = route.access === "redacted" ? { text: redact(source.text) } : source
     const reply = parse(receipt, await ctx.invoke(route.name, { operation, mode, payload, ceiling: route.cents, access: route.access }))
+    check(mode === "embed" ? Array.isArray(reply.result) : typeof reply.result === "string", "invalid_receipt")
     ctx.atomic(tx => settle(tx, operation, reply))
     return { result: reply.result, operation, provider: route.name, cents: reply.cents }
-  }, { only: ctx => {
+  }, { contextOnly: true, only: ctx => {
     const prior = ctx.get("charges", fingerprint([ctx.identity, ctx.action, ctx.request]))
     if (prior) check(allowed(parse(rules, ctx.rules.gateway), mode).some(route => fingerprint(route) === fingerprint(prior.value.route)),
       "route_revoked", "The provider is no longer permitted.")

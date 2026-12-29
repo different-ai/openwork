@@ -33,7 +33,8 @@ export function createHost({ filename = ":memory:", clock = Date.now, providerTi
     const { allowed, identity, expires } = access.resolve(secret)
     return { identity, expires, operations: allowed.flatMap(action => {
       const op = registry.get(action)
-      return op && (!external || op.visibility === "external") ? [structuredClone(op.description)] : []
+      return op && (!external || op.visibility === "external") && (!op.discover || op.discover(identity, allowed))
+        ? [structuredClone(op.description)] : []
     }) }
   }
 
@@ -49,13 +50,15 @@ export function createHost({ filename = ":memory:", clock = Date.now, providerTi
       throw error
     }
     try {
-      generation = access.resolve(secret, action, raw, request, actor => { identity = actor }).generation
+      const grant = access.resolve(secret, action, raw, request, actor => { identity = actor })
+      generation = grant.generation
       check(op && (!external || op.visibility === "external"), "unavailable", "This operation is unavailable.", 404)
+      if (op.discover) check(op.discover(identity, grant.allowed), "access_denied")
       input = parse(op.input, raw)
     } catch (error) { report(error) }
     const { org, actor, app } = identity
     const key = [org, actor, app, action, request]
-    const hash = generation + ":" + fingerprint(input)
+    const hash = generation + ":" + fingerprint(op.revision ? ["functions:1", op.revision, input] : input)
     const pinnedRules = new Map()
     function checkReceipt(record) {
       check(record.input.includes(":"), "reconciliation_required", "This request predates authority tracking. Check the original outcome.", 409)
@@ -71,10 +74,13 @@ export function createHost({ filename = ":memory:", clock = Date.now, providerTi
       for (const [key, rule] of pinnedRules) check(policies.get(key) === rule, "policy_denied")
       return grant
     }
-    function authorize() {
+    const primary = { action, request, input, op }
+    const calls = []
+    const context = (writable, fn, target = primary) => {
       const { settings, allowed, now, expires } = verify()
       lease?.checkLease()
       check(!signal?.aborted, "cancelled")
+      const { op, action, input, request } = target
       const enforce = new Set([...(settings.required[action] ?? []), ...(op.policy ? [op.policy] : [])])
       for (const policy of enforce) {
         const rule = policies.get(policy)
@@ -82,30 +88,39 @@ export function createHost({ filename = ":memory:", clock = Date.now, providerTi
           "policy_denied", "A required organization rule denied this operation.")
         pinnedRules.set(policy, rule)
       }
-      return { settings, allowed, now, expires }
-    }
-    const context = (writable, fn) => {
-      const grant = authorize()
-      const { settings, allowed, now } = grant
       let live = true
       const state = resources(db, op.owner, identity, writable, now, () => open && live)
       const ctx = Object.freeze({ ...state, identity, now, request, action, rules: settings.rules,
         can: scope => allowed.includes(scope) && registry.has(scope) })
       try {
-        if (op.authorize) check(op.authorize({ ...ctx, put: undefined }, input) === true, "access_denied")
-        return fn(ctx, grant)
+        if (op.authorize) check(op.authorize({ ...ctx, put: undefined }, op.contextOnly ? undefined : input) === true, "access_denied")
+        return fn(ctx, { settings, allowed, now, expires })
       } finally { live = false }
+    }
+    function recheck(dependencies) {
+      for (const entry of dependencies) {
+        const child = registry.get(entry.action)
+        check(child && op.dependencies.includes(entry.action), "unavailable")
+        const grant = access.resolve(secret, entry.action, entry.input, entry.request)
+        check(!child.discover || child.discover(identity, grant.allowed), "access_denied")
+        const needsInput = (child.authorize && !child.contextOnly) || child.policy || grant.settings.required[entry.action]?.length
+        if (needsInput) check(Object.hasOwn(entry, "input"), "policy_denied")
+        context(false, () => {}, { ...entry, op: child })
+      }
     }
     const replay = () => {
       if (!op.cache) return
       const record = db.prepare("SELECT * FROM results WHERE org=? AND actor=? AND app=? AND operation=? AND request=?").get(...key)
       if (!record) return
       checkReceipt(record)
-      return { value: JSON.parse(record.output) }
+      const saved = JSON.parse(record.output)
+      if (!op.revision) return { value: saved }
+      recheck(saved.calls)
+      return { value: saved.value }
     }
     const commit = (value, now) => {
       check(value !== undefined && !(value instanceof Promise), "invalid_result", "The operation did not return a result.", 500)
-      if (op.cache) db.prepare("INSERT INTO results VALUES(?,?,?,?,?,?,?)").run(...key, hash, json(value))
+      if (op.cache) db.prepare("INSERT INTO results VALUES(?,?,?,?,?,?,?)").run(...key, hash, json(op.revision ? { value, calls } : value))
       audit(identity, action, request, "succeeded", now)
       return value
     }
@@ -143,6 +158,8 @@ export function createHost({ filename = ":memory:", clock = Date.now, providerTi
       }
       lease = start
       const checkGrant = () => context(false, ctx => ctx.now)
+      const finalizers = []
+      let pending = 0
       const providerContext = Object.freeze({
         identity, action, request, signal: lease.signal, deadline: lease.deadline,
         invoke: (binding, payload) => lease.invoke(binding, payload, checkGrant),
@@ -151,21 +168,41 @@ export function createHost({ filename = ":memory:", clock = Date.now, providerTi
           return transact(() => context(true, ctx => fn(ctx)))
         },
         check: checkGrant,
-        async call(dependency, input) {
+        beforeCommit(fn) {
+          checkGrant()
+          check(typeof fn === "function", "invalid_finalizer")
+          finalizers.push(fn)
+        },
+        async call(dependency, input, step) {
           checkGrant()
           check(op.dependencies?.includes(dependency), "undeclared_dependency")
           check(parents.length < 8 && dependency !== action && !parents.includes(dependency), "cyclic_call")
-          const value = await invoke(secret, dependency, input, fingerprint([action, request, dependency]), false,
-            { signal: lease.signal }, [...parents, action])
-          checkGrant()
-          return value
+          const key = [action, request, dependency]
+          if (step !== undefined) key.push(parse(id, step))
+          pending++
+          try {
+            const child = registry.get(dependency)
+            const requestId = fingerprint(key)
+            const value = await invoke(secret, dependency, input, requestId, false,
+              { signal: lease.signal }, [...parents, action])
+            checkGrant()
+            if (op.revision) {
+              check(registry.get(dependency) === child, "uninstalled")
+              const needsInput = (child.authorize && !child.contextOnly) || child.policy || verify().settings.required[dependency]?.length
+              calls.push({ action: dependency, request: requestId, ...(needsInput && { input: parse(child.input, input) }) })
+            }
+            return value
+          } finally { pending-- }
         },
       })
       return await lease.run(async () => {
         checkGrant()
         const result = await op.handler(providerContext, input)
         checkGrant()
+        check(!pending, "pending_call", "Await all dependent calls before returning.", 409)
         return transact(() => context(true, ctx => {
+          recheck(calls)
+          for (const fn of finalizers) check(fn(ctx) === undefined, "invalid_finalizer")
           lease.confirm(ctx.now)
           return commit(result, ctx.now)
         }))

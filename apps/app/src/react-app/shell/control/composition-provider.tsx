@@ -83,21 +83,6 @@ export function CompositionProvider({ scope, workspace, reviewing, children }: {
   const preference = useMemo(() => store?.decode(raw), [store, raw]);
   const app = preference?.app;
   const activate = enabled ? imported.data?.activate : null;
-  const selected = useQuery({
-    queryKey: ["reviewed-ui-app", digest, scope, workspace, app?.id, app?.version],
-    enabled: !!activate && !!app, retry: false, staleTime: Infinity,
-    queryFn: async () => {
-      if (!activate || !app || !allowed(scope)) throw new Error("Select a reviewed app.");
-      const loaded = await activate(app.id);
-      const entry = loaded.apps.find(item => item.id === app.id && item.version === app.version);
-      if (!entry || !allowed(scope) || loaded.organizationId !== org) throw new Error("The selected app changed.");
-      return entry;
-    },
-  });
-  const saved = useMemo(() => {
-    if (!preference || !activate) return preference;
-    return selected.data ? { ...preference, app: selected.data } : undefined;
-  }, [preference, activate, selected.data]);
   const voice = useMemo(() => recordingStore(store), [store, app]);
   const recording = useSyncExternalStore(voice.subscribe, voice.read, () => false);
   const visit = useMemo(() => crypto.randomUUID(), [voice]);
@@ -129,6 +114,26 @@ export function CompositionProvider({ scope, workspace, reviewing, children }: {
   }, [current, release, refreshCatalog]);
   const services = useMemo(() => digest && store ? bindServices(digest, current, voice.signal, refreshScopedServices) : null,
     [store, current, voice, refreshScopedServices]);
+  const selected = useQuery({
+    queryKey: ["reviewed-ui-app", digest, scope, workspace, app?.id, app?.version, activate?.rpc ? visit : null],
+    enabled: !!activate && !!app, retry: false, staleTime: Infinity, gcTime: activate?.rpc ? 0 : undefined,
+    queryFn: async () => {
+      if (!activate || !app || !allowed(scope)) throw new Error("Select a reviewed app.");
+      const loaded = await activate(app.id, activate.rpc ? async (source, operation, input, signal, requestId) => {
+        if (!services || !app.sources.some(item => item.id === source && item.permissions.includes(operation))) {
+          throw new Error("This server function is unavailable for the selected app.");
+        }
+        return services.call(source, operation, input, signal, requestId);
+      } : undefined);
+      const entry = loaded.apps.find(item => item.id === app.id && item.version === app.version);
+      if (!entry || !current() || !allowed(scope) || loaded.organizationId !== org) throw new Error("The selected app changed.");
+      return entry;
+    },
+  });
+  const saved = useMemo(() => {
+    if (!preference || !activate) return preference;
+    return selected.data ? { ...preference, app: selected.data } : undefined;
+  }, [preference, activate, selected.data]);
   const resolved = useMemo(() => saved && workspace ? compose(saved.app, {
     workspaceId: workspace, app: identityOf(saved.app), recording, services: available, activePage, newSessionLabel: t("session.new_task"),
   }, saved.edits) : null, [saved, recording, workspace, available, activePage]);

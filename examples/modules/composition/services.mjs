@@ -1,6 +1,6 @@
 import { createHost, check, listen, z } from "../../../packages/module-host/index.mjs"
 import { readRelease } from "../../../packages/module-host/source/release.mjs"
-import { installService } from "../../../packages/module-host/source/server.mjs"
+import { installService, installFunctions } from "../../../packages/module-host/source/server.mjs"
 import { gateway } from "../workbench/gateway.mjs"
 import { daybook, localSpeech } from "../workbench/sound/notes.mjs"
 import { installBoard } from "./adapters/board.mjs"
@@ -16,7 +16,7 @@ const contracts = {
   },
 }
 
-export async function startServices({ directory, digest, filename, speech, fixture, denVoice, board, limit = 60, actor = "seller", scope = "local" }) {
+export async function startServices({ directory, digest, filename, speech, fixture, denVoice, board, inference, limit = 60, actor = "seller", scope = "local" }) {
   const { review } = readRelease(directory, digest)
   const org = review.organizationId
   check(scope === "local" ? org === "local" : org === scope.organizationId && actor === scope.userId, "wrong_organization")
@@ -30,24 +30,40 @@ export async function startServices({ directory, digest, filename, speech, fixtu
     host.register(daybook)
     host.register(sales)
     const services = Object.fromEntries(review.clients.map(source => [source.id, source.permissions]))
-    const provider = review.services.find(item => item.id === "dictation")
+    const provider = review.services.find(item => item.id === "dictation" && !item.functions)
     const transcribe = speech ? localSpeech(speech) : fixture
     const live = provider && (denVoice || transcribe)
     const action = "dictation.transcribe@1"
     const source = "composer"
     const clips = []
     check(!board || (scope === "local" && services.board?.includes("board.list@1")), "board_not_installed")
+    const api = []
+    for (const spec of review.services.filter(item => item.functions)) {
+      check(scope === "local", "local_demo_only")
+      const permissions = ["identity.read", "storage.read", "storage.write", "blobs.read", "blobs.write"]
+      if (inference) permissions.push("models.generate")
+      const functions = await installFunctions(host, directory, digest, spec.id, { permissions })
+      api.push(...functions.actions, ...functions.dependencies)
+      cleanup.defer(functions.uninstall)
+    }
     const allowed = [
+      ...new Set(api),
       ...(board ? installBoard(host, org, actor, board) : []),
       "sales.board@1", "sales.log@1", "sales.approve@1", "daybook.list@1", "daybook.open@1", "daybook.save@1", "daybook.mark@1",
       ...(denVoice ? [] : ["gateway.usage@1"]), ...(live ? [action, "gateway.voice@1"] : []),
     ]
     const route = { name: "transcriber", access: "private", purpose: ["voice"], cents: 3 }
+    const routes = [route]
+    if (inference) {
+      check(scope === "local" && api.includes("gateway.chat@1"), "inference_not_requested")
+      routes.push({ name: "inference", access: "private", purpose: ["chat"], cents: 1 })
+      cleanup.defer(host.bind(org, "gateway", "inference", inference))
+    }
     let boardMoves = true
     let reviewers = []
     const configure = () => host.configure(org, {
       permitted: boardMoves ? allowed : allowed.filter(action => action !== "board.move@1"), rules: {
-      sales: { reviewers }, gateway: { privateOnly: true, cap: limit, preferEconomyAt: limit, routes: [route] },
+      sales: { reviewers }, gateway: { privateOnly: true, cap: limit, preferEconomyAt: limit, routes },
     } })
     configure()
     const account = active => host.account(org, actor, { kind: "person", member: actor, active, allowed })

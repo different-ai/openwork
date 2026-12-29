@@ -9,6 +9,7 @@ import { parseArgs } from "node:util"
 import { launchHeadlessWeb } from "../../../packages/world/src/headless-web.ts"
 import { isolatedRuntimeEnvironment } from "../../../evals/packages/env/src/app-web-runtime.ts"
 import { readRelease } from "../../../packages/module-host/source/release.mjs"
+import { demoModel } from "./adapters/demo-model.mjs"
 import { demoBoard } from "./adapters/board.mjs"
 import { startServices } from "./services.mjs"
 import { saveSnapshot } from "./snapshot.mjs"
@@ -16,9 +17,10 @@ import { saveSnapshot } from "./snapshot.mjs"
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(here, "../../..")
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
+  "demo-model": { type: "boolean" },
   approve: { type: "string" }, "demo-board": { type: "string" }, whisper: { type: "string" }, database: { type: "string" }, snapshots: { type: "string" },
 } })
-if (positionals.length !== 1 || !values.approve) throw new Error("Use start.mjs <release-folder> --approve <digest> [--whisper /path/to/python] [--demo-board read|edit] [--database ./demo.sqlite] [--snapshots ./inspections]")
+if (positionals.length !== 1 || !values.approve) throw new Error("Use start.mjs <release-folder> --approve <digest> [--whisper /path/to/python] [--demo-board read|edit] [--demo-model] [--database ./demo.sqlite] [--snapshots ./inspections]")
 const directory = resolve(positionals[0])
 const digest = values.approve
 const { review } = readRelease(directory, digest)
@@ -50,7 +52,11 @@ const mode = values["demo-board"]
 if (mode !== undefined && !["read", "edit"].includes(mode)) throw new Error("Use --demo-board read or --demo-board edit.")
 if (mode && values.database) throw new Error("The sample board and its receipts reset together. Run it without --database.")
 const board = mode && demoBoard({ writable: mode === "edit" })
-const services = await startServices({ directory, digest, speech, board, filename: values.database && resolve(values.database) })
+if (!values["demo-model"] && review.services.some(item => item.functions && item.permissions.includes("models.generate"))) {
+  throw new Error("This sample needs a model. Use --demo-model to enable the local first-sentence fixture.")
+}
+const inference = values["demo-model"] ? demoModel : undefined
+const services = await startServices({ directory, digest, speech, board, inference, filename: values.database && resolve(values.database) })
 cleanup.defer(services.close)
 const hostToken = randomUUID()
 const name = "composition-" + randomUUID().slice(0, 8)
@@ -71,6 +77,7 @@ console.log("Apps: " + review.apps.map(app => app.name + " " + app.version).join
 if (review.services.some(service => service.id === "dictation")) {
   console.log(speech ? "Enable Team dictation in Customize app to use local Whisper." : "No speech service installed. Use --whisper /path/to/python for local transcription.")
 }
+if (inference) console.log("The demo model extracts the first sentence locally. Metering uses test cents.")
 if (board) console.log("Open Library to try the " + (mode === "read" ? "read-only" : "editable") + " sample board.")
 console.log(values.database ? "Saved notes and reports use the selected demo database." : "Notes and reports are in memory and disappear when the demo stops.")
 if (values.snapshots && process.stdin.isTTY) {

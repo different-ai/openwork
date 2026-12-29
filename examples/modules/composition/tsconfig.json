@@ -8,6 +8,8 @@
     "skipLibCheck": true,
     "jsx": "react-jsx",
     "paths": {
+      "@openwork/module-host/server": ["../../../packages/module-host/server.d.mts"],
+      "@openwork/module-host/rpc": ["../../../packages/module-host/rpc.d.mts"],
       "@openwork/ui/modules": ["../../../packages/ui/src/react/modules/index.ts"],
       "react": ["../../../packages/ui/node_modules/@types/react"],
       "react/*": ["../../../packages/ui/node_modules/@types/react/*"]

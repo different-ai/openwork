@@ -4,7 +4,8 @@ import { setTimeout as capture } from "node:timers/promises";
 import { browserScript, callFunctionOnSurface, clickAt } from "@openwork/cdp";
 import type { Place, Seed } from "@openwork/env";
 import { demoBoard } from "../../examples/modules/composition/adapters/board.mjs";
-import { atelier, planner, sample, setup, teams } from "../../examples/modules/composition/test/setup.mjs";
+import { demoModel } from "../../examples/modules/composition/adapters/demo-model.mjs";
+import { atelier, functions, planner, sample, setup, teams } from "../../examples/modules/composition/test/setup.mjs";
 import { previewWorkspace } from "./local-module-preview.ts";
 import { speechSample } from "./module-speech.ts";
 
@@ -22,6 +23,10 @@ export type Tree = {
   decisions: { disabled: string[]; choose: Record<string, string> };
   preview: { target: string; before: string | null; after: string | null }[] | null;
 };
+
+export function moduleFunctions(seed: Seed, context: { place: Place }) {
+  return moduleSource(seed, context, functions);
+}
 
 export function moduleBoard(seed: Seed, context: { place: Place }) {
   return moduleSource(seed, context, planner);
@@ -41,6 +46,7 @@ export async function moduleSource(seed: Seed, { place }: { place: Place }, depl
   try {
     const { speech, wav } = await speechSample(cleanup);
     const services = await setup(deployment === planner ? { board: demoBoard({ writable: true }) }
+      : deployment === functions ? { inference: demoModel }
       : speech ? { speech } : { fixture: async () => ({ text: "Send the project notes tomorrow morning." }) }, deployment);
     cleanup.defer(services.close);
     const workspace = await previewWorkspace(seed, { binding: "[]", correctors: "[]", wav }, undefined, services.env);
@@ -49,7 +55,7 @@ export async function moduleSource(seed: Seed, { place }: { place: Place }, depl
       mode: speech ? "Local Whisper" : "Protocol fixture",
       recordSample: () => capture(speech ? 6_500 : 400),
       inspectUI: () => workspace.inspect("modules.ui.inspect") as Promise<Tree>,
-      async archive(name: "office" | "recording" | "preview" | "conflict" | "chosen" | "selective-undo" | "field" | "restored" | "metering" | `teams-${string}` | `atelier-${string}` | `board-${string}`, data?: unknown) {
+      async archive(name: "office" | "recording" | "preview" | "conflict" | "chosen" | "selective-undo" | "field" | "restored" | "metering" | `teams-${string}` | `atelier-${string}` | `board-${string}` | `functions-${string}`, data?: unknown) {
         const folder = process.env.OPENWORK_COMPOSITION_EVIDENCE;
         if (!folder) return;
         const snapshot = data ?? await workspace.inspectCLI();

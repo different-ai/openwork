@@ -190,6 +190,12 @@ jobs:
           pnpm install --frozen-lockfile --prefer-offline
           --filter "@openwork/features" --filter "@different-ai/openwork-workspace" --filter "@openwork/cli..."
           --filter "@openwork/module-host" --filter "@openwork/app" --filter "@openwork/ui"
+      - name: Test reviewed TypeScript functions and resource grants
+        run: >-
+          node --test --test-concurrency=2
+          packages/module-host/test/boundary.test.mjs packages/module-host/test/signatures.test.mjs packages/module-host/test/wire.test.mjs
+          packages/module-host/test/rpc-client.test.mjs packages/module-host/test/rpc-install.test.mjs packages/module-host/test/rpc-resources.test.mjs
+          examples/modules/composition/test/functions.test.mjs
       - name: Test the openwork command
         run: node --test packages/cli/test/*.test.ts
       # Den API and the Gateway load workspace packages from TypeScript source

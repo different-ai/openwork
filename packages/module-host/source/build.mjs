@@ -1,9 +1,14 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, relative, resolve, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { build } from "esbuild"
 import { z } from "zod"
 import { sha } from "./release.mjs"
 import { namedRoots } from "./roots.generated.mjs"
+import { boundary } from "./boundary.mjs"
+import { activation, linkSDK, stub } from "./bridge.mjs"
+import { signatures } from "./signatures.mjs"
+import { resourcePermissions } from "./resources.mjs"
 
 const key = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/)
 const label = z.string().trim().min(1).max(90)
@@ -43,14 +48,15 @@ const sharedPeers = {
     }))
   },
 }
-const loaders = {
+const loaders = workletBoundary => ({
   name: "static-text",
   setup(engine) {
-    engine.onResolve({ filter: /\?worklet$/ }, ref => ({
-      path: resolve(ref.resolveDir, ref.path.slice(0, -8)), namespace: "worklet",
-    }))
+    engine.onResolve({ filter: /\?worklet$/ }, ref => {
+      if (!workletBoundary) throw new Error("Worklets belong in the client entry.")
+      return { path: resolve(ref.resolveDir, ref.path.slice(0, -8)), namespace: "worklet" }
+    })
     engine.onLoad({ filter: /.*/, namespace: "worklet" }, async ref => {
-      const compiled = await build({ ...opts, platform: "browser", entryPoints: [ref.path], minifyWhitespace: true })
+      const compiled = await build({ ...opts, platform: "browser", entryPoints: [ref.path], minifyWhitespace: true, plugins: workletBoundary ? [workletBoundary] : [] })
       return { contents: compiled.outputFiles[0].text, loader: "text" }
     })
     engine.onResolve({ filter: /\?raw$/ }, ref => ({
@@ -60,41 +66,59 @@ const loaders = {
       contents: await readFile(ref.path, "utf8"), loader: "text",
     }))
   },
-}
+})
 const opts = {
   bundle: true, format: "esm", write: false, jsx: "automatic", target: "es2022",
   charset: "utf8", legalComments: "inline", keepNames: true, logLevel: "silent",
 }
 
-async function prepare(root, path, side) {
-  const dir = resolve(root, path)
-  const spec = author.parse(await json(join(dir, "openwork.json")))
+async function prepare({ dir, path, spec }, side, blocked, functions) {
   if (!spec[side]) throw new Error("Missing " + side + " entry in " + path)
   const client = side === "client"
+  const plugins = client ? [
+    await boundary({ blocked, ...(functions && { entry: resolve(dir, spec.server), stub: stub(functions) }) }),
+    sharedPeers,
+    loaders(await boundary({ blocked })),
+  ] : [loaders()]
   const result = await build({
     ...opts, absWorkingDir: dir, entryPoints: [spec[side]], metafile: true, minifyWhitespace: true,
-    platform: client ? "browser" : "node", external: client ? external : [],
-    loader: { ".html": "text", ".css": "text" }, plugins: client ? [sharedPeers, loaders] : [loaders],
+    platform: client ? "browser" : "node",
+    external: client ? [...external, "@openwork/module-host/rpc", "openwork:transport", "openwork:client"] : ["@openwork/module-host/server"],
+    loader: { ".html": "text", ".css": "text" }, plugins,
   })
   if (result.outputFiles.length !== 1) throw new Error("Use imports that bundle into one file.")
-  const code = result.outputFiles[0].text
-  const inputs = Object.keys(result.metafile.inputs).filter(file => !file.startsWith("peer:")).map(file => /^(worklet|text):/.test(file) ? relative(dir, file.slice(file.indexOf(":") + 1)) : file).sort()
+  const code = functions ? activation(result.outputFiles[0].text) : result.outputFiles[0].text
+  const inputs = Object.keys(result.metafile.inputs).filter(file => !/^(peer|openwork-rpc):/.test(file)).map(file => /^(worklet|text):/.test(file) ? relative(dir, file.slice(file.indexOf(":") + 1)) : file).sort()
   const hashes = await Promise.all(inputs.map(async file => [file, sha(await readFile(resolve(dir, file)))]))
   const { id, name, version, permissions } = spec
   const info = { id, name, version, permissions, entry: spec[side], files: inputs, digest: sha(JSON.stringify([spec, hashes, code])) }
   const keys = Object.values(result.metafile.outputs)[0].exports
   const named = client && keys.some(key => namedRoots.includes(key))
-  if (!named && !keys.includes("default")) throw new Error("No recognized entry point in " + path)
-  return { code, info, named, grouped: keys.includes("default") }
+  if (!client && keys.some(key => key !== "default")) {
+    if (keys.includes("default")) throw new Error("Choose either named server functions or a legacy default handler object.")
+    const methods = await signatures(resolve(dir, spec.server), id)
+    if (!methods.length || methods.length !== keys.length || methods.some(fn => !keys.includes(fn.name))) {
+      throw new Error("The TypeScript server exports do not match the executable entry in " + path)
+    }
+    if (!permissions.every(permission => resourcePermissions.includes(permission))) {
+      throw new Error("Unknown resource permission in " + path + ". Use " + resourcePermissions.join(", ") + ".")
+    }
+    info.functions = methods
+    info.digest = sha(JSON.stringify([info.digest, methods]))
+  } else if (!named && !keys.includes("default")) throw new Error("No recognized entry point in " + path)
+  if (functions) info.permissions = functions.map(fn => fn.action)
+  return { code, info, named, grouped: keys.includes("default"), rpc: !!functions }
 }
 
 async function bundle(sources, code, client) {
   const result = await build({
-    ...opts, stdin: { contents: code, sourcefile: "release.js" },
+    ...opts, absWorkingDir: fileURLToPath(new URL(".", import.meta.url)),
+    stdin: { contents: code, sourcefile: "release.js" },
     platform: client ? "browser" : "node", external: client ? external : [],
     plugins: [{
       name: "reviewed-imports",
       setup(engine) {
+        linkSDK(engine, client)
         engine.onResolve({ filter: /^source:/ }, ref => ({ path: ref.path, namespace: "source" }))
         engine.onLoad({ filter: /.*/, namespace: "source" }, ref => ({
           contents: sources[Number(ref.path.slice(7))].code, loader: "js",
@@ -109,18 +133,31 @@ export async function review(file) {
   const root = dirname(resolve(file))
   const config = deployment.parse(await json(file))
   const paths = [...new Set(config.apps.flatMap(app => app.modules))].sort()
-  const clients = await Promise.all(paths.map(path => prepare(root, path, "client")))
-  const services = await Promise.all(config.services.map(path => prepare(root, path, "server")))
+  const entries = new Map()
+  for (const path of new Set([...paths, ...config.services])) {
+    const dir = resolve(root, path)
+    const spec = author.parse(await json(join(dir, "openwork.json")))
+    entries.set(path, { dir, path, spec })
+  }
+  const servers = [...new Set([...config.services, ...paths.filter(path => entries.get(path).spec.server)])]
+  const services = await Promise.all(servers.map(path => prepare(entries.get(path), "server")))
+  const blocked = services.flatMap(({ info }, index) => info.files
+    .filter(file => !file.split(/[\\/]/).includes("node_modules"))
+    .map(file => resolve(entries.get(servers[index]).dir, file)))
+  const clients = await Promise.all(paths.map(path =>
+    prepare(entries.get(path), "client", blocked, services[servers.indexOf(path)]?.info.functions)))
+  const hasRPC = clients.some(source => source.rpc)
   if (![clients, services].every(list => unique(list.map(source => source.info.id)))) throw new Error("Duplicate package id.")
   const imports = sources => sources.map((_, i) => `import * as m${i} from "source:${i}"`).join("\n")
   const apps = config.apps.map(({ modules, ...app }) => ({ ...app, sources: modules.map(path => paths.indexOf(path)) }))
   const clientInfo = clients.map(source => source.info)
   const serverInfo = services.map(source => source.info)
-  const modules = clients.map(({ grouped, named }, index) => {
+  const modules = clients.map(({ grouped, named, rpc }, index) => {
     const features = grouped ? "entry.default" : "{}"
     const exports = named ? "entry" : "undefined"
-    return `async () => {
-      const entry = await import("source:${index}")
+    const load = rpc ? `await (await import("source:${index}")).default(call)` : `await import("source:${index}")`
+    return `async (${rpc ? "call" : ""}) => {
+      const entry = ${load}
       const features = ${features}
       if (!features || typeof features !== "object" || Array.isArray(features)) throw new Error("Invalid client entry.")
       return { features, exports: ${exports} }
@@ -134,25 +171,29 @@ export async function review(file) {
       organizationId: ${JSON.stringify(config.organizationId)},
       apps: apps.map(app => ({...app, sources: app.sources.map(i => modules[i])})),
     })
-    export default async function load(appId) {
+    export default async function load(appId${hasRPC ? ", call" : ""}) {
       const selected = appId === undefined ? apps : apps.filter(app => app.id === appId)
       if (!selected.length) throw new Error("Unknown reviewed app.")
       const active = new Set(selected.flatMap(app => app.sources))
       const modules = await Promise.all(sources.map(async (source, index) => {
         if (!active.has(index)) return { ...source, features: {} }
         try {
-          return { ...source, ...await entries[index]() }
+          return { ...source, ...await entries[index](${hasRPC ? "call?.bind(null, source.id)" : ""}) }
         } catch {
           return { ...source, features: {}, failed: true }
         }
       }))
       return describe(modules)
     }
-    load.catalog = describe(sources.map(source => ({...source, features: {}})))
+    load.catalog = describe(sources.map(source => ({...source, features: {}})))${hasRPC ? "\n    load.rpc = true" : ""}
   `, true)
-  const handlers = services.map(({ info }, i) => `{ ...${JSON.stringify(info)}, handlers: m${i}.default }`)
-  const server = await bundle(services, `
-    ${imports(services)}
+  const factories = services.some(service => service.info.functions)
+  const runtime = factories ? services.map(source => ({ ...source, code: activation(source.code) })) : services
+  const handlers = services.map(({ info }, i) => factories
+    ? `{ ...${JSON.stringify(info)}, load: m${i}.default, run }`
+    : `{ ...${JSON.stringify(info)}, handlers: m${i}.default }`)
+  const server = await bundle(runtime, `
+    ${imports(runtime)}${factories ? '\n    import { run } from "openwork:scope"' : ""}
     export default [${handlers.join(",\n")}]
   `, false)
   const metadata = {

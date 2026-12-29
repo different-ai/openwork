@@ -2216,9 +2216,15 @@ importers:
         specifier: ^4.6.6
         version: 4.6.6
     devDependencies:
+      '@types/node':
+        specifier: ^24.0.0
+        version: 24.13.3
       esbuild:
         specifier: 0.25.12
         version: 0.25.12
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
 
   packages/opencode-plugin:
     devDependencies:

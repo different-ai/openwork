@@ -219,6 +219,11 @@ export const CHECKS = [
     fix: "Add the missing key to apps/app/src/i18n/locales/en.ts, or remove the unused one.",
   },
   {
+    name: "module-functions",
+    command: ["node", "--test", "--test-concurrency=2", "packages/module-host/test/boundary.test.mjs", "packages/module-host/test/signatures.test.mjs", "packages/module-host/test/wire.test.mjs", "packages/module-host/test/rpc-client.test.mjs", "packages/module-host/test/rpc-install.test.mjs", "packages/module-host/test/rpc-resources.test.mjs", "examples/modules/composition/test/functions.test.mjs"],
+    fix: "Check the compiled server functions, argument and result validation, approvals, app lifetimes and scoped services.",
+  },
+  {
     name: "ui-examples",
     command: ["node", "scripts/check-ui-examples.mjs"],
     fix: "Align the typed author examples with the supported public UI contract. Run pnpm ui:examples.",

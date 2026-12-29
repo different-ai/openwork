@@ -6,6 +6,7 @@ import { publish, review } from "../../../../packages/module-host/source/build.m
 import { startServices } from "../services.mjs"
 
 export const sample = fileURLToPath(new URL("../deployment.json", import.meta.url))
+export const functions = fileURLToPath(new URL("../functions.json", import.meta.url))
 export const planner = fileURLToPath(new URL("../board.json", import.meta.url))
 export const atelier = fileURLToPath(new URL("atelier.json", import.meta.url))
 export const teams = fileURLToPath(new URL("../teams.json", import.meta.url))

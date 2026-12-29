@@ -1,16 +1,31 @@
+import { z } from "zod"
 import { check, operation, parse } from "../protocol.mjs"
+import { dependencies, resources, resourcePermissions } from "./resources.mjs"
+import { schemas } from "./wire.mjs"
 import { readRelease } from "./release.mjs"
 
-export async function installService(host, folder, digest, id, contracts) {
-  const release = readRelease(folder, digest)
+async function activate(release, id) {
   const code = Buffer.from(release.server).toString("base64")
   const { default: sources } = await import("data:text/javascript;base64," + code)
   const source = sources.find(item => item.id === id)
-  check(source && Object.keys(source.handlers).every(key => Object.hasOwn(contracts, key)), "unknown_service")
+  check(source, "unknown_service")
+  if (!source.load) return source
+  const entry = await source.load()
+  return { ...source, handlers: source.functions ? entry : entry.default }
+}
+
+export async function installService(host, folder, digest, id, contracts) {
+  const release = readRelease(folder, digest)
+  const approved = release.review.services.find(item => item.id === id)
+  check(approved && !approved.functions, "unknown_service")
+  for (const contract of Object.values(contracts)) {
+    check(approved.permissions.every(action => contract.permitted.includes(action)), "unapproved_dependency")
+  }
+  const source = await activate(release, id)
+  check(Object.keys(source.handlers).every(key => Object.hasOwn(contracts, key)), "unknown_service")
   const operations = Object.entries(contracts).map(([method, contract]) => {
     const handler = source.handlers[method]
     check(typeof handler === "function", "missing_method")
-    check(source.permissions.every(action => contract.permitted.includes(action)), "unapproved_dependency")
     return operation(id + "." + method + "@" + contract.version, contract.title, contract.input,
       async ({ call }, input) => parse(contract.output, await handler(Object.freeze({ call }), input)), {
         effect: "provider", visibility: contract.visibility ?? "internal", dependencies: source.permissions,
@@ -19,4 +34,47 @@ export async function installService(host, folder, digest, id, contracts) {
       })
   })
   return host.register({ id, operations })
+}
+
+export async function installFunctions(host, folder, digest, id, {
+  permissions = [], tools = [], authorize = () => true,
+} = {}) {
+  const release = readRelease(folder, digest)
+  const spec = release.review.services.find(item => item.id === id)
+  check(spec?.functions?.length, "unknown_service")
+  check(Array.isArray(permissions) && spec.permissions.every(key => resourcePermissions.includes(key) && permissions.includes(key)),
+    "unapproved_resource")
+  check(Array.isArray(tools) && tools.every(name => spec.functions.some(fn => fn.tool && fn.name === name)), "unapproved_tool")
+  const source = await activate(release, id)
+  const requires = dependencies(spec.permissions)
+  const operations = spec.functions.map(fn => {
+    const handler = source.handlers[fn.name]
+    check(Object.hasOwn(source.handlers, fn.name) && typeof handler === "function", "missing_method")
+    const { input, output } = schemas(fn)
+    const tool = fn.tool && tools.includes(fn.name)
+    const audience = identity => identity.org === release.review.organizationId &&
+      (identity.kind === "person" || (tool && identity.kind === "agent"))
+    const op = operation(fn.action, fn.title, input, async (ctx, values) => {
+      const args = fn.parameters.map(field => Object.hasOwn(values, field.name) ? values[field.name] : undefined)
+      const value = await source.run(resources(ctx, spec.permissions), () => handler(...args))
+      if (fn.result.kind === "void") {
+        check(value === undefined, "invalid_result", "The server returned an unexpected value.", 500)
+        return null
+      }
+      const parsed = output.safeParse(value)
+      check(parsed.success, "invalid_result", "The server result did not match its signature.", 500)
+      return parsed.data
+    }, {
+      visibility: "external", effect: "provider", requiresRequest: true, dependencies: requires,
+      authorize: (ctx, values) => audience(ctx.identity) &&
+        authorize({ identity: ctx.identity, action: fn.action, name: fn.name }, values) === true,
+    })
+    return {
+      ...op, revision: digest,
+      discover: audience,
+      description: { ...op.description, source: id, export: fn.name, tool, output: z.toJSONSchema(output, { io: "output" }) },
+    }
+  })
+  const uninstall = host.register({ id: "rpc-" + id, operations })
+  return { actions: spec.functions.map(fn => fn.action), dependencies: requires, uninstall }
 }
