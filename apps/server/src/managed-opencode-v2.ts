@@ -282,6 +282,7 @@ export function renderOpencodeV2Config(input: {
     };
   }
   const keyedProviders = enabledProviders.filter(provider => !provider.native && !provider.engineKey && provider.apiKey !== UNSET_API_KEY).map(provider => provider.id);
+  const groq = Boolean(input.desktopSession) || enabledProviders.some(provider => provider.id === "groq");
   const gatewayProviders = Object.fromEntries(enabledProviders.flatMap((provider) => {
     const base = gatewayBase(provider.id, provider.baseUrl);
     return base ? [[provider.id, base.href]] : [];
@@ -298,9 +299,9 @@ export function renderOpencodeV2Config(input: {
       options: { desktopSession: input.desktopSession },
     }] : []),
     ...(input.contextTools && input.contextPluginDirectory ? [{ package: pathToFileURL(input.contextPluginDirectory).href, options: input.contextTools }] : []),
-    ...((Object.keys(gatewayProviders).length || input.desktopSession) && input.gatewayQuotaPluginDirectory ? [{
+    ...((Object.keys(gatewayProviders).length || groq) && input.gatewayQuotaPluginDirectory ? [{
       package: pathToFileURL(input.gatewayQuotaPluginDirectory).href,
-      options: { providers: gatewayProviders, ...(input.desktopSession ? { liveProviders: true } : {}) },
+      options: { providers: gatewayProviders, ...(groq ? { groq: true } : {}), ...(input.desktopSession ? { liveProviders: true } : {}) },
     }] : []),
     ...(Object.keys(filters).length && input.providerFiltersPluginDirectory ? [{
       package: pathToFileURL(input.providerFiltersPluginDirectory).href,

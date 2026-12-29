@@ -1,13 +1,18 @@
 import { randomBytes } from "node:crypto";
 import { transportMac } from "../provider-budget-transport.js";
 import { PROVIDER_BUDGET_ERROR_CODE } from "@openwork/types/den/inference";
-import { gatewayBase, gatewayQuotaBody, gatewayQuotaHeaders, gatewayQuotaResponse, record } from "../gateway-quota.js";
+import { gatewayBase, gatewayQuotaBody, gatewayQuotaHeaders, gatewayQuotaResponse, readBoundedJson, record } from "../gateway-quota.js";
 
-type HttpResponse = {
+type Inference = {
   sessionID: string;
-  model: { providerID: string };
-  request: Request;
-  response: Response;
+  model: { providerID: string; id: string };
+};
+type HttpRequest = Inference & { kind: string; request: Request; response?: Response };
+type HttpResponse = HttpRequest & { response: Response };
+type Hooks = {
+  "http.response": HttpResponse;
+  "http.request": HttpRequest;
+  compaction: Inference & { messages: readonly { role: string }[] };
 };
 
 type Context = {
@@ -16,13 +21,49 @@ type Context = {
     get: (input: { providerID: string }) => Promise<unknown>;
   };
   session: {
-    hook: (
-      name: "http.response",
-      callback: (event: HttpResponse) => Promise<void>,
+    hook: <K extends keyof Hooks>(
+      name: K,
+      callback: (event: Hooks[K]) => Promise<void>,
       options?: { providerID: string },
     ) => Promise<{ dispose: () => Promise<void> }>;
   };
 };
+
+async function registerGroqTokenLimit(session: Context["session"]) {
+  const pending = new Map<string, { model: string; expires: number; emptyHistory: boolean }>();
+  const provider = { providerID: "groq" };
+  const rejected = await session.hook("http.response", async event => {
+    if (event.kind !== "primary" || event.model.providerID !== provider.providerID || event.response.status !== 413) return;
+    if (event.response.bodyUsed || event.response.body?.locked) return;
+    const body = await readBoundedJson(event.response);
+    if (!record(body) || !record(body.error) || body.error.code !== "rate_limit_exceeded") return;
+    const oldest = pending.keys().next().value;
+    if (pending.size >= 128 && oldest !== undefined) pending.delete(oldest);
+    pending.set(event.sessionID, { model: event.model.id, expires: Date.now() + 15_000, emptyHistory: false });
+  }, provider);
+  const history = await session.hook("compaction", async event => {
+    const failure = pending.get(event.sessionID);
+    if (!failure) return;
+    if (event.model.providerID !== provider.providerID || event.model.id !== failure.model
+      || event.messages.length !== 1 || event.messages[0]?.role !== "user") {
+      pending.delete(event.sessionID);
+      return;
+    }
+    failure.emptyHistory = true;
+  });
+  const request = await session.hook("http.request", async event => {
+    if (event.kind !== "primary" && event.kind !== "compaction") return;
+    const failure = pending.get(event.sessionID);
+    if (!failure) return;
+    pending.delete(event.sessionID);
+    if (event.kind !== "compaction" || !failure.emptyHistory || failure.expires <= Date.now() || event.response
+      || event.model.providerID !== provider.providerID || event.model.id !== failure.model) return;
+    event.response = Response.json({ error: {
+      type: "tokens", code: "rate_limit_exceeded", message: "This request exceeds the Groq token limit.",
+    } }, { status: 413 });
+  });
+  return [rejected, history, request];
+}
 
 function budgetTransport(event: HttpResponse, url: URL) {
   if (!/^ses_[A-Za-z0-9_-]+$/.test(event.sessionID) || url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port
@@ -79,6 +120,7 @@ export default {
         if (base) await preventQuotaRetry(event, base);
       }));
     }
+    if (context.options.groq === true) registrations.push(...await registerGroqTokenLimit(context.session));
     return async () => {
       for (const registration of registrations) await registration.dispose();
     };
