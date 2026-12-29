@@ -18,6 +18,7 @@ export function bindServices(
   current: () => boolean,
   session: () => AbortSignal,
   discover = (signal: AbortSignal) => availableServices(digest, signal),
+  invoke?: (source: string, operation: string, input: unknown, signal: AbortSignal, requestId: string) => Promise<unknown>,
 ) {
   function check() {
     if (!current() || session().aborted) throw new Error("This app is no longer active.");
@@ -26,7 +27,9 @@ export function bindServices(
     check();
     const lifetime = signal ? AbortSignal.any([session(), signal]) : session();
     lifetime.throwIfAborted();
-    const result = await client().moduleServices(digest, lifetime, { source, operation, input, requestId });
+    const result = invoke
+      ? await invoke(source, operation, input, lifetime, requestId)
+      : await client().moduleServices(digest, lifetime, { source, operation, input, requestId });
     lifetime.throwIfAborted();
     check();
     return result;

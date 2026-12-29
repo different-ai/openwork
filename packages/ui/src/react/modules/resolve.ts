@@ -41,7 +41,7 @@ function rank(value: number | undefined, fallback: number) {
   return value
 }
 export function pagePath(workspaceId: string, app: ClientApp, owner: string, page: string) {
-  const root = "/workspace/" + encodeURIComponent(workspaceId) + "/modules/"
+  const root = workspaceId ? "/workspace/" + encodeURIComponent(workspaceId) + "/modules/" : "/session?openwork-module="
   return root + [app.id, app.version, ...owner.split("/"), page].map(encodeURIComponent).join("/")
 }
 

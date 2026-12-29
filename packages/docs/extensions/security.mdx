@@ -20,6 +20,8 @@ For example, this manifest asks for no OpenWork services.
 
 The React code can still interact with the page, read accessible browser storage and observe input. The permission list controls access to OpenWork services. It cannot confine arbitrary JavaScript.
 
+For an [installed release](/extensions/install), Den checks the current member, extension grant, revision, digest and service binding. The host checks the bundle bytes and UI version before activation. Withdrawal removes contributions and blocks further service calls. It cannot retract data a trusted component has already seen or stop arbitrary side effects from its code. Restart affected clients after withdrawing suspect code and rotate any exposed credentials.
+
 ## What to review
 
 | Area | What OpenWork checks | What you need to check |

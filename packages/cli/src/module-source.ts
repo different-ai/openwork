@@ -36,7 +36,9 @@ export function moduleReader(directory: string) {
     invalid("Could not open the module directory.")
   }
 
-  function read(reference: string): string {
+  function read(reference: string): string
+  function read(reference: string, optional: true): string | undefined
+  function read(reference: string, optional?: true): string | undefined {
     const parts = sourcePath(reference)
     const label = JSON.stringify(reference)
     try {
@@ -83,6 +85,7 @@ export function moduleReader(directory: string) {
       }
     } catch (error) {
       if (error instanceof CliError) throw error
+      if (optional && error instanceof Error && "code" in error && error.code === "ENOENT") return undefined
       invalid(`Could not read module file ${label} as UTF-8.`)
     }
   }

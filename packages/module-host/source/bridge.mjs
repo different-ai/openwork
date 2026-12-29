@@ -32,12 +32,11 @@ export function stub(functions) {
 // esbuild has already reduced the client entry to one ESM file. Keep external
 // peers hoisted, then put the rest in a factory so each visit has its own
 // lexical transport. Do not rebind a process-global proxy on app changes.
-export function activation(code) {
+export function activation(code, { parameter = "", result = entry => "return " + entry } = {}) {
   const source = ts.createSourceFile("client.mjs", code, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
   const imports = []
   const statements = []
   const exports = []
-  let parameter = ""
   for (const node of source.statements) {
     if (ts.isImportDeclaration(node)) {
       if (node.moduleSpecifier.text !== transport) {
@@ -62,6 +61,6 @@ export function activation(code) {
   }
   return [
     ...imports, "export default async function(" + parameter + ") {",
-    ...statements, "return {" + exports.join(",") + "}", "}",
+    ...statements, result("{" + exports.join(",") + "}"), "}",
   ].join("\n")
 }

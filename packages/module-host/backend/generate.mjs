@@ -6,7 +6,7 @@ function literal(value) {
   return json(value).replaceAll("<", "\\u003c").replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029")
 }
 
-function typeOf(schema) {
+export function typeOf(schema) {
   if ("const" in schema) return literal(schema.const)
   if ("anyOf" in schema) return schema.anyOf.map(typeOf).join(" | ")
   switch (schema.type) {

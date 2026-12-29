@@ -248,6 +248,14 @@ const COMMANDS: Record<string, Record<string, Command>> = {
   preview: {
     ui: { usage: `preview ui --revision <revision> --edit <json> ${UI_SURFACE} [--dry-run]`, summary: "Propose one UI change for a person to review in the local app", run: async (context) => (await import("./commands/modules.ts")).previewUI(context) },
   },
+  extensions: {
+    build: { usage: "extensions build <dir> --out <release.json>", summary: "Build an alpha extension from local source without running it", run: async (context) => (await import("./commands/extensions.ts")).build(context) },
+    client: { usage: "extensions client <source> --out <backend.d.ts>", summary: "Generate TypeScript declarations for openwork:backend", run: async (context) => (await import("./commands/extensions.ts")).client(context) },
+    review: { usage: "extensions review <source> [--out <release.json>]", summary: "Review a local, HTTPS or commit-pinned Git release before approval", run: async (context) => (await import("./commands/extensions.ts")).review(context) },
+    list: { usage: "extensions list --org <id>", summary: "List organization extension installations and digests as an administrator", run: async (context) => (await import("./commands/extensions.ts")).list(context) },
+    install: { usage: "extensions install <source> --org <id> --approve <digest> [--dry-run]", summary: "Install a reviewed trusted release for one organization", run: async (context) => (await import("./commands/extensions.ts")).install(context) },
+    remove: { usage: "extensions remove <id> --org <id> --approve <digest> [--dry-run]", summary: "Remove an approved release from one organization", run: async (context) => (await import("./commands/extensions.ts")).remove(context) },
+  },
   modules: {
     list: { usage: "modules list", summary: "List installed modules", run: async (context) => (await import("./commands/modules.ts")).list(context) },
     show: { usage: "modules show <id>", summary: "Show an installed module's member-visible manifest", run: async (context) => (await import("./commands/modules.ts")).show(context) },
@@ -414,7 +422,7 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
     if (!command) throw new CliError("usage", `Unknown command "${resource} ${verb}". Try: ${Object.keys(verbs).join(", ")}.`)
     refuseOptionsTheCommandDoesNotTake(command, Object.keys(values))
     if (command.run === join || command.run === pair || command.run === enroll || command.run === rename
-      || resource === "dev" || resource === "inspect" || resource === "preview") {
+      || resource === "dev" || resource === "inspect" || resource === "preview" || resource === "extensions") {
       const optionNames = tokens.flatMap(token => token.kind === "option" ? [token.name] : [])
       if (new Set(optionNames).size !== optionNames.length) {
         throw new CliError("usage", `Use each option once. Usage: openwork ${command.usage}`)

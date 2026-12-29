@@ -1,0 +1,68 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import {
+  extensionCatalog, extensionChange, extensionDigest, extensionInvocation, extensionRelease,
+  MAX_EXTENSION_BYTES, MAX_EXTENSION_CODE_BYTES, sha256, verifyExtensionRelease,
+} from "../src/extensions.ts"
+
+const code = 'export default function activate() {return "👋"}'
+const source = {
+  format: 1, name: "Daily brief", id: "daily-brief", version: "1.0.0",
+  permissions: [], requiredPermissions: [],
+  client: { abi: 1, code, sha256: await sha256(code) },
+}
+const release = extensionRelease.parse(source)
+const digest = await extensionDigest(release)
+
+test("approval covers metadata, permissions, code and the exact backend independently of object key order", async () => {
+  const reordered = { client: release.client, ...Object.fromEntries(Object.entries(source).reverse()) }
+  assert.deepEqual(await verifyExtensionRelease(reordered, digest), source)
+  const renamed = { ...release, name: "Changed" }
+  const privileged = { ...release, requiredPermissions: ["agent_permissions.manage"] }
+  const differentCode = { ...source, client: { ...source.client, code: code + " " } }
+  await assert.rejects(verifyExtensionRelease(renamed, digest), /digest/)
+  await assert.rejects(verifyExtensionRelease(privileged, digest), /digest/)
+  await assert.rejects(verifyExtensionRelease(differentCode), /bytes/)
+  differentCode.client.sha256 = await sha256(differentCode.client.code)
+  await assert.rejects(verifyExtensionRelease(differentCode, digest), /digest/)
+  const backend = { binding: "notes", descriptor: { id: source.id, functions: ["one", "two"] } }
+  const mixed = extensionRelease.parse({ ...source, backend })
+  const pinned = await extensionDigest(mixed)
+  backend.descriptor.functions.reverse()
+  await assert.rejects(verifyExtensionRelease({ ...source, backend }, pinned), /digest/)
+  await assert.rejects(verifyExtensionRelease({ ...mixed, backend: { ...backend, binding: "other" } }, pinned), /digest/)
+})
+
+test("releases and pins reject unsupported ABI, identity substitution, extra keys and missing grants", async () => {
+  for (const shape of [
+    { client: undefined }, { client: { ...source.client, abi: 2 } }, { client: { ...source.client, code: "\ud800" } },
+    { client: { ...source.client, url: "https://example.invalid" } }, { permissions: ["storage.read"] },
+    { backend: { binding: "notes", descriptor: { id: "other" } } }, { token: "not-a-release-field" },
+    { version: "latest" }, { id: "Mixed/Case" }, { requiredPermissions: ["fake.permission"] },
+    { requiredPermissions: ["agent_permissions.manage", "agent_permissions.manage"] },
+  ]) assert.equal(extensionRelease.safeParse({ ...source, ...shape }).success, false)
+  const pin = { id: source.id, name: source.name, version: source.version, digest, revision: 1, client: true, actions: [] }
+  const member = { organizationId: "org", userId: "user", memberId: "member" }
+  assert.equal(extensionCatalog.safeParse({ ...member, installations: [pin, pin] }).success, false)
+  const approval = { organizationId: "org", id: source.id, approvedDigest: digest, expectedRevision: 0 }
+  assert.equal(extensionChange.safeParse({ ...approval, release }).success, true)
+  assert.equal(extensionChange.safeParse({ ...approval, id: "wrong-id", release }).success, false)
+  assert.equal(extensionChange.safeParse({ ...approval, release: null }).success, false)
+})
+
+test("bound code and envelope by UTF-8 bytes", async () => {
+  const code = "é".repeat(MAX_EXTENSION_CODE_BYTES / 2 + 1)
+  await assert.rejects(verifyExtensionRelease({ ...source, client: { abi: 1, code, sha256: await sha256(code) } }), /bytes/)
+  const backend = { binding: "brief", descriptor: { id: source.id, field: "a".repeat(MAX_EXTENSION_BYTES) } }
+  await assert.rejects(verifyExtensionRelease({ ...source, backend }), /1 MiB/)
+})
+
+test("RPC never erases unsafe keys or coerces out-of-domain JSON", () => {
+  const request = { action: "rpc-daily-brief.read-brief@1", request: "request_1" }
+  for (const input of [
+    JSON.parse('{"__proto__":1}'), { params: { constructor: 1 } }, { extra: undefined }, { field: Infinity },
+    { value: "\ud800" }, { obj: new Date() }, Array.from({ length: 75 }).reduce(result => ({ result }), {}),
+  ]) assert.equal(extensionInvocation.safeParse({ ...request, input }).success, false)
+  assert.deepEqual(extensionInvocation.parse({ ...request, input: { value: ["📅", false, null, 0] } }).input.value,
+    ["📅", false, null, 0])
+})

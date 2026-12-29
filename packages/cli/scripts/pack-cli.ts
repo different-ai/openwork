@@ -39,7 +39,18 @@ function addModuleRuntime(cliRoot: string, files: PackedEntry[]) {
   const types = join(cliRoot, "..", "types");
   const manifest = JSON.parse(readFileSync(join(cliRoot, "package.json"), "utf8"));
   manifest.imports["#module-schema"] = "./src/module-schema.ts";
+  manifest.imports["#extension-schema"] = "./src/extension-schema.ts";
+  const extensions = readFileSync(join(types, "src", "extensions.ts"), "utf8")
+    .replace("@openwork/types/den/permissions", "./extension-permissions.ts");
+  for (const rel of [
+    "runtime/release.mjs", "backend/contract.mjs", "backend/generate.mjs", "backend/wire-json.mjs",
+    "protocol.mjs", "source/resources.mjs", "source/wire-client.mjs",
+  ]) {
+    files.push({ rel: "module-host/" + rel, full: join(cliRoot, "..", "module-host", rel), mode: 0o644 });
+  }
   files.push(
+    { rel: "src/extension-schema.ts", content: Buffer.from(extensions), mode: 0o644 },
+    { rel: "src/extension-permissions.ts", full: join(types, "src", "den", "permissions.ts"), mode: 0o644 },
     { rel: "package.json", content: Buffer.from(JSON.stringify(manifest)), mode: 0o644 },
     { rel: "src/module-schema.ts", full: join(types, "src", "modules.ts"), mode: 0o644 },
   );

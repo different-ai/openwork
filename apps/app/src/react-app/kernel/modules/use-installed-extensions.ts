@@ -1,0 +1,30 @@
+import { useMemo } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { freshGrant } from "./activation";
+import type { ExtensionConnection, Installations } from "./installed-extensions";
+
+const ttl = 25_000;
+
+export function useInstalledExtensions(connection: ExtensionConnection | undefined, session: string | null, granted: () => boolean) {
+  const cache = useQueryClient();
+  const queryKey = useMemo(() => ["den", "installed-extensions", session], [session]);
+  const catalog = useQuery<Installations>({
+    queryKey, enabled: !!connection && !!session, retry: false, gcTime: 0, staleTime: ttl,
+    refetchOnWindowFocus: "always", refetchInterval: query => query.state.data?.pins.length === 0 ? false : 10_000,
+    queryFn: async ({ signal }) => {
+      if (!connection || !session) throw new Error("Select a signed-in workspace first.");
+      return connection.discover(granted, signal);
+    },
+  });
+  const current = catalog.isSuccess && !catalog.isStale && !catalog.isPaused ? catalog.data : null;
+  return useMemo(() => {
+    if (!connection || !session || !current?.pins.length) return null;
+    return connection.bind(current, () => {
+      const state = cache.getQueryState<Installations>(queryKey);
+      return granted() && freshGrant(state, ttl) && state?.data === current;
+    }, () => {
+      cache.setQueryData(queryKey, null);
+      void cache.invalidateQueries({ queryKey, exact: true });
+    });
+  }, [cache, connection, session, queryKey, current, granted]);
+}

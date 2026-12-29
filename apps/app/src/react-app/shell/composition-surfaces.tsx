@@ -6,7 +6,7 @@ import { SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/
 import { toast } from "@/components/ui/sonner";
 import { glyph, SourceBoundary, useSourceProblem, useSourceUI, type SourceUI } from "@/react-app/kernel/modules/composition";
 import { PublicPart } from "@/react-app/kernel/modules/public-part";
-import { workspaceSessionRoute } from "./workspace-routes";
+import { organizationModuleRoute, workspaceSessionRoute } from "./workspace-routes";
 
 export function CompositionSidebar() {
   const ui = useSourceUI();
@@ -20,7 +20,8 @@ function ReviewedItems({ ui }: { ui: SourceUI }) {
   const { pathname } = useLocation();
   const { isMobile, setOpenMobile } = useSidebar();
   return <>
-    <SidebarMenuItem className="my-1 flex min-w-0 items-center gap-1">
+    <SidebarMenuItem className="my-1 flex min-w-0 items-center gap-1"
+      data-extension-pins={ui.app.sources.filter(item => !item.failed).map(item => item.id + "@" + item.version).join(",")}>
       <PublicPart path="sidebar.switcher" value={{ version: ui.app.version, locked: ui.locked }}>
         <DropdownMenu>
           <DropdownMenuTrigger disabled={ui.locked} render={<Button variant="outline" size="sm" aria-label="Switch OpenWork app"
@@ -62,9 +63,10 @@ function ReviewedItems({ ui }: { ui: SourceUI }) {
         } else if (path.startsWith("https://")) window.open(path, "_blank", "noopener,noreferrer");
         else navigate(path);
       };
-      return <SidebarMenuItem key={ui.instance + node.id} data-source-owner={node.owner} data-public-ui={node.id}>
+      return <SidebarMenuItem key={ui.instance + node.id} data-source-owner={node.owner}
+        data-source-version={ui.app.sources.find(item => item.id === source)?.version} data-public-ui={node.id}>
         <SourceBoundary>
-          {Render ? <Render {...props} /> : <SidebarMenuButton type="button" isActive={path === pathname}
+          {Render ? <Render {...props} /> : <SidebarMenuButton type="button" isActive={path === (ui.resolved.report.state.activePage ?? pathname)}
             className="text-sidebar-foreground/80" tooltip={item.label} onClick={open}>
             <Icon className="size-4" /><span className="truncate">{item.label}</span>
           </SidebarMenuButton>}
@@ -77,9 +79,11 @@ function ReviewedItems({ ui }: { ui: SourceUI }) {
 export function useCompositionPage(pathname: string, workspace: string | null | undefined) {
   const ui = useSourceUI();
   const navigate = useNavigate();
-  if (!/^\/workspace\/[^/]+\/modules(?:\/|$)/.test(pathname)) return null;
-  const row = ui?.resolved.pages.find(item => item.node.visible && item.node.props.path === pathname);
-  if (!ui || !row || ui.resolved.report.state.workspaceId !== workspace) return {
+  const location = useLocation();
+  const organizationPage = !workspace && ui?.resolved.report.state.workspaceId === "" ? organizationModuleRoute(location) : undefined;
+  if (!organizationPage && !/^\/workspace\/[^/]+\/modules(?:\/|$)/.test(pathname)) return null;
+  const row = ui?.resolved.pages.find(item => item.node.visible && item.node.props.path === (organizationPage ?? pathname));
+  if (!ui || !row || ui.resolved.report.state.workspaceId !== (workspace ?? "")) return {
     title: "App page",
     content: <div className="flex flex-col items-start gap-3 p-6">
       <p role="status">This page is unavailable in the current app and workspace.</p>

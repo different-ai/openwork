@@ -1,0 +1,117 @@
+import { z } from "zod"
+import { permissionKeySchema } from "@openwork/types/den/permissions"
+
+export const MAX_EXTENSION_BYTES = 1_048_576
+export const MAX_EXTENSION_CODE_BYTES = 786_432
+export const MAX_EXTENSIONS = 32
+export const EXTENSION_ABI = 1
+
+const slug = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/)
+const label = z.string().min(1).max(90).regex(/^[^\p{Cc}\p{Cf}]+$/u).refine(s => s === s.trim())
+const version = z.string().max(80).regex(/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?$/)
+const digest = z.string().regex(/^[a-f0-9]{64}$/)
+const identifier = z.string().min(1).max(128)
+const action = z.string().max(112).regex(/^rpc-[a-z][a-z0-9-]*\.[a-z][a-z0-9-]*@1$/)
+const member = { organizationId: identifier, userId: identifier, memberId: identifier }
+const bindingPermission = z.enum(["identity.read", "storage.read", "storage.write", "blobs.read", "blobs.write", "models.generate"])
+const distinct = (values: readonly string[]) => new Set(values).size === values.length
+
+function validJson(value: unknown) {
+  let remaining = 100_000
+  function check(input: unknown, depth: number): boolean {
+    if (--remaining < 0 || depth > 64) return false
+    if (input === null || typeof input === "boolean") return true
+    if (typeof input === "string") return !/[\ud800-\udfff]/u.test(input)
+    if (typeof input === "number") return Number.isFinite(input)
+    if (!input || typeof input !== "object") return false
+    if (Array.isArray(input)) return input.length <= remaining && input.every(item => check(item, depth + 1))
+    if (Object.getPrototypeOf(input) !== Object.prototype && Object.getPrototypeOf(input) !== null) return false
+    return Object.entries(input).every(([key, item]) =>
+      !Object.hasOwn(Object.prototype, key) && key !== "prototype" && key !== "toJSON" &&
+      check(item, depth + 1))
+  }
+  return check(value, 0)
+}
+
+const jsonObject = z.preprocess(value => validJson(value) ? value : null, z.record(z.string(), z.unknown()))
+
+export const extensionManifest = z.strictObject({
+  format: z.literal(1),
+  id: slug,
+  name: label,
+  version,
+  permissions: z.array(bindingPermission).max(6).refine(distinct),
+  requiredPermissions: z.array(permissionKeySchema).max(64).refine(distinct),
+  backend: z.strictObject({
+    binding: slug,
+    descriptor: jsonObject,
+  }).optional(),
+})
+
+export const extensionRelease = extensionManifest.extend({
+  client: z.strictObject({
+    abi: z.literal(EXTENSION_ABI),
+    sha256: digest,
+    code: z.string().min(1).max(MAX_EXTENSION_CODE_BYTES).regex(/^[^\ud800-\udfff]+$/u),
+  }).optional(),
+}).refine(value => Boolean(value.client || value.backend), "Include a client or a backend.")
+  .refine(value => value.backend ? value.backend.descriptor.id === value.id : value.permissions.length === 0,
+    "Check the service identity and requested permissions.")
+
+export const extensionPin = z.strictObject({
+  id: slug, name: label, version, revision: z.int().positive(), digest,
+  client: z.boolean(),
+  actions: z.array(action).max(128).refine(distinct),
+})
+
+export const extensionCatalog = z.strictObject({
+  ...member,
+  installations: z.array(extensionPin).max(MAX_EXTENSIONS).refine(items => distinct(items.map(item => item.id))),
+})
+
+export const extensionSnapshot = z.strictObject({ ...member, pin: extensionPin, release: extensionRelease })
+export const extensionInvocation = z.strictObject({
+  action, input: jsonObject, request: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,95}$/),
+})
+export const extensionChange = z.strictObject({
+  organizationId: identifier, id: slug, expectedRevision: z.int().nonnegative(),
+  approvedDigest: digest, release: extensionRelease.nullable(),
+}).refine(change => change.release ? change.release.id === change.id : change.expectedRevision > 0,
+  "Supply the matching release and revision.")
+
+export type ExtensionManifest = z.infer<typeof extensionManifest>
+export type ExtensionRelease = z.infer<typeof extensionRelease>
+export type ExtensionPin = z.infer<typeof extensionPin>
+export type ExtensionCatalog = z.infer<typeof extensionCatalog>
+export type ExtensionSnapshot = z.infer<typeof extensionSnapshot>
+export type ExtensionInvocation = z.infer<typeof extensionInvocation>
+export type ExtensionChange = z.infer<typeof extensionChange>
+
+const encoder = new TextEncoder()
+
+export async function sha256(text: string) {
+  const hash = await globalThis.crypto.subtle.digest("SHA-256", encoder.encode(text))
+  return Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2, "0")).join("")
+}
+
+export function extensionDigest(release: ExtensionRelease) {
+  return sha256(JSON.stringify(release, (_, value: unknown) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
+      : value))
+}
+
+export async function verifyExtensionRelease(raw: unknown, expectedDigest?: string) {
+  const release = extensionRelease.parse(raw)
+  if (encoder.encode(JSON.stringify(release)).byteLength > MAX_EXTENSION_BYTES) {
+    throw new Error("The extension release exceeds 1 MiB.")
+  }
+  if (release.client && (encoder.encode(release.client.code).byteLength > MAX_EXTENSION_CODE_BYTES ||
+      await sha256(release.client.code) !== release.client.sha256)) {
+    throw new Error("The extension bundle differs from the reviewed bytes.")
+  }
+  if (expectedDigest !== undefined && await extensionDigest(release) !== expectedDigest) {
+    throw new Error("The extension release differs from the approved digest.")
+  }
+  return release
+}

@@ -1,0 +1,157 @@
+import { readFileSync, statSync } from "node:fs"
+import { isAbsolute } from "node:path"
+import {
+  actionFor, describeBackend, remoteBackend, reviewInstallation, validated, type Call,
+} from "@openwork/module-host/backend"
+import {
+  extensionManifest, verifyExtensionRelease, type ExtensionInvocation, type ExtensionManifest,
+  type ExtensionPin, type ExtensionRelease,
+} from "@openwork/types/extensions"
+import { z } from "zod"
+
+const identifier = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_:-]{0,95}$/)
+const origin = z.string().max(2048).refine(value =>
+  value.startsWith("https://") || /^http:\/\/(?:127\.0\.0\.1|\[::1\])(?::\d+)?\/?$/.test(value))
+const bindings = z.array(z.strictObject({
+  organizationId: identifier,
+  extensionId: extensionManifest.shape.id,
+  binding: extensionManifest.shape.id,
+  origin,
+  token: z.string().min(1).max(4096),
+  descriptorDigest: z.string().regex(/^[a-f0-9]{64}$/),
+  functions: z.array(z.string().min(1).max(64)).min(1).max(128),
+  reads: z.array(z.string().min(1).max(64)).max(128).default([]),
+  permissions: extensionManifest.shape.permissions,
+  requiredPermissions: extensionManifest.shape.requiredPermissions,
+})).max(2048)
+
+type Invocation = {
+  release: ExtensionRelease
+  pin: ExtensionPin
+  actor: { organizationId: string, userId: string, memberId: string }
+  call: ExtensionInvocation
+  signal: AbortSignal
+  recheck: () => Promise<boolean>
+  reserve: () => Promise<void>
+}
+
+function deny(): never {
+  throw new Error("Extension service unavailable.")
+}
+
+function operatorPolicy(file: string | undefined) {
+  let cached: { version: string, data: z.infer<typeof bindings> } | undefined
+  function load() {
+    if (!file || !isAbsolute(file)) return deny()
+    const stat = statSync(file, { bigint: true })
+    if (!stat.isFile() || stat.size > 1_048_576n) return deny()
+    const version = [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size].join("/")
+    if (cached?.version !== version) {
+      const data = bindings.parse(JSON.parse(readFileSync(file, "utf8")))
+      cached = { version, data }
+    }
+    return cached.data
+  }
+  function read() {
+    try {
+      return load()
+    } catch {
+      cached = undefined
+      return deny()
+    }
+  }
+  return (release: ExtensionManifest, organizationId: string) => {
+    const matches = read().filter(entry => entry.organizationId === organizationId &&
+      entry.extensionId === release.id && entry.binding === release.backend?.binding)
+    const selected = matches[0]
+    if (matches.length !== 1 || !selected) return deny()
+    return selected
+  }
+}
+
+function authorize(configured: ReturnType<typeof operatorPolicy>, release: ExtensionManifest, organizationId: string) {
+  const selected = configured(release, organizationId)
+  const review = reviewInstallation(release.backend?.descriptor, {
+    organizationId, installationId: release.id, backend: selected.binding,
+    resources: Object.fromEntries(selected.permissions.map(key => [key, selected.binding])),
+    reads: selected.reads,
+  })
+  const names = new Set(selected.functions)
+  const required = Object.keys(review.policy.resources)
+  const exposed = review.descriptor.functions.filter(fn => names.has(fn.name))
+  if (review.descriptor.id !== release.id || selected.descriptorDigest !== review.descriptorDigest ||
+    names.size !== selected.functions.length || exposed.length !== names.size ||
+    selected.reads.some(key => !names.has(key)) ||
+    release.permissions.length !== required.length || !release.permissions.every(key => required.includes(key)) ||
+    !selected.requiredPermissions.every(key => release.requiredPermissions.includes(key))) return deny()
+  const service = remoteBackend({ origin: selected.origin, token: selected.token, timeoutMs: 20_000 })
+  return { selected, service, review, exposed }
+}
+
+async function matchService(auth: ReturnType<typeof authorize>, signal: AbortSignal) {
+  const current = await describeBackend(auth.service, { signal })
+  if (auth.review.descriptorDigest !== current.digest) deny()
+}
+
+export function extensionServices(file: string | undefined) {
+  const configured = operatorPolicy(file)
+
+  function backendActions(release: ExtensionManifest, organizationId: string) {
+    if (!release.backend) return []
+    const { exposed } = authorize(configured, release, organizationId)
+    return exposed.map(fn => actionFor(release.id, fn.name))
+  }
+
+  async function validateBackend(release: ExtensionRelease, organizationId: string, signal?: AbortSignal) {
+    if (!release.backend) return
+    const auth = authorize(configured, release, organizationId)
+    const deadline = AbortSignal.any([AbortSignal.timeout(20_000), ...(signal ? [signal] : [])])
+    await matchService(auth, deadline)
+    const live = configured(release, organizationId)
+    if (JSON.stringify(live) !== JSON.stringify(auth.selected)) deny()
+    deadline.throwIfAborted()
+  }
+
+  async function invokeBackend(options: Invocation) {
+    const { actor, call, pin, recheck } = options
+    const signal = AbortSignal.any([options.signal, AbortSignal.timeout(30_000)])
+    const release = await verifyExtensionRelease(options.release, pin.digest)
+    if (pin.id !== release.id || pin.version !== release.version || !pin.actions.includes(call.action)) return deny()
+    const auth = authorize(configured, release, actor.organizationId)
+    const { descriptor } = auth.review
+    const fn = auth.exposed.find(fn => actionFor(release.id, fn.name) === call.action)
+    if (!fn) return deny()
+    const memberId = identifier.parse(actor.memberId)
+    const data = validated(fn.input, call.input)
+    if (data === null || typeof data !== "object" || Array.isArray(data)) return deny()
+    const request: Call = {
+      protocol: descriptor.protocol, id: release.id, revision: descriptor.revision,
+      name: fn.name, input: data, requestId: identifier.parse(call.request), permissions: fn.permissions,
+      actor: {
+        organizationId: identifier.parse(actor.organizationId), installationId: release.id,
+        memberId, actorId: memberId, kind: "person",
+      },
+    }
+    async function current() {
+      signal.throwIfAborted()
+      if (await recheck() !== true) deny()
+      const live = configured(release, actor.organizationId)
+      if (JSON.stringify(live) !== JSON.stringify(auth.selected)) deny()
+      signal.throwIfAborted()
+    }
+    await current()
+    await matchService(auth, signal)
+    await current()
+    if (!auth.selected.reads.includes(fn.name)) {
+      await options.reserve()
+      await current()
+    }
+    const result = await auth.service.invoke(request, { signal })
+    await current()
+    const checked = validated(fn.output, result, true)
+    if (JSON.stringify(checked).includes(auth.selected.token)) deny()
+    return checked
+  }
+
+  return { backendActions, validateBackend, invokeBackend }
+}
