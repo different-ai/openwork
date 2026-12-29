@@ -48,6 +48,13 @@ test("releases and pins reject unsupported ABI, identity substitution, extra key
   assert.equal(extensionChange.safeParse({ ...approval, release, audience: undefined }).success, false)
   assert.equal(extensionChange.safeParse({ ...approval, release, expectedRevision: 1 }).success, false)
   assert.equal(extensionChange.safeParse({ ...approval, release }).success, true)
+  assert.equal(extensionChange.safeParse({ ...approval, release, expectedAudienceRevision: 1 }).success, false)
+  const update = { ...approval, release, expectedRevision: 1, audience: undefined }
+  assert.equal(extensionChange.safeParse(update).success, false)
+  assert.equal(extensionChange.safeParse({ ...update, expectedAudienceRevision: 0 }).success, false)
+  assert.equal(extensionChange.safeParse({ ...update, expectedAudienceRevision: 2 }).success, true)
+  assert.equal(extensionChange.safeParse({ ...update, release: null }).success, true)
+  assert.equal(extensionChange.safeParse({ ...update, release: null, expectedAudienceRevision: 2 }).success, false)
   assert.equal(extensionChange.safeParse({ ...approval, id: "wrong-id", release }).success, false)
   assert.equal(extensionChange.safeParse({ ...approval, release: null }).success, false)
 })

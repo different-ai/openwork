@@ -113,11 +113,14 @@ export const extensionInvocation = z.strictObject({
 })
 export const extensionChange = z.strictObject({
   organizationId: identifier, id: slug, expectedRevision: z.int().nonnegative(),
+  expectedAudienceRevision: z.int().positive().optional(),
   approvedDigest: digest, release: extensionRelease.nullable(), audience: extensionAudience.optional(),
 }).refine(change => change.release ? change.release.id === change.id : change.expectedRevision > 0,
   "Supply the matching release and revision.")
   .refine(change => change.expectedRevision === 0 ? !!change.audience : !change.audience,
     "Specify an audience for a new installation. Edit an existing audience separately.")
+  .refine(change => (change.release !== null && change.expectedRevision > 0) === (change.expectedAudienceRevision !== undefined),
+    "Supply the current audience revision when updating an installed release.")
 
 export type ExtensionManifest = z.infer<typeof extensionManifest>
 export type ExtensionRelease = z.infer<typeof extensionRelease>

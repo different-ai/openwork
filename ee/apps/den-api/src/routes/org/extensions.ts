@@ -90,7 +90,7 @@ export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T
 
   app.put("/v1/org/extensions", describeRoute({
     "x-mcp": false, tags, security, summary: "Install or withdraw a reviewed OpenWork extension",
-    description: "An organization owner or admin with Manage Agent Permissions supplies the reviewed release digest and current revision. Specify an explicit audience with revision zero. Updates retain the existing audience. Use a null release with the installed digest for removal.",
+    description: "An organization owner or admin with Manage Agent Permissions supplies the reviewed release digest and current revision. Specify an explicit audience with revision zero. Updates require expectedAudienceRevision and retain that audience. For removal, send a null release and the installed digest without an audience revision.",
     responses: { ...failures, ...bodyErrors, 200: jsonResponse("Installation revision.", z.object({ revision: z.int().positive(), unchanged: z.literal(true).optional() })), 409: pinErrors[409] },
   }), orgMemberRoute(), directSession, enabled, administrator, manage, limitJson(2 * MAX_EXTENSION_BYTES), moduleJson(extensionChange), c => {
     const input = c.req.valid("json")

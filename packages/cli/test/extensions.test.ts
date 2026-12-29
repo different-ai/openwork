@@ -197,7 +197,7 @@ test("admin installs, lists and removes one approved UI-only release with org an
   assert.deepEqual(managed.sent("PUT", base).map(call => call.body), [{ ...expected, release: null, expectedRevision: 8 }])
   const conflict = admin(pins, ORG.id, 409)
   assert.equal(await conflict.run("extensions", "install", clean, ...approval), 1)
-  assert.deepEqual(conflict.sent("PUT", base).map(call => call.body), [{ ...expected, expectedRevision: 8 }])
+  assert.deepEqual(conflict.sent("PUT", base).map(call => call.body), [{ ...expected, expectedRevision: 8, expectedAudienceRevision: 1 }])
   const wrong = admin([], BETA.id)
   assert.equal(await wrong.run("extensions", "install", clean, ...approval), 1)
   assert.equal(wrong.sent("PUT", base).length, 0)
@@ -310,11 +310,22 @@ test("upgrade, rollback and repeat installations preserve assignment and require
     assert.equal(await cli.run(...command, "--members", "sam"), 0)
     assert.equal(cli.sent("PUT", base).length, 2)
     for (const call of cli.sent("PUT", base)) {
-      assert.deepEqual(call.body, { organizationId: ORG.id, id: metadata.id, approvedDigest: digest, expectedRevision: 14, release })
+      assert.deepEqual(call.body, {
+        organizationId: ORG.id, id: metadata.id, approvedDigest: digest, expectedRevision: 14, expectedAudienceRevision: 7, release,
+      })
     }
     assert.equal(cli.sent("PUT", audiencePath).length, 0)
   }
   const installations = [{ ...installation, digest }]
+  const paused = pilots({
+    installations: [{ ...installation, audience: { mode: "members", members: [] } }],
+    write: { status: 409, body: { error: "revision_conflict" } },
+  })
+  assert.equal(await paused.run(...command, "--none"), 1)
+  assert.deepEqual(paused.sent("PUT", base).map(call => call.body), [{
+    organizationId: ORG.id, id: metadata.id, approvedDigest: digest, expectedRevision: 14, expectedAudienceRevision: 7, release,
+  }])
+  assert.match(paused.err.join(""), /audience may have changed/)
   const cli = pilots({ installations, write: { body: { revision: 14, unchanged: true } } })
   assert.equal(await cli.run(...command), 0, cli.err.join(""))
   assert.equal(JSON.parse(cli.out.join("")).unchanged, true)

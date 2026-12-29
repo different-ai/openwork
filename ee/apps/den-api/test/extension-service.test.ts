@@ -8,7 +8,7 @@ import { join } from "node:path"
 import { test, type TestContext } from "node:test"
 import { reviewDescriptor } from "@openwork/module-host/backend"
 import { extensionDigest, extensionRelease, sha256 } from "@openwork/types/extensions"
-import { extensionServices } from "../src/modules/extension-service.js"
+import { extensionServices, InvalidExtensionInput } from "../src/modules/extension-service.js"
 
 const id = "team-notes"
 const actor = { organizationId: "org_test", userId: "user_test", memberId: "member_test" }
@@ -124,6 +124,16 @@ test("authenticated service calls carry only the whitelisted action, scoped iden
   assert.equal(backend.calls.length, 2)
 })
 
+test("invalid arguments cannot describe, reserve or dispatch a write and do not revoke the pin", async t => {
+  const { broker, options, backend, events } = await fixture(t)
+  const call = { ...write, input: { id: 42 } }
+  await assert.rejects(broker.invokeBackend({ ...options, call }), InvalidExtensionInput)
+  assert.deepEqual(events, [])
+  assert.deepEqual(backend.calls, [])
+  assert.equal(await broker.invokeBackend({ ...options, call: write }), "Member note")
+  assert.deepEqual(events, ["auth", "describe", "auth", "reserve", "auth", "invoke", "auth"])
+})
+
 test("invalid pins, wrong org, revoked function, extra arguments and abort cannot dispatch", async t => {
   const { broker, options, backend, binding, save, controller } = await fixture(t)
   for (const changes of [
@@ -156,6 +166,19 @@ test("a changed or unavailable service cannot activate or return stale data", as
   backend.duringInvoke = () => save([])
   await assert.rejects(broker.invokeBackend(options))
   assert.equal(backend.calls.length, 1)
+})
+
+test("same-length permission edits take effect even during rapid rewrites", async t => {
+  const { broker, binding, save } = await fixture(t)
+  const allowed = [binding]
+  const withdrawn = [{ ...binding, organizationId: "org_else" }]
+  assert.equal(JSON.stringify(allowed).length, JSON.stringify(withdrawn).length)
+  for (let i = 0; i < 32; i++) {
+    save(allowed)
+    assert.deepEqual(broker.backendActions(release, actor.organizationId), pin.actions)
+    save(withdrawn)
+    assert.throws(() => broker.backendActions(release, actor.organizationId))
+  }
 })
 
 test("validate output, request correlation and credential echoes before returning data", async t => {

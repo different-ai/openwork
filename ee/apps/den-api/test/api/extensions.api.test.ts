@@ -85,7 +85,7 @@ test("approved extension bytes, grants, tenant pins and withdrawals remain autho
   try {
     status(await admin("GET", source), 200, "list before reauthentication")
     status(await limited("GET", source), 403, "admin without management permission")
-    const reauth = await admin("PUT", base, { ...install, audience: undefined, expectedRevision: 1 })
+    const reauth = await admin("PUT", base, { ...install, audience: undefined, expectedRevision: 1, expectedAudienceRevision: 1 })
     status(reauth, 403, "writes still need recent authentication")
     assert.equal(field(reauth.body, "error"), "reauth")
   } finally {
@@ -116,7 +116,8 @@ test("approved extension bytes, grants, tenant pins and withdrawals remain autho
   assert.deepEqual(field((await admin("GET", base)).body, "installations"), [pin])
   status(await admin("GET", selected), 403, "a managing owner without assignment cannot fetch")
   status(await user("GET", selected), 200, "assigned member can fetch")
-  const reapply = { ...start, expectedRevision: 1, audience: undefined }
+  const reapply = { ...start, expectedRevision: 1, expectedAudienceRevision: 1, audience: undefined }
+  status(await admin("PUT", base, { ...reapply, expectedAudienceRevision: undefined }), 400, "updates must pin the audience")
   assert.deepEqual((await admin("PUT", base, reapply)).body, { revision: 1, unchanged: true })
   status(await admin("PUT", base, { ...reapply, audience: install.audience }), 400, "upgrading never expands the audience")
   status(await user("PUT", audiencePath, edit), 403, "only a privileged admin can assign")
@@ -126,6 +127,7 @@ test("approved extension bytes, grants, tenant pins and withdrawals remain autho
   const changes = await Promise.all([admin("PUT", audiencePath, expand), admin("PUT", audiencePath, expand)])
   assert.deepEqual(changes.map(response => response.status).sort(), [200, 409])
   status(await admin("GET", selected), 200, "explicit everyone")
+  status(await admin("PUT", base, reapply), 409, "a stale selection cannot confirm an identical release")
   status(await user("GET", selected), 200, "unchanged pilot pin")
   status(await admin("PUT", audiencePath, edit), 409, "stale audience revision")
   const pause = { ...edit, expectedAudienceRevision: 2, audience: { mode: "members", members: [] } }
@@ -133,12 +135,14 @@ test("approved extension bytes, grants, tenant pins and withdrawals remain autho
   status(await admin("GET", selected), 403, "empty excludes the admin")
   status(await user("GET", selected), 403, "empty excludes the previous tester")
   status(await admin("PUT", audiencePath, { ...edit, expectedAudienceRevision: 3 }), 200, "resume pilot")
-  const v2 = { ...pilot, version: "2.0.0", requiredPermissions: ["agent_permissions.manage"] }
-  const change = { ...reapply, release: v2, approvedDigest: await extensionDigest(v2) }
+  const v2 = extensionRelease.parse({ ...pilot, version: "2.0.0", requiredPermissions: ["agent_permissions.manage"] })
+  const change = { ...reapply, expectedAudienceRevision: 4, release: v2, approvedDigest: await extensionDigest(v2) }
+  status(await admin("PUT", base, { ...change, expectedAudienceRevision: 1 }), 409, "changing back to the same audience still requires review")
   status(await admin("PUT", base, change), 200, "upgrade in place")
   assert.deepEqual((await user("GET", why)).body, { id: pilot.id, status: "permission_required" })
   status(await admin("PUT", audiencePath, { ...edit, expectedAudienceRevision: 4 }), 409, "stale release revision")
-  assert.deepEqual((await admin("PUT", base, { ...reapply, expectedRevision: 2 })).body, { revision: 3 })
+  status(await admin("PUT", base, { ...reapply, expectedRevision: 2 }), 409, "a rollback must pin the current audience")
+  assert.deepEqual((await admin("PUT", base, { ...reapply, expectedRevision: 2, expectedAudienceRevision: 4 })).body, { revision: 3 })
   const rolledBack = list(field((await admin("GET", source)).body, "installations")).find(entry => entry.id === pilot.id)
   assert.deepEqual(rolledBack?.audience, audience)
   assert.equal(rolledBack?.audienceRevision, 4)
@@ -157,10 +161,26 @@ test("approved extension bytes, grants, tenant pins and withdrawals remain autho
   } finally {
     await db.update(MemberTable).set({ removedAt: null }).where(membership)
   }
-  status(await admin("PUT", base, { ...reapply, expectedRevision: 3, release: null }), 200, "admin can withdraw an unassigned pilot")
+  status(await admin("PUT", base, { ...reapply, expectedRevision: 3, expectedAudienceRevision: undefined, release: null }), 200, "admin can withdraw an unassigned pilot")
 
   const override = (openworkModules: boolean | null) =>
     den.asPlatformAdmin("PUT", `/v1/admin/organizations/${orgId}/members/${member.memberId}/capabilities`, { capabilities: { openworkModules } })
+  const originalDigest = crypto.subtle.digest.bind(crypto.subtle)
+  const duringVerification = t.mock.method(crypto.subtle, "digest", async (...args: Parameters<typeof originalDigest>) => {
+    const bytes = args[1]
+    if (bytes instanceof Uint8Array && new TextDecoder().decode(bytes) === code) {
+      status(await override(false), 200, "revoke during UI-only bundle verification")
+    }
+    return originalDigest(...args)
+  })
+  try {
+    const withdrawn = await user("GET", path)
+    status(withdrawn, 403, "the grant is rechecked before returning verified bytes")
+    assert.ok(!withdrawn.text.includes(code))
+  } finally {
+    duringVerification.mock.restore()
+    status(await override(null), 200, "restore after verification")
+  }
   await den.production?.freeze()
   try {
     status(await override(false), 200, "revoke one member")
@@ -184,7 +204,7 @@ test("approved extension bytes, grants, tenant pins and withdrawals remain autho
   status(await user("POST", run, call), 503, "execution verifies the complete release")
 
   const restricted = extensionRelease.parse({ ...release, version: "2.0.0", requiredPermissions: ["agent_permissions.manage"] })
-  const update = { ...install, audience: undefined, expectedRevision: 1, approvedDigest: await extensionDigest(restricted), release: restricted }
+  const update = { ...install, audience: undefined, expectedRevision: 1, expectedAudienceRevision: 1, approvedDigest: await extensionDigest(restricted), release: restricted }
   const updatedPath = `${base}/${id}/2/${update.approvedDigest}`
   assert.deepEqual((await admin("PUT", base, update)).body, { revision: 2 })
   status(await user("GET", path), 409, "previous revision")
@@ -193,7 +213,7 @@ test("approved extension bytes, grants, tenant pins and withdrawals remain autho
   assert.deepEqual(field((await user("GET", base)).body, "installations"), [])
   status(await admin("GET", updatedPath), 200, "qualified member")
 
-  const remove = { ...update, expectedRevision: 2, release: null }
+  const remove = { ...update, expectedRevision: 2, expectedAudienceRevision: undefined, release: null }
   status(await admin("PUT", base, { ...remove, approvedDigest: digest }), 409, "withdrawal digest must match")
   assert.deepEqual((await admin("PUT", base, remove)).body, { revision: 3 })
   assert.deepEqual(field((await admin("GET", source)).body, "installations"), [])

@@ -18,6 +18,7 @@ import { withPrimaryReads } from "../read-routing.js"
 import { adminReauthMaxAgeMs } from "../session-security-settings.js"
 import { sessionTokenMatches } from "../session-token.js"
 import { backendActions, invokeBackend, validateBackend } from "./extension-backend.js"
+import { InvalidExtensionInput } from "./extension-service.js"
 import { lockModuleAdministrator, moduleAccess, normalizeActor, type Actor } from "./registry.js"
 
 export type Principal = { actor: Actor; sessionId: string; sessionToken: string }
@@ -126,10 +127,12 @@ async function loadInstallation(principal: Principal, ref: Reference, activate?:
   if (!await allowed(manifest)) throw new InstallationError(403, "forbidden")
   const release = await verifyExtensionRelease({ ...manifest, client: row.client ?? undefined }, ref.digest)
   const pin = pinFor(actor.organizationId, ref, release, Boolean(release.client))
-  if (activate && release.client && release.backend) {
-    await validateBackend(release, actor.organizationId, activate).catch(() => {
-      throw new InstallationError(502, "backend_unavailable")
-    })
+  if (activate) {
+    if (release.client && release.backend) {
+      await validateBackend(release, actor.organizationId, activate).catch(() => {
+        throw new InstallationError(502, "backend_unavailable")
+      })
+    }
     const authorized = await access(principal)
     if (!await authorized(release)) throw new InstallationError(403, "forbidden")
   }
@@ -184,6 +187,7 @@ export async function callInstallation(principal: Principal, ref: Reference, cal
   const reserve = () => reserveWrite(principal, ref, call)
   const result = await invokeBackend({ release, pin, actor, call, signal, recheck: active, reserve }).catch(async error => {
     if (error instanceof InstallationError) throw error
+    if (error instanceof InvalidExtensionInput) throw new InstallationError(400, "invalid_request")
     if (!await active()) throw new InstallationError(403, "forbidden")
     throw new InstallationError(502, "backend_unavailable")
   })
@@ -283,6 +287,18 @@ export async function changeAudience(principal: Principal, id: string, input: Ex
   })
 }
 
+const installationVersion = {
+  revision: installs.revision, digest: installs.digest, audienceRevision: installs.audienceRevision,
+}
+
+function checkVersion(input: ExtensionChange, row?: { revision: number; digest: string | null; audienceRevision: number }) {
+  const active = row?.digest ? row : undefined
+  if ((active?.revision ?? 0) !== input.expectedRevision ||
+      (input.release ? active?.audienceRevision !== input.expectedAudienceRevision : active?.digest !== input.approvedDigest)) {
+    throw new InstallationError(409, "revision_conflict")
+  }
+}
+
 export async function changeInstallation(principal: Principal, input: ExtensionChange, signal: AbortSignal) {
   const subject = normalizeActor(principal.actor)
   const { organizationId, memberId } = subject
@@ -291,20 +307,18 @@ export async function changeInstallation(principal: Principal, input: ExtensionC
   const key = and(eq(installs.organizationId, organizationId), eq(installs.extensionId, input.id))
   let existing: string | null | undefined
   if (input.release?.backend) {
-    const [active] = await db.$primary.select({ revision: installs.revision, digest: installs.digest }).from(installs)
+    const [active] = await db.$primary.select(installationVersion).from(installs)
       .where(and(key, isNotNull(installs.digest))).limit(1)
-    if ((active?.revision ?? 0) !== input.expectedRevision) throw new InstallationError(409, "revision_conflict")
+    checkVersion(input, active)
     existing = active?.digest
   }
   const release = await reviewedRelease(input, signal, existing)
   signal.throwIfAborted()
   return db.transaction(async tx => {
     await lockAccess(tx, principal)
-    const [previous] = await tx.select({ revision: installs.revision, digest: installs.digest }).from(installs)
+    const [previous] = await tx.select(installationVersion).from(installs)
       .where(key).limit(1).for("update")
-    if ((previous?.digest ? previous.revision : 0) !== input.expectedRevision || (!release && previous?.digest !== input.approvedDigest)) {
-      throw new InstallationError(409, "revision_conflict")
-    }
+    checkVersion(input, previous)
     if (release && !previous?.digest) {
       const [current] = await tx.select({ total: count() }).from(installs)
         .where(and(eq(installs.organizationId, organizationId), isNotNull(installs.digest)))

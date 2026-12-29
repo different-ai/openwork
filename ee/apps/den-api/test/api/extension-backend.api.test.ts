@@ -5,7 +5,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { serve } from "@hono/node-server"
-import { ExtensionInstallationsTable as installations, ExtensionWriteReservationsTable as reservations } from "@openwork-ee/den-db/schema"
+import { eq } from "@openwork-ee/den-db/drizzle"
+import { ExtensionInstallationsTable as installations, ExtensionWriteReservationsTable as reservations, MemberTable } from "@openwork-ee/den-db/schema"
+import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { actionFor, protocol, reviewDescriptor } from "@openwork/module-host/backend"
 import { extensionDigest, extensionRelease, sha256 } from "@openwork/types/extensions"
 import { bootDen, field, list, summary, type Call } from "./harness.js"
@@ -103,6 +105,12 @@ test("self-hosted service pins, authorization during requests and durable write 
   assert.equal(pin?.client, false)
   assert.deepEqual(pin?.actions, [read.action, write.action])
   assert.equal(descriptions, 1)
+  const invalid = await user("POST", run, { ...write, input: { name: 7 } })
+  status(invalid, 400)
+  assert.deepEqual(invalid.body, { error: "invalid_request" })
+  assert.equal(descriptions, 1)
+  assert.equal(received.length, 0)
+  assert.deepEqual((await user("GET", base)).body, catalog.body)
   const saved = await user("POST", run, read)
   status(saved, 200)
   assert.deepEqual(saved.body, { result: output })
@@ -132,8 +140,34 @@ test("self-hosted service pins, authorization during requests and durable write 
 
   const code = "export default function reviewedNotebook() {}"
   const mixed = { ...release, version: "2.0.0", client: { abi: 1, code, sha256: await sha256(code) } } as const
-  const updated = { ...install, audience: undefined, release: mixed, approvedDigest: await extensionDigest(mixed), expectedRevision: 1 }
+  const updated = {
+    ...install, audience: undefined, release: mixed, approvedDigest: await extensionDigest(mixed),
+    expectedRevision: 1, expectedAudienceRevision: 5,
+  }
   const mixedPath = `${base}/${id}/2/${updated.approvedDigest}`
+  const { db } = await import("../../src/db.js")
+  const second = await den.newMember(owner, orgId, "Second Service Owner")
+  await db.update(MemberTable).set({ role: "owner" }).where(eq(MemberTable.id, normalizeDenTypeId("member", second.memberId)))
+  const otherAdmin = den.as(second, orgId)
+  status(await audience(2, []), 200)
+  const paused = { ...updated, expectedAudienceRevision: 3 }
+  beforeResponse = async path => {
+    assert.equal(path, "/v1/describe")
+    status(await otherAdmin("PUT", `${base}/${id}/audience`, {
+      organizationId: orgId, expectedRevision: 1, expectedAudienceRevision: 3,
+      approvedDigest: install.approvedDigest, audience: { mode: "everyone" },
+    }), 200)
+  }
+  status(await admin("PUT", base, paused), 409)
+  beforeResponse = undefined
+  const [stillInstalled] = list(field((await admin("GET", `${base}/source`)).body, "installations"))
+  assert.equal(stillInstalled?.digest, install.approvedDigest)
+  assert.equal(stillInstalled?.audienceRevision, 4)
+  status(await user("GET", mixedPath), 409)
+  const checks = descriptions
+  status(await admin("PUT", base, paused), 409)
+  assert.equal(descriptions, checks)
+  status(await audience(4, [owner.memberId, member.memberId]), 200)
   status(await admin("PUT", base, updated), 200)
   status(await user("POST", run, read), 409)
   status(await user("GET", mixedPath), 200)
@@ -163,7 +197,7 @@ test("self-hosted service pins, authorization during requests and durable write 
   const why = `${base}/${id}/status`
   assert.equal(field((await user("GET", why)).body, "status"), "available")
   beforeResponse = async path => {
-    if (path === "/v1/invoke") status(await audience(2, [owner.memberId], 2, updated.approvedDigest), 200)
+    if (path === "/v1/invoke") status(await audience(5, [owner.memberId], 2, updated.approvedDigest), 200)
   }
   const removed = await user("POST", `${mixedPath}/call`, read)
   status(removed, 403)
@@ -174,7 +208,7 @@ test("self-hosted service pins, authorization during requests and durable write 
   status(await user("POST", `${mixedPath}/call`, read), 403)
   assert.equal(received.length, 7)
   status(await admin("GET", mixedPath), 200)
-  status(await audience(3, [member.memberId], 2, updated.approvedDigest), 200)
+  status(await audience(6, [member.memberId], 2, updated.approvedDigest), 200)
   await configure([])
   assert.equal(field((await user("GET", why)).body, "status"), "service_unavailable")
   assert.deepEqual(field((await user("GET", base)).body, "installations"), [])
@@ -182,7 +216,7 @@ test("self-hosted service pins, authorization during requests and durable write 
   status(await user("POST", `${mixedPath}/call`, read), 403)
   const source = await admin("GET", `${base}/source`)
   assert.equal(list(field(source.body, "installations"))[0]?.digest, updated.approvedDigest)
-  status(await admin("PUT", base, { ...updated, expectedRevision: 2, release: null }), 200)
+  status(await admin("PUT", base, { ...updated, expectedRevision: 2, expectedAudienceRevision: undefined, release: null }), 200)
   await configure([binding])
   beforeResponse = async () => status(await den.setFeature(orgId, "openworkModules", false), 200)
   status(await admin("PUT", base, install), 403)
@@ -193,7 +227,6 @@ test("self-hosted service pins, authorization during requests and durable write 
   status(await user("POST", `${base}/${id}/4/${install.approvedDigest}/call`, write), 409)
   assert.equal(received.length, 7)
 
-  const { db } = await import("../../src/db.js")
   const stored = await db.$primary.select().from(reservations)
   assert.equal(stored.length, 3)
   const evidence = JSON.stringify(stored) + await den.auditStorageText()

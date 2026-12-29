@@ -187,14 +187,14 @@ test("the signed-in composition mounts a separately built React bundle, scopes R
   expect(host.textContent).toBe("");
 });
 
-test("transient service failures preserve edits and the selected pin without replaying requests", async () => {
+test("invalid input and transient service failures preserve edits and the selected pin without replaying requests", async () => {
   const state = server();
   await show();
   const active = ui;
   const draft = host.querySelector("textarea");
   if (!draft) throw new Error("The extension page did not mount.");
   draft.value = "Keep this note";
-  for (const [index, status] of [502, 504, 429].entries()) {
+  for (const [index, status] of [400, 502, 504, 429].entries()) {
     state.status = status;
     await act(async () => host.querySelector("button")?.click());
     await settle();
@@ -209,7 +209,7 @@ test("transient service failures preserve edits and the selected pin without rep
   state.status = 200;
   await act(async () => host.querySelector("button")?.click());
   await settle();
-  expect(state.calls).toBe(4);
+  expect(state.calls).toBe(5);
   expect(host.textContent).toBe("Welcome!");
   expect(host.querySelector("textarea")).toBe(draft);
 });

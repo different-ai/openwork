@@ -215,19 +215,23 @@ async function change(context: ChangeContext, mode: "install" | "remove") {
   }
   const target = release ?? current
   if (!target || !audience) throw new CliError("not_installed", "No installation found.")
-  const body = extensionChange.parse({ organizationId, id, expectedRevision, approvedDigest, release, ...(!current ? { audience } : {}) })
+  const expectedAudienceRevision = current && release ? current.audienceRevision : undefined
+  const body = extensionChange.parse({
+    organizationId, id, expectedRevision, expectedAudienceRevision, approvedDigest, release, ...(!current ? { audience } : {}),
+  })
   const unchanged = Boolean(release && current?.digest === approvedDigest)
   const revision = flags.dryRun ? undefined : confirmedRevision(await put(context, session, path, body), "revision", expectedRevision, unchanged)
   const preview = audiencePreview(audience, directory)
   const access = privileges(target)
   const summary = {
-    organizationId, id, expectedRevision, approvedDigest, mode, revision, dryRun: flags.dryRun, unchanged,
+    organizationId, id, expectedRevision, expectedAudienceRevision, approvedDigest, mode, revision, dryRun: flags.dryRun, unchanged,
     previousVersion: current?.version, previousDigest: current?.digest, version: target.version, ...preview.details, ...access.details,
   }
   const title = unchanged ? "Already installed" : flags.dryRun ? "Would " + mode : release ? "Installed" : "Removed"
   emit(io, json, summary, [
     title + " " + target.name + " (" + id + " " + target.version + ") in " + organizationId,
     ...(current ? ["Previous release  " + current.version + "  revision " + expectedRevision + "  " + current.digest] : []),
+    ...(expectedAudienceRevision ? ["Audience revision  " + expectedAudienceRevision] : []),
     "Approved digest  " + approvedDigest, ...(revision ? ["Release revision  " + revision] : []),
     (release ? "Audience  " : "Revoked audience  ") + preview.lines, ...access.lines, activation,
   ].join("\n"))

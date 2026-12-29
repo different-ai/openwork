@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs"
+import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs"
 import { isAbsolute } from "node:path"
 import {
   actionFor, describeBackend, remoteBackend, reviewInstallation, validated, type Call,
@@ -39,18 +39,34 @@ function deny(): never {
   throw new Error("Extension service unavailable.")
 }
 
+export class InvalidExtensionInput extends Error {}
+
+function checkedInput(schema: Parameters<typeof validated>[0], input: ExtensionInvocation["input"]): Call["input"] {
+  try {
+    const data = validated(schema, input)
+    if (data !== null && typeof data === "object" && !Array.isArray(data)) return data
+  } catch {
+    throw new InvalidExtensionInput("Invalid extension input.")
+  }
+  throw new InvalidExtensionInput("Invalid extension input.")
+}
+
 function operatorPolicy(file: string | undefined) {
-  let cached: { version: string, data: z.infer<typeof bindings> } | undefined
+  let cached: { source: string, data: z.infer<typeof bindings> } | undefined
   function load() {
     if (!file || !isAbsolute(file)) return deny()
-    const stat = statSync(file, { bigint: true })
-    if (!stat.isFile() || stat.size > 1_048_576n) return deny()
-    const version = [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size].join("/")
-    if (cached?.version !== version) {
-      const data = bindings.parse(JSON.parse(readFileSync(file, "utf8")))
-      cached = { version, data }
+    const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK)
+    try {
+      const stat = fstatSync(fd)
+      if (!stat.isFile() || stat.size > 1_048_576) return deny()
+      const bytes = readFileSync(fd)
+      if (bytes.byteLength !== stat.size) return deny()
+      const source = bytes.toString("utf8")
+      if (cached?.source !== source) cached = { source, data: bindings.parse(JSON.parse(source)) }
+      return cached.data
+    } finally {
+      closeSync(fd)
     }
-    return cached.data
   }
   function read() {
     try {
@@ -122,8 +138,7 @@ export function extensionServices(file: string | undefined) {
     const fn = auth.exposed.find(fn => actionFor(release.id, fn.name) === call.action)
     if (!fn) return deny()
     const memberId = identifier.parse(actor.memberId)
-    const data = validated(fn.input, call.input)
-    if (data === null || typeof data !== "object" || Array.isArray(data)) return deny()
+    const data = checkedInput(fn.input, call.input)
     const request: Call = {
       protocol: descriptor.protocol, id: release.id, revision: descriptor.revision,
       name: fn.name, input: data, requestId: identifier.parse(call.request), permissions: fn.permissions,
