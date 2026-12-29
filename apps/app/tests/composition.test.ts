@@ -240,7 +240,7 @@ for (const legacy of [true, false]) {
     expect(changed.decode(changed.read()).edits.disabled).toEqual(["alpha/sound", "alpha/timing"]);
   });
 
-  test(format + " a missing or replaced selection cannot hand its field to another offer", () => {
+  test(format + " owner choices cannot pass to another offer after removal or replacement", () => {
     const rival = source("rival", { sound: { microphone: { icon: "map" } } });
     const initial = { ...app, sources: [first, second, rival] };
     const edits = { disabled: [], choose: { [icon]: "alpha/sound", [render]: "beta/record" } };
@@ -272,4 +272,38 @@ test("explicit automatic and native choices last until App defaults, even when a
   expect(next.decode(next.read()).edits).toEqual({ disabled: ["alpha/timing", page], choose: { [icon]: "openwork" } });
   next.save(next.read(), { edits: defaultsFor(final), reset: true });
   expect(open(app).decode(next.read()).edits).toEqual(defaultsFor(app));
+});
+
+test("a malformed choice falls back to native without erasing valid decisions", () => {
+  const open = preferences(app, {
+    disabled: ["alpha/timing", page], choose: { [icon]: "alpha/sound", [render]: "openwork" },
+  }, false);
+  const store = open(app);
+  const record = JSON.parse(store.read());
+  record.apps.office.choose[icon].digest = null;
+  record.apps.office.enabled[page].value = "yes";
+  record.apps.field = { version: "unknown" };
+  const saved = store.decode(JSON.stringify(record));
+  expect(saved.edits).toEqual({ disabled: ["alpha/timing"], choose: { [icon]: "openwork", [render]: "openwork" } });
+  expect(compose(app, state, saved.edits).microphone).toEqual({});
+  for (const invalid of ["{", JSON.stringify({ ...record, format: 3 }), JSON.stringify({ ...record, provider: { source: "speech" } })]) {
+    expect(store.decode(invalid)).toMatchObject({ edits: defaultsFor(app), provider: null });
+  }
+});
+
+test("a release catalog retains nested item choices before its features load", () => {
+  const path = "settings.providers.heading";
+  const item = path + "/team/badges/before/first";
+  const wrapper = path + "/team/badges/wrap";
+  const catalog = source("team", {});
+  const active = source("team", { badges: { ui: { settings: { providers: { heading: {
+    before: [{ id: "first", render: Page }, { id: "second", render: Page }], wrap: ({ children }) => children,
+  } } } } } });
+  const edits = { disabled: [item, wrapper], choose: {} };
+  const open = preferences({ ...app, sources: [catalog, second] }, edits, true);
+  const store = open({ ...app, sources: [catalog] });
+  const saved = store.decode(store.read());
+  const part = compose({ ...app, sources: [active] }, state, saved.edits).parts.get(path);
+  expect(part?.before.map(row => row.id)).toEqual([path + "/team/badges/before/second"]);
+  expect(part?.wrap).toEqual([]);
 });

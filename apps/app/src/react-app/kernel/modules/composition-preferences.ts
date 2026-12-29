@@ -4,11 +4,13 @@ import { z } from "zod";
 const id = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);
 const digest = z.string().min(1);
 const owner = z.string().regex(/^[a-z][a-z0-9-]{0,63}\/[a-z][a-z0-9-]{0,63}$/);
-const target = z.string().regex(/^[a-zA-Z][a-zA-Z0-9]*(\.[a-zA-Z][a-zA-Z0-9]*)+$/);
+const target = /^[a-zA-Z][a-zA-Z0-9]*(\.[a-zA-Z][a-zA-Z0-9]*)+$/;
+const toggle = z.strictObject({ digest, value: z.boolean() });
+const choice = z.union([z.literal("openwork"), z.null(), z.strictObject({ owner, digest })]);
 const overrides = z.strictObject({
   version: z.string(),
-  enabled: z.record(z.string(), z.strictObject({ digest, value: z.boolean() })),
-  choose: z.record(target, z.union([z.literal("openwork"), z.null(), z.strictObject({ owner, digest })])),
+  enabled: z.record(z.string(), toggle.optional().catch(undefined)),
+  choose: z.record(z.string(), choice.catch("openwork")),
 });
 type Overrides = z.infer<typeof overrides>;
 
@@ -18,7 +20,7 @@ const header = {
   provider: z.strictObject({ source: z.string(), release: z.string() }).nullable(),
 };
 const preferences = z.strictObject({
-  ...header, format: z.literal(2), scope: z.string(), apps: z.record(id, overrides),
+  ...header, format: z.literal(2), scope: z.string(), apps: z.record(id, overrides.optional().catch(undefined)),
 });
 const snapshot = z.strictObject({ disabled: z.array(z.string()), choose: z.record(z.string(), z.string()) });
 const legacy = z.strictObject({
@@ -43,7 +45,7 @@ function update(saved: Overrides, sources: Map<string, string>, before: Decision
   }
   for (const key of new Set([...Object.keys(before.choose), ...Object.keys(after.choose)])) {
     const next = after.choose[key];
-    if (next === before.choose[key] || !target.safeParse(key).success) continue;
+    if (next === before.choose[key] || !target.test(key)) continue;
     if (next === undefined || next === "openwork") saved.choose[key] = next ?? null;
     else {
       const digest = sources.get(next.split("/")[0]);
@@ -83,12 +85,13 @@ export function appPreferences(app: ClientApp, prior?: Overrides) {
   const disabled = new Set(defaults.disabled);
   for (const [key, entry] of Object.entries(saved.enabled)) {
     const source = sourceOf(key);
-    if (!source || sources.get(source) !== entry.digest) continue;
+    if (!entry || !source || sources.get(source) !== entry.digest) continue;
     if (entry.value) disabled.delete(key);
     else disabled.add(key);
   }
   const choose = { ...defaults.choose };
   for (const [key, pin] of Object.entries(saved.choose)) {
+    if (!target.test(key)) continue;
     if (pin === null) delete choose[key];
     else if (pin === "openwork" || sources.get(pin.owner.split("/")[0]) !== pin.digest) choose[key] = "openwork";
     else choose[key] = pin.owner;
