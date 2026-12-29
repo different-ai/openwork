@@ -2,10 +2,11 @@ import { and, eq, isNotNull, isNull } from "@openwork-ee/den-db/drizzle"
 import { lockFeatureForMutation } from "@openwork-ee/den-db/organization-features"
 import {
   ExtensionInstallationsTable as installs, ExtensionWorkspaceTable as spaces,
-  ExtensionWorkspaceMemberTable as members, ExtensionWorkspaceGuestTable as guests, MemberTable,
+  ExtensionWorkspaceMemberTable as members, ExtensionWorkspaceGuestTable as guests, ExtensionWorkspaceTeamTable as teams, MemberTable,
 } from "@openwork-ee/den-db/schema"
 import { extensionAssigned, extensionManifest, type ExtensionManifest } from "@openwork/types/extensions"
-import { workspaceRole, type WorkspaceOperation } from "@openwork/types/extension-workspace"
+import { teamRules } from "./workspace-teams.js"
+import { permits, rights, roleRules, resourceRules, workspaceRole, type WorkspaceOperation } from "@openwork/types/extension-workspace"
 import { permitsStandardProcessing } from "@openwork/types/den/managed-models-policy"
 import { backendActions } from "./extension-backend.js"
 import { env } from "../env.js"
@@ -35,7 +36,7 @@ export function capacity(): never {
   throw new InstallationError(409, "workspace_full")
 }
 
-export function scoped(table: typeof spaces | typeof members | typeof guests, scope: Scope) {
+export function scoped(table: typeof spaces | typeof members | typeof guests | typeof teams, scope: Scope) {
   return and(eq(table.organizationId, scope.organizationId), eq(table.extensionId, scope.extensionId),
     eq(table.workspaceId, scope.workspaceId))
 }
@@ -73,10 +74,10 @@ export async function workspaceAccess(tx: Tx, principal: Principal, ref: Referen
     ? await resolvePermissionsForMember({ ...actor, database: tx }) : undefined
   if (manifest.requiredPermissions.some(key =>
     !grants || !checkMemberPermission(session, grants, key, { maxAgeMs: session.maxAgeMs }).ok)) denied()
-  const externalSharing = privileged && permitsStandardProcessing(session.session.metadata) && grants?.has("agent_permissions.manage") === true
+  const externalSharing = !process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID && privileged && permitsStandardProcessing(session.session.metadata) && grants?.has("agent_permissions.manage") === true
     && await organizationFeatureEnabled(organizationId, "openworkModules", { database: tx, lock: "share" })
   return { ...actor, extensionId: ref.id, audience: pin.audience, allowed, externalSharing,
-    fresh: checkFreshPrivilegedSession(session, session.maxAgeMs).ok, releaseRevision: ref.revision }
+    fresh: checkFreshPrivilegedSession(session, session.maxAgeMs).ok, releaseRevision: ref.revision, digest: ref.digest }
 }
 
 export async function resource(tx: Tx, access: Access, workspaceId: string, write: boolean, heartbeat: boolean) {
@@ -85,26 +86,37 @@ export async function resource(tx: Tx, access: Access, workspaceId: string, writ
   const query = tx.select().from(spaces).where(scoped(spaces, scope)).limit(1)
   const [space] = await (write ? query.for("update") : query.for("share"))
   if (!space) denied()
-  const member = tx.select({ role: members.role, seenAt: members.seenAt }).from(members)
+  const member = tx.select({ role: members.role, seenAt: members.seenAt, rules: members.rules }).from(members)
     .where(and(scoped(members, scope), eq(members.memberId, memberId))).limit(1)
   const [grant] = await (heartbeat && access.allowed("workspace.presence") ? member.for("update") : member.for("share"))
-  if (!grant) denied()
-  const role = workspaceRole.parse(grant.role)
+  if (grant?.role === "blocked") denied()
+  const inherited = !grant || grant.role === "team"
+  const role = inherited ? "limited" : workspaceRole.parse(grant.role)
+  const rules = inherited ? await teamRules(tx, scope, memberId)
+    : roleRules(role, role === "limited" ? resourceRules.parse(grant.rules) : undefined)
+  if (!rules.length) denied()
   const admin = role === "admin"
-  const edit = (admin || role === "editor") && access.allowed("workspace.write")
-  const ask = role !== "viewer" && access.allowed("workspace.agent")
-  return { ...access, scope, space, role, admin, edit, ask, seenAt: grant.seenAt }
+  const edit = permits(rules, ["data"], "update") && access.allowed("workspace.write")
+  const chat = access.allowed("workspace.agent") && permits(rules, ["conversation"], "read")
+  const ask = chat && permits(rules, ["agent"], "use")
+  const extract = ask && access.allowed("workspace.write")
+  return { ...access, scope, space, role, rules, admin, edit, ask, chat, extract, seenAt: grant?.seenAt ?? null }
 }
 
 export function authorize(room: Resource, input: WorkspaceOperation) {
   switch (input.op) {
     case "put": case "remove":
-      if (!room.edit) denied()
+      if (!room.allowed("workspace.write")) denied()
       break
-    case "share": case "revoke":
+    case "share": case "revoke": case "grant": case "team": case "agentAccess":
       if (!room.admin || !room.allowed("workspace.share")) denied()
       break
-    case "invite":
+    case "invite": case "inviteApp": case "guestAccess":
+      if (input.op !== "invite") {
+        if (!room.allowed("workspace.app")) denied()
+        if (!room.allowed("workspace.write") && input.resources.some(rule =>
+          rights(rule.access).some(action => action !== "read"))) denied()
+      }
       if (!room.admin || !room.externalSharing) denied()
       if (!room.fresh) throw new InstallationError(403, "reauth_required")
       break
@@ -115,7 +127,8 @@ export function authorize(room: Resource, input: WorkspaceOperation) {
       if (!room.admin || !room.edit) denied()
       break
     case "models": case "send": case "stop":
-      if (!room.ask || (input.op === "send" && input.collect && !room.edit)) denied()
+      if (!room.ask || (input.op === "send" && input.collect &&
+        (!room.extract || !permits(room.rules, ["data", input.collect], "create")))) denied()
       break
   }
   if ("revision" in input && input.revision !== room.space.revision) conflict()

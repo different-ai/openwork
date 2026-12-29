@@ -34,6 +34,17 @@ test("an assigned teammate can edit only the meetings the owner shares with them
     await user.screenshot();
   });
 
+  await step("the owner limits this open meeting to one note and the second note and assistant disappear", async () => {
+    await world.restrict();
+    await user.see({ text: "limited" }, ready);
+    await user.see({ text: world.initial });
+    await user.notSee({ text: note });
+    await user.notSee({ label: "Meeting notes" });
+    await user.notSee({ text: "Meeting assistant" });
+    await user.notSee({ role: "button", label: "Edit note" });
+    await user.screenshot();
+  });
+
   await step("the owner revokes access and the open page hides the notes without a reload", async () => {
     await world.revoke();
     await user.see({ text: "Access ended. Ask the meeting owner to share it again." }, ready);

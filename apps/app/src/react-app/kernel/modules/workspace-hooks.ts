@@ -2,6 +2,7 @@ import { useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ExtensionManifest } from "@openwork/types/extensions";
 import {
+  pathOf, permits, roleRules, samePath, resourceRules, type Path, type Action,
   workspaceEndpoint, workspaceRequest, workspaceResult, type Workspace, type WorkspaceHooks, type WorkspaceOperation, type WorkspaceResult,
   type WorkspaceSnapshot, type Fields, type Row,
 } from "@openwork/types/extension-workspace";
@@ -114,24 +115,38 @@ export function workspaceHooks(connection: Connection): WorkspaceHooks {
       const result = await command(operation);
       if (result.kind !== "saved") throw new Error("Check the workspace before trying again.");
     }
+    const policy = snapshot?.resources ?? (role ? roleRules(role) : []);
+    const can = (path: Path, action: Action) => {
+      if (!snapshot || !permits(policy, path, action)) return false;
+      if (path[0] === "agent" || path[0] === "conversation") return permissions.includes("workspace.agent");
+      return action === "read" || permissions.includes("workspace.write");
+    };
     const workspace: Workspace = {
       status: ready ? "ready" : !current() || query.error instanceof AccessEnded ? "revoked" : query.isLoading ? "loading" : "offline",
       memberId, current: snapshot ? { id: snapshot.id, name: snapshot.name, role: snapshot.role, revision: snapshot.revision } : null,
       members: snapshot?.members ?? [], spaces: state.spaces, guests: snapshot?.guests ?? [],
+      can, teams: snapshot?.teams ?? [], agentAccess: snapshot?.agentAccess ?? [],
       canCreate: ready && permissions.includes("workspace.write"),
-      canEdit: (admin || role === "editor") && permissions.includes("workspace.write"),
+      canEdit: can(["data"], "update"),
       canShare: admin && permissions.includes("workspace.share"),
       canInvite: admin && snapshot?.externalSharing === true,
-      canAsk: !!role && role !== "viewer" && permissions.includes("workspace.agent"),
+      canInviteToApp: admin && snapshot?.externalSharing === true && permissions.includes("workspace.app"),
+      canAsk: can(["agent"], "use") && can(["conversation"], "read"),
       refresh,
       async create(name) {
         const workspaceId = crypto.randomUUID();
         await save({ op: "create", workspaceId, name });
         return workspaceId;
       },
-      share: (email, role) => save({ op: "share", ...room(workspace), email, role }),
+      share: (email, access) => typeof access === "string" ? save({ op: "share", ...room(workspace), email, role: access })
+        : save({ op: "grant", ...room(workspace), email, resources: resourceRules.parse(access.resources) }),
+      shareTeam: (teamId, access) => save({ op: "team", ...room(workspace), teamId, resources: resourceRules.parse(access.resources) }),
+      revokeTeam: teamId => save({ op: "team", ...room(workspace), teamId, resources: null }),
+      setAgentAccess: access => save({ op: "agentAccess", ...room(workspace), resources: access ? resourceRules.parse(access.resources) : null }),
       revoke: memberId => save({ op: "revoke", ...room(workspace), memberId }),
-      invite: (email, collection) => save({ op: "invite", ...room(workspace), email, collection }),
+      invite: (email, access) => typeof access === "string" ? save({ op: "invite", ...room(workspace), email, collection: access })
+        : save({ op: "inviteApp", ...room(workspace), email, expiresIn: access.expiresIn ?? "7d", resources: resourceRules.parse(access.resources) }),
+      changeGuest: (id, access) => save({ op: "guestAccess", ...room(workspace), id, resources: resourceRules.parse(access.resources) }),
       withdraw: id => save({ op: "withdraw", ...room(workspace), id }),
       delete: () => save({ op: "delete", ...room(workspace) }),
     };
@@ -147,23 +162,25 @@ export function workspaceHooks(connection: Connection): WorkspaceHooks {
     return workspace;
   }
 
-  function useCollection<T extends Fields>(space: Workspace, collection: string, accepts: (data: Fields) => data is T) {
+  function useCollection<T extends Fields>(space: Workspace, collection: string, accepts: (data: Fields) => data is T, parent: Path = []) {
     const { state, save } = resolve(space);
     const rows: Row<T>[] = [];
+    const path = ["data", ...parent, collection];
+    const location = parent.length ? { parent: [...parent] } : {};
     let rejected = 0;
     for (const item of state.snapshot?.rows ?? []) {
-      if (item.collection !== collection) continue;
+      if (item.collection !== collection || !samePath(item.parent ?? [], parent)) continue;
       if (!accepts(item.data)) { rejected++; continue; }
-      rows.push({ ...item, data: item.data });
+      rows.push({ ...item, path: pathOf(item), data: item.data });
     }
     function put(data: T, row?: Row<T>) {
       if (!accepts(data)) throw new Error("Check this record before saving.");
-      return save({ op: "put", workspaceId: room(space).workspaceId, collection, data,
+      return save({ op: "put", workspaceId: room(space).workspaceId, collection, data, ...location,
         id: row?.id ?? crypto.randomUUID(), expected: row?.revision ?? 0 });
     }
     return {
-      rows, rejected, create: (data: T) => put(data), update: (row: Row<T>, data: T) => put(data, row),
-      remove: (row: Row<T>) => save({ op: "remove", workspaceId: room(space).workspaceId, collection, id: row.id, expected: row.revision }),
+      path, rows, rejected, create: (data: T) => put(data), update: (row: Row<T>, data: T) => put(data, row),
+      remove: (row: Row<T>) => save({ op: "remove", workspaceId: room(space).workspaceId, collection, ...location, id: row.id, expected: row.revision }),
     };
   }
 

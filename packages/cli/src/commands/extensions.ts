@@ -46,6 +46,7 @@ function workspaceDetails(release: ExtensionSourcePin | ExtensionRelease) {
   return [
     "Shared workspace permissions  " + keys.join(", "),
     ...(keys.includes("workspace.agent") ? ["Agent turns send shared data to the caller’s granted Gateway model. Model charges apply."] : []),
+    ...(keys.includes("workspace.app") ? ["A guest can run the reviewed guest page and change explicitly granted records without joining your organization."] : []),
     ...(keys.includes("workspace.guests") ? ["Admins can share a collection with an external verified account for seven days."] : []),
   ]
 }
@@ -72,7 +73,7 @@ async function inspect(context: Context, mode: "build" | "review") {
   if (output) saveExtension(output, JSON.stringify(release))
   const review = output
     ? release.variants || release.behaviors ? "Inspect the model, deadline and behavior in the saved release before approving."
-      : "Inspect the entire saved release, including client.code and backend.descriptor, before approving."
+      : "Inspect the entire saved release, including client.code, client.guest.code if present, and backend.descriptor, before approving."
     : "Use --out <new-file> to inspect the full release before approval."
   const trust = release.variants
     ? "Persistent can spend up to 24 hours on one turn. Standard model and tool charges apply." +
@@ -83,6 +84,7 @@ async function inspect(context: Context, mode: "build" | "review") {
     id, name, version, permissions, requiredPermissions, digest, output, review, trust, variants: release.variants,
     workspacePermissions: release.workspacePermissions,
     behaviors: release.behaviors, behaviorPermissions: release.behaviorPermissions, modelRoute: release.modelRoute,
+    guest: client?.guest && { abi: client.guest.abi, sha256: client.guest.sha256, bytes: Buffer.byteLength(client.guest.code) },
     client: client && { abi: client.abi, sha256: client.sha256, bytes: Buffer.byteLength(client.code) },
     backend: backend && { binding: release.backend?.binding, digest: backend.digest, actions: backend.actions, tools: backend.tools },
   }
@@ -94,6 +96,7 @@ async function inspect(context: Context, mode: "build" | "review") {
     ...(release.variants ?? []).map(v => "Model behavior  " + v.behavior + " · " + v.model + " · " + v.deadline),
     ...behaviorDetails(release),
     ...(client ? ["Client SHA-256  " + client.sha256] : []),
+    ...(client?.guest ? ["Guest page SHA-256  " + client.guest.sha256] : []),
     ...(backend ? ["Binding  " + release.backend?.binding, "Descriptor digest  " + backend.digest,
       "Actions  " + backend.actions.join(", "), "Declared tools  " + (backend.tools.join(", ") || "none")] : []),
     "Release digest  " + digest, review,

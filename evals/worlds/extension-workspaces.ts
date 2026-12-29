@@ -64,7 +64,8 @@ export async function extensionWorkspaces(seed: Seed) {
   }
   const read = async () => snapshot.parse(await owner({ op: "sync", present: false }));
   await owner({ op: "create", name: "Design review" });
-  await owner({ op: "put", collection: "notes", expected: 0, id: crypto.randomUUID(), data: { text: initial } });
+  const noteId = crypto.randomUUID();
+  await owner({ op: "put", collection: "notes", expected: 0, id: noteId, data: { text: initial } });
   const hostToken = crypto.randomUUID();
   const { app, workspace } = await signedInAppWeb(seed, {
     den, webPort, as: "editor", name: "extension-workspaces", workspacePath: seed.tmpPath("editor"),
@@ -74,6 +75,10 @@ export async function extensionWorkspaces(seed: Seed) {
   return {
     app, initial, home: app.webUrl + "/workspace/" + encodeURIComponent(workspace.workspaceId) + "/session",
     share: async () => owner({ op: "share", role: "editor", email: editor.email, revision: (await read()).revision }),
+    restrict: async () => owner({
+      op: "grant", email: editor.email, resources: [{ path: ["data", "notes", noteId], access: "viewer" }],
+      revision: (await read()).revision,
+    }),
     revoke: async () => owner({ op: "revoke", memberId: editorId, revision: (await read()).revision }),
     editorNotes: async () => (await read()).snapshot.rows.filter(row => row.by === editorId).map(row => row.data.text),
   };

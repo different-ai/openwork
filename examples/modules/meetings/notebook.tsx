@@ -1,4 +1,5 @@
 import { useState } from "react"
+import { NoteBody } from "./note-body"
 import { useLayoutProtection, type PageProps } from "@openwork/ui/modules"
 import { useAgent, useCollection, type Fields, type Row, type Workspace } from "openwork:workspace"
 
@@ -9,7 +10,8 @@ const note = (value: Fields): value is Note => typeof value.text === "string"
 const task = (value: Fields): value is Task => note(value) && ("assignedTo" in value)
   && (value.assignedTo === null || typeof value.assignedTo === "string")
   && (!("done" in value) || typeof value.done === "boolean")
-const name = (space: Workspace, id: string) => space.members.find(person => person.memberId === id)?.name ?? "Former member"
+const name = (space: Workspace, id: string) => id.startsWith("guest_") ? "Guest" :
+  space.members.find(person => person.memberId === id)?.name ?? "Member"
 
 export function useAction() {
   const [busy, setBusy] = useState(false)
@@ -31,6 +33,9 @@ export function Notes({ space, Button }: Props) {
   const [editing, edit] = useState<Row<Note> | null>(null)
   const { busy, run, issue } = useAction()
   useLayoutProtection(busy || !!draft)
+  const add = space.can(notes.path, "create")
+  const editor = editing && space.can(editing.path, "update")
+  const editingDisabled = editing ? !editor : !add
   const conflict = editing && notes.rows.find(item => item.id === editing.id)?.revision !== editing.revision
   function reset() { edit(null); setDraft("") }
   async function save() {
@@ -42,7 +47,7 @@ export function Notes({ space, Button }: Props) {
   return <section className="stack pad">
     <h2>Notes</h2>
     {notes.rejected > 0 && <p role="alert">This version can’t display {notes.rejected} saved notes.</p>}
-    {space.canEdit ? <>
+    {!editingDisabled ? <>
       <textarea rows={5} aria-label="Meeting notes" placeholder="Add a decision, question or next step…" maxLength={8192}
         data-unsaved={!!draft} disabled={busy} value={draft} onChange={event => setDraft(event.target.value)} />
       {conflict && <p role="alert">This note changed. Your draft is still here. Save it separately or cancel to use the latest version.</p>}
@@ -50,20 +55,24 @@ export function Notes({ space, Button }: Props) {
         <Button label={editing ? "Save edit" : "Add note"} disabled={busy || !draft.trim() || !!conflict}
           onClick={() => void run(save)}>{editing ? "Save edit" : "Add note"}</Button>
         {editing && <Button label="Cancel edit" disabled={busy} onClick={reset}>Cancel</Button>}
-        {conflict && <Button label="Keep as new note" disabled={busy || !draft.trim()}
+        {conflict && add && <Button label="Keep as new note" disabled={busy || !draft.trim()}
           onClick={() => void run(async () => { await notes.create({ text: draft.trim() }); reset() })}>Keep as new note</Button>}
       </div>
-    </> : <p className="quiet">Ask the meeting owner for editor access to add notes.</p>}
+    </> : editing || draft ? <div className="line">
+      <span>Your access changed. You can’t save this draft.</span>
+      <Button label="Discard draft" onClick={reset}>Discard draft</Button>
+    </div> : <p className="quiet">{notes.rows.some(item => space.can(item.path, "update"))
+      ? "You can edit selected notes." : "Ask the meeting owner for editor access to add notes."}</p>}
     {issue}
     {notes.rows.map(item => <article className="stack pad" key={item.id}>
       <div className="line split">
         <span className="quiet">{name(space, item.by)}</span>
-        {space.canEdit && <Button label="Edit note" disabled={busy || !!draft || !!editing} onClick={() => {
+        {space.can(item.path, "update") && <Button label="Edit note" disabled={busy || !!draft || !!editing} onClick={() => {
           edit(item)
           setDraft(item.data.text)
         }}>Edit</Button>}
       </div>
-      <p className="notes">{item.data.text}</p>
+      <NoteBody text={item.data.text} />
     </article>)}
   </section>
 }
@@ -86,7 +95,7 @@ export function Actions({ space, Button }: Props) {
         <p style={{ textDecoration: item.data.done ? "line-through" : "none" }}>{item.data.text}</p>
         <span className="quiet">{item.data.assignedTo ? name(space, item.data.assignedTo) : "Unassigned"}</span>
       </div>
-      {space.canEdit && <Button label={item.data.done ? "Reopen" : "Done"} disabled={busy}
+      {space.can(item.path, "update") && <Button label={item.data.done ? "Reopen" : "Done"} disabled={busy}
         onClick={() => void run(() => tasks.update(item, { ...item.data, done: !item.data.done }))}>
         {item.data.done ? "Reopen" : "Done"}
       </Button>}
@@ -133,12 +142,12 @@ export function Conversation({ space, Button }: Props) {
             await agent.send(message.trim(), { model })
             type("")
           })}>Ask</Button>
-          {space.canEdit && <Button label="Extract actions" disabled={waiting}
+          {space.can(["data", "tasks"], "create") && <Button label="Extract actions" disabled={waiting}
             onClick={() => void run(() => agent.send("Extract new action items and their assignees from the notes.", { model, collect: "tasks" }))}>
             Extract actions
           </Button>}
         </div>
-        <p className="quiet">Your Gateway model receives meeting records and recent messages. Replies are shared. Usage counts toward your limits.</p>
+        <p className="quiet">Your Gateway model receives authorized meeting records and recent messages. Replies are shared. Usage counts toward your limits.</p>
       </>}
   </section>
 }

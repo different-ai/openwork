@@ -1,4 +1,5 @@
-import { workspaceData, workspaceState, type WorkspaceOperation, type WorkspaceResult, type WorkspaceState } from "@openwork/types/extension-workspace"
+import { projection } from "./workspace-records.js"
+import { permits, workspaceData, workspaceState, type WorkspaceOperation, type WorkspaceResult, type WorkspaceState } from "@openwork/types/extension-workspace"
 import { z } from "zod"
 import { onWorkspaceChange } from "../remote-sessions/work-signal.js"
 import { withPrimaryReads } from "../read-routing.js"
@@ -41,13 +42,23 @@ async function prepare(tx: Tx, room: Resource, input: Send) {
   authorize(room, input)
   const state = workspaceState.parse(room.space.state)
   if (state.pending && Date.parse(state.pending.expiresAt) > Date.now()) throw new InstallationError(409, "agent_busy")
-  const participants = (await people(tx, room)).map(({ memberId, name }) => ({ memberId, name }))
+  if (input.collect && state.agentRules && !permits(state.agentRules, ["data", input.collect], "create")) denied()
+  const records = projection(state, room.rules, true)
+  const history = records.turns.slice(-12)
+  const participants = permits(room.rules, ["people"], "read") && (!state.agentRules || permits(state.agentRules, ["people"], "read"))
+    ? (await people(tx, room)).map(({ memberId, name }) => ({ memberId, name })) : []
   const prompt = JSON.stringify({
-    workspace: room.space.name, members: participants, records: state.rows, history: state.turns.slice(-12),
+    workspace: room.space.name, members: participants, records: records.rows, history,
     requester: room.memberId, request: input.message,
   })
   if (Buffer.byteLength(prompt) > 96 * 1024) throw new InstallationError(400, "context_too_large")
   const turn = { id: crypto.randomUUID(), by: room.memberId, model: input.model, message: input.message }
+  const sources = new Set(records.rows.map(row => row.id))
+  if (participants.length) sources.add("people")
+  for (const item of [...history, ...records.rows]) {
+    for (const id of state.sources?.[item.id] ?? []) sources.add(id)
+  }
+  state.sources = { ...state.sources, [turn.id]: [...sources] }
   state.pending = { ...turn, expiresAt: new Date(Date.now() + 35_000).toISOString() }
   await save(tx, room, state)
   return { room, participants, prompt, turn }
@@ -111,7 +122,9 @@ export async function send(locked: Locked, input: Send, signal: AbortSignal, cha
   function current(room: Resource) {
     const state = workspaceState.parse(room.space.state)
     if (!state.pending || state.pending.id !== request.turn.id || Date.parse(state.pending.expiresAt) <= Date.now()) conflict()
-    if (!room.ask || (input.collect && !room.edit)) denied()
+    if (!room.ask || JSON.stringify(room.rules) !== JSON.stringify(request.room.rules) ||
+        (input.collect && (!room.extract || !permits(room.rules, ["data", input.collect], "create") ||
+          state.agentRules && !permits(state.agentRules, ["data", input.collect], "create")))) denied()
     return state
   }
   const recheck = () => locked(false, async (_, room) => { current(room) })
@@ -130,6 +143,9 @@ export async function send(locked: Locked, input: Send, signal: AbortSignal, cha
       const state = current(room)
       state.pending = null
       state.turns = [...state.turns.slice(-39), { ...request.turn, reply: result.reply }]
+      if (state.sources) {
+        for (const row of result.rows) state.sources[row.id] = state.sources[request.turn.id] ?? []
+      }
       state.rows.push(...result.rows)
       return save(tx, room, state)
     })

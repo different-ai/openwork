@@ -1856,6 +1856,13 @@
       "when": 1798576764989,
       "tag": "0265_extension_workspaces",
       "breakpoints": true
+    },
+    {
+      "idx": 266,
+      "version": "5",
+      "when": 1798580591807,
+      "tag": "0266_app_resource_grants",
+      "breakpoints": true
     }
   ]
 }

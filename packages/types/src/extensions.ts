@@ -57,9 +57,9 @@ const plans = z.array(modelBehaviorPlan).min(1).max(8).refine(items => distinct(
   && distinct(items.map(item => behaviorLabelKey(item.label))))
 
 const workspacePermissions = z.array(z.enum([
-  "workspace.read", "workspace.write", "workspace.share", "workspace.guests", "workspace.presence", "workspace.agent",
-])).min(1).max(6).refine(distinct).refine(keys =>
-  keys.includes("workspace.read") && (!keys.includes("workspace.guests") || keys.includes("workspace.share")))
+  "workspace.read", "workspace.write", "workspace.share", "workspace.guests", "workspace.app", "workspace.presence", "workspace.agent",
+])).min(1).max(7).refine(distinct).refine(keys =>
+  keys.includes("workspace.read") && (!keys.includes("workspace.app") || keys.includes("workspace.guests")) && (!keys.includes("workspace.guests") || keys.includes("workspace.share")))
 
 export const extensionManifest = z.strictObject({
   format: z.literal(1),
@@ -79,13 +79,18 @@ export const extensionManifest = z.strictObject({
   }).optional(),
 })
 
+export const guestProgram = z.strictObject({
+  abi: z.literal(1), sha256: digest, code: z.string().min(1).max(MAX_EXTENSION_CODE_BYTES).regex(/^[^\ud800-\udfff\u0000]+$/u),
+})
 export const extensionRelease = extensionManifest.extend({
   client: z.strictObject({
     abi: z.literal(EXTENSION_ABI),
+    guest: guestProgram.optional(),
     sha256: digest,
     code: z.string().min(1).max(MAX_EXTENSION_CODE_BYTES).regex(/^[^\ud800-\udfff]+$/u),
   }).optional(),
 }).refine(value => {
+  if (!!value.client?.guest !== !!value.workspacePermissions?.includes("workspace.app")) return false
   if (value.workspacePermissions && !value.client) return false
   if (value.modelRoute && !value.variants) return false
   if (!value.behaviors && value.behaviorPermissions) return false
@@ -218,6 +223,10 @@ export async function verifyExtensionRelease(raw: unknown, expectedDigest?: stri
   if (release.client && (encoder.encode(release.client.code).byteLength > MAX_EXTENSION_CODE_BYTES ||
       await sha256(release.client.code) !== release.client.sha256)) {
     throw new Error("The extension bundle differs from the reviewed bytes.")
+  }
+  const guest = release.client?.guest
+  if (guest && (encoder.encode(guest.code).byteLength > MAX_EXTENSION_CODE_BYTES || await sha256(guest.code) !== guest.sha256)) {
+    throw new Error("The guest entry differs from the reviewed bytes.")
   }
   if (expectedDigest !== undefined && await extensionDigest(release) !== expectedDigest) {
     throw new Error("The extension release differs from the approved digest.")

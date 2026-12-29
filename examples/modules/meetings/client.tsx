@@ -57,7 +57,7 @@ function Meetings({ Button, close }: PageProps) {
       <h1>{space.current.name}</h1>
       <div className="line">
         <span className="tag">{space.current.role}</span>
-        <span className="quiet live">{online.length} here</span>
+        {space.can(["people"], "read") && <span className="quiet live">{online.length} here</span>}
         {online.map(person => <span className="quiet" key={person.memberId}>{person.name}</span>)}
       </div>
     </header>}
@@ -65,7 +65,7 @@ function Meetings({ Button, close }: PageProps) {
       <Access {...page} />
       <div className="columns">
         <Notes {...page} />
-        <aside className="stack"><Actions {...page} /><Conversation {...page} /></aside>
+        <aside className="stack"><Actions {...page} />{space.can(["conversation"], "read") && <Conversation {...page} />}</aside>
       </div>
     </div>}
   </article>

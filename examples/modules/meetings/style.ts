@@ -5,6 +5,9 @@ export const style = `
 .ow-meet :is(h1,h2,p) { margin:0 }
 .ow-meet :is(section,aside,header,div) { min-width:0 }
 .ow-meet .line { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.ow-meet .permission { display:grid; align-items:center; grid-template-columns:minmax(0,1fr) minmax(145px,28%); gap:14px; }
+.ow-meet .single { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.ow-meet a { text-decoration:underline; text-underline-offset:3px; }
 .ow-meet .split { justify-content:space-between }
 .ow-meet.stack, .ow-meet .stack { display:grid; gap:14px; align-content:start; }
 .ow-meet .pad { padding-block:18px; border-top:1px solid var(--border); }

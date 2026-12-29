@@ -2228,6 +2228,12 @@ importers:
       esbuild:
         specifier: 0.25.12
         version: 0.25.12
+      react:
+        specifier: 'catalog:'
+        version: 19.2.8
+      react-dom:
+        specifier: 'catalog:'
+        version: 19.2.8(react@19.2.8)
       typescript:
         specifier: ^5.9.3
         version: 5.9.3

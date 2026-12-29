@@ -3,10 +3,10 @@ import {
   extensionSnapshot, extensionSourceCatalog, extensionStatus, MAX_EXTENSION_BYTES, modelBehaviorCatalog,
 } from "@openwork/types/extensions"
 import {
-  workspaceChange, workspaceGuestResponse, workspaceGuestView, workspaceRead, workspaceResult, workspaceTurn, type WorkspaceOperation,
+  guestOpen, guestRead, guestWrite, workspaceChange, workspaceGuestResponse, workspaceGuestView, workspaceRead, workspaceResult, workspaceTurn, type WorkspaceOperation,
 } from "@openwork/types/extension-workspace"
 import { workspaceRequestFor } from "../../modules/workspaces.js"
-import { guestView } from "../../modules/workspace-guest.js"
+import { guestRequest, type GuestOperation } from "../../modules/workspace-guest.js"
 import type { Context, Hono } from "hono"
 import { describeRoute } from "hono-openapi"
 import { z } from "zod"
@@ -71,6 +71,38 @@ function workspace<T extends ModuleRouteEnv>(
   addAuditRequestResource(c, { type: "workspace_operation", id: operation.op })
   if ("workspaceId" in operation) addAuditRequestResource(c, { type: "extension_workspace", id: operation.workspaceId })
   return respond(c, (principal, signal) => workspaceRequestFor(principal, ref, memberId, operation, signal))
+}
+
+const link = z.object({ id: z.uuidv4() })
+const after = z.object({ after: workspaceGuestView.shape.cursor.optional() })
+const guestErrors = { 400: pinErrors[400], 401: failures[401], 403: failures[403], 503: failures[503] }
+
+async function guest<T extends ModuleRouteEnv>(c: Context<T>, id: string, input: GuestOperation) {
+  c.header("Cache-Control", "private, no-store")
+  const sessionId = c.get("signInSessionId")
+  const token = c.get("session")?.token
+  const userId = c.get("user")?.id
+  if (!sessionId || !token || !userId) return c.json({ error: "forbidden" }, 403)
+  try {
+    const identity = auditSessionUserAttribution(userId)
+    if (!identity) return c.json({ error: "forbidden" }, 403)
+    return c.json(await guestRequest(id, { userId, sessionId, token }, async scope => {
+      const audit = await attributeAuditRequest(c, { organizationId: scope.organizationId, ...identity })
+      if (!audit.ok) throw new InstallationError(503, "audit_unavailable")
+      addAuditRequestResource(c, { type: "extension_workspace", id: scope.workspaceId, relationship: "target" })
+      addAuditRequestResource(c, { type: "extension", id: scope.extensionId })
+      if (input.op === "change") {
+        addAuditRequestResource(c, { type: "workspace_operation", id: input.change.op })
+        if ("id" in input.change) addAuditRequestResource(c, { type: "workspace_record", id: input.change.id })
+      }
+    }, c.req.raw.signal, input))
+  } catch (error) {
+    if (error instanceof InstallationError) {
+      if (error.status === 403) return c.json({ error: "forbidden" }, 403)
+      if (error.status === 409) return c.json({ error: "workspace_changed" }, 409)
+    }
+    return c.json({ error: "extension_unavailable" }, 503)
+  }
 }
 
 export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T>) {
@@ -160,30 +192,29 @@ export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T
   app.post("/v1/me/extension-shares/:id/view", describeRoute({
     "x-mcp": false, tags, security, summary: "View an extension collection as a guest",
     description: "Bind this invitation to the matching verified account on first view and read only the explicitly shared collection.",
-    responses: {
-      200: jsonResponse("The shared collection or an unchanged cursor.", workspaceGuestResponse),
-      400: pinErrors[400], 401: failures[401], 403: failures[403], 503: failures[503],
-    },
-  }), userSessionRoute(), directSession, paramValidator(z.object({ id: z.uuidv4() })),
-  queryValidator(z.object({ after: workspaceGuestView.shape.cursor.optional() })), async c => {
-    c.header("Cache-Control", "private, no-store")
-    const sessionId = c.get("signInSessionId")
-    const token = c.get("session")?.token
-    const userId = c.get("user")?.id
-    if (!sessionId || !token || !userId) return c.json({ error: "forbidden" }, 403)
-    try {
-      const actor = auditSessionUserAttribution(userId)
-      if (!actor) return c.json({ error: "forbidden" }, 403)
-      return c.json(await guestView(c.req.valid("param").id, { userId, sessionId, token }, async scope => {
-        const audit = await attributeAuditRequest(c, { organizationId: scope.organizationId, ...actor })
-        if (!audit.ok) throw new InstallationError(503, "audit_unavailable")
-        addAuditRequestResource(c, { type: "extension_workspace", id: scope.workspaceId, relationship: "target" })
-      }, c.req.raw.signal, c.req.valid("query").after))
-    } catch (error) {
-      if (error instanceof InstallationError && error.status === 403) return c.json({ error: "forbidden" }, 403)
-      return c.json({ error: "extension_unavailable" }, 503)
-    }
-  })
+    responses: { ...guestErrors, 200: jsonResponse("The shared collection or an unchanged cursor.", workspaceGuestResponse) },
+  }), userSessionRoute(), directSession, paramValidator(link), queryValidator(after), c =>
+    guest(c, c.req.valid("param").id, { op: "view", after: c.req.valid("query").after }))
+
+  app.post("/v1/me/extension-shares/:id/app", describeRoute({
+    "x-mcp": false, tags, security, summary: "Open an invited app",
+    description: "Return only the reviewed guest entry for a verified external account and an active app grant.",
+    responses: { ...guestErrors, 200: jsonResponse("Guest program and checksum.", guestOpen) },
+  }), userSessionRoute(), directSession, paramValidator(link), c => guest(c, c.req.valid("param").id, { op: "open" }))
+
+  app.post("/v1/me/extension-shares/:id/read", describeRoute({
+    "x-mcp": false, tags, security, summary: "Sync invited app resources",
+    description: "Read authorized records and actions without organization membership, a member identity or an installation listing.",
+    responses: { ...guestErrors, 200: jsonResponse("Visible records or an unchanged cursor.", guestRead) },
+  }), userSessionRoute(), directSession, paramValidator(link), queryValidator(after), c =>
+    guest(c, c.req.valid("param").id, { op: "read", after: c.req.valid("query").after }))
+
+  app.post("/v1/me/extension-shares/:id/change", describeRoute({
+    "x-mcp": false, tags, security, summary: "Edit a granted app resource",
+    description: "Create, update or remove a record with the current invitation. Updates and deletes require a matching revision.",
+    responses: { ...guestErrors, ...bodyErrors, 409: workspaceResponses[409], 200: jsonResponse("Change saved.", z.object({ saved: z.literal(true) })) },
+  }), userSessionRoute(), directSession, paramValidator(link), limitJson(64 * 1024), moduleJson(guestWrite), c =>
+    guest(c, c.req.valid("param").id, { op: "change", change: c.req.valid("json") }))
 
   app.post("/v1/org/extensions/:id/:revision/:digest/call", describeRoute({
     "x-mcp": false, tags, security, summary: "Call an approved extension function",

@@ -1,4 +1,4 @@
-import { workspaceResult, type WorkspaceOperation, type WorkspaceResult } from "@openwork/types/extension-workspace"
+import { permits, workspaceResult, type WorkspaceOperation, type WorkspaceResult } from "@openwork/types/extension-workspace"
 import { createSignalWaiter, onWorkspaceChange, signalWorkspaceChange } from "../remote-sessions/work-signal.js"
 import { withDeadlockRetry } from "../utils/deadlock-retry.js"
 import { db } from "../db.js"
@@ -32,7 +32,7 @@ export async function workspaceRequestFor(
     const read = async () => {
       const { result, joined } = await lock(false, async (tx, room) => {
         signal.throwIfAborted()
-        const joined = input.present && room.allowed("workspace.presence") &&
+        const joined = input.present && room.allowed("workspace.presence") && permits(room.rules, ["people"], "read") &&
           (!room.seenAt || room.seenAt.getTime() <= Date.now() - presenceMs)
         return { joined, result: workspaceResult.parse(await sync(tx, room, input)) }
       })

@@ -6,19 +6,21 @@ import {
 } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { permitsStandardProcessing, readOrganizationMetadata } from "@openwork/types/den/managed-models-policy"
-import { workspaceGuestView, workspaceState } from "@openwork/types/extension-workspace"
-import { extensionAssigned, extensionManifest } from "@openwork/types/extensions"
+import { appGrant, guestOpen, workspaceGuestView, workspaceState, type GuestWrite } from "@openwork/types/extension-workspace"
+import { extensionAssigned, extensionManifest, verifyExtensionRelease } from "@openwork/types/extensions"
 import { db } from "../db.js"
 import { organizationFeatureEnabled } from "../features.js"
 import { roleIncludesPrivileged } from "../organization-member-guards.js"
 import { ORGANIZATION_DELETION_METADATA_KEY } from "../organization-metadata.js"
 import { resolvePermissionsForMember } from "../permissions/resolve.js"
-import { createSignalWaiter, onWorkspaceChange } from "../remote-sessions/work-signal.js"
+import { createSignalWaiter, onWorkspaceChange, signalWorkspaceChange } from "../remote-sessions/work-signal.js"
 import { sessionTokenMatches } from "../session-token.js"
 import { withDeadlockRetry } from "../utils/deadlock-retry.js"
+import { appPage, writeGuestRecord } from "./workspace-app-page.js"
+import { projection } from "./workspace-records.js"
 import { denied, requireBindings, scoped, type Scope, type Tx } from "./workspace-access.js"
 
-async function activeSponsor(tx: Tx, scope: Scope, releaseRevision: number) {
+async function activeSponsor(tx: Tx, scope: Scope, releaseRevision: number, bundle: boolean) {
   const { organizationId, extensionId } = scope
   const [owner] = await tx.select({
     memberId: MemberTable.id, userId: MemberTable.userId, role: MemberTable.role, metadata: OrganizationTable.metadata,
@@ -31,19 +33,27 @@ async function activeSponsor(tx: Tx, scope: Scope, releaseRevision: number) {
   const options = { database: tx, lock: "share" } as const
   if (!await organizationFeatureEnabled(organizationId, "openworkModules", options) ||
     !await organizationFeatureEnabled(organizationId, "openworkModules", { ...options, userId: owner.userId })) denied()
-  const [install] = await tx.select({ audience: installs.audience, manifest: installs.manifest })
+  const [install] = await tx.select({ audience: installs.audience, manifest: installs.manifest, digest: installs.digest,
+    ...(bundle && { client: installs.client }) })
     .from(installs).where(and(eq(installs.organizationId, organizationId), eq(installs.extensionId, extensionId),
       isNotNull(installs.digest), isNotNull(installs.client), eq(installs.revision, releaseRevision))).limit(1).for("share")
-  if (!install || !extensionAssigned(install.audience, owner.memberId)) denied()
+  if (!install?.digest || !extensionAssigned(install.audience, owner.memberId)) denied()
   const manifest = extensionManifest.parse(install.manifest)
   if (manifest.id !== extensionId || !manifest.workspacePermissions?.includes("workspace.guests")) denied()
   requireBindings(manifest, organizationId)
   const permissions = await resolvePermissionsForMember({ database: tx, organizationId, memberId: owner.memberId })
   if (!permissions.has("agent_permissions.manage") || manifest.requiredPermissions.some(key => !permissions.has(key))) denied()
+  return { manifest, digest: install.digest, client: install.client }
 }
 
-export async function guestView(id: string, principal: { userId: string; sessionId: string; token: string },
-  beforeRead: (scope: Scope) => Promise<void>, signal: AbortSignal, after?: string) {
+export type GuestOperation =
+  | { op: "view" | "read"; after?: string }
+  | { op: "open" }
+  | { op: "change"; change: GuestWrite }
+
+export async function guestRequest(id: string, principal: { userId: string; sessionId: string; token: string },
+  beforeRead: (scope: Scope) => Promise<void>, signal: AbortSignal, input: GuestOperation) {
+  const after = "after" in input ? input.after : undefined
   const userId = normalizeDenTypeId("user", principal.userId)
   if (process.env.OPENWORK_RESTRICTED_ORGANIZATION_ID) denied()
   const [target] = await db.$primary.select({ organizationId: guests.organizationId, extensionId: guests.extensionId,
@@ -55,6 +65,8 @@ export async function guestView(id: string, principal: { userId: string; session
   )).limit(1)
   if (!recipient || target.email !== recipient.email.toLowerCase() || target.userId && target.userId !== userId) denied()
   await beforeRead(target)
+  const scope = { organizationId: target.organizationId, extensionId: target.extensionId, workspaceId: target.workspaceId }
+  const write = input.op === "change"
   const read = () => withDeadlockRetry(() => db.transaction(async tx => {
     signal.throwIfAborted()
     const [account] = await tx.select({ email: AuthUserTable.email }).from(AuthSessionTable)
@@ -68,22 +80,49 @@ export async function guestView(id: string, principal: { userId: string; session
       eq(MemberTable.organizationId, target.organizationId), eq(MemberTable.userId, userId),
     )).limit(1).for("share")
     if (member) denied()
-    await activeSponsor(tx, target, target.releaseRevision)
-    const [space] = await tx.select().from(spaces).where(scoped(spaces, target)).limit(1).for("share")
+    const install = await activeSponsor(tx, target, target.releaseRevision, input.op !== "view")
+    const query = tx.select().from(spaces).where(scoped(spaces, target)).limit(1)
+    const [space] = await (write ? query.for("update") : query.for("share"))
     const [grant] = await tx.select().from(guests).where(and(scoped(guests, target), eq(guests.id, id),
       gt(guests.expiresAt, new Date()))).limit(1).for("update")
     if (!space || !grant || grant.email !== target.email || grant.releaseRevision !== target.releaseRevision || grant.userId && grant.userId !== userId) denied()
+    if ((input.op === "view") !== (grant.application === null)) denied()
     if (!grant.userId) await tx.update(guests).set({ userId }).where(eq(guests.id, id))
-    const rows = workspaceState.parse(space.state).rows.filter(row => row.collection === grant.collection)
-    const visible = { name: space.name, collection: grant.collection, rows: rows.map(({ id, data }) => ({ id, data })) }
-    const cursor = createHash("sha256").update(JSON.stringify(visible)).digest("hex")
-    return cursor === after ? { cursor } : workspaceGuestView.parse({ ...visible, cursor })
+    signal.throwIfAborted()
+    const state = workspaceState.parse(space.state)
+    if (input.op === "view") {
+      const rows = projection(state, [{ path: ["data", grant.collection], access: "viewer" }]).rows
+        .filter(row => !row.parent && row.collection === grant.collection)
+      const visible = { name: space.name, collection: grant.collection, rows: rows.map(({ id, data }) => ({ id, data })) }
+      const cursor = createHash("sha256").update(JSON.stringify(visible)).digest("hex")
+      return cursor === after ? { cursor } : workspaceGuestView.parse({ ...visible, cursor })
+    }
+    if (!install.manifest.workspacePermissions?.includes("workspace.app") || grant.collection !== "@app") denied()
+    const link = appGrant.parse(grant.application)
+    if (link.digest !== install.digest) denied()
+    const release = await verifyExtensionRelease({ ...install.manifest, client: install.client }, link.digest).catch(denied)
+    if (!release.client?.guest) denied()
+    if (input.op === "open") {
+      return guestOpen.parse({ name: release.name, version: release.version, program: release.client.guest })
+    }
+    const writable = install.manifest.workspacePermissions.includes("workspace.write")
+    if (input.op === "change") {
+      if (!writable) denied()
+      return writeGuestRecord(tx, { space, scope }, link, state, input.change)
+    }
+    const page = appPage(space.name, link.resources, state, writable)
+    const cursor = createHash("sha256").update(JSON.stringify(page)).digest("hex")
+    return cursor === after ? { cursor } : { cursor, page }
   }))
-  if (!after) return read()
-  const waiter = createSignalWaiter(wake => onWorkspaceChange(target, wake))
+  if (!after) {
+    const result = await read()
+    if (write) signalWorkspaceChange(scope)
+    return result
+  }
+  const waiter = createSignalWaiter(wake => onWorkspaceChange(scope, wake))
   try {
     const initial = await read()
-    if (initial.cursor !== after) return initial
+    if (!("cursor" in initial) || initial.cursor !== after) return initial
     await waiter.wait(5000, signal)
     return await read()
   } finally {

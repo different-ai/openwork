@@ -166,6 +166,14 @@ test("two people share records and an agent, while a guest sees one collection u
     assert.equal(new Headers(options?.headers).get("authorization"), "Bearer " + expected)
     const body = String(options?.body)
     assert.ok(body.includes(caller.memberId))
+    if (body.includes("Authorized context only")) {
+      assert.ok(body.includes("Send the deck today"))
+      assert.ok(!body.includes("Internal only") && !body.includes("One action"))
+      assert.ok(!body.includes(viewer.memberId))
+      return Response.json({ status: "completed", output: [{
+        type: "message", content: [{ type: "output_text", text: "The authorized note is visible." }],
+      }] })
+    }
     if (caller === owner) {
       assert.match(body, /One action/)
       assert.match(body, /Who is following up/)
@@ -254,6 +262,26 @@ test("two people share records and an agent, while a guest sees one collection u
   assert.equal(continuation.turns[2].by, owner.memberId)
   assert.equal(continuation.turns[2].reply, "The note taker will follow up.")
   assert.ok(!JSON.stringify(continuation).includes(ownerKey))
+  const messages = { path: ["conversation"], access: "viewer" }
+  const notesOnly = { path: ["data", "notes"], access: "viewer" }
+  await amend({ op: "grant", email: viewer.email, resources: [messages, { path: ["data"], access: "viewer" }] })
+  assert.equal((await open(viewer)).turns.length, 0, "prior answers could quote names in the restricted directory")
+  await amend({ op: "grant", email: viewer.email, resources: [messages, notesOnly] })
+  const restricted = await open(viewer)
+  assert.equal(restricted.turns.length, 0)
+  assert.ok(!JSON.stringify(restricted).includes("One action"))
+  assert.equal((await call(viewer, { op: "models", workspaceId })).status, 403)
+  await amend({ op: "agentAccess", resources: [notesOnly] })
+  assert.equal((await call(owner, { ...ask, revision: (await open(owner)).revision })).status, 403)
+  assert.equal((await open(owner)).pending, null)
+  await amend({ op: "send", message: "Authorized context only", model })
+  const scoped = await open(viewer)
+  assert.equal(scoped.turns.length, 1)
+  assert.equal(scoped.turns[0].reply, "The authorized note is visible.")
+  await amend({ op: "grant", email: viewer.email, resources: [messages] })
+  assert.equal((await open(viewer)).turns.length, 0)
+  await amend({ op: "agentAccess", resources: null })
+  await amend({ op: "share", role: "viewer", email: viewer.email })
   assert.equal((await den.setFeature(orgId, "openworkModules", false)).status, 200)
   assert.notEqual((await call(owner, sync)).status, 200)
   assert.equal((await den.setFeature(orgId, "openworkModules", true)).status, 200)

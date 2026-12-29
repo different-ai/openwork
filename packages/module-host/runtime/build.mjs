@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url"
 import { posix } from "node:path"
 import { build } from "esbuild"
 import ts from "typescript"
@@ -102,4 +103,28 @@ export async function compileClient(read, manifest, entry) {
     parameter: "__openworkPeers,__openworkCall",
     result: entry => "return (({default:features={},...exports})=>({features,exports}))(" + entry + ")",
   })
+}
+
+export async function compileGuest(read, entry) {
+  const { files, resolve } = localFiles(read)
+  const bundle = await build({
+    absWorkingDir: fileURLToPath(new URL(".", import.meta.url)),
+    entryPoints: ["guest-page.mjs"], platform: "browser", target: "es2022", format: "iife",
+    bundle: true, write: false, charset: "ascii", minify: true, legalComments: "inline",
+    jsx: "automatic", logLevel: "silent", tsconfigRaw: {}, define: { "process.env.NODE_ENV": '"production"' },
+    plugins: [{ name: "openwork-guest", setup(engine) {
+      engine.onResolve({ filter: /^openwork:guest-entry$/, namespace: "file" }, () => resolve("", entry))
+      engine.onResolve({ filter: /.*/, namespace: "source" }, ref => {
+        if (ref.kind === "import-statement") {
+          if (/^\.\.?\//.test(ref.path)) return resolve(ref.importer, ref.path)
+          if (ref.path === "react" || ref.path === "react/jsx-runtime") {
+            return engine.resolve(ref.path, { kind: ref.kind, resolveDir: fileURLToPath(new URL(".", import.meta.url)) })
+          }
+        }
+        throw new Error("Guest pages can import React, local client files and types only.")
+      })
+      engine.onLoad({ filter: /.*/, namespace: "source" }, ref => files.get(ref.path))
+    } }],
+  })
+  return bundle.outputFiles[0].text
 }

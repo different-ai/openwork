@@ -15,6 +15,7 @@ type Runtime = {
   declarations(release: ExtensionManifest): string
 }
 type Compiler = {
+  compileGuest(read: ReturnType<typeof moduleReader>, entry: string): Promise<string>
   compileClient(read: ReturnType<typeof moduleReader>, manifest: ExtensionManifest, client: string): Promise<string | { variants: unknown }>
 }
 
@@ -54,7 +55,11 @@ async function build(read: ReturnType<typeof moduleReader>, text: string, typesO
   if (!isRecord(raw) || Object.hasOwn(raw, "backend") || Object.hasOwn(raw, "format") || ["variants", "behaviors", "modelRoute", "behaviorPermissions", "workspacePermissions"].some(key => Object.hasOwn(raw, key))) {
     invalid("Use openwork.json for metadata, the client export for variants and backend.json for an optional reviewed binding.")
   }
-  const { client, server, ...metadata } = raw
+  const { client, server, guest, ...metadata } = raw
+  const app = Array.isArray(metadata.permissions) && metadata.permissions.includes("workspace.app")
+  if (app !== (guest !== undefined) || (app && (typeof guest !== "string" || !guest || !client || guest === client))) {
+    invalid("Use workspace.app with a separate guest entry and a member client in openwork.json.")
+  }
   const backend = read("backend.json", true)
   if (server !== undefined) {
     if (typeof server !== "string" || !server.endsWith(".ts") || client !== undefined || backend !== undefined || typesOnly) {
@@ -106,7 +111,9 @@ async function build(read: ReturnType<typeof moduleReader>, text: string, typesO
       }
       return result.data
     }
-    return { ...manifest, client: { abi: EXTENSION_ABI, sha256: await sha256(code), code } }
+    const page = typeof guest === "string" ? await compiler.compileGuest(read, guest) : undefined
+    return { ...manifest, client: { abi: EXTENSION_ABI, sha256: await sha256(code), code,
+      ...(page && { guest: { abi: 1, sha256: await sha256(page), code: page } }) } }
   } catch (error) {
     if (error instanceof CliError) throw error
     const reason = error instanceof Error ? error.message.slice(0, 480).replace(/[\p{Cc}\p{Cf}]/gu, " ") : "Check the client entry."
