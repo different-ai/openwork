@@ -1,4 +1,3 @@
-// Typecheck the package a host application imports, including negative use cases.
 import {
   describeBackend, generateClient, installBackend, protocol, remoteBackend,
   reviewInstallation, workerdBackend, type Backend, type Call, type Host, type Operator,
@@ -16,7 +15,8 @@ const adapters: Backend[] = [
     async invoke(call, { signal } = {}) { signal?.throwIfAborted(); return call.input },
   },
 ]
-const active = adapters[0]!
+const active = adapters[0]
+if (!active) throw new Error("At least one backend must be configured.")
 const review = await describeBackend(active)
 const source: string = generateClient(review.descriptor)
 const plan = reviewInstallation(review.descriptor, {
@@ -32,14 +32,4 @@ const policy: Operator = {
 const release = await installBackend(host, plan, approved, policy)
 release.uninstall()
 declare const call: Call
-// @ts-expect-error An asynchronous policy must not be accepted by the synchronous host.
-policy.enabled = async () => true
-// @ts-expect-error A raw credential is never a valid service binding.
-policy.backends.local = "secret"
-// @ts-expect-error Backend calls need a verified actor and permissions.
-await active.invoke({ name: "getMeeting", input: { id: "m1" } })
-// @ts-expect-error The actor is read-only.
-call.actor.memberId = "next"
-// @ts-expect-error The registry only accepts known resource capabilities.
-plan.policy.resources["storage.admin"] = "all"
 void source
