@@ -45,6 +45,7 @@ import {
 } from "../settings-layout";
 
 export type AuthorizedFoldersPanelProps = {
+  scope?: string;
   workspaceState: SettingsWorkspaceState;
   onRetryDiscovery: () => void;
   openworkServerClient: OpenworkServerClient | null;
@@ -173,8 +174,9 @@ export function AuthorizedFoldersPanel(props: AuthorizedFoldersPanelProps) {
   const workspaceRootFolder = serverWorkspaceRoot || props.selectedWorkspaceRoot.trim();
   const visibleAuthorizedFolders = useMemo(() => {
     const root = workspaceRootFolder;
+    if (props.scope) return authorizedFolders.filter((folder) => folder !== root);
     return root ? [root, ...authorizedFolders.filter((folder) => folder !== root)] : authorizedFolders;
-  }, [authorizedFolders, workspaceRootFolder]);
+  }, [authorizedFolders, props.scope, workspaceRootFolder]);
 
   useEffect(() => {
     const openworkClient = props.openworkServerClient;
@@ -325,7 +327,7 @@ export function AuthorizedFoldersPanel(props: AuthorizedFoldersPanelProps) {
             </PublicPart>
             <PublicPart path="settings.folders.description" value={{}}>
               <LayoutSectionItemDescription>
-                {t("context_panel.authorized_folders_desc")}
+                {props.scope ?? t("context_panel.authorized_folders_desc")}
               </LayoutSectionItemDescription>
             </PublicPart>
             {canUseNativeFilePicker ? (
@@ -378,13 +380,13 @@ export function AuthorizedFoldersPanel(props: AuthorizedFoldersPanelProps) {
                     <PublicPart path="settings.folders.empty.heading" value={{ label: t("context_panel.no_external_folders") }}>
                       {({ label }) => <EmptyTitle>{label}</EmptyTitle>}
                     </PublicPart>
-                    <PublicPart path="settings.folders.empty.guidance" value={{ pickerAvailable: canUseNativeFilePicker }}>
+                    {props.scope ? null : <PublicPart path="settings.folders.empty.guidance" value={{ pickerAvailable: canUseNativeFilePicker }}>
                       <EmptyDescription>
                         {canUseNativeFilePicker
                           ? t("context_panel.add_folder_hint")
                           : t("context_panel.manage_folders_from_workspace")}
                       </EmptyDescription>
-                    </PublicPart>
+                    </PublicPart>}
                   </EmptyHeader>
                   {canUseNativeFilePicker ? <EmptyContent>{picker("empty")}</EmptyContent> : null}
                 </Empty>

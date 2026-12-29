@@ -94,6 +94,26 @@ test("native PTY reads input, resizes, and exits when sharing stops", { timeout:
   if (!exited) await once(exit, "exit", { signal: t.signal })
 })
 
+test("the packaged private shell keeps cwd and variables only for the active chat key", { timeout: 20_000 }, async (t) => {
+  const { createChatRunner }: typeof import("../src/terminal/chat.mjs") = await import(new URL("src/terminal/chat.mjs", base).href)
+  using dir = mkdtempDisposableSync(join(tmpdir(), "terminal session "))
+  mkdirSync(join(dir.path, "child"))
+  const runner = createChatRunner(dir.path)
+  const windows = process.platform === "win32"
+  const run = (action: "start" | "resume" | "close", command: string, key = "a".repeat(64)) =>
+    runner.run({ id: randomUUID(), command, timeoutMs: 5_000, expiresAt: Date.now() + 5_000, session: { key, action } }, t.signal)
+  try {
+    const first = await run("start", windows ? "cd child && set MY_FLAG=ready" : "cd child && export MY_FLAG=ready")
+    assert.equal(first.exitCode, 0)
+    assert.notEqual((await run("resume", "echo wrong", "b".repeat(64))).exitCode, 0)
+    const second = await run("resume", windows ? "cd && echo %MY_FLAG%" : "pwd && echo \"$MY_FLAG\"")
+    assert.equal(second.exitCode, 0)
+    assert.match(second.output, /child[\s\S]+ready/)
+    assert.equal((await run("close", "exit")).exitCode, 0)
+    assert.notEqual((await run("resume", "echo stale")).exitCode, 0)
+  } finally { await runner.dispose() }
+})
+
 test("the packaged host runs and stops chat commands in the OS shell", { timeout: 20_000 }, async (t) => {
   const { runTerminalHost }: typeof import("../src/terminal/host.mjs") = await import(new URL("src/terminal/host.mjs", base).href)
   using dir = mkdtempDisposableSync(join(tmpdir(), "terminal chat "))

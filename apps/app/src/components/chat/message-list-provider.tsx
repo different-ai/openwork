@@ -97,7 +97,6 @@ interface MessageListContextValue {
   mcpAppOrigin: McpAppOrigin | null
   readOnly: boolean
   assistantBubbles: boolean
-  unifiedFileActionsEnabled: boolean
   fileActionController?: AttachmentFileActionController
   userLinkParser?: UserMessageLinkParser
   portableReplyCopy?: PortableReplyCopyAdapter
@@ -153,7 +152,6 @@ interface MessageListProviderProps {
   mcpAppEngine?: "v1" | "v2"
   readOnly?: boolean
   assistantBubbles?: boolean
-  unifiedFileActionsEnabled?: boolean
   fileActionController?: AttachmentFileActionController
   userLinkParser?: UserMessageLinkParser
   portableReplyCopy?: PortableReplyCopyAdapter
@@ -215,7 +213,6 @@ export function MessageListProvider({
   mcpAppEngine,
   readOnly = false,
   assistantBubbles = false,
-  unifiedFileActionsEnabled = false,
   fileActionController,
   userLinkParser,
   portableReplyCopy,
@@ -354,7 +351,6 @@ export function MessageListProvider({
       mcpAppOrigin,
       readOnly,
       assistantBubbles,
-      unifiedFileActionsEnabled,
       fileActionController,
       userLinkParser,
       portableReplyCopy,
@@ -403,7 +399,6 @@ export function MessageListProvider({
       mcpAppOrigin,
       readOnly,
       assistantBubbles,
-      unifiedFileActionsEnabled,
       fileActionController,
       userLinkParser,
       portableReplyCopy,

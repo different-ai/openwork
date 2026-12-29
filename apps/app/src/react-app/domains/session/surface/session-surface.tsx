@@ -12,7 +12,7 @@ import { useRemoteThreadStore } from "@/react-app/domains/session/remote-threads
 import { verifyChildTarget } from "@/lib/verify-child-target";
 import { isTaskToolPart, taskChildSessionId } from "@/lib/build-in-tools";
 import { Collapsible, CollapsibleTrigger, CollapsibleContent } from "@/components/ui/collapsible";
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import type { DynamicToolUIPart, UIMessage } from "ai";
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { SessionStatus } from "@opencode-ai/sdk/v2/client";
@@ -78,6 +78,7 @@ import type {
 } from "@/react-app/domains/connections/cloud-mcp-submit-readiness";
 import { ReactSessionComposer } from "./composer/composer";
 import { sessionComposerDiagnosticReasons } from "./composer/composer-diagnostics";
+import { NativeApprovalControl } from "./composer/native-command-access";
 import { SessionHeaderComputerPicker } from "./composer/session-computer-header";
 import { useSessionComputer } from "./composer/use-session-computer";
 import { cloudComposerConnectorAvailable } from "../chat/cloud-composer-options";
@@ -91,6 +92,7 @@ import { isComputerTarget } from "./composer/computer-mentions";
 import { decodeComposerMentionValue, encodeComposerMentionValue, type ComposerMentionKind } from "./composer/mention-encoding";
 import { openDesktopUrl } from "@/app/lib/desktop";
 import { parseSlashCommandInvocation } from "./composer/slash-command";
+import { resolveDraftCommand } from "../sync/unknown-command";
 import type { SentMessageDraft } from "./composer/sent-message-tokens";
 import { COMPOSER_DRAFT_TOKEN_RE, COMPOSER_PILL_TOKEN_GLOBAL_RE, composerPillText, parseComposerPillToken } from "./composer/composer-pills";
 import { addFolder, attachmentTokens, type FolderReview, type FolderSource } from "./composer/folder-attachments";
@@ -124,7 +126,7 @@ import { TaskRecovery } from "@/components/chat/task-recovery";
 import { SignInHandoffNotice } from "@/react-app/domains/cloud/sign-in-handoff-notice";
 import { RemoteAccessAsk } from "@/react-app/domains/devices/remote-access-ask";
 import { autoAccessRefreshEvent, autoAccessWallFromError, preflightAutoSubmission, type AutoAccessBlock } from "@/app/lib/inference-access";
-import { isAutoModel } from "@/react-app/domains/models/model-catalog";
+import { isAutoModel, isRetiredStarterModel } from "@/react-app/domains/models/model-catalog";
 import { modelRefKey } from "../models/model-collections-store";
 import { useLocal } from "@/react-app/kernel/local-provider";
 import { useGatewayUsage } from "../../cloud/use-gateway-usage";
@@ -243,6 +245,7 @@ import {
 } from "@/react-app/domains/connections/cloud-inventory-cache";
 import { connectPluginsForComposer, EMPTY_CONNECT_CAPABILITY_INVENTORY } from "@/react-app/domains/session/surface/connect-capability-inventory";
 import {
+  composerAutoSendMarkedAt,
   consumeComposerAutoSend,
   consumeComposerAutoSendPayload,
   type ComposerAutoSendPayload,
@@ -515,6 +518,8 @@ function TodoPanel(props: { todos: TodoItem[] }) {
     </div>
   );
 }
+
+const STARTER_MODEL_WAIT_MS = 20_000;
 
 function parseSessionError(thrown: unknown, failedModel?: { providerID: string; modelID: string }): SessionError {
   const raw = thrown instanceof Error ? thrown.message : String(thrown);
@@ -1169,9 +1174,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   }, [chatStreaming]);
   const [evalThreadStatus, setEvalThreadStatus] = useState<ThreadStatus | null>(null);
   const autoSendPayload = getComposerAutoSendPayload(props.sessionId, sessionOwner);
-  const autoSending = (Boolean(autoSendPayload)
-    || hasComposerAutoSend(props.sessionId))
-    && !sessionModelUnavailable;
+  const autoSendPending = Boolean(autoSendPayload) || hasComposerAutoSend(props.sessionId);
+  const waitingForStarter = autoSendPending && isRetiredStarterModel(sessionModel.selectedModel);
+  const autoSending = autoSendPending && (waitingForStarter || !sessionModelUnavailable);
+  const sendBlockedByModel = sessionModelUnavailable && !waitingForStarter;
   const [evalMarkdownMessages, setEvalMarkdownMessages] = useState<UIMessage[]>(EMPTY_TRANSCRIPT);
   useEffect(() => {
     setEvalMarkdownMessages(EMPTY_TRANSCRIPT);
@@ -1344,7 +1350,6 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const compactActivity = useDesktopFeature("compactChatActivity");
   const inlineQuestionFlowEnabled = useDesktopFeature("inlineQuestionFlow");
   const inlineQuestionFlow = useMemo(() => inlineQuestionFlowEnabled ? { onUsed: () => markFeatureUsed("inlineQuestionFlow") } : undefined, [inlineQuestionFlowEnabled]);
-  const unifiedFileActionsEnabled = useDesktopFeature("unifiedFileActions");
   const officeVisualReview = useOfficeVisualReview();
   const deliveryTracker = useMemo(createMarkdownDeliveryTracker, [sessionOwner, props.client?.baseUrl, props.openworkToken]);
   const observeDelivery = props.client !== null && officeVisualReview && props.isControlTarget && !archived && !archiveHeld && !stopping
@@ -1365,7 +1370,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       || getComposerRevertMessageId(composer, props.sessionId)) return;
     props.onMarkdownDelivery?.(target);
   });
-  const fileActionController = useMemo(() => unifiedFileActionsEnabled ? createFileActionController({
+  const fileActionController = useMemo(() => createFileActionController({
     officeVisualReview,
     runtimeKey: fileActionRuntimeKey(props.client, props.workspaceRoot),
     desktop: isDesktopRuntime(),
@@ -1377,7 +1382,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     sessionId: props.sessionId,
     sessionTargets: sessionFileEvidence,
     onPreview: (target, sourceSessionId) => props.onOpenTarget?.(target, { intent: "preview" }, sourceSessionId ?? props.sessionId),
-  }) : undefined, [unifiedFileActionsEnabled, officeVisualReview, props.client, props.workspaceId, props.workspaceRoot, props.sandboxBackend, props.sessionId, props.onOpenTarget, sessionFileEvidence]);
+  }), [officeVisualReview, props.client, props.workspaceId, props.workspaceRoot, props.sandboxBackend, props.sessionId, props.onOpenTarget, sessionFileEvidence]);
   const pendingSessionLoad = (!hasFullHistory && Boolean(revertMessageId))
     || (!snapshot && renderedMessages.length === 0);
   const assistantOutputAfterAwaitStart = useMemo(() => {
@@ -1662,7 +1667,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     nextDraft: ComposerDraft,
     itemId: string,
     onPrepared?: (text?: string) => void,
-    options: { consumeQueuedItem?: boolean; agent?: string | null; dismissQuestions?: boolean; steer?: boolean; queue?: boolean; delivery?: DurablePrompt; captureRetry?: (error: SessionErrorCardError) => DirectSessionRetry | undefined } = {},
+    options: { consumeQueuedItem?: boolean; agent?: string | null; dismissQuestions?: boolean; steer?: boolean; queue?: boolean; delivery?: DurablePrompt; captureRetry?: (error: SessionErrorCardError) => DirectSessionRetry | undefined; onUnknownCommand?: () => void } = {},
   ): Promise<CloudMcpSubmissionResult | AutoAccessBlock | { outcome: "unknown" }> => {
     const client = props.client;
     const agent = options.agent !== undefined ? options.agent : getSessionAgentSelection(props.sessionId, props.selectedAgent);
@@ -1692,11 +1697,15 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     pendingSendsRef.current.set(submissionId, sessionOwner);
     setPendingSendSessions([...pendingSendsRef.current.values()]);
     setError(null);
+    useSessionActivityStore.getState().clearError(props.workspaceId, props.sessionId);
     setSandboxSendNotice(null);
     try {
       if (childReadOnly) return { outcome: "cancelled", reason: "context_changed" };
       if (archived || !archiveStateKnown) throw new Error("This session is read-only. Restore it before sending.");
       if (sessionModelPending) throw new Error("The conversation's model is still loading. Retry shortly.");
+      nextDraft = await resolveDraftCommand(nextDraft, props.listCommands);
+      if (nextDraft.unknownCommand) options.onUnknownCommand?.();
+      if (getQueuedSendGeneration(props.sessionId) !== generation) throw new Error("Send cancelled by Stop.");
       const identity = readDenSettings();
       const freeBlock = !client || nextDraft.mode === "shell" ? null : isAutoModel(sessionModel.selectedModel) && props.openWorkModelsSyncing
         ? { outcome: "blocked", reason: "auto-access", wall: { state: "sync" } } satisfies AutoAccessBlock
@@ -1845,7 +1854,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       pendingSendsRef.current.delete(submissionId);
       setPendingSendSessions([...pendingSendsRef.current.values()]);
     }
-  }, [snapshot?.session.parentID, archived, archiveStateKnown, sessionModelPending, interruptionClient, openingHistory.readSendHistory, props.onSendDraft, props.opencodeBaseUrl, props.selectedAgent, props.sessionId, props.workspaceId, props.workspaceRoot, removeQueuedDraftFromStore, renderedMessages.length, sessionOwner, setError, props.client, props.openWorkModelsSyncing, sessionModel.selectedModel, rejectedOwner, localRejectedRuntime, baseRenderedMessages, deliveryTracker, observeDelivery, sandboxPending, sandboxMode, inboxClient, props.readPromptBindingRevision, queryClient, childReadOnly]);
+  }, [snapshot?.session.parentID, archived, archiveStateKnown, sessionModelPending, interruptionClient, openingHistory.readSendHistory, props.onSendDraft, props.opencodeBaseUrl, props.selectedAgent, props.sessionId, props.workspaceId, props.workspaceRoot, removeQueuedDraftFromStore, renderedMessages.length, sessionOwner, setError, props.client, props.openWorkModelsSyncing, sessionModel.selectedModel, rejectedOwner, localRejectedRuntime, baseRenderedMessages, deliveryTracker, observeDelivery, sandboxPending, sandboxMode, inboxClient, props.readPromptBindingRevision, queryClient, childReadOnly, props.listCommands]);
 
   const clearComposer = useCallback(() => {
     clearPersistedDraft();
@@ -1958,9 +1967,11 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       if (location === "composer") props.onDraftChange(nextDraft);
       return { kind: "draft", draft: savedComposer };
     };
+    let sentAsCommand = Boolean(nextDraft.command);
     if (sentAttachments.length) setAttachmentsUploading(true);
     try {
-      const result = await sendDraft(nextDraft, nextDraft.messageId, markPrepared, { dismissQuestions, steer, queue, delivery, captureRetry: restore });
+      const result = await sendDraft(nextDraft, nextDraft.messageId, markPrepared, { dismissQuestions, steer, queue, delivery, captureRetry: restore,
+        onUnknownCommand: () => { sentAsCommand = false; } });
       if ((result.outcome === "sent" || result.outcome === "accepted")
         && !isDesktopRuntime() && window.matchMedia("(max-width: 1023px)").matches
         && focusedComposer instanceof HTMLElement
@@ -1981,7 +1992,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         }
         return;
       }
-      if (result.outcome !== "unknown" && (nextDraft.command || nextDraft.mode === "shell")) {
+      if (result.outcome !== "unknown" && (sentAsCommand || nextDraft.mode === "shell")) {
         removePending();
         revokeUnownedAttachmentPreviews(sentAttachments);
       } else {
@@ -1998,11 +2009,20 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     }
   }, [archived, archiveStateKnown, attachments, baseRenderedMessages, buildDraft, clearComposer, draft, mentions, pasteParts, persistedDraftKey, props.onDraftChange, props.opencodeBaseUrl, props.sessionId, sendDraft, sessionOwner, setError, inboxClient, props.readPromptBindingRevision, answerQuestionFromComposer]);
 
+  const [starterRecheck, recheckStarter] = useReducer((value: number) => value + 1, 0);
   useEffect(() => {
     if (model.transitionState !== "idle") return;
     if (archived || !archiveStateKnown || archiveHeld) return;
     if (chatStreaming) return;
-    if (sessionModelUnavailable || sessionModelPending) return;
+    if (sessionModelPending) return;
+    if (waitingForStarter) {
+      const markedAt = composerAutoSendMarkedAt(props.sessionId, autoSendPayload ? sessionOwner : undefined);
+      const remaining = (markedAt ?? 0) + STARTER_MODEL_WAIT_MS - Date.now();
+      if (remaining > 0) {
+        const timer = setTimeout(recheckStarter, remaining);
+        return () => clearTimeout(timer);
+      }
+    } else if (sessionModelUnavailable) return;
     const sourceComposer = autoSendPayload?.composer;
     if (sourceComposer) {
       if (!sourceComposer.draft.trim() && !sourceComposer.attachments.length) return;
@@ -2014,7 +2034,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     if (!draft.trim() && !attachments.length) return;
     if (!consumeComposerAutoSend(props.sessionId)) return;
     void handleSend();
-  }, [archived, archiveStateKnown, archiveHeld, attachments.length, autoSendPayload, chatStreaming, draft, handleSend, model.transitionState, sessionModelUnavailable, sessionModelPending, props.sessionId, sessionOwner]);
+  }, [archived, archiveStateKnown, archiveHeld, attachments.length, autoSendPayload, chatStreaming, draft, handleSend, model.transitionState, waitingForStarter, sessionModelUnavailable, sessionModelPending, starterRecheck, props.sessionId, sessionOwner]);
 
   const sendInlinePrompt = useCallback(async (message: string) => {
     if (!message.trim() || archived || !archiveStateKnown || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return false;
@@ -3366,7 +3386,6 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                   isLocalWorkspace={fileOriginForRuntime({ desktop: isDesktopRuntime(), serverUrl: props.client?.baseUrl, sandboxBackend: props.sandboxBackend }) === "local"}
                   openTargets={verifiedOpenTargets}
                   sessionFileEvidence={sessionFileEvidence}
-                  unifiedFileActionsEnabled={unifiedFileActionsEnabled}
                   fileActionController={fileActionController}
                   onOpenTarget={handleOpenTarget}
                 >
@@ -3376,7 +3395,6 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                     onApplyChanges={props.client ? props.onApplyEnvironmentChanges : undefined}
                   >
                     <MessageListProvider
-                      unifiedFileActionsEnabled={unifiedFileActionsEnabled}
                       fileActionController={fileActionController}
                       uiStateOwner={props.draftScope ? sessionOwner : null}
                       client={props.client ?? undefined}
@@ -3538,14 +3556,14 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           inlineSuggestions={true}
           cloudModelCatalog={!props.client}
           cloudConnectorFilter={props.client ? undefined : cloudComposerConnectorAvailable}
-          sandboxModeControl={props.client ? <><SandboxModePill pill={sandboxPill} onOpenPermissions={() => props.onOpenSettingsSection?.("permissions")} /><PrivateValueKeysPill sessionId={props.sessionId} /></> : null}
+          sandboxModeControl={props.client ? <><NativeApprovalControl key={props.sessionId} target={computerTarget} /><SandboxModePill pill={sandboxPill} onOpenPermissions={() => props.onOpenSettingsSection?.("permissions")} /><PrivateValueKeysPill sessionId={props.sessionId} /></> : null}
           runModeControl={props.client ? <WorkspaceRunModeMenu client={props.client} workspaceId={props.workspaceId} busy={runModeBusy} /> : props.cloudRunModeControl ?? null}
           computerMentions={computerTarget.visible && !computerTarget.lockedReason && !computerTarget.pending ? {
             computers: computerTarget.computers,
             selectedId: computerTarget.selectedId,
             onSelect: computerTarget.select,
           } : undefined}
-          draft={autoSendPayload ? draft : autoSending ? "" : draft}
+          draft={autoSending && !autoSendPayload && !waitingForStarter ? "" : draft}
           mentions={mentions}
           onDraftChange={handleComposerDraftChange}
         onSend={async () => { await handleSend(); }}
@@ -3562,12 +3580,12 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         questionPlaceholder={answerThreadQuestionRef.current ? t("composer.placeholder_question") : undefined}
         submissionPreparing={preparingCloudTools || sending || autoSending || computerTarget.pending}
         queuedCount={queuedItems.length}
-        disabled={!archiveStateKnown || archiveHeld || model.transitionState !== "idle" || sessionModelPending || sessionModelUnavailable || queuedDrainState.phase.kind === "admission_unknown"}
+        disabled={!archiveStateKnown || archiveHeld || model.transitionState !== "idle" || sessionModelPending || sendBlockedByModel || queuedDrainState.phase.kind === "admission_unknown"}
         disabledReasons={sessionComposerDiagnosticReasons({
           archiveStateKnown,
           archiveHeld,
           modelTransitioning: model.transitionState !== "idle" || sessionModelPending,
-          modelUnavailable: sessionModelUnavailable,
+          modelUnavailable: sendBlockedByModel,
           admissionUnknown: queuedDrainState.phase.kind === "admission_unknown",
         })}
         preparingReasons={[
@@ -3589,7 +3607,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         onModelPickerOpenChange={handleModelPickerOpenChange}
         onModelChange={handleModelChange}
         sessionId={props.sessionId}
-        attachments={autoSending && !autoSendPayload ? [] : attachments}
+        attachments={autoSending && !autoSendPayload && !waitingForStarter ? [] : attachments}
         onAttachFiles={handleAttachFiles}
         onAttachFolder={props.folderAttachments ? handleAttachFolder : undefined}
         onRemoveAttachment={handleRemoveAttachment}
@@ -3676,7 +3694,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                 {props.activePermission ? (
                   <div data-composer-interaction="permission">
                   <PermissionApprovalPanel
+                    key={props.activePermission.id}
                     permission={props.activePermission}
+                    computerTarget={props.client && props.activePermission.sessionID === props.sessionId ? computerTarget : undefined}
                     sourceTitle={props.activePermissionSourceTitle ?? undefined}
                     permissionScope={props.permissionScope}
                     busy={props.permissionReplyBusy}

@@ -1,7 +1,7 @@
 {
   "version": "5",
   "dialect": "mysql",
-  "id": "5d1586ad-3b12-4fa4-aaf7-ee9ba2fa0935",
+  "id": "9da3d25c-241c-490f-a8a4-0a5ba6afd4b9",
   "prevId": "4242910b-97fc-4af6-8761-79a26ce0db1c",
   "tables": {
     "admin_metric_refresh_lease": {
@@ -294,60 +294,6 @@
           "name": "agent_permission_setting_id",
           "columns": [
             "id"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "checkConstraint": {}
-    },
-    "organization_extensions": {
-      "name": "organization_extensions",
-      "columns": {
-        "organization_id": {
-          "name": "organization_id",
-          "type": "varchar(64)",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "revision": {
-          "name": "revision",
-          "type": "int unsigned",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "extensions": {
-          "name": "extensions",
-          "type": "json",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "updated_by": {
-          "name": "updated_by",
-          "type": "varchar(64)",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "onUpdate": true,
-          "default": "(now())"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {
-        "organization_extensions_organization_id": {
-          "name": "organization_extensions_organization_id",
-          "columns": [
-            "organization_id"
           ]
         }
       },
@@ -10513,6 +10459,30 @@
       "uniqueConstraints": {},
       "checkConstraint": {}
     },
+    "gateway_aws_role_locks": {
+      "name": "gateway_aws_role_locks",
+      "columns": {
+        "role_key": {
+          "name": "role_key",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "gateway_aws_role_locks_role_key": {
+          "name": "gateway_aws_role_locks_role_key",
+          "columns": [
+            "role_key"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraint": {}
+    },
     "gateway_credential_sets": {
       "name": "gateway_credential_sets",
       "columns": {
@@ -11216,6 +11186,13 @@
           "notNull": true,
           "autoincrement": false
         },
+        "aws_role_key": {
+          "name": "aws_role_key",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "expires_at": {
           "name": "expires_at",
           "type": "timestamp(3)",
@@ -11311,6 +11288,14 @@
           "name": "gateway_provider_credentials_organization_id",
           "columns": [
             "organization_id"
+          ],
+          "isUnique": false
+        },
+        "gateway_provider_credentials_kind_aws_role": {
+          "name": "gateway_provider_credentials_kind_aws_role",
+          "columns": [
+            "kind",
+            "aws_role_key"
           ],
           "isUnique": false
         }

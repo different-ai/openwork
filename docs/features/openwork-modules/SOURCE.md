@@ -249,6 +249,16 @@ The [dashboard example](../../../examples/modules/composition/dashboard-demo.jso
 
 Only client code is staged for Next. The provider checks the active organization, matching member and signed-in user, the existing Modules feature and switching state before importing the selected app. It falls back to the native shell during a switch, on a failed load and when approval is absent. Selecting `?openwork-ui=native` bypasses the current release, including after same-page navigation. The dashboard uses the operator's published decisions. The primary app's review dialog, per-workspace choices and local control mailbox do not run there. Treat all code in a deployment's browser assets as potentially readable. Never include secrets.
 
+## Office and Field Sales
+
+These screenshots show the [two app configurations](../../../examples/modules/composition/teams.json) in the same local OpenWork build. The [browser test](../../../evals/proofs/module-teams.proof.test.ts) uses a test seller and sample visits.
+
+| What to check | Full-size capture |
+| --- | --- |
+| The standalone recorder appears inside Office. Starting a clip shows a sidebar indicator and leaves Stop available. | [Daybook recording](../../../.github/pr-assets/modules/recording.png) |
+| Two extensions request the Send label. Choosing an owner leaves the icon and sidebar contributions in place. | [Field Sales control ownership](../../../.github/pr-assets/modules/ownership.png) |
+| Office reads the report submitted in Field Sales. The seller still lacks approval rights. | [Visit awaiting a reviewer](../../../.github/pr-assets/modules/report.png) |
+
 ## Product checks
 
 The review uses the native controls and one action per gesture (DESIGN P5 and S6), discloses requested access and keeps unrelated drafts in place (P9 and P11). A failed entry is identified without displaying its private exception (C6). Browser proofs capture the active UI and transitions (P10). The [local proof](../../../evals/proofs/module-source.proof.test.ts) and [organization proof](../../../evals/proofs/module-source-managed.proof.test.ts) are the executable checks.

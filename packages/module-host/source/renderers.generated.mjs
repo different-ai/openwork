@@ -177,6 +177,7 @@ export const renderers = {
   "sidebar.cloud.search.noMatches": "({ label }) => <p role=\"status\" className=\"px-2.5 py-2 text-sm text-muted-foreground\">{label}</p>",
   "sidebar.feed.empty": "({ label }) => <p className=\"px-5 py-3 text-xs text-muted-foreground\">{label}</p>",
   "sidebar.feed.section.heading": "({ label }) => label",
+  "sidebar.projects.archived.empty": "({ label }) => <p role=\"status\" className=\"px-3 py-1.5 text-xs text-muted-foreground\">{label}</p>",
   "sidebar.projects.item.chatsOnly": "({ label }) => <span className=\"truncate text-xs text-muted-foreground\">{label}</span>",
   "sidebar.projects.item.draft": "({ label }) => <span className=\"size-1.5 shrink-0 rounded-full bg-muted-foreground/60\" aria-label={label} title={label}/>",
   "sidebar.projects.noMatches": "({ label }) => <p role=\"status\" className=\"px-3 py-1 text-xs text-muted-foreground\">{label}</p>",

@@ -859,7 +859,7 @@ export function OrgSettingsScreen() {
         {!canManageSettings && organizationVisible ? <p className="text-[12px] text-[var(--dls-text-secondary)]">{`Read only. ${permissionLockReason("organization.update")}`}</p> : null}
       </div>
 
-      {organizationVisible && canManageSettings && orgFeatureEnabled(orgContext, "gatewayIpNotifications") ? (
+      {organizationVisible && canManageSettings && orgContext?.deploymentCapabilities.deployment === "cloud" ? (
         <PublicPart path="dashboard.organization.ipNotifications" value={{}}>
           <div className="mt-6"><GatewayIpNotifications key={`ip-notices:${organizationId}`} orgId={organizationId} /></div>
         </PublicPart>

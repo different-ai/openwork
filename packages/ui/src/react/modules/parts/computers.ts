@@ -54,6 +54,8 @@ export type Parts = {
   /** @preserve */
   "computers.picker.sessions": { label: string }
   /** @preserve */
+  "computers.picker.approvals": { disabled: boolean }
+  /** @preserve */
   "computers.picker.more": { label: string; expanded: boolean; disabled: boolean }
   /** @preserve */
   "computers.picker.inactive": { label: string }

@@ -114,7 +114,25 @@ function setup() {
     await next()
   })
   const activity: string[] = []
+  const machineToken = "c".repeat(64)
+  let pending = false
+  let paired = false
   registerComputerTerminalRoutes(app, {
+    enrollment: {
+      async issue() { pending = true; return { code, computerId: desktop.id } },
+      async lookup(purpose, secret) {
+        if (purpose === "pair" ? !pending || secret !== code : !paired || secret !== machineToken) return null
+        return { ...owner, deviceId: desktop.id, label: desktop.label, sourceId: source.id }
+      },
+      async redeem() {
+        if (!pending) return null
+        pending = false
+        paired = true
+        return { token: machineToken, computerId: desktop.id, label: desktop.label, sourceId: source.id,
+          memberId: owner.memberId, organizationId, renewWhileRunning: false }
+      },
+      async heartbeat(_grant, _token, stop) { if (stop) paired = false },
+    },
     async activity(actor, deviceId, action) {
       assert.equal(actor.memberId, owner.memberId)
       assert.equal(deviceId, desktop.id)
@@ -146,6 +164,7 @@ function setup() {
       const scope = ownedByMember.get(actor.memberId)
       if (!connected || scope?.organizationId !== actor.organizationId) return []
       return scope.devices.filter(({ id }) => !disconnectedDevices.has(id) && (ids === undefined || ids.includes(id)))
+        .map(device => ({ ...device, lastSeenAt: null }))
     },
     store: {
       async read(key) {
@@ -164,7 +183,7 @@ function setup() {
     },
   })
   const list = (credential = "member") => app.request(path, { headers: { Authorization: credential } })
-  const post = (route: "host" | "client" | "chat", credential: string | null, payload: unknown, contentType = "application/json") =>
+  const post = (route: "host" | "client" | "chat" | "pair" | "enroll" | "machine", credential: string | null, payload: unknown, contentType = "application/json") =>
     app.request(`${path}/${route}`, {
       method: "POST", headers: { ...(credential === null ? {} : { Authorization: credential }), "Content-Type": contentType },
       body: typeof payload === "string" ? payload : JSON.stringify(payload),
@@ -196,6 +215,45 @@ async function expectError(response: Response, status: number) {
   assert.equal(typeof body.message, "string")
   return body
 }
+
+void test("one-use enrollment hosts only its own terminal and approved source; disconnect revokes it", async () => {
+  const app = setup()
+  const input = { label: desktop.label, sourceId: source.id }
+  for (const credential of ["api-key", "agent", "colleague"]) await expectError(await app.post("pair", credential, input), 403)
+  const pair = await app.post("pair", "member", input)
+  assert.equal(pair.status, 200)
+  assert.equal(pair.headers.get("Cache-Control"), "no-store")
+  const ticket = await pair.json()
+  assert.equal(ticket.computerId, desktop.id)
+  const status = async (who = "member") => (await app.app.request(path, { headers: { Authorization: who, "X-OpenWork-Pairing-Device": ticket.computerId } })).json()
+  assert.deepEqual(await status(), { connected: false })
+  const auth = `Pair ${ticket.code}`
+  const body = { platform: "win32" }
+  const response = await app.post("enroll", auth, body)
+  assert.equal(response.status, 200)
+  const enrollment = await response.json()
+  assert.equal(enrollment.sourceName, source.label)
+  const machine = `Machine ${enrollment.token}`
+  await expectError(await app.post("enroll", auth, body), 401)
+  await expectError(await app.post("machine", auth, hostBody), 401)
+  await expectError(await app.post("machine", "member", hostBody), 401)
+  await expectError(await app.list(machine), 401)
+  await expectError(await app.client(clientBody, machine), 401)
+  await expectError(await app.chatList(machine), 401)
+  await expectError(await app.post("host", machine, hostBody), 401)
+  await expectError(await app.post("machine", machine, { ...hostBody, chat: { ...chatGrant, sourceId: otherSource.id } }), 403)
+  assert.equal((await app.post("machine", machine, chatHostBody)).status, 200)
+  assert.deepEqual(await status(), { connected: true, computerId: desktop.id, sourceId: source.id })
+  assert.deepEqual(await status("colleague"), { connected: false })
+  assert.equal((await app.client()).status, 200)
+  await expectError(await app.client(clientBody, "colleague"), 403)
+  app.flags.computerTerminals = false
+  await expectError(await app.post("machine", machine, hostBody), 404)
+  app.flags.computerTerminals = true
+  app.disconnectDevice(desktop.id)
+  assert.deepEqual(await status(), { connected: false })
+  await expectError(await app.post("machine", machine, hostBody), 403)
+})
 
 void test("a member session is required for list and client, and a runner token is required for host", async () => {
   const app = setup()
@@ -286,7 +344,7 @@ void test("malformed and oversize bodies never reach the relay or leak request c
     app.app.request(`${path}/chat?code=${code}`, { headers: { Authorization: "source-runner" } }),
     app.chat({ ...chatRun, code }),
     app.chat({ ...chatRun, command: code.repeat(4_097) }),
-    app.chat({ ...chatRun, command: "x".repeat(8_193) }),
+    app.chat({ ...chatRun, command: "x".repeat(96_001) }),
     app.chat({ ...chatRun, workdir: "x".repeat(1_025) }),
     app.chat({ ...chatRun, workdir: "  " }),
     app.chat({ ...chatRun, workdir: "/fixture/\nfolder" }),

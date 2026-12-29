@@ -1,9 +1,11 @@
 import * as React from "react";
+import { cn } from "@/lib/utils";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { moveSessionInOrder } from "./session-order";
 
 export const SESSION_DRAG_TYPE = "application/x-openwork-session-id";
 
-type DraggedSession = { id: string; workspaceId: string };
+export type DraggedSession = { id: string; workspaceId: string; section?: string };
 const SessionDragContext = React.createContext<{
   session: DraggedSession | null;
   setSession: (session: DraggedSession | null) => void;
@@ -24,6 +26,57 @@ export function SessionDragScope({ children }: { children: React.ReactNode }) {
 
 export const useDraggedSession = () => React.useContext(SessionDragContext);
 
+export type SessionSection = {
+  key: string;
+  contains: (session: DraggedSession) => boolean;
+  remove: (session: DraggedSession) => void;
+};
+
+export const SessionSectionContext = React.createContext<SessionSection | null>(null);
+
+export function useSessionSection(id: string, workspaceId: string) {
+  const section = React.useContext(SessionSectionContext);
+  return section?.contains({ id, workspaceId }) ? section : null;
+}
+
+export function SessionDropZone({ accepts, onDropSession, className, ...props }: Omit<React.ComponentProps<"div">, "onDrop" | "onDragEnter" | "onDragOver" | "onDragLeave"> & {
+  accepts: (session: DraggedSession) => boolean;
+  onDropSession: (session: DraggedSession) => void;
+}) {
+  const drag = useDraggedSession();
+  const [over, setOver] = React.useState<DraggedSession | null>(null);
+  const session = drag.session && accepts(drag.session) ? drag.session : null;
+  const dragOver = session !== null && over === session;
+  const allowDrop = (event: React.DragEvent) => {
+    if (!session || !event.dataTransfer.types.includes(SESSION_DRAG_TYPE)) return;
+    event.preventDefault();
+    setOver(session);
+  };
+
+  return (
+    <PublicPart path="sidebar.session.dropZone" value={{ accepting: session !== null, dragOver }}>
+      <div
+        {...props}
+        className={cn("rounded transition-colors", dragOver && "bg-accent/40 ring-1 ring-accent/60", className)}
+        data-session-drop-target={dragOver ? "true" : undefined}
+        onDragEnter={allowDrop}
+        onDragOver={allowDrop}
+        onDragLeave={(event) => {
+          if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setOver(null);
+        }}
+        onDrop={(event) => {
+          setOver(null);
+          if (!session || event.dataTransfer.getData(SESSION_DRAG_TYPE) !== session.id) return;
+          event.preventDefault();
+          event.stopPropagation();
+          onDropSession(session);
+          drag.setSession(null);
+        }}
+      />
+    </PublicPart>
+  );
+}
+
 export function SessionReorderList({ sessionIds, orderIds, onReorder, children }: {
   sessionIds: string[];
   orderIds: string[];
@@ -41,6 +94,7 @@ export function SessionReorderList({ sessionIds, orderIds, onReorder, children }
 export function useSessionReorderTarget(id: string, workspaceId: string, enabled: boolean) {
   const drag = useDraggedSession();
   const list = React.useContext(SessionReorderContext);
+  const section = useSessionSection(id, workspaceId)?.key;
   const ownsDrag = React.useRef(false);
   const [dropPosition, setDropPosition] = React.useState<"before" | "after" | null>(null);
   const accepts = enabled && drag.session && drag.session.id !== id
@@ -63,7 +117,7 @@ export function useSessionReorderTarget(id: string, workspaceId: string, enabled
         ownsDrag.current = true;
         event.dataTransfer.setData(SESSION_DRAG_TYPE, id);
         event.dataTransfer.effectAllowed = "move";
-        drag.setSession({ id, workspaceId });
+        drag.setSession({ id, workspaceId, section });
       },
       onDragEnd: () => {
         ownsDrag.current = false;

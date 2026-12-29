@@ -1,14 +1,15 @@
-import { and, eq, inArray, isNull } from "@openwork-ee/den-db/drizzle"
+import { and, eq, inArray, isNull, isNotNull, or, sql } from "@openwork-ee/den-db/drizzle"
 import { readFeatures } from "@openwork-ee/den-db/organization-features"
 import { AutomationRunnerTable, ComputerDisconnectionTable, RemoteDeviceTable } from "@openwork-ee/den-db/schema"
-import type { DenTypeId } from "@openwork-ee/utils/typeid"
+import { typeId, type DenTypeId } from "@openwork-ee/utils/typeid"
 import { Hono, type Env, type MiddlewareHandler } from "hono"
 import { bodyLimit } from "hono/body-limit"
 import { createMiddleware } from "hono/factory"
 import { validator } from "hono/validator"
 import { describeRoute } from "hono-openapi"
-import type { ZodType } from "zod"
-import { addAuditRequestResource } from "../audit/request-capture.js"
+import type { ZodType, output } from "zod"
+import { addAuditRequestResource, attributeAuditRequest, auditServiceAttribution } from "../audit/request-capture.js"
+import { enrollment, pairSchema, enrollSchema } from "../computers/terminal-enrollment.js"
 import { deviceDisconnectionJoin } from "../computer-disconnect.js"
 import { runnerComputer } from "../computers/store.js"
 import { nativeChatAllowed, terminalAllowed } from "../computers/terminal-policy.js"
@@ -30,7 +31,10 @@ const describeTerminalRoute = describeRoute(internalOperation)
 type Runner = ComputerRunnerEnv["Variables"]["computerRunner"]
 type Actor = Pick<Runner, "organizationId" | "memberId" | "userId">
 type DeviceId = DenTypeId<"remoteDevice">
-type TerminalEnv = { Variables: AuthContextVariables & Partial<OrganizationContextVariables> & ComputerRunnerEnv["Variables"] & { terminalActor: Actor } }
+type Machine = NonNullable<Awaited<ReturnType<typeof enrollment.lookup>>>
+type TerminalEnv = { Variables: AuthContextVariables & Partial<OrganizationContextVariables> & ComputerRunnerEnv["Variables"] & {
+  terminalActor: Actor; machine: Machine; machineSecret: string
+} }
 type TerminalActivity = "open" | "close" | "stop" | "chat_grant" | "chat_revoke" | "chat_run" | "chat_cancel"
 
 const failures: Record<number, { error: string; message: string } | undefined> = {
@@ -52,7 +56,7 @@ function terminalFailure(status: number, message?: string, error?: string) {
 }
 
 export const computerTerminalResponses: MiddlewareHandler = async (c, next) => {
-  if (c.req.path !== path && c.req.path !== `${path}/host` && c.req.path !== `${path}/client` && c.req.path !== chatPath) return next()
+  if (c.req.path !== path && !c.req.path.startsWith(`${path}/`)) return next()
   if (c.req.url.includes("?")) return terminalFailure(400)
   await next()
   c.header("Cache-Control", "no-store")
@@ -89,8 +93,8 @@ const requireSignIn = createMiddleware<TerminalEnv>(async (c, next) => {
 async function ownedTerminalDevices(actor: Actor, computerIds?: DeviceId[]) {
   const device = RemoteDeviceTable
   const runner = AutomationRunnerTable
-  return db.$primary.select({ id: device.id, label: device.label, platform: device.platform }).from(device)
-    .innerJoin(runner, and(
+  return db.$primary.select({ id: device.id, label: device.label, platform: device.platform, lastSeenAt: device.lastSeenAt }).from(device)
+    .leftJoin(runner, and(
       eq(runner.id, device.externalId),
       eq(runner.organization_id, device.organizationId),
       eq(runner.owner_member_id, device.ownerMemberId),
@@ -99,6 +103,7 @@ async function ownedTerminalDevices(actor: Actor, computerIds?: DeviceId[]) {
     .where(and(
       eq(device.organizationId, actor.organizationId), eq(device.ownerMemberId, actor.memberId),
       eq(device.kind, "desktop"), eq(device.provider, "openwork_desktop"),
+      or(isNotNull(runner.id), eq(device.externalId, sql`concat('terminal:', ${device.id})`)),
       isNull(device.removedAt), isNull(ComputerDisconnectionTable.id),
       computerIds === undefined ? undefined : inArray(device.id, computerIds),
     ))
@@ -114,6 +119,7 @@ function liveChatGrant(state: RelayState | null, now: number) {
 }
 
 type TerminalRouteDependencies = {
+  enrollment: typeof enrollment
   authorizeRunner: MiddlewareHandler<ComputerRunnerEnv>
   resolveMember: ReturnType<typeof orgMemberRoute>
   flags: (actor: Actor) => Promise<{ computers: boolean; computerTerminals: boolean }>
@@ -126,6 +132,7 @@ type TerminalRouteDependencies = {
 }
 
 const defaults: TerminalRouteDependencies = {
+  enrollment,
   authorizeRunner: authorizeComputerRunner(false),
   resolveMember: orgMemberRoute(),
   flags: ({ organizationId, userId }) => readFeatures(db.$primary, organizationId, env.features, { userId }),
@@ -187,7 +194,7 @@ export function registerComputerTerminalRoutes<T extends Env>(app: Hono<T>, over
   const memberAuth = [requireSignIn, primaryReadsMiddleware, deps.resolveMember, memberAccess] as const
   const runnerAccess = requireAccess((c) => c.get("computerRunner"))
   const runnerAuth = [primaryReadsMiddleware, deps.authorizeRunner, runnerAccess] as const
-  async function requireNativeChatAccess(runner: Runner) {
+  async function requireNativeChatAccess(runner: Actor) {
     if (!await deps.chatPolicy(runner)) throw new RelayError(403, "Your organization requires OpenWork Sandbox for chat commands.")
   }
 
@@ -197,8 +204,68 @@ export function registerComputerTerminalRoutes<T extends Env>(app: Hono<T>, over
     return devices.some(({ id }) => id === sourceId) && devices.some(({ id }) => id === targetId)
   }
 
+  function machineAuth(purpose: "pair" | "host") {
+    return createMiddleware<TerminalEnv>(async (c, next) => {
+      const header = c.req.header("authorization") ?? ""
+      const secret = (purpose === "pair" ? /^Pair ([0-9a-f]{32})$/ : /^Machine ([0-9a-f]{64})$/).exec(header)?.[1]
+      if (!secret) return terminalFailure(401)
+      const machine = await deps.enrollment.lookup(purpose, secret)
+      if (!machine) return terminalFailure(401)
+      const audited = await attributeAuditRequest(c, {
+        organizationId: machine.organizationId,
+        ...auditServiceAttribution("terminal-host", machine.deviceId, { memberId: machine.memberId }),
+      })
+      if (!audited.ok) return audited.response
+      c.set("machine", machine)
+      c.set("machineSecret", secret)
+      await next()
+    })
+  }
+  const machineAccess = requireAccess(c => c.get("machine"))
+  routes.post(`${path}/pair`, describeTerminalRoute, ...memberAuth, limitBody, validateTerminalJson(pairSchema),
+    c => relayResponse(async () => {
+      const actor = c.get("terminalActor")
+      const input = c.req.valid("json")
+      if (input.sourceId) {
+        await requireNativeChatAccess(actor)
+        if (!(await deps.ownedDevices(actor, [input.sourceId])).length) return terminalFailure(403)
+      }
+      return c.json(await deps.enrollment.issue(actor, input))
+    }))
+
+  routes.post(`${path}/enroll`, describeTerminalRoute, primaryReadsMiddleware, machineAuth("pair"), machineAccess,
+    limitBody, validateTerminalJson(enrollSchema), c => relayResponse(async () => {
+      const grant = c.get("machine")
+      let sourceName: string | undefined
+      if (grant.sourceId) {
+        await requireNativeChatAccess(grant)
+        const source = (await deps.ownedDevices(grant, [grant.sourceId])).find(device => device.id === grant.sourceId)
+        if (!source) return terminalFailure(403)
+        sourceName = source.label
+      }
+      const renew = c.req.header("X-OpenWork-Terminal-Lifetime") === "while-running"
+      const result = await deps.enrollment.redeem(c.get("machineSecret"), grant, c.req.valid("json").platform, renew)
+      if (!result) return terminalFailure(401)
+      addAuditRequestResource(c, { type: "remote_device", id: grant.deviceId })
+      return c.json({ ...result, sourceName })
+    }))
+
   routes.get(path, describeTerminalRoute, ...memberAuth, (c) => relayResponse(async () => {
     const actor = c.get("terminalActor")
+    const pairing = c.req.header("X-OpenWork-Pairing-Device")
+    if (pairing !== undefined) {
+      const id = typeId.schema("remoteDevice").safeParse(pairing)
+      if (!id.success) return terminalFailure(400)
+      const state = await deps.store.read(relayKey(actor, id.data))
+      const now = Date.now()
+      if (!isLive(state, now) || !(await deps.ownedDevices(actor, [id.data])).some(d => d.id === id.data)) {
+        return c.json({ connected: false })
+      }
+      const grant = liveChatGrant(state, now)
+      const sourceId = grant && await deps.chatPolicy(actor) && await ownsChatPair(actor, grant.sourceId, id.data)
+        ? grant.sourceId : null
+      return c.json({ connected: true, computerId: id.data, sourceId })
+    }
     const devices = await deps.ownedDevices(actor)
     const states = await Promise.all(devices.map(({ id }) => deps.store.read(relayKey(actor, id))))
     const now = Date.now()
@@ -221,7 +288,8 @@ export function registerComputerTerminalRoutes<T extends Env>(app: Hono<T>, over
     return c.json({ computers: targets.flatMap(({ id, label, platform }, index) => {
       const grant = liveChatGrant(states[index], now)
       return grant?.sourceId === source.id
-        ? [{ id, label, platform: platform ?? "unknown", grantId: grant.grantId }]
+        ? [{ id, label, platform: platform ?? "unknown", grantId: grant.grantId,
+            ...(grant.extended && c.req.header("X-OpenWork-Native-Jobs") === "2" ? { extended: true } : {}) }]
         : []
     }) })
   }))
@@ -244,13 +312,14 @@ export function registerComputerTerminalRoutes<T extends Env>(app: Hono<T>, over
     }),
   )
 
-  routes.post(`${path}/host`, describeTerminalRoute, ...runnerAuth,
-    limitBody, validateTerminalJson(terminalHostSchema), (c) => relayResponse(async () => {
-      const runner = c.get("computerRunner")
-      const device = await deps.runnerDevice(runner, true)
+  function exchangeHost(c: Parameters<MiddlewareHandler<TerminalEnv>>[0], request: output<typeof terminalHostSchema>, grant?: Machine) {
+    return relayResponse(async () => {
+      const runner = c.get("terminalActor")
+      const pairedDevice = grant ? (await deps.ownedDevices(grant, [grant.deviceId]))[0] : undefined
+      const device = grant ? pairedDevice : await deps.runnerDevice(c.get("computerRunner"), true)
       if (!device) return terminalFailure(403)
-      const request = c.req.valid("json")
       if (request.chat) {
+        if (grant && grant.sourceId !== request.chat.sourceId) return terminalFailure(403)
         await requireNativeChatAccess(runner)
         if (!await ownsChatPair(runner, request.chat.sourceId, device.id)) return terminalFailure(403)
         addAuditRequestResource(c, { type: "remote_device", id: request.chat.sourceId })
@@ -258,7 +327,9 @@ export function registerComputerTerminalRoutes<T extends Env>(app: Hono<T>, over
       addAuditRequestResource(c, { type: "remote_device", id: device.id, relationship: "target" })
       const { response, activity } = await deps.store.update(relayKey(runner, device.id), (state) => {
         const now = Date.now()
-        const next = hostExchange(state, request, now)
+        const host = request.chat && c.req.header("X-OpenWork-Native-Jobs") === "2"
+          ? { ...request, chat: { ...request.chat, extended: true as const } } : request
+        const next = hostExchange(state, host, now)
         const previousGrant = liveChatGrant(state, now)?.grantId
         const currentGrant = liveChatGrant(next.state, now)?.grantId
         const activity: TerminalActivity | undefined = state && request.stop ? "stop"
@@ -267,9 +338,16 @@ export function registerComputerTerminalRoutes<T extends Env>(app: Hono<T>, over
         return { state: next.state, response: { response: next.response, activity } }
       })
       if (activity) await deps.activity(runner, device.id, activity)
+      if (grant && (request.stop || !pairedDevice?.lastSeenAt || Date.now() - pairedDevice.lastSeenAt.getTime() >= 30_000)) {
+        await deps.enrollment.heartbeat(grant, c.get("machineSecret"), !!request.stop)
+      }
       return c.json({ computerId: device.id, ...response })
-    }),
-  )
+    })
+  }
+  routes.post(`${path}/host`, describeTerminalRoute, ...runnerAuth,
+    limitBody, validateTerminalJson(terminalHostSchema), c => exchangeHost(c, c.req.valid("json")))
+  routes.post(`${path}/machine`, describeTerminalRoute, primaryReadsMiddleware, machineAuth("host"), machineAccess,
+    limitBody, validateTerminalJson(terminalHostSchema), c => exchangeHost(c, c.req.valid("json"), c.get("machine")))
 
   routes.post(`${path}/client`, describeTerminalRoute, ...memberAuth, limitBody, validateTerminalJson(terminalClientSchema),
     (c) => relayResponse(async () => {

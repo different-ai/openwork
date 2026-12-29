@@ -45,11 +45,13 @@ test("a laptop owner runs a native build check on another computer from an exist
     within: 45_000, label: "the original conversation receives its shell result",
   });
   let host: ReturnType<typeof world.share>;
-  await step("before: the existing chat has no native shell on the build computer", async () => {
+  let target = "";
+  await step("the existing chat starts without access to the build computer", async () => {
     await person.resizeViewport({ width: 1440, height: 1000, deviceScaleFactor: 1 });
     await person.click({ testId: `sidebar-session-${world.sessionId}` });
     await person.see("composer");
     await person.see({ ...picker, role: "button", label: /Where this chat runs: Travel MacBook/ });
+    if (await screen.has("Keep it off")) await person.click({ role: "button", label: "Keep it off" });
     await openPicker();
     await waitForOption("this-computer");
     const rows = await visible(`${options}[data-computer-id^="native:"]`);
@@ -69,13 +71,14 @@ test("a laptop owner runs a native build check on another computer from an exist
     host.type("y\r");
     await probe.eventually(() => world.shared(host), { within: 15_000, label: "the host starts sharing with the named laptop" });
     const id = host.match(/^Computer ID: ([a-z0-9_-]+)$/mi);
+    target = `native:${id}`;
     await openPicker();
     await waitForOption(`native:${id}`);
     const rows = await visible(`${options}[data-computer-id="native:${id}"]`);
     evidence.recordAssertionEvidence("The owner chose a specific source on the host", `Named laptop before consent: ${named}; matching native choices: ${rows.length}.`, named && rows.length === 1);
     expect(named && rows.length === 1).toBe(true);
     await person.screenshot();
-    await choose(`native:${id}`);
+    await choose(target);
   });
   const command = "uname -s && cat build.txt | tee receipt.txt";
   await step("the laptop asks for this command even though local shells are already allowed", async () => {
@@ -83,13 +86,13 @@ test("a laptop owner runs a native build check on another computer from an exist
     await person.see("Allow once", { timeoutMs: 45_000 });
     const card = (await visible("[data-permission-approval]")).map(item => item.text).join(" ");
     const files = await world.files();
-    const ok = card.includes("Build box") && card.includes("Native shell") && card.includes(command) && files.every(file => file === null);
+    const ok = card.includes("Build box") && card.includes("outside the sandbox") && card.includes(command) && files.every(file => file === null);
     evidence.recordAssertionEvidence("No early write on either machine", `Approval names the computer, native access and exact pipeline: ${ok}. Receipts: ${files.filter(Boolean).length}.`, ok);
     expect(ok).toBe(true);
     await person.screenshot();
   });
-  await step("after: the command returns macOS and writes the build computer's own receipt", async () => {
-    await person.click("Allow once");
+  await step("the approved command returns macOS and writes the build computer's own receipt", async () => {
+    await person.click({ testId: "native-allow-auto" });
     const call = await settle(command);
     const [there, here] = await world.files();
     const ok = call?.status === "completed" && !!call.output?.includes("Darwin") && call.output.includes(world.nonce) && there === world.nonce && here === null;
@@ -97,6 +100,18 @@ test("a laptop owner runs a native build check on another computer from an exist
     expect(ok).toBe(true);
     await probe.eventually(async () => (await visible("body")).some(row => row.text.includes("Darwin")),
       { within: 20_000, label: "the conversation displays the host OS" });
+    await person.screenshot();
+  });
+  await step("the composer shows Auto and both changed messages run without another approval", async () => {
+    await person.see({ testId: "composer-native-mode", label: /Build box.*Auto/ });
+    for (const n of [3, 4]) {
+      await person.see("Run task", { timeoutMs: 30_000 });
+      const check = `echo "Test ${n} from $(hostname) at $(date '+%H:%M:%S %Z')"`;
+      await send(`Run check ${n} with the build computer's name and time.`, check);
+      const call = await settle(check);
+      expect(call?.status).toBe("completed");
+      expect(call?.output).toContain(`Test ${n} from `);
+    }
     await person.screenshot();
   });
   await step("the owner switches the same conversation back to the laptop", async () => {
@@ -110,8 +125,53 @@ test("a laptop owner runs a native build check on another computer from an exist
     const ok = call?.status === "completed" && there === world.nonce && here === "laptop-only";
     evidence.recordAssertionEvidence("One thread, two different files", `Local receipt: ${here}; original host receipt intact: ${there === world.nonce}.`, ok);
     expect(ok).toBe(true);
+    await person.screenshot();
+  });
+  await step("the owner reviews Auto on the build computer while keeping the laptop selected", async () => {
+    await person.see("Run task", { timeoutMs: 30_000 });
+    await openPicker();
+    await person.click({ testId: "native-command-approvals" });
+    await person.click({ role: "radio", label: /^Auto/ });
+    await person.see({ role: "radio", label: "15 minutes" });
+    await person.screenshot();
+    await person.click("Save approvals");
+    await person.see({ text: "Custom approvals" });
+    const prompt = "Check the working directory on the build computer just this once.";
+    await world.script(prompt, "pwd", target);
+    await person.type("composer", prompt);
+    await person.click("Run task");
+    const result = await probe.eventually(() => world.result("pwd", target), {
+      within: 45_000, label: "the approved check finishes on the build computer without another prompt",
+    });
+    const local = (await visible('[data-testid="composer-computer-picker"][data-computer-selected="this-computer"]')).length;
+    const ok = result?.status === "completed" && !!result.output?.includes("Build box") && result.output.includes(target)
+      && result.output.includes(world.hostDirectory) && local === 1;
+    expect(ok).toBe(true);
+    evidence.recordAssertionEvidence("One-off command", `Build box returned its own directory (${world.hostDirectory}). Selected computer: ${laptop} → ${laptop}.`, ok);
+    await person.see("Run task", { timeoutMs: 30_000 });
+    await person.screenshot();
+  });
+  await step("revoking the exception restores approval on the build computer", async () => {
+    await openPicker();
+    await person.click({ testId: "native-command-approvals" });
+    await person.click("Revoke access");
+    await probe.eventually(async () => !(await visible('[data-testid="composer-computer-picker"]')).some(row => row.text.includes("Custom approvals")),
+      { within: 10_000, label: "the approval exception ends" });
+    const prompt = "Check the build computer's directory again after revocation.";
+    await world.script(prompt, "pwd -P", target);
+    await person.type("composer", prompt);
+    await person.click("Run task");
+    await person.see("Allow once", { timeoutMs: 45_000 });
+    await person.click("Show command");
+    const promptText = (await visible("[data-permission-approval]")).map(item => item.text).join(" ");
+    const restored = promptText.includes("Build box") && promptText.includes("pwd -P")
+      && promptText.includes("Allow and use Auto for this chat");
+    expect(restored).toBe(true);
+    evidence.recordAssertionEvidence("Approval restored", "Before revocation: pwd completed on Build box. After: pwd -P paused on Build box with Allow once and the chat stays on its current computer.", restored);
+    await person.screenshot();
+    await person.click("Allow once");
+    await person.see("Run task", { timeoutMs: 30_000 });
     host.type("\u0003");
     await probe.eventually(() => host.exitCode() === 0, { within: 10_000, label: "the host ends the grant" });
-    await person.screenshot();
   });
 });

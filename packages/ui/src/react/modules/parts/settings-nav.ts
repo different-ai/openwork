@@ -8,6 +8,14 @@ type Tab =
   | "advanced" | "import" | "appearance" | "shortcuts" | "computer" | "devices" | "updates" | "recovery" | "debug"
 
 export type Parts = {
+  "settings.project.navigation.entry": { category: Category; embedded: boolean; selected: boolean; label: string; Icon: Glyph; invoke: () => void }
+  /** @preserve */
+  "settings.project.navigation.sectionMenu": { label: string; Icon: Glyph }
+  /** @preserve */
+  "settings.project.body": { embedded: boolean }
+  "settings.project.heading": { title: string }
+  /** @preserve */
+  "settings.page.modelPicker": { project: boolean }
   "settings.navigation.groups": { slots: { hub: ReactNode; workspace: ReactNode; global: ReactNode; cloud: ReactNode } }
   "settings.navigation.category": { category: Category; embedded: boolean; label: string }
   "settings.navigation.entry": { category: Category; tab: Tab; selected: boolean; embedded: boolean; label: string; Icon: Glyph; invoke: () => void }

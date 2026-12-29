@@ -6,6 +6,7 @@ import {
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { NativeCommandAccess, approvalName } from "./native-command-access";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -31,6 +32,7 @@ export type ComputerPickerProps = {
   remoteSessions?: readonly PickerComputer[];
   selectedId: string | null;
   onSelect: (computerId: string) => void;
+  onAccess?: SessionComputerTarget["setAccess"];
   onAddComputer: () => void;
   unbound?: { label: string; status?: string | null; onClear?: () => void; reselect?: boolean; empty?: string };
   loading?: boolean;
@@ -190,7 +192,19 @@ export function ComputerPicker(props: ComputerPickerProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [showInactive, setShowInactive] = useState(false);
   const [nativeChoice, setNativeChoice] = useState<ComputerPickerRow | null>(null);
+  const [accessChoice, setAccessChoice] = useState<PickerComputer | null>(null);
+  const configurable = props.computers.filter(c => c.native && c.accessVersion && c.selectable)
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const elevated = configurable.filter(c => c.accessMode && c.accessMode !== "ask");
+  const full = elevated.filter(c => c.accessMode === "full");
+  const accessName = (computer: PickerComputer) => {
+    const name = computer.name.replace(/ · Native shell$/, "");
+    return configurable.some(c => c.id !== computer.id && c.name === computer.name) ? `${name} (…${computer.id.slice(-6)})` : name;
+  };
   const trigger = useRef<HTMLButtonElement>(null);
+  const accessLabel = full.length > 1 ? t("composer.native_multiple_full", { count: full.length })
+    : full[0] ? t("composer.native_remote_full", { computer: accessName(full[0]) })
+    : elevated.length ? t("composer.native_custom") : undefined;
   const cancelNative = useRef<HTMLButtonElement>(null);
   const { unbound } = props;
   const selected = remote?.selected ?? bound;
@@ -255,7 +269,7 @@ export function ComputerPicker(props: ComputerPickerProps) {
               data-computer-selected={props.selectedId ?? ""}
               aria-label={unbound ? "Choose computer" : triggerLabel}
               aria-description={unbound ? [name, status, lockedReason].filter(Boolean).join(". ")
-                : [nativeStatus, nativeReason, lockedReason].filter(Boolean).join(". ") || undefined}
+                : [nativeStatus, nativeReason, lockedReason, accessLabel].filter(Boolean).join(". ") || undefined}
               aria-busy={props.pending ? true : undefined}
               className="titlebar-no-drag min-w-0 max-w-full shrink justify-start rounded-lg px-2 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground aria-expanded:bg-muted motion-reduce:transition-none"
             >
@@ -278,6 +292,9 @@ export function ComputerPicker(props: ComputerPickerProps) {
               </span>
               <span className="min-w-0 max-w-[clamp(4rem,18vw,9rem)] truncate">{name}</span>
               {nativeSelected ? <span className="shrink-0 text-xs">{nativeMode}</span> : null}
+              {elevated.length ? <span className="truncate text-xs text-amber-11" title={elevated.map(c => c.name).join(", ")}>
+                {accessLabel}
+              </span> : null}
               {selected?.requiresReselection ? <span className="hidden shrink-0 text-xs sm:inline">{nativeStatus}</span> : null}
               {unbound?.status && <span className="hidden max-w-28 truncate text-xs md:inline" aria-hidden="true">{unbound.status}</span>}
             </Button>
@@ -303,7 +320,7 @@ export function ComputerPicker(props: ComputerPickerProps) {
             <ComputerLockNotice reason={lockedReason} code={lockedCode} pending={pending} onOpenSettings={props.onOpenSandboxSettings} />
           </PublicPart>
         ) : null}
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain [scrollbar-width:thin]">
+        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain [scrollbar-width:thin]">
           {unbound?.onClear ? (
             <PublicPart path="computers.picker.clear" value={{ disabled: Boolean(lockedReason || pending) }}>
               <DropdownMenuRadioGroup value={props.selectedId ?? ""}>
@@ -358,6 +375,20 @@ export function ComputerPicker(props: ComputerPickerProps) {
             </PublicPart>
             {renderRows([...remote.recent, ...remote.inactive])}
           </DropdownMenuGroup> : null}
+          {props.onAccess && configurable.length > 0 ? <DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel className={headingClass}>{t("composer.native_approvals")}</DropdownMenuLabel>
+            {configurable.map(c => (
+              <PublicPart key={c.id} path="computers.picker.approvals" value={{ disabled: pending }}>
+                <DropdownMenuItem className={actionClass} data-testid="native-command-approvals"
+                  disabled={pending} onClick={() => setAccessChoice(c)}>
+                  <span className="truncate">{accessName(c)}</span>
+                  <span className="ms-auto shrink-0 text-xs text-gray-11">{approvalName(c.accessMode ?? "ask")}</span>
+                  <ChevronRight className="size-4" aria-hidden="true" />
+                </DropdownMenuItem>
+              </PublicPart>
+            ))}
+          </DropdownMenuGroup> : null}
           {sections.inactive.length > 0 ? (
             <div className={sections.available.length > 0 ? "mt-1" : undefined}>
               <PublicPart path="computers.picker.more" value={{ label: t("composer.computer_picker_show_more", { count: sections.inactive.length }), expanded: showInactive, disabled: pending }}>
@@ -399,6 +430,9 @@ export function ComputerPicker(props: ComputerPickerProps) {
       </DropdownMenuContent>
     </DropdownMenu>
     </PublicPart>
+    {accessChoice && props.onAccess ? <NativeCommandAccess computer={accessChoice} name={accessName(accessChoice)}
+      unavailable={pending || !configurable.some(c => c.id === accessChoice.id && c.name === accessChoice.name && c.accessVersion === accessChoice.accessVersion)}
+      locked={!!lockedReason} onClose={() => setAccessChoice(null)} onAccess={props.onAccess} /> : null}
     <AlertDialog open={nativeChoice !== null} onOpenChange={open => { if (!open) setNativeChoice(null); }}>
       <AlertDialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto" initialFocus={cancelNative} finalFocus={trigger}>
         <AlertDialogHeader>

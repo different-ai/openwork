@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { engineSessionProbe } from "@openwork/behaviors";
 import { eventually, type Place, type Seed } from "@openwork/env";
 import { configureProvider } from "./chat.ts";
@@ -55,24 +55,25 @@ export async function nativeComputerChat(seed: Seed, { place }: { place: Place }
       throw error;
     });
     return {
-      app, sessionId, nonce, platform: terminals.platform,
+      app, sessionId, nonce, platform: terminals.platform, hostDirectory: basename(terminals.hostHome),
       share: () => terminals.shareForChat(laptop),
       shared: terminals.codeShown,
       files: () => Promise.all([output(terminals.hostHome), output(workspacePath)]),
-      async script(promptMarker: string, command: string) {
+      async script(promptMarker: string, command: string, computer?: string) {
         const response = await fetch(`${mock.url}/admin/agent-workloads`, {
           method: "POST", headers: { "content-type": "application/json" },
           body: JSON.stringify({ workloads: [{ promptMarker, latestUserTurn: true,
             finalReply: "No result.", finalReplyFrom: "last-tool-text",
-            steps: [{ tool: "shell", arguments: { command } }],
+            steps: [computer ? { tool: "runs_on", arguments: { jobs: [{ computer, command }] } } : { tool: "shell", arguments: { command } }],
           }] }),
         });
         if (!response.ok) throw new Error(`Could not prepare the shell turn: HTTP ${response.status}`);
       },
-      async result(command: string) {
+      async result(command: string, computer?: string) {
         const { data } = await chat.snapshot(sessionId);
         return data?.messages.flatMap(message => message.parts).findLast(part =>
-          part.tool === "shell" && part.input.command === command && ["completed", "error"].includes(part.status));
+          (computer ? part.tool === "runs_on" && JSON.stringify(part.input.jobs)?.includes(computer)
+            : part.tool === "shell" && part.input.command === command) && ["completed", "error"].includes(part.status));
       },
       async [Symbol.asyncDispose]() { await resources.disposeAsync(); },
     };

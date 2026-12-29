@@ -70,6 +70,8 @@ export type Parts = {
   /** @preserve */
   "dashboard.gateway.editor.retry": { label: string }
   /** @preserve */
+  "dashboard.gateway.editor.credentials.retry": { label: string }
+  /** @preserve */
   "dashboard.gateway.editor.providers": { label: string }
   /** @preserve */
   "dashboard.gateway.editor.catalog": { label: string }

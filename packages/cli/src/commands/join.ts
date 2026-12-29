@@ -9,7 +9,7 @@ function isTerminalSpawn(value: unknown): value is TerminalPtySpawn {
   return typeof value === "function"
 }
 
-async function loadSpawn(): Promise<TerminalPtySpawn> {
+export async function loadSpawn(): Promise<TerminalPtySpawn> {
   const nativeModule = "node-pty"
   try {
     const spawn = field(await import(nativeModule), "spawn")
@@ -86,18 +86,25 @@ export async function join(context: Context, dependencies = defaults): Promise<v
     confirm(sourceName, id) {
       const source = JSON.stringify(sourceName)
       io.out(`Chats on ${source} (${id}) in your OpenWork account and organization can run approved shell commands on ${JSON.stringify(label)} outside the sandbox. `
-        + "Commands can read or change files and use the network with your local account's permissions while sharing is active.")
+        + "Commands can read or change files and use the network with your local account's permissions while sharing is active. "
+        + "The chat owner can allow commands without a prompt.")
       return io.confirm(`Also allow chats on ${source} to run native shell commands here?`)
     },
   })
   if (from !== undefined && !sourceId) throw new CliError("unknown_source", "No source desktop was approved for native shell access.")
   const chatSourceId = from === undefined ? undefined : sourceId
+  return shareTerminal(io, label, spawn, request, chatSourceId, dependencies.runTerminalHost)
+}
+
+export async function shareTerminal(io: Context["io"], label: string, spawn: TerminalPtySpawn,
+  request: Awaited<ReturnType<typeof registerTerminalHost>>["request"], chatSourceId: string | undefined,
+  run: typeof runTerminalHost) {
   const controller = new AbortController()
   const stop = () => controller.abort()
   const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const
   for (const signal of signals) process.on(signal, stop)
   try {
-    await dependencies.runTerminalHost({
+    await run({
       request,
       spawn,
       cwd: process.cwd(),
@@ -110,8 +117,8 @@ export async function join(context: Context, dependencies = defaults): Promise<v
           `Sharing terminal on ${label}.`,
           `Computer ID: ${computerId}`,
           `Access code: ${code}`,
-          `On a device signed in to the same account and organization, run \`openwork computers terminal ${computerId}\`.`,
-          ...(chatSourceId ? ["On the approved source desktop, choose this computer’s Native shell entry in the chat computer picker."] : []),
+          `On the signed-in owner’s device, run \`openwork computers terminal ${computerId}\`.`,
+          ...(chatSourceId ? ["On the approved desktop, ask a chat to check this computer’s OS. To make it the default, choose Native shell in the computer menu."] : []),
           "Keep the code private. Press Ctrl+C to stop sharing.",
         ].join("\n"))
       },

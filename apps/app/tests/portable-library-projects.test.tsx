@@ -18,6 +18,7 @@ const { compose, createPartHost, PublicParts } = await import("@openwork/ui/modu
 const { LibraryCategories, LibraryToolbar } = await import("../src/react-app/domains/settings/pages/library-toolbar");
 const { ExtensionCard } = await import("../src/react-app/design-system/extension-card");
 const { SidebarProvider } = await import("../src/components/ui/sidebar");
+const { SidebarContext } = await import("../src/react-app/domains/session/sidebar/app-sidebar-provider");
 const { ChatGroupsSection } = await import("../src/react-app/domains/session/sidebar/chat-groups-section");
 const { chatGroupIndex, matchSections } = await import("../src/react-app/domains/session/sidebar/chat-groups");
 
@@ -185,8 +186,18 @@ test("the copied project heading preserves disclosure, focus and the native sibl
   const index = chatGroupIndex([], {}, undefined, [{ id: "private-id", label: "Private project", links: [] }]);
   const controls = { scope: "private-scope", targets: null, select: noop };
   await show(<SidebarProvider>
-    <ChatGroupsSection index={{ ...index, key: "private-key", readable: true, sections: matchSections(index.groups) }}
-      controls={controls} editor={null} setEditor={noop} renderActions={() => null} />
+    <SidebarContext.Provider value={{
+      projects: true, selectedWorkspaceId: "test", selectedSessionId: null, developerMode: false, newTaskDisabled: false,
+      connectingWorkspaceId: null, workspaceConnectionStateById: {}, onSelectWorkspace: noop, onOpenSession: noop,
+      onCreateTaskInWorkspace: noop, onCreateSplitTaskInWorkspace: noop, onOpenRenameWorkspace: noop,
+      onRevealWorkspace: noop, onForgetWorkspace: noop, isSessionArchived: () => false, expandWorkspace: noop,
+      toggleWorkspaceExpanded: noop, expandedWorkspaceIds: new Set(), sessionNumberShortcutOs: "macos",
+      sessionNumberShortcutByTarget: new Map(),
+    }}>
+      <ChatGroupsSection index={{ ...index, key: "private-key", readable: true, sections: matchSections(index.groups) }}
+        entries={[]} renderChat={() => null} renderSideChat={() => null}
+        controls={controls} editor={null} setEditor={noop} renderActions={() => null} />
+    </SidebarContext.Provider>
   </SidebarProvider>);
   const selector = "[data-chat-groups] > div:first-child > button:first-child";
   const native = get(selector).outerHTML;
@@ -212,7 +223,13 @@ test("the copied project heading preserves disclosure, focus and the native sibl
   await click(toggle);
   expect(toggle.getAttribute("aria-expanded")).toBe("true");
   expect(container.textContent).toContain("Private project");
+  const empty = get("[data-chat-section] [data-slot=collapsible-content] button");
+  const hint = empty.textContent;
+  expect(hint).toBe("Drag chats here");
+  await apply(copies, { sidebar: { projects: { groups: { item: { empty: { label: "Drop a chat" } } } } } });
+  expect(empty.textContent).toBe("Drop a chat");
   await apply([]);
+  expect(empty.textContent).toBe(hint);
   expect(get(selector).outerHTML).toBe(native);
   expect(get("[data-chat-groups] > div:first-child > button:last-child")).toBe(sibling);
 });

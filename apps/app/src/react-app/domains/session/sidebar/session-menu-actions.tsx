@@ -39,6 +39,10 @@ function addToGroup(onSelect: () => void): MenuAction {
   return { type: "item", id: "add-to-group", label: t("chat_groups.add"), icon: <Tag className="size-4" />, onSelect };
 }
 
+function removeFromSection(onSelect: () => void): MenuAction {
+  return { type: "item", id: "remove-from-section", label: t("chat_groups.remove_chat"), icon: <X className="size-4" />, onSelect };
+}
+
 type GroupActionsOptions = {
   assignmentKind?: AssignmentKind;
   groups: readonly { id: string; label: string }[];
@@ -71,6 +75,7 @@ export function buildSessionMenuActions(options: (GroupActionsOptions | { groups
   isArchived: boolean;
   onTogglePin: () => void;
   onAddToGroup?: () => void;
+  onRemoveFromSection?: () => void;
   onStartSideChat?: () => void;
   startSideChatDisabledReason?: string;
   onOpenSplit?: () => void;
@@ -106,6 +111,7 @@ export function buildSessionMenuActions(options: (GroupActionsOptions | { groups
     type: "item", id: "rename", label: t("workspace_list.rename_session"), icon: <Pencil className="size-4" />, onSelect: options.onRename,
   });
   if (options.onAddToGroup && !options.isArchived) actions.push(addToGroup(options.onAddToGroup));
+  if (options.onRemoveFromSection) actions.push(removeFromSection(options.onRemoveFromSection));
   if (options.groups !== null) actions.push({
     type: "item", id: "move-to-group", label: assignmentLabel(options.assignmentKind),
     icon: options.assignmentKind ? <FolderPlus className="size-4" /> : <Tag className="size-4" />,
@@ -134,6 +140,7 @@ export function buildSessionMenuActions(options: (GroupActionsOptions | { groups
 
 export function buildOwnedSideChatMenuActions(options: {
   onAddToGroup?: () => void;
+  onRemoveFromSection?: () => void;
   onCloseSidePane?: () => void;
   onOpenAsMain: () => void;
   onMoveToSidebar?: () => void;
@@ -151,6 +158,7 @@ export function buildOwnedSideChatMenuActions(options: {
     icon: <Maximize2 className="size-4" />, onSelect: options.onOpenAsMain,
   });
   if (options.onAddToGroup) actions.push(addToGroup(options.onAddToGroup));
+  if (options.onRemoveFromSection) actions.push(removeFromSection(options.onRemoveFromSection));
   if (options.onMoveToSidebar) actions.push(buildMoveToSidebarAction(options.onMoveToSidebar));
   if (options.onRename || options.onArchive) actions.push({ type: "separator" });
   if (options.onRename) actions.push({

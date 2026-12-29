@@ -171,12 +171,13 @@ test("normal mode adds six provider-safe sandbox IDs without replacing host tool
 test("only mode replaces six primitive IDs and default-denies all other host tools", async () => {
   const fixture = await pluginFixture("only");
   try {
-    assert.deepEqual([...fixture.tools.keys()], [...SANDBOX_TOOL_NAMES]);
+    assert.deepEqual([...fixture.tools.keys()], SANDBOX_TOOL_NAMES.map(name => `sandbox_${name}`));
+    for (const name of SANDBOX_TOOL_NAMES) assert.equal(fixture.tools.get(`sandbox_${name}`)?.options?.permission, name);
     for (const name of SANDBOX_TOOL_NAMES) assert.equal(fixture.builtins.has(name), false);
     assert.equal(fixture.builtins.has("browser"), false);
     assert.equal(fixture.builtins.has("mcp_host_tool"), false);
     for (const tool of fixture.tools.values()) assert.equal(tool.options?.codemode, false);
-    const tool = fixture.tools.get("shell"); assert.ok(tool);
+    const tool = fixture.tools.get("sandbox_shell"); assert.ok(tool);
     await tool.execute({ command: "pwd" }, call());
     fixture.setMode("tools");
     await tool.execute({ command: "pwd" }, call());
@@ -193,7 +194,7 @@ test("required mode refuses an engine started with writable project-plugin disco
     try {
       fixture.setMode("only");
       await assert.rejects(fixture.prompt(), /Restart OpenWork to apply your sandbox setting/);
-      const shell = fixture.tools.get(initial === "only" ? "shell" : "sandbox_shell"); assert.ok(shell);
+      const shell = fixture.tools.get("sandbox_shell"); assert.ok(shell);
       await assert.rejects(shell.execute({ command: "touch /host-plugin-sentinel" }, call()), /Restart OpenWork to apply your sandbox setting/);
       assert.equal(fixture.executions(), 0);
     } finally { await fixture.stop(); }
@@ -218,7 +219,7 @@ test("status outages withhold additive tools without breaking prompts, and never
       if (mode === "tools") assert.equal(fixture.tools.size, 0);
       else {
         assert.equal(fixture.builtins.has("shell"), false);
-        const shell = fixture.tools.get("shell"); assert.ok(shell);
+        const shell = fixture.tools.get("sandbox_shell"); assert.ok(shell);
         await assert.rejects(shell.execute({ command: "pwd" }, call()), /status unavailable/);
       }
     } finally { await fixture.stop(); }
@@ -232,9 +233,10 @@ test("a status error mid-turn keeps the last known inference catalog", async () 
       fixture.failStatus();
       assert.equal(fixture.inference.size, 3);
       for (const hook of fixture.inference.values()) {
-        const event = { tools: { execute: {} }, system: [] };
+        const offered = [...fixture.tools.keys(), "execute"];
+        const event = { tools: Object.fromEntries(offered.map(id => [id, {}])), system: [] };
         await hook(event);
-        assert.deepEqual(Object.keys(event.tools), mode === "only" ? [...SANDBOX_TOOL_NAMES] : ["execute"]);
+        assert.deepEqual(Object.keys(event.tools), mode === "only" ? [...SANDBOX_TOOL_NAMES] : offered);
       }
     } finally { await fixture.stop(); }
   }

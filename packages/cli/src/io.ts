@@ -11,6 +11,7 @@ export type Io = {
   err(text: string): void
   confirm(question: string): Promise<boolean>
   approveReload?(digest: string, signal: AbortSignal): Promise<boolean>
+  prompt?(question: string): Promise<string>
   piped(): Promise<string | null>
   hidden(question: string): Promise<string>
   fetch: typeof fetch
@@ -42,6 +43,10 @@ export function processIo(): Io {
     interactive,
     out: (text) => process.stdout.write(`${text}\n`),
     err: (text) => process.stderr.write(`${text}\n`),
+    prompt: async question => {
+      const reader = createInterface({ input: process.stdin, output: process.stderr })
+      try { return (await reader.question(question)).trim() } finally { reader.close() }
+    },
     confirm: async (question) => {
       const prompt = createInterface({ input: process.stdin, output: process.stderr })
       try {

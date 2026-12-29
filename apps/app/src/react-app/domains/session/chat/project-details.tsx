@@ -1,4 +1,6 @@
-import { Folder, Layers } from "lucide-react";
+import { useState } from "react";
+import { ChevronRight, Folder, Layers, Settings } from "lucide-react";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { getDisplaySessionTitle } from "@/app/lib/session-title";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
@@ -12,7 +14,10 @@ export type ProjectDetails = {
   name: string;
   folder?: string;
   chats: ReturnType<typeof projectHistory>;
+  archived?: SessionListItem[];
   open: (id: string) => void;
+  restore?: (id: string) => void;
+  openSettings?: () => void;
 };
 
 export function ProjectInfo({ project }: { project: ProjectDetails }) {
@@ -25,6 +30,14 @@ export function ProjectInfo({ project }: { project: ProjectDetails }) {
           <PublicPart path="projects.info.name" value={{ connected }}>
             {() => <span className="truncate" title={project.name}>{project.name}</span>}
           </PublicPart>
+          {project.openSettings ? (
+            <PublicPart path="projects.info.settings" value={{ label: t("project_settings.title"), Icon: Settings }}>
+              {({ label, Icon }) => (
+                <Button variant="ghost" size="icon-sm" className="ms-auto shrink-0 text-muted-foreground"
+                  aria-label={label} title={label} onClick={project.openSettings}><Icon aria-hidden /></Button>
+              )}
+            </PublicPart>
+          ) : null}
         </h2>
       )}
     </PublicPart>
@@ -40,6 +53,52 @@ export function ProjectInfo({ project }: { project: ProjectDetails }) {
     <PublicPart path="projects.info" value={{ connected, slots: { heading, status } }}>
       {({ slots }) => <>{slots.heading}{slots.status}</>}
     </PublicPart>
+  );
+}
+
+function ProjectArchivedChats({ project }: { project: ProjectDetails }) {
+  const [limit, setLimit] = useState(50);
+  const { archived = [], restore } = project;
+  return (
+    <Collapsible data-project-archive className="mt-4">
+      <PublicPart path="projects.history.archive" value={{ label: t("recent.archived"), Icon: ChevronRight, count: archived.length }}>
+        {({ label, Icon }) => (
+          <CollapsibleTrigger className="group/archive flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground">
+            {label}
+            <Icon aria-hidden="true" className="size-3.5 transition-transform group-data-panel-open/archive:rotate-90 motion-reduce:transition-none" />
+          </CollapsibleTrigger>
+        )}
+      </PublicPart>
+      <CollapsibleContent>
+        <ul className="mt-2">
+          {archived.slice(0, limit).map(chat => {
+            const title = getDisplaySessionTitle(chat.title);
+            return <li key={chat.id} className="flex items-center gap-1 border-t border-border/60 py-0.5">
+              <PublicPart path="projects.history.archive.chat" value={{ invoke: () => project.open(chat.id) }}>
+                {({ invoke }) => (
+                  <Button variant="ghost" className="h-11 min-w-0 flex-1 justify-start rounded-md px-1 text-sm font-normal" onClick={invoke}>
+                    <span className="min-w-0 truncate" title={title}>{title}</span>
+                  </Button>
+                )}
+              </PublicPart>
+              {restore && (
+                <PublicPart path="projects.history.archive.restore" value={{ label: t("session_management.restore_session") }}>
+                  {({ label }) => (
+                    <Button variant="ghost" size="sm" className="shrink-0 text-muted-foreground" onClick={() => restore(chat.id)}
+                      aria-label={label + ": " + title}>{label}</Button>
+                  )}
+                </PublicPart>
+              )}
+            </li>;
+          })}
+        </ul>
+        {archived.length > limit && (
+          <PublicPart path="projects.history.archive.more" value={{ label: t("text_activity.show_more"), invoke: () => setLimit(limit + 50) }}>
+            {({ label, invoke }) => <Button variant="ghost" size="sm" onClick={invoke}>{label}</Button>}
+          </PublicPart>
+        )}
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 
@@ -92,6 +151,7 @@ export function ProjectChatList({ project }: { project: ProjectDetails }) {
       <PublicPart path="projects.history" value={{ count, slots: { heading, list } }}>
         {({ slots }) => <>{slots.heading}{slots.list}</>}
       </PublicPart>
+      {project.archived?.length ? <ProjectArchivedChats project={project} /> : null}
     </section>
   );
 }

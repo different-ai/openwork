@@ -10,7 +10,6 @@ import {
   Copy,
   Download,
   FileIcon,
-  FolderOpen,
   LoaderCircle,
   MoreHorizontal,
   Pencil,
@@ -94,7 +93,7 @@ import { ImageAttachmentBadge } from "@/components/chat/image-attachment-badge"
 import { AttachmentFileChip, ComposerBadgeChip, ComposerPillChip, PastedTextChip } from "@/components/chat/composer-pill"
 import { agentBadge, fileMentionBadge } from "@/react-app/domains/session/surface/composer/composer-chips"
 import { isChatAttachmentUrl } from "@/components/ui/file-actions/chat-attachment-url"
-import { FileActionMenu } from "@/components/ui/file-actions/file-action-menu"
+import { FileActionMenu, NoFileActionIcon, type FileActionPresentation } from "@/components/ui/file-actions/file-action-menu"
 import { fileActionOverflow } from "@/components/ui/file-actions/file-action-trigger"
 import { useAttachmentActionMenu } from "@/components/ui/file-actions/use-attachment-action-menu"
 import { splitComposerPillText } from "@/react-app/domains/session/surface/composer/composer-pills"
@@ -517,16 +516,13 @@ interface FileMessageProps {
 
 export function FileMessage({ part, tone }: FileMessageProps) {
   const openArtifactPath = useOpenArtifactPath()
-  const { unifiedFileActionsEnabled, fileActionController } = useMessageList()
-  const controller = unifiedFileActionsEnabled ? fileActionController : undefined
+  const { fileActionController: controller } = useMessageList()
   const { target, actions: descriptors, handlers, menu, boundController } = useAttachmentActionMenu(part, controller)
   const title = getFileTitle(part, target)
   const badge = getMediaBadge(part)
   const revealPath = getSafeFileRevealPath(part)
   const isImage = part.mediaType.startsWith("image/") && Boolean(part.url) && !revealPath
   const downloadUrl = getSafeFileDownloadUrl(part)
-  const { isLocalWorkspace } = useOpenTargets()
-  const canReveal = isLocalWorkspace && isElectronRuntime() && Boolean(revealPath)
 
   const handleDownload = React.useCallback(() => {
     if (!downloadUrl) return
@@ -538,11 +534,6 @@ export function FileMessage({ part, tone }: FileMessageProps) {
     anchor.click()
     anchor.remove()
   }, [downloadUrl, title])
-
-  const handleReveal = React.useCallback(() => {
-    if (!revealPath) return
-    openArtifactPath(revealPath, { external: true, reveal: true })
-  }, [openArtifactPath, revealPath])
 
   const fileContent = (
     <>
@@ -562,12 +553,25 @@ export function FileMessage({ part, tone }: FileMessageProps) {
     </>
   )
 
+  const present: FileActionPresentation = (id, label, native) => {
+    if (id === "reveal") return (
+      <PublicPart path="chat.message.attachment.reveal" value={{ label, Icon: NoFileActionIcon, role: tone }}>
+        {({ label, Icon }) => native(label, <Icon />)}
+      </PublicPart>
+    )
+    if (id === "save-or-download") return (
+      <PublicPart path="chat.message.attachment.download" value={{ label, Icon: NoFileActionIcon, role: tone }}>
+        {({ label, Icon }) => native(label, <Icon />)}
+      </PublicPart>
+    )
+    return native(label)
+  }
   const renderActions = (overflow: boolean, className?: string) => boundController && target && descriptors.length ? (
     <PublicPart path="chat.message.attachment.actions" value={{ role: tone, surface: "inline" }}>
-      <FileActionMenu {...menu} target={target} controller={boundController} actions={descriptors} trigger={overflow ? fileActionOverflow(target, className) : undefined} />
+      <FileActionMenu {...menu} present={present} target={target} controller={boundController} actions={descriptors} trigger={overflow ? fileActionOverflow(target, className) : undefined} />
     </PublicPart>
   ) : null
-  const actions = controller ? renderActions(true) : downloadUrl || canReveal ? (
+  const actions = controller ? renderActions(true) : downloadUrl ? (
     <DropdownMenu>
       <PublicPart path="chat.message.attachment.menu" value={{ label: "More actions for", Icon: MoreHorizontal, role: tone }}>
         {({ label, Icon }) => (
@@ -586,16 +590,9 @@ export function FileMessage({ part, tone }: FileMessageProps) {
         )}
       </PublicPart>
       <DropdownMenuContent align="end" className="min-w-44">
-        {downloadUrl ? (
-          <PublicPart path="chat.message.attachment.download" value={{ label: "Download", Icon: Download, role: tone }}>
-            {({ label, Icon }) => <DropdownMenuItem onClick={handleDownload}><Icon />{label}</DropdownMenuItem>}
-          </PublicPart>
-        ) : null}
-        {canReveal ? (
-          <PublicPart path="chat.message.attachment.reveal" value={{ label: "Reveal in Finder", Icon: FolderOpen, role: tone }}>
-            {({ label, Icon }) => <DropdownMenuItem onClick={handleReveal}><Icon />{label}</DropdownMenuItem>}
-          </PublicPart>
-        ) : null}
+        <PublicPart path="chat.message.attachment.download" value={{ label: "Download", Icon: Download, role: tone }}>
+          {({ label, Icon }) => <DropdownMenuItem onClick={handleDownload}><Icon />{label}</DropdownMenuItem>}
+        </PublicPart>
       </DropdownMenuContent>
     </DropdownMenu>
   ) : null
@@ -648,7 +645,7 @@ export function FileMessage({ part, tone }: FileMessageProps) {
           previewActions={handlers}
           lightboxToolbar={controller && target && descriptors.length ? (
             <PublicPart path="chat.message.attachment.actions" value={{ role: tone, surface: "preview" }}>
-              <FileActionMenu modal={false} controller={controller} target={target} actions={descriptors} trigger={fileActionOverflow(target)} />
+              <FileActionMenu modal={false} present={present} controller={controller} target={target} actions={descriptors} trigger={fileActionOverflow(target)} />
             </PublicPart>
           ) : undefined}
         />

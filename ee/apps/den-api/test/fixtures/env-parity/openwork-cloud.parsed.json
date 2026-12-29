@@ -42,6 +42,7 @@
   "headlessRunnerCallbackToken": "placeholder-headless-callback-token-0123456789abcdef",
   "agentEvaluationApiKey": "placeholder-agent-evaluation-key",
   "gatewayKey": "placeholder-den-gateway-key-0123456789abcdef",
+  "gatewaySharedAwsRoles": "<undefined>",
   "gatewayOrigin": "https://web.openworklabs.com",
   "planGatingEnabled": true,
   "generatedArtifactViewsEnabled": true,

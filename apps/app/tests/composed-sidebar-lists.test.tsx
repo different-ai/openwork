@@ -9,11 +9,18 @@ import type { AppSidebarProps } from "../src/react-app/domains/session/sidebar/a
 
 const ownsDom = !GlobalRegistrator.isRegistered && typeof document === "undefined";
 const previousAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
+let height: PropertyDescriptor | undefined;
 beforeAll(() => {
   if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/", width: 1440, height: 900 });
+  height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+    configurable: true, get(this: HTMLElement) { return this.hasAttribute("data-feed-row-key") ? 32 : 800; },
+  });
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 });
 afterAll(async () => {
+  if (height) Object.defineProperty(HTMLElement.prototype, "offsetHeight", height);
+  else Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previousAct);
   if (ownsDom) await GlobalRegistrator.unregister();
 });
@@ -316,6 +323,9 @@ test("workspace additions keep private status text and drag handles native, and 
 test("Recent chat choices keep the original values, group order and scheduled disclosure while restoring labels in place", async () => {
   await using ui = await mount();
   const update = mock((_patch: object) => {});
+  ui.sessions.setState({
+    groupsByWorkspace: { [workspace.id]: { groups: [group], assignments: { [later.id]: group.id } } },
+  });
   await ui.render({
     groupedRuns: new Map([[workspace.id, new Set([earlier.id])]]),
     projects: {
@@ -325,6 +335,8 @@ test("Recent chat choices keep the original values, group order and scheduled di
     },
   });
   const trigger = get("[data-recent-chat-options]");
+  expect(get("[data-chat-section] [data-sidebar-session-id]").dataset.sidebarSessionId).toBe(later.id);
+  expect(get("[data-recent-chats] [data-sidebar-session-id]").dataset.sidebarSessionId).toBe(earlier.id);
   const disclosure = get('[data-sidebar-feed-section="scheduled"] [data-slot="collapsible-trigger"]');
   expect(disclosure.getAttribute("aria-expanded")).toBe("true");
   await act(async () => disclosure.click());
@@ -372,6 +384,49 @@ test("Recent chat choices keep the original values, group order and scheduled di
   await act(async () => disclosure.click());
   expect(disclosure.getAttribute("aria-expanded")).toBe("true");
   expect(get('[data-sidebar-feed-section="scheduled"] [data-feed-virtual-rows]')).toBeTruthy();
+});
+
+test("archived project chat presentation restores without losing the private search or native return action", async () => {
+  await using ui = await mount();
+  await ui.render({
+    projects: {
+      active: true, available: true, offer: false, busy: false, switchLayout: async () => {},
+      chatGroups: { scope: "archive-sidebar", targets: null, select: noop },
+      recent: { sortBy: "activity", scheduled: "shown", update: noop },
+    },
+  });
+  await ui.apply({ sidebar: { projects: {
+    recent: { openArchived: { label: "Past chats" } },
+    archived: {
+      heading: { label: "Past chats" },
+      search: { placeholder: "Find chat" },
+      empty: { label: "No results" },
+      close: { label: "Back to chats" },
+    },
+  } } });
+  await key(get("[data-recent-chat-options]"), "ArrowDown");
+  const option = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(node => node.textContent === "Past chats");
+  if (!option) throw new Error("Missing archive option");
+  await act(async () => option.click());
+  await frame();
+  expect(get("[data-archived-chats] h2").textContent).toBe("Past chats");
+  expect(get("[data-archived-chats] [data-sidebar-session-id]").dataset.sidebarSessionId).toBe(archived.id);
+  const search = get('[data-archived-chats] input[placeholder="Find chat"]') as HTMLInputElement;
+  const close = get('[data-archived-chats] button[aria-label="Back to chats"]');
+  await act(async () => {
+    search.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(search, "private unmatched words");
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(get("[data-archived-chats] [role=status]").textContent).toBe("No results");
+  expect(JSON.stringify(ui.host.samples("sidebar.projects.archived.search", 2))).not.toContain("private unmatched words");
+  await ui.apply({});
+  expect(get('[data-archived-chats] input[type="search"]')).toBe(search);
+  expect(search.value).toBe("private unmatched words");
+  expect(document.activeElement).toBe(search);
+  expect(get('[data-archived-chats] button[aria-label="Back to recent chats"]')).toBe(close);
+  await act(async () => close.click());
+  expect(get("[data-recent-chat-options]")).toBeTruthy();
 });
 
 test("the host accepts only the active drag over a composed shelf and keeps its target during restore", async () => {

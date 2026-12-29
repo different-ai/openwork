@@ -104,6 +104,50 @@ test("project info and history support slot reordering, nested chat actions and 
   expect(open.mock.calls).toEqual([["child-id"], ["top-id"]]);
 });
 
+test("project settings and paged archive keep native access checks and private titles across edits", async () => {
+  const open = mock((_id: string) => {});
+  const openSettings = mock(() => {});
+  const restore = mock((_id: string) => {});
+  const archived = Array.from({ length: 51 }, (_, index) => ({ id: "row-" + index, title: "Private conversation " + index }));
+  const project = { name: "Group", chats: [], archived, open, openSettings, restore };
+  const view = <><ProjectInfo project={project} /><ProjectChatList project={project} /></>;
+  await act(async () => root.render(view));
+  const settings = container.querySelector<HTMLButtonElement>("h2 button");
+  expect(settings?.getAttribute("aria-label")).toBe(t("project_settings.title"));
+  await act(async () => settings?.click());
+  expect(openSettings).toHaveBeenCalledTimes(1);
+  await act(async () => button(t("recent.archived")).click());
+  expect(container.querySelectorAll("[data-project-archive] li")).toHaveLength(50);
+  await act(async () => button(t("text_activity.show_more")).click());
+  await act(async () => button("Private conversation 50").click());
+  expect(open.mock.calls).toEqual([["row-50"]]);
+  await mount(view);
+  const seen: object[] = [];
+  const report = await edit({
+    info: { settings: { label: "Options" } },
+    history: { archive: {
+      label: "Past chats", more: { label: "Next page" },
+      restore: { label: "Bring back", after: [{ id: "badge", render: props => { seen.push(props); return null; } }] },
+    } },
+  });
+  expect(container.querySelector("h2 button")?.getAttribute("aria-label")).toBe("Options");
+  await act(async () => button("Past chats").click());
+  await act(async () => button("Next page").click());
+  const last = container.querySelector<HTMLButtonElement>('[aria-label="Bring back: Private conversation 50"]');
+  expect(last).toBeTruthy();
+  await act(async () => last?.click());
+  expect(restore.mock.calls).toEqual([["row-50"]]);
+  expect(seen).toContainEqual({ label: "Bring back" });
+  expect(JSON.stringify([seen, report])).not.toMatch(/Private conversation|row-50/);
+  await edit({});
+  expect(container.querySelectorAll("[data-project-archive] li")).toHaveLength(51);
+  expect(last?.getAttribute("aria-label")).toBe(t("session_management.restore_session") + ": Private conversation 50");
+  const limited = { ...project, openSettings: undefined, restore: undefined };
+  await mount(<><ProjectInfo project={limited} /><ProjectChatList project={limited} /></>);
+  expect(container.querySelector("h2 button")).toBeNull();
+  expect(container.querySelector("[data-project-archive] li button + button")).toBeNull();
+});
+
 test("empty and folderless projects convey the current state independently of available chats", async () => {
   const project = { name: "Group", open: () => {}, chats: [] };
   await mount(<><ProjectInfo project={project} /><ProjectChatList project={project} /></>);

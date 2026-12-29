@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { setupSandboxTools, type HostNativeTool, type SandboxInferenceEvent, type SandboxPluginContext, type SandboxToolMode } from "../src/opencode-plugins/openwork-sandbox-v2.js";
 import type { ComputerRouting } from "../src/opencode-plugins/computer-routing-v2.js";
 import { createComputerService } from "../src/computers/service.js";
+import { computerChangeSchema, computerJobSchema, nativeShellToolInput } from "../src/computers/native-chat.js";
+import { providerSchemaProblems } from "../src/opencode-plugins/provider-safe-tool-schema.js";
 import { computerPermissionRequests, computerPermissionsSchema } from "../src/computers/permissions.js";
 import { translateComputerInput } from "../src/computers/input.js";
 import { shellPermissions } from "../src/computers/shell-permissions.js";
@@ -148,6 +150,18 @@ test("bound local-only tools refuse; unbound chats and other tools keep the orig
   expect(f.pick).toHaveBeenCalledWith(root, { computer: "Build box" }, expect.any(AbortSignal));
 });
 
+test("the computer tools reach the model without rules that providers reject, and OpenWork still enforces them", async () => {
+  const f = await fixture("enabled");
+  for (const input of [f.available.get("runs_on")?.input, nativeShellToolInput]) {
+    expect(providerSchemaProblems(input)).toEqual([]);
+    expect(JSON.stringify(input)).not.toContain("\\p{");
+  }
+  const job = (command: string) => computerJobSchema.safeParse({ computer: nativeBinding.id, command }).success;
+  expect([job("a".repeat(96_000)), job("a".repeat(96_001)), job(" "), job("a\0b")]).toEqual([true, false, false, false]);
+  const rename = (renameTo: string) => computerChangeSchema.safeParse({ computer: `rdv_${"1".repeat(26)}`, renameTo }).success;
+  expect([rename("Café PC"), rename("Build\u0007box"), rename("Build\u202ebox"), rename("Build\u2028box")]).toEqual([true, false, false, false]);
+});
+
 test("with Computers off at startup, a saved binding blocks shell but an unbound chat runs locally", async () => {
   const f = await fixture("off");
   expect(f.available.has("runs_on")).toBe(false);
@@ -195,7 +209,7 @@ test("a native binding scopes tools per chat, including child and late-registere
     };
     await f.inference.get("context")?.(event);
     expect(Object.keys(event.tools)).toEqual(["shell", "runs_on", "subagent"]);
-    expect(event.tools.shell).toMatchObject({ input: { properties: { timeout: { minimum: 1, maximum: 120_000 } } } });
+    expect(event.tools.shell).toMatchObject({ input: { properties: { timeout: { minimum: 1, maximum: 2_147_483_646 } } } });
     expect(event.tools.shell).not.toHaveProperty("input.properties.background");
     expect(event.system).toEqual([expect.objectContaining({ text: expect.stringContaining("Use the `shell` tool for commands and file operations") })]);
     expect(event.system).toEqual([expect.objectContaining({ text: expect.stringContaining("Windows cmd.exe") })]);
@@ -214,13 +228,17 @@ test("a native binding scopes tools per chat, including child and late-registere
 test.each(["tools", "only"] satisfies SandboxToolMode[])("native selection cannot fall back to host or guest in sandbox mode %s", async mode => {
   const f = await fixture("enabled", true, false, { binding: nativeBinding, mode });
   try {
-    await expect(f.invoke("shell", "child")).rejects.toThrow(/sandbox/i);
-    if (mode === "tools") await expect(f.invoke("sandbox_shell", "child")).rejects.toThrow(/sandbox/i);
+    if (mode === "tools") await expect(f.invoke("shell", "child")).rejects.toThrow(/sandbox/i);
+    await expect(f.invoke("sandbox_shell", "child")).rejects.toThrow(/sandbox/i);
     expect(f.host).not.toHaveBeenCalled();
     expect(f.guest).not.toHaveBeenCalled();
     expect(f.permissions).not.toHaveBeenCalled();
     expect(f.run).not.toHaveBeenCalled();
-    expect(await f.invoke("shell", "unbound")).toEqual(mode === "only" ? { content: [{ type: "text", text: "guest result" }] } : "host result");
+    if (mode === "tools") expect(await f.invoke("shell", "unbound")).toBe("host result");
+    else {
+      expect(f.available.has("shell")).toBe(false);
+      expect(await f.invoke("sandbox_shell", "unbound")).toEqual({ content: [{ type: "text", text: "guest result" }] });
+    }
   } finally { await f.close(); }
 });
 

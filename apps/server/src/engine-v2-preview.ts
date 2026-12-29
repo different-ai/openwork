@@ -5,6 +5,7 @@ import { createAutomationEngines, type AutomationEngineRequest } from "./automat
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
 import { assertSandboxEngineIdle, probeV2EngineIdle, sandboxPolicyPending } from "./sandbox-engine-transition.js";
 import { localSandboxRuntime } from "./local-sandbox-runtime.js";
+import { activeSandboxConnectors, isSandboxConnector, type SandboxConnector } from "./sandbox-connectors.js";
 import { applySandboxSettings, readAppliedSandboxSettings, readSandboxSettings } from "./sandbox-settings-store.js";
 import { withEngineSwitchFence } from "./engine-switch-fence.js";
 import { createEngineSystemProxy } from "./engine-system-proxy.js";
@@ -174,6 +175,7 @@ export interface EngineV2Preview {
   assertSandboxReady(directory: string): Promise<void>;
   assertProjectConfigReady(): Promise<void>;
   ensureProjectIsolation(options?: { deferBusy?: boolean }): Promise<void>;
+  ensureReadIsolation(): Promise<void>;
   projectIsolationStatus(): Promise<{ pending: boolean; effectiveAllowHostExecution: boolean }>;
   reloadConfig(timeoutMs: number): Promise<void>;
   refreshProviders(): Promise<void>;
@@ -441,7 +443,8 @@ export function mapRuntimeProvidersToV2Specs(
     const credentialName = selectPrimaryCredentialEnvName(envNames, storedCredentials.keys());
     const storedKey = credentialName ? storedCredentials.get(credentialName) : undefined;
     const explicitKey = typeof apiKey === "string" && apiKey.trim() !== "" && !apiKey.includes("{env:") ? apiKey : undefined;
-    const resolvedKey = explicitKey ?? storedKey ?? localApiKeys.get(id);
+    const managedKey = explicitKey ?? storedKey;
+    const resolvedKey = managedKey ?? localApiKeys.get(id);
     if (envNames.length > 0 && !resolvedKey) {
       skip(id, "credentials");
       continue;
@@ -463,6 +466,7 @@ export function mapRuntimeProvidersToV2Specs(
       ...(Object.keys(settings).length ? { settings } : {}),
       ...(isRecord(headers) ? { headers } : {}),
       apiKey: resolvedKey ?? UNSET_API_KEY,
+      ...(resolvedKey && !managedKey && !ORGANIZATION_PROVIDER_ID.test(id) ? { engineKey: true } : {}),
       ...(Array.isArray(value.whitelist) ? { whitelist: value.whitelist.filter((id): id is string => typeof id === "string") } : {}),
       ...(Array.isArray(value.blacklist) ? { blacklist: value.blacklist.filter((id): id is string => typeof id === "string") } : {}),
       models,
@@ -681,20 +685,23 @@ export function planWorkspaceMcpReconcile(input: {
   reconnect: ReadonlySet<string>;
   backedOff: (name: string, fingerprint: string) => boolean;
   hostPolicy: WorkspaceMcpHostPolicy;
+  connectors?: readonly SandboxConnector[];
 }): WorkspaceMcpReconcilePlan {
-  const desired = input.hostPolicy === "sandbox_only" ? new Map<string, WorkspaceMcpDesiredEntry>() : input.configured;
+  const desired = input.hostPolicy === "sandbox_only"
+    ? new Map([...input.configured].filter(([name, entry]) => isSandboxConnector(input.connectors ?? [], name, entry.config)))
+    : input.configured;
   const plan: WorkspaceMcpReconcilePlan = { remove: [], update: [], register: [], restart: [], clearAttempts: [] };
   for (const [name, appliedFingerprint] of input.applied) {
     const wanted = desired.get(name);
     if (!wanted) plan.remove.push(name);
     else if (wanted.fingerprint !== appliedFingerprint) {
       if (input.hostPolicy === "unavailable") plan.remove.push(name);
-      else if (input.hostPolicy === "allowed" && !input.backedOff(name, wanted.fingerprint)) {
+      else if (!input.backedOff(name, wanted.fingerprint)) {
         plan.update.push({ name, entry: wanted });
       }
     }
   }
-  if (input.hostPolicy !== "allowed") return plan;
+  if (input.hostPolicy === "unavailable") return plan;
   for (const [name, entry] of desired) {
     const status = input.live?.get(name);
     if (input.applied.has(name) && input.applied.get(name) !== entry.fingerprint) continue;
@@ -842,6 +849,7 @@ export function createEngineV2Preview(options: {
   let privateValuesBridge: Awaited<ReturnType<typeof createV2PrivateValuesBridge>> | undefined;
   let unsubscribe: (() => void) | undefined;
   let startPromise: Promise<void> | undefined;
+  let servingPromise: Promise<void> | undefined;
   let restartAttempts = 0;
   let restartTimer: ReturnType<typeof setTimeout> | undefined;
   let healthySince: number | undefined;
@@ -927,16 +935,22 @@ export function createEngineV2Preview(options: {
       background,
       needsMutation,
     });
+    const connectors = hostPolicy === "sandbox_only" ? await activeSandboxConnectors(config, location.workspaceId) : [];
     const plan = hostPolicy === "allowed"
       ? optimistic
-      : planWorkspaceMcpReconcile({ configured, applied, live, reconnect, backedOff, hostPolicy });
+      : planWorkspaceMcpReconcile({ configured, applied, live, reconnect, backedOff, hostPolicy, connectors });
+    const assertMayConnect = async (name: string) => {
+      if (previewServer(name) || hostPolicy !== "sandbox_only") return managedDesktopPolicy(config).assertHostExecution();
+      if (isSandboxConnector(await activeSandboxConnectors(config, location.workspaceId), name, configured.get(name)?.config)) return;
+      throw new ApiError(403, "sandbox_only", "This connector is off while Force OpenWork Sandbox is on.");
+    };
     const remove = async (name: string) => {
       const result = await active.fetchJson(`/api/experimental/mcp/${encodeURIComponent(name)}`, { method: "DELETE", directory, timeoutMs: 15_000 });
       if (result.status !== 204 && result.status !== 404) throw new Error(`OpenCode v2 MCP removal failed (${result.status})`);
       applied.delete(name);
     };
     const register = async (name: string, mcpConfig: Record<string, unknown>, fingerprint: string) => {
-      await managedDesktopPolicy(config).assertHostExecution();
+      await assertMayConnect(name);
       if (previewServer(name) && !previewTools?.applies(location.workspaceId, directory)) throw previewMcpUnavailable();
       const status = await active.fetchJson(`/api/experimental/mcp/${encodeURIComponent(name)}`, {
         method: "PUT", body: { config: mcpConfig }, directory, timeoutMs: 30_000,
@@ -955,7 +969,7 @@ export function createEngineV2Preview(options: {
       if (previewServer(name)) await waitForPreviewMcp(active, directory);
     };
     const restart = async (name: string, fingerprint: string) => {
-      await managedDesktopPolicy(config).assertHostExecution();
+      await assertMayConnect(name);
       attempts.set(name, { fingerprint, at: Date.now() });
       warn(`MCP ${name}: connection ${live?.get(name) ?? "missing"}; reconnecting`);
       if (previewServer(name) && !previewTools?.applies(location.workspaceId, directory)) throw previewMcpUnavailable();
@@ -1027,14 +1041,22 @@ export function createEngineV2Preview(options: {
       if (timer) clearTimeout(timer);
     }
   }
+  async function isolationChangeNeeded(): Promise<boolean> {
+    return sidecar !== undefined && (sidecar.projectConfigDisabled !== await managedDesktopPolicy(config).requiresSandbox() || await localSandboxSettingsPending());
+  }
+  async function ensureReadIsolation(): Promise<void> {
+    if (servingPromise) await waitForIsolation(servingPromise);
+    if (startPromise && sidecar && !isolationRefreshing && !managedDesktopPolicy(config).projectIsolationTransition()
+      && !await isolationChangeNeeded()) return;
+    await ensureProjectIsolation();
+  }
   async function ensureProjectIsolation(change: { deferBusy?: boolean } = {}): Promise<void> {
     if (isolationInFlight) return waitForIsolation(isolationInFlight).catch(error => handleIsolationError(error, change.deferBusy));
     const pending = (async () => {
       if (startPromise) await startPromise;
       const policy = managedDesktopPolicy(config);
       if (!sidecar) { if (!policy.projectIsolationTransition()) await applySandboxSettings(config); return; }
-      const needsChange = async () => sidecar !== undefined && (sidecar.projectConfigDisabled !== await policy.requiresSandbox() || await localSandboxSettingsPending());
-      if (!await needsChange()) return;
+      if (!await isolationChangeNeeded()) return;
       await withEngineSwitchFence(config, { from: "v2", to: "v2", rejectActive: true, operation: async () => {
         const active = sidecar;
         if (!active) throw new ApiError(503, "sandbox_unavailable", "OpenWork stopped before it could apply your sandbox setting. Try again. Nothing ran.");
@@ -1042,7 +1064,7 @@ export function createEngineV2Preview(options: {
           try { await policy.verifySandboxHostAuthority(); }
           catch (error) { if (!await policy.requiresSandbox()) throw error; }
         }
-        if (!await needsChange()) return;
+        if (!await isolationChangeNeeded()) return;
         await assertSandboxEngineIdle(active);
         isolationRefreshing = true;
         policy.setProjectIsolationTransition(true);
@@ -1317,7 +1339,7 @@ export function createEngineV2Preview(options: {
     }
   }
 
-  async function startSidecar(): Promise<void> {
+  async function startSidecar(serving: () => void): Promise<void> {
     const resolved = await resolveBinary(config);
     binSource = resolved.source;
     if (!enabled || !allowRunning) return;
@@ -1398,6 +1420,7 @@ export function createEngineV2Preview(options: {
       unsubscribe = () => { unsubscribeConfig(); unsubscribeEnv?.(); };
       scheduleMirror();
       warmActiveWorkspace();
+      serving();
       if (mirrorInFlight) await mirrorInFlight;
       if (!enabled || !allowRunning) {
         await closeSidecar();
@@ -1419,12 +1442,18 @@ export function createEngineV2Preview(options: {
       await startPromise;
       return;
     }
-    const pending = startSidecar().catch(async error => { await closeSidecar(); throw error; });
+    let markServing = () => {};
+    const served = new Promise<void>((resolve) => { markServing = resolve; });
+    const pending = startSidecar(markServing).catch(async error => { await closeSidecar(); throw error; });
+    const serving = Promise.race([served, pending]);
+    void serving.catch(() => undefined);
     startPromise = pending;
+    servingPromise = serving;
     try {
       await pending;
     } finally {
       if (startPromise === pending) startPromise = undefined;
+      if (servingPromise === serving) servingPromise = undefined;
     }
   }
 
@@ -1647,7 +1676,7 @@ export function createEngineV2Preview(options: {
     } else if (enabled && engineOrigin !== "reverted" && !(autoUpgradeEnabled && !chatRouting && !chosenV1Manually())) void start().catch(recordStartError);
   }
   if (!options.deferStart) startWhenReady();
-  return { start: startWhenReady, setForcePolicy, setV2Only, status, setEnabled, setChatRouting, connection, ensureWorkspaceReady, assertSandboxReady, assertProjectConfigReady, ensureProjectIsolation, projectIsolationStatus, reloadConfig, refreshProviders,
+  return { start: startWhenReady, setForcePolicy, setV2Only, status, setEnabled, setChatRouting, connection, ensureWorkspaceReady, assertSandboxReady, assertProjectConfigReady, ensureProjectIsolation, ensureReadIsolation, projectIsolationStatus, reloadConfig, refreshProviders,
     verifyProviderBudgetTransport: async (sessionId, input, signal) => {
       const bridge = providerSessionBridge;
       const session = options.providerSession?.();

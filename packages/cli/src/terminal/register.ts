@@ -61,22 +61,11 @@ function invalidResponse(status = 200): ApiError {
   return new ApiError(status, { error: "unexpected_response", message: "Den returned an invalid computer terminal response." })
 }
 
-export async function registerComputerHost(io: Io, session: Session, label: string, mode: "terminal" | "target",
-  consent?: SourceConsent) {
-  const url = terminalBaseUrl(session.baseUrl)
-  if (session.auth.kind !== "token" || !session.auth.value.trim()) {
-    throw new CliError("not_signed_in", "Run `openwork auth login` before sharing a terminal.")
-  }
-  const platform = process.platform
-  if (platform !== "darwin" && platform !== "win32" && platform !== "linux") {
-    throw new CliError("unsupported_platform", "Computer terminals require macOS, Windows, or Linux.")
-  }
-  label = label.trim()
-  if (!label || label.length > 80) throw new CliError("usage", "Use a computer name between 1 and 80 characters.")
-
+export function terminalTransport(io: Io, address: string) {
+  const url = terminalBaseUrl(address)
   const baseUrl = `${url.origin}${url.pathname.replace(/\/+$/, "")}`
   async function send(path: string, headers: Record<string, string>, options: {
-    method?: "GET" | "POST" | "PUT"; body?: unknown; signal?: AbortSignal
+    method?: "GET" | "POST" | "PUT" | "PATCH"; body?: unknown; signal?: AbortSignal
   } = {}): Promise<unknown> {
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
@@ -115,6 +104,47 @@ export async function registerComputerHost(io: Io, session: Session, label: stri
     }
   }
 
+  return { baseUrl, send }
+}
+
+type Desktop = { id: string; name: string; online: boolean; canRename: boolean }
+
+export function ownedDesktops(response: unknown): Desktop[] {
+  return items(response, "devices").flatMap(device => {
+    const name = optionalText(device, "label")
+    const id = optionalText(device, "id")
+    if (field(device, "kind") !== "desktop" || field(device, "provider") !== "openwork_desktop"
+      || field(device, "access") !== "mine" || field(device, "disconnectedAt") !== null
+      || !name?.trim() || name.length > 120 || /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/u.test(name)
+      || !id || id.length !== 30 || !DEVICE_ID.test(id)) return []
+    return [{ id, name, online: field(device, "availability") === "online", canRename: field(device, "canRename") === true }]
+  })
+}
+
+export function resolveDesktop(devices: Desktop[], from: string) {
+  const exact = devices.find(d => d.id === from)
+  if (exact) return exact
+  const matches = DEVICE_ID.test(from) ? [] : devices.filter(d => d.name.toLowerCase() === from.toLowerCase())
+  const online = matches.filter(d => d.online)
+  const candidates = online.length ? online : matches
+  if (candidates.length === 1 && candidates[0]) return candidates[0]
+  const choices = (matches.length ? matches : devices).map(d => `${JSON.stringify(d.name)} (${d.online ? "online" : "offline"}, ${d.id})`)
+  throw new CliError("unknown_source", `Choose a connected desktop you own by its exact name or ID. ${choices.join(", ") || "Sign in to OpenWork Desktop first."}`)
+}
+
+export async function registerComputerHost(io: Io, session: Session, label: string, mode: "terminal" | "target",
+  consent?: SourceConsent) {
+  const { baseUrl, send } = terminalTransport(io, session.baseUrl)
+  if (session.auth.kind !== "token" || !session.auth.value.trim()) {
+    throw new CliError("not_signed_in", "Run `openwork auth login` before sharing a terminal.")
+  }
+  const platform = process.platform
+  if (platform !== "darwin" && platform !== "win32" && platform !== "linux") {
+    throw new CliError("unsupported_platform", "Computer terminals require macOS, Windows, or Linux.")
+  }
+  label = label.trim()
+  if (!label || label.length > 80) throw new CliError("usage", "Use a computer name between 1 and 80 characters.")
+
   async function enabledOrganization(headers: Record<string, string>, expectedOrgId: string | null, signal?: AbortSignal): Promise<string> {
     const context = await send("/v1/org?view=settings", headers, { signal })
     const orgId = optionalText(field(context, "organization"), "id")
@@ -136,17 +166,8 @@ export async function registerComputerHost(io: Io, session: Session, label: stri
   if (mode === "target" && !consent) throw new CliError("consent_required", "Choose the computer that can use this target.")
   let sourceId: string | undefined
   if (consent) {
-    const devices = items(await send("/v1/remote-devices", headers), "devices")
-    const exact = devices.filter(device => field(device, "id") === consent.from)
-    const candidates = exact.length ? exact : devices.filter(device => field(device, "label") === consent.from)
-    const matches = candidates.filter(device => field(device, "kind") === "desktop" && field(device, "provider") === "openwork_desktop"
-      && field(device, "access") === "mine" && field(device, "disconnectedAt") === null)
-    const name = optionalText(matches[0], "label")
-    sourceId = optionalText(matches[0], "id") ?? undefined
-    if (matches.length !== 1 || !name?.trim() || name.length > 80 || /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/u.test(name)
-      || !sourceId || sourceId.length !== 30 || !DEVICE_ID.test(sourceId)) {
-      throw new CliError("unknown_source", "Choose a connected desktop you own by its exact name, or use its computer ID if the name is shared.")
-    }
+    const { name, id } = resolveDesktop(ownedDesktops(await send("/v1/remote-devices", headers)), consent.from)
+    sourceId = id
     if (!await consent.confirm(name, sourceId)) throw new CliError("aborted", "Computer sharing was not started.")
   }
   const installId = terminalInstallId(io)
@@ -206,7 +227,7 @@ export async function registerComputerHost(io: Io, session: Session, label: stri
         throw new ApiError(403, { message: "Native shell access was not approved for this source desktop." })
       }
       if (field(body, "stop") !== true) await refresh(signal)
-      const response = await send("/v1/computer-terminals/host", { authorization: `Bearer ${runner.token}` }, { method: "POST", body, signal })
+      const response = await send("/v1/computer-terminals/host", { authorization: `Bearer ${runner.token}`, "X-OpenWork-Native-Jobs": "2" }, { method: "POST", body, signal })
       if (field(response, "computerId") !== presence.computerId) throw invalidResponse()
       return response
     },

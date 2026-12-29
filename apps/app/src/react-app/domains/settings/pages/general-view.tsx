@@ -7,6 +7,7 @@ import {
   FolderLock,
   Keyboard,
   LifeBuoy,
+  MessagesSquare,
   MessageCircle,
   Paintbrush,
   RefreshCcw,
@@ -22,15 +23,16 @@ import { PublicPart } from "@/react-app/kernel/modules/public-part";
 
 export type GeneralSettingsViewProps = {
   onNavigateTab: (tab: SettingsTab) => void;
+  projects?: boolean;
+  onOpenChatSettings?: () => void;
   developerMode: boolean;
   onSendFeedback: () => void;
   onReportIssue: () => void;
 };
 
-type SettingsCardDefinition = { tab: SettingsTab; icon: typeof Sparkles } & (
-  | { title: string; desc: string }
-  | { titleKey: string; descKey: string }
-);
+type SettingsCardDefinition = { tab: SettingsTab; icon: typeof Sparkles }
+  & ({ title: string } | { titleKey: string })
+  & ({ desc: string } | { descKey: string });
 
 const workspaceCards: SettingsCardDefinition[] = [
   { tab: "preferences", icon: Cog, title: "Preferences", desc: "Default model, reasoning, and compaction." },
@@ -46,6 +48,9 @@ const globalCards: SettingsCardDefinition[] = [
   { tab: "environment", icon: Terminal, title: "Environment", desc: "Environment variables and paths." },
   { tab: "updates", icon: RefreshCcw, title: "Updates", desc: "App version and update channel." },
 ];
+
+const projectAppCards = [...workspaceCards, ...globalCards].map((card): SettingsCardDefinition =>
+  card.tab === "preferences" ? { tab: card.tab, icon: card.icon, title: "Preferences", descKey: "project_settings.preferences_desc" } : card);
 
 function cardTitle(card: SettingsCardDefinition) {
   return "titleKey" in card ? t(card.titleKey) : card.title;
@@ -99,15 +104,24 @@ export function GeneralSettingsView(props: GeneralSettingsViewProps) {
       </div>
     </div>
   );
+  const onOpenChatSettings = props.projects ? props.onOpenChatSettings : undefined;
   const slots = {
-    workspace: (
-      <PublicPart path="settings.general.workspace" value={{ label: "Workspace" }}>
-        {({ label }) => cards("workspace", label, workspaceCards)}
+    workspace: props.projects && !onOpenChatSettings ? null : (
+      <PublicPart path="settings.general.workspace" value={{ label: onOpenChatSettings ? "OpenWork Chat" : "Workspace" }}>
+        {({ label }) => onOpenChatSettings ? (
+          <div className="grid grid-cols-2 gap-2">
+            <SettingsCard
+              scope="workspace"
+              card={{ tab: "project", title: label, icon: MessagesSquare, descKey: "project_settings.chats_desc" }}
+              onClick={onOpenChatSettings}
+            />
+          </div>
+        ) : cards("workspace", label, workspaceCards)}
       </PublicPart>
     ),
     global: (
-      <PublicPart path="settings.general.global" value={{ label: "Global" }}>
-        {({ label }) => cards("global", label, globalCards)}
+      <PublicPart path="settings.general.global" value={{ label: props.projects ? t("project_settings.app") : "Global" }}>
+        {({ label }) => cards("global", label, props.projects ? projectAppCards : globalCards)}
       </PublicPart>
     ),
     help: (

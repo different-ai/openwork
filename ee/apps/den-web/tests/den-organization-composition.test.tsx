@@ -40,6 +40,7 @@ function org(permissions: string[] = ["organization.update", "branding.update"],
     orgId: id, activeOrg: organization, orgSlug: organization.slug,
     orgContext: {
       organization, currentMember: { ...member, role: "member", isOwner: false, permissions },
+      deploymentCapabilities: { version: 1, aiGateway: true, deployment: "self_hosted" },
       features: { onboardingImprovement: true, orgSettingsNavigation: true, computers: true },
       entitlements: { orgControls: true, desktopPolicies: true }, capabilities: {},
     },
@@ -55,6 +56,7 @@ async function mount(organization: Organization) {
   const request = spyOn(flow, "requestJson").mockImplementation(async (path) => {
     const payload = path === "/v1/app-version"
       ? { minAppVersion: "1.0.0", latestAppVersion: "2.0.0", publishedDesktopVersions: ["1.0.0", "2.0.0", "3.0.0"] }
+      : path === "/v1/org/gateway-ip-notifications" ? { notifyAdmins: true, contacts: [] }
       : { version: "private-version" };
     return { response: new Response(), payload, text: JSON.stringify(payload) };
   });
@@ -246,6 +248,34 @@ test("tenant and role changes keep organization data, policies and owner confirm
     expect(container.querySelector('[role="alertdialog"]')).toBeNull();
     expect(remove).not.toHaveBeenCalled();
     expect(writes).not.toHaveBeenCalled();
+  } finally {
+    await close();
+  }
+});
+
+test("Gateway IP additions follow the cloud deployment and organization update permission", async () => {
+  const { OrgSettingsScreen } = await import("../app/(den)/dashboard/_components/org-settings-screen");
+  const { container, draw, close } = await mount({
+    ipNotifications: { after: [{ id: "help", render: () => <span data-ip-help /> }] },
+  });
+  const screen = <OrgSettingsScreen />;
+  const shown = () => !!container.querySelector("[data-ip-help]");
+  try {
+    await draw(screen);
+    expect(shown()).toBe(false);
+    const cloud = org();
+    cloud.orgContext!.deploymentCapabilities.deployment = "cloud";
+    await draw(screen, cloud);
+    expect(shown()).toBe(true);
+    expect(container.querySelector('[data-testid="gateway-ip-contacts"]')).toBeTruthy();
+    await draw(screen, cloud, false);
+    expect(shown()).toBe(false);
+    expect(container.querySelector('[data-testid="gateway-ip-contacts"]')).toBeTruthy();
+    const readOnly = org([]);
+    readOnly.orgContext!.deploymentCapabilities.deployment = "cloud";
+    await draw(screen, readOnly);
+    expect(shown()).toBe(false);
+    expect(container.querySelector('[data-testid="gateway-ip-notifications"]')).toBeNull();
   } finally {
     await close();
   }

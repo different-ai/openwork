@@ -479,14 +479,15 @@ export function toSessionGroups(
   workspaces: RouteWorkspace[],
   sessionsByWorkspaceId: Record<string, RouteSession[]>,
   errorsByWorkspaceId: Record<string, string | null>,
-  loadingWorkspaceIds: Set<string>,
+  loadingWorkspaceIds: ReadonlySet<string>,
+  failedWorkspaceIds: ReadonlySet<string> = new Set(),
 ): WorkspaceSessionGroup[] {
   return workspaces.map((workspace) => ({
     workspace,
     sessions: sessionsByWorkspaceId[workspace.id] ?? [],
     status: loadingWorkspaceIds.has(workspace.id)
       ? "loading"
-      : errorsByWorkspaceId[workspace.id]
+      : errorsByWorkspaceId[workspace.id] || (failedWorkspaceIds.has(workspace.id) && !sessionsByWorkspaceId[workspace.id]?.length)
         ? "error"
         : "ready",
     error: errorsByWorkspaceId[workspace.id],

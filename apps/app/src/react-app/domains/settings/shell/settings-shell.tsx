@@ -6,6 +6,7 @@ import { ChevronDown, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { AppFrame } from "@/react-app/kernel/modules/app-frame";
+import type { PartProps } from "@openwork/ui/modules";
 import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import {
   DropdownMenu,
@@ -33,6 +34,7 @@ import {
   SettingsWorkspaceMenu,
   getSettingsTabIcon,
   getSettingsTabLabel,
+  isProjectSettingsTab,
   isSettingsTabBeta,
   useSettingsNavGroups,
 } from "./settings-page";
@@ -69,6 +71,7 @@ function SettingsTitlebarControls({ history, active }: { history?: HistoryContro
 
 export function SettingsShell(props: SettingsShellProps) {
   const title = getSettingsTabLabel(props.activeTab);
+  const projects = props.projectName !== undefined;
   const views = useViewHistory();
   const controls = props.compact ? props.paneHistory : views;
   const shellRef = useRef<HTMLDivElement>(null);
@@ -119,18 +122,19 @@ export function SettingsShell(props: SettingsShellProps) {
           <div className="flex min-w-0 items-center gap-2 mac:titlebar-no-drag">
             <HistoryArrows history={controls} settings={active ? "pane" : undefined} />
             <SettingsSectionMenu
+              projectName={props.projectName}
               activeTab={props.activeTab}
               developerMode={props.developerMode}
               onSelectTab={props.onSelectTab}
             />
-            <SettingsWorkspaceMenu
+            {projects ? null : <SettingsWorkspaceMenu
               embedded
               activeTab={props.activeTab}
               selectedWorkspaceId={props.selectedWorkspaceId}
               selectedWorkspaceName={props.selectedWorkspaceName}
               workspaces={props.workspaces}
               onSelectWorkspace={props.onSelectWorkspace}
-            />
+            />}
           </div>
           <div className="flex shrink-0 items-center gap-1 mac:titlebar-no-drag">
             {findButton}
@@ -153,6 +157,7 @@ export function SettingsShell(props: SettingsShellProps) {
 
   const navigation = (
     <SettingsSidebar
+      projectName={props.projectName}
       history={controls}
       activeTab={props.activeTab}
       onSelectTab={props.onSelectTab}
@@ -179,11 +184,13 @@ export function SettingsShell(props: SettingsShellProps) {
                   <PublicPart path="settings.frame.heading" active={active} value={{ title }}>
                     {({ title }) => <div className="truncate text-[15px] font-semibold text-dls-text">{title}</div>}
                   </PublicPart>
-                  <PublicPart path="settings.frame.workspace" active={active} value={{}}>
-                    <span className="hidden truncate text-[13px] text-dls-secondary lg:inline">
-                      {props.selectedWorkspaceName}
-                    </span>
-                  </PublicPart>
+                  {!projects || isProjectSettingsTab(props.activeTab) ? (
+                    <PublicPart path="settings.frame.workspace" active={active} value={{}}>
+                      <span className="hidden truncate text-[13px] text-dls-secondary lg:inline">
+                        {props.projectName ?? props.selectedWorkspaceName}
+                      </span>
+                    </PublicPart>
+                  ) : null}
                   {props.developerMode && props.headerStatus ? (
                     <PublicPart path="settings.frame.status" active={active} value={{}}>
                       <span className="hidden text-[12px] text-dls-secondary lg:inline">
@@ -225,41 +232,50 @@ export function SettingsShell(props: SettingsShellProps) {
   );
 }
 
-function SettingsSectionMenu(props: Pick<SettingsPageFrameProps, "activeTab" | "developerMode" | "onSelectTab">) {
-  const groups = useSettingsNavGroups(props.developerMode);
+function SettingsSectionMenu(props: Pick<SettingsPageFrameProps, "projectName" | "activeTab" | "developerMode" | "onSelectTab">) {
+  const groups = useSettingsNavGroups(props.developerMode, props.projectName !== undefined);
   const categories = ["hub", "workspace", "global", "cloud"] as const;
   const sections = categories.filter(category => groups[category].length > 0);
   const tab = props.activeTab;
 
+  const render = ({ label, Icon }: PartProps<"settings.project.navigation.sectionMenu">) => (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={(
+          <Button type="button" variant="outline" size="sm" className="min-w-0 max-w-46 justify-start gap-2">
+            <Icon className="size-4 shrink-0" />
+            <span className="truncate">{label}</span>
+            {isSettingsTabBeta(tab) ? <SettingsBetaBadge /> : null}
+            <ChevronDown className="ml-auto size-4 shrink-0" />
+          </Button>
+        )}
+      />
+      <DropdownMenuContent className="w-64">
+        {sections.map((category, index) => (
+          <DropdownMenuGroup key={category}>
+            {index > 0 ? <DropdownMenuSeparator /> : null}
+            <SettingsCategory category={category} activeTab={tab} projectName={props.projectName} embedded />
+            {groups[category].map(entry => (
+              <SettingsNavEntry key={entry} tab={entry} category={category} activeTab={tab}
+                embedded onSelectTab={props.onSelectTab} />
+            ))}
+          </DropdownMenuGroup>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+  if (tab === "project") {
+    return (
+      <PublicPart path="settings.project.navigation.sectionMenu"
+        value={{ label: getSettingsTabLabel(tab), Icon: getSettingsTabIcon(tab) }}>
+        {(entry) => render(entry)}
+      </PublicPart>
+    );
+  }
   return (
     <PublicPart path="settings.navigation.sectionMenu" active={tab !== "recovery"}
       value={{ tab, label: getSettingsTabLabel(tab), Icon: getSettingsTabIcon(tab) }}>
-      {({ label, Icon }) => (
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            render={(
-              <Button type="button" variant="outline" size="sm" className="min-w-0 max-w-46 justify-start gap-2">
-                <Icon className="size-4 shrink-0" />
-                <span className="truncate">{label}</span>
-                {isSettingsTabBeta(tab) ? <SettingsBetaBadge /> : null}
-                <ChevronDown className="ml-auto size-4 shrink-0" />
-              </Button>
-            )}
-          />
-          <DropdownMenuContent className="w-64">
-            {sections.map((category, index) => (
-              <DropdownMenuGroup key={category}>
-                {index > 0 ? <DropdownMenuSeparator /> : null}
-                <SettingsCategory category={category} activeTab={tab} embedded />
-                {groups[category].map(entry => (
-                  <SettingsNavEntry key={entry} tab={entry} category={category} activeTab={tab}
-                    embedded onSelectTab={props.onSelectTab} />
-                ))}
-              </DropdownMenuGroup>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      )}
+      {(entry) => render(entry)}
     </PublicPart>
   );
 }

@@ -59,7 +59,8 @@ import { WorkbenchPanelGroup, PRIMARY_PANEL_ID, sideChatPanelId } from "./workbe
 import ProviderAuthModal, { type ProviderAuthModalProps } from "../../connections/provider-auth/provider-auth-modal";
 import { RenameSessionModal } from "../modals/rename-session-modal";
 import { AppSidebar } from "../sidebar/app-sidebar";
-import { projectForChat, projectGroup, projectHistory, projectLabel, type ChatProjects } from "../sidebar/chat-projects";
+import type { ChatHistoryStatus } from "../sidebar/session-feed";
+import { projectArchive, projectForChat, projectGroup, projectHistory, projectLabel, type ChatProjects } from "../sidebar/chat-projects";
 import { WorkbenchPaneHeader } from "./workbench-pane-header";
 import { SessionHeaderOrigin } from "./session-header-origin";
 import { ComputerHeaderProvider, SessionHeaderComputerSlot } from "../surface/composer/session-computer-header";
@@ -118,7 +119,7 @@ import { BrowserPresentationSurfaces, BrowserRailButton } from "../panel/browser
 import { DebugRailProvider, DebugRailSlot } from "../panel/debug-rail-slot";
 import { SessionDebugPanel } from "../surface/debug-panel";
 import { FloatingSlotProvider, SessionFloatingLayer } from "../panel/floating-slot";
-import { useCloudChatAccess, useDesktopFeature } from "../status/use-desktop-feature";
+import { useCloudChatAccess } from "../status/use-desktop-feature";
 import { useRemoteHelperScope } from "../remote-threads/use-remote-helper-scope";
 import { SelectionSideChat } from "../links/selection-side-chat";
 import { RetainedArtifactSurface } from "../../dashboard/retained-artifact-surface";
@@ -189,6 +190,8 @@ export type SessionPageSidebarProps = {
   connectingWorkspaceId: string | null;
   workspaceConnectionStateById: Record<string, WorkspaceConnectionState>;
   newTaskDisabled: boolean;
+  chatHistoryStatus?: ChatHistoryStatus;
+  onRetryChatHistory?: () => void;
   sidebarHydratedFromCache: boolean;
   startupPhase: BootPhase;
   onSelectWorkspace: (workspaceId: string) => Promise<boolean> | boolean | void;
@@ -204,6 +207,7 @@ export type SessionPageSidebarProps = {
   ) => Promise<void>;
   onOpenRenameWorkspace: (workspaceId: string) => void;
   onRevealWorkspace: (workspaceId: string) => void;
+  onOpenProjectSettings?: (workspaceId: string, groupId?: string) => void;
   onRetryWorkspace: (workspaceId: string) => Promise<unknown> | void;
   onForgetWorkspace: (workspaceId: string) => void;
   onOpenCreateWorkspace: () => void;
@@ -490,9 +494,11 @@ export function SessionPage(pageProps: SessionPageProps) {
       name: workspaceName,
       folder: isChatHome ? undefined : projectWorkspace.workspace.path,
       chats: projectHistory(projectWorkspace.sessions, parents, projectState, groupId),
+      archived: projectArchive(projectWorkspace.sessions, projectState, groupId),
       open: (id: string) => props.sidebar.onOpenSession(props.selectedWorkspaceId, id),
+      openSettings: props.sidebar.onOpenProjectSettings && (() => props.sidebar.onOpenProjectSettings?.(props.selectedWorkspaceId, groupId)),
     };
-  }, [inProject, props.selectedSessionId, props.selectedWorkspaceId, props.sidebar.onOpenSession, projectWorkspace, isChatHome, groupId, projectState, parents, workspaceName]);
+  }, [inProject, props.selectedSessionId, props.selectedWorkspaceId, props.sidebar.onOpenSession, props.sidebar.onOpenProjectSettings, projectWorkspace, isChatHome, groupId, projectState, parents, workspaceName]);
   const workbenchInput = useMemo(() => {
     const workspaceGroup = props.sidebar.workspaceSessionGroups.find(
       (group) => group.workspace.id === props.selectedWorkspaceId,
@@ -1118,9 +1124,8 @@ export function SessionPage(pageProps: SessionPageProps) {
   );
   const canRenderSplitSurface = Boolean(canRenderReactSurface && splitSession);
   const layoutActive = !hasMainContentTakeover && !props.notFoundMessage && (canRenderReactSurface || !showSelectedWorkspaceError);
-  const unifiedFileActionsEnabled = useDesktopFeature("unifiedFileActions");
   const runPages = useCloudChatAccess(useRemoteHelperScope()).enabled;
-  const fileActionController = useMemo(() => unifiedFileActionsEnabled ? createFileActionController({
+  const fileActionController = useMemo(() => createFileActionController({
     officeVisualReview,
     runtimeKey: fileActionRuntimeKey(props.openworkServerClient, props.selectedWorkspaceRoot),
     desktop: isElectronRuntime(),
@@ -1131,7 +1136,7 @@ export function SessionPage(pageProps: SessionPageProps) {
     sandboxBackend: props.selectedWorkspaceDisplay.sandboxBackend,
     sessionId: panelSessionId ?? undefined,
     onPreview: (target, sourceSessionId) => openTarget(target, { intent: "preview" }, sourceSessionId),
-  }) : undefined, [unifiedFileActionsEnabled, officeVisualReview, props.openworkServerClient, props.runtimeWorkspaceId, props.selectedWorkspaceRoot, props.selectedWorkspaceDisplay.sandboxBackend, panelSessionId, openTarget]);
+  }), [officeVisualReview, props.openworkServerClient, props.runtimeWorkspaceId, props.selectedWorkspaceRoot, props.selectedWorkspaceDisplay.sandboxBackend, panelSessionId, openTarget]);
   const paneRuntimeFor = (pane: WorkbenchSessionTab): SessionPagePaneRuntime => {
     const paneWorkspaceTitle = pane.workspaceTitle ?? workspaceTitleForId(props.sidebar.workspaceSessionGroups, pane.workspaceId);
     if (pane.workspaceId !== props.selectedWorkspaceId) {
@@ -1155,7 +1160,7 @@ export function SessionPage(pageProps: SessionPageProps) {
         workspaceTitle: paneWorkspaceTitle,
         workspaceRoot: props.selectedWorkspaceRoot,
         workspaceType: props.selectedWorkspaceDisplay.workspaceType,
-        sandboxBackend: unifiedFileActionsEnabled ? props.selectedWorkspaceDisplay.sandboxBackend : undefined,
+        sandboxBackend: props.selectedWorkspaceDisplay.sandboxBackend,
         runtimeWorkspaceId: props.runtimeWorkspaceId,
         opencodeBaseUrl: reactSessionBaseUrl,
         openworkToken: reactSessionToken,
@@ -1671,11 +1676,8 @@ export function SessionPage(pageProps: SessionPageProps) {
       client={props.openworkServerClient}
       workspaceId={props.runtimeWorkspaceId}
       workspaceRoot={props.selectedWorkspaceRoot}
-      onOpenTarget={openTarget}
-      isLocalWorkspace={sessionRunsLocally}
       runPages={runPages}
       fileService={fileService}
-      unifiedFileActionsEnabled={unifiedFileActionsEnabled}
       fileActionController={fileActionController}
       onClose={closeRightPane}
       compactChrome={compactChrome}
@@ -2084,6 +2086,8 @@ export function SessionPage(pageProps: SessionPageProps) {
           onReturnSideChatToParent={props.onReturnSideChatToParent}
           onCloseSidePane={parentSideChatsEnabled ? closeSplitPane : undefined}
           workspaceSessionGroups={sidebarSessionGroups}
+          chatHistoryStatus={props.sidebar.chatHistoryStatus}
+          onRetryChatHistory={props.sidebar.onRetryChatHistory}
           selectedWorkspaceId={props.sidebar.selectedWorkspaceId}
           developerMode={props.sidebar.developerMode}
           selectedSessionId={props.sidebar.selectedSessionId}
@@ -2114,6 +2118,7 @@ export function SessionPage(pageProps: SessionPageProps) {
           onOpenCreateGroupModal={openCreateGroupModal}
           onOpenRenameWorkspace={props.sidebar.onOpenRenameWorkspace}
           onRevealWorkspace={props.sidebar.onRevealWorkspace}
+          onOpenProjectSettings={props.sidebar.onOpenProjectSettings}
           onForgetWorkspace={props.sidebar.onForgetWorkspace}
           onOpenCreateWorkspace={props.sidebar.onOpenCreateWorkspace}
           onOpenSessionSearch={props.sidebar.onOpenSessionSearch}
@@ -2219,7 +2224,7 @@ export function SessionPage(pageProps: SessionPageProps) {
               <SessionFloatingLayer />
               {props.primarySlot && !props.retainedArtifactSlot?.active ? (
                 <div className="h-full overflow-y-auto" data-workspace-primary-slot>
-                  <OpenTargetProvider sessionId={props.selectedSessionId ?? undefined} onOpenTarget={openTargetFromPrimarySlot} unifiedFileActionsEnabled={unifiedFileActionsEnabled}>
+                  <OpenTargetProvider sessionId={props.selectedSessionId ?? undefined} onOpenTarget={openTargetFromPrimarySlot}>
                     {props.primarySlot}
                   </OpenTargetProvider>
                 </div>
@@ -2393,7 +2398,8 @@ export function SessionPage(pageProps: SessionPageProps) {
                         onLibraryStart={props.onLibraryStart}
                         connectedAppSuggestions={props.connectedAppSuggestions}
                         key={props.newTaskComposer?.draftOwnerKey}
-                        project={projectPage}
+                        project={projectPage && { ...projectPage, restore: props.onArchiveSession && !props.archiveDisabledReason
+                          ? (id) => { void props.onArchiveSession?.(id, false, props.selectedWorkspaceId); } : undefined }}
                         providerCount={providerCount}
                         onRunTask={(prompt, attachments, handoff) =>
                           props.sidebar.onCreateTaskWithPrompt?.(props.selectedWorkspaceId, prompt, attachments, handoff)

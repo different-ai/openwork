@@ -274,9 +274,11 @@ function connection() {
   const workspaceId = "private-workspace"
   spyOn(client, "getSandboxSettings").mockResolvedValue(settings)
   spyOn(client, "getSandboxStatus").mockResolvedValue(status)
+  spyOn(client, "getSandboxSupport").mockResolvedValue({ state: "unchecked", message: null, action: null, canTurnOn: false })
+  spyOn(client, "getSandboxConnectors").mockResolvedValue({ access: "off", connectors: [] })
   const save = spyOn(client, "setSandboxSettings").mockResolvedValue(settings)
   const retry = spyOn(client, "prepareSandbox").mockResolvedValue(status)
-  const view = <SandboxPanel client={client} workspaceId={workspaceId} workspaceState="connected" onUpdated={() => {}} />
+  const view = <SandboxPanel client={client} computerClient={client} cloudChats={false} workspaceId={workspaceId} workspaceState="connected" onUpdated={() => {}} />
   const statusKey = sandboxStatusQueryKey({ client, workspaceId })
   const settingsKey = sandboxSettingsQuery({ client, workspaceId }).queryKey
   return { view, save, retry, statusKey, settingsKey }
@@ -471,7 +473,7 @@ test("the sandbox retains its pending and verification warnings after a custom l
     pending: { after: [{ id: "mode", render: props => <span data-testid="pending-mode">{props.sandbox ? "Sandbox" : "Computer"}</span> }] },
     verification: { after: [{ id: "verify", render: props => props.unavailable && <span data-testid="check">Check connection</span> }] },
   } } } })
-  await draw(<SandboxPanel client={null} workspaceId={null} workspaceState="discovering" onUpdated={() => {}} />)
+  await draw(<SandboxPanel client={null} computerClient={null} cloudChats={false} workspaceId={null} workspaceState="discovering" onUpdated={() => {}} />)
   expect(byId("discovery").isConnected).toBe(true)
   expect(host.count("settings.permissions.sandbox.preference")).toBe(0)
   await draw(view)

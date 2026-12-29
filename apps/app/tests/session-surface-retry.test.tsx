@@ -1,11 +1,11 @@
 /** @jsxImportSource react */
-import { afterAll, afterEach, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, expect, mock, setSystemTime, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import type { UIMessage } from "ai";
-import type { ComposerDraft } from "../src/app/types";
+import type { ComposerDraft, ModelRef } from "../src/app/types";
 import type { OpenworkSessionHistory } from "../src/app/lib/openwork-server";
 import type { PartHost } from "@openwork/ui/modules";
 
@@ -27,6 +27,9 @@ const { DesktopConfigProvider } = await import("../src/react-app/domains/cloud/d
 const { IDLE_CLOUD_MCP_SUBMISSION_GATE_STATE } = await import("../src/react-app/domains/connections/cloud-mcp-submit-readiness");
 const { useComposerStateStore } = await import("../src/react-app/domains/session/surface/composer-state-store");
 const { useSessionManagementStore } = await import("../src/react-app/domains/session/sidebar/session-management-store");
+const { useSessionModelStore } = await import("../src/react-app/domains/session/surface/session-model-store");
+const { markComposerAutoSend } = await import("../src/react-app/domains/session/surface/composer-auto-send");
+const { DEFAULT_MODEL } = await import("../src/app/constants");
 const native = await import("../src/app/lib/opencode-session-native");
 const nativeSnapshot = (id: string): OpenworkSessionHistory => ({
   session: { id, title: "Retry test", version: "1", time: { created: 1, updated: 1 } }, messages: [],
@@ -58,10 +61,14 @@ afterEach(async () => {
     host.remove();
     mounted = undefined;
   }
+  setSystemTime();
   globalThis.fetch = originalFetch;
   useComposerStateStore.setState({ sessions: {}, failedDrafts: {}, pendingMessages: {}, queuedDrafts: {} });
 });
+// React Query reports cache changes on a timer by default, which can fire after act() has returned.
+notifyManager.setScheduler(queueMicrotask);
 afterAll(() => {
+  notifyManager.setScheduler((notify) => setTimeout(notify, 0));
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", previousAct);
   GlobalRegistrator.unregister();
 });
@@ -71,7 +78,11 @@ const otherText = "Keep this newer draft";
 const retrySelector = '[data-testid="session-error-card"] [data-testid="session-error-resume"]';
 const sendSelector = 'button[aria-label="Run task"]';
 
-async function openSurface(layout?: { host: PartHost; approval?: boolean }) {
+const fixtureModel: ModelRef = { providerID: "fixture", modelID: "fixture" };
+
+async function openSurface(
+  initialModel = fixtureModel, retired: "pending" | "unavailable" = "pending", layout?: { host: PartHost; approval?: boolean },
+) {
   globalThis.fetch = async () => Response.json({ pendingChanges: false });
   const sessionId = `ses_retry_surface_${++nextSession}`;
   const baseUrl = "https://fixture.example";
@@ -88,15 +99,17 @@ async function openSurface(layout?: { host: PartHost; approval?: boolean }) {
   const submissions: ReturnType<typeof Promise.withResolvers<Sent>>[] = [];
   const environment = layout ? { host: layout.host } : null;
   const respond = mock(noop);
-  const render = (archived: boolean) => act(async () => root.render(<MemoryRouter><QueryClientProvider client={queries}>
+  const render = (archived: boolean, selectedModel = initialModel, shownSession = sessionId) => act(async () => root.render(<MemoryRouter><QueryClientProvider client={queries}>
     <PlatformProvider value={platform}><DenAuthProvider><DesktopConfigProvider><LocalProvider><ShellConfigProvider><TooltipProvider>
     <WorkspaceProvider client={null} workspaceId="workspace_fixture" selectedWorkspaceRoot="/fixture" openworkServerClient={client}>
       <PublicParts environment={environment}>
-      <SessionSurface client={client} workspaceId="workspace_fixture" workspaceRoot="/fixture" sessionId={sessionId} draftScope="fixture-scope"
-        activePermission={layout?.approval ? { id: "per_fixture", sessionID: sessionId, permission: "read", patterns: ["notes.md"], always: [], metadata: {}, receivedAt: 1, protocol: "v2" } : undefined}
+      <SessionSurface key={shownSession} client={client} workspaceId="workspace_fixture" workspaceRoot="/fixture" sessionId={shownSession} draftScope="fixture-scope"
+        activePermission={layout?.approval ? { id: "per_fixture", sessionID: shownSession, permission: "read", patterns: ["notes.md"], always: [], metadata: {}, receivedAt: 1, protocol: "v2" } : undefined}
         respondPermission={respond}
         isControlTarget={false} archived={archived} opencodeBaseUrl={opencodeBaseUrl} openworkToken={openworkToken}
-        developerMode={false} modelLabel="Fixture model" modelPickerOpen={false} selectedModel={{ providerID: "fixture", modelID: "fixture" }}
+        developerMode={false} modelLabel="Fixture model" modelPickerOpen={false} selectedModel={selectedModel}
+        resolveModelAvailability={(model) => model?.providerID !== DEFAULT_MODEL.providerID ? { status: "available" }
+          : retired === "pending" ? { status: "pending" } : { status: "unavailable", reason: "provider_blocked" }}
         onModelClick={noop} onModelPickerOpenChange={noop} onModelChange={noop} onOpenConnect={noop} onDraftChange={noop}
         onSendDraft={(draft) => { attempts.push(draft); const request = Promise.withResolvers<Sent>(); submissions.push(request); return request.promise; }}
         cloudMcpSubmissionState={IDLE_CLOUD_MCP_SUBMISSION_GATE_STATE} attachmentsEnabled attachmentsDisabledReason={null}
@@ -140,12 +153,16 @@ async function openSurface(layout?: { host: PartHost; approval?: boolean }) {
     const value = useComposerStateStore.getState();
     return { composer: value.sessions[sessionId]?.draft ?? "", failed: Object.values(value.failedDrafts).flat().map((entry) => entry.draft) };
   };
-  return { sessionId, host, attempts, edit, click, finish, state, seedFailedTurn, seedRunningJob, render, respond, cachedJobs: () => queries.getQueryData(jobsKey) };
+  const owner = sessionHistoryIdentity({ draftScope: "fixture-scope", opencodeBaseUrl, runtimeWorkspaceId: "workspace_fixture", sessionId }).owner;
+  const waitForFirstSend = () => act(async () => markComposerAutoSend(sessionId, { scopeKey: owner, composer: {
+    draft: draftText, plainTextOnly: true, attachments: [], mentions: {}, pasteParts: [], revertMessageId: null,
+  } }));
+  return { sessionId, waitForFirstSend, host, attempts, edit, click, finish, state, seedFailedTurn, seedRunningJob, render, respond, cachedJobs: () => queries.getQueryData(jobsKey) };
 }
 
 test("session layout can move and restore the live composer without losing the draft or disconnecting transcript scroll", async () => {
   const host = createPartHost();
-  const surface = await openSurface({ host });
+  const surface = await openSurface(fixtureModel, "pending", { host });
   const viewport = () => surface.host.querySelector<HTMLDivElement>("[data-thread-scroll]");
   const initial = viewport();
   const shell = surface.host.querySelector("[data-session-surface-id]");
@@ -194,7 +211,7 @@ test("session layout can move and restore the live composer without losing the d
 
 test("a session layout that omits the composer falls back to one actionable native approval", async () => {
   const host = createPartHost();
-  const surface = await openSurface({ host, approval: true });
+  const surface = await openSurface(fixtureModel, "pending", { host, approval: true });
   const plan = sessionLayoutPlan({ session: { layout: {
     render: ({ slots }) => <div data-incomplete>{slots.transcript}</div>,
   } } });
@@ -241,6 +258,89 @@ for (const newerDraft of [false, true]) for (const retrySucceeds of [false, true
       failed: newerDraft && !retrySucceeds ? [draftText] : [] });
   });
 }
+
+test("a model the engine does not have keeps the draft and offers Change model", async () => {
+  const surface = await openSurface();
+  await surface.edit(draftText);
+  await surface.click(sendSelector);
+  await surface.finish(false, new Error(JSON.stringify({
+    name: "ProviderModelNotFoundError", data: { providerID: "opencode", modelID: "big-pickle", suggestions: [] },
+  })));
+  expect(surface.state()).toEqual({ composer: draftText, failed: [] });
+  const card = surface.host.querySelector('[data-testid="session-error-card"]');
+  expect(card?.textContent).toContain("Model opencode/big-pickle is not available.");
+  expect([...card?.querySelectorAll("button") ?? []].map((button) => button.textContent)).toContain("Change model");
+  expect(surface.attempts).toHaveLength(1);
+});
+
+test("a first message waits for a usable starting model instead of going out on the retired default", async () => {
+  const surface = await openSurface(DEFAULT_MODEL);
+  await act(async () => markComposerAutoSend(surface.sessionId));
+  await surface.edit(draftText);
+  expect(surface.attempts).toHaveLength(0);
+  await surface.render(false, fixtureModel);
+  expect(surface.attempts.map((attempt) => attempt.text)).toEqual([draftText]);
+});
+
+test("a first message stops waiting when no starting model arrives", async () => {
+  const surface = await openSurface(DEFAULT_MODEL);
+  await act(async () => markComposerAutoSend(surface.sessionId));
+  await surface.edit(draftText);
+  expect(surface.attempts).toHaveLength(0);
+  setSystemTime(new Date(Date.now() + 21_000));
+  await surface.edit(`${draftText}.`);
+  expect(surface.attempts).toHaveLength(1);
+});
+
+test("a waiting first message goes out once on a model the person picks", async () => {
+  const surface = await openSurface(DEFAULT_MODEL, "unavailable");
+  await surface.waitForFirstSend();
+  await surface.render(false);
+  expect(surface.attempts).toHaveLength(0);
+  await act(async () => useSessionModelStore.getState().setModel(surface.sessionId, fixtureModel));
+  await surface.finish(true);
+  setSystemTime(new Date(Date.now() + 21_000));
+  await surface.render(false, fixtureModel);
+  expect(surface.attempts.map((attempt) => attempt.text)).toEqual([draftText]);
+});
+
+test("a waiting first message can be stopped and is kept", async () => {
+  const surface = await openSurface(DEFAULT_MODEL, "unavailable");
+  await surface.waitForFirstSend();
+  await surface.render(false);
+  await surface.click('button[aria-label="Stop"]');
+  setSystemTime(new Date(Date.now() + 21_000));
+  await surface.render(false, fixtureModel);
+  expect(surface.attempts).toHaveLength(0);
+  expect(surface.state().failed).toEqual([draftText]);
+});
+
+test("editing a waiting first message sends the edited text", async () => {
+  const surface = await openSurface(DEFAULT_MODEL, "unavailable");
+  await act(async () => markComposerAutoSend(surface.sessionId));
+  await surface.edit(draftText);
+  const editor = surface.host.querySelector("[data-composer-editor]");
+  if (!editor) throw new Error("Expected the composer editor");
+  // The editor schedules its paint on the first test window this process opened, so paint it here.
+  Reflect.get(editor, "__lexicalEditor").update(() => {}, { discrete: true });
+  expect(editor.textContent).toContain(draftText);
+  await surface.edit(otherText);
+  await surface.render(false, fixtureModel);
+  expect(surface.attempts.map((attempt) => attempt.text)).toEqual([otherText]);
+});
+
+test("switching chats does not restart the first message's wait", async () => {
+  const surface = await openSurface(DEFAULT_MODEL);
+  await surface.waitForFirstSend();
+  await surface.render(false, DEFAULT_MODEL, "ses_other_chat");
+  setSystemTime(new Date(Date.now() + 21_000));
+  await surface.render(false, DEFAULT_MODEL, "ses_other_chat");
+  expect(surface.attempts).toHaveLength(0);
+  await surface.render(false);
+  expect(surface.attempts.map((attempt) => attempt.text)).toEqual([draftText]);
+  await surface.finish(false);
+  expect([surface.state().composer, ...surface.state().failed].filter(Boolean)).toEqual([draftText]);
+});
 
 test("editing a restored composer removes Retry and sends only the edited draft", async () => {
   const surface = await openSurface();

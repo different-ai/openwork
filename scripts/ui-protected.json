@@ -298,5 +298,48 @@
     "control": "Dialog",
     "reviewer": "Connectors",
     "reason": "Remount the request dialog when the verified principal, deployment or organization changes."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/surface/composer/native-command-access.tsx",
+    "owner": "AccessOptions",
+    "reviewer": "Computer approvals",
+    "reason": "The host must control the actual permission mode, duration and confirmation for running native commands."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/surface/composer/native-command-access.tsx",
+    "owner": "AccessHeading",
+    "reviewer": "Computer approvals",
+    "reason": "Show the actual computer identity and security state before allowing a permission change."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/surface/composer/native-command-access.tsx",
+    "owner": "NativeCommandAccess",
+    "reviewer": "Computer approvals",
+    "reason": "The consent dialog must keep the target, warnings and cancellation under host control."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/surface/composer/native-command-access.tsx",
+    "owner": "NativeApprovalControl",
+    "reviewer": "Computer approvals",
+    "reason": "The execution policy and the control for revoking it must stay visible and trustworthy."
+  },
+  {
+    "file": "apps/app/src/react-app/domains/session/surface/composer/native-command-access.tsx",
+    "owner": "NativeCommandDecision",
+    "reviewer": "Computer approvals",
+    "reason": "The requested command, denial and one-time approval must stay bound to the same host request."
+  },
+  {
+    "file": "apps/app/src/react-app/shell/providers.tsx",
+    "owner": "OfficeVisualReviewProvider",
+    "reviewer": "UI platform",
+    "reason": "This context sets feature access and selects a file renderer before the application mounts. Extensions customize the rendered document cards."
+  },
+  {
+    "file": "apps/app/src/react-app/shell/settings-route.tsx",
+    "owner": "SettingsRouteContent",
+    "control": "Navigate",
+    "reviewer": "Settings routing",
+    "reason": "Only the router may redirect a missing or inaccessible project to an authorized workspace."
   }
 ]

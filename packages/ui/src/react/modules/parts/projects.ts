@@ -11,6 +11,8 @@ export type Parts = {
   "projects.info.name": { connected: boolean }
   /** @preserve */
   "projects.info.status": { connected: boolean; label: string }
+  /** @preserve */
+  "projects.info.settings": { label: string; Icon: Glyph }
   "projects.history": { count: number; slots: { heading: ReactNode; list: ReactNode } }
   "projects.history.heading": { label: string; count: number }
   /** @preserve */
@@ -20,6 +22,12 @@ export type Parts = {
   /** @preserve */
   "projects.history.chat.name": { side: boolean }
   "projects.history.chat.timestamp": { side: boolean }
+  /** @preserve */
+  "projects.history.archive": { label: string; Icon: Glyph; count: number }
+  "projects.history.archive.chat": { invoke: () => void }
+  /** @preserve */
+  "projects.history.archive.restore": { label: string }
+  "projects.history.archive.more": { label: string; invoke: () => void }
 
   /** @preserve */
   "projects.create": { busy: boolean; hasError: boolean }

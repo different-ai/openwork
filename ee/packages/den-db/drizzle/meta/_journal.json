@@ -1832,8 +1832,15 @@
     {
       "idx": 262,
       "version": "5",
-      "when": 1798428580141,
-      "tag": "0262_organization_extensions",
+      "when": 1798488358518,
+      "tag": "0262_gateway_aws_role_isolation",
+      "breakpoints": true
+    },
+    {
+      "idx": 263,
+      "version": "5",
+      "when": 1798524359085,
+      "tag": "0263_organization_extensions",
       "breakpoints": true
     }
   ]

@@ -295,6 +295,39 @@ pnpm --dir apps/server build
 node packages/cli/scripts/pack-target.mjs
 ```
 
+## Pair a computer without signing in on it
+
+On a trusted computer, sign in and run `openwork computers pair`. Name the other
+computer and choose which desktop can send chat commands, or choose **Interactive
+terminal only**. To specify both names up front:
+
+```sh
+openwork computers pair --name "Windows PC" --from "MacBook"
+```
+
+`--name` without `--from` shares only the interactive terminal. `--from` accepts
+an exact desktop name or ID. If names repeat, the CLI prefers a single online
+match. If several still match, choose the ID from the list.
+
+On the PC, use the [standard CLI installer](../docs/cloud/cli.mdx#install) and run
+`openwork computers enroll` (for self-hosted Den, add `--base-url https://den.example.org`).
+Enter the one-use code at the hidden prompt within five minutes. Check the owner and any
+chat source before confirming. Only use a code you requested, and keep it out of chat. On current servers,
+`pair` waits for the new computer ID and checks the requested chat grant. Ctrl+C
+on the source stops the check. To give an owned desktop a distinctive name,
+run `openwork computers rename "Windows PC" --name "Workshop"` and confirm.
+This changes its name in OpenWork only.
+
+Only the pairing owner can attach using `openwork computers terminal <id>` and the
+separate terminal access code printed on the PC. The PC receives an in-memory host
+credential, not your OpenWork sign-in. It cannot use that credential to access your
+account or other computers. **The shell still has the local Windows user's permissions.**
+Use a separate standard Windows account without personal files or saved sign-ins.
+
+Sharing renews automatically while the command is connected. Press Ctrl+C on the PC
+or disconnect it from Devices to stop. Pair again after exiting or restarting the PC.
+The same organization features and policies as `join` apply.
+
 ## Sharing a terminal on your computer
 
 Computer terminals require the `computers` and `computerTerminals` features
@@ -303,7 +336,7 @@ running code from other computers (`runCode`). Use a member sign-in
 to the same organization on both devices and a real, interactive terminal.
 Organization API keys and `--json` output aren't supported.
 
-On the target, install the [native runner archive](#build-the-native-runner-archive),
+On the target, use the [standard CLI installer](../docs/cloud/cli.mdx#install),
 then sign in and start sharing:
 
 ```bash
@@ -335,12 +368,13 @@ openwork computers join --profile self-hosted --name "Studio Mac" --from "MacBoo
 
 Confirm terminal sharing, then check the source desktop's name and ID before
 allowing chat commands. Use its exact ID with `--from` if two computers have
-the same name. In the existing MacBook chat, open **Run this chat on**,
-choose **Studio Mac · Native shell**, and approve the command. Choose the
-MacBook again to switch back. `Ctrl+C` on the Studio ends sharing.
+the same name. In the MacBook chat, ask "Check the build on Studio Mac once"
+to leave MacBook selected. To move the chat, choose **Studio Mac · Native shell**
+under **Run this chat on** or confirm a switch in chat. `Ctrl+C` on the Studio ends sharing.
 
 Each command runs outside the sandbox as the host user, with access to their
-files, programs and network. The host starts a fresh shell for each command.
+files, programs and network. Commands start in fresh shells by default. To change
+which commands prompt you, open **Command approvals in this chat** in the computer menu.
 Use `computers target` instead to share just a folder inside a Linux sandbox.
 
 See the [Computer terminals guide](../../docs/features/computer-terminals/README.md)
@@ -348,9 +382,9 @@ for Den setup, access rules and recovery.
 
 ### Build the native runner archive
 
-`computers join` needs a native pseudo-terminal (PTY) dependency. The standard
-CLI archive can run `computers terminal` but does not include the PTY needed to
-host a terminal.
+The standard installer includes native terminal support for Linux, macOS and
+Windows on x64 and arm64. To make a smaller archive for a single platform,
+build it on a matching machine.
 
 On a machine with the target operating system and CPU architecture, use
 Node.js 24.24.0 or newer in the 24.x series, pnpm, and `tar`. From the repository

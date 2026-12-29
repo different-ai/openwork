@@ -28,7 +28,7 @@ Den relays the stream over HTTPS and can see its contents. The access code is se
 ## Start, attach and stop
 
 - **Desktop target:** Sign in on the target and open **Settings → Devices**. Start sharing in **Computer terminals** and confirm on that computer. The app shows the access code. Leave the app running; use the stop-sharing control to revoke the code and end the terminal. Signing out, switching accounts or quitting the host app also ends sharing.
-- **CLI target:** Use the [native runner archive](../../../packages/cli/README.md#build-the-native-runner-archive) for the target OS and CPU architecture; the standard CLI archive does not include the pseudo-terminal (PTY) dependency needed to host. Sign in to your self-hosted instance and run `join` in an interactive terminal. Confirm the prompt and keep the command running in the foreground. `Ctrl+C` stops sharing. If you extracted the archive without installing, use `node bin/openwork.mjs` in place of `openwork` below.
+- **CLI target:** Use the [standard installer](../../../packages/docs/cloud/cli.mdx#install) on Linux, macOS or Windows (x64 or arm64). Run `openwork computers enroll` with a code from a trusted computer, or sign in to your self-hosted instance and run `join` in an interactive terminal. Confirm the prompt and keep the command running in the foreground. `Ctrl+C` stops sharing.
 
   ```sh
   openwork auth login --profile self-hosted --base-url https://openwork.example.com
@@ -54,15 +54,70 @@ Use `Ctrl+]` in the CLI or detach in the desktop viewer to leave the shell runni
    ```
 
    `MacBook` is the source computer, not the host. Keep Desktop running or leave `join` running in the foreground. Stop sharing on the host (Ctrl+C for `join`) to revoke the grant. Sharing an interactive terminal, knowing its code, or having sandbox access does not grant agent access.
-2. On MacBook, the chat owner chooses **Studio Mac · Native shell** in the chat's computer picker, separately from any sandbox row. Review and approve each command before it runs.
+2. On MacBook, ask for a one-off check on Studio Mac to keep the current selection. To switch the chat, choose **Studio Mac · Native shell** in the computer picker or confirm the proposed switch in chat.
 
 3. For example, ask "Which macOS version and Blender version are installed?" On a Mac with Blender in Applications, the proposed command could be `sw_vers && /Applications/Blender.app/Contents/MacOS/Blender --version`. Check the computer and command on the approval card. To switch back, pick the laptop in the same chat.
 
-Each command runs in a fresh, non-interactive shell (`/bin/sh` on macOS and Linux, `cmd.exe` on Windows). It starts in the host's working directory unless the command specifies another one. Use full paths for programs that aren't on the host process's `PATH`. It does not inherit the interactive terminal's shell state or forward the laptop's environment. Use approved shell commands for file operations; the chat's separate file tools are unavailable on a native target.
+For a host without a member sign-in, run `openwork computers pair` on the trusted computer and follow the [pairing instructions](../../../packages/cli/README.md#pair-a-computer-without-signing-in-on-it). The source checks that the new computer is sharing with the requested desktop.
 
-Commands run in the foreground for up to 120 seconds. The result includes the exit status and up to 32,000 bytes of combined output. For an interactive session, use the terminal viewer. Native commands are unavailable when OpenWork Sandbox is on or required by policy. After 256 distinct command requests, including cancellations, restart sharing on the host and select it again in the picker.
+## Command approvals
+
+Start with **Ask**. When a foreground native command pauses, choose **Allow once** or **Deny** without setting anything up. Choose **Allow and use Auto for this chat** to approve the displayed command once and let routine checks run on that computer for the rest of the chat. Use **Show command** to inspect a recognized check. Other commands appear in full. The current command still needs your permission. The new setting activates only when that request reaches dispatch, not when you open the card or if you decline it.
+
+The composer shows the current mode for the selected native computer. Click it to change or revoke access between turns. To configure another computer without moving the chat, open the computer menu and choose a host under **Command approvals in this chat**.
+
+| Above the composer | Mode menu for the selected computer |
+| --- | --- |
+| ![Approve the current command once and choose Auto for the chat](native-inline.png) | ![Change the approval mode from the composer](native-mode.png) |
+
+| Setting | Which commands skip the native prompt? |
+| --- | --- |
+| Ask | None. Review every action requiring permission. This is the default. |
+| Auto | Safe, in-scope foreground checks. Anything uncertain asks, even after a successful one-time approval. |
+| Full access | Skip discretionary prompts, subject to organization policies. Commands can read, change or delete files and use the network as the host user. |
+
+On macOS and Linux, Auto checks every operation in a substitution such as `echo "Build 4 on $(hostname) at $(date '+%H:%M:%S %Z')"`. Changing the message doesn't require approval. A nested write, a redirect, dynamic evaluation or an explicit working directory does. Windows uses a separate set of literal `cmd.exe` inspections, including `ver` and `dir /b`. Background jobs, file tasks and private shells ask in Auto. Existing **Allow basic checks** settings fall back to **Ask**; choose Auto explicitly to broaden access.
+
+Both the selected host and one-off jobs use the same [OpenCode permission model](https://opencode.ai/docs/permissions/). The source passes the original command and scanned POSIX resources to the engine, without saved patterns. The shared `decideAgentPermission` evaluator applies ordered rules to each resource and takes the strictest result. A native pass only removes the additional confirmation; it never changes an engine or organization denial. The source checks the grant and approval revision again at dispatch.
+
+The plugin API exposes permission assertions but not scanning. `node apps/server/scripts/sync-opencode-scan.mjs` copies the standalone MIT scanner from the pinned V2 release without importing Core's runtime and native dependencies. When updating the pin, review the scanner and license, update the digest, regenerate and run the native routing tests.
+
+Choose 15 minutes, one hour, this chat, or **Until revoked**. Only the last option saves the approval mode across source restarts. It applies to this chat and the current host grant. Restarting sharing requires a fresh decision. **Revoke access** restores prompts for future commands. To stop sharing, end it on the host. Organization and chat policies still apply. Native commands are unavailable when OpenWork Sandbox is on or required.
+
+In this example, MacBook stays selected. Full access applies only to Windows PC. If sharing changes while the dialog is open, reopen the menu to choose the current computer.
+
+| Confirm the scope | The host is no longer available |
+| --- | --- |
+| ![A 15-minute grant for Windows PC](native-full-access.png) | ![A stale grant cannot be approved](native-grant-changed.png) |
+
+![MacBook stays selected with Full access on Windows PC](native-active.png)
+
+Switching to a native shell and renaming a computer each need a separate decision in the main chat. Renaming changes the OpenWork display name only.
+
+![Separate one-time prompts for switching and renaming](native-confirmations.png)
+
+## Running and resuming work
+
+Ordinary commands start a fresh `/bin/sh` on macOS and Linux or `cmd.exe` on Windows. The starting directory is the host's working directory unless specified. Use full paths for programs outside the host's `PATH`. Neither the interactive viewer's shell state nor the laptop's environment is forwarded.
+
+- Foreground commands default to 120 seconds. Set `timeout` in milliseconds for a longer build. For output beyond the first 32,000 bytes, pass the returned run ID and byte `offset` to `follow`. Updated hosts keep overflow in private temporary files until sharing ends.
+- `background: true` returns a run ID. Use `follow` to check results or `cancel: true` to request a stop. On updated hosts, omit `timeout` to run until completion or cancellation while the source stays connected. Results remain available in the same running source server, chat and grant. Stopping cannot undo changes already made.
+- Use `session: "start"`, `"resume"` or `"close"` for a private shell that retains its directory and variables without an idle timer. Each command needs approval unless Full access is active. Changing approvals or sharing prevents resuming the previous shell. Close it when finished.
+- Use `readFile` for text or, on updated hosts, `searchFile` or `editFile` for a streaming literal search or a single exact replacement in a regular UTF-8 file. Supply absolute paths. Each search or replacement string can contain up to 32,000 UTF-16 units within the request size limit.
+
+Updated hosts accept up to 16 simultaneous independent commands per grant, with no lifetime request cap. Issue one command at a time in a given private shell.
 
 ## What you should see
+
+The computer menu used to offer only a switch (left). Now you can change approvals for **Build box** while **Travel MacBook** stays selected (right).
+
+![The same chat's computer menu before and after adding per-host approvals](native-before-after.png)
+
+With **Auto** enabled, the one-off `pwd` returned the build computer's directory. After the owner chose **Revoke access**, the next directory check asked for approval again.
+
+![Build box returns its working directory while the chat stays on Travel MacBook](native-one-off.png)
+
+![The next check asks for permission on Build box after revocation](native-revoked.png)
 
 In this Desktop test, the owner chose **Build box** in an existing chat. The host ran `uname -s && cat build.txt | tee receipt.txt` only after approval. The chat showed `Darwin` and the host's unique build ID. Switching back to **Travel MacBook** let the owner write a different local receipt. The test used a real CLI and Desktop on one Mac, with separate working directories and a disposable self-hosted Den.
 
@@ -95,7 +150,7 @@ In the example below, `echo $$` prints the same shell process ID before and afte
 | --- | --- |
 | Terminal route returns 404 | Check both feature flags for the selected organization and member, as well as any deployment override. |
 | Computer is missing or attach returns 403 or 410 | Confirm the host is awake and sharing, both clients are signed in as the same owner in the same organization, the computer isn't disconnected, and the organization policy permits native terminals. Use the current code from the target. |
-| The CLI can't start a native terminal | Use the native runner archive for the OS and architecture that run Node. The standard CLI archive can view terminals but cannot host them. |
+| The CLI can't start a native terminal | Reinstall the latest CLI and check that Node is running on a supported OS and CPU architecture. |
 | The host stops after losing Den | Restore the network, TLS or Redis connection as needed, then start sharing again on the target. The previous code and shell can't be recovered. |
 | Viewer loses contact after sending input | Reattach while the share is live and check the shell before sending the input again. The previous write may have reached the shell. |
 

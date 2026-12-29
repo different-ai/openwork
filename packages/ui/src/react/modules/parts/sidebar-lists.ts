@@ -53,4 +53,30 @@ export type Parts = {
   "sidebar.workspaces.item.loading": { label: string; selected: boolean }
   /** @preserve */
   "sidebar.workspaces.item.status": { selected: boolean; error: boolean; loading: boolean }
+  /** @preserve */
+  "sidebar.projects.settings": { label: string; Icon: Glyph; kind: "folder" | "group" }
+  /** @preserve */
+  "sidebar.projects.groups.attention": { status: "needs-you" | "unread" }
+  "sidebar.projects.groups.item.showMore": { label: string; invoke: () => void }
+  /** @preserve */
+  "sidebar.projects.recent.drop": { hasFiled: boolean }
+  /** @preserve */
+  "sidebar.session.dropZone": { accepting: boolean; dragOver: boolean }
+  "sidebar.projects.recent.openArchived": { label: string; Icon: Glyph; invoke: () => void }
+  "sidebar.projects.archived.heading": { label: string }
+  /** @preserve */
+  "sidebar.projects.archived.list": { count: number }
+  /** @preserve */
+  "sidebar.projects.archived.close": { label: string; Icon: Glyph }
+  /** @preserve */
+  "sidebar.projects.archived.search": { placeholder: string }
+  "sidebar.projects.archived.empty": { label: string; filtered: boolean }
+  /** @preserve */
+  "sidebar.feed.rows": { count: number; recent: boolean }
+  /** @preserve */
+  "sidebar.feed.history.loading": { label: string }
+  /** @preserve */
+  "sidebar.feed.history.failed": { label: string }
+  /** @preserve */
+  "sidebar.feed.history.retry": { label: string }
 }
