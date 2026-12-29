@@ -18,6 +18,7 @@ import { PendingConversationView } from "@/react-app/domains/session/chat/pendin
 import { assignNewSessionGroup } from "@/react-app/domains/session/sidebar/session-management-store";
 import { newChatWorkspace } from "@/react-app/domains/session/sidebar/chat-projects";
 import { ProjectDialog } from "@/react-app/domains/session/sidebar/project-dialog";
+import { chatHistoryStatus } from "@/react-app/domains/session/sidebar/session-feed";
 import {
   startTransition,
   useCallback,
@@ -672,6 +673,8 @@ export function SessionRoute() {
     legacySelectedWorkspaceId,
     setLegacySelectedWorkspaceId,
     retryingWorkspaceIds,
+    failedWorkspaceIds,
+    retryWorkspaceHistory,
     setRetryingWorkspaceIds,
     startupRetryTimerRef,
     selectedWorkspaceId,
@@ -1017,8 +1020,10 @@ export function SessionRoute() {
   const pendingConversation = pendingConversationForRoute(pendingConversations, requestedPendingId, sessionDraftScope, selectedWorkspaceId, location.pathname === "/session");
   const workspaceSessionGroups = useMemo(() => {
     const lists = withPendingSessionPublication(sessionsByWorkspaceId, pendingConversations, sessionDraftScope);
-    return toSessionGroups(workspaces, lists, errorsByWorkspaceId, new Set(retryingWorkspaceIds));
-  }, [errorsByWorkspaceId, retryingWorkspaceIds, sessionsByWorkspaceId, workspaces, pendingConversations, sessionDraftScope]);
+    const stalled = Boolean(routeError) && !loading && !connectionPending;
+    return toSessionGroups(workspaces, lists, errorsByWorkspaceId, new Set(stalled ? [] : retryingWorkspaceIds),
+      new Set(stalled ? [...failedWorkspaceIds, ...retryingWorkspaceIds] : failedWorkspaceIds));
+  }, [routeError, loading, connectionPending, errorsByWorkspaceId, failedWorkspaceIds, retryingWorkspaceIds, sessionsByWorkspaceId, workspaces, pendingConversations, sessionDraftScope]);
   useEffect(() => {
     for (const entry of Object.values(pendingConversations)) {
       if (entry.scope === sessionDraftScope && entry.session && sessionsByWorkspaceId[entry.destination.workspaceId]?.some((session) => session.id === entry.sessionId)) {
@@ -4709,6 +4714,9 @@ export function SessionRoute() {
           }
         } : undefined,
         workspaceSessionGroups,
+        chatHistoryStatus: chatHistoryStatus(workspaceSessionGroups, { selectedWorkspaceId, workspacesLoading: loading }),
+        onRetryChatHistory: () => void retryWorkspaceHistory(workspaceSessionGroups
+          .filter((group) => group.status === "error").map((group) => group.workspace.id)),
         desktopRuns,
         selectedWorkspaceId,
         selectedSessionId,

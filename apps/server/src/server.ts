@@ -1015,7 +1015,10 @@ export async function startServer(
           }
           await managedDesktopPolicy(config).assertRequest(request, mount.restPath, true);
           await anonymousInference.assertTaskAccess(request, mount.restPath);
-          if (!currentTaskAccess) await engineV2Preview.ensureProjectIsolation();
+          if (!currentTaskAccess) {
+            if (request.method === "GET" || request.method === "HEAD") await engineV2Preview.ensureReadIsolation();
+            else await engineV2Preview.ensureProjectIsolation();
+          }
           if (request.method === "POST" && /\/(?:prompt|generate|compact)\/?$/.test(mount.restPath)) {
             await engineV2Preview.assertSandboxReady(workspace.path);
           }

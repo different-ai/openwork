@@ -65,6 +65,7 @@ import {
   SidebarFooter,
   SidebarMenuSub,
   SidebarMenuSubButton,
+  SidebarMenuSkeleton,
   SidebarMenuSubItem,
   SidebarRail,
 } from "@/components/ui/sidebar";
@@ -159,7 +160,7 @@ import {
   type SidebarView,
 } from "./session-management-store";
 import { sessionLastActivityAt, useActivityNow } from "./session-activity";
-import { buildSessionFeed, feedKeyBetween, flattenVisibleFeedRows, type FeedEntry, type FeedSection, type SessionFeed } from "./session-feed";
+import { buildSessionFeed, feedKeyBetween, flattenVisibleFeedRows, type ChatHistoryStatus, type FeedEntry, type FeedSection, type SessionFeed } from "./session-feed";
 import { cn } from "@/lib/utils";
 import { getSessionActivityStatusLabel, useSessionActivityStore, type SessionWaitingKind } from "../status/session-activity-store";
 import { SessionDotMatrixLoader } from "./session-dot-matrix-loader";
@@ -610,6 +611,8 @@ export type AppSidebarProps = {
   draftScope?: string | null;
   sessionNumberShortcuts: SessionNumberShortcutsState;
   workspaceSessionGroups: WorkspaceSessionGroup[];
+  chatHistoryStatus?: ChatHistoryStatus;
+  onRetryChatHistory?: () => void;
   selectedWorkspaceId: string;
   developerMode: boolean;
   selectedSessionId: string | null;
@@ -963,7 +966,12 @@ function AppSidebarContent(props: AppSidebarProps) {
                 </button>
               ) : null}
             </div>)}
-            {feed ? <SessionFeedList feed={feed} /> : <Reorder.Group
+            {feed ? <SessionFeedList
+              feed={feed}
+              historyStatus={props.chatHistoryStatus}
+              hasOtherChats={pinnedSessions.length > 0 || archivedSessions.length > 0}
+              onRetryHistory={props.onRetryChatHistory}
+            /> : <Reorder.Group
               as="div"
               axis="y"
               values={props.workspaceSessionGroups.map((group) => group.workspace.id)}
@@ -1394,7 +1402,35 @@ function FeedSessionRow({ entry, subtitleFor, draggable = false, virtualized = f
   );
 }
 
-function SessionFeedList({ feed }: { feed: SessionFeed }) {
+function EmptySessionFeed({ status, hasOtherChats, onRetry }: {
+  status: ChatHistoryStatus;
+  hasOtherChats: boolean;
+  onRetry?: () => void;
+}) {
+  const { projects } = useSidebarContext();
+  if (status === "loading") return (
+    <div role="status" aria-label={t("workspace_list.loading_chats")} data-chat-history-loading className="px-3 py-1">
+      <SidebarMenuSkeleton />
+      <SidebarMenuSkeleton />
+      <SidebarMenuSkeleton />
+    </div>
+  );
+  if (status === "failed") return (
+    <div role="alert" data-chat-history-failed className="flex flex-wrap items-center gap-x-2 px-5 py-3 text-xs text-muted-foreground">
+      <span>{t("workspace_list.chats_load_failed")}</span>
+      {onRetry ? <Button type="button" variant="link" size="xs" className="px-0" onClick={onRetry}>{t("common.retry")}</Button> : null}
+    </div>
+  );
+  if (projects && hasOtherChats) return null;
+  return <p className="px-5 py-3 text-xs text-muted-foreground">{projects ? t("projects.empty") : t("workspace_list.feed_empty")}</p>;
+}
+
+export function SessionFeedList({ feed, historyStatus = "ready", hasOtherChats = false, onRetryHistory }: {
+  feed: SessionFeed;
+  historyStatus?: ChatHistoryStatus;
+  hasOtherChats?: boolean;
+  onRetryHistory?: () => void;
+}) {
   const { sideChatDisclosure, projects } = useSidebarContext();
   const subtitleFor = useFeedSubtitle();
   const visibleSections = React.useMemo(() => feed.sections.map(({ section, entries }) => ({
@@ -1463,7 +1499,7 @@ function SessionFeedList({ feed }: { feed: SessionFeed }) {
     <div data-sidebar-feed className="flex flex-col pb-2">
       {visibleSections.map(({ section: key, rows }) => section(key, key === "all" ? null : FEED_SECTION_LABEL[key](), rows))}
       {feed.sections.length === 0 ? (
-        <p className="px-5 py-3 text-xs text-muted-foreground">{projects ? t("projects.empty") : t("workspace_list.feed_empty")}</p>
+        <EmptySessionFeed status={historyStatus} hasOtherChats={hasOtherChats} onRetry={onRetryHistory} />
       ) : null}
     </div>
   );

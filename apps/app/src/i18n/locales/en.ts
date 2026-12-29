@@ -2889,6 +2889,8 @@ export default {
   "workspace_list.feed_yesterday": "Yesterday",
   "workspace_list.feed_earlier": "Earlier",
   "workspace_list.feed_empty": "Nothing active right now.",
+  "workspace_list.loading_chats": "Loading chats",
+  "workspace_list.chats_load_failed": "Couldn't load your chats.",
   "workspace_list.feed_new_result": "New result",
   "workspace_list.feed_now": "now",
   "workspace_list.feed_active": "Active",
