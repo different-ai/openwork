@@ -1,7 +1,7 @@
 import { and, eq, inArray, isNull, isNotNull, or, sql } from "@openwork-ee/den-db/drizzle"
 import { readFeatures } from "@openwork-ee/den-db/organization-features"
 import { AutomationRunnerTable, ComputerDisconnectionTable, RemoteDeviceTable } from "@openwork-ee/den-db/schema"
-import type { DenTypeId } from "@openwork-ee/utils/typeid"
+import { typeId, type DenTypeId } from "@openwork-ee/utils/typeid"
 import { Hono, type Env, type MiddlewareHandler } from "hono"
 import { bodyLimit } from "hono/body-limit"
 import { createMiddleware } from "hono/factory"
@@ -236,19 +236,36 @@ export function registerComputerTerminalRoutes<T extends Env>(app: Hono<T>, over
   routes.post(`${path}/enroll`, describeTerminalRoute, primaryReadsMiddleware, machineAuth("pair"), machineAccess,
     limitBody, validateTerminalJson(enrollSchema), c => relayResponse(async () => {
       const grant = c.get("machine")
+      let sourceName: string | undefined
       if (grant.sourceId) {
         await requireNativeChatAccess(grant)
-        if (!(await deps.ownedDevices(grant, [grant.sourceId])).length) return terminalFailure(403)
+        const source = (await deps.ownedDevices(grant, [grant.sourceId])).find(device => device.id === grant.sourceId)
+        if (!source) return terminalFailure(403)
+        sourceName = source.label
       }
       const renew = c.req.header("X-OpenWork-Terminal-Lifetime") === "while-running"
       const result = await deps.enrollment.redeem(c.get("machineSecret"), grant, c.req.valid("json").platform, renew)
       if (!result) return terminalFailure(401)
       addAuditRequestResource(c, { type: "remote_device", id: grant.deviceId })
-      return c.json(result)
+      return c.json({ ...result, sourceName })
     }))
 
   routes.get(path, describeTerminalRoute, ...memberAuth, (c) => relayResponse(async () => {
     const actor = c.get("terminalActor")
+    const pairing = c.req.header("X-OpenWork-Pairing-Device")
+    if (pairing !== undefined) {
+      const id = typeId.schema("remoteDevice").safeParse(pairing)
+      if (!id.success) return terminalFailure(400)
+      const state = await deps.store.read(relayKey(actor, id.data))
+      const now = Date.now()
+      if (!isLive(state, now) || !(await deps.ownedDevices(actor, [id.data])).some(d => d.id === id.data)) {
+        return c.json({ connected: false })
+      }
+      const grant = liveChatGrant(state, now)
+      const sourceId = grant && await deps.chatPolicy(actor) && await ownsChatPair(actor, grant.sourceId, id.data)
+        ? grant.sourceId : null
+      return c.json({ connected: true, computerId: id.data, sourceId })
+    }
     const devices = await deps.ownedDevices(actor)
     const states = await Promise.all(devices.map(({ id }) => deps.store.read(relayKey(actor, id))))
     const now = Date.now()
@@ -271,7 +288,8 @@ export function registerComputerTerminalRoutes<T extends Env>(app: Hono<T>, over
     return c.json({ computers: targets.flatMap(({ id, label, platform }, index) => {
       const grant = liveChatGrant(states[index], now)
       return grant?.sourceId === source.id
-        ? [{ id, label, platform: platform ?? "unknown", grantId: grant.grantId }]
+        ? [{ id, label, platform: platform ?? "unknown", grantId: grant.grantId,
+            ...(grant.extended && c.req.header("X-OpenWork-Native-Jobs") === "2" ? { extended: true } : {}) }]
         : []
     }) })
   }))
@@ -309,7 +327,9 @@ export function registerComputerTerminalRoutes<T extends Env>(app: Hono<T>, over
       addAuditRequestResource(c, { type: "remote_device", id: device.id, relationship: "target" })
       const { response, activity } = await deps.store.update(relayKey(runner, device.id), (state) => {
         const now = Date.now()
-        const next = hostExchange(state, request, now)
+        const host = request.chat && c.req.header("X-OpenWork-Native-Jobs") === "2"
+          ? { ...request, chat: { ...request.chat, extended: true as const } } : request
+        const next = hostExchange(state, host, now)
         const previousGrant = liveChatGrant(state, now)?.grantId
         const currentGrant = liveChatGrant(next.state, now)?.grantId
         const activity: TerminalActivity | undefined = state && request.stop ? "stop"

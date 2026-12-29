@@ -79,6 +79,20 @@ function startedPid(pidFile: string) {
   return Number.isSafeInteger(pid) && pid > 0 ? pid : 0
 }
 
+test("file jobs use literal UTF-8 matches, reject duplicates and preserve the original on failure", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "terminal-file-"))
+  const path = join(dir.path, "file with spaces.txt")
+  writeFileSync(path, "cat\ncat\nA+B\n")
+  const run = (fileTask: "edit" | "search", fields: Record<string, string>) => runChatCommand({
+    ...job(JSON.stringify({ path, ...fields })), fileTask,
+  }, dir.path, AbortSignal.timeout(5000))
+  assert.equal((await run("search", { text: "A+B" })).output, "3: A+B")
+  assert.equal((await run("edit", { oldString: "cat", newString: "" })).exitCode, 1)
+  assert.equal(readFileSync(path, "utf8"), "cat\ncat\nA+B\n")
+  assert.equal((await run("edit", { oldString: "A+B", newString: "$& €" })).exitCode, 0)
+  assert.equal(readFileSync(path, "utf8"), "cat\ncat\n$& €\n")
+})
+
 test("runChatCommand uses a relative working directory, captures both pipes and omits host credentials", async (t) => {
   using dir = mkdtempDisposableSync(join(tmpdir(), "terminal-chat-"))
   const subdir = windows ? "space & path" : " space & path\n"
@@ -269,7 +283,9 @@ test("a malformed chat offer is rejected before opening a PTY or running a comma
     ["command containing NUL", (valid) => ({ ...valid, command: `${command}\0` })],
     ["long working directory", (valid) => ({ ...valid, workdir: "x".repeat(1_025) })],
     ["working directory containing a control character", (valid) => ({ ...valid, workdir: "x\ny" })],
-    ["long timeout", (valid) => ({ ...valid, timeoutMs: 120_001 })],
+    ["long timeout", (valid) => ({ ...valid, timeoutMs: 600_001 })],
+    ["unknown file task", (valid) => ({ ...valid, fileTask: "unexpected" })],
+    ["malformed shell identity", (valid) => ({ ...valid, session: { action: "resume", key: "other" } })],
     ["invalid deadline", (valid) => ({ ...valid, expiresAt: Date.now() + 300_000 })],
     ["missing chat response", () => undefined],
   ]

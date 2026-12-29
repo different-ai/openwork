@@ -2,6 +2,8 @@ export type ChatCommandJob = {
   id: string
   command: string
   workdir?: string
+  session?: { key: string; action: "start" | "resume" | "close" }
+  fileTask?: "search" | "edit"
   timeoutMs: number
   /** Relay deadline in Unix milliseconds. */
   expiresAt: number
@@ -16,3 +18,7 @@ export type ChatCommandResult = {
 }
 
 export function runChatCommand(job: ChatCommandJob, cwd: string, signal: AbortSignal): Promise<ChatCommandResult>
+export function createChatRunner(cwd: string): {
+  run(job: ChatCommandJob, signal: AbortSignal): Promise<ChatCommandResult>
+  dispose(): Promise<unknown>
+}

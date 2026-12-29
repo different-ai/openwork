@@ -28,6 +28,21 @@ function start(): RelayState {
   return state
 }
 
+test("long jobs and stateful shells require a matching capable host and cannot be changed after submission", () => {
+  const extended = { ...host, chat: { ...chat, extended: true as const } }
+  const long = { ...run, timeoutMs: 600_000 }
+  const session = { ...run, workdir: undefined, session: { key: "a".repeat(64), action: "start" as const } }
+  for (const job of [long, session, { ...run, workdir: undefined, fileTask: "edit" as const }]) {
+    assert.throws(() => chatExchange(start(), sourceId, job, 2), RelayError)
+    const state = hostExchange(null, extended, 0).state
+    const queued = chatExchange(state, sourceId, job, 2)
+    assert.throws(() => hostExchange(queued.state, chatHost, 3), RelayError)
+    assert.throws(() => chatExchange(queued.state, sourceId, run, 3), RelayError)
+    const offer = hostExchange(queued.state, extended, 4).response.chatJob
+    assert.equal(offer?.expiresAt, 2 + job.timeoutMs)
+  }
+})
+
 test("a live terminal and an attached viewer do not opt in to chat commands", () => {
   const shared = hostExchange(null, host, 0)
   const opened = clientExchange(shared.state, { ...viewer, action: "open" }, 1)

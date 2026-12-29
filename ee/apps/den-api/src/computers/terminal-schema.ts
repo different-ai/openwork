@@ -6,7 +6,7 @@ const cursor = z.int().nonnegative()
 
 const MAX_CHAT_COMMAND_UNITS = 8_192
 const MAX_CHAT_WORKDIR_UNITS = 1_024
-const MAX_CHAT_TIMEOUT_MS = 120_000
+const MAX_CHAT_TIMEOUT_MS = 600_000
 const MAX_CHAT_OUTPUT_BYTES = 32_000
 
 const terminalData = (max: number) =>
@@ -19,6 +19,8 @@ const runFields = {
   command: terminalData(MAX_CHAT_COMMAND_UNITS).refine((value) => value.trim().length > 0 && !value.includes("\0")),
   workdir: terminalData(MAX_CHAT_WORKDIR_UNITS).refine((value) => value.trim().length > 0 && !/\p{Cc}/u.test(value)).optional(),
   timeoutMs: z.int().positive().max(MAX_CHAT_TIMEOUT_MS),
+  fileTask: z.enum(["search", "edit"]).optional(),
+  session: z.strictObject({ key: z.string().regex(/^[a-f0-9]{64}$/), action: z.enum(["start", "resume", "close"]) }).optional(),
 }
 
 const chatResultSchema = z.strictObject({
@@ -34,6 +36,7 @@ export const MAX_CHAT_JOBS = 256
 export const MAX_CHAT_RETIRED_GRANTS = 64
 export const storedChatSchema = z.strictObject({
   ...leaseGrant,
+  extended: z.literal(true).optional(),
   job: chatJobSchema.extend({ delivered: z.literal(true).optional() }).optional(),
   result: chatResultSchema.optional(),
   revoked: z.literal(true).optional(),
@@ -58,7 +61,7 @@ export const terminalChatSchema = z.union([
 
 export type ChatJob = z.infer<typeof chatJobSchema>
 export type ChatResult = z.infer<typeof chatResultSchema>
-export type HostChat = z.infer<typeof hostChatSchema>
+export type HostChat = z.infer<typeof hostChatSchema> & { extended?: true }
 export type StoredChat = z.infer<typeof storedChatSchema>
 export type ChatRequest = z.infer<typeof terminalChatSchema>
 

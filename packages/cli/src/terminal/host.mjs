@@ -10,8 +10,8 @@ const UNREACHABLE_MS = 12_000
 const STOP_TIMEOUT_MS = 2_000
 const CHAT_SOURCE_ID = /^rdv_[0-7][0-9a-hjkmnp-tv-z]{25}$/
 const JOB_ID = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|0{8}-0{4}-0{4}-0{4}-0{12}|f{8}-f{4}-f{4}-f{4}-f{12})$/
-const CHAT_JOB_FIELDS = new Set(["id", "sourceId", "grantId", "command", "workdir", "timeoutMs", "expiresAt"])
-const MAX_CHAT_TIMEOUT_MS = 120_000
+const CHAT_JOB_FIELDS = new Set(["id", "sourceId", "grantId", "command", "workdir", "timeoutMs", "expiresAt", "session", "fileTask"])
+const MAX_CHAT_TIMEOUT_MS = 600_000
 const MAX_RELAY_CLOCK_SKEW_MS = 5_000
 const MAX_CHAT_JOBS = 256
 
@@ -64,13 +64,17 @@ function validChatJob(job, chat, now) {
     && typeof job.id === "string" && job.id.length === 36 && JOB_ID.test(job.id)
     && typeof job.command === "string" && job.command.length <= 8_192
     && job.command.trim().length > 0 && !job.command.includes("\0")
+    && (job.fileTask === undefined || (["search", "edit"].includes(job.fileTask) && !job.workdir && !job.session))
+    && (job.session === undefined || (job.session && !job.workdir && Object.keys(job.session).length === 2
+      && typeof job.session.key === "string" && /^[a-f0-9]{64}$/.test(job.session.key)
+      && ["start", "resume", "close"].includes(job.session.action)))
     && (job.workdir === undefined || (typeof job.workdir === "string"
       && job.workdir.length <= 1_024 && job.workdir.trim().length > 0 && !/\p{Cc}/u.test(job.workdir)))
     && Number.isSafeInteger(job.timeoutMs) && job.timeoutMs > 0 && job.timeoutMs <= MAX_CHAT_TIMEOUT_MS
-    && Number.isSafeInteger(job.expiresAt) && job.expiresAt >= 0 && job.expiresAt <= now + MAX_CHAT_TIMEOUT_MS + MAX_RELAY_CLOCK_SKEW_MS
+    && Number.isSafeInteger(job.expiresAt) && job.expiresAt >= 0 && job.expiresAt <= now + job.timeoutMs + MAX_RELAY_CLOCK_SKEW_MS
 }
 
-function createChatHost(chat, runChatCommand, cwd, signal) {
+function createChatHost(chat, runner, signal) {
   const seen = new Set()
   let current
 
@@ -89,6 +93,7 @@ function createChatHost(chat, runChatCommand, cwd, signal) {
       if (job && current?.job.id === job.id) {
         const previous = current.job
         if (job.command !== previous.command || job.workdir !== previous.workdir
+          || job.fileTask !== previous.fileTask || job.session?.key !== previous.session?.key || job.session?.action !== previous.session?.action
           || job.timeoutMs !== previous.timeoutMs || job.expiresAt !== previous.expiresAt) throw invalidResponse()
       }
     },
@@ -112,7 +117,7 @@ function createChatHost(chat, runChatCommand, cwd, signal) {
       work.done = (async () => {
         let result
         try {
-          result = await runChatCommand(work.job, cwd, AbortSignal.any([signal, controller.signal]))
+          result = await runner.run(work.job, AbortSignal.any([signal, controller.signal]))
         } catch {
           result = { id: job.id, output: "Could not execute the chat command on this computer.", truncated: false, exitCode: 1 }
         }
@@ -124,6 +129,7 @@ function createChatHost(chat, runChatCommand, cwd, signal) {
       const work = current
       work?.controller.abort()
       await work?.done
+      await runner.dispose()
       current = undefined
     },
   }
@@ -154,9 +160,9 @@ export async function runTerminalHost({ request, spawn, cwd, signal, onReady, ch
       throw new Error("Invalid terminal chat source ID.")
     }
     // Packaged viewer-only hosts don't need the native chat runner.
-    const { runChatCommand } = await import("./chat.mjs")
+    const { createChatRunner } = await import("./chat.mjs")
     if (signal.aborted) return
-    chatHost = createChatHost({ sourceId: chatSourceId, grantId: randomUUID() }, runChatCommand, cwd, exchangeSignal)
+    chatHost = createChatHost({ sourceId: chatSourceId, grantId: randomUUID() }, createChatRunner(cwd), exchangeSignal)
   }
   const code = randomBytes(16).toString("hex")
   const pty = createPtyHost({ spawn, cwd })

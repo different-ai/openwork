@@ -3,6 +3,7 @@ import { computerAuthorizeResponseSchema, computerExecutionSchema, computerListR
 import type { CloudProviderDenSession } from "../cloud-provider-sync.js";
 import { externalFetch } from "../server-fetch.js";
 import { createNativeChatDen } from "./native-chat-den.js";
+import { nativeChatDeviceIdSchema } from "./native-chat.js";
 import type { RunnerCredential } from "./runner-credential.js";
 
 const failureSchema = z.object({ code: z.string().optional(), error: z.union([z.string(), z.object({ code: z.string().optional() })]).optional() });
@@ -91,6 +92,41 @@ export function createComputersDen(getSession: () => CloudProviderDenSession | n
   };
   return {
     ...createNativeChatDen(runnerCredential, fetch),
+    async prepareRename(id: string, label: string) {
+      const session = getSession();
+      const unavailable = "Choose a desktop you own in Settings → Devices, then try again.";
+      if (!session || !nativeChatDeviceIdSchema.safeParse(id).success) throw new Error(unavailable);
+      const current = () => {
+        const next = getSession();
+        const runner = runnerCredential();
+        return next?.baseUrl === session.baseUrl && next.orgId === session.orgId && next.token === session.token
+          && (!runner || runner.baseUrl === session.baseUrl);
+      };
+      const device = z.object({ device: z.object({
+        id: z.literal(id), label: z.string().min(1), access: z.literal("mine"), canRename: z.literal(true),
+        kind: z.literal("desktop"), provider: z.literal("openwork_desktop"), disconnectedAt: z.null(),
+      }) });
+      const endpoint = `${session.baseUrl}/v1/remote-devices/${id}`;
+      const headers = { Authorization: `Bearer ${session.token}`, "x-openwork-org-id": session.orgId, "Content-Type": "application/json" };
+      if (!current()) throw new Error(unavailable);
+      const read = await fetch(endpoint, { method: "GET", headers, redirect: "error", signal: AbortSignal.timeout(3500) });
+      const parsed = device.safeParse(read.ok && await read.json().catch(() => null));
+      if (!parsed.success || !current()) throw new Error(unavailable);
+      return {
+        previous: parsed.data.device.label,
+        async apply(signal: AbortSignal) {
+          if (!current()) throw new Error(unavailable);
+          const uncertain = "Check the computer’s name in Settings → Devices before trying again.";
+          const response = await fetch(endpoint, {
+            method: "PATCH", headers, redirect: "error", body: JSON.stringify({ label }),
+            signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+          }).catch(() => { throw new Error(uncertain); });
+          if (response.status === 409) throw new Error("You already have a computer with that name. Choose another name.");
+          const result = device.safeParse(response.ok && await response.json().catch(() => null));
+          if (!result.success || !current() || result.data.device.label !== label) throw new Error(uncertain);
+        },
+      };
+    },
     listComputers,
     status(): Promise<Status> {
       const key = keyOf(identity());

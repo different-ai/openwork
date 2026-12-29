@@ -112,7 +112,7 @@ async function findChatSource(fetcher, { baseUrl, token }, sourceId, signal) {
 async function exchange(fetcher, { baseUrl, token }, body, signal) {
   const response = await fetcher(`${baseUrl}/v1/computer-terminals/host`, {
     method: "POST",
-    headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: `Bearer ${token}`, "X-OpenWork-Native-Jobs": "2" },
     credentials: "omit",
     redirect: "manual",
     body: JSON.stringify(body),

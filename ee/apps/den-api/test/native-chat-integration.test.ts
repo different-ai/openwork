@@ -89,7 +89,7 @@ async function startDen(t: TestContext) {
   function post(route: "host" | "chat", token: string, body: unknown, signal = t.signal) {
     return fetch(`${baseUrl}${terminalPath}/${route}`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "X-OpenWork-Native-Jobs": "2" },
       body: JSON.stringify(body),
       signal,
     })
@@ -159,7 +159,7 @@ test("the granted chat source runs a native shell command until the CLI stops sh
     const targets = await chat.nativeTargets()
     const grant = targets[0]
     assert.ok(grant, "the source should discover the CLI target")
-    assert.deepEqual(targets, [{ ...den.target, grantId: grant.grantId }])
+    assert.deepEqual(targets, [{ ...den.target, grantId: grant.grantId, extended: true }])
     assert.deepEqual(await otherChat.nativeTargets(), [])
 
     const input = { workdir, command: shellCommand(sentinel, outputFile), timeoutMs: 8_000 }
@@ -179,6 +179,23 @@ test("the granted chat source runs a native shell command until the CLI stops sh
     assert.equal(truncated, false)
     assert.deepEqual(output.trim().split(/\r?\n/).sort(), ["native stderr", "native stdout"])
     assert.equal(readFileSync(join(project, outputFile), "utf8").trim(), "native stdout")
+
+    const path = join(project, outputFile)
+    const edit = await chat.runNative(grant.id, grant.grantId, {
+      fileTask: "edit", command: JSON.stringify({ path, oldString: "native stdout", newString: "edited marker" }), timeoutMs: 8_000,
+    }, t.signal)
+    assert.equal(edit.exitCode, 0)
+    assert.equal(readFileSync(path, "utf8").trim(), "edited marker")
+    const matches = await chat.runNative(grant.id, grant.grantId, {
+      fileTask: "search", command: JSON.stringify({ path, text: "edited" }), timeoutMs: 8_000,
+    }, t.signal)
+    assert.equal(matches.output, "1: edited marker")
+    const key = "a".repeat(64)
+    const shell = (action: "start" | "resume" | "close", command: string) =>
+      chat.runNative(grant.id, grant.grantId, { session: { key, action }, command, timeoutMs: 600_000 }, t.signal)
+    assert.equal((await shell("start", `cd "${workdir}"`)).exitCode, 0)
+    assert.match((await shell("resume", process.platform === "win32" ? `type ${outputFile}` : `cat ${outputFile}`)).output, /edited marker/)
+    assert.equal((await shell("close", "exit")).exitCode, 0)
   } finally {
     stop.abort()
     await host

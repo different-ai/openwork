@@ -4,6 +4,7 @@ import type { McpStatusMap } from "../types";
 import {
   sessionComputerSelectResponseSchema,
   sessionComputerStateSchema,
+  type NativeAccess,
   type SessionComputerSelectResponse,
   type SessionComputerState,
 } from "@openwork/types/computer-picker";
@@ -1938,10 +1939,10 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         { token, hostToken, redirect: "error", timeoutMs: timeouts.status },
       ));
     },
-    setSessionComputer: async (workspaceId: string, sessionId: string, computerId: string): Promise<SessionComputerSelectResponse> =>
+    setSessionComputer: async (workspaceId: string, sessionId: string, computerId: string, access?: NativeAccess): Promise<SessionComputerSelectResponse> =>
       sessionComputerSelectResponseSchema.parse(await requestJson<unknown>(
         baseUrl, `/workspace/${encodeURIComponent(workspaceId)}/session/${encodeURIComponent(sessionId)}/computer`,
-        { token, hostToken, method: "PUT", body: { computerId }, redirect: "error", timeoutMs: timeouts.config },
+        { token, hostToken, method: "PUT", body: { computerId, access }, redirect: "error", timeoutMs: timeouts.config },
       )),
     getEffectivePermissions: (workspaceId: string) =>
       requestJson<OpenworkEffectivePermissionsResponse>(

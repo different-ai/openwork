@@ -205,6 +205,12 @@ test("the real server enforces auth, collaborator scope and writable mode, and u
   expect(denied.status).toBe(403);
   expect(await denied.json()).toMatchObject({ code: "forbidden", details: { required: "collaborator", scope: "viewer" } });
   expect((await put(collaborator.token)).status).toBe(503);
+  const elevated = await fetch(`${baseUrl}${selectPath}`, {
+    method: "PUT", headers: auth(collaborator.token),
+    body: JSON.stringify({ computerId, access: { mode: "full", duration: "chat", version: "stale" } }),
+  });
+  expect(elevated.status).toBe(403);
+  expect(await elevated.json()).toMatchObject({ code: "forbidden", details: { required: "owner", scope: "collaborator" } });
   const viewerList = await fetch(`${baseUrl}${listPath}`, { headers: auth(viewer.token) });
   expect(viewerList.status).toBe(403);
   expect(await viewerList.json()).toMatchObject({ code: "forbidden", details: { required: "collaborator", scope: "viewer" } });

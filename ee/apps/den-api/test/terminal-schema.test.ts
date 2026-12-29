@@ -104,7 +104,7 @@ test("chat requests are job- and grant-bound, with limits on command, cwd and ti
     { ...run, workdir: "  " },
     { ...run, workdir: "/fixture\0x" },
     { ...run, workdir: "/fixture\nx" },
-    { ...run, timeoutMs: 120_001 },
+    { ...run, timeoutMs: 600_001 },
     { ...run, timeoutMs: 0 },
     { ...run, sourceId: createDenTypeId("remoteDevice") },
     { ...run, code },

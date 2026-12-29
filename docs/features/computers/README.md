@@ -126,7 +126,7 @@ Accepted work writes an activity entry on the target: "Travel MacBook was allowe
 
 Every door uses `packages/computers` (`decide`) and the same Den service.
 
-- **A desktop chat.** Name the computer in a prompt. The agent calls `runs_on`, which lists the person's other laptops and cloud computers by name with their state (a laptop that is offline says when it was last seen), then sends that chat's shell, read, write, edit, glob and grep there.
+- **A desktop chat.** Ask "Run this test on Windows PC and keep working on MacBook" or "Check the builds on my computers in parallel." A one-off run leaves the chat's selection alone. Ask to switch when you want subsequent tools to run there too.
 - **Workbot.** `computers:list` shows computers and whether they take work from the chat. `computers:shell`, `computers:read`, `computers:write`, `computers:edit`, `computers:glob` and `computers:grep` send a call to a personal computer and return its result.
 - **The chat header.** Open the picker from the computer icon in the chat header (desktop, web or mobile). The main header's icon also shows whether OpenWork is connected. In side-by-side chats, each pane has its own picker. You can also type `@` and the computer's name in the message box and choose it from the suggestions. Both ways set the same per-chat choice as `runs_on`, using the computer's id. The chat then sends shell, read, write, edit, glob and grep there. Calls to another computer go through the same checks and approvals below.
 
@@ -169,7 +169,13 @@ For sorting by last use, OpenWork stores only a time per computer id on this com
 
 If the computers can't be checked, for example offline, a chat that was already pointed at another computer keeps showing it and the picker is locked until the list loads again. If `computers` is turned off, or the person signs out, a chat that was pointed at another computer or at the local sandbox goes back to running its tools on this computer, as it did before this picker existed for chats pointed with `runs_on`.
 
-OpenWork Web instances are not listed. Regular routing applies to file and shell tools. If you've separately enabled [Native shell](#native-shell-for-a-chat), it appears as a distinct row and routes only shell commands. Connectors keep running where the chat is.
+OpenWork Web instances are not listed. Regular routing applies to file and shell tools. If you've separately enabled [Native shell](#native-shell-for-a-chat), it appears as a distinct row. Connectors keep running where the chat is.
+
+### One-off work
+
+`runs_on` with `routes: true` lists the current selection, IDs, access modes and setup issues. Use `jobs` with up to eight exact target IDs, one operation per computer. The sandbox and native routes for the same device count as one computer. Use the ordinary shell alongside these jobs for the local part of a test when the chat is local. A refusal or failure on one target is reported separately. Never rerun a command whose outcome is unknown without checking the host first.
+
+Each job takes a command or an absolute file path for a read, literal search or exact replacement. Regular jobs use the computer's existing folder grants and permissions. Native jobs require their own live grant. A one-off job never changes the saved chat selection.
 
 Under **Settings > Devices > What other devices can do on this computer**, you choose whether other devices can start tasks here and open sessions you started here. The separate **Run code from my other computers** switch lets a chat on another of your computers run commands and use shared folders in the sandbox. Neither setting enables [Native shell](#native-shell-for-a-chat).
 
@@ -248,14 +254,16 @@ Every allowed sender gets the same folders.
 - Turning off the sandbox requirement for personal computers.
 - A per-chat sandbox switch. The sandbox setting applies to every chat on this computer.
 - Sending a request to another person, such as a computer owner or admin, from the picker. The setup dialog gives you steps or a message to copy instead.
-- Remote background commands, attachments, the file browser, skills and MCP read, write or search on another computer.
+- Background commands on regular routes, attachments, the file browser, skills and MCP read, write or search on another computer. Use a native job for background commands.
 - Folding old sign-ins of two computers that share a name and were used in the same period.
 
 ## Native shell for a chat
 
 Native shell is separate from sandboxed routing and interactive terminal viewing. On the host, open **Settings → Devices → Computer terminals** and explicitly allow agent access from one named computer you own in the same organization, or use `openwork computers join --name 'Studio Mac' --from MacBook` in the native runner. Keep sharing active; stopping on the host revokes access. Neither a regular computer grant nor a terminal access code grants this access. The `computers` and `computerTerminals` features and the `nativeTerminals` and `runCode` organization rules must allow it.
 
-On the named source, choose the separate **Native shell** row for the host in the chat's computer picker. The chat owner approves each command. Each runs in a fresh shell with the host OS user's full permissions, without sending input to the interactive terminal. This routes only shell commands, not file tools. Background commands are unsupported; the timeout is at most 120 seconds. Use it for individual commands, not distributed renders. See [Computer terminals](../computer-terminals/README.md#let-a-chat-run-native-shell-commands) for setup.
+On the named source, choose **Native shell** in the chat's computer picker or confirm a switch in the main chat. You can also ask the chat to rename a desktop you own. The confirmation shows the old and new OpenWork names. The OS name stays the same.
+
+Native shell asks for every command by default. The chat owner can set temporary approvals independently for each computer. Updated hosts support background jobs and private shells. See [Computer terminals](../computer-terminals/README.md#command-approvals) for limits and revocation.
 
 ## Try it
 

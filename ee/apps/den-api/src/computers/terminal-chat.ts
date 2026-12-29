@@ -56,10 +56,11 @@ export function hostChatExchange(previous: StoredChat | undefined, request: Host
     if (result) throw new RelayError(409, "A result cannot establish a chat terminal grant.")
     const retiredGrants = previous ? [...(previous.retiredGrants ?? []), previous.grantId] : []
     if (retiredGrants.length > MAX_CHAT_RETIRED_GRANTS) throw new RelayError(429, "Start a new terminal share to grant chat access again.")
-    return { chat: { sourceId, grantId, retiredGrants }, chatJob: null }
+    return { chat: { sourceId, grantId, retiredGrants, ...(request.extended && { extended: true }) }, chatJob: null }
   }
   if (sourceId !== previous.sourceId) throw new RelayError(403, "This chat terminal grant belongs to another computer.")
   if (previous.revoked) throw inactiveGrant()
+  if (previous.extended && !request.extended) throw inactiveGrant()
 
   let chat = expire(previous, now)
   if (result) {
@@ -91,9 +92,12 @@ export function exchangeChat(previous: StoredChat | undefined, sourceId: string,
 
   const job = chat.job?.id === id ? chat.job : undefined
   if (request.action === "run") {
-    const { command, workdir, timeoutMs } = request
+    const { command, workdir, timeoutMs, fileTask, session } = request
+    if (!chat.extended && (fileTask || session || timeoutMs > 120_000)) throw new RelayError(409, "Update the host for extended commands.")
+    if ((fileTask && (session || workdir)) || (session && workdir)) throw new RelayError(409, "Invalid command options.")
     if (job) {
-      if (job.command !== command || job.workdir !== workdir || job.timeoutMs !== timeoutMs) {
+      if (job.command !== command || job.workdir !== workdir || job.timeoutMs !== timeoutMs || job.fileTask !== fileTask
+        || job.session?.key !== session?.key || job.session?.action !== session?.action) {
         throw new RelayError(409, "This chat terminal job ID has already been used.")
       }
       return { chat, response: { state: "running" } }
@@ -103,7 +107,8 @@ export function exchangeChat(previous: StoredChat | undefined, sourceId: string,
     return {
       chat: {
         ...chat,
-        job: { id, sourceId: chat.sourceId, grantId: chat.grantId, command, workdir, timeoutMs, expiresAt: now + timeoutMs },
+        job: { id, sourceId: chat.sourceId, grantId: chat.grantId, command, workdir, timeoutMs, expiresAt: now + timeoutMs,
+          ...(fileTask && { fileTask }), ...(session && { session }) },
       },
       response: { state: "running" },
       activity: "chat_run",

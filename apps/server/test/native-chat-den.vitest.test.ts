@@ -44,7 +44,7 @@ test("discovers targets only with the runner credential at its configured Den ba
   expect(await f.den.nativeTargets()).toEqual([target]);
   expect(f.fetch).toHaveBeenCalledExactlyOnceWith(`${runner.baseUrl}${path}`, expect.objectContaining({
     method: "GET", redirect: "manual", credentials: "omit", cache: "no-store",
-    headers: { Accept: "application/json", Authorization: `Bearer ${runner.token}` },
+    headers: { Accept: "application/json", Authorization: `Bearer ${runner.token}`, "X-OpenWork-Native-Jobs": "2" },
   }));
 });
 
@@ -149,7 +149,7 @@ test.each([
   { command: "pwd", workdir: "x\0" },
   { command: "pwd", timeoutMs: 0 },
   { command: "pwd", timeoutMs: 1.5 },
-  { command: "pwd", timeoutMs: 120_001 },
+  { command: "pwd", timeoutMs: 600_001 },
   { command: "pwd", action: "cancel" },
 ])("rejects invalid command fields locally", async fields => {
   const f = fixture();

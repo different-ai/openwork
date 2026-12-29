@@ -132,7 +132,7 @@ export function createNativeChatDen(runnerCredential: () => RunnerCredential | n
           onDispatch?.();
           response = await fetch(runner.url, {
             method: post ? "POST" : "GET", redirect: "manual", credentials: "omit", cache: "no-store", signal: requestSignal,
-            headers: { Accept: "application/json", Authorization: `Bearer ${runner.token}`, ...(post ? { "Content-Type": "application/json" } : {}) },
+            headers: { Accept: "application/json", Authorization: `Bearer ${runner.token}`, ...(post ? { "Content-Type": "application/json" } : { "X-OpenWork-Native-Jobs": "2" }) },
             ...(post ? { body: JSON.stringify(post) } : {}),
           });
         } catch {
