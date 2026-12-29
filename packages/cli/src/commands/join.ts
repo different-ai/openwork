@@ -86,7 +86,8 @@ export async function join(context: Context, dependencies = defaults): Promise<v
     confirm(sourceName, id) {
       const source = JSON.stringify(sourceName)
       io.out(`Chats on ${source} (${id}) in your OpenWork account and organization can run approved shell commands on ${JSON.stringify(label)} outside the sandbox. `
-        + "Commands can read or change files and use the network with your local account's permissions while sharing is active.")
+        + "Commands can read or change files and use the network with your local account's permissions while sharing is active. "
+        + "The chat owner can allow commands without a prompt.")
       return io.confirm(`Also allow chats on ${source} to run native shell commands here?`)
     },
   })
@@ -117,7 +118,7 @@ export async function shareTerminal(io: Context["io"], label: string, spawn: Ter
           `Computer ID: ${computerId}`,
           `Access code: ${code}`,
           `On the signed-in owner’s device, run \`openwork computers terminal ${computerId}\`.`,
-          ...(chatSourceId ? ["On the approved source desktop, choose this computer’s Native shell entry in the chat computer picker."] : []),
+          ...(chatSourceId ? ["On the approved desktop, ask a chat to check this computer’s OS. To make it the default, choose Native shell in the computer menu."] : []),
           "Keep the code private. Press Ctrl+C to stop sharing.",
         ].join("\n"))
       },

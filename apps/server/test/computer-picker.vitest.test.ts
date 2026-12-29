@@ -194,6 +194,7 @@ test("lists a separate native shell choice without sending grant data or listing
   expect(state.computers.find(row => row.id === desktop.id)).toMatchObject({ name: desktop.label, selectable: true });
   const nativeRows = state.computers.filter(row => row.native);
   expect(nativeRows).toEqual([{
+    accessMode: "ask", accessVersion: expect.any(String),
     id: nativeId, name: `${desktop.label} · Native shell`, kind: "desktop", native: true, provider: "openwork_desktop", host: null,
     platform: "darwin", online: true, lastActiveAt: lastSeen, lastInteractedAt: lastUsed, selectable: true,
     unavailableReason: null, unavailableCode: null, canAllowAccess: false,

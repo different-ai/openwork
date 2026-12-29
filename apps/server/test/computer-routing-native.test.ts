@@ -9,6 +9,9 @@ import { createManagedOpencodeV2Server } from "../src/managed-opencode-v2.js";
 import { serve } from "../src/serve-node.js";
 import { computerBridgeFixture, computersFixture } from "./fixtures/computers.js";
 import { createComputerService } from "../src/computers/service.js";
+import { nativeAccess } from "../src/computers/native-access.js";
+import { runChatCommand } from "../../../packages/cli/src/terminal/chat.mjs";
+import { randomUUID } from "node:crypto";
 import { nativeShellLabel, type NativeRunInput } from "../src/computers/native-chat.js";
 import { createLocalSandboxRuntime } from "../src/local-sandbox-runtime.js";
 import { createSandboxToolsBridge } from "../src/sandbox-tools-bridge.js";
@@ -216,6 +219,165 @@ test("a picker-bound Native shell asks for every command with its computer and w
     assert.equal(await service.binding(directory, sessionID), null);
     await access(join(directory, file));
     await assert.rejects(access(join(workdir, file)), { code: "ENOENT" });
+  } finally {
+    await stop?.(); await bridge.close(); await runtime.close(); await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a local chat runs two approved checks in the native CLI, with independent receipts and a policy denial", { timeout: 90_000 }, async t => {
+  try { await access(binary); } catch { t.skip("needs: pinned OpenCode V2 binary; set OPENWORK_TEST_OPENCODE2"); return; }
+  if (process.platform === "win32") return t.skip("needs: POSIX host for the two local CLI witnesses");
+  const root = await realpath(await mkdtemp(join(tmpdir(), "computer-one-shot-")));
+  const directory = join(root, "workspace");
+  await mkdir(directory);
+  const targets = ["Build box", "Test box"].map((label, i) => ({
+    id: `rdv_${String(i + 1).repeat(26)}`, label, grantId: randomUUID(), platform: process.platform,
+  }));
+  for (const target of targets) {
+    await mkdir(join(root, target.id));
+    await writeFile(join(root, target.id, "marker"), `${target.label} receipt`);
+  }
+  const seen: string[] = [];
+  const config = computersFixture(directory, root);
+  const service = createComputerService(config, {
+    async status() { return "enabled"; },
+    async listComputers() { return { status: "enabled", computers: [] }; },
+    async nativeTargets() { return targets; },
+    async authorize() { throw new Error("Not a VM"); },
+    async runNative(id, grant, input, signal) {
+      assert.ok(targets.some(t => id === t.id && t.grantId === grant));
+      seen.push(id);
+      return runChatCommand({ ...input, id: randomUUID(), expiresAt: Date.now() + input.timeoutMs }, join(root, id), signal);
+    },
+  }, undefined, { allowNativeShell: async () => true });
+  const runtime = createLocalSandboxRuntime(config, { settings: async () => ({ useSandbox: false, forceSandbox: false }) });
+  const bridge = await createSandboxToolsBridge(config, runtime, service);
+  const jobs = targets.map(t => ({ computer: `native:${t.id}`, command: "cat marker" }));
+  const plan = [{ routes: true }, { jobs }, { jobs: [jobs[1]] }, { jobs: [{ computer: jobs[0]!.computer, command: "touch forbidden" }] }];
+  let stop: (() => Promise<void>) | undefined;
+  try {
+    const { native, close } = await startEngine(root, directory, bridge, body => {
+      const input = plan.shift();
+      if (!input) return;
+      assert.ok(body.tools?.some(tool => tool.function.name === "runs_on"));
+      return { id: `route-${plan.length}`, name: "runs_on", input };
+    });
+    stop = close;
+    const session = await native.fetchJson("/api/session", { directory, method: "POST", body: {
+      title: "Scoped checks", location: { directory }, model, permissions: [
+        { action: "shell", resource: "*", effect: "allow" }, { action: "shell", resource: "touch *", effect: "deny" },
+      ],
+    } });
+    const sessionID = z.object({ data: z.object({ id: z.string() }) }).parse(session.json).data.id;
+    const accessRule = nativeAccess(directory, sessionID, jobs[0]!.computer, targets[0]!.grantId);
+    assert.ok(accessRule.set({ mode: "full", duration: "15m", version: accessRule.describe().accessVersion }));
+    const auto = nativeAccess(directory, sessionID, jobs[1]!.computer, targets[1]!.grantId);
+    assert.ok(auto.set({ mode: "auto", duration: "15m", version: auto.describe().accessVersion }));
+    const prompt = await native.fetchJson(`/api/session/${sessionID}/prompt`, { method: "POST", directory, body: { text: "Check both build directories. Keep this chat local." } });
+    assert.equal(prompt.status, 200);
+    const pending = async () => pendingSchema.parse((await native.fetchJson(`/api/session/${sessionID}/permission`, { directory })).json).data;
+    const messages = async () => JSON.stringify((await native.fetchJson(`/api/session/${sessionID}/message`, { directory })).json);
+    const waiting = await until(async () => (await pending())[0], async () => `No second-host approval: ${await messages()}`);
+    assert.equal(waiting.metadata?.computer, nativeShellLabel(targets[1]!.label));
+    assert.deepEqual(waiting.resources, ["cat marker"]);
+    assert.deepEqual(waiting.save, []);
+    await until(() => Promise.resolve(seen.length === 1), "First host never started while the second awaited consent");
+    assert.deepEqual(seen, [targets[0]!.id]);
+    const reply = await native.fetchJson(`/api/session/${sessionID}/permission/${waiting.id}/reply`, { method: "POST", directory, body: { decision: "once" } });
+    assert.equal(reply.status, 204);
+    const settled = await until(async () => {
+      const text = await messages();
+      return text.includes('"finish":"stop"') ? text : undefined;
+    }, async () => `Jobs did not settle: ${await messages()}`);
+    for (const target of targets) {
+      assert.ok(settled.includes(`${target.label} receipt`));
+      await assert.rejects(access(join(root, target.id, "forbidden")), { code: "ENOENT" });
+    }
+    assert.deepEqual(seen, [targets[0]!.id, targets[1]!.id, targets[1]!.id]);
+    assert.match(settled, /denied|rejected/i);
+    assert.equal(await service.binding(directory, sessionID), null);
+
+    // Identical commands in one tool call must not share a permission decision, even with default rules.
+    const fresh = await native.fetchJson("/api/session", { directory, method: "POST", body: {
+      title: "Independent permissions", location: { directory }, model,
+    } });
+    const other = z.object({ data: z.object({ id: z.string() }) }).parse(fresh.json).data.id;
+    const api = `/api/session/${other}`;
+    plan.push({ jobs });
+    const check = await native.fetchJson(`${api}/prompt`, { directory, method: "POST", body: { text: "Check both build directories." } });
+    assert.equal(check.status, 200);
+    for (const [i, target] of targets.entries()) {
+      const request = await until(async () => {
+        const list = pendingSchema.parse((await native.fetchJson(`${api}/permission`, { directory })).json).data;
+        assert.ok(list.length <= 1);
+        return list.find(item => item.metadata?.computer === nativeShellLabel(target.label));
+      }, `Missing independent prompt for ${target.label}`);
+      assert.equal(seen.length, 3);
+      const response = await native.fetchJson(`${api}/permission/${request.id}/reply`, {
+        directory, method: "POST", body: { decision: i === 0 ? "reject" : "once" },
+      });
+      assert.equal(response.status, 204);
+    }
+    const mixed = await until(async () => {
+      const text = JSON.stringify((await native.fetchJson(`${api}/message`, { directory })).json);
+      return text.includes('"finish":"stop"') ? text : undefined;
+    }, "The approved host never returned its receipt");
+    assert.match(mixed, /Test box receipt/);
+    assert.doesNotMatch(mixed, /Build box receipt/);
+    assert.deepEqual(seen.slice(3), [targets[1]!.id]);
+    assert.equal(await service.binding(directory, other), null);
+  } finally {
+    await stop?.(); await bridge.close(); await runtime.close(); await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the engine prompts separately for a native switch and a rename, even under allow rules", { timeout: 90_000 }, async t => {
+  try { await access(binary); } catch { t.skip("needs: pinned OpenCode V2 binary; set OPENWORK_TEST_OPENCODE2"); return; }
+  const root = await realpath(await mkdtemp(join(tmpdir(), "computer-change-")));
+  const directory = join(root, "workspace");
+  await mkdir(directory);
+  const target = { id: `rdv_${"1".repeat(26)}`, label: "Workshop", grantId: randomUUID(), platform: "darwin" };
+  const config = computersFixture(directory, root);
+  const service = createComputerService(config, {
+    async status() { return "enabled"; },
+    async listComputers() { return { status: "enabled", computers: [] }; },
+    async nativeTargets() { return [target]; },
+    async authorize() { throw new Error("Not a VM"); },
+    async runNative() { throw new Error("Unexpected execution"); },
+    async prepareRename(id, label) {
+      assert.equal(id, target.id);
+      return { previous: target.label, async apply() { target.label = label; } };
+    },
+  }, undefined, { allowNativeShell: async () => true });
+  const runtime = createLocalSandboxRuntime(config, { settings: async () => ({ useSandbox: false, forceSandbox: false }) });
+  const bridge = await createSandboxToolsBridge(config, runtime, service);
+  const plan = [{ computer: `native:${target.id}` }, { computer: target.id, renameTo: "Studio" }];
+  let stop: (() => Promise<void>) | undefined;
+  try {
+    const { native, close } = await startEngine(root, directory, bridge, () => {
+      const change = plan.shift();
+      return change && { id: `change-${plan.length}`, name: "runs_on", input: { change } };
+    });
+    stop = close;
+    const actions = ["switch_computer", "rename_computer"];
+    const created = await native.fetchJson("/api/session", { directory, method: "POST", body: {
+      title: "Confirm changes", location: { directory }, model, permissions: actions.map(action => ({ action, resource: "*", effect: "allow" })),
+    } });
+    const sessionID = z.object({ data: z.object({ id: z.string() }) }).parse(created.json).data.id;
+    const api = `/api/session/${sessionID}`;
+    const prompt = await native.fetchJson(`${api}/prompt`, { directory, method: "POST", body: { text: "Switch to Workshop, then rename it Studio in OpenWork." } });
+    assert.equal(prompt.status, 200);
+    for (const action of actions) {
+      const waiting = await until(async () => pendingSchema.parse((await native.fetchJson(`${api}/permission`, { directory })).json).data.find(item => item.action === action), `Missing ${action} approval`);
+      assert.deepEqual(waiting.save, []);
+      assert.match(waiting.resources[0] ?? "", /Workshop/);
+      assert.equal(target.label, "Workshop");
+      assert.equal((await service.binding(directory, sessionID))?.id, action === "switch_computer" ? undefined : `native:${target.id}`);
+      const reply = await native.fetchJson(`${api}/permission/${waiting.id}/reply`, { directory, method: "POST", body: { decision: "once" } });
+      assert.equal(reply.status, 204);
+    }
+    await until(async () => (await service.binding(directory, sessionID))?.label === nativeShellLabel("Studio"), "The confirmed name was not applied");
+    assert.equal(target.label, "Studio");
   } finally {
     await stop?.(); await bridge.close(); await runtime.close(); await rm(root, { recursive: true, force: true });
   }

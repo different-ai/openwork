@@ -5,7 +5,12 @@ import { shellPermissions } from "./shell-permissions.js";
 
 const requestSchema = z.object({ action: z.string(), resources: z.array(z.string()), save: z.array(z.string()), confirm: z.boolean().optional() });
 type PermissionRequest = z.infer<typeof requestSchema>;
-export const computerPermissionsSchema = z.object({ bindingId: z.string(), label: z.string(), native: z.literal(true).optional(), requests: z.array(requestSchema).min(1) });
+export const computerPermissionsSchema = z.object({
+  bindingId: z.string(), label: z.string(), native: z.literal(true).optional(),
+  autoRevision: z.uuid().optional(), accessVersion: z.string().optional(),
+  fileCommand: z.string().optional(),
+  requests: z.array(requestSchema).min(1),
+});
 export type ComputerPermissions = z.infer<typeof computerPermissionsSchema>;
 
 export const nativeChatSandboxConflict = "Native shell is unavailable while OpenWork Sandbox is on or required. Nothing ran.";

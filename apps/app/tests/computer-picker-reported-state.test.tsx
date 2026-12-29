@@ -153,6 +153,36 @@ async function mountSetup(target: SessionComputerTarget, overrides: Partial<Setu
   return { dialog: element(setupSelector, document), renderSetup };
 }
 
+test("a one-off target can receive a timed grant without moving the thread", async () => {
+  const pc = computer("native:example", "Windows PC · Native shell", { native: true, platform: "win32", accessMode: "ask", accessVersion: "fresh" });
+  const onAccess = mock(() => {});
+  const { open, onSelect } = await mountPicker({ computers: [studio, pc], onAccess });
+  await click(element('[data-testid="native-command-approvals"]', await open()));
+  const panel = element('[role="alertdialog"]', document);
+  expect(panel.textContent).toContain("Windows PC");
+  await click(panel.querySelectorAll<HTMLElement>('[role="radio"]')[3]!);
+  expect(onAccess).not.toHaveBeenCalled();
+  const allow = [...panel.querySelectorAll("button")].find(item => item.textContent === "Allow full access");
+  expect(allow).toBeTruthy();
+  await click(allow!);
+  expect(onAccess).toHaveBeenCalledWith(pc.id, { mode: "full", duration: "15m", version: "fresh" });
+  expect(onSelect).not.toHaveBeenCalled();
+});
+
+test("persistent access requires an explicit duration choice and confirmation", async () => {
+  const pc = computer("native:example", "Windows PC · Native shell", { native: true, platform: "win32", accessMode: "ask", accessVersion: "fresh" });
+  const onAccess = mock(() => {});
+  const { open } = await mountPicker({ computers: [studio, pc], onAccess });
+  await click(element('[data-testid="native-command-approvals"]', await open()));
+  const panel = element('[role="alertdialog"]', document);
+  const choose = (name: string) => click([...panel.querySelectorAll<HTMLElement>('[role="radio"]')].find(item => item.parentElement?.textContent?.startsWith(name))!);
+  await choose("Full access");
+  await choose("Until revoked");
+  expect(onAccess).not.toHaveBeenCalled();
+  await click([...panel.querySelectorAll("button")].find(item => item.textContent === "Allow full access")!);
+  expect(onAccess).toHaveBeenCalledWith(pc.id, { mode: "full", duration: "persistent", version: "fresh" });
+});
+
 test("the collapsed picker lists only ready computers, the offline laptop, and the two menu actions", async () => {
   const { open } = await mountPicker();
   const popup = await open();
