@@ -27,9 +27,10 @@ export type Installations = {
   digest: string;
   pins: ExtensionPin[];
   persistent?: PersistentModel;
+  behaviors?: PersistentModel[];
   pendingBehavior?: true;
 };
-type Behavior = { target: ExtensionPin; persistent?: PersistentModel };
+type Behavior = { target: ExtensionPin; choices?: PersistentModel[] };
 const unavailable = () => new Error("This extension is unavailable. Reload OpenWork or contact your administrator.");
 const location = (pin: ExtensionPin) => `${path}/${pin.id}/${pin.revision}/${pin.digest}`;
 const matching = (a: ExtensionPin, b: ExtensionPin) => a.id === b.id && a.version === b.version
@@ -59,25 +60,31 @@ async function activateBundle(code: string, call: Call, current: Check, signal: 
 
 export function extensionSession(client: Client, organizationId: string, userId: string) {
   const pins = new Map<string, ExtensionPin[]>();
-  const behaviors = new Map<string, Behavior | null>();
+  const behaviors = new Map<string, Behavior[]>();
   return (memberId: string) => {
     const sameMember = (value: Member) => value.organizationId === organizationId && value.userId === userId && value.memberId === memberId;
     const active = (pin: ExtensionPin) => pins.get(memberId)?.some(item => matching(item, pin)) === true;
 
-    async function behavior(catalog: ExtensionCatalog, signal: AbortSignal): Promise<Behavior | null> {
-      const previous = behaviors.get(memberId);
-      if (previous === null) return null;
-      const candidates = catalog.installations.filter(pin => !pin.client && pin.actions.length === 0);
-      if (candidates.length !== 1) return null;
-      const target = candidates[0];
-      if (previous && !matching(previous.target, target)) return null;
-      if (previous?.persistent) return previous;
+    // Pin each behavior release independently. A transient snapshot failure retries
+    // the same pin. Removal, a changed revision or an invalid response withdraws it.
+    async function behavior(entry: Behavior, signal: AbortSignal): Promise<Behavior | null> {
+      if (entry.choices) return entry;
+      const { target } = entry;
       const release = await read(target, signal);
-      if (!release) return { target };
-      if (release.variants?.[0]?.behavior !== "openai.responses.persistent") return null;
+      if (!release) return entry;
       const pin = [target.id, target.revision, target.digest].join(":");
-      const hash = await sha256([organizationId, memberId, pin].join(":"));
-      return { target, persistent: { pin, variant: "ow_persist_" + hash.slice(0, 24) } };
+      const identity = [organizationId, memberId, pin];
+      if (release.variants?.[0]?.behavior === "openai.responses.persistent") {
+        const hash = await sha256(identity.join(":"));
+        const label = release.behaviors?.[0]?.label;
+        return { target, choices: [{ pin, variant: "ow_persist_" + hash.slice(0, 24), ...(label ? { label } : {}) }] };
+      }
+      if (!release.behaviors?.length) return null;
+      const choices = await Promise.all(release.behaviors.map(async ({ id, label, description }) => {
+        const hash = await sha256([...identity, id].join(":"));
+        return { pin, variant: "ow_behavior_" + hash.slice(0, 24), behaviorId: id, label, description };
+      }));
+      return { target, choices };
     }
 
     async function discover(current: Check, signal: AbortSignal): Promise<Installations> {
@@ -90,16 +97,24 @@ export function extensionSession(client: Client, organizationId: string, userId:
       const approved = catalog.installations.filter(pin => pin.client && pin.actions.every(action => action.startsWith("rpc-" + pin.id + ".")));
       const selected = (pins.get(memberId) ?? approved).filter(pin => approved.some(item => matching(item, pin)))
         .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-      const [digest, choice] = await Promise.all([
+      const candidates = catalog.installations.filter(pin => !pin.client && pin.actions.length === 0);
+      const pinned = behaviors.get(memberId) ?? candidates.map(target => ({ target }));
+      const retained = pinned.filter(({ target }) => candidates.some(pin => matching(target, pin)));
+      const [digest, snapshots] = await Promise.all([
         sha256(JSON.stringify(selected)),
-        behavior(catalog, signal).catch(() => null),
+        Promise.all(retained.map(entry => behavior(entry, signal).catch(() => null))),
       ]);
       check(current, signal);
       pins.set(memberId, selected);
-      behaviors.set(memberId, choice);
+      const entries = snapshots.filter(entry => entry !== null);
+      behaviors.set(memberId, entries);
       const result: Installations = { digest, pins: selected };
-      if (choice?.persistent) result.persistent = choice.persistent;
-      else if (choice) result.pendingBehavior = true;
+      const choices = entries.flatMap(entry => entry.choices ?? []);
+      const persistent = choices.filter(item => !item.behaviorId);
+      if (persistent.length === 1) result.persistent = persistent[0];
+      const generic = choices.filter(item => item.behaviorId);
+      if (generic.length) result.behaviors = generic;
+      if (entries.some(entry => !entry.choices)) result.pendingBehavior = true;
       return result;
     }
 

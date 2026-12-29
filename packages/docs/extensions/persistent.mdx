@@ -12,67 +12,96 @@ The example adds **Persistent** to the regular chat composer on Desktop and Web.
 
 ![The model picker showing the 24-hour deadline and cost warning](/images/extensions/persistent-effort.png)
 
-## Build a behavior without shipping JavaScript
+## Define the behavior
 
-Use the [checkout prerequisites](/extensions/overview#set-up-the-examples). The example has a minimal manifest and one typed export.
+Use the [model behavior SDK](/extensions/model-behaviors) and a matching alpha CLI. Save the files below in a directory called `persistent-reasoning`. The example also lives in `examples/modules/persistent-reasoning` in the repository.
 
 <CodeGroup>
 ```json openwork.json
 {
   "id": "astra-persistent",
   "name": "Persistent reasoning",
-  "version": "1.0.0",
-  "client": "behavior.ts",
-  "permissions": [],
-  "requiredPermissions": []
+  "version": "2.0.0",
+  "server": "server.ts",
+  "permissions": [
+    "models.request.modify",
+    "sessions.schedule"
+  ]
 }
 ```
 
-```ts behavior.ts
-import type { ModelVariant } from "@openwork/types/extensions"
+```ts server.ts
+import type { ModelBehavior } from "@openwork/sdk"
 
-export const variants = [{
-  id: "persistent",
-  behavior: "openai.responses.persistent",
-  model: "gpt-6.3-astra",
-  deadline: "24h",
-}] satisfies ModelVariant[]
+export const persistent = {
+  label: "Persistent",
+  description: "Allow the model to work for up to 24 hours.",
+  available({ model, route }) {
+    return (
+      route.protocol === "openai.responses" &&
+      model.capabilities.includes("persistent-reasoning")
+    )
+  },
+  configure({ request }) {
+    const { effort, ...reasoning } = request.reasoning ?? {}
+    return {
+      ...request,
+      reasoning: {
+        ...reasoning,
+        experimental: {
+          persistent: { deadline: "24h" },
+        },
+      },
+      tools: [...(request.tools ?? []), { type: "clock" }],
+    }
+  },
+  async onEvent(event, { session }) {
+    if (event.type === "provider.rest") {
+      await session.sleepUntil(event.wakeAt)
+    }
+  },
+} satisfies ModelBehavior
 ```
 </CodeGroup>
 
-The CLI reads this literal array without executing it. For this alpha, keep the export in its own entry. The build accepts type imports and the single supported variant. Functions, dynamic expressions, extra exports and mixing the variant with UI or backend code are unsupported. The release contains data only. The host implements authorization, transport and cancellation.
+The CLI checks the TypeScript syntax without executing it. The compiled release describes an approved request transformation and how to handle a host wait. You can also add an output cap or append instructions in `configure`. Keep Persistent in its own release so an administrator can authorize its exact connection and audience separately. The earlier literal `ModelVariant` releases continue to work.
 
-Run these commands from the repository root.
+## Approve your organization’s OpenAI connection
+
+This path works on Cloud and self-hosted Den with an organization-funded OpenAI API key already configured in Gateway. You need the [installation prerequisites](/extensions/install), a recent administrator sign-in and `gateway_providers.manage`. Verify that your account supports the beta. OpenWork won't make a paid request to check. The alpha requires an active, unmodified Astra model group, an active grant and the official OpenAI Responses endpoint.
 
 ```sh
-cli=packages/cli/bin/openwork.mjs
 out="$(mktemp -d)"
-node "$cli" extensions build examples/modules/persistent --out "$out/release.json"
-node "$cli" extensions review "$out/release.json" --json
-cat "$out/release.json"
+openwork extensions build ./persistent-reasoning --out "$out/portable.json"
+openwork auth whoami
+openwork org list
+printf 'Organization ID > '
+read -r org
+openwork extensions review "$out/portable.json" --org "$org" \
+  --provider openai --out "$out/approved.json"
 ```
 
-Inspect the ID, version, variant, empty permissions and digest. The example carries no client bundle, service, credentials or model grant.
+Review the behavior, tool costs, 24-hour deadline, provider, model group, credential set and endpoint. If multiple grants match, run `openwork models list --org "$org"` and pass the exact grant ID to `--provider`. The new digest covers this connection. No API key appears in the release. Only the portable file is suitable for sharing with other organizations.
+
+**No server file is needed for this path.** OpenWork-funded credentials, custom endpoints and direct Desktop connections still require [operator approval](#approve-a-route-as-an-operator). For that path skip the binding step and use the unbound release and its digest.
 
 ## Assign one tester
 
-Follow the [organization installation prerequisites](/extensions/install). A recently signed-in administrator can run the pilot without joining it. Use the same shell as above. Review the dry run before running the final command.
+The administrator can run the pilot without joining it. Use the same shell and enter the digest of the file you are installing. Review the dry run first.
 
 ```sh
-node "$cli" auth whoami
-node "$cli" org list
-printf 'Test organization ID > '
-read -r org
-node "$cli" members list --org "$org"
-printf 'Test membership ID > '
+openwork members list --org "$org"
+printf 'Tester email or membership ID > '
 read -r tester
-printf 'Reviewed release digest > '
+printf 'Approved route-bound digest > '
 read -r approved
-node "$cli" extensions install "$out/release.json" --org "$org" --approve "$approved" --members "$tester" --dry-run
-node "$cli" extensions install "$out/release.json" --org "$org" --approve "$approved" --members "$tester"
+openwork extensions install "$out/approved.json" --org "$org" --approve "$approved" --members "$tester" --dry-run
+openwork extensions install "$out/approved.json" --org "$org" --approve "$approved" --members "$tester"
 ```
 
-The tester needs the effective `openworkModules` grant, the assigned release and an eligible route below. Restart Desktop or refresh Web to load a new release. A model name alone cannot enable Persistent. If two behavior releases target the same member, OpenWork hides the option until the administrator resolves the conflict.
+The tester needs the effective `openworkModules` grant, the assigned release and existing model access. Restart Desktop or refresh Web. Two competing Persistent releases for one person hide the option until the administrator resolves the conflict. Ordinary behaviors can coexist with Persistent.
+
+The server checks current membership, assignment, route ownership, credential status and model permissions. Expanding access requires Gateway management permission again. Administrators can withdraw access even after the connection disappears. Operators can disable all Persistent routes with `OPENWORK_DISABLE_PERSISTENT=true` on Den and Gateway.
 
 ## Approve a route as an operator
 
@@ -151,13 +180,13 @@ The separate `openwork_rest` tool waits on the host without model calls. Stop ca
 
 ## Diagnose or withdraw
 
-Run `node "$cli" extensions why astra-persistent --org "$org"` in the tester's session to check installation access. If the release is available but the option is absent, check the active account, workspace, exact route, model grant and engine. Missing or ambiguous approvals disable the option. It is unavailable for slash commands, child conversations or an already busy composer.
+Run `openwork extensions why astra-persistent --org "$org"` in the tester's session to check installation access. If the release is available but the option is absent, check the active account, workspace, exact route, model grant and engine. Missing or ambiguous approvals disable the option. It is unavailable for slash commands, child conversations or an already busy composer.
 
 To pause the pilot, use the first command. To remove the reviewed release, use the second.
 
 ```sh
-node "$cli" extensions audience astra-persistent --org "$org" --none
-node "$cli" extensions remove astra-persistent --org "$org" --approve "$approved"
+openwork extensions audience astra-persistent --org "$org" --none
+openwork extensions remove astra-persistent --org "$org" --approve "$approved"
 ```
 
 Active clients revalidate access. If the first release download times out, OpenWork retries the same approved revision while keeping the option hidden. **Retry with Persistent** checks the original selection again and keeps the draft if access has changed. If a selection expires before sending, choose another effort. New installations require a refresh or restart.

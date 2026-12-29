@@ -41,6 +41,7 @@ function addModuleRuntime(cliRoot: string, files: PackedEntry[]) {
   manifest.imports["#module-schema"] = "./src/module-schema.ts";
   manifest.imports["#extension-schema"] = "./src/extension-schema.ts";
   const extensions = readFileSync(join(types, "src", "extensions.ts"), "utf8")
+    .replaceAll("@openwork/types/model-behavior", "./model-behavior-schema.ts")
     .replace("@openwork/types/den/permissions", "./extension-permissions.ts");
   for (const rel of [
     "runtime/release.mjs", "backend/contract.mjs", "backend/generate.mjs", "backend/wire-json.mjs",
@@ -50,10 +51,17 @@ function addModuleRuntime(cliRoot: string, files: PackedEntry[]) {
   }
   files.push(
     { rel: "src/extension-schema.ts", content: Buffer.from(extensions), mode: 0o644 },
+    { rel: "src/model-behavior-api.ts", full: join(types, "src", "model-behavior-api.ts"), mode: 0o644 },
+    { rel: "src/model-behavior-schema.ts", full: join(types, "src", "model-behavior.ts"), mode: 0o644 },
     { rel: "src/extension-permissions.ts", full: join(types, "src", "den", "permissions.ts"), mode: 0o644 },
     { rel: "package.json", content: Buffer.from(JSON.stringify(manifest)), mode: 0o644 },
     { rel: "src/module-schema.ts", full: join(types, "src", "modules.ts"), mode: 0o644 },
   );
+  // The behavior compiler uses the parser only, without invoking a compiler process
+  // or resolving imports from untrusted source directories.
+  for (const name of ["lib/typescript.js", "package.json", "LICENSE.txt"]) {
+    files.push({ rel: "node_modules/typescript/" + name, full: join(cliRoot, "node_modules/typescript", name), mode: 0o644 });
+  }
   const zod = join(types, "node_modules", "zod");
   const entries: PackedEntry[] = [];
   collectFiles(zod, join(zod, "v4"), entries);

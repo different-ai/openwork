@@ -1,3 +1,4 @@
+import { applyModelBehavior } from "@openwork/types/model-behavior";
 import { denied, type ActiveTurn } from "./persistent-lease.js";
 import type { PersistentOptions } from "./persistent-route.js";
 import { model, record, timingItem, type Item } from "./persistent-turn-wire.js";
@@ -35,7 +36,25 @@ export async function prepareHttp(request: Request, active: ActiveTurn, sessionI
       (typeof body.openworkPersistent === "string" && body.openworkPersistent !== route.pin)) throw denied();
   if (!(await active.permitted()) || (verify && !verify(route, request))) throw denied();
   const cancel = AbortSignal.any([request.signal, signal]);
-  const prepared = turn.prepare({ ...body, model }, cancel);
+  if (route.plan || route.scheduled) {
+    if ((body.instructions != null && typeof body.instructions !== "string") ||
+      (body.reasoning != null && !record(body.reasoning)) ||
+      (body.tools != null && (!Array.isArray(body.tools) || !body.tools.every(record))) ||
+      (body.max_output_tokens != null && (typeof body.max_output_tokens !== "number" ||
+        !Number.isSafeInteger(body.max_output_tokens) || body.max_output_tokens <= 0))) throw denied();
+  }
+  if (route.plan) {
+    // Ordinary behaviors are stateless edits to the host's current request.
+    // Only the separately authorized long-running protocol may use timing items.
+    if (!route.gateway || route.plan.persistent || body.model !== route.modelID || reserved(body) ||
+      headers.has(marker)) throw denied();
+    const next = applyModelBehavior(route.plan, body);
+    headers.delete("content-length");
+    active.monitor();
+    return new Request(request, { body: JSON.stringify(next), headers, signal: cancel, redirect: "manual" });
+  }
+  const configured = route.scheduled ? applyModelBehavior(route.scheduled, body) : body;
+  const prepared = turn.prepare({ ...configured, model }, cancel);
   prepared.model = route.gateway ? route.modelID : model;
   headers.delete("content-length");
   headers.delete(marker);

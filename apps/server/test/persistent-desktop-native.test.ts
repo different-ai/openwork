@@ -22,7 +22,13 @@ const modelID = "gwm_" + ["1", "2", "3"].map(n => n.repeat(26)).join("_");
 const pin = "fixture:1:" + "b".repeat(64);
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const variant = "ow_persist_" + digest([organizationId, memberId, pin].join(":")).slice(0, 24);
-const persistent = { variant, pin, gateways: [{ providerID, modelID }] };
+const scheduled = { id: "longWork", label: "Persistent", protocol: "openai.responses",
+  capability: "persistent-reasoning", persistent: { deadline: "24h", clock: true, sleepUntilWake: true },
+  appendInstructions: "Keep a log of sources.", maxOutputTokens: 512 };
+const persistent = { variant, pin, scheduled, gateways: [{ providerID, modelID }] };
+const plan = { id: "economical", label: "Economical", protocol: "openai.responses", effort: "low", maxOutputTokens: 256 };
+const choice = "ow_behavior_" + digest([organizationId, memberId, pin, plan.id].join(":")).slice(0, 24);
+const behaviors = [{ pin, variant: choice, plan, gateways: persistent.gateways }];
 function metadata(provider: string, model: string) {
   return { openwork: { persistentVariant: variant, persistentProviderID: provider, persistentModelID: model } };
 }
@@ -84,7 +90,7 @@ test("managed Desktop picks up signed-in Persistent routes through fd 3 and chec
       if (url === "/v1/org/extensions/behaviors") {
         checks++;
         assert.equal(request.headers["x-openwork-org-id"], organizationId);
-        return json(enabled ? { ...actor, persistent } : actor);
+        return json(enabled ? { ...actor, persistent, behaviors } : actor);
       }
       if (url?.endsWith("/inventory/events")) {
         response.writeHead(200, { "content-type": "text/event-stream" });
@@ -204,6 +210,8 @@ test("managed Desktop picks up signed-in Persistent routes through fd 3 and chec
   assert.equal(calls[2].headers.authorization, "Bearer " + gatewayKey);
   assert.equal(calls[2].headers["x-openwork-persistent"], pin);
   for (const { body } of calls) {
+    assert.equal(body.max_output_tokens, 512);
+    assert.match(String(body.instructions), /Keep a log of sources\.$/);
     assert.deepEqual(body.reasoning, { experimental: { persistent: { deadline: "24h" } } });
     assert.deepEqual(body.tools.filter(tool => tool.type === "clock"), [{ type: "clock" }]);
     assert.ok(body.tools.some(tool => tool.name === "openwork_rest"));
@@ -266,6 +274,20 @@ test("managed Desktop picks up signed-in Persistent routes through fd 3 and chec
   assert.equal(checks, before);
   signedIn = true;
   await waitFor(async () => (await listed()).length === 3, "wake session");
+  const economical = await api("", {
+    title: "Economical", location: { directory }, model: { providerID, id: modelID, variant: choice },
+  });
+  assert.equal(bridge.behaviorChoice(providerID, modelID, choice)?.label, "Economical");
+  await api("/" + economical?.id + "/prompt", {
+    text: "A brief reply.",
+    metadata: { openwork: { ...metadata(providerID, modelID).openwork, persistentVariant: choice } },
+  });
+  await complete("/" + economical?.id);
+  assert.equal(calls.length, 8);
+  assert.equal(calls[7].headers["x-openwork-persistent"], undefined);
+  assert.equal(calls[7].body.max_output_tokens, 256);
+  assert.equal((calls[7].body.reasoning as Item)?.effort, "low");
+  assert.ok(!calls[7].body.tools.some(tool => tool.name === "openwork_rest" || tool.type === "clock"));
   const wake = (input: Item) => client.fetchJson("/api/rpc/openwork.persistent/wake", {
     method: "POST", directory, body: { input },
   });

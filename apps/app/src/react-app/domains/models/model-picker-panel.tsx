@@ -3,7 +3,7 @@ import { FAST_DEFAULT_VARIANT } from "@openwork/types/cloud-model-fast";
 import { Check, ChevronLeft, ChevronRight } from "lucide-react";
 import type { ModelOption, ModelRef, PersistentTurn } from "@/app/types";
 import { FAST_PRICING_WARNING, currentPersistentTurn, getModelBehaviorControls, getModelBehaviorSelection, persistentMatches, persistentOption, persistentUnavailable } from "@/app/lib/model-behavior";
-import { InstalledBehavior } from "@/react-app/kernel/modules/installed-behavior";
+import { InstalledBehavior, InstalledBehaviors } from "@/react-app/kernel/modules/installed-behavior";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { PublicPart } from "@/react-app/kernel/modules/public-part";
@@ -88,18 +88,20 @@ export function ModelPickerPanel(props: ModelPickerPanelProps) {
   }, [effort]);
   const selected = options.find((option) => option.providerID === current.providerID && option.modelID === current.modelID && !option.disabled);
   const approval = React.useContext(InstalledBehavior);
-  const persistent = props.onPersistentChange && props.catalogState.state === "ready" && !props.retainedSelection
-    ? persistentOption(selected, approval) : undefined;
-  const chosen = !!props.persistent && currentPersistentTurn(props.persistent, selected) && persistentMatches(persistent, props.persistent);
+  const approvals = React.useContext(InstalledBehaviors);
+  const available = props.onPersistentChange && props.catalogState.state === "ready" && !props.retainedSelection
+    ? [approval, ...approvals].flatMap(grant => persistentOption(selected, grant) ?? []) : [];
+  const chosen = props.persistent && currentPersistentTurn(props.persistent, selected)
+    ? available.find(turn => persistentMatches(turn, props.persistent)) : undefined;
   const behaviorOptions = selected?.behaviorOptions ?? props.fallbackBehaviorOptions ?? [];
   const selectedBehavior = getModelBehaviorSelection([...behaviorOptions], behaviorValue);
   const controls = getModelBehaviorControls(selectedBehavior.options, props.persistent ? null : selectedBehavior.value);
   const standardEffort = behaviorValue !== null || behaviorOptions.some((option) => option.value !== null);
-  const hasEffort = !!persistent || !!props.persistent || standardEffort;
+  const hasEffort = available.length > 0 || !!props.persistent || standardEffort;
   const shortcutOs = resolveThinkingModeShortcutOs(undefined, typeof navigator === "undefined" ? "" : navigator.platform);
   const autoSelected = managesOwnBehavior(current);
-  const canChangeEffort = Boolean(selected && (onBehaviorChange || persistent || props.persistent) && !autoSelected && hasEffort);
-  const effortValueLabel = props.persistent ? (chosen ? "Persistent" : "Unavailable")
+  const canChangeEffort = Boolean(selected && (onBehaviorChange || available.length || props.persistent) && !autoSelected && hasEffort);
+  const effortValueLabel = props.persistent ? (chosen ? chosen.label ?? "Persistent" : "Unavailable")
     : autoSelected ? (isAutoRouterModel(current) ? "Managed by Smart Router" : "Managed by OpenWork")
       : hasEffort ? controls.options.find((option) => option.value === behaviorValue)?.label ?? selectedBehavior.label : "Unavailable";
 
@@ -111,7 +113,7 @@ export function ModelPickerPanel(props: ModelPickerPanelProps) {
           <span className="min-w-0"><span className="block truncate text-sm font-medium">Effort</span><span className="block truncate text-xs text-muted-foreground">{selected.title}</span></span>
         </button>}
       </PublicPart>
-      <p role="status" className="px-2 py-2 text-xs text-muted-foreground">{props.persistent ? (chosen ? "Persistent applies to this message only." : persistentUnavailable)
+      <p role="status" className="px-2 py-2 text-xs text-muted-foreground">{props.persistent ? (chosen ? (chosen.label ?? "Persistent") + " applies to this message only." : persistentUnavailable)
         : getModelBehaviorSelection(selectedBehavior.options, controls.fast ? controls.toggleValue ?? null : behaviorValue).description}</p>
       {controls.options.map((option) => <PublicPart key={option.value ?? "default"} path="models.picker.effort.option"
         value={{ selected: !props.persistent && option.value === behaviorValue, defaultOption: option.value === null || option.value === FAST_DEFAULT_VARIANT }}>
@@ -123,17 +125,22 @@ export function ModelPickerPanel(props: ModelPickerPanelProps) {
           {option.label}{!props.persistent && option.value === behaviorValue ? <Check className="size-4" /> : null}
         </Button>
       </PublicPart>)}
-      {persistent && <PublicPart path="models.picker.effort.option" value={{ selected: chosen, defaultOption: false }}>
-        <Button variant="ghost" className="h-auto min-h-11 w-full justify-between text-left" aria-pressed={chosen}
+      {available.map(turn => <PublicPart key={turn.variant} path="models.picker.effort.option" value={{ selected: turn === chosen, defaultOption: false }}>
+        <Button variant="ghost" className="h-auto min-h-11 w-full justify-between py-2 text-left hover:bg-accent" aria-pressed={turn === chosen}
           onClick={() => {
-            if (!persistent.current()) return;
-            props.onPersistentChange?.(persistent);
+            if (!turn.current()) return;
+            props.onPersistentChange?.(turn);
             setEffort(false);
           }}>
-          <span>Persistent<span className="block whitespace-normal text-xs font-normal text-muted-foreground">Up to 24 hours for this message. Model and tool usage may cost more than a standard turn.</span></span>
-          {chosen ? <Check className="size-4" /> : null}
+          <span className="min-w-0 whitespace-normal break-words">{turn.label ?? "Persistent"}
+            <span className="block text-xs font-normal text-muted-foreground">
+              {turn.behaviorId ? [turn.pin.split(":")[0], turn.description].filter(Boolean).join(" · ")
+                : "Up to 24 hours for this message. Model and tool usage may cost more than a standard turn."}
+            </span>
+          </span>
+          {turn === chosen ? <Check className="size-4" /> : null}
         </Button>
-      </PublicPart>}
+      </PublicPart>)}
     </div>;
   }
 
@@ -141,7 +148,7 @@ export function ModelPickerPanel(props: ModelPickerPanelProps) {
     focusAlternative={props.focusAlternative} catalogState={props.catalogState} retainedSelection={props.retainedSelection} onConnectProvider={props.onConnectProvider}
     onOpenProviderSettings={props.onOpenProviderSettings} onSetWorkspaceDefault={props.onSetWorkspaceDefault} currentBehaviorValue={behaviorValue}
     openWorkModelsSyncing={props.autoVisible && props.openWorkModelsSyncing} onReloadWorkspace={props.onReloadWorkspace} onRetryAuto={props.catalogState.onRetry} footer={<>
-      <ModelPickerFooter effortButtonRef={effortButtonRef} effortLabel={effortValueLabel} effortShortcut={(!persistent && !props.persistent) || standardEffort ? thinkingModeShortcutLabel(shortcutOs) : ""} canChangeEffort={canChangeEffort} onOpenEffort={() => setEffort(true)}
+      <ModelPickerFooter effortButtonRef={effortButtonRef} effortLabel={effortValueLabel} effortShortcut={(!available.length && !props.persistent) || standardEffort ? thinkingModeShortcutLabel(shortcutOs) : ""} canChangeEffort={canChangeEffort} onOpenEffort={() => setEffort(true)}
         fast={!props.persistent && selected && onBehaviorChange && !autoSelected && controls.hasFast ? { on: controls.fast, shortcut: fastModeShortcutLabel(shortcutOs), disabled: controls.toggleValue === undefined,
           onToggle: () => { if (controls.toggleValue !== undefined) onBehaviorChange(controls.toggleValue); } } : undefined}
         onConnectProvider={props.onConnectProvider} />

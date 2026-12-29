@@ -1,32 +1,77 @@
-import { extensionAudienceChange, extensionChange, extensionSourceCatalog, extensionStatus, type ExtensionRelease, type ExtensionSourcePin, type ExtensionStatus } from "#extension-schema"
+import { extensionDigest, modelBehaviorCatalog, verifyExtensionRelease, extensionAudienceChange, extensionChange, extensionSourceCatalog, extensionStatus, type ExtensionRelease, type ExtensionSourcePin, type ExtensionStatus } from "#extension-schema"
 import { api, ApiError } from "../api.ts"
 import type { Session } from "../config.ts"
 import { noArgs, oneArg, openSession, withRecentSignIn, type Context } from "../context.ts"
 import { audienceEdit, audienceLabel, audiencePreview, editAudience, memberDirectory, sameAudience } from "../extension-audience.ts"
-import { clientTypes, loadExtension, saveExtension } from "../extension-source.ts"
+import { clientTypes, loadExtension, modelBehaviorTypes, saveExtension } from "../extension-source.ts"
 import { CliError } from "../io.ts"
 import { field } from "../json.ts"
+import { parseModelProviders } from "../den.ts"
 import { emit, table } from "../output.ts"
 
 const path = "/v1/org/extensions"
 type ChangeContext = Context & { flags: { devApproval?: string; none?: boolean } }
 
+async function bindModelRoute(context: Context, release: ExtensionRelease) {
+  const { provider, out } = context.flags
+  if (!release.variants || release.modelRoute || !provider || !out) {
+    throw new CliError("usage", "Use --provider with an unbound Persistent release, --org and a new --out file.")
+  }
+  const session = await organizationSession(context)
+  const inventory = parseModelProviders(await api(context.io, session, "GET", "/v1/inference-providers?scope=manageable"))
+  const matches = new Map<string, NonNullable<ExtensionRelease["modelRoute"]>>()
+  for (const entry of inventory) {
+    if (entry.providerId !== "openai" || entry.status !== "active") continue
+    for (const grant of entry.grants) {
+      if (![entry.id, entry.providerId, grant.id].includes(provider)) continue
+      const group = entry.groups.find(item => item.id === grant.modelGroupId)
+      const credentials = entry.credentialSets.find(item => item.id === grant.credentialSetId)
+      if (!group || group.profile || group.status !== "active" || !group.modelIds.includes("gpt-6.3-astra")
+        || credentials?.status !== "active" || !credentials.configured || credentials.credentialMode !== "org") continue
+      matches.set([entry.id, group.id, credentials.id].join(":"), {
+        gatewayProviderId: entry.id, modelGroupId: group.id, credentialSetId: credentials.id,
+        modelId: "gpt-6.3-astra", endpoint: "https://api.openai.com/v1/responses",
+      })
+    }
+  }
+  if (matches.size !== 1) throw new CliError("model_route", matches.size
+    ? "Multiple routes match. Choose one grant ID from openwork models list and pass it to --provider."
+    : "No matching active Astra route. Check openwork models list and the organization’s OpenAI credentials.")
+  return verifyExtensionRelease({ ...release, modelRoute: [...matches.values()][0] })
+}
+
+function behaviorDetails(release: ExtensionRelease) {
+  return [
+    ...(release.behaviorPermissions ? ["Behavior permissions  " + release.behaviorPermissions.join(", ")] : []),
+    ...(release.behaviors ?? []).map(plan => "Reviewed behavior  " + JSON.stringify(plan)),
+    ...(release.modelRoute ? ["Organization-funded route  " + JSON.stringify(release.modelRoute),
+      "Confirm your OpenAI account supports persistent reasoning. One turn may run for 24 hours and accrue model and tool charges."] : []),
+  ]
+}
+
 async function inspect(context: Context, mode: "build" | "review") {
   const { io, flags, json } = context
   if (mode === "build" && !flags.out) throw new CliError("usage", "Specify a new release file with --out.")
-  const { release, backend, digest } = await loadExtension(oneArg(context, "source"), mode)
+  if (flags.provider && !flags.org) throw new CliError("usage", "Use --org with --provider to bind an organization-owned connection.")
+  const loaded = await loadExtension(oneArg(context, "source"), mode)
+  const { backend } = loaded
+  const release = flags.provider ? await bindModelRoute(context, loaded.release) : loaded.release
+  const digest = await extensionDigest(release)
   const { id, name, version, permissions, requiredPermissions, client } = release
   const output = flags.dryRun ? undefined : flags.out
   if (output) saveExtension(output, JSON.stringify(release))
   const review = output
-    ? release.variants ? "Inspect the model, deadline and behavior in the saved release before approving."
+    ? release.variants || release.behaviors ? "Inspect the model, deadline and behavior in the saved release before approving."
       : "Inspect the entire saved release, including client.code and backend.descriptor, before approving."
     : "Use --out <new-file> to inspect the full release before approval."
   const trust = release.variants
-    ? "Persistent can spend up to 24 hours on one turn. Standard model and tool charges apply. Requires operator and account approval."
+    ? "Persistent can spend up to 24 hours on one turn. Standard model and tool charges apply." +
+      (release.modelRoute ? " Approval binds the exact organization-funded route." : " Requires an approved route. Use --provider openai with --org and --out for your own key.")
+    : release.behaviors ? "Changes outgoing model requests for selected turns. Review the exact modifications."
     : client ? "Native client code runs with full page privileges in signed-in sessions." : "Backend only."
   const report = {
     id, name, version, permissions, requiredPermissions, digest, output, review, trust, variants: release.variants,
+    behaviors: release.behaviors, behaviorPermissions: release.behaviorPermissions, modelRoute: release.modelRoute,
     client: client && { abi: client.abi, sha256: client.sha256, bytes: Buffer.byteLength(client.code) },
     backend: backend && { binding: release.backend?.binding, digest: backend.digest, actions: backend.actions, tools: backend.tools },
   }
@@ -35,6 +80,7 @@ async function inspect(context: Context, mode: "build" | "review") {
     "Member permissions required  " + (requiredPermissions.join(", ") || "none"),
     "Backend permissions  " + (permissions.join(", ") || "none"),
     ...(release.variants ?? []).map(v => "Model behavior  " + v.behavior + " · " + v.model + " · " + v.deadline),
+    ...behaviorDetails(release),
     ...(client ? ["Client SHA-256  " + client.sha256] : []),
     ...(backend ? ["Binding  " + release.backend?.binding, "Descriptor digest  " + backend.digest,
       "Actions  " + backend.actions.join(", "), "Declared tools  " + (backend.tools.join(", ") || "none")] : []),
@@ -44,6 +90,14 @@ async function inspect(context: Context, mode: "build" | "review") {
 
 export const build = (context: Context) => inspect(context, "build")
 export const review = (context: Context) => inspect(context, "review")
+
+export async function sdk(context: Context) {
+  noArgs(context)
+  const { out, dryRun } = context.flags
+  if (!out?.endsWith(".d.ts")) throw new CliError("usage", "Use --out <new-file.d.ts> to generate model behavior declarations.")
+  if (!dryRun) saveExtension(out, modelBehaviorTypes())
+  emit(context.io, context.json, { output: out, dryRun }, (dryRun ? "Would generate" : "Generated") + " @openwork/sdk model behavior declarations.")
+}
 
 export async function client(context: Context) {
   const { io, flags, json } = context
@@ -113,7 +167,23 @@ export async function why(context: Context) {
   const result = extensionStatus.safeParse(reply)
   if (!result.success || result.data.id !== id) throw new CliError("unexpected_response", "The API did not verify this extension's status.")
   const status = result.data
-  const hint = accessHint(status)
+  let hint = accessHint(status)
+  if (status.status === "available" && status.client === false && status.backend === false) {
+    const catalog = modelBehaviorCatalog.safeParse(await api(context.io, session, "GET", path + "/behaviors"))
+    if (!catalog.success || catalog.data.organizationId !== session.orgId) {
+      throw new CliError("unverifiable", "The server could not verify model access in this organization.")
+    }
+    const selected = [catalog.data.persistent, ...(catalog.data.behaviors ?? [])].filter(
+      choice => choice?.pin.startsWith(id + ":"))
+    const count = new Set(selected.flatMap(choice => choice?.gateways.map(route => route.providerID + ":" + route.modelID) ?? [])).size
+    if (!selected.length) {
+      hint = "Assigned, but no matching behavior is available. Check conflicting releases, model grants and the approved credential or endpoint."
+    } else if (count === 0) {
+      hint = "Assigned, but no matching Gateway route is available. Check model access or the direct Desktop provider policy."
+    } else {
+      hint = count + " eligible Gateway " + (count === 1 ? "route" : "routes") + ". Refresh Web or restart Desktop and open Effort on a supported model."
+    }
+  }
   emit(context.io, context.json, { organizationId: session.orgId, ...status, hint },
     [id, status.version, status.status].filter(Boolean).join("  ") + "\n" + hint)
 }
@@ -122,6 +192,9 @@ async function put(context: Context, session: Session, target: string, body: unk
   try {
     return await withRecentSignIn(context, session, current => api(context.io, current, "PUT", target, body))
   } catch (error) {
+    if (error instanceof ApiError && error.code === "invalid_model_route") {
+      throw new CliError("invalid_model_route", "Check the active model grant, official Responses endpoint and organization-funded credential. Review the connection again with --provider.")
+    }
     if (error instanceof ApiError && error.status === 409) {
       throw new CliError("conflict", "The release or audience may have changed. Review the latest selection with --dry-run before retrying.")
     }
@@ -229,6 +302,7 @@ async function change(context: ChangeContext, mode: "install" | "remove") {
   const access = privileges(target)
   const summary = {
     organizationId, id, expectedRevision, expectedAudienceRevision, approvedDigest, mode, revision, dryRun: flags.dryRun, unchanged,
+    modelRoute: release?.modelRoute, behaviors: release?.behaviors, behaviorPermissions: release?.behaviorPermissions,
     previousVersion: current?.version, previousDigest: current?.digest, version: target.version, ...preview.details, ...access.details,
   }
   const title = unchanged ? "Already installed" : flags.dryRun ? "Would " + mode : release ? "Installed" : "Removed"
@@ -236,6 +310,7 @@ async function change(context: ChangeContext, mode: "install" | "remove") {
     title + " " + target.name + " (" + id + " " + target.version + ") in " + organizationId,
     ...(current ? ["Previous release  " + current.version + "  revision " + expectedRevision + "  " + current.digest] : []),
     ...(expectedAudienceRevision ? ["Audience revision  " + expectedAudienceRevision] : []),
+    ...(release ? behaviorDetails(release) : []),
     "Approved digest  " + approvedDigest, ...(revision ? ["Release revision  " + revision] : []),
     (release ? "Audience  " : "Revoked audience  ") + preview.lines, ...access.lines, activation,
   ].join("\n"))

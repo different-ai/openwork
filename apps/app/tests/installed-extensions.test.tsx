@@ -14,7 +14,7 @@ if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" });
 const { createRoot } = await import("react-dom/client");
 const { writeDenSettings } = await import("../src/app/lib/den");
 const { DenAuthContext, publishVerifiedDenIdentity } = await import("../src/react-app/kernel/den-auth-context");
-const { InstalledBehavior } = await import("../src/react-app/kernel/modules/installed-behavior");
+const { InstalledBehavior, InstalledBehaviors } = await import("../src/react-app/kernel/modules/installed-behavior");
 const { ModuleProvider } = await import("../src/react-app/kernel/modules/runtime");
 const { useSourceUI, useSourceProblem } = await import("../src/react-app/kernel/modules/composition");
 const { CompositionProvider } = await import("../src/react-app/shell/control/composition-provider");
@@ -61,6 +61,7 @@ let root: Root;
 let host: HTMLDivElement;
 let ui: ReturnType<typeof useSourceUI>;
 let effort: React.ContextType<typeof InstalledBehavior>;
+let choices: React.ContextType<typeof InstalledBehaviors>;
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -85,6 +86,7 @@ afterAll(async () => {
 function Native() {
   ui = useSourceUI();
   effort = useContext(InstalledBehavior);
+  choices = useContext(InstalledBehaviors);
   const message = useSourceProblem();
   const page = ui?.resolved.pages[0];
   const Page = page?.item.render;
@@ -659,4 +661,48 @@ test("withdrawing one model behavior preserves the independent React extension a
   await settle();
   expect(state.calls).toBe(1);
   expect(host.textContent).toBe("Welcome!");
+});
+
+test("independent behavior releases stay scoped to the reviewed pins and active member", async () => {
+  const state = server();
+  state.catalog = [];
+  const add = async (id: string, revision: number, behaviors: ExtensionRelease["behaviors"]) => {
+    const release: ExtensionRelease = {
+      format: 1, id, name: id, version: "1.0.0", permissions: [], requiredPermissions: [],
+      ...(behaviors ? { behaviors, behaviorPermissions: ["models.request.modify"] as const }
+        : { variants: [{ id: "persistent", behavior: "openai.responses.persistent", model: "gpt-6.3-astra", deadline: "24h" }] }),
+    };
+    const digest = await extensionDigest(release);
+    const target = { id, name: id, revision, digest, version: release.version, client: false, actions: [] };
+    state.snapshots.set([path, id, revision, digest].join("/"), { ...actor, pin: target, release });
+    state.catalog.push(target);
+  };
+  const economy = { id: "economy", label: "Economical", protocol: "openai.responses", maxOutputTokens: 1000 } as const;
+  await add("cost", 1, [economy, { ...economy, id: "quick", label: "Quick", effort: "low" }]);
+  await add("review", 1, [{ id: "audit", label: "Audit", protocol: "openai.responses", appendInstructions: "Review totals" }]);
+  await add("research", 1, undefined);
+  await show();
+  const [first, second, third] = choices;
+  expect(choices.map(item => item.label)).toEqual(["Economical", "Quick", "Audit"]);
+  expect(effort?.current()).toBe(true);
+  expect(choices.every(item => item.current())).toBe(true);
+  expect(first.pin).toBe(second.pin);
+  expect(first.variant).not.toBe(second.variant);
+  const hash = await sha256([actor.organizationId, actor.memberId, first.pin, "economy"].join(":"));
+  expect(first.variant).toBe("ow_behavior_" + hash.slice(0, 24));
+  expect(third).not.toHaveProperty("appendInstructions");
+  state.catalog = state.catalog.filter(item => item.id !== "cost");
+  await add("cost", 2, [economy]);
+  await refresh("installed-extensions");
+  expect(first.current()).toBe(false);
+  expect(second.current()).toBe(false);
+  expect(third.current()).toBe(true);
+  expect(choices.map(item => item.label)).toEqual(["Audit"]);
+  expect(effort?.current()).toBe(true);
+  expect(state.imports).toBe(3);
+  state.granted = false;
+  await refresh("module-member-access");
+  expect(third.current()).toBe(false);
+  expect(choices).toEqual([]);
+  expect(effort).toBeUndefined();
 });

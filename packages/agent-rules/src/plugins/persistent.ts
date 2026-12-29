@@ -95,7 +95,7 @@ export async function registerPersistent(ctx: PersistentContext, options: Persis
     registrations.push(await ctx.session.hook("context", event => {
       const { sessionID, model, messages } = event;
       const current = active.get(sessionID);
-      if (!marked(model)) rest?.hide(event);
+      if (!marked(model) || model.variant?.startsWith("ow_behavior_")) rest?.hide(event);
       if (!current && !marked(model)) return;
       if (events.signal.aborted) throw denied();
       const route = findRoute(options, model);
@@ -106,7 +106,7 @@ export async function registerPersistent(ctx: PersistentContext, options: Persis
         if (!marked(model)) return;
       } else if (current) {
         if (sameRoute(current.route, route) && current.messageID === messageID &&
-            current.turn.status().state === "waiting") return;
+            (current.route.plan || current.turn.status().state === "waiting")) return;
         current.stop();
         throw denied();
       }
@@ -152,7 +152,7 @@ export async function registerPersistent(ctx: PersistentContext, options: Persis
         void event.response.body?.cancel().catch(() => {});
         throw denied();
       }
-      event.response = await current.turn.observe(event.response, event.request.signal);
+      if (!current.route.plan) event.response = await current.turn.observe(event.response, event.request.signal);
     }));
     registrations.push(await ctx.session.hook("retry", event => {
       if (marked(event.model)) event.decision = { retry: false };

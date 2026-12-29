@@ -1,10 +1,10 @@
 const aliasPattern = /^gwm_[0-7][0-9a-hjkmnp-tv-z]{25}(?:_[0-7][0-9a-hjkmnp-tv-z]{25}){2}$/
 const providerID = "openwork-responses"
 const pinHeader = "x-openwork-persistent"
-const reserved = id => typeof id === "string" && id.startsWith("ow_persist_")
+const reserved = id => typeof id === "string" && /^ow_(?:persist|behavior)_/.test(id)
 
 export function persistentVariant(value) {
-  return typeof value === "string" && /^ow_persist_[a-f0-9]{24}$/.test(value)
+  return typeof value === "string" && /^ow_(?:persist|behavior)_[a-f0-9]{24}$/.test(value)
 }
 
 export function persistentPin(value) {
@@ -20,14 +20,24 @@ function eligible(model) {
 
 export function persistentGrant(model) {
   const { pin, variant } = model.persistent ?? {}
-  if (model.provider !== "openai" || !eligible(model) || !persistentPin(pin) || !persistentVariant(variant) ||
+  if (model.provider !== "openai" || !eligible(model) || !persistentPin(pin) || !persistentVariant(variant) || !variant.startsWith("ow_persist_") ||
       model.variants?.some(choice => reserved(choice.id))) return
-  return { pin, variant }
+  return { pin, variant, ...(model.persistent.scheduled && { scheduled: model.persistent.scheduled }) }
+}
+
+export function behaviorGrants(model) {
+  if (model.provider !== "openai" || !eligible(model) || !Array.isArray(model.behaviors) ||
+      model.behaviors.length > 32 || model.variants?.some(choice => reserved(choice.id))) return []
+  return model.behaviors.filter(item => item && persistentPin(item.pin) &&
+    typeof item.variant === "string" && /^ow_behavior_[a-f0-9]{24}$/.test(item.variant) &&
+    item.plan?.protocol === "openai.responses" && !item.plan.persistent &&
+    item.behaviorId === item.plan.id && item.label === item.plan.label &&
+    model.behaviors.filter(other => other?.variant === item.variant).length === 1)
 }
 
 function sameRoute(a, b) {
   return a.modelID === b.modelID && a.providerID === b.providerID && a.endpoint === b.endpoint &&
-    a.gateway === b.gateway && a.variant === b.variant && a.pin === b.pin
+    a.gateway === b.gateway && a.variant === b.variant && a.pin === b.pin && JSON.stringify(a.plan ?? a.scheduled) === JSON.stringify(b.plan ?? b.scheduled)
 }
 
 export function supportedVariant(model, route) {
@@ -38,10 +48,14 @@ export function supportedVariant(model, route) {
 
 export function publicVariants(model, routes) {
   if (!Array.isArray(model.variants)) return
-  const grant = routes?.find(route => supportedVariant(model, route))
+  const grants = routes?.filter(route => supportedVariant(model, route))
   model.variants = model.variants.flatMap(choice => {
     if (!reserved(choice.id)) return [choice]
-    return choice.id === grant?.variant ? [{ id: choice.id, settings: { openworkPersistent: grant.pin } }] : []
+    const grant = grants?.find(entry => entry.variant === choice.id)
+    if (!grant) return []
+    if (!grant.plan) return [{ id: choice.id, settings: { openworkPersistent: grant.pin } }]
+    const { pin, variant, behaviorId, label, description } = grant
+    return [{ id: choice.id, settings: { openworkBehavior: { pin, variant, behaviorId, label, description } } }]
   })
 }
 
@@ -70,8 +84,9 @@ export function createPersistentPolicy(catalog, endpoint, loadCatalog) {
   function resolve(live) {
     return live?.models.flatMap(model => {
       const grant = persistentGrant(model)
-      if (!grant || providers.get(model.id) !== model.gatewayProviderId) return []
-      return [{ ...grant, providerID, modelID: model.id, endpoint, gateway: true }]
+      if (!providers.has(model.id) || providers.get(model.id) !== model.gatewayProviderId) return []
+      return [...(grant ? [grant] : []), ...behaviorGrants(model)]
+        .map(choice => ({ ...choice, providerID, modelID: model.id, endpoint, gateway: true }))
     }) ?? []
   }
 

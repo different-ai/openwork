@@ -1,0 +1,10 @@
+{
+  "id": "astra-persistent",
+  "name": "Persistent reasoning",
+  "version": "2.0.0",
+  "server": "server.ts",
+  "permissions": [
+    "models.request.modify",
+    "sessions.schedule"
+  ]
+}

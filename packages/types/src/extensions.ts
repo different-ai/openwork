@@ -1,4 +1,6 @@
 import { z } from "zod"
+import { behaviorLabelKey, modelBehaviorPlan } from "@openwork/types/model-behavior"
+export * from "@openwork/types/model-behavior"
 import { permissionKeySchema } from "@openwork/types/den/permissions"
 
 export const MAX_EXTENSION_BYTES = 1_048_576
@@ -43,6 +45,19 @@ export const extensionVariant = z.strictObject({
 })
 export type ModelVariant = z.infer<typeof extensionVariant>
 
+// Customer-funded routes are reviewed together with the immutable release.
+// Provider, group and credential ownership are checked again by Den and Gateway.
+export const modelRoute = z.strictObject({
+  gatewayProviderId: z.string().regex(/^ipr_[0-7][0-9a-hjkmnp-tv-z]{25}$/),
+  modelGroupId: z.string().regex(/^gmg_[0-7][0-9a-hjkmnp-tv-z]{25}$/),
+  credentialSetId: z.string().regex(/^gcs_[0-7][0-9a-hjkmnp-tv-z]{25}$/),
+  modelId: z.literal("gpt-6.3-astra"),
+  endpoint: z.literal("https://api.openai.com/v1/responses"),
+})
+const behaviorPermissions = z.array(z.enum(["models.request.modify", "sessions.schedule"])).min(1).max(2).refine(distinct)
+const plans = z.array(modelBehaviorPlan).min(1).max(8).refine(items => distinct(items.map(item => item.id))
+  && distinct(items.map(item => behaviorLabelKey(item.label))))
+
 export const extensionManifest = z.strictObject({
   format: z.literal(1),
   id: slug,
@@ -51,6 +66,9 @@ export const extensionManifest = z.strictObject({
   permissions: z.array(bindingPermission).max(6).refine(distinct),
   requiredPermissions: z.array(permissionKeySchema).max(64).refine(distinct),
   variants: z.array(extensionVariant).length(1).optional(),
+  behaviors: plans.optional(),
+  behaviorPermissions: behaviorPermissions.optional(),
+  modelRoute: modelRoute.optional(),
   backend: z.strictObject({
     binding: slug,
     descriptor: jsonObject,
@@ -63,9 +81,17 @@ export const extensionRelease = extensionManifest.extend({
     sha256: digest,
     code: z.string().min(1).max(MAX_EXTENSION_CODE_BYTES).regex(/^[^\ud800-\udfff]+$/u),
   }).optional(),
-}).refine(value => value.variants
-  ? !value.client && !value.backend && !value.permissions.length && !value.requiredPermissions.length
-  : Boolean(value.client || value.backend), "Include a client or backend, or install a standalone model variant.")
+}).refine(value => {
+  if (value.modelRoute && !value.variants) return false
+  if (!value.behaviors && value.behaviorPermissions) return false
+  if (!value.variants && !value.behaviors) return Boolean(value.client || value.backend)
+  if (value.client || value.backend || value.permissions.length || value.requiredPermissions.length) return false
+  if (!value.behaviors) return true // Prior reviewed releases.
+  const scheduled = value.behaviors.some(item => item.persistent)
+  return scheduled === !!value.variants && (!scheduled || value.behaviors.length === 1)
+    && !!value.behaviorPermissions?.includes("models.request.modify")
+    && scheduled === value.behaviorPermissions.includes("sessions.schedule")
+}, "Use a standalone behavior with the exact request and scheduling permissions, or include a client or backend.")
   .refine(value => value.backend ? value.backend.descriptor.id === value.id : value.permissions.length === 0,
     "Check the service identity and requested permissions.")
 
@@ -82,7 +108,18 @@ export const extensionCatalog = z.strictObject({
 
 export const modelBehaviorCatalog = z.strictObject({
   ...member,
+  behaviors: z.array(z.strictObject({
+    pin: z.string().regex(/^[a-z][a-z0-9-]{0,63}:[1-9][0-9]{0,9}:[a-f0-9]{64}$/),
+    variant: z.string().regex(/^ow_behavior_[a-f0-9]{24}$/),
+    plan: modelBehaviorPlan.refine(plan => !plan.persistent),
+    gateways: z.array(z.strictObject({
+      providerID: z.string().regex(/^ipr_[0-9a-z]{26}$/),
+      modelID: z.string().max(240).regex(/^gwm_[a-zA-Z0-9_-]+$/),
+    })).max(512),
+  })).max(32).optional(),
   persistent: z.strictObject({
+    gatewayOnly: z.literal(true).optional(),
+    scheduled: modelBehaviorPlan.refine(plan => !!plan.persistent).optional(),
     pin: z.string().regex(/^[a-z][a-z0-9-]{0,63}:[1-9][0-9]{0,9}:[a-f0-9]{64}$/),
     variant: z.string().regex(/^ow_persist_[a-f0-9]{24}$/),
     gateways: z.array(z.strictObject({

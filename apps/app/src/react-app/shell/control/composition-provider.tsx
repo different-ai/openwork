@@ -8,7 +8,7 @@ import { readDenSettings } from "@/app/lib/den";
 import { getVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context";
 import { glyph, SourceButton, SourceContext, SourceProblem, type SourceUI } from "@/react-app/kernel/modules/composition";
 import { loadReviewedClient } from "@/react-app/kernel/modules/activation";
-import { InstalledBehavior } from "@/react-app/kernel/modules/installed-behavior";
+import { InstalledBehavior, InstalledBehaviors } from "@/react-app/kernel/modules/installed-behavior";
 import { useInstalledExtensions } from "@/react-app/kernel/modules/use-installed-extensions";
 import { compositionStore, recordingStore } from "@/react-app/kernel/modules/composition-store";
 import { CompositionReview, type Draft } from "@/react-app/kernel/modules/composition-review";
@@ -65,7 +65,7 @@ export function CompositionProvider({ scope, workspace: selectedWorkspace, revie
   const organizationSession = !selectedWorkspace && !!registry.extensions && !staticDigest && scope !== "local" && location.pathname === "/session";
   const eligible = (!!selectedWorkspace || organizationSession) && !!scope && granted() && !nativeOnly;
   const session = useMemo(() => eligible ? crypto.randomUUID() : null, [eligible, granted, scope]);
-  const { ui: extensions, persistent } = useInstalledExtensions(staticDigest ? undefined : registry.extensions, session, granted);
+  const { ui: extensions, persistent, behaviors } = useInstalledExtensions(staticDigest ? undefined : registry.extensions, session, granted);
   const workspace = selectedWorkspace || (organizationSession && extensions ? "" : null);
   const backToChat = workspace ? workspaceSessionRoute(workspace) : "/session";
   const digest = extensions?.release.digest ?? staticDigest;
@@ -298,7 +298,9 @@ export function CompositionProvider({ scope, workspace: selectedWorkspace, revie
     {withdrawn && <Navigate to={backToChat} replace />}
     <SourceProblem.Provider value={enabled && (imported.isError || selected.isError) ? "The reviewed apps failed to load. Reload OpenWork or ask your administrator to check this release." : null}>
       <InstalledBehavior.Provider value={persistent}>
-        <PublicParts environment={environment} plan={resolved?.parts} recording={recording}>{children}</PublicParts>
+        <InstalledBehaviors.Provider value={behaviors}>
+          <PublicParts environment={environment} plan={resolved?.parts} recording={recording}>{children}</PublicParts>
+        </InstalledBehaviors.Provider>
       </InstalledBehavior.Provider>
     </SourceProblem.Provider>
     {draft && ui && !locked && !applying && <CompositionReview provider={provider ?? null} app={ui.app} current={ui.resolved} draft={draft} installed={installed}

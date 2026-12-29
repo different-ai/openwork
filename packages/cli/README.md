@@ -813,6 +813,17 @@ Use `--members` to replace a selection and `--none` to withdraw access without r
 
 Members can run `extensions why` to check their own access. Restart Desktop or refresh Web to load a newly assigned release. To update or roll back, review the chosen release and repeat `extensions install` with its approved digest, omitting the audience flags. Assignments stay in place. Installing the same digest leaves the release revision intact. To uninstall, run `openwork extensions remove field-notes --org "$ORG" --approve "$INSTALLED_DIGEST"`. You can preview these changes with `--dry-run` and get structured output with `--json`.
 
+### Author a model behavior
+
+The alpha CLI can [build typed model behaviors](../docs/extensions/model-behaviors.mdx) outside the OpenWork repository. Generate type declarations in your extension directory with `openwork extensions sdk --out openwork.d.ts`. Build and inspect a portable release before choosing an audience.
+
+```sh
+openwork extensions build . --out release.json
+openwork extensions review release.json --json
+```
+
+For [Persistent reasoning](../docs/extensions/persistent.mdx) with the organization's own OpenAI key, use `openwork extensions review release.json --org "$ORG" --provider openai --out approved.json`. Review the 24-hour cost warning and the exact account connection. Install the approved file using its new digest. An administrator can specify a grant ID in place of `openai` if multiple grants match. No key belongs in the release. This flow requires matching alpha builds and current access.
+
 ### Develop locally
 
 From a workspace checkout, run `node packages/cli/bin/openwork.mjs dev ./my-app --account current --once` for an offline review of a typed deployment. Omit `--once` to approve the digest and start the local app. Extension inference and the native chat picker use the current CLI member's granted Gateway models. Real requests can incur charges. Use `--grant-tools notes.search,notes.get` to give native chat read-only access through specifically approved `@tool` exports. The default grants none. Read the [account preview guide](../../docs/features/openwork-modules/DEV.md) for storage, model selection, permissions, optional dictation and reload behavior.
