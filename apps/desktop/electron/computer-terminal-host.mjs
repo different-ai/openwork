@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { CLOUD_CHAT_SOURCE_ID, computerSourceListResponseSchema } from "@openwork/types/den/computers";
 import { normalizeRunnerBaseUrl, runnerTokenAudience } from "./automation-runner.mjs";
+import { nativeText } from "./native-language.mjs";
 
 /** @typedef {typeof import("../../../packages/cli/src/terminal/host.mjs").runTerminalHost} RunTerminalHost */
 /** @typedef {import("../../../packages/cli/src/terminal/host.mjs").TerminalHostRequest} HostRequest */
@@ -280,9 +281,9 @@ export function registerComputerTerminalIpc({ ipcMain, dialog, host, getWindow, 
       if (!stillTrusted() || !window.isFocused()) return false;
       const { response } = await dialog.showMessageBox(window, {
         type: "warning",
-        message: "Share this computer’s terminal?",
-        detail: `Someone signed in to your OpenWork account who has the access code can run commands and access files as you, outside the sandbox. The connection goes through ${origin}. You can stop sharing in Settings > Devices.`,
-        buttons: ["Cancel", "Share Terminal"],
+        message: nativeText("Share this computer’s terminal?"),
+        detail: nativeText("Someone signed in to your OpenWork account who has the access code can run commands and access files as you, outside the sandbox. The connection goes through {origin}. You can stop sharing in Settings > Devices.", { origin }),
+        buttons: [nativeText("Cancel"), nativeText("Share Terminal")],
         defaultId: 0,
         cancelId: 0,
         noLink: true,
@@ -292,9 +293,9 @@ export function registerComputerTerminalIpc({ ipcMain, dialog, host, getWindow, 
       if (!source) return true;
       const chat = await dialog.showMessageBox(window, {
         type: "warning",
-        message: `Let chats on ${source.label} run commands here?`,
-        detail: "Commands approved on that computer can access or change files and use the network as you, outside the sandbox. Stop sharing in Settings > Devices to revoke chat access.",
-        buttons: ["Cancel", "Allow Chat Commands"],
+        message: nativeText("Let chats on {computer} run commands here?", { computer: source.label }),
+        detail: nativeText("Commands approved on that computer can access or change files and use the network as you, outside the sandbox. Stop sharing in Settings > Devices to revoke chat access."),
+        buttons: [nativeText("Cancel"), nativeText("Allow Chat Commands")],
         defaultId: 0,
         cancelId: 0,
         noLink: true,

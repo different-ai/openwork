@@ -13,6 +13,7 @@ import {
   useOpenArtifactId,
 } from "./adapter";
 import { artifactColor, artifactKind, artifactLabel, artifactTitle, documentExcerpt, documentTitle, staticAppHtml, visualOfficeKind, type ArtifactItem, type ArtifactKind } from "./artifact";
+import { uiText } from "./ui-text";
 
 const ICONS: Record<ArtifactKind, LucideIcon> = {
   html: Globe,
@@ -106,7 +107,7 @@ function MarkdownCard({ file, isOpen, workbotCompat, onOpen }: { file: ArtifactI
       data-open={isOpen || undefined}
       {...(workbotCompat ? { "data-workbot-artifact-card": file.id } : {})}
       onClick={onOpen}
-      aria-label={`Open ${title}`}
+      aria-label={uiText("Open {title}", { title })}
       aria-describedby={excerpt ? excerptId : undefined}
       className={`flex w-full min-w-0 cursor-pointer items-start gap-3 rounded-xl bg-[var(--oa-surface)] p-3 text-left text-sm transition-shadow duration-150 ease-out motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--oa-ink)] ${isOpen ? "shadow-[0_0_0_2px_var(--oa-open-ring)]" : "shadow-[var(--oa-card-shadow)] hover:shadow-[var(--oa-card-shadow-hover)]"}`}
     >
@@ -115,7 +116,7 @@ function MarkdownCard({ file, isOpen, workbotCompat, onOpen }: { file: ArtifactI
         <span className="truncate font-semibold text-[var(--oa-text)]">{title}</span>
         {excerpt && <span id={excerptId} className="line-clamp-2 break-words text-[var(--oa-muted)]">{excerpt}</span>}
       </span>
-      <span aria-hidden className="shrink-0 self-center font-medium text-[var(--oa-ink)]">Open</span>
+      <span aria-hidden className="shrink-0 self-center font-medium text-[var(--oa-ink)]">{uiText("Open")}</span>
     </button>
   );
 }

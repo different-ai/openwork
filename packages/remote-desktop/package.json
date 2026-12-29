@@ -10,6 +10,10 @@
       "types": "./src/index.ts",
       "default": "./src/index.ts"
     },
+    "./ui-text": {
+      "types": "./src/ui-text.ts",
+      "default": "./src/ui-text.ts"
+    },
     "./styles.css": "./src/styles.css"
   },
   "sideEffects": [

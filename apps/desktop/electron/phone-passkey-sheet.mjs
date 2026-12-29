@@ -7,6 +7,7 @@
 // request. Window addresses are recorded in error reports, so the code must
 // never be part of one.
 import { renderSVG } from "uqr";
+import { nativeLanguage, nativeText } from "./native-language.mjs";
 
 const SCHEME = "openwork-passkey";
 const CANCEL_URL = `${SCHEME}:cancel`;
@@ -50,12 +51,12 @@ function shortOrigin(origin) {
 /** What the sheet says for each state: one state line, with a fix when one exists. */
 export function phonePasskeyStateLine(state) {
   switch (state) {
-    case "phone-connected": return { text: "Phone connected", hint: "Keep your phone near this computer" };
+    case "phone-connected": return { text: nativeText("Phone connected"), hint: nativeText("Keep your phone near this computer") };
     case "advert-received":
-    case "ready": return { text: "Continue on your phone", hint: null };
-    case "bluetooth-off": return { text: "Bluetooth is off", hint: "Turn on Bluetooth on this computer to use your phone" };
-    case "bluetooth-permission-denied": return { text: "OpenWork can't use Bluetooth", hint: "Allow it in System Settings, Privacy & Security, Bluetooth" };
-    default: return { text: "Scan with your phone's camera", hint: null };
+    case "ready": return { text: nativeText("Continue on your phone"), hint: null };
+    case "bluetooth-off": return { text: nativeText("Bluetooth is off"), hint: nativeText("Turn on Bluetooth on this computer to use your phone") };
+    case "bluetooth-permission-denied": return { text: nativeText("OpenWork can't use Bluetooth"), hint: nativeText("Allow it in System Settings, Privacy & Security, Bluetooth") };
+    default: return { text: nativeText("Scan with your phone's camera"), hint: null };
   }
 }
 
@@ -66,25 +67,29 @@ export function phonePasskeyStateLine(state) {
 export function renderPhonePasskeySheetHtml(view, { focusCancel = false } = {}) {
   const saving = view.requestType === "create";
   const title = saving
-    ? `Save a passkey for ${shortHost(view.relyingPartyId)} on your phone`
-    : `Sign in to ${shortHost(view.relyingPartyId)} with your phone`;
+    ? nativeText("Save a passkey for {site} on your phone", { site: shortHost(view.relyingPartyId) })
+    : nativeText("Sign in to {site} with your phone", { site: shortHost(view.relyingPartyId) });
   // Say who asked whenever it is not exactly the site named in the title, and
   // which page it is inside when another site embeds it.
   const origins = [
-    view.origin !== `https://${view.relyingPartyId}` ? `Requested by ${shortOrigin(view.origin)}` : null,
-    view.topOrigin ? `Inside a page from ${shortOrigin(view.topOrigin)}` : null,
+    view.origin !== `https://${view.relyingPartyId}` ? nativeText("Requested by {site}", { site: shortOrigin(view.origin) }) : null,
+    view.topOrigin ? nativeText("Inside a page from {site}", { site: shortOrigin(view.topOrigin) }) : null,
   ].filter((line) => line !== null);
+  const codeLabel = saving
+    ? nativeText("QR code for saving a passkey on your phone")
+    : nativeText("QR code for signing in with your phone");
+  const cancel = escapeHtml(nativeText("Cancel"));
   const line = phonePasskeyStateLine(view.state);
   const dim = ["advert-received", "ready", "bluetooth-off", "bluetooth-permission-denied"].includes(view.state);
   const qr = renderSVG(view.qrCode, { ecc: "L", border: 4, pixelSize: 4, whiteColor: "#fcfcfd", blackColor: "#1c2024" });
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8">
+  return `<!doctype html><html lang="${nativeLanguage()}"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
-<title>Use your phone</title><style>${SHEET_CSS}</style></head>
+<title>${escapeHtml(nativeText("Use your phone"))}</title><style>${SHEET_CSS}</style></head>
 <body>
 <header><h1>${escapeHtml(title)}</h1>${origins.map((origin) => `<p class="origin">${escapeHtml(origin)}</p>`).join("")}</header>
-<div class="code${dim ? " dim" : ""}" role="img" aria-label="QR code for ${saving ? "saving a passkey on" : "signing in with"} your phone">${qr}</div>
+<div class="code${dim ? " dim" : ""}" role="img" aria-label="${escapeHtml(codeLabel)}">${qr}</div>
 <p class="state" role="status">${escapeHtml(line.text)}${line.hint ? `<small>${escapeHtml(line.hint)}</small>` : ""}</p>
-<div class="actions"><a class="button" role="button" aria-label="Cancel" aria-keyshortcuts="Escape" href="${CANCEL_URL}"${focusCancel ? " autofocus" : ""}>Cancel <kbd>esc</kbd></a></div>
+<div class="actions"><a class="button" role="button" aria-label="${cancel}" aria-keyshortcuts="Escape" href="${CANCEL_URL}"${focusCancel ? " autofocus" : ""}>${cancel} <kbd>esc</kbd></a></div>
 </body></html>`;
 }
 
@@ -124,7 +129,7 @@ export function openPhonePasskeySheet(BrowserWindow, parent, view, actions) {
     minimizable: false,
     maximizable: false,
     fullscreenable: false,
-    title: "Use your phone",
+    title: nativeText("Use your phone"),
     webPreferences: {
       sandbox: true,
       contextIsolation: true,

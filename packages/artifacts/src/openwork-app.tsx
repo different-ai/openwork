@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { useArtifactHost, type OpenedOpenWorkApp } from "./adapter";
+import { uiText } from "./ui-text";
 
 const requestSchema = z.object({
   jsonrpc: z.literal("2.0"),
@@ -127,13 +128,13 @@ export function OpenWorkApp({ appId, title }: { appId: string; title: string }) 
         data-artifact-app-failed=""
         {...(host.workbotCompat ? { "data-workbot-app-failed": "" } : {})}
       >
-        <p className="text-[13px] leading-5 text-[var(--oa-muted)]">This artifact couldn&apos;t open. It may have been removed, or not shared with you.</p>
+        <p className="text-[13px] leading-5 text-[var(--oa-muted)]">{uiText("This artifact couldn't open. It may have been removed, or not shared with you.")}</p>
         <button
           type="button"
           onClick={() => setAttempt((current) => current + 1)}
           className="rounded-full bg-[var(--oa-ink)] px-4 py-2 text-[13px] font-medium text-[var(--oa-on-ink)] focus-visible:outline-none focus-visible:shadow-[var(--oa-focus)]"
         >
-          Try again
+          {uiText("Try again")}
         </button>
       </div>
     );

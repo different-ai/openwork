@@ -708,6 +708,7 @@ export type DesktopCommandMap = {
   __joinPath: { args: [...segments: string[]]; result: string };
   __setZoomFactor: { args: [factor: number]; result: boolean };
   __setNativeTheme: { args: [theme: string]; result: unknown };
+  __setNativeLanguage: { args: [language: string]; result: boolean };
   __setApplicationMenuVisible: { args: [visible: boolean]; result: unknown };
 };
 

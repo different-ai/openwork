@@ -1,6 +1,7 @@
 "use client";
 
 import { z } from "zod";
+import { uiText } from "./ui-text";
 
 const tabSchema = z.object({ id: z.string(), url: z.string(), title: z.string() });
 const pageSchema = z.object({
@@ -99,7 +100,7 @@ export class ScreencastViewer extends EventTarget {
     });
     this.send({ type: "copy" });
     const blob = text.then((value) => {
-      if (!value) throw new Error("Nothing is selected.");
+      if (!value) throw new Error(uiText("Nothing is selected."));
       return new Blob([value], { type: "text/plain" });
     });
     blob.catch(() => {});
@@ -223,7 +224,7 @@ export function screencastPosition(canvas: HTMLCanvasElement, point: { clientX: 
 function forwardInput(layer: HTMLElement, canvas: HTMLCanvasElement, send: (message: object) => void, copy: () => void) {
   const onMac = mac();
   const keyboard = document.createElement("textarea");
-  keyboard.setAttribute("aria-label", "Type into the page");
+  keyboard.setAttribute("aria-label", uiText("Type into the page"));
   keyboard.setAttribute("autocapitalize", "off");
   keyboard.setAttribute("autocomplete", "off");
   keyboard.setAttribute("autocorrect", "off");

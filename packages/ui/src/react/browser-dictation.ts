@@ -1,3 +1,5 @@
+import { dictationMessages, type DictationMessages } from "./dictation-messages"
+
 export interface BrowserSpeechRecognition {
   lang: string
   continuous: boolean
@@ -23,14 +25,14 @@ export function browserSpeechConstructor(): BrowserSpeechConstructor | undefined
   if (typeof window === "undefined" || !window.isSecureContext) return undefined
   return window.SpeechRecognition ?? window.webkitSpeechRecognition
 }
-function speechError(error: string) {
-  if (error === "model-unavailable") return "The local speech model couldn’t download. Check your connection and free disk space, then try again."
-  if (error === "finalization-timeout") return "Dictation took too long to finish. Review the captured words before sending."
-  if (error === "not-allowed" || error === "service-not-allowed") return "Allow microphone access in your browser."
-  if (error === "audio-capture") return "Connect a microphone and try again."
-  if (error === "no-speech") return "No speech detected. Try again."
-  if (error === "language-not-supported") return "Choose a supported speech language in your browser."
-  return "Speech recognition couldn’t connect. Try again."
+function speechError(error: string, messages: DictationMessages) {
+  if (error === "model-unavailable") return messages.modelUnavailable
+  if (error === "finalization-timeout") return messages.finalizationTimeout
+  if (error === "not-allowed" || error === "service-not-allowed") return messages.allowMicrophone
+  if (error === "audio-capture") return messages.connectMicrophone
+  if (error === "no-speech") return messages.noSpeech
+  if (error === "language-not-supported") return messages.unsupportedLanguage
+  return messages.recognitionFailed
 }
 /** Each result replaces the session transcript, including revised interim words.
  * Sending commits the latest text and fences late events before clearing a draft. */
@@ -39,6 +41,7 @@ export function createBrowserDictation(options: {
   text: string
   selection: { start: number; end: number }
   language: string
+  messages?: DictationMessages
   finalizationTimeoutMs?: number
   resultFrames?: {
     request(callback: (time: number) => void): number
@@ -52,6 +55,7 @@ export function createBrowserDictation(options: {
   onError(message: string, code?: string): void
 }) {
   const recognition = options.recognition
+  const messages = options.messages ?? dictationMessages
   const start = Math.max(0, Math.min(options.text.length, options.selection.start))
   const end = Math.max(start, Math.min(options.text.length, options.selection.end))
   const before = options.text.slice(0, start)
@@ -117,7 +121,7 @@ export function createBrowserDictation(options: {
   }
   recognition.onerror = event => {
     if (!live) return
-    if (event.error !== "aborted") options.onError(speechError(event.error), event.error)
+    if (event.error !== "aborted") options.onError(speechError(event.error, messages), event.error)
     endSession(true, false)
     try { recognition.abort() } catch {}
   }
@@ -148,7 +152,7 @@ export function createBrowserDictation(options: {
     publish()
     options.onState("stopping")
     timer = setTimeout(() => {
-      if (options.finalizationTimeoutMs) options.onError(speechError("finalization-timeout"))
+      if (options.finalizationTimeoutMs) options.onError(speechError("finalization-timeout", messages))
       commit()
     }, options.finalizationTimeoutMs ?? 1500)
     try { recognition.stop() } catch { commit() }
@@ -159,7 +163,7 @@ export function createBrowserDictation(options: {
     start() {
       options.onState("starting")
       try { recognition.start() }
-      catch { options.onError("Couldn’t start dictation. Check microphone access."); endSession(true, false) }
+      catch { options.onError(messages.startFailed); endSession(true, false) }
     },
     stop,
     finish() { stop(); return finished },

@@ -2,6 +2,7 @@
 
 import { Fragment, memo, type ReactNode } from "react";
 import { Lexer, type MarkedToken, type Token } from "marked";
+import { uiText } from "./ui-text";
 
 const KNOWN = new Set<string>([
   "blockquote",
@@ -126,7 +127,7 @@ function block(token: Token, index: number): ReactNode {
         return (
           <li key={itemIndex} className="flex items-start gap-2">
             <span
-              aria-label={item.checked ? "Done" : "Not done"}
+              aria-label={item.checked ? uiText("Done") : uiText("Not done")}
               className={`mt-[0.3em] h-3.5 w-3.5 shrink-0 rounded-[4px] border ${item.checked ? "border-[var(--oa-ink)] bg-[var(--oa-ink)]" : "border-[var(--oa-muted)]"}`}
             />
             <span className="min-w-0">{content}</span>
