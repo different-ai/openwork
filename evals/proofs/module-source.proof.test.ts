@@ -1,5 +1,3 @@
-import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import { spec } from "@openwork/testkit";
 import { expect } from "vitest";
 import { moduleSource } from "../worlds/module-source.ts";
@@ -11,12 +9,7 @@ test("reviewed sources reuse the application and services with separate Office a
   const click = (label: string) => user.click(button(label));
   const see = (label: string) => user.see(button(label));
   const inspect = world.inspectUI;
-  const archive = async (name: string, data?: unknown) => {
-    const folder = process.env.OPENWORK_COMPOSITION_EVIDENCE;
-    if (!folder) return;
-    await mkdir(folder, { recursive: true });
-    await writeFile(join(folder, name + ".json"), JSON.stringify(data ?? await world.inspectCLI(), null, 2) + "\n");
-  };
+  const archive = world.archive;
   const clear = async () => {
     await user.click("composer");
     await user.press("Meta+A");
@@ -220,6 +213,10 @@ test("reviewed sources reuse the application and services with separate Office a
     await archive("metering", usage);
     expect(usage.spent).toBe(12);
     expect(usage.reserved).toBe(0);
+    expect(usage.charges).toHaveLength(4);
+    for (const charge of usage.charges) {
+      expect(charge).toMatchObject({ member: "seller", actor: "seller", cents: 3, status: "settled", mode: "voice" });
+    }
     evidence.recordAssertionEvidence("Four submitted clips, one identity and four metered receipts",
       world.mode + " · WebM bytes " + world.clips.join(", ") + " · " + usage.spent + " example cents", usage.charges.length === 4);
   });

@@ -40,9 +40,10 @@ test("the microphone uses a separately installed server provider through the sig
       label: "the Gateway recorded the refusal", within: 12_000, until: usage => usage.requests.some(row => row.status === 429),
     });
     expect(final.used).toBe(first.used);
-    expect(final.requests.map(row => row.status)).toEqual([200, 429]);
+    expect(final.requests).toEqual([...first.requests, { status: 429, tokens: 0, cost: 0 }]);
     expect(world.clips).toHaveLength(1);
     evidence.recordAssertionEvidence("A member-scoped Gateway grant settled one clip and rejected the second",
-      world.mode + " · bytes " + world.clips.join(", ") + " · test units and prices · " + JSON.stringify(final), true);
+      world.mode + " · bytes " + world.clips.join(", ") + " · test units and prices · " + JSON.stringify(final),
+      final.used === 10_000 && final.requests[1]?.status === 429 && final.requests[1].cost === 0 && world.clips.length === 1);
   });
 });
