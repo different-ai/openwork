@@ -414,8 +414,6 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
   // Active proxy for the built-in browser session: { rules, username, password }.
   let browserProxy = null;
   let browserControlEnabled = true;
-  let throttleIdle = false;
-  let saveMemory = false;
   let menuRequest = null;
   let menuShowSerial = 0;
   let linkChoiceRequest = null;
@@ -1554,7 +1552,7 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
 
   function canUnloadLookup(tab) {
     const contents = tab.view.webContents;
-    return saveMemory && tab.lookupUrl && !tab.agentTurn && !tab.agentTab && !tab.pageSize
+    return tab.lookupUrl && !tab.agentTurn && !tab.agentTab && !tab.pageSize
       && !tab.loadError && tab.domReady && !tab.rendererGone && getBrowserTab(tab.tabId) === tab
       && !contents.isDestroyed() && !contents.isDevToolsOpened()
       && !contents.navigationHistory.canGoBack() && !contents.navigationHistory.canGoForward()
@@ -1592,14 +1590,12 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
   function updateTabActivity(tab) {
     const contents = tab.view.webContents;
     if (getBrowserTab(tab.tabId) !== tab || contents.isDestroyed() || tab.rendererGone) return;
-    if ((!throttleIdle && !saveMemory) || !idleTab(tab)) return wakeTab(tab);
-    if (!throttleIdle && (tab.throttled || tab.idleTimer)) wakeTab(tab);
+    if (!idleTab(tab)) return wakeTab(tab);
     scheduleMemorySaver(tab);
-    if (!throttleIdle) return;
     if (tab.throttled || tab.idleTimer) return;
     tab.idleTimer = setTimeout(() => {
       tab.idleTimer = null;
-      if (getBrowserTab(tab.tabId) !== tab || contents.isDestroyed() || tab.rendererGone || !throttleIdle || !idleTab(tab)) return;
+      if (getBrowserTab(tab.tabId) !== tab || contents.isDestroyed() || tab.rendererGone || !idleTab(tab)) return;
       tab.throttled = true;
       contents.setBackgroundThrottling(true);
       exitBackgroundMode(tab);
@@ -2042,7 +2038,9 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
     if (!tab) {
       placeOffscreenBrowserViews();
       const id = registry.onScreenTabId();
-      if (suspendedTabs.get(id)?.automatic) runDetachedTask("restore idle browser tab", () => resumeLookup(id));
+      if (suspendedTabs.get(id)?.automatic) runDetachedTask("restore idle browser tab", async () => {
+        if (browserViewVisible && registry.onScreenTabId() === id && suspendedTabs.get(id)?.automatic) await resumeLookup(id);
+      });
       return;
     }
     wakeTab(tab, true);
@@ -2677,13 +2675,6 @@ export function createBrowserPanel({ getWindow, remoteDebugPort, onDeepLink, rea
         }
       }
       return false;
-    });
-    ipcMain.handle("openwork:browser:throttleIdle", (event, enabled, memorySaver) => {
-      if (!isMainRenderer(event)) return false;
-      throttleIdle = enabled === true;
-      saveMemory = memorySaver === true;
-      for (const tab of browserTabs.values()) updateTabActivity(tab);
-      return throttleIdle;
     });
     ipcMain.handle("openwork:browser:setControlEnabled", (event, enabled) => {
       if (event.sender !== window()?.webContents || event.senderFrame !== window()?.webContents.mainFrame) return false;
