@@ -38,7 +38,7 @@ export function nativeShellLabel(label: string) {
 
 const maxTimeoutMs = 2_147_483_646;
 const nativeShellFields = {
-  command: z.string().min(1).max(96_000).refine(value => value.trim().length > 0 && !value.includes("\0")),
+  command: z.string().min(1).refine(value => value.length <= 96_000 && value.trim().length > 0 && !value.includes("\0")),
   workdir: z.string().min(1).max(1_024).refine(value => value.trim().length > 0 && !/\p{Cc}/u.test(value)).optional(),
 };
 const timeoutMsSchema = z.int().min(1).max(maxTimeoutMs);
@@ -77,7 +77,7 @@ export const computerJobSchema = z.strictObject({
 export const computerRunQuery = z.strictObject({ id: z.uuid(), cancel: z.boolean().optional(), offset: z.int().nonnegative().optional() });
 export const computerChangeSchema = z.strictObject({
   computer: z.string().min(1).max(256),
-  renameTo: z.string().trim().min(1).max(80).regex(/^[^\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]+$/u).optional(),
+  renameTo: z.string().trim().min(1).max(80).refine(value => /^[^\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]+$/u.test(value)).optional(),
 }).refine(({ computer, renameTo }) => renameTo ? nativeChatDeviceIdSchema.safeParse(computer).success : !!nativeDeviceForBinding(computer));
 
 export function nativeFileCommand(platform: string | undefined, path: string) {

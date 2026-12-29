@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { setupSandboxTools, type HostNativeTool, type SandboxInferenceEvent, type SandboxPluginContext, type SandboxToolMode } from "../src/opencode-plugins/openwork-sandbox-v2.js";
 import type { ComputerRouting } from "../src/opencode-plugins/computer-routing-v2.js";
 import { createComputerService } from "../src/computers/service.js";
+import { computerChangeSchema, computerJobSchema, nativeShellToolInput } from "../src/computers/native-chat.js";
+import { providerSchemaProblems } from "../src/opencode-plugins/provider-safe-tool-schema.js";
 import { computerPermissionRequests, computerPermissionsSchema } from "../src/computers/permissions.js";
 import { translateComputerInput } from "../src/computers/input.js";
 import { shellPermissions } from "../src/computers/shell-permissions.js";
@@ -146,6 +148,18 @@ test("bound local-only tools refuse; unbound chats and other tools keep the orig
   expect(f.run).not.toHaveBeenCalled();
   await f.invoke("runs_on", "child", { computer: "Build box" });
   expect(f.pick).toHaveBeenCalledWith(root, { computer: "Build box" }, expect.any(AbortSignal));
+});
+
+test("the computer tools reach the model without rules that providers reject, and OpenWork still enforces them", async () => {
+  const f = await fixture("enabled");
+  for (const input of [f.available.get("runs_on")?.input, nativeShellToolInput]) {
+    expect(providerSchemaProblems(input)).toEqual([]);
+    expect(JSON.stringify(input)).not.toContain("\\p{");
+  }
+  const job = (command: string) => computerJobSchema.safeParse({ computer: nativeBinding.id, command }).success;
+  expect([job("a".repeat(96_000)), job("a".repeat(96_001)), job(" "), job("a\0b")]).toEqual([true, false, false, false]);
+  const rename = (renameTo: string) => computerChangeSchema.safeParse({ computer: `rdv_${"1".repeat(26)}`, renameTo }).success;
+  expect([rename("Café PC"), rename("Build\u0007box"), rename("Build\u202ebox"), rename("Build\u2028box")]).toEqual([true, false, false, false]);
 });
 
 test("with Computers off at startup, a saved binding blocks shell but an unbound chat runs locally", async () => {
