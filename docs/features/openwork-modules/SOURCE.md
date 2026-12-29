@@ -1,6 +1,6 @@
 # Compose a reviewed OpenWork app
 
-[Run Office and Field Sales](../../../examples/modules/composition/README.md) · [Browse the public types](../../../packages/ui/src/react/modules/contract.ts) · [Check the cases](EXPERIMENTS.md)
+[Import typed server functions](FUNCTIONS.md) · [Run Office and Field Sales](../../../examples/modules/composition/README.md) · [Browse the public types](../../../packages/ui/src/react/modules/contract.ts) · [Check the cases](EXPERIMENTS.md)
 
 An administrator builds a release containing a set of named apps. Each app selects client packages, versions and default choices. A person can switch apps and adjust their own workspace view. The same server authenticates the member and checks each operation.
 
@@ -44,7 +44,7 @@ export const content = { "@start": App } satisfies ClientExports["content"]
 
 The host scopes `@start` by workspace, app id and version, package, feature and page. An id collision between two packages is harmless. Give changing entries stable IDs. The host derives an ID for a simple link or view and rejects duplicates within a feature. The top area accepts a single entry, an array, an action or a component. Use `href` for a scoped page, a root-relative path or an HTTPS address. A function can return `null`. The named exports form a feature called `main`.
 
-Functions receive session state and `user.can("operation@1")`. That check reflects discovery for the declared package. A specific record can still be denied when the server checks the request. Keep contribution functions pure. The preview calls them again. Use a component for hooks and private state.
+Functions receive session state and `user.can(importedFunction)` or `user.can("operation@1")`. That check reflects discovery for the declared package. A specific record can still be denied when the server checks the request. Keep contribution functions pure. The preview calls them again. Use a component for hooks and private state.
 
 The [Daybook adapter](../../../examples/modules/composition/daybook/openwork.tsx) wraps an existing HTML application with a shared controller and a React boundary. It uses Shadow DOM to scope styles and reports capture state. The [Whisper Web overlay](../../../examples/modules/whisper-web/openwork.tsx) imports an existing React component directly. It renders a saved transcript and exports a single segment. It has read access to notes and no audio operation.
 
@@ -232,7 +232,7 @@ Use the exact item ID from inspection. The quota example assumes package `team`.
 
 | Layer | Responsibility |
 | --- | --- |
-| Client SDK | Typed components and operations. A call identifies a source and requested operation. The selected app has no role in the authorization decision. |
+| Client SDK | Typed components and [generated server calls](FUNCTIONS.md). Ordinary local helpers stay local. A call identifies a source and requested operation. The selected app has no role in the authorization decision. |
 | Deployment binding | The operator pins a release and supplies an endpoint, service token, verified scope, expected member, allowed operations by source and an optional transcription route. The [local broker](../../../apps/server/src/module-services.ts) checks the host token route, current policy, release, inventory, identity, operation and limits. It rejects redirects and returns no binding credentials. |
 | Provider | The operator installs a reviewed server package against a fixed input, output and capability contract. A provider can call only its declared and approved dependencies through the host. It uses the original principal and a derived request id. A person invoking the provider cannot register another provider. |
 | Gateway | A deployment chooses the [Workbench gateway](../../../examples/modules/workbench/gateway.mjs) with its own example ledger or the [AI Gateway binding](../../../examples/modules/composition/den-gateway.mjs). Both implement `gateway.voice@1`. The second uses the member's Den session to obtain a granted audio alias. AI Gateway applies that member's limits and records usage. |

@@ -1,5 +1,5 @@
 import { useRef, useState } from "react"
-import type { ClientExports, PageProps } from "@openwork/ui/modules"
+import { useLayoutProtection, type ClientExports, type PageProps, type UIState } from "@openwork/ui/modules"
 import { withRequest } from "@openwork/module-host/rpc"
 import { downloadHandoff, readHandoff, saveHandoff, summarize } from "./server"
 import styles from "./handoff.css"
@@ -16,7 +16,8 @@ function Handoff({ Button, close, app }: PageProps) {
   const request = useRef<{ intent: string; requestId: string } | null>(null)
   const active = useRef<AbortSignal | null>(null)
   const running = useRef(false)
-  const changed = saved?.text !== text
+  const changed = saved !== undefined && saved.text !== text
+  useLayoutProtection(changed || !!busy)
   function accept(note: Note) {
     setSaved(note)
     setText(note.text)
@@ -112,5 +113,9 @@ function Handoff({ Button, close, app }: PageProps) {
   </article>
 }
 
-export const sidebar = { top: { label: "Shift handoff", href: "@note", icon: "notebook" } } satisfies ClientExports["sidebar"]
+export function sidebar({ user }: UIState) {
+  return user.can(readHandoff)
+    ? { top: { label: "Shift handoff", href: "@note", icon: "notebook" } } as const
+    : null
+}
 export const content = { "@note": { label: "Shift handoff", render: Handoff } } satisfies ClientExports["content"]

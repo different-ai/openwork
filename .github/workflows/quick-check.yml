@@ -193,7 +193,7 @@ jobs:
       - name: Test reviewed TypeScript functions and resource grants
         run: >-
           node --test --test-concurrency=2
-          packages/module-host/test/boundary.test.mjs packages/module-host/test/signatures.test.mjs packages/module-host/test/wire.test.mjs
+          packages/module-host/test/boundary.test.mjs packages/module-host/test/signatures.test.mjs packages/module-host/test/source.test.mjs packages/module-host/test/wire.test.mjs
           packages/module-host/test/rpc-client.test.mjs packages/module-host/test/rpc-install.test.mjs packages/module-host/test/rpc-resources.test.mjs
           examples/modules/composition/test/functions.test.mjs
       - name: Test the openwork command
@@ -411,6 +411,8 @@ jobs:
         uses: ./.github/actions/setup-tests
         with:
           evals: "false"
+      - name: Test module broker grants and UI inspection
+        run: pnpm --dir apps/server exec node --conditions=development --import tsx --test test/module-boundaries.test.ts test/module-service-retry.test.ts test/ui-control-surfaces.test.ts
       - name: Test Enterprise activation and organization sign-in
         run: |
           node --test apps/desktop/electron/connect-link-branding.test.mjs apps/desktop/electron/enterprise-activation-ipc.test.mjs apps/desktop/electron/enterprise-activation-regressions.test.mjs

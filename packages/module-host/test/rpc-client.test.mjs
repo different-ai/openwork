@@ -81,6 +81,8 @@ test("published TypeScript clients bind server imports to each visit", async t =
     const page = editor(office)
     const button = page.type(page.props)
     assert.equal(button.props.children, "Note draft")
+    assert.equal(page.props.run[Symbol.for("@openwork/module-host/action/1")], "rpc-notes.summarize@1")
+    assert.deepEqual(Object.keys(page.props.run), [])
     assert.equal(office.apps[1].sources[1].exports, undefined)
     assert.deepEqual(calls, [])
     assert.deepEqual(await button.props.onClick(), { text: "draft" })

@@ -24,6 +24,12 @@ test("a typed handoff reaches the approved services from both sales apps", async
     await user.see({ text: "Office / seller" });
     await user.see({ text: "New note" });
     await user.type(note, draft);
+    await user.see({ text: "Unsaved changes" });
+    await click("Switch OpenWork app");
+    await user.click({ role: "menuitem", label: "Field Sales" });
+    await user.see({ text: "Finish the current action or save your edits before switching apps." });
+    await user.see(note, { value: draft });
+    expect((await world.inspectUI()).state.app.id).toBe("office");
     await click("Save handoff");
     await user.see({ text: "Saved version 1" });
     await user.see(note, { value: draft });

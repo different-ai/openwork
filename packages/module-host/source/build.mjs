@@ -7,7 +7,7 @@ import { sha } from "./release.mjs"
 import { namedRoots } from "./roots.generated.mjs"
 import { boundary } from "./boundary.mjs"
 import { activation, linkSDK, stub } from "./bridge.mjs"
-import { signatures } from "./signatures.mjs"
+import { checkLegacyExport, signatures } from "./signatures.mjs"
 import { resourcePermissions } from "./resources.mjs"
 
 const key = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/)
@@ -106,6 +106,7 @@ async function prepare({ dir, path, spec }, side, blocked, functions) {
     info.functions = methods
     info.digest = sha(JSON.stringify([info.digest, methods]))
   } else if (!named && !keys.includes("default")) throw new Error("No recognized entry point in " + path)
+  if (!client && keys.includes("default")) checkLegacyExport(resolve(dir, spec.server))
   if (functions) info.permissions = functions.map(fn => fn.action)
   return { code, info, named, grouped: keys.includes("default"), rpc: !!functions }
 }
@@ -148,6 +149,14 @@ export async function review(file) {
     prepare(entries.get(path), "client", blocked, services[servers.indexOf(path)]?.info.functions)))
   const hasRPC = clients.some(source => source.rpc)
   if (![clients, services].every(list => unique(list.map(source => source.info.id)))) throw new Error("Duplicate package id.")
+  // The source identity is part of the broker grant. A second client cannot
+  // take over another source's generated functions via a handwritten grant.
+  const owners = new Map(services.flatMap(({ info }) => (info.functions ?? []).map(fn => [fn.action, info.id])))
+  for (const client of clients) {
+    if (client.info.permissions.some(key => owners.has(key) && (!client.rpc || owners.get(key) !== client.info.id))) {
+      throw new Error("Use a named import from this package's declared server entry. Generated functions belong to their own client.")
+    }
+  }
   const imports = sources => sources.map((_, i) => `import * as m${i} from "source:${i}"`).join("\n")
   const apps = config.apps.map(({ modules, ...app }) => ({ ...app, sources: modules.map(path => paths.indexOf(path)) }))
   const clientInfo = clients.map(source => source.info)

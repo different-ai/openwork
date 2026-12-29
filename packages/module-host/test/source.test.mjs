@@ -116,3 +116,33 @@ test("one failed entry does not prevent other reviewed components from loading",
   assert.equal(release.apps[0].sources[1].exports.sidebar.top.label, "My app")
   assert.ok(!JSON.stringify(release).includes("PRIVATE ERROR"))
 })
+
+test("unsupported default function exports fail during review without running the server", async t => {
+  const { put, file } = await fixture(t)
+  await put("recorder/openwork.json", { ...manifest, server: "server.ts" })
+  for (const source of [
+    "export default async function bad(id: string) { return id }",
+    "const named = async () => true; export { named as default }",
+    "export default 42",
+  ]) {
+    await put("recorder/server.ts", "throw new Error('executed'); " + source)
+    await assert.rejects(review(file), /named async exports/)
+  }
+  await put("recorder/server.ts", "throw new Error('executed'); export default { async save() {} }")
+  assert.equal((await review(file)).metadata.services[0].functions, undefined)
+})
+
+test("another client cannot claim a generated permission through its manifest", async t => {
+  const { put, file, dir } = await fixture(t)
+  await put("recorder/openwork.json", { ...manifest, server: "server.ts" })
+  await put("recorder/server.ts", "export async function read() { return true }")
+  await mkdir(join(dir, "other"))
+  await put("other/openwork.json", { name: "Other", client: "client.ts", permissions: ["rpc-recorder.read@1"] })
+  await put("other/client.ts", "export default {}")
+  await put("deployment.json", {
+    ...deployment, apps: [{ ...deployment.apps[0], modules: ["recorder", "other"] }],
+  })
+  await assert.rejects(review(file), /Generated functions belong to their own client/)
+  await put("other/openwork.json", { name: "Other", client: "client.ts", permissions: ["sales.board@1"] })
+  assert.equal((await review(file)).metadata.clients.length, 2)
+})

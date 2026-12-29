@@ -22,6 +22,7 @@ export async function installService(host, folder, digest, id, contracts) {
     check(approved.permissions.every(action => contract.permitted.includes(action)), "unapproved_dependency")
   }
   const source = await activate(release, id)
+  check(source.handlers && typeof source.handlers === "object" && !Array.isArray(source.handlers), "unknown_service")
   check(Object.keys(source.handlers).every(key => Object.hasOwn(contracts, key)), "unknown_service")
   const operations = Object.entries(contracts).map(([method, contract]) => {
     const handler = source.handlers[method]

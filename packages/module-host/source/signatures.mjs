@@ -198,3 +198,18 @@ export async function signatures(entry, id) {
   expect(functions.length, "Export at least one named async server function.")
   return functions.sort((a, b) => a.name < b.name ? -1 : a.name === b.name ? 0 : 1)
 }
+
+// Older providers export a handler object. Do not interpret an accidental
+// default function as an empty legacy service, or execute a module to inspect it.
+export function checkLegacyExport(entry) {
+  const program = ts.createProgram([entry], { ...options, allowJs: true, types: [], noLib: true, lib: undefined })
+  const checker = program.getTypeChecker()
+  const source = program.getSourceFile(entry)
+  const module = source && checker.getSymbolAtLocation(source)
+  const symbol = module && checker.getExportsOfModule(module).find(item => item.getName() === "default")
+  if (!symbol) return
+  const type = checker.getTypeOfSymbolAtLocation(symbol, source)
+  const primitive = flags.StringLike | flags.NumberLike | flags.BooleanLike | flags.Null | flags.Undefined | flags.Void
+  expect(!(type.flags & primitive) && !type.getCallSignatures().length && !type.getConstructSignatures().length,
+    "Use named async exports for server functions. Only a legacy handler object may use a default export.")
+}

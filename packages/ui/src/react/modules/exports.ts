@@ -13,9 +13,17 @@ type TopItem = SidebarItem | Render | (
 type Sidebar = { top?: TopItem | readonly (TopItem | false | undefined | null)[]; newSession?: NewSessionChange }
 type Composer = { microphone?: VoiceChange | ComponentType<MicrophoneProps> }
 type Content = Record<string, Page | Render>
+type Service = string | ((...args: never[]) => Promise<unknown>)
+
+function available(service: Service, allowed: readonly string[]) {
+  if (typeof service === "string") return allowed.includes(service)
+  const action: unknown = Object.getOwnPropertyDescriptor(service, Symbol.for("@openwork/module-host/action/1"))?.value
+  return typeof action === "string" && allowed.includes(action)
+}
+
 export type UIState = ViewState & {
   session: { recording: boolean }
-  user: { can(action: string): boolean }
+  user: { can(action: Service): boolean }
 }
 type Dynamic<T> = T | ((state: UIState) => T | null)
 export type UI = SurfaceTree & {
@@ -48,7 +56,7 @@ type Normalized = Omit<Feature, "ui"> & { ui?: SurfaceTree }
 function fromExports(source: ClientExports, state: ViewState, actions: readonly string[], enabled: boolean): Normalized {
   const context = Object.freeze({
     ...state, session: Object.freeze({ recording: state.recording }),
-    user: Object.freeze({ can: (action: string) => actions.includes(action) }),
+    user: Object.freeze({ can: (action: Service) => available(action, actions) }),
   })
   const sidebar = typeof source.sidebar === "function" ? enabled && source.sidebar(context) || null : source.sidebar
   const content = typeof source.content === "function" ? enabled && source.content(context) || null : source.content

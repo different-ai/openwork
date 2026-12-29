@@ -7,6 +7,7 @@ Choose a deployment before review. Use the same file for the review and build co
 | File in this directory | Example |
 | --- | --- |
 | [deployment.json](deployment.json) | Office and Field Sales, with the independent recorder and a separate dictation service. |
+| [functions.json](functions.json) | [Typed handoff](../../../docs/features/openwork-modules/FUNCTIONS.md) with versioned storage, blobs and a local model fixture. Add `--demo-model` when starting this release. |
 | [teams.json](teams.json) | [Team changes](teams/README.md) with a conflict, quota, links, scoped sales service and another session layout. |
 | [atelier.json](atelier.json) | [Atelier](atelier/workspace.tsx) replaces the workspace layout. It keeps the native navigation, supports an independent divider and changes a Library label. It also installs [Quiet](quiet/tools.ts), which can hide successful text reads and rename the safe view retry. Neither client requests service permissions. |
 | [board.json](board.json) | [Planner](board/board.tsx) replaces the Library view with an editable or read-only project board. |

@@ -219,8 +219,13 @@ export const CHECKS = [
     fix: "Add the missing key to apps/app/src/i18n/locales/en.ts, or remove the unused one.",
   },
   {
+    name: "module-broker",
+    command: ["pnpm", "--dir", "apps/server", "exec", "node", "--conditions=development", "--import", "tsx", "--test", "test/module-boundaries.test.ts", "test/module-service-retry.test.ts", "test/ui-control-surfaces.test.ts"],
+    fix: "Check module broker grants, receipt replay and selected UI surfaces in the local server.",
+  },
+  {
     name: "module-functions",
-    command: ["node", "--test", "--test-concurrency=2", "packages/module-host/test/boundary.test.mjs", "packages/module-host/test/signatures.test.mjs", "packages/module-host/test/wire.test.mjs", "packages/module-host/test/rpc-client.test.mjs", "packages/module-host/test/rpc-install.test.mjs", "packages/module-host/test/rpc-resources.test.mjs", "examples/modules/composition/test/functions.test.mjs"],
+    command: ["node", "--test", "--test-concurrency=2", "packages/module-host/test/boundary.test.mjs", "packages/module-host/test/signatures.test.mjs", "packages/module-host/test/source.test.mjs", "packages/module-host/test/wire.test.mjs", "packages/module-host/test/rpc-client.test.mjs", "packages/module-host/test/rpc-install.test.mjs", "packages/module-host/test/rpc-resources.test.mjs", "examples/modules/composition/test/functions.test.mjs"],
     fix: "Check the compiled server functions, argument and result validation, approvals, app lifetimes and scoped services.",
   },
   {

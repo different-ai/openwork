@@ -146,7 +146,7 @@ export function CompositionProvider({ scope, workspace, reviewing, children }: {
     if (draft?.policies && JSON.stringify(draft.policies) !== JSON.stringify(composerPolicies())) {
       throw new Error("The composer changed. Close this review and check the current view.");
     }
-    if (store?.editing()) throw new Error("Save or discard your file edits before changing the app.");
+    if (store?.editing()) throw new Error("Finish the current action or save your edits before switching apps.");
     if (!current() || store?.read() !== raw || voice.read() || review.current.locked) throw new Error("Stop recording or finish the current review first.");
     if (revision !== review.current.revision || draft !== review.current.draft) throw new Error("The app changed. Review the current version first.");
   }

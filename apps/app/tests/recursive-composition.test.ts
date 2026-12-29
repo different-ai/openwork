@@ -252,3 +252,20 @@ test("domain-specific presentation choices validate and resolve independently wi
     expect(fallback.parts.size).toBe(0);
   }
 });
+
+test("service discovery accepts a generated function without running it or granting a sibling's permission", () => {
+  const invoke = mock(async (id: string) => id);
+  const serverFunction = Object.defineProperty(invoke, Symbol.for("@openwork/module-host/action/1"), { value: "notes.read" });
+  const typed: ClientFeatures = { info: {
+    ui: {
+      sidebar: ({ user }) => user.can(serverFunction) && !user.can(async () => 0)
+        ? { top: { label: "Read a note", href: "@note" } } : null,
+      content: { "@note": Page },
+    },
+  } };
+  const config = { ...app, sources: [source("notes", typed), source("team", typed)] };
+  const view = compose(config, state);
+  expect(view.sidebar.map(row => row.node.owner)).toEqual(["notes/info"]);
+  expect(compose(config, { ...state, services: {} }).sidebar).toHaveLength(0);
+  expect(invoke).not.toHaveBeenCalled();
+});

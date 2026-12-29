@@ -4,8 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { createHost, listen } from "../../../packages/module-host/index.mjs";
+import { withRequest } from "../../../packages/module-host/rpc.mjs";
+import { readRelease } from "../../../packages/module-host/source/release.mjs";
+import { remote } from "../../../packages/module-host/source/rpc-client.mjs";
 import { demoBoard } from "../../../examples/modules/composition/adapters/board.mjs";
-import { planner, setup } from "../../../examples/modules/composition/test/setup.mjs";
+import { demoModel } from "../../../examples/modules/composition/adapters/demo-model.mjs";
+import { functions, planner, setup } from "../../../examples/modules/composition/test/setup.mjs";
 import { sales } from "../../../examples/modules/composition/sales/service.mjs";
 import { submitVisit, visitIntent } from "../../../examples/modules/composition/sales/requests.ts";
 import { createServiceBroker } from "../src/module-services.js";
@@ -173,4 +177,97 @@ test("a reviewed board advertises optional moves and requires one intent per pro
   host.restrictBoard();
   assert.deepEqual((await inventory()).services.board, ["board.list@1"]);
   await assert.rejects(move("once"), { status: 403 });
+});
+
+type Inference = (request: { operation: string; payload: { text: string } }, ctx: { signal: AbortSignal }) => Promise<unknown>;
+
+async function handoffServices(t: TestContext, inference: Inference, { limit = 2, allowed = async () => true } = {}) {
+  const host = await setup({ limit, inference }, functions);
+  t.after(host.close);
+  const access = { allowed, voice: async () => { throw new Error("Unexpected speech"); } };
+  const broker = createServiceBroker(JSON.stringify(host.binding), access);
+  const url = "http://127.0.0.1/modules/services/" + host.release;
+  const send = (source: string, operation: string, input: unknown, signal?: AbortSignal, requestId?: string) =>
+    broker(host.release, new Request(url, {
+      method: "POST", signal, headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source, operation, input, requestId }),
+    }));
+  const { review } = readRelease(host.directory, host.release);
+  const handoff = review.services.find((source: { id: string }) => source.id === "handoff");
+  const { saveHandoff, summarize } = Object.fromEntries(handoff.functions.map((fn: { name: string }) =>
+    [fn.name, remote(send.bind(null, handoff.id), fn)]));
+  return { host, access, broker, url, send, saveHandoff, summarize };
+}
+
+test("typed handoff retries recover a metered result only after the broker rechecks live access", async t => {
+  let allowed = true;
+  const prompts: string[] = [];
+  const { host, access, broker, url, send, saveHandoff, summarize } = await handoffServices(t, async request => {
+    prompts.push(request.payload.text);
+    allowed = false;
+    return demoModel(request);
+  }, { limit: 1, allowed: async () => allowed });
+  const inventory = await broker(host.release, new Request(url));
+  assert.deepEqual(inventory.services.handoff, [
+    "rpc-handoff.count-words@1", "rpc-handoff.download-handoff@1", "rpc-handoff.read-handoff@1",
+    "rpc-handoff.save-handoff@1", "rpc-handoff.summarize@1",
+  ]);
+  const id = "current", text = "Delivery on Tuesday. Call ahead.";
+  const action = "rpc-handoff.summarize@1", requestId = "note:summary";
+  const denied = { status: 403, code: "module_service_denied" };
+  const other = createServiceBroker(JSON.stringify({ ...host.binding, member: "other" }), access);
+  await assert.rejects(other(host.release, new Request(url)), denied);
+  await assert.rejects(broker(digest, new Request(url)), denied);
+  await assert.rejects(send("office", action, { id }, signal, requestId), denied);
+  await assert.rejects(send("handoff", "gateway.chat@1", { text }, signal, requestId), denied);
+  await assert.rejects(send("handoff", action, { id }), { status: 400, code: "module_service_invalid" });
+  assert.deepEqual(prompts, []);
+  assert.deepEqual(await saveHandoff(id, text, 0), { member: "seller", text, revision: 1 });
+
+  const retry = withRequest(summarize, { requestId, signal });
+  await assert.rejects(retry(id, 1), denied);
+  assert.deepEqual(prompts, [text]);
+  assert.equal((await host.usage()).spent, 1);
+  await assert.rejects(retry(id, 1), denied);
+  allowed = true;
+  assert.deepEqual(await retry(id, 1), { summary: "Delivery on Tuesday", cents: 1, revision: 1 });
+  await assert.rejects(retry(id, 2), { status: 409, code: "service_conflict" });
+  await assert.rejects(summarize(id, 1), { status: 409, code: "service_conflict" });
+  assert.deepEqual(prompts, [text]);
+  const usage = await host.usage();
+  assert.equal(usage.charges.length, 1);
+  assert.equal(usage.spent, 1);
+  assert.equal(usage.reserved, 0);
+  host.revoke();
+  await assert.rejects(retry(id, 1), denied);
+});
+
+test("cancelling a typed broker call reaches the provider over HTTP and blocks an uncertain retry", { timeout: 10_000 }, async t => {
+  const started = Promise.withResolvers<void>();
+  const cancelled = Promise.withResolvers<void>();
+  let attempts = 0;
+  const { host, saveHandoff, summarize } = await handoffServices(t, async (request, { signal }) => {
+    attempts++;
+    if (attempts > 1) return demoModel(request);
+    started.resolve();
+    return new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => {
+        cancelled.resolve();
+        reject(signal.reason);
+      }, { once: true });
+    });
+  });
+  const id = "current", requestId = "note:cancel";
+  await saveHandoff(id, "Waiting for delivery.", 0);
+  const lifetime = new AbortController();
+  const pending = withRequest(summarize, { requestId, signal: lifetime.signal })(id, 1);
+  await started.promise;
+  lifetime.abort();
+  await Promise.all([assert.rejects(pending), cancelled.promise]);
+  await assert.rejects(withRequest(summarize, { requestId })(id, 1), { status: 409, code: "service_conflict" });
+  assert.equal(attempts, 1);
+  const usage = await host.usage();
+  assert.equal(usage.spent, 0);
+  assert.equal(usage.reserved, 1);
+  assert.equal(usage.charges[0].status, "pending");
 });

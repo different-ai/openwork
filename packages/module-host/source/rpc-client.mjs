@@ -12,5 +12,8 @@ export function remote(call, signature) {
     signal?.throwIfAborted()
     return decode(signature, result)
   }
-  return Object.defineProperty((...args) => dispatch(args), Symbol.for("@openwork/module-host/rpc/1"), { value: dispatch })
+  return Object.defineProperties((...args) => dispatch(args), {
+    [Symbol.for("@openwork/module-host/rpc/1")]: { value: dispatch },
+    [Symbol.for("@openwork/module-host/action/1")]: { value: signature.action },
+  })
 }
