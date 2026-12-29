@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -117,6 +117,28 @@ function assertWireHistory(body: ChatRequest) {
   }
 }
 
+let assets: string | undefined
+
+async function nativeBinary() {
+  const root = assets ??= await mkdtemp(join(tmpdir(), "openwork-replay-assets-"))
+  const binary = process.env.OPENWORK_TEST_OPENCODE2 ?? await installOpencodeV2Binary(join(root, "sidecars"), constants.opencodeV2Version)
+  if (!process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR) {
+    const plugins = join(root, "plugins")
+    const bundle = await Bun.build({ entrypoints: ["openwork-mcp-results-v2", "openwork-mcp-readiness-v2", "openwork-gateway-quota-v2",
+      "openwork-provider-filters-v2", "openwork-provider-keys-v2", "openwork-visible-reasoning-v2", "openwork-auto-route-v2", "openwork-private-values-v2"]
+      .map(name => fileURLToPath(new URL(`../src/opencode-plugins/${name}.ts`, import.meta.url))), outdir: plugins, target: "node" })
+    expect(bundle.success, String(bundle.logs)).toBe(true)
+    process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR = plugins
+  }
+  return binary
+}
+
+afterAll(async () => {
+  if (!assets) return
+  if (process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR === join(assets, "plugins")) delete process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR
+  await rm(assets, { recursive: true, force: true })
+})
+
 type NativeGateway = {
   directory: string
   requests: ChatRequest[]
@@ -134,7 +156,6 @@ async function withNativeGateway(
   const home = join(root, "home")
   const temp = join(root, "tmp")
   const runtime = join(root, "runtime")
-  const previousPlugins = process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR
   const requests: ChatRequest[] = []
   const rejected: unknown[] = []
   let engine: ManagedOpencodeV2Server | undefined
@@ -154,15 +175,7 @@ async function withNativeGateway(
       requests.push(body)
       return respond(body, requests.length, directory)
     } })
-    const binary = process.env.OPENWORK_TEST_OPENCODE2 ?? await installOpencodeV2Binary(join(root, "sidecars"), constants.opencodeV2Version)
-    if (!previousPlugins) {
-      const plugins = join(root, "plugins")
-      const bundle = await Bun.build({ entrypoints: ["openwork-mcp-results-v2", "openwork-mcp-readiness-v2", "openwork-gateway-quota-v2",
-        "openwork-provider-filters-v2", "openwork-provider-keys-v2", "openwork-visible-reasoning-v2", "openwork-auto-route-v2", "openwork-private-values-v2"]
-        .map(name => fileURLToPath(new URL(`../src/opencode-plugins/${name}.ts`, import.meta.url))), outdir: plugins, target: "node" })
-      expect(bundle.success, String(bundle.logs)).toBe(true)
-      process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR = plugins
-    }
+    const binary = await nativeBinary()
     await mkdir(directory)
     await mkdir(home)
     await mkdir(temp, { mode: 0o700 })
@@ -203,8 +216,6 @@ async function withNativeGateway(
         await bridge?.close()
       } finally {
         gateway?.stop(true)
-        if (previousPlugins === undefined) delete process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR
-        else process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR = previousPlugins
         await rm(root, { recursive: true, force: true })
       }
     }
