@@ -35,6 +35,7 @@ import { createUpdatePolicyReader, readDesktopUpdateMode, UPDATE_POLICY_PENDING_
 import { createUpdateGraceStore, UPDATE_GRACE_FILENAME } from "./update-grace.mjs";
 import { resolveCompatibleArchitectureDownloadUrl } from "./os-version-gate.mjs";
 import { registerUpdaterIpc, resolveAppVersion } from "./updater.mjs";
+import { requestCliSession, serveCliSession } from "./cli-session.mjs";
 import { createUiControlServer } from "./ui-control-server.mjs";
 import { createPrivateTextFilter } from "./private-text-filter.mjs";
 import { createApplicationMenu } from "./app-menu.mjs";
@@ -1357,6 +1358,7 @@ const IDLE_ROUTER_INFO = Object.freeze({
   lastStderr: null,
 });
 
+let stopCliSession;
 let mainWindow = null;
 let mainWindowInView = null;
 const pendingDeepLinks = [];
@@ -1949,6 +1951,7 @@ const quitSequencer = createQuitSequencer({
   stop: async () => {
     // No secret outlives the app, nor the wait for the rest to shut down.
     const terminalStopped = computerTerminalHost.clearCredential();
+    stopCliSession?.();
     browserSecrets.clear();
     keepAwake.releaseAll();
     showShutdownScreen();
@@ -3750,6 +3753,11 @@ or use: pnpm dev:worktree`);
 
     queueDeepLinks(forwardedDeepLinks(process.argv));
     const win = await createMainWindow();
+    if (app.isPackaged && !isDevMode && !BLANK_SLATE_LAUNCH.enabled && APP_IDENTIFIER === TAURI_APP_IDENTIFIER) {
+      serveCliSession(os.homedir(), () => requestCliSession(ipcMain, mainWindow?.webContents))
+        .then(stop => { stopCliSession = stop; })
+        .catch(() => console.warn("Desktop sign-in unavailable to the CLI"));
+    }
     if (firstLaunchWorkspaceFailure) {
       runDetachedTask("show default workspace warning", () => dialog.showMessageBox(win, {
         type: "warning",

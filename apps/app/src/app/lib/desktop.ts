@@ -123,6 +123,7 @@ declare global {
       select: (id: string) => Promise<unknown>;
     };
     __OPENWORK_ELECTRON__?: {
+      onCliSessionRequest?: (current: () => { baseUrl: string; token: string; orgId: string } | null) => () => void;
       openFetchStream?: (
         url: string,
         init: { method: string; headers: Record<string, string> },

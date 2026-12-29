@@ -198,6 +198,15 @@ export function DenAuthProvider({ children }: DenAuthProviderProps) {
   const handledGrantsRef = useRef<Set<string>>(new Set());
   const [pendingServerSwitch, setPendingServerSwitch] = useState<PendingServerSwitch | null>(null);
 
+  useEffect(() => window.__OPENWORK_ELECTRON__?.onCliSessionRequest?.(() => {
+    const verified = verifiedCredentialRef.current;
+    if (statusRef.current !== "signed_in" || !verified?.apiBaseUrl || readOrgSelectionPending().pending) return null;
+    const settings = readDenSettings();
+    if (settings.authToken !== verified.token || settings.activeOrgId !== verified.organizationId ||
+        settings.baseUrl !== verified.baseUrl || settings.apiBaseUrl !== verified.apiBaseUrl) return null;
+    return { baseUrl: verified.apiBaseUrl, token: verified.token, orgId: verified.organizationId };
+  }), []);
+
   const diagnosticsRef = useRef<ConnectionDiagnosticSource | null>(null);
 
   const updateVerifiedIdentity = useCallback((next: { principalId: string; organizationId: string } | null) => {

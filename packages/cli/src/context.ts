@@ -1,5 +1,5 @@
 import { api, ApiError, rawRequest } from "./api.ts"
-import { readStore, resolveSession, writeStore, type Profile, type Session } from "./config.ts"
+import { readStore, resolveCommandSession, writeStore, type Profile, type Session } from "./config.ts"
 import { parseMyOrgs, parseUser, type MyOrgs, type OrgSummary, type User } from "./den.ts"
 import { deviceLogin, type DeviceGrant } from "./device-login.ts"
 import { CliError, type Io } from "./io.ts"
@@ -160,7 +160,7 @@ export function organizationByIdOrSlug(orgs: MyOrgs, session: Session, wanted: s
  * looked up here, by id or slug, before any request names them.
  */
 export async function openSession(context: Context): Promise<Session> {
-  const session = resolveSession(context.io, context.flags)
+  const session = await resolveCommandSession(context.io, context.flags)
   if (!session.requestedOrg) return session
   const org = organizationByIdOrSlug(await myOrganizations(context, session), session, session.requestedOrg)
   return { ...session, orgId: org.id }
@@ -227,6 +227,7 @@ export async function withRecentSignIn<T>(context: Context, session: Session, ru
     if (!(error instanceof ApiError) || !error.needsRecentSignIn) throw error
     const previous = session.source === "profile" && session.profile ? readStore(context.io).profiles[session.profile] : undefined
     if (!session.profile || !previous) {
+      if (session.source === "desktop") throw new CliError("recent_sign_in_required", `This needs a recent sign-in. ${SIGN_IN_AGAIN}`)
       const fromEnvironment = session.source === "OPENWORK_API_TOKEN" || session.source === "OPENWORK_API_KEY"
       throw new CliError("recent_sign_in_required", fromEnvironment
         ? `This needs a recent sign-in, and ${session.source} cannot sign in again. Unset ${session.source}, then: ${SIGN_IN_AGAIN}`

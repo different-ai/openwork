@@ -2,7 +2,7 @@ import { once } from "node:events"
 import type { Readable, Writable } from "node:stream"
 import type { WriteStream } from "node:tty"
 import { authHeaders } from "../api.ts"
-import { resolveSession, type Session } from "../config.ts"
+import { resolveCommandSession, type Session } from "../config.ts"
 import { oneArg, organizationByIdOrSlug, type Context } from "../context.ts"
 import { parseMyOrgs } from "../den.ts"
 import { CliError, type Io } from "../io.ts"
@@ -215,7 +215,7 @@ export async function terminal(
 
   let session: Session
   try {
-    session = resolveSession(io, context.flags)
+    session = await resolveCommandSession(io, context.flags)
   } catch (error) {
     if (error instanceof CliError && error.code === "not_signed_in") throw requestFailure(401)
     throw error
