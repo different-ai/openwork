@@ -171,6 +171,17 @@
         ]
       },
       {
+        "tab": "Extensions",
+        "pages": [
+          "extensions/overview",
+          "extensions/ui",
+          "extensions/backend",
+          "extensions/build",
+          "extensions/services",
+          "extensions/security"
+        ]
+      },
+      {
         "tab": "Integrations",
         "pages": [
           "integrations/overview",
@@ -404,14 +415,6 @@
             "group": "Command reference",
             "pages": [
               "cloud/cli/notify"
-            ]
-          },
-          {
-            "group": "OpenWork extensions (ALPHA)",
-            "pages": [
-              "extensions/overview",
-              "extensions/build",
-              "extensions/services"
             ]
           },
           {

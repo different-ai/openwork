@@ -1,14 +1,16 @@
 ---
-title: "Build a typed extension (ALPHA)"
-sidebarTitle: "Build a typed extension"
+title: "Build a full-stack team notebook"
+sidebarTitle: "Full stack"
 description: "Add a React page, call a TypeScript server function and give chat read-only access to one saved record."
 ---
 
 <Warning>
-**ALPHA.** This experimental API requires trusted code. Activation is off by default. [Check access and install the development tools](/extensions/overview) before you start. The example works in offline review without an account.
+  **Alpha.** Use trusted code and synthetic notes. [Set up the checkout](/extensions/overview#set-up-the-examples) before you start. You can review these files offline.
 </Warning>
 
-Build a **Team note** page. Each signed-in member can save a personal note. Chat can read the note only if you grant the reader. It cannot call the save function through this grant.
+Combine a [React page](/extensions/ui) and a [server function](/extensions/backend) in one extension. Each member gets a private **Team note**. Edit it in the sidebar, then ask chat to read the latest saved revision without pasting the text.
+
+The page imports ordinary TypeScript functions. OpenWork generates the client calls and keeps storage on the server. In this example only the reader is eligible for chat.
 
 ## Create four files
 
@@ -16,7 +18,7 @@ From the checkout root, create `my-app/notes`. OpenWork uses the deployment to c
 
 ### 1. Select the app
 
-Save this as `my-app/deployment.json`. The path `notes` is relative to this file. The local deployment can later have more than one UI configuration.
+Save this as `my-app/deployment.json`. The path `notes` is relative to this file. Because this package includes a client and a server, listing it in `modules` loads both entries.
 
 ```json
 {
@@ -29,7 +31,7 @@ Save this as `my-app/deployment.json`. The path `notes` is relative to this file
 
 ### 2. Declare the entry points
 
-Save `my-app/notes/openwork.json`. The permission list requests storage access. The operator and member still have to allow it. This extension needs no inference, blob or identity binding.
+Save `my-app/notes/openwork.json`. The permission list requests read and write access for the server. The operator and member still have to allow it.
 
 ```json
 {
@@ -164,17 +166,11 @@ Pick a tool-capable Gateway model and ask it to read the saved team note. The en
 
 Stop and restart without the grant to withdraw the reader. Alternatively, remove its tag and approve the new build. Earlier chat messages can retain data already returned. The database location stays the same as long as the deployment path and membership stay the same.
 
-## Change one control
+## Verify the latest edit
 
-To change just the microphone icon, add this named export to the same client file and review the new digest.
+1. In **Team note**, load the note, enter `The prototype is blue.` and save it.
+2. Ask chat to use `modules_notes_getNote` and report the saved color and revision.
+3. Change the color to violet in the page and save again. Ask chat to call the same tool again, without giving it the new color.
+4. Inspect the tool result. It should say violet and show a higher revision. If there was no tool call, the answer may be based on older chat messages.
 
-```tsx
-export const composer = { microphone: { icon: "waveform" } } as const
-```
-
-The existing shortcut, recording logic and selected service stay in place. Remove that export and approve another build to restore the icon. For independently reversible edits, use [named feature groups and the public UI tree](https://github.com/different-ai/openwork/blob/dev/docs/features/openwork-modules/SOURCE.md#own-only-the-change). These commands list the supported edits and a typed example.
-
-```sh
-pnpm ui:path composer.microphone
-pnpm ui:path settings.providers.row.usage --example after
-```
+See [Deployment](/extensions/services) for release options and [Security](/extensions/security) for what a tool grant exposes.
