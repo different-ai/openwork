@@ -783,6 +783,45 @@ with the other commands. Never give the token to a job a pull request can change
 The file format, areas and rules are described in
 [Export and import organization configuration](../docs/self-host/export-import-configuration.mdx).
 
+## OpenWork modules
+
+From a workspace checkout, run `node packages/cli/bin/openwork.mjs dev ./my-app --account current --once` for an offline review of a typed deployment. Omit `--once` to approve the digest and start the local app. Extension inference and the native chat picker use the current CLI member's granted Gateway models. Real requests can incur charges. Use `--grant-tools notes.search,notes.get` to give native chat read-only access through specifically approved `@tool` exports. The default grants none. Read the [account preview guide](../../docs/features/openwork-modules/DEV.md) for storage, model selection, permissions, optional dictation and reload behavior.
+
+Start with an `openwork.json` module directory. `dev` watches for changes; `--once` validates a single revision. A client-only preview asks for review in the local OpenWork window. A sync writes to the selected organization. Choose one of `--preview` and `--sync`.
+
+```sh
+openwork dev ./my-module --once --json
+openwork dev ./my-module --preview
+openwork dev ./my-module --sync --org my-test-org
+openwork publish ./my-module --dry-run
+openwork publish ./my-module --org my-test-org
+openwork modules list
+openwork modules show my-module
+openwork modules source my-module --json
+openwork modules run my-module my-action "Text for the action"
+openwork modules remove my-module
+```
+
+Publishing, reading full source and removing a module require an owner or administrator with Manage Agent Permissions. Hosted actions run with the calling member's own access. See the [module guide](../../docs/features/openwork-modules/README.md) for the preview environment, permissions and hosting options.
+
+### Inspect a window and propose a UI change
+
+Use the local app's loopback `OPENWORK_SERVER_URL` and `OPENWORK_SERVER_TOKEN` with Modules enabled. With one window, run `openwork inspect ui --json`. For multiple windows, run `openwork inspect surfaces --json` and copy one row's `surfaceId` and `epoch` into `SURFACE` and `EPOCH`. Keep the pair together, even when two windows share a workspace.
+
+```sh
+openwork inspect ui --surface "$SURFACE" --epoch "$EPOCH" --json
+openwork inspect ui --surface "$SURFACE" --epoch "$EPOCH" --path settings.providers.row.usage --json
+```
+
+For a reviewed UI release, copy the selected window's `revision` into `REVISION` and choose a target from its `choices`. This example restores only the microphone icon when that target has an override.
+
+```sh
+openwork preview ui --surface "$SURFACE" --epoch "$EPOCH" --revision "$REVISION" \
+  --edit '{"target":"composer.button.voice.icon","owner":"openwork"}' --json
+```
+
+Pass one [edit](../../docs/features/openwork-modules/SOURCE.md) per preview. Use `owner: null` for automatic selection, a feature or item ID with `enabled` to toggle it, or `{"restore":true}` to propose restoring the native UI. `--dry-run` prints the request offline. Only a person can apply or cancel in the app. If the window or revision changed, check for pending review and inspect again. The CLI never retries a preview. `openwork dev ./my-module --preview` also accepts the selector pair for client manifest previews.
+
 ## Development
 
 Node runs the TypeScript sources directly, so there is no build step.

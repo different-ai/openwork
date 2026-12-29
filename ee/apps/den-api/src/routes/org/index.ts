@@ -3,6 +3,7 @@ import type { RequestIdVariables } from "hono/request-id"
 import { delegatedRoute } from "../../middleware/index.js"
 import { registerOrgActivityRoutes } from "./activity.js"
 import { registerOrgAgentPermissionRoutes } from "./agent-permissions.js"
+import { registerOrgModuleRoutes } from "./modules.js"
 import { registerOrgDefaultModelRoutes } from "./default-model.js"
 import { registerOrgModelPreferenceRoutes } from "./model-preferences.js"
 import { registerOrgAutoRouterRoutes } from "./auto-router.js"
@@ -120,6 +121,7 @@ export function registerOrgRoutes<T extends { Variables: OrgRouteVariables & Req
   registerOrgDesktopPolicyRoutes(app)
   registerOrgConfigBlobRoutes(app)
   registerOrgAgentPermissionRoutes(app)
+  registerOrgModuleRoutes(app)
   registerOrgInferenceRoutes(app)
   registerModelsAnalyticsRoutes(app)
   registerLibraryUsageRoutes(app)

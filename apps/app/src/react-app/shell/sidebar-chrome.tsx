@@ -1,6 +1,9 @@
 /** @jsxImportSource react */
 import { ArrowLeft, ArrowRight, Search, SquarePen } from "lucide-react";
+import type { PartProps } from "@openwork/ui/modules";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { resolveExtensionIconSrc } from "../design-system/extension-icon-src";
+import { glyph, SourceBoundary, useSourceUI } from "../kernel/modules/composition";
 import { SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { Button } from "@/components/ui/button";
 import { SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
@@ -20,11 +23,14 @@ export function SidebarBrand({ name }: { name: string }) {
 
 export function SidebarNewSession({ onCreate, disabled, label = t("session.new_task") }: { onCreate: () => void; disabled?: boolean; label?: string }) {
   const mac = isMacPlatform();
+  const change = useSourceUI()?.resolved.newSession;
+  const Icon = glyph(change?.icon, SquarePen);
+  label = change?.label ?? label;
   return <SidebarMenuItem>
-    <SidebarMenuButton type="button" data-sidebar-new-chat className="text-sidebar-foreground/70"
+    <SidebarMenuButton type="button" data-sidebar-new-chat data-public-ui="sidebar.newSession" className="text-sidebar-foreground/70"
       aria-label={label} tooltip={disabled ? undefined : label} disabled={disabled} onClick={onCreate}
       aria-keyshortcuts={mac ? "Meta+N" : "Control+N"}>
-      <SquarePen className="size-4" />
+      <SourceBoundary fallback={<SquarePen className="size-4" />}><Icon className="size-4" /></SourceBoundary>
       <span className="flex-1 truncate">{label}</span>
       <kbd className="ml-auto font-sans text-[11px] text-sidebar-foreground/50 max-lg:hidden pointer-coarse:hidden">
         {mac ? "⌘N" : "Ctrl+N"}
@@ -63,21 +69,42 @@ export function SidebarTitlebar({ history }: { history?: HistoryControls }) {
   );
 }
 
-export function HistoryArrows({ history }: { history?: HistoryControls }) {
+export function HistoryArrows({ history, settings }: { history?: HistoryControls; settings?: "titlebar" | "pane" }) {
   if (!history) return null;
+  const className = "rounded-lg text-muted-foreground transition-colors hover:bg-muted";
+  const embedded = settings === "pane";
+  const arrow = (direction: "back" | "forward", { label, Icon, invoke, disabled }: PartProps<"settings.frame.history.back">) => (
+    <Button type="button" variant="ghost" size="icon-sm" className={className}
+      aria-label={label} title={label} data-conversation-history-control={direction} disabled={disabled} onClick={invoke}>
+      <Icon strokeWidth={1.5} />
+    </Button>
+  );
   return (
-        <div className="ml-auto flex shrink-0 gap-0.5 titlebar-no-drag" role="group" aria-label="Navigation history">
-          <Button variant="ghost" size="icon-sm" className="rounded-lg text-muted-foreground transition-colors hover:bg-muted"
-            aria-label={t("common.back")} title={t("common.back")}
-            data-conversation-history-control="back" disabled={!history.canGoBack} onClick={() => history.onNavigate("back")}>
-            <ArrowLeft strokeWidth={1.5} />
-          </Button>
-          <Button variant="ghost" size="icon-sm" className="rounded-lg text-muted-foreground transition-colors hover:bg-muted"
-            aria-label={t("agents.desktop_forward")} title={t("agents.desktop_forward")}
-            data-conversation-history-control="forward" disabled={!history.canGoForward} onClick={() => history.onNavigate("forward")}>
-            <ArrowRight strokeWidth={1.5} />
-          </Button>
-        </div>
+    <div className="ml-auto flex shrink-0 gap-0.5 titlebar-no-drag" role="group" aria-label="Navigation history">
+      {settings ? <>
+        <PublicPart path="settings.frame.history.back" value={{
+          embedded, disabled: !history.canGoBack, label: t("common.back"), Icon: ArrowLeft, invoke: () => history.onNavigate("back"),
+        }}>
+          {props => arrow("back", props)}
+        </PublicPart>
+        <PublicPart path="settings.frame.history.forward" value={{
+          embedded, disabled: !history.canGoForward, label: t("agents.desktop_forward"), Icon: ArrowRight, invoke: () => history.onNavigate("forward"),
+        }}>
+          {props => arrow("forward", props)}
+        </PublicPart>
+      </> : <>
+        <Button variant="ghost" size="icon-sm" className={className}
+          aria-label={t("common.back")} title={t("common.back")}
+          data-conversation-history-control="back" disabled={!history.canGoBack} onClick={() => history.onNavigate("back")}>
+          <ArrowLeft strokeWidth={1.5} />
+        </Button>
+        <Button variant="ghost" size="icon-sm" className={className}
+          aria-label={t("agents.desktop_forward")} title={t("agents.desktop_forward")}
+          data-conversation-history-control="forward" disabled={!history.canGoForward} onClick={() => history.onNavigate("forward")}>
+          <ArrowRight strokeWidth={1.5} />
+        </Button>
+      </>}
+    </div>
   );
 }
 

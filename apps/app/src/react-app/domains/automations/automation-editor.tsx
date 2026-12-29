@@ -14,6 +14,8 @@ import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Textarea } from "@/components/ui/textarea"
 import { IconImage } from "@/react-app/design-system/icon-image"
+import { useHostSubmit } from "@/react-app/kernel/modules/host-submit"
+import { PublicPart } from "@/react-app/kernel/modules/public-part"
 import { Cloud, Laptop } from "lucide-react"
 
 import { AutomationScheduleFields, AutomationTimezoneField } from "./automation-schedule-fields"
@@ -165,6 +167,7 @@ export function AutomationEditor(props: AutomationEditorProps) {
   const placement = canChoose ? automationPlacementOf(canUse) : props.placement
   const usesCloudDefault = canUse === "accounts"
   const modelOptions = props.modelOptionsByPlacement?.[placement] ?? props.modelOptions
+  const submit = useHostSubmit()
   const [input, setInput] = useState<CreateAutomation>(() => {
     const start = props.initial ?? defaultInput(modelOptions)
     return usesCloudDefault ? { ...start, model: { ...AUTOMATION_CLOUD_DEFAULT_MODEL, variant: null } } : start
@@ -221,140 +224,161 @@ export function AutomationEditor(props: AutomationEditorProps) {
     [currentModelAvailable, input.instructions, input.name, meetingsNeedCloud, pinnedWorkflow],
   )
   return (
-    <form
-      className="space-y-5"
-      data-automation-editor
-      onSubmit={(event) => {
-        event.preventDefault()
-        if (canSave && !props.busy) void props.onSave(input, placement)
-      }}
-    >
-      <div className="space-y-2">
-        <Label htmlFor="automation-name">Name</Label>
-        <Input
-          id="automation-name"
-          value={input.name}
-          maxLength={120}
-          required
-          placeholder="Daily project summary"
-          onChange={(event) => {
-            const name = event.currentTarget.value
-            setInput((current) => ({ ...current, name }))
-          }}
-        />
-      </div>
-
-      {pinnedWorkflow ? (
-        <div className="rounded-xl border border-border bg-muted/30 p-3 text-sm" data-automation-pinned-workflow={pinnedWorkflow.configObjectVersionId}>
-          <p className="font-medium">Pinned Workflow</p>
-          <p className="mt-1 text-muted-foreground">{pinnedWorkflow.title}</p>
-          <p className="mt-1 break-all font-mono text-xs text-muted-foreground">Version {pinnedWorkflow.configObjectVersionId}</p>
-        </div>
-      ) : (
+    <PublicPart path="automations.editor.form" value={{ busy: Boolean(props.busy) }}>
+      <form
+        className="space-y-5"
+        data-automation-editor
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (!submit.accepts(event)) return
+          if (canSave && !props.busy) void props.onSave(input, placement)
+        }}
+      >
         <div className="space-y-2">
-          <Label htmlFor="automation-instructions">Instructions</Label>
-          <Textarea
-            id="automation-instructions"
-            className="min-h-36 resize-y"
-            value={input.instructions}
-            required
-            placeholder="Describe the outcome, sources to check, and what a useful result should include."
-            onChange={(event) => {
-              const instructions = event.currentTarget.value
-              setInput((current) => ({ ...current, instructions }))
-            }}
-          />
-          <p className="text-xs text-muted-foreground">{cloud
-            ? canUse === "accounts" ? "Each run starts fresh in the cloud." : "Each run starts a new task on your cloud computer."
-            : "Each run starts a new task on your desktop computer."}</p>
+          <PublicPart path="automations.editor.name" value={{ label: "Name", placeholder: "Daily project summary" }}>
+            {({ label, placeholder }) => <>
+              <Label htmlFor="automation-name">{label}</Label>
+              <Input onKeyDown={submit.enter}
+                id="automation-name"
+                value={input.name}
+                maxLength={120}
+                required
+                placeholder={placeholder}
+                onChange={(event) => {
+                  const name = event.currentTarget.value
+                  setInput((current) => ({ ...current, name }))
+                }}
+              />
+            </>}
+          </PublicPart>
         </div>
-      )}
 
-      <AutomationScheduleFields
-        schedule={input.schedule}
-        onChange={(schedule) => setInput((current) => ({ ...current, schedule }))}
-      />
-
-      <div className="grid gap-4 md:grid-cols-2">
-        <AutomationTimezoneField
-          timezone={input.schedule.timezone}
-          onChange={(timezone) => setInput((current) => ({ ...current, schedule: { ...current.schedule, timezone } }))}
-        />
-        {pinnedWorkflow || usesCloudDefault ? null : <div className="space-y-2">
-          <Label htmlFor="automation-model">Model</Label>
-          <AutomationModelButton id="automation-model" model={input.model} options={modelOptions} onClick={() => setPickerOpen(true)} />
-          <ModelPickerModal
-            open={pickerOpen}
-            options={pickerOptions}
-            query={modelQuery}
-            setQuery={setModelQuery}
-            subtitle={cloud ? "Your cloud computer uses this model and reasoning level." : "Your desktop computer uses this model and reasoning level."}
-            target="default"
-            current={{ providerID: input.model.providerId, modelID: input.model.modelId }}
-            onSelect={(model) => {
-              setInput((current) => ({
-                ...current,
-                model: {
-                  providerId: model.providerID,
-                  modelId: model.modelID,
-                  variant: current.model.providerId === model.providerID && current.model.modelId === model.modelID
-                    ? current.model.variant : null,
-                },
-              }))
-              setPickerOpen(false)
-            }}
-            onBehaviorChange={(model, variant) => setInput((current) => ({
-              ...current,
-              model: { providerId: model.providerID, modelId: model.modelID, variant },
-            }))}
-            onOpenSettings={() => { setPickerOpen(false); props.onOpenProviderSettings?.() }}
-            onOpenProviderSettings={props.onOpenProviderSettings}
-            onClose={() => setPickerOpen(false)}
-          />
-        </div>}
-      </div>
-
-      {canChoose ? (
-        <div className="space-y-2">
-          <Label id="automation-can-use">What it can use</Label>
-          <RadioGroup
-            aria-labelledby="automation-can-use"
-            data-automation-runs-on={placement}
-            data-automation-can-use={canUse}
-            value={canUse}
-            onValueChange={(next) => {
-              const match = choices.find((choice) => choice === next)
-              if (match) chooseCanUse(match)
-            }}
-            className="gap-0 overflow-hidden rounded-xl border border-border"
-          >
-            {choices.map((choice) => (
-              <label
-                key={choice}
-                className="flex min-h-11 cursor-pointer items-center gap-3 border-border px-3 py-2.5 text-sm transition-colors duration-150 hover:bg-muted/40 has-[[data-checked]]:bg-muted/50 [&:not(:first-child)]:border-t"
-              >
-                <RadioGroupItem value={choice} />
-                <span className="min-w-0 flex-1">{automationCanUseLabel(choice, props.onThisComputer)}</span>
-                <ConnectedAccountLogos
-                  accounts={props.connectedAccounts ?? []}
-                  files={choice === "computer" ? "computer" : choice === "cloud-computer" ? "cloud-computer" : undefined}
+        {pinnedWorkflow ? (
+          <div className="rounded-xl border border-border bg-muted/30 p-3 text-sm" data-automation-pinned-workflow={pinnedWorkflow.configObjectVersionId}>
+            <p className="font-medium">Pinned Workflow</p>
+            <p className="mt-1 text-muted-foreground">{pinnedWorkflow.title}</p>
+            <p className="mt-1 break-all font-mono text-xs text-muted-foreground">Version {pinnedWorkflow.configObjectVersionId}</p>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            <PublicPart path="automations.editor.instructions" value={{ label: "Instructions", placeholder: "Describe the outcome, sources to check, and what a useful result should include." }}>
+              {({ label, placeholder }) => <>
+                <Label htmlFor="automation-instructions">{label}</Label>
+                <Textarea
+                  id="automation-instructions"
+                  className="min-h-36 resize-y"
+                  value={input.instructions}
+                  required
+                  placeholder={placeholder}
+                  onChange={(event) => {
+                    const instructions = event.currentTarget.value
+                    setInput((current) => ({ ...current, instructions }))
+                  }}
                 />
-              </label>
-            ))}
-          </RadioGroup>
+              </>}
+            </PublicPart>
+            <p className="text-xs text-muted-foreground">{cloud
+              ? canUse === "accounts" ? "Each run starts fresh in the cloud." : "Each run starts a new task on your cloud computer."
+              : "Each run starts a new task on your desktop computer."}</p>
+          </div>
+        )}
+
+        <AutomationScheduleFields
+          schedule={input.schedule}
+          onChange={(schedule) => setInput((current) => ({ ...current, schedule }))}
+        />
+
+        <div className="grid gap-4 md:grid-cols-2">
+          <AutomationTimezoneField
+            timezone={input.schedule.timezone}
+            onChange={(timezone) => setInput((current) => ({ ...current, schedule: { ...current.schedule, timezone } }))}
+          />
+          {pinnedWorkflow || usesCloudDefault ? null : <div className="space-y-2">
+            <PublicPart path="automations.editor.model" value={{ label: "Model", open: pickerOpen }}>
+              {({ label }) => <>
+                <Label htmlFor="automation-model">{label}</Label>
+                <AutomationModelButton id="automation-model" model={input.model} options={modelOptions} onClick={() => setPickerOpen(true)} />
+              </>}
+            </PublicPart>
+            <ModelPickerModal
+              open={pickerOpen}
+              options={pickerOptions}
+              query={modelQuery}
+              setQuery={setModelQuery}
+              subtitle={cloud ? "Your cloud computer uses this model and reasoning level." : "Your desktop computer uses this model and reasoning level."}
+              target="default"
+              current={{ providerID: input.model.providerId, modelID: input.model.modelId }}
+              onSelect={(model) => {
+                setInput((current) => ({
+                  ...current,
+                  model: {
+                    providerId: model.providerID,
+                    modelId: model.modelID,
+                    variant: current.model.providerId === model.providerID && current.model.modelId === model.modelID
+                      ? current.model.variant : null,
+                  },
+                }))
+                setPickerOpen(false)
+              }}
+              onBehaviorChange={(model, variant) => setInput((current) => ({
+                ...current,
+                model: { providerId: model.providerID, modelId: model.modelID, variant },
+              }))}
+              onOpenSettings={() => { setPickerOpen(false); props.onOpenProviderSettings?.() }}
+              onOpenProviderSettings={props.onOpenProviderSettings}
+              onClose={() => setPickerOpen(false)}
+            />
+          </div>}
         </div>
-      ) : null}
 
-      <p className="text-sm text-muted-foreground" data-automation-placement={placement}>
-        {meetingsNeedCloud
-          ? "Automations that run around your meetings run in OpenWork Cloud. Choose a cloud option above, or a clock schedule to run it on this computer."
-          : automationCanUseNote(canChoose ? canUse : props.placement === "desktop" ? "computer" : fallbackChoice)}
-      </p>
+        {canChoose ? (
+          <div className="space-y-2">
+            <Label id="automation-can-use">What it can use</Label>
+            <PublicPart path="automations.editor.access" value={{}}>
+              <RadioGroup
+                aria-labelledby="automation-can-use"
+                data-automation-runs-on={placement}
+                data-automation-can-use={canUse}
+                value={canUse}
+                onValueChange={(next) => {
+                  const match = choices.find((choice) => choice === next)
+                  if (match) chooseCanUse(match)
+                }}
+                className="gap-0 overflow-hidden rounded-xl border border-border"
+              >
+                {choices.map((choice) => (
+                  <label
+                    key={choice}
+                    className="flex min-h-11 cursor-pointer items-center gap-3 border-border px-3 py-2.5 text-sm transition-colors duration-150 hover:bg-muted/40 has-[[data-checked]]:bg-muted/50 [&:not(:first-child)]:border-t"
+                  >
+                    <RadioGroupItem value={choice} />
+                    <span className="min-w-0 flex-1">{automationCanUseLabel(choice, props.onThisComputer)}</span>
+                    <ConnectedAccountLogos
+                      accounts={props.connectedAccounts ?? []}
+                      files={choice === "computer" ? "computer" : choice === "cloud-computer" ? "cloud-computer" : undefined}
+                    />
+                  </label>
+                ))}
+              </RadioGroup>
+            </PublicPart>
+          </div>
+        ) : null}
 
-      <div className="flex justify-end gap-2">
-        <Button type="button" variant="outline" disabled={props.busy} onClick={props.onCancel}>Cancel</Button>
-        <Button type="submit" disabled={!canSave || props.busy}>{props.busy ? "Saving…" : props.submitLabel}</Button>
-      </div>
-    </form>
+        <p className="text-sm text-muted-foreground" data-automation-placement={placement}>
+          {meetingsNeedCloud
+            ? "Automations that run around your meetings run in OpenWork Cloud. Choose a cloud option above, or a clock schedule to run it on this computer."
+            : automationCanUseNote(canChoose ? canUse : props.placement === "desktop" ? "computer" : fallbackChoice)}
+        </p>
+
+        <div className="flex justify-end gap-2">
+          <PublicPart path="automations.editor.cancel" value={{ label: "Cancel", disabled: Boolean(props.busy) }}>
+            {({ label, disabled }) => <Button type="button" variant="outline" disabled={disabled} onClick={props.onCancel}>{label}</Button>}
+          </PublicPart>
+          <PublicPart path="automations.editor.submit" value={{ disabled: !canSave || Boolean(props.busy) }}>
+            <Button ref={submit.button} type="submit" disabled={!canSave || props.busy}>{props.busy ? "Saving…" : props.submitLabel}</Button>
+          </PublicPart>
+        </div>
+      </form>
+    </PublicPart>
   )
 }

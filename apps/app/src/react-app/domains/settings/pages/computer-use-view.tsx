@@ -1,5 +1,6 @@
 /** @jsxImportSource react */
-import { useCallback, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
+import type { PartProps } from "@openwork/ui/modules";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleCheck, CircleDashed, LoaderCircle, Lock, Monitor, MonitorCheck, MonitorCog, MonitorOff, MonitorX, type LucideIcon } from "lucide-react";
 import type { ComputerPermission, ComputerStatus, DesktopCommandResult, PrivateValueSwitch } from "@openwork/types/desktop-ipc";
@@ -14,6 +15,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import {
   LayoutSection,
   LayoutSectionItemDescription,
@@ -49,7 +51,9 @@ const message = (cause: unknown) => cause instanceof Error ? cause.message : Str
 
 export function ComputerUseView() {
   const enabled = isElectronRuntime();
-  return <ComputerUseSettings enabled={enabled} />;
+  return <PublicPart path="settings.computerUse" value={{}}>
+    <ComputerUseSettings enabled={enabled} />
+  </PublicPart>;
 }
 
 export function ComputerUseSettings({ enabled }: { enabled: boolean }) {
@@ -154,29 +158,32 @@ export function ComputerUseSettings({ enabled }: { enabled: boolean }) {
     <LayoutStack>
       <Summary state={state} detail={detail} error={actionError}>
         {targets.length > 1 ? (
-          <Select
-            value={status?.targetId}
-            items={targets.map((target) => ({ value: target.id, label: target.label }))}
-            disabled={busy !== null}
-            onValueChange={(value) => {
-              if (value && value !== status?.targetId) void act("choose", () => desktopBridge.computerChoose(value));
-            }}
-          >
-            <SelectTrigger className="w-44" aria-label="Computer" data-testid="settings-computer-target">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                {targets.map((target) => <SelectItem key={target.id} value={target.id}>{target.label}</SelectItem>)}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
+          <PublicPart path="settings.computerUse.target" value={{ disabled: busy !== null }}>
+            <Select
+              value={status?.targetId}
+              items={targets.map((target) => ({ value: target.id, label: target.label }))}
+              disabled={busy !== null}
+              onValueChange={(value) => {
+                if (value && value !== status?.targetId) void act("choose", () => desktopBridge.computerChoose(value));
+              }}
+            >
+              <SelectTrigger className="w-44" aria-label="Computer" data-testid="settings-computer-target">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  {targets.map((target) => <SelectItem key={target.id} value={target.id}>{target.label}</SelectItem>)}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </PublicPart>
         ) : status ? <span className="text-sm text-muted-foreground">{computer}</span> : null}
       </Summary>
 
       {showPermissions ? (
         <LayoutSection>
           <Group
+            group="permissions"
             title="macOS permissions"
             count={verified ? `${PERMISSIONS.length - missing.length} of ${PERMISSIONS.length} on` : undefined}
             footnote={missing.length
@@ -199,17 +206,23 @@ export function ComputerUseSettings({ enabled }: { enabled: boolean }) {
                     <LayoutSectionItemTitle>{permission.title}</LayoutSectionItemTitle>
                     <LayoutSectionItemDescription>{permission.purpose}</LayoutSectionItemDescription>
                     {stuck ? (status?.entry.ours
-                      ? <div className="-ml-3 pt-1"><Button size="sm" variant="ghost" disabled={busy !== null} aria-busy={busy === "reset"} data-testid={`settings-computer-reset-${permission.id}`} onClick={() => void act("reset", () => desktopBridge.computerResetPermission(permission.id))}>Already on? Reset and ask again</Button></div>
+                      ? <PublicPart path="settings.computerUse.permissions.reset" value={{ permission: permission.id, disabled: busy !== null }}>
+                        <div className="-ml-3 pt-1"><Button size="sm" variant="ghost" disabled={busy !== null} aria-busy={busy === "reset"} data-testid={`settings-computer-reset-${permission.id}`} onClick={() => void act("reset", () => desktopBridge.computerResetPermission(permission.id))}>Already on? Reset and ask again</Button></div>
+                      </PublicPart>
                       : <LayoutSectionItemFootnote className="pt-1">Already on? Remove {entry} from the list with the minus button, then add it again.</LayoutSectionItemFootnote>) : null}
                   </RowText>
                   <div className="ml-auto flex shrink-0 items-center gap-3 self-center">
-                    <span className={cn("text-sm", on ? "text-muted-foreground" : waiting ? "text-amber-11" : "sr-only")}>
-                      {on ? "On" : waiting ? "Waiting for macOS" : "Off"}
-                    </span>
+                    <PublicPart path="settings.computerUse.permissions.status" value={{ permission: permission.id }}>
+                      <span className={cn("text-sm", on ? "text-muted-foreground" : waiting ? "text-amber-11" : "sr-only")}>
+                        {on ? "On" : waiting ? "Waiting for macOS" : "Off"}
+                      </span>
+                    </PublicPart>
                     {!on ? (
-                      <Button size="sm" variant={nextPermission === permission.id ? "default" : "outline"} disabled={busy !== null || !verified} aria-busy={busy === permission.id} onClick={() => openPermission(permission.id)}>
-                        Open {permission.title}
-                      </Button>
+                      <PublicPart path="settings.computerUse.permissions.open" value={{ permission: permission.id, disabled: busy !== null || !verified }}>
+                        <Button size="sm" variant={nextPermission === permission.id ? "default" : "outline"} disabled={busy !== null || !verified} aria-busy={busy === permission.id} onClick={() => openPermission(permission.id)}>
+                          Open {permission.title}
+                        </Button>
+                      </PublicPart>
                     ) : null}
                   </div>
                 </Row>
@@ -225,47 +238,62 @@ export function ComputerUseSettings({ enabled }: { enabled: boolean }) {
 function Summary({ state, detail, error, children }: { state: SummaryState; detail?: string; error?: string; children?: ReactNode }) {
   const { icon: Icon, label, tile } = SUMMARY[state];
   return (
-    <SettingsInset className="flex items-center gap-4 border-border">
-      <div aria-hidden className={cn("flex size-10 shrink-0 items-center justify-center rounded-lg", tile)}>
-        <Icon className="size-5" />
-      </div>
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <div
-          role="status"
-          data-testid={state === "off" ? undefined : "settings-computer-status"}
-          data-state={state}
-          className="text-sm font-medium text-foreground"
-        >
-          {state === "checking" ? <><span className="sr-only">{label}</span><Skeleton className="my-1 h-3 w-16 rounded-sm motion-reduce:animate-none" /></> : label}
+    <PublicPart path="settings.computerUse.summary" value={{}}>
+      <SettingsInset className="flex items-center gap-4 border-border">
+        <div aria-hidden className={cn("flex size-10 shrink-0 items-center justify-center rounded-lg", tile)}>
+          <PublicPart path="settings.computerUse.summary.symbol" value={{ Icon }}>
+            {({ Icon: StatusIcon }) => <StatusIcon className="size-5" />}
+          </PublicPart>
         </div>
-        {detail ? <p className="text-sm text-muted-foreground">{detail}</p>
-          : state === "checking" ? <Skeleton className="my-1 h-3 w-72 max-w-full rounded-sm motion-reduce:animate-none" /> : null}
-        {error ? <p role="alert" className="text-sm text-red-11">{error}</p> : null}
-      </div>
-      {children}
-    </SettingsInset>
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <div
+            role="status"
+            data-testid={state === "off" ? undefined : "settings-computer-status"}
+            data-state={state}
+            className="text-sm font-medium text-foreground"
+          >
+            {state === "checking" ? <><span className="sr-only">{label}</span><Skeleton className="my-1 h-3 w-16 rounded-sm motion-reduce:animate-none" /></> : label}
+          </div>
+          {detail ? <p className="text-sm text-muted-foreground">{detail}</p>
+            : state === "checking" ? <Skeleton className="my-1 h-3 w-72 max-w-full rounded-sm motion-reduce:animate-none" /> : null}
+          {error ? <p role="alert" className="text-sm text-red-11">{error}</p> : null}
+        </div>
+        {children}
+      </SettingsInset>
+    </PublicPart>
   );
 }
 
-function Group({ title, count, footnote, children }: { title: string; count?: string; footnote?: ReactNode; children: ReactNode }) {
+type PermissionGroup = PartProps<"settings.permissions.group.heading">["group"];
+const GroupContext = createContext<PermissionGroup>("permissions");
+
+function Group({ group, title, count, footnote, children }: { group: PermissionGroup; title: string; count?: string; footnote?: ReactNode; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-baseline justify-between gap-3">
-        <LayoutSectionTitle>{title}</LayoutSectionTitle>
+        <PublicPart path="settings.permissions.group.heading" value={{ group }}>
+          <LayoutSectionTitle>{title}</LayoutSectionTitle>
+        </PublicPart>
         {count ? <span className="text-sm tabular-nums text-muted-foreground">{count}</span> : null}
       </div>
-      <ul className="flex flex-col divide-y divide-border border-y border-border">{children}</ul>
+      <ul className="flex flex-col divide-y divide-border border-y border-border"><GroupContext.Provider value={group}>{children}</GroupContext.Provider></ul>
       {footnote ? <LayoutSectionItemFootnote>{footnote}</LayoutSectionItemFootnote> : null}
     </div>
   );
 }
 
-function Row({ className, ...props }: ComponentProps<"li">) {
-  return <li className={cn("flex min-h-12 flex-wrap items-start gap-x-3 gap-y-2 py-3", className)} {...props} />;
+function Row({ className, children, ...props }: ComponentProps<"li">) {
+  const group = useContext(GroupContext);
+  return <li className={cn("flex min-h-12 flex-wrap items-start gap-x-3 gap-y-2 py-3", className)} {...props}>
+    <PublicPart path="settings.permissions.group.row" value={{ group }}>{children}</PublicPart>
+  </li>;
 }
 
 function RowText({ children }: { children: ReactNode }) {
-  return <div className="flex min-w-0 flex-1 basis-64 flex-col gap-0.5">{children}</div>;
+  const group = useContext(GroupContext);
+  return <div className="flex min-w-0 flex-1 basis-64 flex-col gap-0.5">
+    <PublicPart path="settings.permissions.group.row.description" value={{ group }}>{children}</PublicPart>
+  </div>;
 }
 
 export type FileSendGrantsClient = Pick<OpenworkServerClient, "listFileSendGrants" | "removeFileSendGrant">;
@@ -329,30 +357,36 @@ export function RememberedFileSends({ client }: { client?: FileSendGrantsClient 
   const grants = state?.enabled ? state.grants : [];
   if (!grants.length && !error) return null;
   return (
-    <LayoutSection id="always-allowed-file-sends">
-      <Group title="Always-allowed file sends" count={grants.length ? `${grants.length}` : undefined}>
-        {grants.map((grant) => {
-          const kind = FILE_SEND_KINDS[grant.kind] ?? grant.kind;
-          return (
-            <Row key={grant.id} className="items-center">
-              <RowText>
-                <LayoutSectionItemTitle className="flex-wrap gap-x-3">{kind}</LayoutSectionItemTitle>
-                <LayoutSectionItemDescription className="break-all text-xs">
-                  Files in <span dir="ltr" className="font-mono">{grant.directory}</span>, with {grant.account === "source" ? "the account each file came from" : <span dir="ltr" className="font-mono">{grant.account}</span>}
-                </LayoutSectionItemDescription>
-              </RowText>
-              <Button size="sm" variant="outline" className="ml-auto shrink-0" disabled={removing !== null} aria-busy={removing === grant.id} aria-label={`Remove: ${kind} from ${grant.directory}`} onClick={() => void remove(grant.id)}>Remove</Button>
+    <PublicPart path="settings.permissions.fileSends" value={{}}>
+      <LayoutSection id="always-allowed-file-sends">
+        <Group group="fileSends" title="Always-allowed file sends" count={grants.length ? `${grants.length}` : undefined}>
+          {grants.map((grant) => {
+            const kind = FILE_SEND_KINDS[grant.kind] ?? grant.kind;
+            return (
+              <Row key={grant.id} className="items-center">
+                <RowText>
+                  <LayoutSectionItemTitle className="flex-wrap gap-x-3">{kind}</LayoutSectionItemTitle>
+                  <LayoutSectionItemDescription className="break-all text-xs">
+                    Files in <span dir="ltr" className="font-mono">{grant.directory}</span>, with {grant.account === "source" ? "the account each file came from" : <span dir="ltr" className="font-mono">{grant.account}</span>}
+                  </LayoutSectionItemDescription>
+                </RowText>
+                <PublicPart path="settings.permissions.fileSends.remove" value={{ disabled: removing !== null }}>
+                  <Button size="sm" variant="outline" className="ml-auto shrink-0" disabled={removing !== null} aria-busy={removing === grant.id} aria-label={`Remove: ${kind} from ${grant.directory}`} onClick={() => void remove(grant.id)}>Remove</Button>
+                </PublicPart>
+              </Row>
+            );
+          })}
+          {error ? (
+            <Row className="items-center">
+              <div role="alert" className="min-w-0 flex-1 basis-64 text-sm text-red-11">{error}</div>
+              <PublicPart path="settings.permissions.fileSends.retry" value={{ label: "Try again" }}>
+                {({ label }) => <Button size="sm" variant="outline" className="ml-auto shrink-0" onClick={() => void refresh()}>{label}</Button>}
+              </PublicPart>
             </Row>
-          );
-        })}
-        {error ? (
-          <Row className="items-center">
-            <div role="alert" className="min-w-0 flex-1 basis-64 text-sm text-red-11">{error}</div>
-            <Button size="sm" variant="outline" className="ml-auto shrink-0" onClick={() => void refresh()}>Try again</Button>
-          </Row>
-        ) : null}
-      </Group>
-    </LayoutSection>
+          ) : null}
+        </Group>
+      </LayoutSection>
+    </PublicPart>
   );
 }
 
@@ -415,44 +449,51 @@ export function RememberedFileSharing() {
   if (!state?.enabled && !error) return null;
   const grants = state?.grants ?? [];
   return (
-    <LayoutSection id="remembered-file-sharing">
-      <Group
-        title="Remembered file sharing"
-        count={!loading && grants.length ? `${grants.length} ${grants.length === 1 ? "folder" : "folders"}` : undefined}
-      >
-        {loading ? (
-          <Row aria-label="Checking remembered file sharing" className="items-center">
-            <RowText>
-              <Skeleton className="my-1 h-3 w-48 rounded-sm motion-reduce:animate-none" />
-              <Skeleton className="my-1 h-3 w-72 max-w-full rounded-sm motion-reduce:animate-none" />
-            </RowText>
-            <Skeleton className="ml-auto h-8 w-18 shrink-0 rounded-xl motion-reduce:animate-none" />
-          </Row>
-        ) : grants.map((grant) => (
-          <Row key={grant.id} className="items-center">
-            <RowText>
-              <LayoutSectionItemTitle className="flex-wrap gap-x-3 break-all">
-                <span dir="ltr" className="font-mono">{grant.origin}</span>
-                {grant.blocked ? <span role="status" className="inline-flex items-center gap-1 text-xs font-normal text-muted-foreground"><Lock aria-hidden className="size-3" />Blocked by your organization</span> : null}
-              </LayoutSectionItemTitle>
-              <LayoutSectionItemDescription className="break-all font-mono text-xs"><span dir="ltr">{grant.folder}</span></LayoutSectionItemDescription>
-            </RowText>
-            <Button size="sm" variant="outline" className="ml-auto shrink-0" disabled={removing !== null} aria-busy={removing === grant.id} aria-label={`Remove file sharing with ${grant.origin} from ${grant.folder}`} onClick={() => void remove(grant.id)}>Remove</Button>
-          </Row>
-        ))}
-        {!loading && !error && state?.enabled && !grants.length ? (
-          <Row className="items-center">
-            <LayoutSectionItemDescription>No folders shared automatically. Choose a folder when approving a browser upload to remember it.</LayoutSectionItemDescription>
-          </Row>
-        ) : null}
-        {error ? (
-          <Row className="items-center">
-            <div role="alert" className="min-w-0 flex-1 basis-64 text-sm text-red-11">{error}</div>
-            <Button size="sm" variant="outline" className="ml-auto shrink-0" onClick={() => void refresh()}>Try again</Button>
-          </Row>
-        ) : null}
-      </Group>
-    </LayoutSection>
+    <PublicPart path="settings.permissions.fileSharing" value={{}}>
+      <LayoutSection id="remembered-file-sharing">
+        <Group
+          group="fileSharing"
+          title="Remembered file sharing"
+          count={!loading && grants.length ? `${grants.length} ${grants.length === 1 ? "folder" : "folders"}` : undefined}
+        >
+          {loading ? (
+            <Row aria-label="Checking remembered file sharing" className="items-center">
+              <RowText>
+                <Skeleton className="my-1 h-3 w-48 rounded-sm motion-reduce:animate-none" />
+                <Skeleton className="my-1 h-3 w-72 max-w-full rounded-sm motion-reduce:animate-none" />
+              </RowText>
+              <Skeleton className="ml-auto h-8 w-18 shrink-0 rounded-xl motion-reduce:animate-none" />
+            </Row>
+          ) : grants.map((grant) => (
+            <Row key={grant.id} className="items-center">
+              <RowText>
+                <LayoutSectionItemTitle className="flex-wrap gap-x-3 break-all">
+                  <span dir="ltr" className="font-mono">{grant.origin}</span>
+                  {grant.blocked ? <span role="status" className="inline-flex items-center gap-1 text-xs font-normal text-muted-foreground"><Lock aria-hidden className="size-3" />Blocked by your organization</span> : null}
+                </LayoutSectionItemTitle>
+                <LayoutSectionItemDescription className="break-all font-mono text-xs"><span dir="ltr">{grant.folder}</span></LayoutSectionItemDescription>
+              </RowText>
+              <PublicPart path="settings.permissions.fileSharing.remove" value={{ disabled: removing !== null }}>
+                <Button size="sm" variant="outline" className="ml-auto shrink-0" disabled={removing !== null} aria-busy={removing === grant.id} aria-label={`Remove file sharing with ${grant.origin} from ${grant.folder}`} onClick={() => void remove(grant.id)}>Remove</Button>
+              </PublicPart>
+            </Row>
+          ))}
+          {!loading && !error && state?.enabled && !grants.length ? (
+            <Row className="items-center">
+              <LayoutSectionItemDescription>No folders shared automatically. Choose a folder when approving a browser upload to remember it.</LayoutSectionItemDescription>
+            </Row>
+          ) : null}
+          {error ? (
+            <Row className="items-center">
+              <div role="alert" className="min-w-0 flex-1 basis-64 text-sm text-red-11">{error}</div>
+              <PublicPart path="settings.permissions.fileSharing.retry" value={{ label: "Try again" }}>
+                {({ label }) => <Button size="sm" variant="outline" className="ml-auto shrink-0" onClick={() => void refresh()}>{label}</Button>}
+              </PublicPart>
+            </Row>
+          ) : null}
+        </Group>
+      </LayoutSection>
+    </PublicPart>
   );
 }
 
@@ -465,7 +506,9 @@ const PRIVATE_VALUE_SWITCHES: Array<{ name: PrivateValueSwitch; title: string; d
 ];
 
 function OrganizationSet({ children = "Set by your organization" }: { children?: ReactNode }) {
-  return <span role="status" className="inline-flex items-center gap-1 text-xs font-normal text-muted-foreground"><Lock aria-hidden className="size-3" />{children}</span>;
+  return <PublicPart path="settings.environment.privateValues.policy" value={{}}>
+    <span role="status" className="inline-flex items-center gap-1 text-xs font-normal text-muted-foreground"><Lock aria-hidden className="size-3" />{children}</span>
+  </PublicPart>;
 }
 
 export function PrivateValues() {
@@ -530,53 +573,62 @@ export function PrivateValues() {
       : organization.runs === "limited" ? "Your organization limits the programs private values can be given to." : null,
   ].filter((note): note is string => note !== null);
   return (
-    <LayoutSection id="private-values">
-      <Group title="Private values">
-        <Row>
-          <PrivateValueAsk ask={ask} busy={changing !== null} onChoose={(dial) => void change("ask", "Couldn't change the setting.", () => desktopBridge.computerSetPrivateValueAsk(dial))} />
-        </Row>
-      </Group>
-      <Group title="Where values come from" footnote={notes.length ? <span data-testid="settings-private-values-organization">{notes.join(" ")}</span> : null}>
-        {PRIVATE_VALUE_SWITCHES.map(({ name, title, description }) => (
-          <Row key={name} className="items-center" data-testid={`settings-private-values-${name}`}>
-            <RowText>
-              <LayoutSectionItemTitle className="flex-wrap gap-x-3">
-                {title}
-                {locked[name] ? <OrganizationSet />
-                  : name === "commands" && organization.commands === "limited" ? <OrganizationSet>Some commands are set by your organization</OrganizationSet> : null}
-              </LayoutSectionItemTitle>
-              <LayoutSectionItemDescription>{description}</LayoutSectionItemDescription>
-            </RowText>
-            <Switch
-              className="ml-auto shrink-0"
-              aria-label={title}
-              checked={on[name]}
-              disabled={locked[name] || changing !== null || (name === "keep" && !on.paste)}
-              onCheckedChange={(checked) => void change(name, "Couldn't change the setting.", () => desktopBridge.computerSetPrivateValueSwitch(name, checked))}
-            />
+    <PublicPart path="settings.environment.privateValues" value={{}}>
+      <LayoutSection id="private-values">
+        <Group group="privateValues" title="Private values">
+          <Row>
+            <PrivateValueAsk ask={ask} busy={changing !== null} onChoose={(dial) => void change("ask", "Couldn't change the setting.", () => desktopBridge.computerSetPrivateValueAsk(dial))} />
           </Row>
-        ))}
-        {error ? (
-          <Row className="items-center">
-            <div role="alert" className="min-w-0 flex-1 basis-64 text-sm text-red-11">{error}</div>
-            <Button size="sm" variant="outline" className="ml-auto shrink-0" onClick={() => void refresh()}>Try again</Button>
-          </Row>
-        ) : null}
-      </Group>
-      <div data-testid="settings-private-values-secrets">
-        <Group title="Secrets the agent can use" count={secrets.length ? `${secrets.length} ${secrets.length === 1 ? "secret" : "secrets"}` : undefined}>
-          {secrets.length ? secrets.map((secret) => (
-            <PrivateValueSecretRow key={secret.id} secret={secret} changing={changing} remove={(kind, id) => void change(id,
-              kind === "kept" || kind === "remembered" ? "Couldn't forget it." : "Couldn't remove it.", () => desktopBridge.computerRemovePrivateValue(kind, id))} />
-          )) : <Row className="items-center"><LayoutSectionItemDescription>Nothing yet. A secret appears here after you allow it for a chat or always.</LayoutSectionItemDescription></Row>}
         </Group>
-      </div>
-      <div data-testid="settings-private-values-activity">
-        <Group title="Activity">
-          {activity.length ? [...activity].sort((a, b) => b.at - a.at).map((entry) => <PrivateValueActivityRow key={entry.id} entry={entry} />)
-            : <Row className="items-center"><LayoutSectionItemDescription>No uses since OpenWork started.</LayoutSectionItemDescription></Row>}
+        <Group group="sources" title="Where values come from" footnote={notes.length ? <span data-testid="settings-private-values-organization">{notes.join(" ")}</span> : null}>
+          {PRIVATE_VALUE_SWITCHES.map(({ name, title, description }) => {
+            const disabled = locked[name] || changing !== null || (name === "keep" && !on.paste);
+            return (
+              <Row key={name} className="items-center" data-testid={`settings-private-values-${name}`}>
+                <RowText>
+                  <LayoutSectionItemTitle className="flex-wrap gap-x-3">
+                    {title}
+                    {locked[name] ? <OrganizationSet />
+                      : name === "commands" && organization.commands === "limited" ? <OrganizationSet>Some commands are set by your organization</OrganizationSet> : null}
+                  </LayoutSectionItemTitle>
+                  <LayoutSectionItemDescription>{description}</LayoutSectionItemDescription>
+                </RowText>
+                <PublicPart path="settings.environment.privateValues.source" value={{ source: name, disabled }}>
+                  <Switch
+                    className="ml-auto shrink-0"
+                    aria-label={title}
+                    checked={on[name]}
+                    disabled={disabled}
+                    onCheckedChange={(checked) => void change(name, "Couldn't change the setting.", () => desktopBridge.computerSetPrivateValueSwitch(name, checked))}
+                  />
+                </PublicPart>
+              </Row>
+            );
+          })}
+          {error ? (
+            <Row className="items-center">
+              <div role="alert" className="min-w-0 flex-1 basis-64 text-sm text-red-11">{error}</div>
+              <PublicPart path="settings.environment.privateValues.retry" value={{ label: "Try again" }}>
+                {({ label }) => <Button size="sm" variant="outline" className="ml-auto shrink-0" onClick={() => void refresh()}>{label}</Button>}
+              </PublicPart>
+            </Row>
+          ) : null}
         </Group>
-      </div>
-    </LayoutSection>
+        <div data-testid="settings-private-values-secrets">
+          <Group group="secrets" title="Secrets the agent can use" count={secrets.length ? `${secrets.length} ${secrets.length === 1 ? "secret" : "secrets"}` : undefined}>
+            {secrets.length ? secrets.map((secret) => (
+              <PrivateValueSecretRow key={secret.id} secret={secret} changing={changing} remove={(kind, id) => void change(id,
+                kind === "kept" || kind === "remembered" ? "Couldn't forget it." : "Couldn't remove it.", () => desktopBridge.computerRemovePrivateValue(kind, id))} />
+            )) : <Row className="items-center"><LayoutSectionItemDescription>Nothing yet. A secret appears here after you allow it for a chat or always.</LayoutSectionItemDescription></Row>}
+          </Group>
+        </div>
+        <div data-testid="settings-private-values-activity">
+          <Group group="activity" title="Activity">
+            {activity.length ? [...activity].sort((a, b) => b.at - a.at).map((entry) => <PrivateValueActivityRow key={entry.id} entry={entry} />)
+              : <Row className="items-center"><LayoutSectionItemDescription>No uses since OpenWork started.</LayoutSectionItemDescription></Row>}
+          </Group>
+        </div>
+      </LayoutSection>
+    </PublicPart>
   );
 }

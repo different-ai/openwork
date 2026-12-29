@@ -14,7 +14,10 @@ const stage = join(scratch, "app")
 try {
   for (const item of ["bin", "src", "package.json"]) cpSync(join(cli, item), join(stage, item), { recursive: true })
   stageRuntimeNodeModules(join(stage, "node_modules"), {
-    roots: [{ name: "@openwork/sandbox-microsandbox", fromPackageJson: join(server, "package.json") }],
+    roots: [
+      { name: "@openwork/sandbox-microsandbox", fromPackageJson: join(server, "package.json") },
+      { name: "@openwork/types", fromPackageJson: join(cli, "package.json") },
+    ],
   })
   execFileSync("bun", ["build", "src/computers/target-host.ts", "--target", "node", "--format", "esm",
     "--external", "bun:sqlite", "--external", "drizzle-orm/bun-sqlite", "--outfile", join(stage, "target-host.mjs")],

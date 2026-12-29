@@ -1,0 +1,98 @@
+import { useLocation, useNavigate } from "react-router";
+import { Check, ChevronDown, SlidersHorizontal, PanelTop } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
+import { toast } from "@/components/ui/sonner";
+import { glyph, SourceBoundary, useSourceProblem, useSourceUI, type SourceUI } from "@/react-app/kernel/modules/composition";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
+import { workspaceSessionRoute } from "./workspace-routes";
+
+export function CompositionSidebar() {
+  const ui = useSourceUI();
+  const problem = useSourceProblem();
+  if (problem) return <SidebarMenuItem><p role="alert" className="px-2 py-1 text-xs text-muted-foreground">{problem}</p></SidebarMenuItem>;
+  return ui && <ReviewedItems ui={ui} />;
+}
+
+function ReviewedItems({ ui }: { ui: SourceUI }) {
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const { isMobile, setOpenMobile } = useSidebar();
+  return <>
+    <SidebarMenuItem className="my-1 flex min-w-0 items-center gap-1">
+      <PublicPart path="sidebar.switcher" value={{ version: ui.app.version, locked: ui.locked }}>
+        <DropdownMenu>
+          <DropdownMenuTrigger disabled={ui.locked} render={<Button variant="outline" size="sm" aria-label="Switch OpenWork app"
+            className="min-w-0 flex-1 justify-between rounded-lg bg-sidebar text-[13px] text-sidebar-foreground" />}>
+            <PublicPart path="sidebar.switcher.name" value={{ label: ui.app.name }}>
+              {({ label }) => <span className="truncate">{label}</span>}
+            </PublicPart>
+            <ChevronDown className="size-3.5" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="min-w-56 rounded-2xl">
+            {ui.apps.map(app => <DropdownMenuItem key={app.id} aria-label={app.name} onClick={() => ui.select(app.id)}>
+              <Check className={app.id === ui.app.id ? "size-4" : "size-4 invisible"} />
+              <span className="min-w-0 flex-1 truncate">{app.name}</span>
+              <PublicPart path="sidebar.switcher.version" value={{ label: app.version, current: app.id === ui.app.id }}>
+                {({ label }) => <span className="text-xs text-muted-foreground">{label}</span>}
+              </PublicPart>
+            </DropdownMenuItem>)}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </PublicPart>
+      <Button size="icon" variant="ghost" disabled={ui.locked || !ui.review} aria-busy={!ui.review}
+        aria-label={ui.review ? "Customize app" : "Checking app services"} title={ui.review ? "Customize app" : "Checking app services"} onClick={ui.review}>
+        <SlidersHorizontal className="size-4" />
+      </Button>
+    </SidebarMenuItem>
+    {ui.resolved.report.features.some(item => item.error) &&
+      <SidebarMenuItem><p role="alert" className="px-2 py-1 text-xs text-muted-foreground">Some features could not load. Open Customize app for details.</p></SidebarMenuItem>}
+    {ui.resolved.sidebar.filter(row => row.node.visible).map(({ node, item, source }) => {
+      const Render = item.render;
+      const Icon = glyph(item.icon, PanelTop);
+      const path = item.link?.startsWith("/") || item.link?.startsWith("https://") ? item.link : node.props.link;
+      const props = ui.props(source, node.id);
+      const open = () => {
+        if (!ui.current()) return;
+        if (isMobile) setOpenMobile(false);
+        if (item.action) {
+          try { Promise.resolve(item.action(props)).catch(() => toast.error("The app action could not finish.")); }
+          catch { toast.error("The app action could not finish."); }
+        } else if (path.startsWith("https://")) window.open(path, "_blank", "noopener,noreferrer");
+        else navigate(path);
+      };
+      return <SidebarMenuItem key={ui.instance + node.id} data-source-owner={node.owner} data-public-ui={node.id}>
+        <SourceBoundary>
+          {Render ? <Render {...props} /> : <SidebarMenuButton type="button" isActive={path === pathname}
+            className="text-sidebar-foreground/80" tooltip={item.label} onClick={open}>
+            <Icon className="size-4" /><span className="truncate">{item.label}</span>
+          </SidebarMenuButton>}
+        </SourceBoundary>
+      </SidebarMenuItem>;
+    })}
+  </>;
+}
+
+export function useCompositionPage(pathname: string, workspace: string | null | undefined) {
+  const ui = useSourceUI();
+  const navigate = useNavigate();
+  if (!/^\/workspace\/[^/]+\/modules(?:\/|$)/.test(pathname)) return null;
+  const row = ui?.resolved.pages.find(item => item.node.visible && item.node.props.path === pathname);
+  if (!ui || !row || ui.resolved.report.state.workspaceId !== workspace) return {
+    title: "App page",
+    content: <div className="flex flex-col items-start gap-3 p-6">
+      <p role="status">This page is unavailable in the current app and workspace.</p>
+      <Button variant="outline" onClick={() => navigate(workspace ? workspaceSessionRoute(workspace) : "/session")}>Back to chat</Button>
+    </div>,
+  };
+  const Page = row.item.render;
+  return {
+    title: row.item.label,
+    content: <div className="min-h-0 flex-1 overflow-y-auto" data-source-page={row.node.id} data-public-ui={row.node.id}>
+      <SourceBoundary key={ui.instance + row.node.id}>
+        <Page {...ui.props(row.source, row.node.id)} />
+      </SourceBoundary>
+    </div>,
+  };
+}

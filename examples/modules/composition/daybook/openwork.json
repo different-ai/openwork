@@ -1,0 +1,7 @@
+{
+  "id": "daybook",
+  "name": "Daybook",
+  "version": "1.0.0",
+  "client": "./openwork.tsx",
+  "permissions": ["daybook.list@1", "daybook.save@1", "daybook.open@1", "daybook.mark@1", "dictation.transcribe@1"]
+}

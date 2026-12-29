@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Lock } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import type {
   OpencodeConnectionImportResult,
   OpencodeConnectionPreviewItem,
@@ -56,7 +57,9 @@ function Rows(props: { rows: OpencodeImportRow[] }) {
         <li key={row.name} data-testid={`opencode-import-row-${row.name}`} className="flex min-w-0 items-center gap-1.5 text-xs leading-5">
           {row.blocked ? <Lock size={12} className="shrink-0 text-dls-secondary" aria-hidden /> : null}
           <span className="truncate font-medium text-dls-text">{row.name}</span>
-          <span className={row.attention && !row.blocked ? "truncate text-dls-text" : "truncate text-dls-secondary"}>{row.detail}</span>
+          <PublicPart path="connections.import.row" value={{ blocked: row.blocked, attention: row.attention }}>
+            <span className={row.attention && !row.blocked ? "truncate text-dls-text" : "truncate text-dls-secondary"}>{row.detail}</span>
+          </PublicPart>
         </li>
       ))}
     </ul>
@@ -85,7 +88,9 @@ export function OpencodeConnectionsImport(props: {
     return (
       <div data-testid="opencode-import-receipt" className="mb-5 rounded-xl border border-dls-border px-4 py-3">
         <div className="flex items-center justify-between gap-3">
-          <p className="text-sm font-medium text-dls-text">{t("opencode_import.imported", { count: imported })}</p>
+          <PublicPart path="connections.import.receipt" value={{ imported }}>
+            <p className="text-sm font-medium text-dls-text">{t("opencode_import.imported", { count: imported })}</p>
+          </PublicPart>
           <Button variant="ghost" size="sm" onClick={() => setResults(null)}>{t("opencode_import.done")}</Button>
         </div>
         <Rows rows={opencodeImportReceiptRows(results, props.stateOf)} />
@@ -102,11 +107,13 @@ export function OpencodeConnectionsImport(props: {
     <div data-testid="opencode-import" className="mb-5 rounded-xl border border-dls-border px-4 py-3">
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <p className="text-sm font-medium text-dls-text">
-            {fresh.length > 0
-              ? t("opencode_import.found", { count: fresh.length })
-              : t("opencode_import.none_importable", { count: problems.length })}
-          </p>
+          <PublicPart path="connections.import.preview" value={{ available: fresh.length, problems: problems.length, busy: importing.isPending }}>
+            <p className="text-sm font-medium text-dls-text">
+              {fresh.length > 0
+                ? t("opencode_import.found", { count: fresh.length })
+                : t("opencode_import.none_importable", { count: problems.length })}
+            </p>
+          </PublicPart>
           {fresh.length > 0 ? <p className="truncate text-xs leading-5 text-dls-secondary">{fresh.map((item) => item.name).join(", ")}</p> : null}
         </div>
         {fresh.length > 0 ? (

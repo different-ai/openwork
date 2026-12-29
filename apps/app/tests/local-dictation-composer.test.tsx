@@ -12,7 +12,7 @@ class Recognition {
   onstart: (() => void) | null = null;
   onend: (() => void) | null = null;
   onerror: ((event: { error: string }) => void) | null = null;
-  onresult: ((event: { results: Array<Array<{ transcript: string }>> }) => void) | null = null;
+  onresult: import("@openwork/ui/react").BrowserSpeechRecognition["onresult"] = null;
   onlevel: ((level: number) => void) | null = null;
   onstatus: ((status: "installing", progress?: number) => void) | null = null;
   constructor() { latest = this; }
@@ -37,6 +37,10 @@ const { act, useLayoutEffect, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { ReactSessionComposer } = await import("../src/react-app/domains/session/surface/composer/composer");
+const { SourceContext } = await import("../src/react-app/kernel/modules/composition");
+const { compose } = await import("@openwork/ui/modules");
+const { useNativeDictation } = await import("@openwork/ui/react");
+const { default: voiceControls } = await import("../../../examples/modules/composition/controls/voice");
 const { PlatformProvider, createDefaultPlatform } = await import("../src/react-app/kernel/platform");
 const { dispatchAppAction, useActionShortcutsStore } = await import("../src/react-app/kernel/app-actions");
 const { MODIFIER_HOLD_DELAY_MS, useModelShortcutKeys } = await import("../src/react-app/domains/shortcuts/use-model-shortcut-keys");
@@ -580,6 +584,171 @@ async function releaseHoldKey(target: EventTarget, init: KeyboardEventInit = {})
   await act(async () => { target.dispatchEvent(event); });
   return event;
 }
+
+test.each([
+  ["browser", "shortcut"], ["browser", "palette action"], ["browser", "manual stop"],
+  ["browser", "hold"], ["browser", "cancel hold"], ["browser", "unmount"], ["browser", "late stop"],
+  ["browser", "constructor error"], ["explicit", "startup error"],
+  ["explicit", "shortcut"], ["local", "shortcut"], ["OS only", "shortcut"],
+])("timed dictation with OS launch available and %s recognition via %s", async (backend, trigger) => {
+  const container = document.createElement("div"); document.body.append(container);
+  const root = createRoot(container);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const usageSpy = spyOn(den, "markFeatureUsed").mockImplementation(() => {});
+  const restore: (() => void)[] = [];
+  function replace(target: object, key: string, value: unknown) {
+    const previous = Object.getOwnPropertyDescriptor(target, key);
+    Object.defineProperty(target, key, { configurable: true, value });
+    restore.push(() => { if (previous) Object.defineProperty(target, key, previous); else Reflect.deleteProperty(target, key); });
+  }
+  const activity: boolean[] = [], sent: string[] = [];
+  let launches = 0, starts = 0, draft = "";
+  const action = mock(voiceControls.brief.microphone.action);
+  class Managed extends Recognition {
+    start() { starts++; super.start(); }
+  }
+  class Browser extends Managed {
+    constructor() {
+      if (trigger === "constructor error") throw new Error("Speech unavailable");
+      super();
+    }
+  }
+  const app = {
+    id: "office", name: "Office", version: "1.0.0",
+    sources: [{
+      id: "controls", name: "Controls", version: "1.0.0", files: ["voice.ts"], entry: "voice.ts", digest: "test", permissions: [],
+      features: { brief: { microphone: { action } } },
+    }],
+  };
+  function Harness() {
+    const [text, setText] = useState("Draft."); draft = text;
+    const [recording, setRecording] = useState(false);
+    return <SourceContext.Provider value={{
+      app, apps: [app], resolved: compose(app, { app, workspaceId: "w", recording }),
+      instance: "test", revision: "test", select: noop, current: () => true, locked: recording,
+      report: (_, active) => { activity.push(active); setRecording(active); },
+      props: () => { throw new Error("Unexpected page"); },
+    }}>
+      <PlatformProvider value={{ ...createDefaultPlatform(), os: "macos" }}>
+        <ShortcutBridge />
+        <QueryClientProvider client={client}><ReactSessionComposer
+          {...composerProps(text, setText, () => { sent.push(text); })}
+        /></QueryClientProvider>
+      </PlatformProvider>
+    </SourceContext.Provider>;
+  }
+  jest.useFakeTimers();
+  try {
+    replace(window.navigator, "userAgent", "Macintosh");
+    replace(window, "isSecureContext", true);
+    replace(window, "SpeechRecognition", backend === "OS only" ? undefined : Browser);
+    replace(window, "webkitSpeechRecognition", undefined);
+    replace(window, "__OPENWORK_ELECTRON__", { invokeDesktop: async (command: string) => {
+      if (command === "__startNativeDictation") launches++;
+      return { ok: true };
+    } });
+    speechMode = backend === "explicit" || backend === "local" ? { recognition: Managed, local: backend === "local" } : {};
+    deferStart = trigger === "startup error";
+    pushToTalkEnabled = true;
+    useActionShortcutsStore.getState().setActionKeys("dictation.toggle", "Mod+D");
+    useActionShortcutsStore.getState().setActionKeys("dictation.hold", "Mod+Alt+D");
+    await act(async () => { root.render(<Harness />); });
+    const editor = container.querySelector<HTMLElement>('[contenteditable="true"]');
+    if (!editor) throw new Error("Missing editor");
+    if (trigger === "hold" || trigger === "cancel hold") await pressHoldChord(editor);
+    else if (trigger === "palette action") await act(async () => { dispatchAppAction({ type: "app", actionId: "dictation.toggle" }); });
+    else await pressCmdD(editor);
+    expect(action).toHaveBeenCalledTimes(1);
+    expect(launches).toBe(0);
+    if (backend === "OS only" || trigger === "constructor error") {
+      expect(starts).toBe(0);
+      expect(activity).toEqual([]);
+      if (trigger === "constructor error") expect(container.querySelector('[role="alert"]')).not.toBeNull();
+      return;
+    }
+    expect(starts).toBe(1);
+    const take = latest!;
+    expect(take instanceof Browser).toBe(backend === "browser");
+    expect(activity).toEqual([true]);
+    if (trigger === "startup error") await act(async () => { take.onerror?.({ error: "network" }); });
+    else if (trigger === "unmount") await act(async () => { root.render(null); });
+    else if (trigger === "cancel hold") {
+      await act(async () => { editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+      await releaseHoldKey(editor);
+    }
+    else {
+      await act(async () => { take.words("Note"); jest.advanceTimersByTime(7_999); });
+      expect(take.stopped).toBe(0);
+      const stop = container.querySelector<HTMLButtonElement>('button[aria-label="Stop dictation"]');
+      expect(stop?.title).toBe("Stop dictation");
+      if (trigger === "late stop") {
+        // A recognizer can end while the previous Stop button is still on screen.
+        await act(async () => { take.words("Final note."); take.onend?.(); stop?.click(); });
+      } else {
+        if (trigger === "manual stop") await act(async () => { stop?.click(); });
+        else await act(async () => { jest.advanceTimersByTime(1); });
+        expect(take.stopped).toBe(1);
+        if (trigger === "hold") await releaseHoldKey(editor);
+        await act(async () => { take.words("Final note."); take.onend?.(); });
+      }
+    }
+    await act(async () => { take.words("Late"); jest.advanceTimersByTime(10_000); });
+    const aborted = trigger === "unmount" || trigger === "startup error" || trigger === "cancel hold";
+    expect(take.aborted).toBe(aborted);
+    expect(take.stopped).toBe(aborted || trigger === "late stop" ? 0 : 1);
+    expect(draft).toBe(aborted ? "Draft." : "Draft. Final note.");
+    expect(activity).toEqual([true, false]);
+    expect(action).toHaveBeenCalledTimes(1);
+    expect([starts, launches]).toEqual([1, 0]);
+    expect(sent).toEqual([]);
+  } finally {
+    await act(async () => { root.unmount(); });
+    jest.useRealTimers();
+    speechMode = defaultSpeechMode;
+    pushToTalkEnabled = deferStart = false;
+    useActionShortcutsStore.getState().resetAction("dictation.toggle");
+    useActionShortcutsStore.getState().resetAction("dictation.hold");
+    restore.reverse().forEach(reset => reset());
+    usageSpy.mockRestore();
+    client.clear();
+    container.remove();
+  }
+});
+
+test("retained controls cannot start recording after a scope change, provider switch or unmount", async () => {
+  const root = createRoot(document.createElement("div"));
+  const before = latest;
+  let control!: ReturnType<typeof useNativeDictation>;
+  function Harness({ scope, providerKey }: { scope: string; providerKey: string }) {
+    control = useNativeDictation({
+      enabled: true, scope, providerKey, recognition: Recognition,
+      text: "", onText: noop, focusInput: noop, selection: () => ({ start: 0, end: 0 }),
+    });
+    return null;
+  }
+  try {
+    await act(async () => { root.render(<Harness scope="one" providerKey="a" />); });
+    const first = control;
+    await act(async () => { root.render(<Harness scope="two" providerKey="a" />); });
+    const second = control;
+    await act(async () => { root.render(<Harness scope="two" providerKey="b" />); });
+    for (const stale of [first, second]) {
+      await stale.toggle(8);
+      expect(stale.startHold(1, 8)).toBe(false);
+      expect(latest).toBe(before);
+    }
+    for (const invalid of [0, 1.5, 31, NaN]) {
+      await control.toggle(invalid);
+      expect(control.startHold(2, invalid)).toBe(false);
+      expect(latest).toBe(before);
+    }
+  } finally {
+    await act(async () => { root.unmount(); });
+  }
+  await control.toggle(8);
+  expect(control.startHold(3, 8)).toBe(false);
+  expect(latest).toBe(before);
+});
 
 test("dictationPushToTalk flag off ignores saved dictation.hold binding; flipping off mid-hold cancels cleanly", async () => {
   const container = document.createElement("div"); document.body.append(container);

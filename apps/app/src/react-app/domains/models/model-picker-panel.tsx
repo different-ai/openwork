@@ -1,9 +1,11 @@
 import * as React from "react";
+import { FAST_DEFAULT_VARIANT } from "@openwork/types/cloud-model-fast";
 import { Check, ChevronLeft, ChevronRight } from "lucide-react";
 import type { ModelOption, ModelRef } from "@/app/types";
 import { FAST_PRICING_WARNING, getModelBehaviorControls, getModelBehaviorSelection } from "@/app/lib/model-behavior";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { fastModeShortcutLabel } from "@/react-app/shell/fast-mode-shortcut";
 import { resolveThinkingModeShortcutOs, thinkingModeShortcutLabel } from "@/react-app/shell/thinking-mode-shortcut";
 import { AutoAccessFooter } from "@/react-app/domains/cloud/auto-access-ui";
@@ -21,23 +23,31 @@ export function ModelPickerFooter({ effortButtonRef, effortLabel, effortShortcut
   fast?: { on: boolean; shortcut: string; disabled: boolean; onToggle: () => void };
   onConnectProvider?: () => void;
 }) {
-  return <div className="border-t border-border p-1.5" data-testid="model-behavior-rows">
-    <button ref={effortButtonRef} type="button" data-testid="model-effort" disabled={!canChangeEffort} onClick={onOpenEffort}
-      className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 text-left text-sm hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:hover:bg-transparent">
-      <span className="min-w-0 flex-1">Effort</span>
-      <span className="max-w-32 truncate text-muted-foreground">{effortLabel}</span>
-      <kbd className={chordClass}>{effortShortcut}</kbd>
-      <ChevronRight className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} />
-    </button>
-    {fast ? <div className="flex h-9 items-center gap-2.5 px-2 text-sm" title={FAST_PRICING_WARNING}>
-      <span className="min-w-0 flex-1">Fast mode</span>
-      <kbd className={chordClass}>{fast.shortcut}</kbd>
-      <Switch aria-label="Fast mode" size="sm" checked={fast.on} disabled={fast.disabled} onCheckedChange={fast.onToggle} />
-    </div> : null}
-    {onConnectProvider ? <div className="flex items-center pt-0.5">
-      <Button variant="ghost" size="sm" className="h-8 px-2 font-normal text-muted-foreground" onClick={onConnectProvider}>Connect more providers</Button>
-    </div> : null}
-  </div>;
+  return <PublicPart path="models.picker.footer" value={{ canConnect: Boolean(onConnectProvider), canChangeEffort, hasFast: Boolean(fast) }}>
+    <div className="border-t border-border p-1.5" data-testid="model-behavior-rows">
+      <PublicPart path="models.picker.footer.effort" value={{ label: "Effort", Icon: ChevronRight, disabled: !canChangeEffort }}>
+        {({ label, Icon, disabled }) => <button ref={effortButtonRef} type="button" data-testid="model-effort" disabled={disabled} onClick={onOpenEffort}
+          className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 text-left text-sm hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:hover:bg-transparent">
+          <span className="min-w-0 flex-1">{label}</span>
+          <span className="max-w-32 truncate text-muted-foreground">{effortLabel}</span>
+          <kbd className={chordClass}>{effortShortcut}</kbd>
+          <Icon className="size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} />
+        </button>}
+      </PublicPart>
+      {fast ? <PublicPart path="models.picker.footer.fast" value={{ enabled: fast.on, disabled: fast.disabled }}>
+        <div className="flex h-9 items-center gap-2.5 px-2 text-sm" title={FAST_PRICING_WARNING}>
+          <span className="min-w-0 flex-1">Fast mode</span>
+          <kbd className={chordClass}>{fast.shortcut}</kbd>
+          <Switch aria-label="Fast mode" size="sm" checked={fast.on} disabled={fast.disabled} onCheckedChange={fast.onToggle} />
+        </div>
+      </PublicPart> : null}
+      {onConnectProvider ? <div className="flex items-center pt-0.5">
+        <PublicPart path="models.picker.footer.connect" value={{ label: "Connect more providers", invoke: onConnectProvider }}>
+          {({ label, invoke }) => <Button variant="ghost" size="sm" className="h-8 px-2 font-normal text-muted-foreground" onClick={invoke}>{label}</Button>}
+        </PublicPart>
+      </div> : null}
+    </div>
+  </PublicPart>;
 }
 
 export type ModelPickerPanelProps = {
@@ -85,14 +95,19 @@ export function ModelPickerPanel(props: ModelPickerPanelProps) {
 
   if (effort && selected) {
     return <div data-slot="model-thinking-submenu" className="overflow-y-auto p-2">
-      <button ref={backButtonRef} type="button" aria-label="Back to models" className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setEffort(false)}>
-        <ChevronLeft className="size-4 shrink-0 text-muted-foreground" />
-        <span className="min-w-0"><span className="block truncate text-sm font-medium">Effort</span><span className="block truncate text-xs text-muted-foreground">{selected.title}</span></span>
-      </button>
+      <PublicPart path="models.picker.effort.back" value={{ label: "Back to models", Icon: ChevronLeft }}>
+        {({ label, Icon }) => <button ref={backButtonRef} type="button" aria-label={label} className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setEffort(false)}>
+          <Icon className="size-4 shrink-0 text-muted-foreground" />
+          <span className="min-w-0"><span className="block truncate text-sm font-medium">Effort</span><span className="block truncate text-xs text-muted-foreground">{selected.title}</span></span>
+        </button>}
+      </PublicPart>
       <p role="status" className="px-2 py-2 text-xs text-muted-foreground">{getModelBehaviorSelection(selectedBehavior.options, controls.fast ? controls.toggleValue ?? null : behaviorValue).description}</p>
-      {controls.options.map((option) => <Button key={option.value ?? "default"} variant="ghost" className="h-11 w-full justify-between" aria-pressed={option.value === behaviorValue} onClick={() => { onBehaviorChange?.(option.value); setEffort(false); }}>
-        {option.label}{option.value === behaviorValue ? <Check className="size-4" /> : null}
-      </Button>)}
+      {controls.options.map((option) => <PublicPart key={option.value ?? "default"} path="models.picker.effort.option"
+        value={{ selected: option.value === behaviorValue, defaultOption: option.value === null || option.value === FAST_DEFAULT_VARIANT }}>
+        <Button variant="ghost" className="h-11 w-full justify-between" aria-pressed={option.value === behaviorValue} onClick={() => { onBehaviorChange?.(option.value); setEffort(false); }}>
+          {option.label}{option.value === behaviorValue ? <Check className="size-4" /> : null}
+        </Button>
+      </PublicPart>)}
     </div>;
   }
 

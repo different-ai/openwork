@@ -8,6 +8,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/sonner";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { isMacPlatform, isWindowsPlatform } from "@/app/utils";
 import { OpenworkServerError, type OpenworkServerClient } from "@/app/lib/openwork-server";
 import { SettingsNotice } from "../settings-section";
@@ -47,11 +48,18 @@ function projectQueryKey({ client, workspaceId }: ProjectConnection, part: strin
   return ["openwork-server", client.baseUrl, workspaceId, "project-settings", part];
 }
 
-function Row({ title, description, children }: { title: string; description?: ReactNode; children?: ReactNode }) {
+function Row({ section, title, description, children }: {
+  section: "name" | "folder" | "model" | "skills" | "connections";
+  title: string;
+  description?: ReactNode;
+  children?: ReactNode;
+}) {
   return (
     <LayoutSectionItem>
       <LayoutSectionItemHeader className="min-h-8 items-center">
-        <LayoutSectionItemTitle>{title}</LayoutSectionItemTitle>
+        <PublicPart path="settings.project.row.heading" value={{ section, label: title }}>
+          {({ label }) => <LayoutSectionItemTitle>{label}</LayoutSectionItemTitle>}
+        </PublicPart>
         {description ? <LayoutSectionItemDescription className="min-w-0 truncate">{description}</LayoutSectionItemDescription> : null}
         {children ? <LayoutSectionItemHeaderActions className="self-center">{children}</LayoutSectionItemHeaderActions> : null}
       </LayoutSectionItemHeader>
@@ -79,20 +87,22 @@ function ProjectName({ name, onRename }: { name: string; onRename: (name: string
     else setDraft(name);
   };
   return (
-    <Row title={t("recent.name")}>
-      <Input
-        className="w-64 max-w-full"
-        aria-label={t("projects.name")}
-        value={draft}
-        disabled={rename.isPending}
-        onChange={(event) => setDraft(event.currentTarget.value)}
-        onBlur={save}
-        onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return;
-          if (event.key === "Enter") event.currentTarget.blur();
-          if (event.key === "Escape") setDraft(name);
-        }}
-      />
+    <Row section="name" title={t("recent.name")}>
+      <PublicPart path="settings.project.name" value={{ disabled: rename.isPending }}>
+        <Input
+          className="w-64 max-w-full"
+          aria-label={t("projects.name")}
+          value={draft}
+          disabled={rename.isPending}
+          onChange={(event) => setDraft(event.currentTarget.value)}
+          onBlur={save}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === "Enter") event.currentTarget.blur();
+            if (event.key === "Escape") setDraft(name);
+          }}
+        />
+      </PublicPart>
     </Row>
   );
 }
@@ -137,37 +147,58 @@ function ProjectInstructions({ connection }: { connection: ProjectConnection }) 
   };
   const conflict = save.error instanceof OpenworkServerError && save.error.code === "conflict";
   const changed = draft !== null && draft.text !== file.data?.content;
+  const saveDisabled = !changed || save.isPending;
+  const currentFile = file.data;
 
   return (
     <LayoutSection>
       <LayoutSectionItem>
         <LayoutSectionItemHeader className="min-h-8 items-center">
-          <LayoutSectionItemTitle>{t("project_settings.instructions")}</LayoutSectionItemTitle>
+          <PublicPart path="settings.project.instructions.heading" value={{ label: t("project_settings.instructions") }}>
+            {({ label }) => <LayoutSectionItemTitle>{label}</LayoutSectionItemTitle>}
+          </PublicPart>
           <LayoutSectionItemDescription className="font-mono text-xs">{INSTRUCTIONS_FILE}</LayoutSectionItemDescription>
           <LayoutSectionItemHeaderActions className="self-center">
-            <Button size="sm" disabled={!changed || save.isPending} onClick={() => { if (draft) save.mutate(draft); }}>
-              {t("common.save")}
-            </Button>
+            <PublicPart path="settings.project.instructions.save" value={{ disabled: saveDisabled }}>
+              <Button size="sm" disabled={saveDisabled} onClick={() => { if (draft) save.mutate(draft); }}>
+                {t("common.save")}
+              </Button>
+            </PublicPart>
           </LayoutSectionItemHeaderActions>
         </LayoutSectionItemHeader>
-        {file.data ? <Textarea
-          className="max-h-96 min-h-40 overflow-y-auto"
-          aria-label={t("project_settings.instructions")}
-          placeholder={t("project_settings.instructions_placeholder")}
-          value={draft?.text ?? file.data.content}
-          onChange={(event) => {
-            const text = event.currentTarget.value;
-            const { updatedAt } = file.data;
-            setDraft((current) => ({ text, updatedAt: current ? current.updatedAt : updatedAt }));
-          }}
-        /> : file.isError ? <SettingsNotice tone="error">
-          {t("project_settings.instructions_failed")} <Button variant="link" size="sm" className="h-auto px-1" onClick={() => void file.refetch()}>{t("common.retry")}</Button>
+        {currentFile ? (
+          <PublicPart path="settings.project.instructions.editor" value={{ placeholder: t("project_settings.instructions_placeholder") }}>
+            {({ placeholder }) => (
+              <Textarea
+                className="max-h-96 min-h-40 overflow-y-auto"
+                aria-label={t("project_settings.instructions")}
+                placeholder={placeholder}
+                value={draft?.text ?? currentFile.content}
+                onChange={(event) => {
+                  const text = event.currentTarget.value;
+                  const { updatedAt } = currentFile;
+                  setDraft((current) => ({ text, updatedAt: current ? current.updatedAt : updatedAt }));
+                }}
+              />
+            )}
+          </PublicPart>
+        ) : file.isError ? <SettingsNotice tone="error">
+          {t("project_settings.instructions_failed")}{" "}
+          <PublicPart path="settings.project.instructions.retry" value={{ label: t("common.retry") }}>
+            {({ label }) => <Button variant="link" size="sm" className="h-auto px-1" onClick={() => void file.refetch()}>{label}</Button>}
+          </PublicPart>
         </SettingsNotice> : <Skeleton className="h-40 w-full" />}
-        {file.data?.claude ? <SettingsNotice>{t("project_settings.claude_md")}</SettingsNotice> : null}
-        {save.isError ? <SettingsNotice tone="error">
-          {conflict ? t("project_settings.instructions_conflict") : errorMessage(save.error)}
-          {conflict ? <> <Button variant="link" size="sm" className="h-auto px-1" onClick={() => void loadLatest()}>{t("project_settings.load_latest")}</Button></> : null}
-        </SettingsNotice> : null}
+        {file.data?.claude ? <PublicPart path="settings.project.instructions.warning" value={{}}>
+          <SettingsNotice>{t("project_settings.claude_md")}</SettingsNotice>
+        </PublicPart> : null}
+        {save.isError ? <PublicPart path="settings.project.instructions.error" value={{ conflict }}>
+          <SettingsNotice tone="error">
+            {conflict ? t("project_settings.instructions_conflict") : errorMessage(save.error)}
+            {conflict ? <>{" "}<PublicPart path="settings.project.instructions.reload" value={{}}>
+              <Button variant="link" size="sm" className="h-auto px-1" onClick={() => void loadLatest()}>{t("project_settings.load_latest")}</Button>
+            </PublicPart></> : null}
+          </SettingsNotice>
+        </PublicPart> : null}
       </LayoutSectionItem>
     </LayoutSection>
   );
@@ -176,15 +207,17 @@ function ProjectInstructions({ connection }: { connection: ProjectConnection }) 
 function ProjectItems({ title, connection, part, load, onOpen }: {
   title: string;
   connection: ProjectConnection;
-  part: string;
+  part: "skills" | "connections";
   load: () => Promise<string[]>;
   onOpen: () => void;
 }) {
   const names = useQuery({ queryKey: projectQueryKey(connection, part), queryFn: load, retry: false, staleTime: 0, refetchOnMount: "always" });
   return (
-    <Row title={title} description={names.data ? names.data.join(", ") || t("project_settings.none")
+    <Row section={part} title={title} description={names.data ? names.data.join(", ") || t("project_settings.none")
       : names.isError ? t("project_settings.items_failed") : null}>
-      <Button variant="outline" size="sm" aria-label={`${t("project_settings.manage")}: ${title}`} onClick={onOpen}>{t("project_settings.manage")}</Button>
+      <PublicPart path="settings.project.manage" value={{ section: part, label: t("project_settings.manage"), invoke: onOpen }}>
+        {({ label, invoke }) => <Button variant="outline" size="sm" aria-label={`${label}: ${title}`} onClick={invoke}>{label}</Button>}
+      </PublicPart>
     </Row>
   );
 }
@@ -196,20 +229,28 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
     <LayoutStack>
       {props.onRename || props.folder ? <LayoutSection>
         {props.onRename ? <ProjectName name={props.name} onRename={props.onRename} /> : null}
-        {props.folder ? <Row title={t("project_settings.folder")} description={<span className="font-mono text-xs" title={props.folder}>{props.folder}</span>}>
-          {props.onReveal ? <Button variant="outline" size="sm" onClick={props.onReveal}>{isWindowsPlatform() ? t("workspace_list.reveal_explorer") : isMacPlatform() ? t("workspace_list.reveal_finder") : t("workspace_list.reveal_file_manager")}</Button> : null}
+        {props.folder ? <Row section="folder" title={t("project_settings.folder")} description={<span className="font-mono text-xs" title={props.folder}>{props.folder}</span>}>
+          {props.onReveal ? <PublicPart path="settings.project.folder.reveal" value={{
+            label: isWindowsPlatform() ? t("workspace_list.reveal_explorer") : isMacPlatform() ? t("workspace_list.reveal_finder") : t("workspace_list.reveal_file_manager"),
+          }}>
+            {({ label }) => <Button variant="outline" size="sm" onClick={props.onReveal}>{label}</Button>}
+          </PublicPart> : null}
         </Row> : null}
       </LayoutSection> : null}
-      {props.sharing ? <SettingsNotice>
-        {props.sharing === "project" ? t("project_settings.shared_project") : t("project_settings.shared_chats")}
-      </SettingsNotice> : null}
+      {props.sharing ? <PublicPart path="settings.project.sharing" value={{ scope: props.sharing }}>
+        <SettingsNotice>
+          {props.sharing === "project" ? t("project_settings.shared_project") : t("project_settings.shared_chats")}
+        </SettingsNotice>
+      </PublicPart> : null}
       {connection ? <>
         <ProjectInstructions key={`${connection.client.baseUrl}:${connection.workspaceId}`} connection={connection} />
         <LayoutSection>
-          <Row title={t("project_settings.default_model")}>
-            <Button variant="outline" size="sm" className="max-w-64" aria-label={`${t("project_settings.default_model")}: ${props.modelLabel}`} onClick={props.onChangeModel}>
-              <span className="truncate">{props.modelLabel}</span>
-            </Button>
+          <Row section="model" title={t("project_settings.default_model")}>
+            <PublicPart path="settings.project.model" value={{}}>
+              <Button variant="outline" size="sm" className="max-w-64" aria-label={`${t("project_settings.default_model")}: ${props.modelLabel}`} onClick={props.onChangeModel}>
+                <span className="truncate">{props.modelLabel}</span>
+              </Button>
+            </PublicPart>
           </Row>
           <ProjectItems title={t("settings.tab_skills")} connection={connection} part="skills" onOpen={props.onOpenSkills}
             load={async () => (await connection.client.listSkills(connection.workspaceId)).items.filter((item) => item.scope === "project").map((item) => item.name)} />
@@ -217,7 +258,9 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
             load={async () => (await connection.client.listMcp(connection.workspaceId)).items
               .filter((item) => item.source !== "config.global" && item.name !== "openwork-cloud").map((item) => item.name)} />
         </LayoutSection>
-      </> : <SettingsNotice>{t("context_panel.server_disconnected")}</SettingsNotice>}
+      </> : <PublicPart path="settings.project.disconnected" value={{}}>
+        <SettingsNotice>{t("context_panel.server_disconnected")}</SettingsNotice>
+      </PublicPart>}
     </LayoutStack>
   );
 }

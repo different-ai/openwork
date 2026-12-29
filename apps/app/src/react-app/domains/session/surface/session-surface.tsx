@@ -1,5 +1,7 @@
 /** @jsxImportSource react */
 import { memoWithLatestHandlers } from "@/react-app/infra/latest-functions";
+import { sessionLayout } from "@openwork/ui/modules";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { openMemberApiKeyDialog } from "../../connections/member-api-key-dialog";
 import { childOrigin, rememberChildOrigin, prepareChildReturn, consumeChildReturn, registerChildDraftPersistence } from "@/lib/child-navigation";
 import { remoteSessionRouteId } from "@/lib/remote-session-route";
@@ -2678,6 +2680,14 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   }, []);
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const lastViewport = useRef<HTMLDivElement>(null);
+  const [viewportRevision, setViewportRevision] = useState(0);
+  const attachViewport = useCallback((element: HTMLDivElement | null) => {
+    scrollRef.current = element;
+    if (!element || element === lastViewport.current) return;
+    if (lastViewport.current) setViewportRevision(revision => revision + 1);
+    lastViewport.current = element;
+  }, []);
   const childNavigationScope = JSON.stringify([props.opencodeBaseUrl, props.workspaceId, props.draftScope]);
   const origin = childOrigin(childNavigationScope, props.sessionId);
   const parentID = snapshot?.session.parentID;
@@ -2789,7 +2799,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     providerNoticeVisible,
     selectedSessionId: props.sessionId,
     geometryOwner: sessionOwner,
-    viewOwner: historyViewOwner,
+    viewOwner: viewportRevision ? JSON.stringify([historyViewOwner, viewportRevision]) : historyViewOwner,
     submittedMessageId: submittedMessage?.owner === sessionOwner ? submittedMessage.id : null,
     historyReady: (snapshot !== null || openingHistory.previewing) && !pendingSessionLoad,
     historyComplete: hasFullHistory,
@@ -3307,25 +3317,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   /> : null;
   const showDirectErrorAboveTranscript = Boolean(directErrorCard && (snapshot?.messages.length || renderedMessages.length));
 
-  return (
-    <DevProfiler id="SessionSurface">
-    <MarkdownTableExpand>
-    <div
-      data-session-surface-id={props.sessionId}
-      data-session-surface-workspace-id={props.workspaceId}
-      onPointerDownCapture={handleFindSurfaceInteraction}
-      onFocusCapture={handleFindSurfaceInteraction}
-      className="flex h-full min-h-0 flex-col"
-    >
-      <SessionHistoryStatus key={sessionOwner} complete={hasFullHistory && !openingHistory.openingError} pending={pendingSessionLoad}
-         failedReason={uncopiedChatReason(openingHistory.openingError) ?? uncopiedChatReason(snapshotQuery.error)}
-         loading={openingHistory.openingLoading || snapshotQuery.isFetching && openingHistory.partial || openingHistory.pages.loading}
-         failed={Boolean(openingHistory.openingError) || snapshotQuery.isError && !snapshotQuery.isFetching || openingHistory.pages.failed}
-         onRetry={() => openingHistory.openingError ? openingHistory.retryOpening()
-           : openingHistory.pages.failed ? openingHistory.pages.retry() : snapshotQuery.refetch()} />
+  const transcript = (
       <div className="relative min-h-0 flex-1">
         <div
-          ref={scrollRef}
+          ref={attachViewport}
           data-thread-scroll
           tabIndex={0}
           onWheel={(event) => {
@@ -3500,8 +3495,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           onBeforeJump={handleFindBeforeJump}
         />
       </div>
+  );
 
-      {!childReadOnly ? <div ref={composerShellRef} className="shrink-0 px-0 pb-2 pt-2 max-lg:pb-0">
+  const composer = childReadOnly ? null : (
+      <div ref={composerShellRef} className="shrink-0 px-0 pb-2 pt-2 max-lg:pb-0">
         <GatewayUsageApprovalNotice />
         {gatewayNotice && gatewayScope ? <GatewayUsageNotice key={`${gatewayUsage.scopeKey}:${sessionOwner}:${gatewayCloudProviderId ?? ""}`} state={gatewayNotice} status={gatewayScope.status} stale={gatewayUsage.query.isError}
           providerName={gatewayScope.providerName} canSwitchProvider={gatewayCanSwitchProvider} sessionId={recoveryWritable ? props.sessionId : undefined}
@@ -3714,7 +3711,37 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
           }
         />
         </>}
-      </div> : null}
+      </div>
+  );
+
+  return (
+    <DevProfiler id="SessionSurface">
+    <MarkdownTableExpand>
+    <div
+      data-session-surface-id={props.sessionId}
+      data-session-surface-workspace-id={props.workspaceId}
+      onPointerDownCapture={handleFindSurfaceInteraction}
+      onFocusCapture={handleFindSurfaceInteraction}
+      className="flex h-full min-h-0 flex-col"
+    >
+      <SessionHistoryStatus key={sessionOwner} complete={hasFullHistory && !openingHistory.openingError} pending={pendingSessionLoad}
+         failedReason={uncopiedChatReason(openingHistory.openingError) ?? uncopiedChatReason(snapshotQuery.error)}
+         loading={openingHistory.openingLoading || snapshotQuery.isFetching && openingHistory.partial || openingHistory.pages.loading}
+         failed={Boolean(openingHistory.openingError) || snapshotQuery.isError && !snapshotQuery.isFetching || openingHistory.pages.failed}
+         onRetry={() => openingHistory.openingError ? openingHistory.retryOpening()
+           : openingHistory.pages.failed ? openingHistory.pages.retry() : snapshotQuery.refetch()} />
+      <PublicPart
+        path="session.layout"
+        required={childReadOnly ? ["transcript"] : ["transcript", "composer"]}
+        value={{
+          pane: props.chatPane ?? "primary",
+          streaming: chatStreaming,
+          readOnly: childReadOnly || archived || !archiveStateKnown || archiveHeld,
+          slots: { transcript, composer },
+        }}
+      >
+        {sessionLayout}
+      </PublicPart>
       {props.developerMode && props.isControlTarget ? <SessionDebugPanel
         client={props.client} workspaceId={props.workspaceId} workspaceRoot={props.workspaceRoot}
         opencodeBaseUrl={props.opencodeBaseUrl} openworkToken={props.openworkToken}

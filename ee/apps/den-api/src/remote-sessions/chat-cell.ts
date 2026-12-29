@@ -1,5 +1,6 @@
 import { createHeadlessThreadClient } from "@openwork/headless-threads"
 import { cloudDocumentText } from "./cloud-document-text.js"
+import { allowStructuredAttachments } from "@openwork/types/modules"
 import { cloudImagePreviews } from "./cloud-image-previews.js"
 import { CLOUD_CHAT_MAX_FILES, cloudChatLiveCursorSchema, cloudChatSessionIdSchema } from "@openwork/types/den/remote-sessions"
 import type { RemoteSessionExecuteDeps, RemoteSessionRuntime, RemoteSessionThreadClient } from "../mcp/remote-session-capabilities.js"
@@ -276,6 +277,9 @@ export function chatCellDeps(
     ...deps,
     cloudAvailable: () => cellConfig() !== null,
     async sendCloudChatTurn(scope, { sessionId, messageId, prompt, expectedBindingRevision, model, files, agent, promptContext, delivery }) {
+      if (files?.length && !allowStructuredAttachments(process.env.OPENWORK_REQUIRED_ATTACHMENT_RULES, scope.organizationId)) {
+        return Response.json({ error: "attachments_denied", message: "Your organization does not allow attachments here." }, { status: 403 })
+      }
       let modelId: string | undefined
       if (model) {
         const config = cellConfig()

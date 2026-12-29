@@ -7,7 +7,6 @@ import { AppBuilderStep } from "./app-builder-step"
 import * as React from "react"
 import { Link } from "react-router"
 import {
-  Check,
   Copy,
   Download,
   FileIcon,
@@ -36,13 +35,12 @@ import { openTargetFromUrl } from "@/react-app/domains/session/artifacts/open-ta
 import { isSessionInterruption, latestSessionErrorMessage, legacyGatewaySelectionError, presentOpencodeSessionError, sessionErrorAction, sessionErrorPresentationFromUIMessage, sessionErrorRemediationFirst, type OpencodeSessionErrorPresentation } from "@/react-app/domains/session/sync/session-error"
 import { TaskRecovery } from "./task-recovery"
 import { BackgroundTaskNotice, BackgroundTaskNoticeLine, SubagentNoticeLine, SubagentNoticeRow, backgroundShellNoticeFromMessage, subagentNoticeFromMessage } from "./background-tasks"
-import { messageAutoAccessWall } from "@/app/lib/inference-access"
+import { canRetryAutoAccessWall, messageAutoAccessWall, openAlternativeModelPicker } from "@/app/lib/inference-access"
 import { AutoAccessNotice } from "@/react-app/domains/cloud/auto-access-ui"
 import { OpenWorkModelsLimitCard } from "@/react-app/domains/cloud/usage-limit-card"
 import { rejectedRecoveryFromMessage } from "@/react-app/domains/session/sync/rejected-turn"
 import { replyModelLabel, replyModelProvider } from "@/react-app/domains/session/sync/reply-model"
 import { ProviderIcon } from "@/react-app/design-system/provider-icon"
-import { openAlternativeModelPicker } from "@/app/lib/inference-access"
 import { ApplyPatchTool } from "@/components/tools/apply-patch"
 import { BashTool } from "@/components/tools/bash"
 import { EditTool } from "@/components/tools/edit"
@@ -65,6 +63,7 @@ import { TodoWriteTool } from "@/components/tools/todowrite"
 import { WebfetchTool } from "@/components/tools/webfetch"
 import { WebsearchTool } from "@/components/tools/websearch"
 import { useMessageList, useSessionErrorMessage, type MessageCopyRequest, type UserMessageLink } from "@/components/chat/message-list-provider"
+import { PublicPart } from "@openwork/ui/modules"
 import { TaskSuggestions } from "@/components/chat/task-suggestions"
 import { useSessionReferencesMaybe, type SessionReferences } from "@/components/chat/session-reference-context"
 import { SessionReferenceLink } from "@/components/chat/session-reference-link"
@@ -94,7 +93,7 @@ import { ImageAttachmentBadge } from "@/components/chat/image-attachment-badge"
 import { AttachmentFileChip, ComposerBadgeChip, ComposerPillChip, PastedTextChip } from "@/components/chat/composer-pill"
 import { agentBadge, fileMentionBadge } from "@/react-app/domains/session/surface/composer/composer-chips"
 import { isChatAttachmentUrl } from "@/components/ui/file-actions/chat-attachment-url"
-import { FileActionMenu } from "@/components/ui/file-actions/file-action-menu"
+import { FileActionMenu, NoFileActionIcon, type FileActionPresentation } from "@/components/ui/file-actions/file-action-menu"
 import { fileActionOverflow } from "@/components/ui/file-actions/file-action-trigger"
 import { useAttachmentActionMenu } from "@/components/ui/file-actions/use-attachment-action-menu"
 import { splitComposerPillText } from "@/react-app/domains/session/surface/composer/composer-pills"
@@ -107,6 +106,7 @@ import {
   MessageAction,
   MessageActions,
   MessageContent,
+  MessageCopyControl,
 } from "@/components/ui/message"
 import { Tool } from "@/components/ui/tool"
 import { CapabilityCallLine } from "@/components/chat/capability-call-line"
@@ -210,8 +210,11 @@ const ComputerHistoryContext = React.createContext<ComputerHistory | null>(null)
 const RenderedReplyProseContext = React.createContext<Map<HTMLElement, string> | null>(null)
 
 function MessageTimestamp({ message, className }: { message: UIMessage; className?: string }) {
+  const anchor = React.useRef<HTMLSpanElement>(null)
   const created = getMessageCreated(message)
   if (created === null) return null
+  const date = new Date(created)
+  const title = date.toLocaleString()
 
   return (
     <span
@@ -219,9 +222,16 @@ function MessageTimestamp({ message, className }: { message: UIMessage; classNam
         "select-none whitespace-nowrap text-[11px] tabular-nums text-muted-foreground/70",
         className
       )}
-      title={new Date(created).toLocaleString()}
+      title={title}
+      ref={anchor}
     >
-      {formatMessageTimestamp(created)}
+      <PublicPart path="chat.message.timestamp" anchor={anchor} value={{ role: message.role }}>
+        <PublicPart path="chat.message.timestamp.display" anchor={anchor} value={{ role: message.role, format: "adaptive" }}>
+          {({ format }) => format === "full" ? title
+            : format === "time" ? date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+            : formatMessageTimestamp(created)}
+        </PublicPart>
+      </PublicPart>
     </span>
   )
 }
@@ -528,7 +538,9 @@ export function FileMessage({ part, tone }: FileMessageProps) {
   const fileContent = (
     <>
       <DescriptiveButtonIcon>
-        <FileIcon className="size-5 shrink-0" />
+        <PublicPart path="chat.message.attachment.symbol" value={{ Icon: FileIcon }}>
+          {({ Icon }) => <Icon className="size-5 shrink-0" />}
+        </PublicPart>
       </DescriptiveButtonIcon>
       <DescriptiveButtonContent className="gap-0">
         <DescriptiveButtonTitle className="truncate text-xs">{title}</DescriptiveButtonTitle>
@@ -541,63 +553,87 @@ export function FileMessage({ part, tone }: FileMessageProps) {
     </>
   )
 
+  const present: FileActionPresentation = (id, label, native) => {
+    if (id === "reveal") return (
+      <PublicPart path="chat.message.attachment.reveal" value={{ label, Icon: NoFileActionIcon, role: tone }}>
+        {({ label, Icon }) => native(label, <Icon />)}
+      </PublicPart>
+    )
+    if (id === "save-or-download") return (
+      <PublicPart path="chat.message.attachment.download" value={{ label, Icon: NoFileActionIcon, role: tone }}>
+        {({ label, Icon }) => native(label, <Icon />)}
+      </PublicPart>
+    )
+    return native(label)
+  }
   const renderActions = (overflow: boolean, className?: string) => boundController && target && descriptors.length ? (
-    <FileActionMenu {...menu} target={target} controller={boundController} actions={descriptors} trigger={overflow ? fileActionOverflow(target, className) : undefined} />
+    <PublicPart path="chat.message.attachment.actions" value={{ role: tone, surface: "inline" }}>
+      <FileActionMenu {...menu} present={present} target={target} controller={boundController} actions={descriptors} trigger={overflow ? fileActionOverflow(target, className) : undefined} />
+    </PublicPart>
   ) : null
   const actions = controller ? renderActions(true) : downloadUrl ? (
     <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label={`More actions for ${title}`}
-          >
-            <MoreHorizontal />
-          </Button>
-        }
-      />
+      <PublicPart path="chat.message.attachment.menu" value={{ label: "More actions for", Icon: MoreHorizontal, role: tone }}>
+        {({ label, Icon }) => (
+          <DropdownMenuTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={`${label} ${title}`}
+              >
+                <Icon />
+              </Button>
+            }
+          />
+        )}
+      </PublicPart>
       <DropdownMenuContent align="end" className="min-w-44">
-        <DropdownMenuItem onClick={handleDownload}>
-          <Download />
-          Download
-        </DropdownMenuItem>
+        <PublicPart path="chat.message.attachment.download" value={{ label: "Download", Icon: Download, role: tone }}>
+          {({ label, Icon }) => <DropdownMenuItem onClick={handleDownload}><Icon />{label}</DropdownMenuItem>}
+        </PublicPart>
       </DropdownMenuContent>
     </DropdownMenu>
   ) : null
 
   if (isImage && tone === "user" && !revealPath) {
-    return <ImageAttachmentBadge src={part.url} alt={title} previewActions={handlers} actions={renderActions(true, "absolute end-0 top-0 size-5 bg-background/90 opacity-0 group-hover/attachment:opacity-100 group-focus-within/attachment:opacity-100 aria-expanded:opacity-100")} />
+    return (
+      <PublicPart path="chat.message.attachment" value={{ role: tone, kind: "image" }}>
+        <ImageAttachmentBadge src={part.url} alt={title} previewActions={handlers} actions={renderActions(true, "absolute end-0 top-0 size-5 bg-background/90 opacity-0 group-hover/attachment:opacity-100 group-focus-within/attachment:opacity-100 aria-expanded:opacity-100")} />
+      </PublicPart>
+    )
   }
 
   if (tone === "user" && revealPath && !isChatAttachmentUrl(part.url)) {
     return (
-      <>
+      <PublicPart path="chat.message.attachment" value={{ role: tone, kind: "workspace" }}>
         <button type="button" className="inline rounded-lg align-middle" onClick={() => openArtifactPath(revealPath)} title={`Open ${title} in Artifacts`} {...handlers}>
           <ComposerBadgeChip badge={fileMentionBadge(revealPath)} className="mx-0" />
         </button>
         {renderActions(false)}
-      </>
+      </PublicPart>
     )
   }
 
   if (tone === "user") {
     return (
-      <AttachmentFileChip
-        filename={title}
-        mime={part.mediaType}
-        bytes={fileBytes(part)}
-        onOpen={revealPath ? () => openArtifactPath(revealPath) : undefined}
-        actions={actions}
-        contextActions={handlers}
-      />
+      <PublicPart path="chat.message.attachment" value={{ role: tone, kind: "file" }}>
+        <AttachmentFileChip
+          filename={title}
+          mime={part.mediaType}
+          bytes={fileBytes(part)}
+          onOpen={revealPath ? () => openArtifactPath(revealPath) : undefined}
+          actions={actions}
+          contextActions={handlers}
+        />
+      </PublicPart>
     )
   }
 
   if (isImage) {
     return (
-      <>
+      <PublicPart path="chat.message.attachment" value={{ role: tone, kind: "image" }}>
         <Image
           src={part.url}
           alt={title}
@@ -608,28 +644,32 @@ export function FileMessage({ part, tone }: FileMessageProps) {
           className="rounded-xl border border-border/70"
           previewActions={handlers}
           lightboxToolbar={controller && target && descriptors.length ? (
-            <FileActionMenu modal={false} controller={controller} target={target} actions={descriptors} trigger={fileActionOverflow(target)} />
+            <PublicPart path="chat.message.attachment.actions" value={{ role: tone, surface: "preview" }}>
+              <FileActionMenu modal={false} present={present} controller={controller} target={target} actions={descriptors} trigger={fileActionOverflow(target)} />
+            </PublicPart>
           ) : undefined}
         />
         {renderActions(false)}
-      </>
+      </PublicPart>
     )
   }
 
   return (
     <div className="flex h-auto w-fit min-w-0 max-w-full shrink items-center justify-start gap-2 rounded-xl border border-border/70 bg-background/40 ps-2 pe-2 py-1 text-left text-sm font-medium whitespace-normal" {...handlers}>
-      {revealPath ? (
-        <button
-          type="button"
-          className="flex min-w-0 items-center gap-2 pe-2 text-left transition-opacity hover:opacity-80"
-          onClick={() => openArtifactPath(revealPath)}
-          title={`Open ${title} in Artifacts`}
-        >
-          {fileContent}
-        </button>
-      ) : (
-        <div className="flex min-w-0 items-center gap-2 pe-2">{fileContent}</div>
-      )}
+      <PublicPart path="chat.message.attachment" value={{ role: tone, kind: revealPath ? "workspace" : "file" }}>
+        {revealPath ? (
+          <button
+            type="button"
+            className="flex min-w-0 items-center gap-2 pe-2 text-left transition-opacity hover:opacity-80"
+            onClick={() => openArtifactPath(revealPath)}
+            title={`Open ${title} in Artifacts`}
+          >
+            {fileContent}
+          </button>
+        ) : (
+          <div className="flex min-w-0 items-center gap-2 pe-2">{fileContent}</div>
+        )}
+      </PublicPart>
       {actions}
     </div>
   )
@@ -660,18 +700,7 @@ function CopyMessageButton({ messages }: CopyMessageButtonProps) {
     return null
   }
 
-  return (
-    <MessageAction tooltip={copied ? "Copied!" : "Copy"}>
-      <Button
-        variant="ghost"
-        size="icon"
-        aria-label="Copy message"
-        onClick={() => void onCopy()}
-      >
-        {copied ? <Check /> : <Copy />}
-      </Button>
-    </MessageAction>
-  )
+  return <MessageCopyControl copied={copied} onCopy={onCopy} />
 }
 
 function renderedAssistantProseSource(
@@ -716,9 +745,30 @@ type AssistantMessageProps = {
   hideReasoning?: boolean
 }
 
+type NativeBody = React.ReactNode | ((bubbles: boolean) => React.ReactNode)
+const NativeBodyContext = React.createContext<NativeBody>(null)
+
+function MessageBody({ role, readOnly, bubbles, children }: { role: UIMessage["role"]; readOnly: boolean; bubbles?: boolean; children: NativeBody }) {
+  const boundary = React.useMemo(() => {
+    const native = (showBubbles: boolean) => (
+      <NativeBodyContext.Consumer>{body => typeof body === "function" ? body(showBubbles) : body}</NativeBodyContext.Consumer>
+    )
+    return (
+      <PublicPart path="chat.message.body" value={{ role, readOnly }}>
+        {bubbles === undefined ? native(false) : (
+          <PublicPart path="chat.reply.prose" value={{ bubbles }}>
+            {({ bubbles }) => native(bubbles)}
+          </PublicPart>
+        )}
+      </PublicPart>
+    )
+  }, [role, readOnly, bubbles])
+  return <NativeBodyContext.Provider value={children}>{boundary}</NativeBodyContext.Provider>
+}
+
 const AssistantMessage = React.memo(
   ({ message, isStreaming, finalAssistantReply, hideReasoning }: AssistantMessageProps) => {
-    const { showThinking, highlightQuery, onRunCommand, assistantBubbles, portableReplyCopy } = useMessageList()
+    const { showThinking, highlightQuery, onRunCommand, assistantBubbles, portableReplyCopy, readOnly } = useMessageList()
     const computerHistory = React.useContext(ComputerHistoryContext)
     const inlineResults = React.useContext(InlineResultsContext)
     const renderedProse = React.useContext(RenderedReplyProseContext)
@@ -754,35 +804,40 @@ const AssistantMessage = React.memo(
           {assistantRenderGroups.map((group, index) => {
             if (group.kind === "text") {
               return (
-                <div key={`text-${index}`} data-assistant-reply-prose="" className="flex min-w-0 flex-wrap items-start gap-x-2">
-                  <MessageContent
-                    className={assistantBubbles
-                      ? "text-foreground prose border-border bg-background w-fit max-w-[92%] min-w-0 rounded-3xl border px-4 py-2.5 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
-                      : "text-foreground prose w-full min-w-0 flex-1 rounded-lg bg-transparent p-0"}
-                    markdown
-                    sessionReferences
-                    githubReferences
-                    onRunCommand={onRunCommand}
-                    onRenderedMarkdown={portableReplyCopy?.enabled && renderedProse ? registerRenderedMarkdown : undefined}
-                    isStreaming={isStreaming}
-                    finalAssistantReply={group === finalReplyGroup}
-                    highlightQuery={highlightQuery}
-                  >
-                    {group.text}
-                  </MessageContent>
-                </div>
+                <MessageBody key={`text-${index}`} role="assistant" readOnly={readOnly} bubbles={assistantBubbles}>
+                  {bubbles => (
+                    <div data-assistant-reply-prose="" className="flex min-w-0 flex-wrap items-start gap-x-2">
+                      <MessageContent
+                        className={bubbles
+                          ? "text-foreground prose border-border bg-background w-fit max-w-[92%] min-w-0 rounded-3xl border px-4 py-2.5 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
+                          : "text-foreground prose w-full min-w-0 flex-1 rounded-lg bg-transparent p-0"}
+                        markdown
+                        sessionReferences
+                        githubReferences
+                        onRunCommand={onRunCommand}
+                        onRenderedMarkdown={portableReplyCopy?.enabled && renderedProse ? registerRenderedMarkdown : undefined}
+                        isStreaming={isStreaming}
+                        finalAssistantReply={group === finalReplyGroup}
+                        highlightQuery={highlightQuery}
+                      >
+                        {group.text}
+                      </MessageContent>
+                    </div>
+                  )}
+                </MessageBody>
               )
             }
 
             if (group.kind === "reasoning") {
               return (
-                <ReasoningBlock
-                  key={`reasoning-${index}`}
-                  disclosureKey={JSON.stringify(["reasoning", message.id, index])}
-                  text={group.text}
-                  isStreaming={group.isStreaming}
-                  durationMs={group.durationMs}
-                />
+                <PublicPart key={`reasoning-${index}`} path="chat.timeline.reasoning" value={{ streaming: group.isStreaming, folded: false }}>
+                  <ReasoningBlock
+                    disclosureKey={JSON.stringify(["reasoning", message.id, index])}
+                    text={group.text}
+                    isStreaming={group.isStreaming}
+                    durationMs={group.durationMs}
+                  />
+                </PublicPart>
               )
             }
 
@@ -835,17 +890,15 @@ function fileBytes(part: FileUIPart) {
 
 function renderSentTokenChip(part: UIMessage["parts"][number], key: string, renderPastedText?: (text: string) => React.ReactNode) {
   const token = sentTextPartToken(part)
-  if (!token) return null
-  switch (token.kind) {
-    case "pill":
-      return <ComposerPillChip key={key} pill={token.pill} />
-    case "pasted":
-      return part.type === "text" ? <PastedTextChip key={key} text={part.text} renderText={renderPastedText} /> : null
-    case "agent":
-      return <ComposerBadgeChip key={key} badge={agentBadge(token.name)} />
-    case "file":
-      return <ComposerBadgeChip key={key} badge={fileMentionBadge(token.path)} />
-  }
+  if (!token || (token.kind === "pasted" && part.type !== "text")) return null
+  return (
+    <PublicPart key={key} path="chat.message.inline.token" value={{ kind: token.kind }}>
+      {token.kind === "pill" && <ComposerPillChip pill={token.pill} />}
+      {token.kind === "pasted" && part.type === "text" && <PastedTextChip text={part.text} renderText={renderPastedText} />}
+      {token.kind === "agent" && <ComposerBadgeChip badge={agentBadge(token.name)} />}
+      {token.kind === "file" && <ComposerBadgeChip badge={fileMentionBadge(token.path)} />}
+    </PublicPart>
+  )
 }
 
 function renderPlainTextWithSearchHighlights(text: string, highlightQuery: string | undefined, keyPrefix: string) {
@@ -899,11 +952,13 @@ function renderPlainTextWithSessionReferences(text: string, highlightQuery: stri
     )
     const needle = highlightQuery?.trim().toLowerCase() ?? ""
     nodes.push(
-      <SessionReferenceLink key={`${keyPrefix}:session:${start}`} reference={reference} openReference={references.openReference}>
-        {needle.length >= 2 && raw.toLowerCase().includes(needle) ? (
-          <mark data-search-highlight="true" className={SEARCH_HIGHLIGHT_MARK_CLASS}>{reference.title}</mark>
-        ) : renderPlainTextWithSearchHighlights(reference.title, highlightQuery, `${keyPrefix}:title:${start}`)}
-      </SessionReferenceLink>
+      <PublicPart key={`${keyPrefix}:session:${start}`} path="chat.message.inline.reference" value={{ archived: Boolean(reference.archived) }}>
+        <SessionReferenceLink reference={reference} openReference={references.openReference}>
+          {needle.length >= 2 && raw.toLowerCase().includes(needle) ? (
+            <mark data-search-highlight="true" className={SEARCH_HIGHLIGHT_MARK_CLASS}>{reference.title}</mark>
+          ) : renderPlainTextWithSearchHighlights(reference.title, highlightQuery, `${keyPrefix}:title:${start}`)}
+        </SessionReferenceLink>
+      </PublicPart>
     )
     cursor = start + raw.length
   }
@@ -932,25 +987,23 @@ function renderPlainTextWithLinks(text: string, highlightQuery: string | undefin
     }
     const favicon = faviconUrlForHref(url)
     nodes.push(
-      <a
-        key={`${keyPrefix}:url:${start}`}
-        href={url}
-        target="_blank"
-        rel="noreferrer noopener"
-        className="text-indigo-10 transition-colors hover:text-indigo-8 break-all"
-      >
-        {favicon ? (
-          <img
-            src={favicon}
-            alt=""
-            aria-hidden="true"
-            loading="lazy"
-            decoding="async"
-            className="me-1 inline-block size-3.5 rounded-[3px] align-[-2px]"
-          />
-        ) : null}
-        {url}
-      </a>
+      <PublicPart key={`${keyPrefix}:url:${start}`} path="chat.message.inline.link" value={{ source: "plain", showFavicon: true }}>
+        {({ showFavicon }) => (
+          <a href={url} target="_blank" rel="noreferrer noopener" className="text-indigo-10 transition-colors hover:text-indigo-8 break-all">
+            {showFavicon && favicon ? (
+              <img
+                src={favicon}
+                alt=""
+                aria-hidden="true"
+                loading="lazy"
+                decoding="async"
+                className="me-1 inline-block size-3.5 rounded-[3px] align-[-2px]"
+              />
+            ) : null}
+            {url}
+          </a>
+        )}
+      </PublicPart>
     )
     cursor = start + url.length
   }
@@ -973,7 +1026,11 @@ function renderUserTextWithPills(text: string, highlightQuery: string | undefine
     const key = `${offset}`
     if (typeof segment !== "string") {
       offset += 1
-      return <ComposerPillChip key={`pill:${key}`} pill={segment} />
+      return (
+        <PublicPart key={`pill:${key}`} path="chat.message.inline.token" value={{ kind: "pill" }}>
+          <ComposerPillChip pill={segment} />
+        </PublicPart>
+      )
     }
     offset += segment.length
     return <React.Fragment key={`text:${key}`}>{renderPlainTextWithLinks(segment, highlightQuery, key, references)}</React.Fragment>
@@ -1048,11 +1105,15 @@ function renderUserPasteLinks(text: string, links: readonly UserMessageLink[], h
     const favicon = faviconUrlForHref(url)
     nodes.push(
       <React.Fragment key={`paste:pre:${start}`}>{renderUserText(text.slice(cursor, start), highlightQuery, references)}</React.Fragment>,
-      <a key={`paste:link:${start}`} href={url} title={url} target="_blank" rel="noreferrer noopener"
-        className="text-indigo-10 transition-colors hover:text-indigo-8 break-all">
-        {favicon ? <img src={favicon} alt="" aria-hidden="true" loading="lazy" decoding="async" className="me-1 inline-block size-3.5 rounded-[3px] align-[-2px]" /> : null}
-        {renderPlainTextWithSearchHighlights(label, highlightQuery, `paste:label:${start}`)}
-      </a>,
+      <PublicPart key={`paste:link:${start}`} path="chat.message.inline.link" value={{ source: "paste", showFavicon: true }}>
+        {({ showFavicon }) => (
+          <a href={url} title={url} target="_blank" rel="noreferrer noopener"
+            className="text-indigo-10 transition-colors hover:text-indigo-8 break-all">
+            {showFavicon && favicon ? <img src={favicon} alt="" aria-hidden="true" loading="lazy" decoding="async" className="me-1 inline-block size-3.5 rounded-[3px] align-[-2px]" /> : null}
+            {renderPlainTextWithSearchHighlights(label, highlightQuery, `paste:label:${start}`)}
+          </a>
+        )}
+      </PublicPart>,
     )
     cursor = end
   }
@@ -1070,7 +1131,9 @@ function FollowUpWaitingStatus() {
       className="px-1 text-xs text-muted-foreground animate-in fade-in duration-200"
       style={{ animationDelay: `${FOLLOW_UP_WAITING_DELAY_MS}ms`, animationFillMode: "backwards" }}
     >
-      {t("session.follow_up_waiting")}
+      <PublicPart path="chat.message.waiting" value={{ label: t("session.follow_up_waiting") }}>
+        {({ label }) => label}
+      </PublicPart>
     </span>
   )
 }
@@ -1132,77 +1195,87 @@ const UserMessage = React.memo(
                 style={{ userSelect: "text" }}
               >
                 {hasContent ? (
-                  <MessageContent
-                    className="bg-muted text-foreground max-w-[85%] rounded-3xl px-4 py-2.5 leading-6 sm:max-w-[75%] !select-text not-prose"
-                    style={{ userSelect: "text" }}
-                    onClick={openLink}
-                  >
-                    {inlineParts.map((part, index) => {
-                      const chip = renderSentTokenChip(part, `chip-${index}`, userLinkParser
-                        ? (text) => renderUserPasteLinks(text, userLinkParser(text), highlightQuery, references)
-                        : undefined)
-                      if (chip) return chip
-                      if (part.type === "text") {
-                        return (
-                          <span key={`text-${index}`} className="whitespace-pre-wrap">
-                            {userLinkParser ? renderUserPasteLinks(part.text, userLinkParser(part.text), highlightQuery, references) : renderUserText(part.text, highlightQuery, references)}
-                          </span>
-                        )
-                      }
-                      if (isFileUIPart(part)) {
-                        const attachmentIndex = inlineParts.slice(0, index).filter(isFileUIPart).length
-                        return (
-                          <span
-                            key={`file-${attachmentIndex}`}
-                            className="mx-1 inline-flex align-middle not-prose"
-                          >
-                            {CloudFileChip && part.url.startsWith("openwork-cloud-file:")
-                              ? <CloudFileChip key={part.url} part={part} />
-                              : <FileMessage part={part} tone="user" />}
-                          </span>
-                        )
-                      }
-                      return null
-                    })}
-                  </MessageContent>
+                  <MessageBody role={message.role} readOnly={readOnly}>
+                    <MessageContent
+                      className="bg-muted text-foreground max-w-[85%] rounded-3xl px-4 py-2.5 leading-6 sm:max-w-[75%] !select-text not-prose"
+                      style={{ userSelect: "text" }}
+                      onClick={openLink}
+                    >
+                      {inlineParts.map((part, index) => {
+                        const chip = renderSentTokenChip(part, `chip-${index}`, userLinkParser
+                          ? (text) => renderUserPasteLinks(text, userLinkParser(text), highlightQuery, references)
+                          : undefined)
+                        if (chip) return chip
+                        if (part.type === "text") {
+                          return (
+                            <span key={`text-${index}`} className="whitespace-pre-wrap">
+                              {userLinkParser ? renderUserPasteLinks(part.text, userLinkParser(part.text), highlightQuery, references) : renderUserText(part.text, highlightQuery, references)}
+                            </span>
+                          )
+                        }
+                        if (isFileUIPart(part)) {
+                          const attachmentIndex = inlineParts.slice(0, index).filter(isFileUIPart).length
+                          return (
+                            <span
+                              key={`file-${attachmentIndex}`}
+                              className="mx-1 inline-flex align-middle not-prose"
+                            >
+                              {CloudFileChip && part.url.startsWith("openwork-cloud-file:") ? (
+                                <PublicPart path="chat.message.attachment" value={{ role: "user", kind: "cloud" }}>
+                                  <CloudFileChip key={part.url} part={part} />
+                                </PublicPart>
+                              ) : <FileMessage part={part} tone="user" />}
+                            </span>
+                          )
+                        }
+                        return null
+                      })}
+                    </MessageContent>
+                  </MessageBody>
                 ) : null}
                 {waitingForStep ? <FollowUpWaitingStatus /> : null}
                 {!wall && (
                   <MessageActions
                     className="flex items-center gap-0 opacity-0 transition-opacity duration-150 group-hover:opacity-100 max-lg:opacity-100 pointer-coarse:opacity-100"
                   >
-                    <MessageTimestamp message={message} className="mr-1.5" />
-                    <CopyMessageButton messages={[message]} />
-                    {!readOnly && messageText ? (
-                      <MessageAction tooltip="Edit message">
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          aria-label="Edit message"
-                          onClick={editMessage}
-                        >
-                          <Pencil />
-                        </Button>
-                      </MessageAction>
-                    ) : null}
-                    {!readOnly ? (
-                      <MessageAction tooltip="Revert">
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          aria-label="Revert"
-                          onClick={() => onRevertToUserMessage(message.id)}
-                        >
-                          <Undo2 />
-                        </Button>
-                      </MessageAction>
-                    ) : null}
+                    <PublicPart path="chat.message.actions" value={{ readOnly }}>
+                      <MessageTimestamp message={message} className="mr-1.5" />
+                      <CopyMessageButton messages={[message]} />
+                      {!readOnly && messageText ? (
+                        <PublicPart path="chat.message.actions.edit" value={{ label: "Edit message", Icon: Pencil }}>
+                          {({ label, Icon }) => (
+                            <MessageAction tooltip={label}>
+                              <Button variant="ghost" size="icon" aria-label={label} onClick={editMessage}>
+                                <Icon />
+                              </Button>
+                            </MessageAction>
+                          )}
+                        </PublicPart>
+                      ) : null}
+                      {!readOnly ? (
+                        <PublicPart path="chat.message.actions.revert" value={{ label: "Revert", Icon: Undo2 }}>
+                          {({ label, Icon }) => (
+                            <MessageAction tooltip={label}>
+                              <Button variant="ghost" size="icon" aria-label={label} onClick={() => onRevertToUserMessage(message.id)}>
+                                <Icon />
+                              </Button>
+                            </MessageAction>
+                          )}
+                        </PublicPart>
+                      ) : null}
+                    </PublicPart>
                   </MessageActions>
                 )}
               </div>
             }
           />
-          {wall ? <div className="w-full"><AutoAccessNotice wall={wall} sessionId={sessionId} workspaceId={workspaceId} recovery={rejectedRecoveryFromMessage(message)} /></div> : null}
+          {wall ? (
+            <PublicPart path="chat.message.error.access" value={{ readOnly, canRetry: false }}>
+              <div className="w-full">
+                <AutoAccessNotice wall={wall} sessionId={sessionId} workspaceId={workspaceId} recovery={rejectedRecoveryFromMessage(message)} />
+              </div>
+            </PublicPart>
+          ) : null}
       </Message>
     )
   }
@@ -1265,6 +1338,35 @@ const NO_WAITS: WaitInterval[] = []
 type WorkingModel = { label: string; providerId?: string }
 const LiveClockContext = React.createContext<{ elapsed: number; model: WorkingModel | null } | null>(null)
 
+const ReplyModel = React.memo(function ReplyModel({ label, providerId, live }: WorkingModel & { live: boolean }) {
+  return (
+    <PublicPart path="chat.reply.model" value={{ live, hasLogo: Boolean(providerId) }}>
+      {live ? (
+        <span
+          data-working-model=""
+          className="opacity-0 transition-opacity duration-150 ease-out group-hover/working:opacity-100 pointer-coarse:opacity-100 motion-reduce:transition-none"
+        >
+          <span aria-hidden="true"> · </span>
+          <span className="sr-only">{t("session.reply_model_live_prefix")}</span>
+          {providerId ? <span aria-hidden="true" data-working-model-logo="" className="mr-1 inline-flex size-3 items-center justify-center align-[-0.125em]"><ProviderIcon providerId={providerId} size={12} /></span> : null}
+          {label}
+        </span>
+      ) : (
+        <span
+          data-testid="reply-model"
+          className="inline-flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground dark:text-foreground/70 opacity-0 transition-opacity duration-150 ease-out motion-reduce:transition-none group-hover/message-group:opacity-100 group-focus-within/message-group:opacity-100 pointer-coarse:opacity-100"
+        >
+          <span className="sr-only">Replied with </span>
+          {providerId ? <span aria-hidden="true" className="flex size-3 shrink-0 items-center justify-center">
+            <ProviderIcon providerId={providerId} size={12} />
+          </span> : null}
+          <span className="truncate">{label}</span>
+        </span>
+      )}
+    </PublicPart>
+  )
+})
+
 const LoadingMessage = React.memo(({ elapsedSeconds, starting, model = null }: {
   elapsedSeconds: number
   starting: boolean
@@ -1273,20 +1375,14 @@ const LoadingMessage = React.memo(({ elapsedSeconds, starting, model = null }: {
   return (
     <Message className="mx-auto flex w-full max-w-3xl flex-col items-start gap-2 px-2 md:px-10">
       <div role={starting ? "status" : undefined} data-loading-message={starting ? "starting" : "working"} className="group/working py-1 text-sm text-muted-foreground">
-        <span className="ow-text-shimmer tabular-nums">
-          {starting ? "Starting…" : `Working ${formatElapsedSeconds(elapsedSeconds)}`}
-        </span>
-        {model ? (
-          <span
-            data-working-model=""
-            className="opacity-0 transition-opacity duration-150 ease-out group-hover/working:opacity-100 pointer-coarse:opacity-100 motion-reduce:transition-none"
-          >
-            <span aria-hidden="true"> · </span>
-            <span className="sr-only">{t("session.reply_model_live_prefix")}</span>
-            {model.providerId ? <span aria-hidden="true" data-working-model-logo="" className="mr-1 inline-flex size-3 items-center justify-center align-[-0.125em]"><ProviderIcon providerId={model.providerId} size={12} /></span> : null}
-            {model.label}
-          </span>
-        ) : null}
+        <PublicPart path="chat.timeline.loading" value={{ label: starting ? "Starting…" : "Working", starting }}>
+          {({ label }) => (
+            <span className="ow-text-shimmer tabular-nums">
+              {starting ? label : `${label} ${formatElapsedSeconds(elapsedSeconds)}`}
+            </span>
+          )}
+        </PublicPart>
+        {model ? <ReplyModel {...model} live /> : null}
       </div>
     </Message>
   )
@@ -1318,11 +1414,17 @@ const ReconnectingMessage = React.memo(({ lastConfirmedAt }: { lastConfirmedAt: 
         data-loading-message="reconnecting"
         className="flex min-w-0 items-center gap-2 py-1 text-sm text-muted-foreground"
       >
-        <WifiOff aria-hidden="true" className="size-4 shrink-0" />
-        <span className="min-w-0 truncate">
-          Connection lost — reconnecting…
-          {lastConfirmedLabel ? ` · last update ${lastConfirmedLabel}` : ""}
-        </span>
+        <PublicPart path="chat.timeline.reconnecting" value={{ label: "Connection lost — reconnecting…", Icon: WifiOff, lastUpdate: Boolean(lastConfirmedLabel) }}>
+          {({ label, Icon }) => (
+            <>
+              <Icon aria-hidden="true" className="size-4 shrink-0" />
+              <span className="min-w-0 truncate">
+                {label}
+                {lastConfirmedLabel ? ` · last update ${lastConfirmedLabel}` : ""}
+              </span>
+            </>
+          )}
+        </PublicPart>
       </div>
     </Message>
   )
@@ -1342,31 +1444,53 @@ function ErrorMessage({ error, presentation, messageId }: {
   const prompt = display.recoveryPrompt
   const onRetry = canRetry && !readOnly && onResumeInterrupted && prompt ? () => onResumeInterrupted(prompt) : undefined
   if (display.autoAccessWall) {
-    return <div className="mx-auto w-full max-w-3xl px-2 md:px-10"><AutoAccessNotice wall={display.autoAccessWall} sessionId={sessionId} workspaceId={workspaceId} onRetry={onRetry} /></div>
+    return (
+      <PublicPart path="chat.message.error.access" value={{ readOnly, canRetry: Boolean(onRetry) && canRetryAutoAccessWall(display.autoAccessWall) }}>
+        <div className="mx-auto w-full max-w-3xl px-2 md:px-10">
+          <AutoAccessNotice wall={display.autoAccessWall} sessionId={sessionId} workspaceId={workspaceId} onRetry={onRetry} />
+        </div>
+      </PublicPart>
+    )
   }
   if (display.openworkModelsLimit) {
-    return <div className="mx-auto w-full max-w-3xl px-2 py-2 md:px-10"><OpenWorkModelsLimitCard limit={display.openworkModelsLimit} sessionId={sessionId} onRetry={onRetry} /></div>
+    return (
+      <PublicPart path="chat.message.error.limit" value={{ readOnly, canRetry: Boolean(onRetry) }}>
+        <div className="mx-auto w-full max-w-3xl px-2 py-2 md:px-10">
+          <OpenWorkModelsLimitCard limit={display.openworkModelsLimit} sessionId={sessionId} onRetry={onRetry} />
+        </div>
+      </PublicPart>
+    )
   }
   const interrupted = isSessionInterruption(display.kind)
   const action = readOnly ? null : sessionErrorAction(display)
   const remediationFirst = sessionErrorRemediationFirst(display.kind)
-  const remedy = action ? <Button variant="ghost" size="xs" data-testid={action.testId} onClick={action.target === "model"
-    ? () => openAlternativeModelPicker(sessionId)
-    : () => dispatchAction(action.request)}>{action.label}</Button> : null
+  const remedy = action ? (
+    <PublicPart path="chat.message.error.remedy" value={{ label: action.label }}>
+      {({ label }) => <Button variant="ghost" size="xs" data-testid={action.testId} onClick={action.target === "model"
+        ? () => openAlternativeModelPicker(sessionId)
+        : () => dispatchAction(action.request)}>{label}</Button>}
+    </PublicPart>
+  ) : null
   return (
-    <TaskRecovery title={display.title} state={interrupted ? "paused" : "failed"}
-      testId={interrupted ? "session-error-interrupted" : undefined}
-      description={interrupted ? display.kind === "provider-incomplete" && display.description
-        ? <span data-testid="session-error-interruption-warning">{display.description}</span>
-        : null : display.description}
-      technicalDetails={display.technicalDetails}
-      onRetry={onRetry}
-      retryTestId="session-error-resume"
-      beforeRetry={remediationFirst ? <>
-        {!readOnly && display.kind === "provider-budget-exceeded" ? <Link to="/settings/usage" className={buttonVariants({ variant: "ghost", size: "xs" })}>See usage</Link> : null}
-        {remedy}
-      </> : null}
-      actions={remediationFirst ? null : remedy} />
+    <PublicPart path="chat.message.error" value={{ state: interrupted ? "paused" : "failed", readOnly, canRetry: Boolean(onRetry) }}>
+      <TaskRecovery title={display.title} state={interrupted ? "paused" : "failed"}
+        testId={interrupted ? "session-error-interrupted" : undefined}
+        description={interrupted ? display.kind === "provider-incomplete" && display.description
+          ? <span data-testid="session-error-interruption-warning">{display.description}</span>
+          : null : display.description}
+        technicalDetails={display.technicalDetails}
+        onRetry={onRetry}
+        retryTestId="session-error-resume"
+        beforeRetry={remediationFirst ? <>
+          {!readOnly && display.kind === "provider-budget-exceeded" ? (
+            <PublicPart path="chat.message.error.usage" value={{ label: "See usage" }}>
+              {({ label }) => <Link to="/settings/usage" className={buttonVariants({ variant: "ghost", size: "xs" })}>{label}</Link>}
+            </PublicPart>
+          ) : null}
+          {remedy}
+        </> : null}
+        actions={remediationFirst ? null : remedy} />
+    </PublicPart>
   )
 }
 
@@ -1399,17 +1523,36 @@ const RetryMessage = React.memo(({ status }: RetryMessageProps) => {
   const presentation = presentOpencodeSessionError({ name: "APIError", data: { message: status.message } })
   const reconnecting = !freeModelLimit && !action
     && ["network-unavailable", "provider-unreachable", "provider-connection-dropped"].includes(presentation.kind)
-  const progress = seconds > 0 ? `Attempt ${status.attempt}, next try in ${seconds}s` : `Attempt ${status.attempt}`
+  const mode = freeModelLimit ? "freeModel" : reconnecting ? "reconnecting" : action ? "provider" : "retrying"
+  const description = freeModelLimit ? (
+    <PublicPart path="chat.timeline.retry.guidance" value={{ label: "To keep working now, connect your own model provider." }}>
+      {({ label }) => label}
+    </PublicPart>
+  ) : reconnecting ? (
+    <PublicPart path="chat.timeline.retry.progress" value={{ attempt: status.attempt, seconds }}>
+      {seconds > 0 ? `Attempt ${status.attempt}, next try in ${seconds}s` : `Attempt ${status.attempt}`}
+    </PublicPart>
+  ) : action?.message
+  const actions = freeModelLimit ? (
+    <PublicPart path="chat.timeline.retry.connect" value={{ label: "Connect a model provider" }}>
+      {({ label }) => (
+        <Button type="button" variant="ghost" size="xs"
+          onClick={() => dispatchAction({ target: "settings", action: "open", section: "providers" })}>{label}</Button>
+      )}
+    </PublicPart>
+  ) : action?.link ? (
+    <PublicPart path="chat.timeline.retry.link" value={{}}>
+      <Button type="button" variant="ghost" size="xs" onClick={openDesktopUrl.bind(null, action.link)}>{action.label}</Button>
+    </PublicPart>
+  ) : null
 
   return (
-    <TaskRecovery state="retrying" testId="session-retrying"
-      title={reconnecting ? "Reconnecting to the model"
-        : `${(freeModelLimit ? "The free starter model is busy right now" : action?.title ?? presentation.title).replace(/[.!?…]+$/, "")}. Retrying…`}
-      description={freeModelLimit ? "To keep working now, connect your own model provider." : reconnecting ? progress : action?.message}
-      technicalDetails={[info, presentation.technicalDetails].join("\n")}
-      actions={freeModelLimit ? <Button variant="ghost" size="xs"
-        onClick={() => dispatchAction({ target: "settings", action: "open", section: "providers" })}>Connect a model provider</Button>
-        : action?.link ? <Button variant="ghost" size="xs" onClick={openDesktopUrl.bind(null, action.link)}>{action.label}</Button> : null} />
+    <PublicPart path="chat.timeline.retry" value={{ mode, attempt: status.attempt, waiting: seconds > 0 }}>
+      <TaskRecovery state="retrying" testId="session-retrying"
+        title={reconnecting ? "Reconnecting to the model"
+          : `${(freeModelLimit ? "The free starter model is busy right now" : action?.title ?? presentation.title).replace(/[.!?…]+$/, "")}. Retrying…`}
+        description={description} technicalDetails={[info, presentation.technicalDetails].join("\n")} actions={actions} />
+    </PublicPart>
   )
 })
 
@@ -1514,16 +1657,20 @@ function RoutineHistory({ steps, notices }: { steps: AnyToolPart[]; notices: UIM
       return <HistoryFold key={family} family={family} label={`${parts.length} ${family}`}>{rows}</HistoryFold>
   })
   return <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-2 md:px-10">
-    {[...rows([...groups]), notices.length > 0 && <ActivityNotices key="notices" notices={notices} />, ...rows(running)]}
+    <PublicPart path="chat.timeline.steps.history" value={{ count: steps.length, running: running.length, notices: notices.length }}>
+      {[...rows([...groups]), notices.length > 0 && <ActivityNotices key="notices" notices={notices} />, ...rows(running)]}
+    </PublicPart>
   </div>
 }
 
-function HistoryFold({ family, label, children }: { family: string; label: string; children: React.ReactNode }) {
+function HistoryFold({ family, label, children }: { family: string; label: string; children: React.ReactNode[] }) {
   return <Collapsible data-activity-family={family}>
-    <CollapsibleTrigger className="group flex min-h-5 cursor-pointer items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground">
-      {label}
-      <TrailingChevron open={false} className="group-aria-expanded:rotate-90" />
-    </CollapsibleTrigger>
+    <PublicPart path="chat.timeline.steps.group" value={{ count: children.length }}>
+      <CollapsibleTrigger className="group flex min-h-5 cursor-pointer items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground">
+        {label}
+        <TrailingChevron open={false} className="group-aria-expanded:rotate-90" />
+      </CollapsibleTrigger>
+    </PublicPart>
     <CollapsibleContent className="h-(--collapsible-panel-height) overflow-hidden transition-[height,opacity] duration-200 ease-out data-starting-style:h-0 data-ending-style:h-0 data-starting-style:opacity-0 data-ending-style:opacity-0 motion-reduce:transition-none">
       <div className="mt-2 flex flex-col gap-2 ps-4">{children}</div>
     </CollapsibleContent>
@@ -1553,9 +1700,11 @@ function ActivityNotices({ notices }: { notices: UIMessageWithIndex[] }) {
     ["agents", `${agents.length} ${agents.length === 1 ? "agent" : "agents"} reported back`, agents],
   ]
   return <div data-activity-notices="" className="contents">
-    {families.map(([family, label, rows]) => rows.length < 3
-      ? <React.Fragment key={family}>{rows}</React.Fragment>
-      : <HistoryFold key={family} family={family} label={label}>{rows}</HistoryFold>)}
+    <PublicPart path="chat.timeline.updates" value={{ tasks: tasks.length, agents: agents.length }}>
+      {families.map(([family, label, rows]) => rows.length < 3
+        ? <React.Fragment key={family}>{rows}</React.Fragment>
+        : <HistoryFold key={family} family={family} label={label}>{rows}</HistoryFold>)}
+    </PublicPart>
   </div>
 }
 
@@ -1607,29 +1756,41 @@ function StepRun({ label: recap, current, thought, progress, count, duration, ch
   return (
     <Collapsible open={open} onOpenChange={setOpen} className={cn("flex w-full flex-col gap-2", compact && live && "-mt-1")}>
       <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-2 md:px-10">
-        <CollapsibleTrigger
-          className={cn("group flex min-h-6 min-w-0 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground transition-colors hover:text-foreground", compact && "w-fit max-w-full gap-1.5 text-sm focus-visible:outline-offset-2 motion-reduce:transition-none")}
-          data-compact-live={clock ? "" : undefined}
-          aria-label={`${summary}${!compact && count ? `, ${count}` : ""}. ${open ? "Hide steps" : "Show steps"}`}
-          data-testid={live ? "live-work-rail" : "completed-work-rail"}
-          onClick={() => { if (compact && !open) markFeatureUsed("compactChatActivity") }}
-        >
-          {compact ? <>
-            {clock && <DotMatrixLoader label="Working" aria-hidden="true" className="size-3 text-muted-foreground" />}
-            <span data-activity-label="" className={cn("min-w-0 text-start wrap-anywhere leading-5", clock && "truncate ow-text-shimmer")}>{label}</span>
-            {clock && <span role="timer" aria-live="off" title={clock.model?.label} className="shrink-0 tabular-nums text-muted-foreground/80">{formatElapsedSeconds(clock.elapsed)}</span>}
-          </> : <span className="text-start">{summary}</span>}
-          <TrailingChevron open={open} />
-        </CollapsibleTrigger>
+        <PublicPart path="chat.timeline.steps" value={{ label: open ? "Hide steps" : "Show steps", expanded: open, live, condensed: compact }}>
+          {({ label: command }) => (
+            <CollapsibleTrigger
+              className={cn("group flex min-h-6 min-w-0 cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground transition-colors hover:text-foreground", compact && "w-fit max-w-full gap-1.5 text-sm focus-visible:outline-offset-2 motion-reduce:transition-none")}
+              data-compact-live={clock ? "" : undefined}
+              aria-label={`${summary}${!compact && count ? `, ${count}` : ""}. ${command}`}
+              data-testid={live ? "live-work-rail" : "completed-work-rail"}
+              onClick={() => { if (compact && !open) markFeatureUsed("compactChatActivity") }}
+            >
+              {compact ? <>
+                {clock && <DotMatrixLoader label="Working" aria-hidden="true" className="size-3 text-muted-foreground" />}
+                <span data-activity-label="" className={cn("min-w-0 text-start wrap-anywhere leading-5", clock && "truncate ow-text-shimmer")}>{label}</span>
+                {clock && <span role="timer" aria-live="off" title={clock.model?.label} className="shrink-0 tabular-nums text-muted-foreground/80">{formatElapsedSeconds(clock.elapsed)}</span>}
+              </> : <span className="text-start">{summary}</span>}
+              <TrailingChevron open={open} />
+            </CollapsibleTrigger>
+          )}
+        </PublicPart>
         {compact && <span role="status" className="sr-only">{clock ? "Working" : ""}</span>}
-        {images.length > 0 && !open ? <span className="ms-auto flex"><ImageStrip images={images} onOpen={setViewing} /></span> : null}
+        {images.length > 0 && !open ? (
+          <PublicPart path="chat.timeline.steps.images" value={{ count: images.length }}>
+            <span className="ms-auto flex"><ImageStrip images={images} onOpen={setViewing} /></span>
+          </PublicPart>
+        ) : null}
         {images.length > 0 ? <MediaViewer items={images.map(image => ({ ...image, kind: "image" }))} index={viewing} onIndexChange={setViewing} /> : null}
       </div>
       <CollapsibleContent className="h-(--collapsible-panel-height) overflow-hidden transition-[height,opacity] duration-200 ease-out data-starting-style:h-0 data-ending-style:h-0 data-starting-style:opacity-0 data-ending-style:opacity-0 motion-reduce:transition-none [&[hidden]:not([hidden='until-found'])]:hidden">
         <div className={compact ? "relative mx-auto max-w-3xl space-y-2 ps-4 text-sm text-muted-foreground before:absolute before:inset-y-0 before:start-2 before:w-px before:bg-foreground/10 md:before:start-10 [&_[data-tool-icon]]:hidden [&_[data-text-rail-mark]]:hidden [&_[data-text-step]>span]:text-inherit [&_[data-text-group-summary]_span]:text-inherit" : "contents"}>
-          {compact && open && count && <div data-activity-stats="" className="mx-auto flex w-full max-w-3xl items-center px-2 text-xs tabular-nums md:px-10">
-            {count}{!live && duration ? ` · ${duration}` : null}
-          </div>}
+          {compact && open && count && (
+            <PublicPart path="chat.timeline.steps.stats" value={{ live, includesDuration: !live && Boolean(duration) }}>
+              <div data-activity-stats="" className="mx-auto flex w-full max-w-3xl items-center px-2 text-xs tabular-nums md:px-10">
+                {count}{!live && duration ? ` · ${duration}` : null}
+              </div>
+            </PublicPart>
+          )}
           {children}
         </div>
       </CollapsibleContent>
@@ -1732,6 +1893,7 @@ function MessageGroup({
   const newestAppCalls = React.useMemo(() => new Set(newestAppCallIds.split("\n")), [newestAppCallIds])
   const lastItem = items[items.length - 1]
   const lastRealItem = items.findLast((item) => !isSessionErrorMessage(item.message))
+  const branching = Boolean(forkingMessageId && forkingMessageId === lastRealItem?.message.id)
   const parentActive = React.useContext(ParentRunActiveContext)
   const panelLive = React.useContext(AppPanelLiveContext) && isLastGroup
   const creationLive = (parentActive || panelLive) && isLastGroup && !readOnly
@@ -1912,7 +2074,9 @@ function MessageGroup({
         key={`folded-reasoning-${reasoning.key}`}
         className="mx-auto flex w-full max-w-3xl flex-col items-start gap-2 px-2 md:px-10"
       >
-        <ReasoningBlock disclosureKey={reasoning.key} text={reasoning.text} isStreaming={reasoning.isStreaming} durationMs={reasoning.durationMs} />
+        <PublicPart path="chat.timeline.reasoning" value={{ streaming: reasoning.isStreaming, folded: true }}>
+          <ReasoningBlock disclosureKey={reasoning.key} text={reasoning.text} isStreaming={reasoning.isStreaming} durationMs={reasoning.durationMs} />
+        </PublicPart>
       </Message>
     ))
     : []
@@ -1974,7 +2138,9 @@ function MessageGroup({
   const trailingActivity = Boolean(liveBundle || inlineResults.size || creationRuns.length)
   const replyDuration = !isLiveGroup && resolvedReplyModel && !collapseSteps && replySummaryLabel ? <div data-testid="completed-work-rail" data-completed-work-rail="open" className="mx-auto flex w-full max-w-3xl select-none px-2 md:px-10">
     <div className="flex min-h-6 items-center gap-2 text-xs text-muted-foreground">
-      <span>{replyWorkedLabel ?? replySummaryLabel}</span>
+      <PublicPart path="chat.reply.duration" value={{ label: replyWorkedLabel ?? replySummaryLabel }}>
+        {({ label }) => <span>{label}</span>}
+      </PublicPart>
     </div>
   </div> : null
   const completedActivity = collapseSteps ? (
@@ -2037,7 +2203,9 @@ function MessageGroup({
       {!trailingActivity && (completedActivity ?? replyDuration)}
       {!collapseSteps && stepItems.length > 0 && stepRowCount > 0 ? (
         <div data-live-steps="" className="flex flex-col gap-2">
-          {renderItems(stepItems, 0, panelLive)}
+          <PublicPart path="chat.timeline.steps.live" value={{ count: stepRowCount }}>
+            {renderItems(stepItems, 0, panelLive)}
+          </PublicPart>
         </div>
       ) : null}
       {answeredQuestions.map((part) => (
@@ -2068,7 +2236,9 @@ function MessageGroup({
       ) : null}
       {layout && !isLiveGroup && getMessageStopped(lastItem.message) ? (
         <div data-turn-stopped="" className="mx-auto flex w-full max-w-3xl select-none px-2 md:px-10">
-          <div className="flex min-h-6 items-center text-xs text-muted-foreground">Stopped before it finished</div>
+          <PublicPart path="chat.timeline.stopped" value={{ label: "Stopped before it finished" }}>
+            {({ label }) => <div className="flex min-h-6 items-center text-xs text-muted-foreground">{label}</div>}
+          </PublicPart>
         </div>
       ) : null}
       {pinnedProposals.map((part) => (
@@ -2098,40 +2268,37 @@ function MessageGroup({
       ) : null}
       {lastTextMessage && !isStreaming && (
         <div className="mx-auto flex w-full max-w-3xl select-none flex-wrap items-center gap-2 px-2 md:px-8">
-          <div className={cn("flex items-center gap-2 transition-opacity duration-150 ease-out motion-reduce:transition-none group-hover/message-group:opacity-100 group-focus-within/message-group:opacity-100 pointer-coarse:opacity-100", forkingMessageId && forkingMessageId === lastRealItem?.message.id ? "opacity-100" : "opacity-0")}>
-          <MessageActions data-testid="reply-actions" className="flex gap-0">
-            {portableReplyCopy ? portableReplyCopy.renderCopyButton(copyRequest) : <CopyMessageButton messages={renderableItems.map((item) => item.message)} />}
-            {outcomeMessageId ? renderTaskOutcome?.(outcomeMessageId) : null}
-            {lastRealItem && onForkAtMessage ? (
-              <>
-                <MessageAction tooltip={forkingMessageId === lastRealItem.message.id ? "Branching..." : "Branch in new chat"}>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label={forkingMessageId === lastRealItem.message.id ? "Branching..." : "Branch in new chat"}
-                    aria-busy={forkingMessageId === lastRealItem.message.id || undefined}
-                    disabled={Boolean(forkingMessageId)}
-                    onClick={() => onForkAtMessage(lastRealItem.message.id)}
-                  >
-                    {forkingMessageId === lastRealItem.message.id ? <LoaderCircle className="motion-safe:animate-spin" /> : <Split className="rotate-90" />}
-                  </Button>
-                </MessageAction>
-                {forkingMessageId === lastRealItem.message.id ? <span role="status" className="sr-only">Branching...</span> : null}
-              </>
-            ) : null}
-          </MessageActions>
-           <MessageTimestamp message={lastItem.message} />
+          <div className={cn("flex items-center gap-2 transition-opacity duration-150 ease-out motion-reduce:transition-none group-hover/message-group:opacity-100 group-focus-within/message-group:opacity-100 pointer-coarse:opacity-100", branching ? "opacity-100" : "opacity-0")}>
+            <MessageActions data-testid="reply-actions" className="flex gap-0">
+              <PublicPart path="chat.reply.actions" value={{ readOnly }}>
+                {portableReplyCopy ? portableReplyCopy.renderCopyButton(copyRequest) : <CopyMessageButton messages={renderableItems.map((item) => item.message)} />}
+                {outcomeMessageId ? renderTaskOutcome?.(outcomeMessageId) : null}
+                {lastRealItem && onForkAtMessage ? (
+                  <PublicPart path="chat.message.actions.branch" value={{ label: "Branch in new chat", Icon: Split, busy: branching, disabled: Boolean(forkingMessageId) }}>
+                    {({ label, Icon, disabled }) => (
+                      <>
+                        <MessageAction tooltip={branching ? "Branching..." : label}>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label={branching ? "Branching..." : label}
+                            aria-busy={branching || undefined}
+                            disabled={disabled}
+                            onClick={() => onForkAtMessage(lastRealItem.message.id)}
+                          >
+                            {branching ? <LoaderCircle className="motion-safe:animate-spin" /> : <Icon className="rotate-90" />}
+                          </Button>
+                        </MessageAction>
+                        {branching ? <span role="status" className="sr-only">Branching...</span> : null}
+                      </>
+                    )}
+                  </PublicPart>
+                ) : null}
+              </PublicPart>
+            </MessageActions>
+            <MessageTimestamp message={lastItem.message} />
           </div>
-          {!isLiveGroup && resolvedReplyModel ? <span
-            data-testid="reply-model"
-            className="inline-flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground dark:text-foreground/70 opacity-0 transition-opacity duration-150 ease-out motion-reduce:transition-none group-hover/message-group:opacity-100 group-focus-within/message-group:opacity-100 pointer-coarse:opacity-100"
-          >
-            <span className="sr-only">Replied with </span>
-            {replyModelProviderId ? <span aria-hidden="true" className="flex size-3 shrink-0 items-center justify-center">
-              <ProviderIcon providerId={replyModelProviderId} size={12} />
-            </span> : null}
-            <span className="truncate">{resolvedReplyModel}</span>
-          </span> : null}
+          {!isLiveGroup && resolvedReplyModel ? <ReplyModel label={resolvedReplyModel} providerId={replyModelProviderId} live={false} /> : null}
         </div>
       )}
       </ActionContextMenu>
@@ -2362,20 +2529,26 @@ export function MessageList({ messages: transcript, messageIdReplacements, statu
         }}
       >
         {!hideBackgroundAgentsBanner && !runActive && backgroundCount > 0 && <div data-background-agents className="mx-auto flex w-full max-w-3xl items-center gap-3 px-2 py-2 text-sm text-muted-foreground md:px-10">
-          <span>{syncDegraded ? "Background activity — reconnecting…" : `${backgroundCount} ${backgroundCount === 1 ? "agent" : "agents"} running`}</span>
+          <PublicPart path="chat.timeline.background.status" value={{ count: backgroundCount, reconnecting: syncDegraded }}>
+            <span>{syncDegraded ? "Background activity — reconnecting…" : `${backgroundCount} ${backgroundCount === 1 ? "agent" : "agents"} running`}</span>
+          </PublicPart>
           {onStopSubagentSession && !syncDegraded ? (
-            <button
-              type="button"
-              disabled={stoppingBackground}
-              className="cursor-pointer text-xs text-muted-foreground/70 underline-offset-2 transition-colors hover:text-foreground hover:underline disabled:cursor-default disabled:opacity-50"
-              onClick={() => {
-                setStoppingBackground(true)
-                void Promise.allSettled(runningHelperIds.map((id) => Promise.resolve().then(() => onStopSubagentSession(id))))
-                  .finally(() => setStoppingBackground(false))
-              }}
-            >
-              {stoppingBackground ? "Stopping…" : backgroundCount === 1 ? "Stop" : "Stop all"}
-            </button>
+            <PublicPart path="chat.timeline.background.stop" value={{ label: backgroundCount === 1 ? "Stop" : "Stop all", count: backgroundCount, disabled: stoppingBackground }}>
+              {({ label }) => (
+                <button
+                  type="button"
+                  disabled={stoppingBackground}
+                  className="cursor-pointer text-xs text-muted-foreground/70 underline-offset-2 transition-colors hover:text-foreground hover:underline disabled:cursor-default disabled:opacity-50"
+                  onClick={() => {
+                    setStoppingBackground(true)
+                    void Promise.allSettled(runningHelperIds.map((id) => Promise.resolve().then(() => onStopSubagentSession(id))))
+                      .finally(() => setStoppingBackground(false))
+                  }}
+                >
+                  {stoppingBackground ? "Stopping…" : label}
+                </button>
+              )}
+            </PublicPart>
           ) : null}
         </div>}
         {showLoading && !appPanelLive && <div data-working-fallback=""><LoadingMessage elapsedSeconds={runElapsedSeconds} starting={status === "submitted"} model={workingModel} /></div>}

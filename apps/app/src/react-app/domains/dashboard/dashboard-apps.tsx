@@ -5,6 +5,7 @@ import { useNavigate } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Blocks, Check, Loader2, Plus, Sparkles } from "lucide-react";
 import type { SavedAppSummary } from "@openwork/types/workflows";
+import { PublicPart, useLayoutProtection } from "@openwork/ui/modules";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -35,6 +36,7 @@ export function DashboardApps({ onCreateApp, fallbackEndpoints, headerActionsTar
   const cache = useQueryClient();
   const built = useBuiltDashboardApps();
   const [chooser, setChooser] = useState<"add" | "existing" | "saved" | null>(null);
+  useLayoutProtection((canManage || built.ready) && chooser !== null);
   const [search, setSearch] = useState("");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -62,16 +64,24 @@ export function DashboardApps({ onCreateApp, fallbackEndpoints, headerActionsTar
   const openAdd = () => { setChooser(built.ready ? "existing" : "add"); setError(null); placement.reset(); };
   const headerControls = (available && canManage) || built.ready ? <div className="flex items-center gap-2">
     {canManage && query.data?.sharingEnabled && personal.length > 0 ? <ShareDashboardButton key={JSON.stringify(scope)} apps={personal} /> : null}
-    <Button className="shrink-0 rounded-lg" onClick={openAdd}><Plus className="size-4" />Add to dashboard</Button>
+    <PublicPart path="catalog.dashboard.add" value={{ Icon: Plus, label: "Add to dashboard" }}>
+      {({ Icon, label }) => <Button className="shrink-0 rounded-lg" onClick={openAdd}><Icon className="size-4" />{label}</Button>}
+    </PublicPart>
   </div> : null;
   return <>
     {headerControls ? headerActionsTarget ? createPortal(headerControls, headerActionsTarget)
       : headerActionsTarget === undefined ? <div className="mb-6 flex justify-end">{headerControls}</div> : null : null}
-    {query.isError ? <div className="mb-5 flex items-center gap-3"><p role="alert" className="text-sm">Your artifacts could not be loaded.</p><Button variant="outline" onClick={() => void query.refetch()}>Try again</Button></div> : null}
+    {query.isError ? <div className="mb-5 flex items-center gap-3"><p role="alert" className="text-sm">Your artifacts could not be loaded.</p>
+      <PublicPart path="catalog.dashboard.retry" value={{ label: "Try again", shared: false }}>
+        {({ label }) => <Button variant="outline" onClick={() => void query.refetch()}>{label}</Button>}
+      </PublicPart>
+    </div> : null}
     {placement.error && !chooser ? <p role="alert" className="mb-4 text-sm text-destructive">{placement.error.message}</p> : null}
     <BuiltDashboardTiles built={built} fallbackEndpoints={fallbackEndpoints} onAdd={openAdd} />
     {available && personal.length ? <section className="mb-8" aria-label="Your artifacts">
-      <h2 className="mb-3 text-sm font-medium">Added by you</h2>
+      <PublicPart path="catalog.dashboard.heading" value={{ label: "Added by you", count: personal.length }}>
+        {({ label }) => <h2 className="mb-3 text-sm font-medium">{label}</h2>}
+      </PublicPart>
       <DashboardMasonry>{personal.map((app) => <SavedDashboardApp key={JSON.stringify([...scope, app.view.id])} app={app} fallbackEndpoints={fallbackEndpoints} onCreateApp={onCreateApp}
         removing={placement.isPending && placement.variables?.appId === app.view.id}
         onRemove={(geometry) => placement.mutate({ appId: app.view.id, added: false, geometry })} />)}</DashboardMasonry>
@@ -80,29 +90,57 @@ export function DashboardApps({ onCreateApp, fallbackEndpoints, headerActionsTar
         <div className="h-2.5 w-3/5 rounded-full bg-muted" />
         <div className="mt-3 h-6 w-10 rounded-md bg-muted" />
       </div>)}</div>
-      <h2 className="text-xl font-semibold">Pin the artifacts you check every day</h2>
+      <PublicPart path="catalog.dashboard.empty" value={{ label: "Pin the artifacts you check every day" }}>
+        {({ label }) => <h2 className="text-xl font-semibold">{label}</h2>}
+      </PublicPart>
       <p className="mt-2 max-w-md text-sm text-muted-foreground">Add artifacts your team shared with you, or ones you made. They stay live, so you never open a chat to see the numbers.</p>
-      <Button className="mt-6 rounded-lg" onClick={openAdd}><Plus className="size-4" />Add an artifact</Button>
-    </section>) : available ? <p className="mb-8 text-xs text-muted-foreground">This dashboard has no artifacts yet.</p> : null}
+      <PublicPart path="catalog.dashboard.empty.add" value={{ Icon: Plus, label: "Add an artifact" }}>
+        {({ Icon, label }) => <Button className="mt-6 rounded-lg" onClick={openAdd}><Icon className="size-4" />{label}</Button>}
+      </PublicPart>
+    </section>) : available ? <PublicPart path="catalog.dashboard.empty.readOnly" value={{ label: "This dashboard has no artifacts yet." }}>
+      {({ label }) => <p className="mb-8 text-xs text-muted-foreground">{label}</p>}
+    </PublicPart> : null}
     <Dialog open={(canManage || built.ready) && chooser !== null} onOpenChange={(open) => { if (!open && !creating && !placement.isPending) setChooser(null); }}>
       <DialogContent className={chooser === "existing" && built.ready ? "flex flex-col gap-0 overflow-hidden p-0 lg:top-[12vh] lg:max-h-[76vh] lg:max-w-xl lg:translate-y-0 lg:rounded-xl" : undefined}>
         <DialogHeader className={chooser === "existing" && built.ready ? "sr-only" : undefined}><DialogTitle>{chooser === "existing" || chooser === "saved" ? "Choose an existing artifact" : "Add to your dashboard"}</DialogTitle>
           {chooser === "add" ? <DialogDescription>Create something useful or choose an artifact already available to you.</DialogDescription> : null}</DialogHeader>
-        {chooser === "existing" && built.ready ? <div className="flex min-h-0 flex-1 flex-col"><BuiltAppPicker key={JSON.stringify(scope)} built={built} onAdded={() => setChooser(null)} />{canManage && available ? <div className="flex gap-2 border-t p-2"><Button variant="ghost" size="sm" onClick={() => setChooser("add")}><Sparkles className="size-4" />Create with OpenWork</Button>{apps.length ? <Button variant="ghost" size="sm" onClick={() => { setSearch(""); setChooser("saved"); }}>Other saved artifacts</Button> : null}</div> : null}</div> : chooser === "existing" || chooser === "saved" ? <div className="space-y-4">
-          <Button size="sm" variant="ghost" onClick={() => setChooser(built.ready ? "existing" : "add")}><ArrowLeft className="size-4" />Back</Button>
-          <Input aria-label="Search artifacts" placeholder="Search artifacts" value={search} onChange={(event) => setSearch(event.target.value)} />
+        {chooser === "existing" && built.ready ? <div className="flex min-h-0 flex-1 flex-col">
+          <BuiltAppPicker key={JSON.stringify(scope)} built={built} onAdded={() => setChooser(null)} />
+          {canManage && available ? <div className="flex gap-2 border-t p-2">
+            <PublicPart path="catalog.picker.create" value={{ Icon: Sparkles, label: "Create with OpenWork" }}>
+              {({ Icon, label }) => <Button variant="ghost" size="sm" onClick={() => setChooser("add")}><Icon className="size-4" />{label}</Button>}
+            </PublicPart>
+            {apps.length ? <PublicPart path="catalog.picker.other" value={{ label: "Other saved artifacts" }}>
+              {({ label }) => <Button variant="ghost" size="sm" onClick={() => { setSearch(""); setChooser("saved"); }}>{label}</Button>}
+            </PublicPart> : null}
+          </div> : null}
+        </div> : chooser === "existing" || chooser === "saved" ? <div className="space-y-4">
+          <PublicPart path="catalog.picker.back" value={{ Icon: ArrowLeft, label: "Back" }}>
+            {({ Icon, label }) => <Button size="sm" variant="ghost" onClick={() => setChooser(built.ready ? "existing" : "add")}><Icon className="size-4" />{label}</Button>}
+          </PublicPart>
+          <PublicPart path="catalog.picker.saved.search" value={{ placeholder: "Search artifacts", searching: Boolean(search) }}>
+            {({ placeholder }) => <Input aria-label="Search artifacts" placeholder={placeholder} value={search} onChange={(event) => setSearch(event.target.value)} />}
+          </PublicPart>
           <div className="max-h-80 space-y-2 overflow-auto">{matching.map((app) => <div key={app.view.id} className="flex items-center gap-3 rounded-lg border p-3">
             <Blocks className="size-4 shrink-0 text-muted-foreground" /><div className="min-w-0 flex-1"><p className="truncate text-sm font-medium">{app.view.title}</p>{app.view.description ? <p className="line-clamp-2 text-xs text-muted-foreground">{app.view.description}</p> : null}</div>
-            <Button variant="outline" size="sm" aria-label={`Add ${app.view.title}`} disabled={app.onDashboard || placement.isPending} onClick={() => placement.mutate({ appId: app.view.id, added: true })}>{app.onDashboard ? <><Check className="size-3.5" />Added</> : "Add"}</Button>
+            <PublicPart path="catalog.picker.saved.add" value={{ label: app.onDashboard ? "Added" : "Add", added: app.onDashboard, disabled: app.onDashboard || placement.isPending }}>
+              {({ label }) => <Button variant="outline" size="sm" aria-label={`Add ${app.view.title}`} disabled={app.onDashboard || placement.isPending} onClick={() => placement.mutate({ appId: app.view.id, added: true })}>{app.onDashboard ? <Check className="size-3.5" /> : null}{label}</Button>}
+            </PublicPart>
           </div>)}</div>
-          {!matching.length ? <p className="text-sm text-muted-foreground">{apps.length ? "No artifacts match your search." : "There are no saved artifacts to choose from yet. Create one with OpenWork to get started."}</p> : null}
+          {!matching.length ? <PublicPart path="catalog.picker.saved.empty" value={{ searching: Boolean(search), label: apps.length ? "No artifacts match your search." : "There are no saved artifacts to choose from yet. Create one with OpenWork to get started." }}>
+            {({ label }) => <p className="text-sm text-muted-foreground">{label}</p>}
+          </PublicPart> : null}
         </div> : <div className="space-y-3 py-2">
-          <button type="button" aria-label="Create with OpenWork" className="flex w-full items-start gap-3 rounded-xl border p-4 text-left hover:bg-muted/50 disabled:opacity-50" onClick={() => void create()} disabled={creating}>
-            {creating ? <Loader2 className="mt-0.5 size-5 animate-spin" /> : <Sparkles className="mt-0.5 size-5" />}<span><span className="block text-sm font-medium">{creating ? "Opening conversation…" : "Create with OpenWork"}</span><span className="mt-1 block text-sm text-muted-foreground">Describe what you want. Build and refine it with a preview beside your conversation.</span></span>
-          </button>
-          <button type="button" aria-label="Choose an existing artifact" className="flex w-full items-start gap-3 rounded-xl border p-4 text-left hover:bg-muted/50" disabled={creating} onClick={() => { setSearch(""); setChooser("existing"); }}>
-            <Blocks className="mt-0.5 size-5" /><span><span className="block text-sm font-medium">Choose an existing artifact</span><span className="mt-1 block text-sm text-muted-foreground">Add a saved artifact you already have access to.</span></span>
-          </button>
+          <PublicPart path="catalog.picker.start" value={{ Icon: Sparkles, label: "Create with OpenWork", disabled: creating }}>
+            {({ Icon, label }) => <button type="button" aria-label={label} className="flex w-full items-start gap-3 rounded-xl border p-4 text-left hover:bg-muted/50 disabled:opacity-50" onClick={() => void create()} disabled={creating}>
+              {creating ? <Loader2 className="mt-0.5 size-5 animate-spin" /> : <Icon className="mt-0.5 size-5" />}<span><span className="block text-sm font-medium">{creating ? "Opening conversation…" : label}</span><span className="mt-1 block text-sm text-muted-foreground">Describe what you want. Build and refine it with a preview beside your conversation.</span></span>
+            </button>}
+          </PublicPart>
+          <PublicPart path="catalog.picker.choose" value={{ Icon: Blocks, label: "Choose an existing artifact", disabled: creating }}>
+            {({ Icon, label }) => <button type="button" aria-label={label} className="flex w-full items-start gap-3 rounded-xl border p-4 text-left hover:bg-muted/50" disabled={creating} onClick={() => { setSearch(""); setChooser("existing"); }}>
+              <Icon className="mt-0.5 size-5" /><span><span className="block text-sm font-medium">{label}</span><span className="mt-1 block text-sm text-muted-foreground">Add a saved artifact you already have access to.</span></span>
+            </button>}
+          </PublicPart>
         </div>}
         {error || placement.error ? <p role="alert" className="text-sm text-destructive">{error ?? placement.error?.message}</p> : null}
       </DialogContent>
@@ -143,14 +181,22 @@ export function SavedDashboardApp({ app, onRemove, removing, onCreateApp, fallba
   return <article className="min-w-0" style={{ minHeight: detail.isPending ? reserved?.outerHeight : undefined }} data-personal-dashboard-app={app.view.id}>
       {live ? <LiveGeneratedApp view={live.view} revision={live.revision} fallbackEndpoints={fallbackEndpoints} renderActions={renderActions} />
         : <DashboardTileShell title={app.view.title} compact={(hasPreview && !detail.isError) || (detail.isPending && Boolean(reserved))} renderActions={renderActions}>
-        {isLiveGeneratedApp(app.view) ? <p role="status" className="py-4 text-sm text-muted-foreground">This artifact has no saved version ready to open.</p>
+        {isLiveGeneratedApp(app.view) ? <PublicPart path="catalog.tile.unavailable" value={{ label: "This artifact has no saved version ready to open." }}>
+          {({ label }) => <p role="status" className="py-4 text-sm text-muted-foreground">{label}</p>}
+        </PublicPart>
         : detail.isPending ? <p role="status" className={`text-sm text-muted-foreground${reserved ? "" : " py-4"}`}>Loading artifact…</p>
-        : detail.isError ? <div className="space-y-3 py-4"><p role="alert" className="text-sm">This artifact could not be loaded.</p><Button variant="outline" size="sm" onClick={() => void detail.refetch()}>Try again</Button></div>
+        : detail.isError ? <div className="space-y-3 py-4"><p role="alert" className="text-sm">This artifact could not be loaded.</p>
+          <PublicPart path="catalog.tile.retry" value={{ label: "Try again" }}>
+            {({ label }) => <Button variant="outline" size="sm" onClick={() => void detail.refetch()}>{label}</Button>}
+          </PublicPart>
+        </div>
         : detail.data.html && detail.data.payload && detail.data.revision ?
           <GeneratedAppPreview html={detail.data.html} payload={detail.data.payload} title={app.view.title} revision={detail.data.revision} presentation="dashboard" geometry={geometry} />
         : <div className="flex flex-wrap items-center gap-x-3">
           <p className="py-4 text-sm text-muted-foreground">{detail.data.previewNotice}</p>
-          {onUpdate ? <Button variant="outline" size="sm" disabled={removing || update.isPending} onClick={onUpdate}>{update.isPending ? "Opening conversation…" : "Update artifact"}</Button> : null}
+          {onUpdate ? <PublicPart path="catalog.tile.update" value={{ label: "Update artifact", disabled: removing || update.isPending }}>
+            {({ label }) => <Button variant="outline" size="sm" disabled={removing || update.isPending} onClick={onUpdate}>{update.isPending ? "Opening conversation…" : label}</Button>}
+          </PublicPart> : null}
         </div>}
         </DashboardTileShell>}
       {update.isError ? <p role="alert" className="text-sm text-destructive">{update.error instanceof Error ? update.error.message : "Could not start a conversation. Try again."}</p> : null}

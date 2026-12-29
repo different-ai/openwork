@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
 import { toast } from "sonner";
 
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldLabel } from "@/components/ui/field";
@@ -50,31 +51,43 @@ export function AgentRenameDialog(props: {
     <Dialog open={props.open} onOpenChange={(open) => { if (!open) props.onClose(); }}>
       <DialogContent className="lg:max-w-sm" initialFocus={inputRef} data-agent-rename-dialog>
         <DialogHeader>
-          <DialogTitle>{t("agents.rename")}</DialogTitle>
+          <PublicPart path="agents.sidebar.rename.heading" value={{ label: t("agents.rename") }}>
+            {({ label }) => (
+              <DialogTitle>{label}</DialogTitle>
+            )}
+          </PublicPart>
         </DialogHeader>
         <Field>
-          <FieldLabel htmlFor="rename-agent-name">{t("agents.rename_label")}</FieldLabel>
-          <Input
-            ref={inputRef}
-            id="rename-agent-name"
-            type="text"
-            maxLength={PERSONAL_AGENT_NAME_MAX_LENGTH}
-            value={props.name}
-            onChange={(event) => props.onNameChange(event.currentTarget.value)}
-            onKeyDown={(event) => {
-              if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;
-              event.preventDefault();
-              if (canSave) props.onSave();
-            }}
-          />
+          <PublicPart path="agents.sidebar.rename.field" value={{ label: t("agents.rename_label") }}>
+            {({ label }) => (
+              <><FieldLabel htmlFor="rename-agent-name">{label}</FieldLabel>
+              <Input
+                ref={inputRef}
+                id="rename-agent-name"
+                type="text"
+                maxLength={PERSONAL_AGENT_NAME_MAX_LENGTH}
+                value={props.name}
+                onChange={(event) => props.onNameChange(event.currentTarget.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;
+                  event.preventDefault();
+                  if (canSave) props.onSave();
+                }}
+              /></>
+            )}
+          </PublicPart>
         </Field>
         <DialogFooter>
           <DialogClose disabled={props.busy} render={<Button variant="outline" type="button" disabled={props.busy} />}>
             {t("common.cancel")}
           </DialogClose>
-          <Button type="button" data-agent-rename-save disabled={!canSave} onClick={props.onSave}>
-            {t("common.save")}
-          </Button>
+          <PublicPart path="agents.sidebar.rename.save" value={{ disabled: !canSave }}>
+            {({ disabled }) => (
+              <Button type="button" data-agent-rename-save disabled={disabled} onClick={props.onSave}>
+                {t("common.save")}
+              </Button>
+            )}
+          </PublicPart>
         </DialogFooter>
       </DialogContent>
     </Dialog>

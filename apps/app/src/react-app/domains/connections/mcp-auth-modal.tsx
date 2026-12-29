@@ -17,6 +17,7 @@ import { authenticateChatMcp } from "./chat-engine-mcp-auth";
 import { openDesktopUrl, opencodeMcpAuth } from "@/app/lib/desktop";
 import { featureAnalytics } from "@/app/lib/analytics";
 import { connectorAnalyticsIdentity } from "@/react-app/domains/connections/analytics-feature-identities";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { unwrap } from "@/app/lib/opencode";
 import { getMcpIdentityKey, validateMcpServerName } from "@/app/mcp";
 import type { Client } from "@/app/types";
@@ -466,6 +467,10 @@ export function McpAuthModal(props: McpAuthModalProps) {
   const isBusy = loading || statusChecking;
   const isPreparingReload = awaitingReload || reloadStarting;
   const serverName = props.entry?.name ?? "MCP Server";
+  const phase = isBusy ? "waiting"
+    : error ? "error"
+    : isPreparingReload || reloadNotice ? (props.reloadBlocked ? "blocked" : "reload")
+    : alreadyConnected ? "connected" : "instructions";
 
   return (
     <Dialog
@@ -479,7 +484,9 @@ export function McpAuthModal(props: McpAuthModalProps) {
           <DialogTitle>
             {t("mcp.auth.connect_server", { server: serverName })}
           </DialogTitle>
-          <DialogDescription>{t("mcp.auth.open_browser_signin")}</DialogDescription>
+          <PublicPart path="connections.signIn.mcp" value={{ phase }}>
+            <DialogDescription>{t("mcp.auth.open_browser_signin")}</DialogDescription>
+          </PublicPart>
         </DialogHeader>
 
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto">
@@ -490,7 +497,9 @@ export function McpAuthModal(props: McpAuthModalProps) {
               </div>
               <div className="space-y-2">
                 <p className="text-sm font-medium text-gray-12">{t("mcp.auth.waiting_authorization")}</p>
-                <p className="text-xs text-gray-10">{t("mcp.auth.follow_browser_steps")}</p>
+                <PublicPart path="connections.signIn.mcp.guidance" value={{ label: t("mcp.auth.follow_browser_steps") }}>
+                  {({ label }) => <p className="text-xs text-gray-10">{label}</p>}
+                </PublicPart>
                 <button
                   type="button"
                   className="text-xs text-gray-10 underline underline-offset-2 transition-colors hover:text-gray-11"
@@ -673,7 +682,9 @@ export function McpAuthModal(props: McpAuthModalProps) {
               <div className="rounded-xl border border-gray-6/60 bg-gray-1/40 p-4 text-sm text-gray-11">
                 <div className="space-y-3">
                   <p>{t("mcp.auth.waiting_authorization")}</p>
-                  <p className="text-xs text-gray-10">{t("mcp.auth.follow_browser_steps")}</p>
+                  <PublicPart path="connections.signIn.mcp.guidance" value={{ label: t("mcp.auth.follow_browser_steps") }}>
+                    {({ label }) => <p className="text-xs text-gray-10">{label}</p>}
+                  </PublicPart>
                   <button
                     type="button"
                     className="text-left text-xs text-gray-10 underline underline-offset-2 transition-colors hover:text-gray-11"

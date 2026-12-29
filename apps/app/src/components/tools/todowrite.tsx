@@ -1,7 +1,9 @@
 "use client"
 
+import { PublicPart } from "@openwork/ui/modules"
 import { Tool } from "@/components/ui/tool"
 import type { TodoWriteToolPart } from "@/lib/build-in-tools"
+import { isToolPartInFlight } from "@/lib/tool-activity"
 
 interface TodoWriteToolProps {
   part: TodoWriteToolPart
@@ -23,6 +25,8 @@ function getTodoWriteToolTitle(part: TodoWriteToolPart): string | null {
 
 export function TodoWriteTool({ part }: TodoWriteToolProps) {
   return (
-    <Tool toolPart={part} title={getTodoWriteToolTitle(part) ?? undefined} />
+    <PublicPart path="tools.todoWrite.result" value={{ failed: part.state === "output-error", running: isToolPartInFlight(part) }}>
+      <Tool toolPart={part} title={getTodoWriteToolTitle(part) ?? undefined} />
+    </PublicPart>
   )
 }

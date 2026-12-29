@@ -2269,6 +2269,46 @@ describe("MCP App resolution", () => {
     } finally { await host.dispose() }
   })
 
+  test("reviewed tool recovery retries just the failed view once and retires the callback", async () => {
+    const { compose, createPartHost, PublicParts } = await import("@openwork/ui/modules")
+    const { default: quiet } = await import("../../../examples/modules/composition/quiet/tools")
+    const scope = { id: "studio", version: "1.0.0", name: "Studio" }
+    const exposed: { label: string; invoke: () => void }[] = []
+    const view = compose({ ...scope, sources: [{
+      id: "quiet", version: "1.0.0", name: "Quiet", files: [], digest: "test",
+      entry: "tools.ts", permissions: [], features: {
+        ...quiet,
+        probe: {
+          ui: { tools: { view: { retry: { after: [
+            { id: "observe", render: props => { exposed.push(props); return null } },
+          ] } } } },
+        },
+      },
+    }] }, { app: scope, workspaceId: "fixture", recording: false })
+    const environment = { host: createPartHost(view.parts) }
+    const host = resolutionFixture(true)
+    host.resolveSpy.mockRejectedValueOnce(new Error("Request timed out.")).mockResolvedValue({ app: fixture() })
+    const Reviewed = ({ part }: { part: DynamicToolUIPart }) => createElement(PublicParts, {
+      environment, plan: view.parts, children: createElement(McpAppFrame, { part }),
+    })
+    try {
+      await host.render(host.part, Reviewed)
+      const retry = Array.from(host.container.querySelectorAll("button")).find(button => button.textContent === "Retry view")
+      if (!retry) throw new Error("Missing recovery control")
+      const observed = exposed.at(-1)
+      if (!observed) throw new Error("Missing guarded operation")
+      expect(Object.keys(observed).sort()).toEqual(["invoke", "label"])
+      expect(host.resolveSpy).toHaveBeenCalledTimes(1)
+      await act(async () => retry.click())
+      expect(host.resolveSpy).toHaveBeenCalledTimes(2)
+      expect(host.resolveSpy.mock.calls[0]).toEqual(host.resolveSpy.mock.calls[1])
+      expect(host.container.querySelector("iframe")).not.toBeNull()
+      await act(async () => observed.invoke())
+      expect(host.resolveSpy).toHaveBeenCalledTimes(2)
+      expect(host.callSpy).not.toHaveBeenCalled()
+    } finally { await host.dispose() }
+  })
+
   test("a still-rejected chat view waits for another credential installation after one retry", async () => {
     const host = resolutionFixture(true)
     host.resolveSpy.mockRejectedValue(new OpenworkServerError(401, "mcp_auth_required", "Sign in to this connection."))

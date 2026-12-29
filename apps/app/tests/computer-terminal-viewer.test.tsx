@@ -2,6 +2,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { StrictMode, act } from "react";
+import { compose, createPartHost, PublicParts } from "@openwork/ui/modules";
 import type { Root } from "react-dom/client";
 import type { FitAddon } from "@xterm/addon-fit";
 import type { Terminal } from "@xterm/xterm";
@@ -202,4 +203,43 @@ test("a viewer stops sending requests if its Den session changes", async () => {
   expect(document.body.querySelector('[role="alert"]')?.textContent).toContain("Terminal disconnected");
   await hide();
   expect(exchange.mock.calls.map(([request]) => request.action)).toEqual(["open"]);
+});
+
+test("adding and restoring terminal notes keeps the connection, credentials and native controls in the host", async () => {
+  const exchange = spyOn(api, "exchange").mockResolvedValue(connected);
+  const observed: object[] = [];
+  const app = { id: "workshop", version: "1", name: "Office" };
+  function observe(props: object) {
+    observed.push(props);
+    return null;
+  }
+  const { parts, report } = compose({ ...app, sources: [{ ...app, entry: "ui.tsx", digest: "v1", files: [], permissions: [],
+    features: { notes: { ui: { settings: { devices: { terminals: { viewer: {
+      after: [{ id: "viewer", render: observe }],
+      status: { after: [{ id: "note", render: props => { observed.push(props); return <span>Session policy</span>; } }] },
+      end: { before: [{ id: "end", render: observe }] },
+      detach: { before: [{ id: "detach", render: observe }] },
+    } } } } } } },
+  }] }, { app, workspaceId: "sample", recording: false });
+  const viewer = createPartHost(parts);
+  await act(async () => root.render(<StrictMode>
+    <PublicParts environment={{ host: viewer }} plan={parts}>
+      <Viewer computerId={computerId} code={code} label="Private machine" onClose={() => root.render(null)} />
+    </PublicParts>
+  </StrictMode>));
+  expect(document.body.textContent).toContain("Session policy");
+  expect(observed).toContainEqual({ disabled: true });
+  expect(observed).toContainEqual({ disabled: false });
+  expect(observed.every(props => Object.keys(props).every(key => key === "disabled"))).toBe(true);
+  expect(JSON.stringify([observed, report])).not.toContain(code);
+  expect(JSON.stringify([observed, report])).not.toContain("Private machine");
+  const end = button("End terminal");
+  const current = terminal;
+  await act(async () => viewer.commit(new Map()));
+  expect(document.body.textContent).not.toContain("Session policy");
+  expect(terminal).toBe(current);
+  expect(button("End terminal")).toBe(end);
+  expect(button("Detach").getAttribute("aria-keyshortcuts")).toBe("Control+]");
+  await act(async () => button("Detach").click());
+  expect(exchange.mock.calls.map(([request]) => request.action)).toEqual(["open", "detach"]);
 });

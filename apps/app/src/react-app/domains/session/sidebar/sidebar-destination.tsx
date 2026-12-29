@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 import type { ReactNode } from "react";
-import type { LucideIcon } from "lucide-react";
+import type { Glyph } from "@openwork/ui/modules";
 
 import {
   SidebarMenuButton,
@@ -9,7 +9,7 @@ import {
 
 type SidebarDestinationProps = {
   active: boolean;
-  icon: LucideIcon;
+  icon: Glyph;
   label: string;
   labelContent?: ReactNode;
   description?: string;

@@ -4,6 +4,7 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type ComponentProps, type ReactNode } from "react";
 import type { Root } from "react-dom/client";
+import { compose, createPartHost, PublicParts, type ClientApp, type UI } from "@openwork/ui/modules";
 
 const ownsDom = typeof window === "undefined";
 if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" });
@@ -231,6 +232,58 @@ test("a folder project shows its name, folder, instructions, model, and only its
   await act(async () => { name?.focus(); name?.blur(); });
   await settle();
   expect(rename).toHaveBeenCalledWith("Atlas North", expect.anything());
+});
+
+function settingsPlan(settings: NonNullable<UI["settings"]>) {
+  const app: ClientApp = {
+    id: "review", name: "Review", version: "1",
+    sources: [{ id: "help", name: "Help", version: "1", digest: "test", entry: "client.tsx",
+      files: [], permissions: [], features: {}, exports: { settings } }],
+  };
+  return compose(app, { app, workspaceId: "test", recording: false });
+}
+
+test("project presentation restores in place without publishing names, paths, instructions or destinations", async () => {
+  const { client, writes } = projectClient({ "AGENTS.md": { content: "Private guidance", updatedAt: 3 } });
+  const host = createPartHost();
+  const openSkills = mock(noop);
+  const seen: object[] = [];
+  const capture = { after: [{ id: "help", render: (props: object) => { seen.push(props); return null; } }] };
+  const { parts, report } = settingsPlan({ project: {
+    name: capture, model: capture, row: { heading: capture },
+    instructions: { editor: { placeholder: "Team guidance", ...capture }, save: capture },
+    manage: { label: "Browse", action: ({ invoke }) => { invoke(); invoke(); }, ...capture },
+  } });
+  expect(report.features.every(feature => !feature.error)).toBe(true);
+  await render(<PublicParts environment={{ host }}>{projectView({ client, onOpenSkills: openSkills })}</PublicParts>);
+  await settle();
+  const area = container.querySelector("textarea");
+  await field(area, "Unsaved instructions");
+  area?.focus();
+  await act(async () => host.commit(parts));
+  expect(area?.placeholder).toBe("Team guidance");
+  expect(document.activeElement).toBe(area);
+  expect(seen).toContainEqual({ disabled: false });
+  expect(JSON.stringify(seen)).not.toMatch(/atlas|private guidance|unsaved instructions|example model|release-notes|tracker/i);
+  await act(async () => button(`Browse: ${t("settings.tab_skills")}`)?.click());
+  expect(openSkills).toHaveBeenCalledTimes(1);
+  await act(async () => host.commit(new Map()));
+  expect(container.querySelector("textarea")).toBe(area);
+  expect(area?.placeholder).toBe(t("project_settings.instructions_placeholder"));
+  expect(area?.value).toBe("Unsaved instructions");
+  expect(writes).toHaveLength(0);
+});
+
+test("project writes, sandbox setup and connector grants reject replacement", () => {
+  for (const path of [
+    "project.name", "project.instructions.save", "project.instructions.editor", "project.instructions.reload",
+    "project.model", "permissions.sandbox.support.turnOn", "permissions.sandbox.connectors.switch",
+  ]) {
+    const settings = path.split(".").reduceRight<object>((child, key) => ({ [key]: child }), { render: () => null });
+    const { report, parts } = settingsPlan(settings);
+    expect(report.features[0]?.error).toBeTruthy();
+    expect(parts.size).toBe(0);
+  }
 });
 
 test("a project without a folder says that it shares OpenWork Chat's settings", async () => {

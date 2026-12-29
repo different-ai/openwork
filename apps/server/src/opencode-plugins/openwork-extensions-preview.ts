@@ -329,7 +329,8 @@ async function uiControlRequest(
   input?: unknown,
 ): Promise<unknown> {
   try {
-    return await postJson("/experimental/ui-control/request", { kind, input }, AbortSignal.timeout(7_000));
+    const moduleAction = kind === "command" && isRecord(input) && typeof input.id === "string" && input.id.startsWith("module.");
+    return await postJson("/experimental/ui-control/request", { kind, input }, AbortSignal.timeout(moduleAction ? 57_000 : 7_000));
   } catch (error) {
     return { ok: false, error: unknownErrorMessage(error) };
   }

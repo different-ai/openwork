@@ -4,7 +4,12 @@ import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, ty
 import { flushSync } from "react-dom";
 import type { Agent } from "@opencode-ai/sdk/v2/client";
 import type { PickerComputer } from "@openwork/types/computer-picker";
-import { Check, ChevronDown, FileText, RefreshCw, Terminal, Zap } from "lucide-react";
+import type { PartProps } from "@openwork/ui/modules";
+import { Check, ChevronDown, FileText, Paperclip, RefreshCw, Terminal, Zap } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { SelectionRewrite } from "./selection-rewrite";
+import { ComposerView } from "./module-composer";
+import { composerControls } from "@/react-app/kernel/modules/composer-policy";
 import { isSelectedPrompt, promptEditorSelector, requestPromptFocus } from "./prompt-focus";
 import { ComposerFrame } from "./composer-frame";
 import { ComposerSendButton } from "./composer-send-button";
@@ -34,7 +39,7 @@ import {
 import { LexicalPromptEditor, syncAttachmentChipStatus, type ComposerAttachmentToken, type LexicalPromptEditorHandle } from "./editor";
 import { readDrop, type FolderSource } from "./folder-attachments";
 import { isHtmlTextPaste, isOfficeTextPaste } from "./html-paste-links";
-import type { ComposerMentionKind } from "./mention-encoding";
+import { decodeComposerMentionValue, type ComposerMentionKind } from "./mention-encoding";
 import {
   connectSkillSlashCommandOptions,
   filterSlashCommands,
@@ -65,7 +70,7 @@ import { attemptFirstSubmit, blockFirstSubmit, observeFirstComposer, observeFirs
 import { resolveComposerSubmit } from "./composer-submit";
 import { ModelRecoveryNote } from "./model-recovery-note";
 import { modelRecoveryChatKey, useModelRecoveryStore } from "../model-recovery-store";
-import { useNativeDictation } from "@openwork/ui/react";
+import { useComposedDictation } from "./composed-dictation";
 import { startNativeDictation } from "./start-native-dictation";
 import { useDesktopSpeechDictation } from "./desktop-speech-dictation";
 import { isDesktopRuntime } from "@/app/lib/runtime-env";
@@ -83,6 +88,11 @@ import { AgentFace } from "@/react-app/design-system/agent-face";
 import { resolveExtensionIconSrc } from "@/react-app/design-system/extension-icon-src";
 import { ComputerKindIcon } from "./computer-picker";
 import { computerPickerRows } from "./computer-picker-model";
+import { ModuleControls, ModuleSlot } from "@/react-app/kernel/modules/controls";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
+import { COMPOSER_DRAFT_TOKEN_RE } from "./composer-pills";
+import { isComputerTarget } from "./computer-mentions";
+import { isComposerModuleKeyTarget, useComposerModuleSlots, type ComposerModuleSubmission } from "./text-composer";
 
 import {
   computerMentionSuggestions,
@@ -258,6 +268,56 @@ function hasUnreferencedAttachments(draft: string, attachments: ComposerAttachme
   return attachments.some(({ id }) => !draft.includes(`[attachment ${id}]`));
 }
 
+function isPlainModuleMessage(text: string, mentions: ComposerProps["mentions"]) {
+  if (!text.trim() || parseSlashCommandInvocation(text)) return false;
+  return !text.split(COMPOSER_DRAFT_TOKEN_RE).some((token, index) => {
+    if (index % 2 === 0) return false;
+    if (!token.startsWith("@")) return true;
+    const mention = decodeComposerMentionValue(token.slice(1));
+    return isComputerTarget(mention) || Object.hasOwn(mentions, mention);
+  });
+}
+
+type MentionDisplay = {
+  personalAgent: PartProps<"composer.suggestions.mention.personalAgent">;
+  computer: PartProps<"composer.suggestions.mention.computer">;
+  agent: PartProps<"composer.suggestions.mention.agent">;
+  file: PartProps<"composer.suggestions.mention.file">;
+  task: PartProps<"composer.suggestions.task">;
+};
+
+function MentionSuggestionDisplay({ items, active, children }: {
+  items: readonly MentionSuggestion[];
+  active: boolean;
+  children: (display: MentionDisplay) => ReactNode;
+}) {
+  const kinds = new Set(items.map(item => item.kind));
+  return (
+    <PublicPart path="composer.suggestions.mention.personalAgent" active={active && kinds.has("personal-agent")}
+      value={{ label: t("composer.agent_label"), showAvatar: true }}>
+      {personalAgent =>
+        <PublicPart path="composer.suggestions.mention.computer" active={active && kinds.has("computer-target")} value={{ showIcon: true }}>
+          {computer =>
+            <PublicPart path="composer.suggestions.mention.agent" active={active && kinds.has("agent")}
+              value={{ label: t("composer.agent_label"), showIcon: true }}>
+              {agent =>
+                <PublicPart path="composer.suggestions.mention.file" active={active && kinds.has("file")}
+                  value={{ label: t("composer.file_kind"), showIcon: true }}>
+                  {file =>
+                    <PublicPart path="composer.suggestions.task" active={active && kinds.has("task")} value={{ showIcon: true, showUpdated: true }}>
+                      {task => children({ personalAgent, computer, agent, file, task })}
+                    </PublicPart>
+                  }
+                </PublicPart>
+              }
+            </PublicPart>
+          }
+        </PublicPart>
+      }
+    </PublicPart>
+  );
+}
+
 export const ReactSessionComposer = memo(function ReactSessionComposer(props: ComposerProps) {
   const engineCatalog = useContext(CloudEngineCatalogContext);
   const catalog = props.cloudCatalogState ? props : engineCatalog;
@@ -328,10 +388,14 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const panelRef = useRef<HTMLDivElement | null>(null);
   const imeComposingRef = useRef(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const moduleSlots = useComposerModuleSlots(JSON.stringify([
+    props.sessionId, props.draftScopeKey, props.draftFocusKey, props.modelRecoveryScope,
+    props.cloudModelCatalog, props.computerMentions?.selectedId, props.selectedAgent,
+  ]), rootRef);
   const speechDictation = useDesktopSpeechDictation();
   const provisionalDraft = useRef<{ sessionId: ComposerProps["sessionId"] } | null>(null);
   const dictationInput = () => rootRef.current?.querySelector<HTMLElement>("[contenteditable='true']") ?? null;
-  const dictation = useNativeDictation({
+  const dictation = useComposedDictation({
     enabled: true,
     scope: props.sessionId,
     text: props.draft,
@@ -436,15 +500,29 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     if (escapeTimerRef.current) clearTimeout(escapeTimerRef.current);
   }, []);
 
-  const handleEditorSubmit = useCallback(async (options: { queue: boolean }) => {
+  const moduleDisabled = Boolean(props.disabled || props.stopping || props.submissionPreparing || props.editing || props.answeringQuestion
+    || props.questionPlaceholder || dictation.active || dictation.holdActive);
+  const moduleAvailability = useRef({ disabled: moduleDisabled, catalogUnavailable });
+  moduleAvailability.current = { disabled: moduleDisabled, catalogUnavailable };
+
+  const handleEditorSubmit = useCallback(async (options: { queue: boolean }, module?: ComposerModuleSubmission) => {
     const before = latestProps.current;
-    const firstSubmit = Boolean(before.draft.trim() || before.attachments.length);
+    if (module) {
+      if (!module.current() || submissionPending.current || pendingSkill.current) throw new Error("This chat isn’t ready to send.");
+      if ((before.draft && before.draft !== module.text) || before.attachments.length || before.pastedText.length) {
+        throw new Error("Send or clear your current draft before sending this message.");
+      }
+      if (!isPlainModuleMessage(module.text, before.mentions)) {
+        throw new Error("This action can only send a plain message.");
+      }
+    }
+    const firstSubmit = Boolean((module?.text ?? before.draft).trim() || before.attachments.length);
     if (firstSubmit) attemptFirstSubmit();
-    if (dictation.holdActive) return;
-    const current = await prepareSubmission();
+    if (!module && dictation.holdActive) return;
+    const current = module ? before : await prepareSubmission();
     if (!current) return;
     const action = resolveComposerSubmit({
-      hasContent: current.draft.trim().length > 0 || current.attachments.length > 0,
+      hasContent: (module?.text ?? current.draft).trim().length > 0 || current.attachments.length > 0,
       disabled: current.disabled,
       busy: current.busy && !current.childConversation,
       editing: Boolean(current.editing),
@@ -454,6 +532,20 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       followUpDefault: current.followUpDefault,
       answeringQuestion: current.answeringQuestion,
     });
+    if (module) {
+      if (action !== "send") throw new Error("This chat isn’t ready to send.");
+      submissionPending.current = true;
+      try {
+        if (module.text !== current.draft) flushSync(() => current.onDraftChange(module.text));
+        const staged = latestProps.current;
+        if (!module.current() || staged.draft !== module.text || staged.attachments.length || staged.pastedText.length
+          || !isPlainModuleMessage(module.text, staged.mentions)) throw new Error("This chat isn’t ready to send.");
+        await staged.onSend();
+      } finally {
+        submissionPending.current = false;
+      }
+      return;
+    }
     if (catalogUnavailable && !current.answeringQuestion && (action === "send" || action === "queue" || action === "steer")) {
       if (firstSubmit) blockFirstSubmit("model", "model_unavailable");
       toast.error(catalog.cloudCatalogMessage || "Couldn’t load models. Try again.");
@@ -1356,9 +1448,10 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       props.onDraftChange(`${draft}${separator}[skill ${target.name}] `);
       return true;
     }
-    if (target.actionId !== "dictation.toggle") return false;
+    if (target.actionId !== "dictation.toggle" || event.defaultPrevented || !rootRef.current || !isSelectedPrompt(rootRef.current)) return false;
     const stopping = dictation.state === "listening";
     if (dictation.busy || (!stopping && (!dictation.available || props.disabled))) return false;
+    event.preventDefault();
     void dictation.toggle();
     return !props.disabled;
   };
@@ -1430,6 +1523,9 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     : null;
 
   const handleKeyDownCapture: React.KeyboardEventHandler<HTMLDivElement> = (event) => {
+    if ((moduleSlots.hasButtons || moduleSlots.toolbar) && isComposerModuleKeyTarget(event.target, rootRef.current)) return;
+    if (activeMenu && event.key !== "Escape" && event.target instanceof Element
+      && event.target.closest("[data-composer-suggestions]") && !event.target.closest('[role="listbox"]')) return;
     const imeActive =
       imeComposingRef.current ||
       (event.nativeEvent as KeyboardEvent).isComposing === true ||
@@ -1575,199 +1671,65 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     props.onAttachFiles(inputFiles, draftOffset);
   };
 
+  const optionProps = (index: number, select: () => boolean, trigger: "press" | "click") => ({
+    ref: (element: HTMLButtonElement | null) => { menuItemRefs.current[index] = element; },
+    role: "option" as const,
+    "aria-selected": index === menuIndex,
+    tabIndex: -1,
+    className: composerSuggestionRowClass(index === menuIndex),
+    onMouseMove: () => setMenuIndex(index),
+    onMouseDown: trigger === "press" ? (event: React.MouseEvent<HTMLButtonElement>) => {
+      event.preventDefault();
+      event.stopPropagation();
+      select();
+    } : undefined,
+    onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
+      if (trigger === "click" || event.detail === 0) select();
+    },
+  });
+
+  const loadingCommands = (!commandsLoaded && commandsLoading) || skillsLoading;
   const renderSlashMenu = () => (
     <ComposerSuggestionMenu quiet={inlineSuggestions} open={activeMenu === "slash"} anchor={panelRef} onDismiss={dismissSlashMenu}>
       {slashFiltered.length > 0 ? (
-        <div role="listbox" aria-label={t("composer.plus_commands")} className="flex flex-col gap-0.5">
-          {slashFiltered.map((command, index) => (
-            <button
-              key={command.id}
-              ref={(element) => {
-                menuItemRefs.current[index] = element;
-              }}
-              type="button"
-              role="option"
-              aria-selected={index === menuIndex}
-              tabIndex={-1}
-              title={command.description || undefined}
-              className={composerSuggestionRowClass(index === menuIndex)}
-              onMouseMove={() => setMenuIndex(index)}
-              onMouseDown={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                applySlashSelection(command);
-              }}
-              onClick={(event) => {
-                if (event.detail === 0) applySlashSelection(command);
-              }}
-            >
-              <Terminal size={14} className="mt-0.5 shrink-0 text-gray-9" />
-              <span className="min-w-0 flex-1">
-                <span className="flex items-center justify-between gap-3">
-                  <span className="truncate text-xs font-semibold">/{command.name}</span>
-                  {command.source && command.source !== "command" ? (
-                    <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide ${command.source === "skill" ? "bg-violet-3/40 text-violet-11" : "bg-cyan-3/40 text-cyan-11"}`}>
-                      {command.source === "skill" ? t("composer.skill_source") : t("composer.mcps_label")}
+        <PublicPart path="composer.suggestions.slash" active={!moduleDisabled}
+          value={{ label: t("composer.plus_commands"), showIcon: true, showDescription: true }}>
+          {({ label, showIcon, showDescription }) => (
+            <div role="listbox" aria-label={label} className="flex flex-col gap-0.5">
+              {slashFiltered.map((command, index) => (
+                <button type="button" key={command.id} title={command.description || undefined}
+                  {...optionProps(index, () => applySlashSelection(command), "press")}>
+                  {showIcon && <Terminal size={14} className="mt-0.5 shrink-0 text-gray-9" />}
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center justify-between gap-3">
+                      <span className="truncate text-xs font-semibold">/{command.name}</span>
+                      {command.source && command.source !== "command" ? (
+                        <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide ${command.source === "skill" ? "bg-violet-3/40 text-violet-11" : "bg-cyan-3/40 text-cyan-11"}`}>
+                          {command.source === "skill" ? t("composer.skill_source") : t("composer.mcps_label")}
+                        </span>
+                      ) : null}
                     </span>
-                  ) : null}
-                </span>
-                {command.description ? <span className="block truncate text-xs text-gray-10">{command.description}</span> : null}
-              </span>
-            </button>
-          ))}
-        </div>
+                    {command.description ? <span className={showDescription ? "block truncate text-xs text-gray-10" : "sr-only"}>{command.description}</span> : null}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </PublicPart>
       ) : (
-        <div role="status" className="px-3 py-2 text-xs text-gray-10">
-          {(!commandsLoaded && commandsLoading) || skillsLoading ? t("composer.loading_commands") : t("composer.no_commands")}
-        </div>
+        <PublicPart path="composer.suggestions.slash.status" active={!moduleDisabled}
+          value={{ loading: loadingCommands, label: loadingCommands ? t("composer.loading_commands") : t("composer.no_commands") }}>
+          {({ label }) => <div role="status" className="px-3 py-2 text-xs text-gray-10">{label}</div>}
+        </PublicPart>
       )}
     </ComposerSuggestionMenu>
   );
 
-  const renderPersonalAgentOption = (agent: PersonalAgentMentionCandidate, index: number) => (
-    <button
-      key={`personal-agent:${agent.id}`}
-      ref={(element) => {
-        menuItemRefs.current[index] = element;
-      }}
-      type="button"
-      role="option"
-      aria-selected={index === menuIndex}
-      tabIndex={-1}
-      title={agent.name}
-      className={composerSuggestionRowClass(index === menuIndex)}
-      onMouseMove={() => setMenuIndex(index)}
-      onMouseDown={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        applyPersonalAgentSelection(agent);
-      }}
-      onClick={(event) => {
-        if (event.detail === 0) applyPersonalAgentSelection(agent);
-      }}
-    >
-      <AgentFace name={agent.name} size="sm" className="mt-0.5 size-4" />
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-xs font-semibold">{agent.name}</span>
-        <span className="block truncate text-xs text-gray-10">
-          {agent.paused ? t("agents.panel_admin_paused") : t("composer.agent_label")}
-        </span>
-      </span>
-    </button>
-  );
-
-  const renderComputerOption = (item: ComputerMentionSuggestion, index: number) => {
-    const { row } = item;
-    return (
-      <button
-        key={item.id}
-        ref={(element) => {
-          menuItemRefs.current[index] = element;
-        }}
-        type="button"
-        role="option"
-        aria-selected={index === menuIndex}
-        tabIndex={-1}
-        title={t("composer.computer_picker_mention", { computer: row.name })}
-        data-composer-mention-kind="computer"
-        data-computer-id={row.id}
-        className={composerSuggestionRowClass(index === menuIndex)}
-        onMouseMove={() => setMenuIndex(index)}
-        onClick={() => applyMentionSuggestion(item)}
-      >
-        <ComputerKindIcon kind={row.kind} className="mt-0.5 shrink-0 text-gray-9" />
-        <span className="min-w-0 flex-1">
-          <span className="flex items-baseline gap-2">
-            <span className={row.group === "inactive" ? "truncate text-xs font-semibold text-gray-10" : "truncate text-xs font-semibold"}>
-              {row.name}
-            </span>
-            {row.differentiator ? (
-              <span className="max-w-1/2 shrink-0 truncate text-xs text-gray-10" title={row.differentiator}>
-                {row.differentiator}
-              </span>
-            ) : null}
-          </span>
-          <span className="block truncate text-xs text-gray-10">{row.description}</span>
-        </span>
-      </button>
-    );
-  };
-
-  const renderMentionOption = (item: MentionSuggestion, index: number) => {
-    if (item.kind === "task") return renderTaskOption(item.candidate, index);
-    if (item.kind === "personal-agent") return renderPersonalAgentOption(item.agent, index);
-    if (item.kind === "computer-target") return renderComputerOption(item, index);
-    return (
-      <button
-        key={item.id}
-        ref={(element) => {
-          menuItemRefs.current[index] = element;
-        }}
-        type="button"
-        role="option"
-        aria-selected={index === menuIndex}
-        tabIndex={-1}
-        className={composerSuggestionRowClass(index === menuIndex)}
-        onMouseMove={() => setMenuIndex(index)}
-        onClick={() => {
-          applyMentionSuggestion(item);
-        }}
-      >
-        {item.kind === "agent" ? (
-          <Zap size={14} className="mt-0.5 shrink-0 text-gray-9" />
-        ) : (
-          <FileText size={14} className="mt-0.5 shrink-0 text-gray-9" />
-        )}
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-xs font-semibold">@{item.label}</span>
-          <span className="block truncate text-xs text-gray-10">
-            {item.description ? item.description : item.kind === "agent"
-              ? t("composer.agent_label")
-              : t("composer.file_kind")}
-          </span>
-        </span>
-      </button>
-    );
-  };
-
-  const renderMentionMenu = () => (
-    <ComposerSuggestionMenu
-      open={activeMenu === "mention" && mentionFiltered.length > 0}
-      anchor={panelRef}
-      quiet={inlineSuggestions}
-      onDismiss={dismissMentionMenu}
-    >
-      <div role="listbox" aria-label={t("composer.mentions_label")} className="flex flex-col gap-0.5">
-        {mentionFiltered.map(renderMentionOption)}
-      </div>
-    </ComposerSuggestionMenu>
-  );
-
-  const renderTaskOption = (candidate: SessionReferenceCandidate, index: number) => {
+  const taskDetails = (candidate: SessionReferenceCandidate, { showIcon, showUpdated }: MentionDisplay["task"]) => {
     const owner = sessionAgents?.get(candidate.sessionId);
     return (
-      <button
-        key={`${candidate.workspaceId}:${candidate.sessionId}`}
-        ref={(element) => {
-          menuItemRefs.current[index] = element;
-        }}
-        type="button"
-        role="option"
-        aria-selected={index === menuIndex}
-        tabIndex={-1}
-        title={candidate.title}
-        className={composerSuggestionRowClass(index === menuIndex)}
-        onMouseMove={() => setMenuIndex(index)}
-        onMouseDown={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          applySessionReferenceSelection(candidate);
-        }}
-        onClick={(event) => {
-          if (event.detail === 0) applySessionReferenceSelection(candidate);
-        }}
-      >
-        {owner ? (
+      <>
+        {!showIcon ? null : owner ? (
           <AgentFace name={owner.name} size="sm" className="mt-0.5 size-4" />
         ) : (
           <img src={resolveExtensionIconSrc("/openwork-sidebar-mark.svg")} alt="" aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 object-contain opacity-80 dark:invert" />
@@ -1775,7 +1737,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
         <span className="min-w-0 flex-1">
           <span className="flex items-center justify-between gap-3">
             <span className="truncate text-xs font-semibold">{candidate.title}</span>
-            {candidate.updatedAt > 0 ? (
+            {showUpdated && candidate.updatedAt > 0 ? (
               <span className="shrink-0 text-[11px] text-gray-10 tabular-nums">{formatRelativeTime(candidate.updatedAt)}</span>
             ) : null}
           </span>
@@ -1786,9 +1748,93 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
             ) : null}
           </span>
         </span>
-      </button>
+      </>
     );
   };
+
+  const mentionDetails = (item: MentionSuggestion, display: MentionDisplay) => {
+    if (item.kind === "task") return taskDetails(item.candidate, display.task);
+    if (item.kind === "personal-agent") {
+      const { agent } = item;
+      return (
+        <>
+          {display.personalAgent.showAvatar && <AgentFace name={agent.name} size="sm" className="mt-0.5 size-4" />}
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-xs font-semibold">{agent.name}</span>
+            <span className="block truncate text-xs text-gray-10">
+              {agent.paused ? t("agents.panel_admin_paused") : display.personalAgent.label}
+            </span>
+          </span>
+        </>
+      );
+    }
+    if (item.kind === "computer-target") {
+      const { row } = item;
+      return (
+        <>
+          {display.computer.showIcon && <ComputerKindIcon kind={row.kind} className="mt-0.5 shrink-0 text-gray-9" />}
+          <span className="min-w-0 flex-1">
+            <span className="flex items-baseline gap-2">
+              <span className={row.group === "inactive" ? "truncate text-xs font-semibold text-gray-10" : "truncate text-xs font-semibold"}>
+                {row.name}
+              </span>
+              {row.differentiator ? (
+                <span className="max-w-1/2 shrink-0 truncate text-xs text-gray-10" title={row.differentiator}>
+                  {row.differentiator}
+                </span>
+              ) : null}
+            </span>
+            <span className="block truncate text-xs text-gray-10">{row.description}</span>
+          </span>
+        </>
+      );
+    }
+    const { label, showIcon } = display[item.kind];
+    const Icon = item.kind === "agent" ? Zap : FileText;
+    return (
+      <>
+        {showIcon && <Icon size={14} className="mt-0.5 shrink-0 text-gray-9" />}
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-xs font-semibold">@{item.label}</span>
+          <span className="block truncate text-xs text-gray-10">{item.description || label}</span>
+        </span>
+      </>
+    );
+  };
+
+  const renderMentionMenu = () => (
+    <ComposerSuggestionMenu
+      open={activeMenu === "mention" && mentionFiltered.length > 0}
+      anchor={panelRef}
+      quiet={inlineSuggestions}
+      onDismiss={dismissMentionMenu}
+    >
+      <PublicPart path="composer.suggestions.mention" active={!moduleDisabled} value={{ label: t("composer.mentions_label") }}>
+        {({ label }) => (
+          <MentionSuggestionDisplay items={mentionFiltered} active={!moduleDisabled}>
+            {display => (
+              <div role="listbox" aria-label={label} className="flex flex-col gap-0.5">
+                {mentionFiltered.map((item, index) => {
+                  const task = item.kind === "task" ? item.candidate : undefined;
+                  const agent = item.kind === "personal-agent" ? item.agent : undefined;
+                  const computer = item.kind === "computer-target" ? item.row : undefined;
+                  return (
+                    <button type="button" key={task ? `${task.workspaceId}:${task.sessionId}` : item.id}
+                      title={computer ? t("composer.computer_picker_mention", { computer: computer.name }) : task?.title ?? agent?.name}
+                      data-composer-mention-kind={computer ? "computer" : undefined}
+                      data-computer-id={computer?.id}
+                      {...optionProps(index, () => applyMentionSuggestion(item), task || agent ? "press" : "click")}>
+                      {mentionDetails(item, display)}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </MentionSuggestionDisplay>
+        )}
+      </PublicPart>
+    </ComposerSuggestionMenu>
+  );
 
   const renderSessionMenu = () => (
     <ComposerSuggestionMenu
@@ -1797,13 +1843,29 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       onDismiss={dismissSessionMenu}
     >
       {sessionFiltered.length > 0 ? (
-        <div role="listbox" aria-label={t("composer.session_references_label")} className="flex flex-col gap-0.5" data-session-reference-menu="">
-          {sessionFiltered.map(renderTaskOption)}
-        </div>
+        <PublicPart path="composer.suggestions.task.list" active={!moduleDisabled} value={{ label: t("composer.session_references_label") }}>
+          {({ label }) => (
+            <PublicPart path="composer.suggestions.task" active={!moduleDisabled} value={{ showIcon: true, showUpdated: true }}>
+              {display => (
+                <div role="listbox" aria-label={label} className="flex flex-col gap-0.5" data-session-reference-menu="">
+                  {sessionFiltered.map((candidate, index) => (
+                    <button type="button" key={`${candidate.workspaceId}:${candidate.sessionId}`} title={candidate.title}
+                      {...optionProps(index, () => applySessionReferenceSelection(candidate), "press")}>
+                      {taskDetails(candidate, display)}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </PublicPart>
+          )}
+        </PublicPart>
       ) : (
-        <div role="status" className="px-3 py-2 text-xs text-gray-10">
-          {sessionQuery.trim() ? t("composer.session_references_no_match") : t("composer.session_references_empty")}
-        </div>
+        <PublicPart path="composer.suggestions.task.empty" active={!moduleDisabled} value={{
+          filtered: Boolean(sessionQuery.trim()),
+          label: sessionQuery.trim() ? t("composer.session_references_no_match") : t("composer.session_references_empty"),
+        }}>
+          {({ label }) => <div role="status" className="px-3 py-2 text-xs text-gray-10">{label}</div>}
+        </PublicPart>
       )}
     </ComposerSuggestionMenu>
   );
@@ -1812,6 +1874,33 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const agentLabel = props.selectedAgent?.startsWith(PLUGIN_AGENT_PREFIX)
     ? plusMenuAgents.find(agent => agent.selected)?.label ?? t("composer.agent_label")
     : props.agentLabel;
+
+  const moduleCurrent = () => moduleSlots.current() && !moduleAvailability.current.disabled;
+  const moduleControls = {
+    surface: "composer" as const,
+    scope: moduleSlots.scope,
+    draft: props.draft,
+    disabled: moduleDisabled,
+    insert: (text: string) => {
+      if (!moduleCurrent() || pendingSkill.current || submissionPending.current) throw new Error("This composer is no longer available.");
+      const current = latestProps.current;
+      const offset = editorRef.current?.draftSelectionRange()?.end ?? current.draft.length;
+      current.onDraftChange(`${current.draft.slice(0, offset)}${text}${current.draft.slice(offset)}`);
+    },
+    send: props.busy || catalogUnavailable ? undefined : (text: string) => handleEditorSubmit({ queue: false }, {
+      text,
+      current: () => moduleCurrent() && !moduleAvailability.current.catalogUnavailable && !latestProps.current.busy,
+    }),
+  };
+  const toolbar = moduleSlots.toolbar && !moduleDisabled && !showStop && !sendPreparing && !props.busy;
+  const combined = moduleSlots.voice.when === "empty" && !showStop && !props.stopping && !sendPreparing && !props.answeringQuestion;
+  const controls = composerControls({
+    surface: "session", combined, ready: canSend, recording: dictation.active, recovering: Boolean(dictation.error),
+    toolbar, attachments: !props.registeredSession, registry: moduleSlots.registry,
+  });
+  const view = moduleSlots.view && !props.disabled && !props.busy && !props.stopping && !props.editing
+    && !props.answeringQuestion && !props.questionPlaceholder && !props.attachments.length && !props.pastedText.length
+    && !catalogUnavailable && (!props.draft.trim() || isPlainModuleMessage(props.draft, props.mentions)) ? moduleSlots.view : null;
 
   return (
     <DevProfiler id="SessionComposer">
@@ -1845,7 +1934,9 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
             </div>
           ) : null}
 
-          <div className="px-4 pt-3 pb-2">
+          <div className={`px-4 pt-3 pb-2${props.answeringQuestion || props.questionPlaceholder ? "" : moduleSlots.toneClass}`}>
+            {view ? <ComposerView view={view} editorRef={editorRef} text={props.draft} dictation={dictation}
+              onChange={handleEditorChange} onSubmit={handleEditorSubmit} disabled={sendPreparing} label={t("composer.run_task")} /> : <>
             <LexicalPromptEditor
               ref={editorRef}
               value={props.draft}
@@ -1853,7 +1944,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               pastedText={pastedTextTokens}
               attachments={attachmentTokens}
               submitDisabled={props.disabled}
-              placeholder={props.questionPlaceholder ?? followUpSuggestion ?? extensionPlaceholder ?? t("composer.placeholder")}
+              placeholder={props.questionPlaceholder ?? followUpSuggestion ?? (!props.answeringQuestion ? moduleSlots.placeholder : undefined) ?? extensionPlaceholder ?? t("composer.placeholder")}
               placeholderShortcut={followUpSuggestion ? "Tab" : undefined}
               onChange={handleEditorChange}
               onInlineMentionChange={inlineSuggestions || computers?.length ? handleInlineMentionChange : undefined}
@@ -1931,7 +2022,14 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                 {t("composer.escape_to_stop")}
               </div>
             ) : null}
-            <div data-composer-toolbar className={`mt-2 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-1.5 gap-y-2 ${hasTaskPickers ? "@min-[430px]/composer:flex" : "@min-[560px]/composer:flex max-lg:flex"}`}>
+            {moduleSlots.hasButtons ? (
+              <div data-composer-module-controls className="mt-2 flex flex-wrap items-center gap-1">
+                {moduleSlots.rewrite && <SelectionRewrite publicId={moduleSlots.rewriteId} key={moduleSlots.scope} action={moduleSlots.rewrite} editor={editorRef} current={moduleCurrent} disabled={moduleDisabled} />}
+                <ModuleControls {...moduleControls} />
+              </div>
+            ) : null}
+            <PublicPart path="composer.toolbar" value={{ surface: "session", disabled: moduleDisabled, busy: props.busy, recording: dictation.active }}>
+            <div ref={controls.attach} data-public-composer="" data-composer-toolbar className={`mt-2 grid items-center gap-x-1.5 gap-y-2 ${toolbar ? "grid-cols-[auto_minmax(0,1fr)] flex-wrap" : "grid-cols-[minmax(0,1fr)_auto]"} ${hasTaskPickers ? "@min-[430px]/composer:flex" : "@min-[560px]/composer:flex max-lg:flex"}`}>
               <div className="col-start-1 row-start-2 flex shrink-0 items-center">
                 <input
                   ref={fileInputRef}
@@ -1961,7 +2059,18 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                     }}
                   />
                 ) : null}
-                {!props.registeredSession && <ComposerPlusMenu
+                {!props.registeredSession && moduleSlots.plus === "files" && (
+                  <PublicPart path="composer.attachments.direct" value={{ label: "Attach files", Icon: Paperclip, disabled: props.disabled || !props.attachmentsEnabled }}>
+                    {({ label, Icon }) => (
+                      <Button data-public-ui="composer.button.plus"
+                        type="button" variant="ghost" size="icon" aria-label={label} title={props.attachmentsDisabledReason ?? label}
+                        disabled={props.disabled} aria-disabled={!props.attachmentsEnabled} onClick={openFilePicker}>
+                        <Icon size={16} aria-hidden="true" />
+                      </Button>
+                    )}
+                  </PublicPart>
+                )}
+                {!props.registeredSession && !moduleSlots.plus && <ComposerPlusMenu
                   open={toolMenuOpen}
                   onOpenChange={(open) => {
                     if (open) {
@@ -1993,78 +2102,90 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                 />}
               </div>
 
-              <div data-composer-settings className={`col-span-2 row-start-1 flex min-w-0 flex-1 flex-wrap items-center gap-1 border-dls-border ${hasTaskPickers ? "@max-[430px]/composer:border-b @max-[430px]/composer:pb-2" : "@max-[560px]/composer:lg:border-b @max-[560px]/composer:lg:pb-2"}`}>
+              <div data-composer-settings className={`col-span-2 row-start-1 flex min-w-0 ${toolbar ? "grow basis-48" : "flex-1"} flex-wrap items-center gap-1 border-dls-border ${hasTaskPickers ? "@max-[430px]/composer:border-b @max-[430px]/composer:pb-2" : "@max-[560px]/composer:lg:border-b @max-[560px]/composer:lg:pb-2"}`}>
                 <div className="flex min-w-0 items-center gap-1">
-                  {props.runModeControl}
+                  {props.runModeControl && <PublicPart path="composer.toolbar.runMode" value={{}}>{props.runModeControl}</PublicPart>}
                   <div className={showAgentPicker ? "relative min-w-0 max-w-[40%]" : "hidden"}>
-                    <DropdownMenu open={agentMenuOpen} onOpenChange={setAgentMenuOpen}>
-                      <DropdownMenuTrigger
-                        className="flex h-9 max-h-9 max-w-full items-center gap-1 rounded-md px-1.5 text-[12px] font-medium text-gray-10 transition-colors hover:bg-gray-3 hover:text-gray-12"
-                        title={agentLabel}
-                      >
-                        <span className="max-w-[140px] truncate">{agentLabel}</span>
-                        <ChevronDown size={13} className="shrink-0" />
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-64">
-                        <DropdownMenuGroup>
-                          <DropdownMenuLabel>{t("composer.agent_label")}</DropdownMenuLabel>
-                          {plusMenuAgents.map(({ name, label, description }) => (
-                            <DropdownMenuItem key={name ?? ""} title={description} onClick={() => applyAgentSelection(name)}>
-                              <span className="min-w-0 flex-1 truncate">{label}</span>
-                              {props.selectedAgent === name ? <Check aria-hidden="true" /> : null}
-                            </DropdownMenuItem>
-                          ))}
-                        </DropdownMenuGroup>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
+                    <PublicPart path="composer.toolbar.agent" active={showAgentPicker} value={{ Icon: ChevronDown, open: agentMenuOpen }}>
+                      {({ Icon }) => (
+                        <DropdownMenu open={agentMenuOpen} onOpenChange={setAgentMenuOpen}>
+                          <DropdownMenuTrigger
+                            className="flex h-9 max-h-9 max-w-full items-center gap-1 rounded-md px-1.5 text-[12px] font-medium text-gray-10 transition-colors hover:bg-gray-3 hover:text-gray-12"
+                            title={agentLabel}
+                          >
+                            <span className="max-w-[140px] truncate">{agentLabel}</span>
+                            <Icon size={13} className="shrink-0" />
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-64">
+                            <DropdownMenuGroup>
+                              <DropdownMenuLabel>{t("composer.agent_label")}</DropdownMenuLabel>
+                              {plusMenuAgents.map(({ name, label, description }) => (
+                                <DropdownMenuItem key={name ?? ""} title={description} onClick={() => applyAgentSelection(name)}>
+                                  <span className="min-w-0 flex-1 truncate">{label}</span>
+                                  {props.selectedAgent === name ? <Check aria-hidden="true" /> : null}
+                                </DropdownMenuItem>
+                              ))}
+                            </DropdownMenuGroup>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      )}
+                    </PublicPart>
                   </div>
 
-                  {!props.registeredSession && <ModelSelect
-                    cloudCatalog={props.cloudModelCatalog}
-                    cloudCatalogState={catalog?.cloudCatalogState}
-                    cloudCatalogMessage={catalog?.cloudCatalogMessage}
-                    onRetryCloudCatalog={catalog?.onRetryCloudCatalog}
-                    open={props.modelPickerOpen}
-                    value={props.selectedModel}
-                    hideValue={props.organizationModelsEmpty}
-                    onOpenChange={props.onModelPickerOpenChange}
-                    onChange={(model, variant) => {
-                      if (!props.steering && !props.modelSelectionPending) {
-                        props.onModelChange(model, variant);
-                        if (props.modelRecoveryScope) useModelRecoveryStore.getState().clear(modelRecoveryChatKey(props.modelRecoveryScope, props.sessionId));
-                      }
-                    }}
-                    disabled={props.steering || props.modelSelectionPending}
-                    sessionId={props.sessionId}
-                    openWorkModelsEntitled={props.openWorkModelsEntitled}
-                    openWorkModelsSyncing={props.openWorkModelsSyncing}
-                    fallbackOptions={catalog?.cloudCatalogState === "loading" ? undefined : props.modelOptions}
-                    behaviorValue={props.modelVariant}
-                    behaviorLabel={props.modelVariantLabel}
-                    behaviorOptions={props.modelBehaviorOptions}
-                    onBehaviorChange={(value) => {
-                      if (!props.steering && !props.modelSelectionPending) props.onModelVariantChange(value);
-                    }}
-                  />}
-                  {props.contextControl}
+                  {!props.registeredSession && (
+                    <PublicPart path="composer.toolbar.model" value={{ open: props.modelPickerOpen, disabled: Boolean(props.steering || props.modelSelectionPending) }}>
+                      <ModelSelect
+                        cloudCatalog={props.cloudModelCatalog}
+                        cloudCatalogState={catalog?.cloudCatalogState}
+                        cloudCatalogMessage={catalog?.cloudCatalogMessage}
+                        onRetryCloudCatalog={catalog?.onRetryCloudCatalog}
+                        open={props.modelPickerOpen}
+                        value={props.selectedModel}
+                        hideValue={props.organizationModelsEmpty}
+                        onOpenChange={props.onModelPickerOpenChange}
+                        onChange={(model, variant) => {
+                          if (!props.steering && !props.modelSelectionPending) {
+                            props.onModelChange(model, variant);
+                            if (props.modelRecoveryScope) useModelRecoveryStore.getState().clear(modelRecoveryChatKey(props.modelRecoveryScope, props.sessionId));
+                          }
+                        }}
+                        disabled={props.steering || props.modelSelectionPending}
+                        sessionId={props.sessionId}
+                        openWorkModelsEntitled={props.openWorkModelsEntitled}
+                        openWorkModelsSyncing={props.openWorkModelsSyncing}
+                        fallbackOptions={catalog?.cloudCatalogState === "loading" ? undefined : props.modelOptions}
+                        behaviorValue={props.modelVariant}
+                        behaviorLabel={props.modelVariantLabel}
+                        behaviorOptions={props.modelBehaviorOptions}
+                        onBehaviorChange={(value) => {
+                          if (!props.steering && !props.modelSelectionPending) props.onModelVariantChange(value);
+                        }}
+                      />
+                    </PublicPart>
+                  )}
+                  {props.contextControl && <PublicPart path="composer.toolbar.context" value={{}}>{props.contextControl}</PublicPart>}
                 </div>
-                {props.sandboxModeControl}
+                {props.sandboxModeControl && <PublicPart path="composer.toolbar.sandbox" value={{}}>{props.sandboxModeControl}</PublicPart>}
                 {props.modelUnavailable && !catalogUnavailable ? props.onRefreshOrganizationModels ? (
-                  <button
-                    type="button"
-                    className="inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 px-2 text-xs text-dls-secondary transition-colors hover:text-foreground disabled:cursor-wait disabled:opacity-70 sm:max-w-80"
-                    onClick={() => void handleRefreshOrganizationModels()}
-                    disabled={refreshingOrganizationModels}
-                    title={t("models.refresh_organization_models")}
-                  >
-                    <span className="min-w-0 truncate">
-                      {props.modelUnavailableMessage ?? t("models.model_unavailable_short")}
-                    </span>
-                    <span className="inline-flex shrink-0 items-center gap-1">
-                      <RefreshCw size={11} className={refreshingOrganizationModels ? "animate-spin" : ""} />
-                      {refreshingOrganizationModels ? t("models.refreshing_organization_models") : t("models.retry_organization_models")}
-                    </span>
-                  </button>
+                  <PublicPart path="composer.toolbar.refresh" active={!refreshingOrganizationModels} value={{ label: t("models.retry_organization_models"), Icon: RefreshCw, disabled: refreshingOrganizationModels }}>
+                    {({ label, Icon }) => (
+                      <button
+                        type="button"
+                        className="inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 px-2 text-xs text-dls-secondary transition-colors hover:text-foreground disabled:cursor-wait disabled:opacity-70 sm:max-w-80"
+                        onClick={() => void handleRefreshOrganizationModels()}
+                        disabled={refreshingOrganizationModels}
+                        title={t("models.refresh_organization_models")}
+                      >
+                        <span className="min-w-0 truncate">
+                          {props.modelUnavailableMessage ?? t("models.model_unavailable_short")}
+                        </span>
+                        <span className="inline-flex shrink-0 items-center gap-1">
+                          <Icon size={11} className={refreshingOrganizationModels ? "animate-spin" : ""} />
+                          {refreshingOrganizationModels ? t("models.refreshing_organization_models") : label}
+                        </span>
+                      </button>
+                    )}
+                  </PublicPart>
                 ) : (
                   <span className="min-w-0 max-w-full truncate text-xs text-dls-secondary">
                     {props.modelUnavailableMessage ?? t("models.model_unavailable_short")}
@@ -2072,9 +2193,13 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                 ) : null}
               </div>
 
-              <div data-composer-actions className="col-start-2 row-start-2 ml-auto flex shrink-0 items-center gap-1.5">
-                <NativeDictationControl dictation={dictation} disabled={props.disabled} text={props.draft} />
+              <div data-composer-actions className={`col-start-2 row-start-2 ml-auto flex shrink-0 items-center gap-1.5${toolbar ? " min-w-0 max-w-full flex-wrap justify-end" : ""}`}>
+                {controls.voice && <ModuleSlot target="composer.button.voice" {...moduleControls} active={controls.voicePlacements}>
+                  <NativeDictationControl dictation={dictation} disabled={props.disabled} text={props.draft} showLabel={moduleSlots.voice.appearance === "label"} />
+                </ModuleSlot>}
+                {controls.send && <ModuleSlot target="composer.button.send" {...moduleControls} active={controls.placements}>
                 <ComposerSendButton
+                  showLabel={toolbar && moduleSlots.showSendLabel}
                   mode={props.stopping ? "stopping" : showStop ? "stop" : sendPreparing ? "preparing" : "send"}
                   ready={(canSend || canSubmitVoice) && !props.disabled}
                   onPointerDown={(event) => {
@@ -2104,8 +2229,11 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                             : t("composer.run_task")
                   }
                 />
+                </ModuleSlot>}
               </div>
             </div>
+            </PublicPart>
+            </>}
           </div>
         </ComposerFrame>
 

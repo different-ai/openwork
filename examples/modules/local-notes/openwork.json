@@ -1,0 +1,71 @@
+{
+  "id": "local-notes",
+  "name": "Local notes",
+  "version": "0.5.0",
+  "permissions": [
+    "composer.style",
+    "composer.read",
+    "composer.insert",
+    "library.add",
+    "artifacts.style"
+  ],
+  "reason": "Check notes privately, add a writing prompt, and change how your artifacts are displayed.",
+  "surfaces": {
+    "composer": {
+      "tone": "accent"
+    },
+    "artifacts": {
+      "layout": "list",
+      "sort": "title"
+    },
+    "library": {
+      "title": "Notes workspace",
+      "composer": true,
+      "buttons": [
+        "count"
+      ]
+    }
+  },
+  "modifications": {
+    "composer.button.send": {
+      "showLabel": true
+    },
+    "artifacts.search": {
+      "placeholder": "Find a saved note or artifact"
+    }
+  },
+  "placements": [
+    {
+      "target": "composer.button.send",
+      "position": "before",
+      "action": "note"
+    }
+  ],
+  "actions": [
+    {
+      "id": "note",
+      "title": "Add note",
+      "kind": "insert",
+      "text": "Note: "
+    },
+    {
+      "id": "count",
+      "title": "Count characters",
+      "kind": "local",
+      "code": "return 'Characters: ' + input.text.length",
+      "input": "draft"
+    },
+    {
+      "id": "grid",
+      "title": "Show as grid",
+      "kind": "layout",
+      "layout": "grid"
+    },
+    {
+      "id": "list",
+      "title": "Show as list",
+      "kind": "layout",
+      "layout": "list"
+    }
+  ]
+}
