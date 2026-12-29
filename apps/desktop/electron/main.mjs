@@ -35,7 +35,7 @@ import { createUpdatePolicyReader, readDesktopUpdateMode, UPDATE_POLICY_PENDING_
 import { createUpdateGraceStore, UPDATE_GRACE_FILENAME } from "./update-grace.mjs";
 import { resolveCompatibleArchitectureDownloadUrl } from "./os-version-gate.mjs";
 import { registerUpdaterIpc, resolveAppVersion } from "./updater.mjs";
-import { requestCliSession, serveCliSession } from "./cli-session.mjs";
+import { syncCliSession } from "./cli-session.mjs";
 import { createUiControlServer } from "./ui-control-server.mjs";
 import { createPrivateTextFilter } from "./private-text-filter.mjs";
 import { createApplicationMenu } from "./app-menu.mjs";
@@ -1358,7 +1358,19 @@ const IDLE_ROUTER_INFO = Object.freeze({
   lastStderr: null,
 });
 
-let stopCliSession;
+function updateCliSession(session, verified = false) {
+  if (!app.isPackaged || isDevMode || BLANK_SLATE_LAUNCH.enabled || APP_IDENTIFIER !== TAURI_APP_IDENTIFIER) return;
+  try {
+    syncCliSession(os.homedir(), session, verified);
+  } catch {
+    console.warn("Could not update the local CLI sign-in");
+  }
+}
+ipcMain.on("openwork:cli-session", (event, session, verified) => {
+  if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) return;
+  updateCliSession(session, verified === true);
+});
+
 let mainWindow = null;
 let mainWindowInView = null;
 const pendingDeepLinks = [];
@@ -1951,7 +1963,6 @@ const quitSequencer = createQuitSequencer({
   stop: async () => {
     // No secret outlives the app, nor the wait for the rest to shut down.
     const terminalStopped = computerTerminalHost.clearCredential();
-    stopCliSession?.();
     browserSecrets.clear();
     keepAwake.releaseAll();
     showShutdownScreen();
@@ -2651,6 +2662,7 @@ const desktopCommandHandlers = {
       assertDesktopBootstrapSender(event);
       return setDesktopBootstrapFromIpc.runExclusive(async () => {
         setDesktopBootstrapFromIpc.clearPreApprovals();
+        updateCliSession(null);
         await computerTerminalHost.clearCredential();
         return workspaceStore.clearDesktopBootstrapConfig();
       });
@@ -2696,6 +2708,7 @@ const desktopCommandHandlers = {
       setDesktopBootstrapFromIpc.clearPreApprovals();
       desktopAnalytics?.configure(null, "");
       await computerTerminalHost.clearCredential();
+      updateCliSession(null);
       return executeNukeFreshStart({
         app,
         session,
@@ -2848,6 +2861,7 @@ const desktopCommandHandlers = {
   "resetOpenworkState": async (event, ...args) => {
       return setDesktopBootstrapFromIpc.runExclusive(async () => {
         setDesktopBootstrapFromIpc.clearPreApprovals();
+        updateCliSession(null);
         await computerTerminalHost.clearCredential();
         return workspaceStore.resetOpenworkState();
       });
@@ -3753,11 +3767,6 @@ or use: pnpm dev:worktree`);
 
     queueDeepLinks(forwardedDeepLinks(process.argv));
     const win = await createMainWindow();
-    if (app.isPackaged && !isDevMode && !BLANK_SLATE_LAUNCH.enabled && APP_IDENTIFIER === TAURI_APP_IDENTIFIER) {
-      serveCliSession(os.homedir(), () => requestCliSession(ipcMain, mainWindow?.webContents))
-        .then(stop => { stopCliSession = stop; })
-        .catch(() => console.warn("Desktop sign-in unavailable to the CLI"));
-    }
     if (firstLaunchWorkspaceFailure) {
       runDetachedTask("show default workspace warning", () => dialog.showMessageBox(win, {
         type: "warning",

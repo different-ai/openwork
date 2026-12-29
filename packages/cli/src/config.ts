@@ -136,17 +136,7 @@ export function resolveSession(io: Io, flags: { profile?: string; org?: string }
   if (bootstrap && !expired(bootstrap.expiresAt)) {
     return { baseUrl: normalizeBaseUrl(bootstrap.baseUrl), auth: { kind: "token", value: bootstrap.accessToken }, orgId: null, requestedOrg, source: "openwork-bootstrap", profile: null }
   }
+  const desktop = !store.desktopDisabled && desktopSession(io, requestedOrg)
+  if (desktop) return desktop
   throw new CliError("not_signed_in", "You are not signed in. Run `openwork auth login`, or set OPENWORK_API_KEY.")
-}
-
-/** Managed commands may borrow the running app's session. Profile-only previews keep their own identity checks. */
-export async function resolveCommandSession(io: Io, flags: { profile?: string; org?: string }): Promise<Session> {
-  try {
-    return resolveSession(io, flags)
-  } catch (error) {
-    if (!(error instanceof CliError) || error.code !== "not_signed_in" || readStore(io).desktopDisabled) throw error
-    const desktop = await desktopSession(io, flags.org || io.env.OPENWORK_ORG_ID || null)
-    if (!desktop) throw error
-    return desktop
-  }
 }

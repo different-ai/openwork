@@ -231,6 +231,9 @@ export function DenAuthProvider({ children }: DenAuthProviderProps) {
     const token = settings.authToken?.trim() ?? "";
     const organizationId = settings.activeOrgId?.trim() ?? "";
     const verifiedCredential = verifiedCredentialRef.current;
+    const cliSession = token && organizationId && settings.apiBaseUrl && !readOrgSelectionPending().pending
+      ? { token, baseUrl: settings.apiBaseUrl, orgId: organizationId } : null;
+    window.__OPENWORK_ELECTRON__?.updateCliSession?.(cliSession, false);
 
     if (
       !verifiedCredential
@@ -277,6 +280,9 @@ export function DenAuthProvider({ children }: DenAuthProviderProps) {
         && settings.baseUrl === confirmedSettings.baseUrl && settings.apiBaseUrl === confirmedSettings.apiBaseUrl) {
         verifiedCredentialRef.current = { token, organizationId: confirmedOrganizationId, baseUrl: settings.baseUrl, apiBaseUrl: settings.apiBaseUrl };
         updateVerifiedIdentity({ principalId, organizationId: confirmedOrganizationId });
+        if (cliSession && cliSession.orgId === confirmedOrganizationId && !readOrgSelectionPending().pending) {
+          window.__OPENWORK_ELECTRON__?.updateCliSession?.(cliSession, true);
+        }
       } else {
         verifiedCredentialRef.current = null;
         updateVerifiedIdentity(null);
@@ -337,15 +343,6 @@ export function DenAuthProvider({ children }: DenAuthProviderProps) {
 
     if (typeof window === "undefined") return () => diagnosticsRef.current?.dispose();
 
-    const unsubscribeCli = window.__OPENWORK_ELECTRON__?.onCliSessionRequest?.(() => {
-      const verified = verifiedCredentialRef.current;
-      if (statusRef.current !== "signed_in" || !verified?.apiBaseUrl || readOrgSelectionPending().pending) return null;
-      const settings = readDenSettings();
-      if (settings.authToken !== verified.token || settings.activeOrgId !== verified.organizationId ||
-          settings.baseUrl !== verified.baseUrl || settings.apiBaseUrl !== verified.apiBaseUrl) return null;
-      return { baseUrl: verified.apiBaseUrl, token: verified.token, orgId: verified.organizationId };
-    });
-
     let observed = readDenSettings();
     const handleSessionUpdated = () => {
       observed = readDenSettings();
@@ -366,7 +363,6 @@ export function DenAuthProvider({ children }: DenAuthProviderProps) {
     window.addEventListener(denSessionUpdatedEvent, handleSessionUpdated);
     window.addEventListener(denSettingsChangedEvent, handleSessionUpdated);
     return () => {
-      unsubscribeCli?.();
       window.removeEventListener("storage", checkSharedSession, true);
       window.removeEventListener("focus", checkSharedSession);
       window.removeEventListener(denSessionUpdatedEvent, handleSessionUpdated);

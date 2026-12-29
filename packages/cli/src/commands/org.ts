@@ -1,5 +1,5 @@
 import { api } from "../api.ts"
-import { readStore, resolveCommandSession, writeStore } from "../config.ts"
+import { readStore, resolveSession, writeStore } from "../config.ts"
 import { myOrganizations, noArgs, oneArg, openSession, organizationByIdOrSlug, type Context } from "../context.ts"
 import { parseOrgDetails } from "../den.ts"
 import { CliError } from "../io.ts"
@@ -7,7 +7,7 @@ import { emit, table } from "../output.ts"
 
 export async function list(context: Context): Promise<void> {
   noArgs(context)
-  const session = await resolveCommandSession(context.io, context.flags)
+  const session = resolveSession(context.io, context.flags)
   const orgs = await myOrganizations(context, session)
   const current = session.requestedOrg ? organizationByIdOrSlug(orgs, session, session.requestedOrg).id : session.orgId ?? orgs.activeOrgId
   const rows = orgs.orgs.map((org) => ({ id: org.id, name: org.name, slug: org.slug, role: org.role, plan: org.planTier, members: org.memberCount, current: org.id === current }))
@@ -44,7 +44,7 @@ export async function get(context: Context): Promise<void> {
 
 export async function use(context: Context): Promise<void> {
   const wanted = oneArg(context, "organization id or slug")
-  const session = await resolveCommandSession(context.io, context.flags)
+  const session = resolveSession(context.io, context.flags)
   if (session.source !== "profile" || !session.profile) {
     throw new CliError("no_profile", `${session.source} has no profile to remember an organization. Pass --org or set OPENWORK_ORG_ID instead.`)
   }

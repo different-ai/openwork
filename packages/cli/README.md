@@ -74,16 +74,17 @@ Credentials are chosen in this order:
 2. `OPENWORK_API_TOKEN`, a session token.
 3. `--profile`, then `OPENWORK_PROFILE`, then the profile you last switched to.
 4. A sign-in made with `openwork-bootstrap login`.
-5. A verified session in the running OpenWork Desktop app on this computer.
+5. A verified OpenWork Desktop session on this computer.
 
 With Desktop signed in and an organization selected, run `openwork auth whoami`
-to check the account and organization. Commands use the current Desktop session
-over a private local socket or named pipe. Processes with access to your private
-`~/.openwork/cli` directory can request that session while Desktop runs. The CLI
-keeps the token in memory for the command. Close Desktop or sign out there to
-stop sharing. CLI logout disconnects the CLI and leaves Desktop signed in.
-Run `openwork auth login` to reconnect or `openwork auth login --force` to save
-a separate CLI profile. Organization requirements for recent sign-in still apply.
+to check the account and organization. Desktop saves the verified session token and
+organization in `~/.openwork/cli/credentials.json`. This file is private to your
+OS account. Protect it like a saved CLI profile. Programs with access to it can
+use your session. Quitting Desktop keeps the CLI signed in. Signing out in
+Desktop removes the shared credential. Server revocation, expiry and recent
+sign-in requirements still apply. CLI logout disconnects the CLI and leaves
+Desktop signed in. Run `openwork auth login` to reconnect or
+`openwork auth login --force` to save a separate CLI profile.
 
 Desktop sharing requires HTTPS and the standard installed app. CI, custom
 configuration or credentials paths, and mismatched API URLs skip it. Local

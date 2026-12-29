@@ -1,5 +1,5 @@
 import { apiText, authHeaders, rawRequest } from "../api.ts"
-import { bootstrapProfile, chosenProfileName, DEFAULT_API_URL, normalizeBaseUrl, readStore, resolveCommandSession, writeStore, type Session } from "../config.ts"
+import { bootstrapProfile, chosenProfileName, DEFAULT_API_URL, normalizeBaseUrl, readStore, resolveSession, writeStore, type Session } from "../config.ts"
 import { endSession, myOrganizations, noArgs, oneArg, organizationByIdOrSlug, signInToProfile, type Context } from "../context.ts"
 import { desktopSession } from "../desktop-session.ts"
 import { parseUser } from "../den.ts"
@@ -43,7 +43,7 @@ export async function login(context: Context): Promise<void> {
 
   if (!start && poll === undefined && !context.flags.force && !context.flags.baseUrl &&
       !chosenProfileName(context.io, store, context.flags.profile) && !existing && !bootstrapProfile(context.io)) {
-    const desktop = await desktopSession(context.io, null)
+    const desktop = desktopSession(context.io, null)
     if (desktop) {
       const me = await rawRequest(context.io, desktop.baseUrl, "/v1/me", { headers: authHeaders(desktop) })
       if (me.status === 200) {
@@ -98,7 +98,7 @@ export async function logout(context: Context): Promise<void> {
   const name = chosenProfileName(context.io, store, context.flags.profile)
   const profile = name ? store.profiles[name] : undefined
   if (!name || !profile) {
-    if (!name && !store.desktopDisabled && !bootstrapProfile(context.io) && await desktopSession(context.io, null)) {
+    if (!name && !store.desktopDisabled && !bootstrapProfile(context.io) && desktopSession(context.io, null)) {
       store.desktopDisabled = true
       writeStore(context.io, store)
       emit(context.io, context.json, { signedOut: true, credential: "desktop", sessionEnded: false }, "Disconnected from Desktop. Desktop is still signed in.")
@@ -117,7 +117,7 @@ export async function logout(context: Context): Promise<void> {
 
 export async function whoami(context: Context): Promise<void> {
   noArgs(context)
-  const session = await resolveCommandSession(context.io, context.flags)
+  const session = resolveSession(context.io, context.flags)
   const me = await apiText(context.io, session, "/v1/me")
   let body: unknown
   try {
@@ -161,7 +161,7 @@ export async function list(context: Context): Promise<void> {
     expiresAt: profile.expiresAt,
   }))
   if (!profiles.length && !active && !store.desktopDisabled && !bootstrapProfile(context.io) &&
-      !context.io.env.OPENWORK_API_TOKEN && !context.io.env.OPENWORK_API_KEY && await desktopSession(context.io, null)) {
+      !context.io.env.OPENWORK_API_TOKEN && !context.io.env.OPENWORK_API_KEY && desktopSession(context.io, null)) {
     emit(context.io, context.json, { profiles, credential: "desktop" }, "Using OpenWork Desktop. No saved CLI profiles.")
     return
   }

@@ -209,10 +209,8 @@ function openDesktopFetchStream(url, init, notify) {
 contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
   ...(process.isMainFrame ? {
     openFetchStream: openDesktopFetchStream,
-    onCliSessionRequest(current) {
-      const respond = (_event, id) => ipcRenderer.send("openwork:cli-session:" + id, current());
-      ipcRenderer.on("openwork:cli-session", respond);
-      return () => { ipcRenderer.off("openwork:cli-session", respond); };
+    updateCliSession(session, verified) {
+      ipcRenderer.send("openwork:cli-session", session, verified);
     },
   } : {}),
   invokeDesktop(command, ...args) {

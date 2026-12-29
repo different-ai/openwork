@@ -1,12 +1,11 @@
-import { randomUUID } from "node:crypto"
-import { EventEmitter } from "node:events"
+import { execFileSync } from "node:child_process"
 import assert from "node:assert/strict"
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdtempSync, statSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { harness, BETA } from "./harness.ts"
-import { requestCliSession, serveCliSession } from "../../../apps/desktop/electron/cli-session.mjs"
+import { syncCliSession } from "../../../apps/desktop/electron/cli-session.mjs"
 
 async function setup(t) {
   const cli = harness()
@@ -14,13 +13,15 @@ async function setup(t) {
   cli.io.env = {}
   cli.io.homeDir = home
   cli.io.interactive = true
-  let session = { baseUrl: "https://api.app.openworklabs.com", token: "example-desktop", orgId: BETA.id }
-  const stop = await serveCliSession(home, async () => session)
-  t.after(() => { stop(); rmSync(home, { recursive: true, force: true }) })
-  return { ...cli, change: next => { session = next }, home }
+  const path = join(home, ".openwork", "cli", "credentials.json")
+  const session = { baseUrl: "https://api.app.openworklabs.com", token: "example-desktop", orgId: BETA.id }
+  const change = (next, verified = true) => syncCliSession(home, next, verified)
+  change(session)
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  return { ...cli, change, home, path, session }
 }
 
-test("borrow the current Desktop session for login, identity and commands without saving a token", async t => {
+test("use Desktop for login, identity and commands without creating a profile", async t => {
   const cli = await setup(t)
   assert.equal(await cli.run("auth", "login", "--json"), 0)
   assert.equal(JSON.parse(cli.out.at(-1)).alreadySignedIn, true)
@@ -65,7 +66,7 @@ test("CLI logout detaches Desktop without ending its session, and login reconnec
   assert.equal(cli.calls.some(c => c.method === "POST"), false)
 })
 
-test("reject stale discovery, insecure API targets and isolated environments", async t => {
+test("reject malformed credentials, insecure API targets and isolated environments", async t => {
   const cli = await setup(t)
   cli.io.env.CI = "true"
   assert.equal(await cli.run("auth", "whoami"), 1)
@@ -75,28 +76,47 @@ test("reject stale discovery, insecure API targets and isolated environments", a
   delete cli.io.env.OPENWORK_CONFIG_DIR
   cli.change({ baseUrl: "http://den.test", token: "private", orgId: BETA.id })
   assert.equal(await cli.run("auth", "whoami"), 1)
-  const path = join(cli.home, ".openwork", "cli", "desktop.json")
-  const record = JSON.parse(readFileSync(path, "utf8"))
-  assert.equal(record.token, undefined)
-  cli.change({ baseUrl: "https://den.test", token: "private", orgId: BETA.id })
-  writeFileSync(path, JSON.stringify({ ...record, key: randomUUID() }))
+  assert.equal(existsSync(cli.path), false)
+  writeFileSync(cli.path, "{", { mode: 0o600 })
   assert.equal(await cli.run("auth", "whoami"), 1)
   assert.equal(cli.calls.length, 0)
 })
 
-test("only the requested main frame can answer, with no listeners left behind", async () => {
-  const ipc = new EventEmitter()
-  const mainFrame = {}
-  const contents = {
-    mainFrame, isDestroyed: () => false,
-    send(channel, id) {
-      const reply = channel + ":" + id
-      ipc.emit(reply, { sender: {}, senderFrame: mainFrame }, "wrong sender")
-      ipc.emit(reply, { sender: contents, senderFrame: {} }, "wrong frame")
-      ipc.emit(reply, { sender: contents, senderFrame: mainFrame }, "current")
-    },
-  }
-  assert.equal(await requestCliSession(ipc, contents), "current")
-  assert.equal(ipc.eventNames().length, 0)
-  assert.equal(await requestCliSession(ipc, null), null)
+test("first CLI command after Desktop exits uses the verified session", async t => {
+  const cli = await setup(t)
+  cli.change(null)
+  const module = new URL("../../../apps/desktop/electron/cli-session.mjs", import.meta.url)
+  execFileSync(process.execPath, ["--input-type=module", "-e",
+    `import { syncCliSession } from "${module.href}"; syncCliSession(process.argv[1], JSON.parse(process.argv[2]), true)`,
+    cli.home, JSON.stringify(cli.session)])
+  assert.equal(await cli.run("auth", "whoami", "--json"), 0)
+  assert.equal(JSON.parse(cli.out.at(-1)).credential, "desktop")
+  assert.equal(cli.calls.some(c => c.method === "POST"), false)
+  cli.change(null)
+  assert.equal(existsSync(cli.path), false)
+  assert.equal(await cli.run("auth", "whoami"), 1)
+})
+
+test("keep the same session during revalidation and clear a changed account before verification", async t => {
+  const cli = await setup(t)
+  cli.change(cli.session, false)
+  assert.equal(await cli.run("auth", "whoami"), 0)
+  const next = { ...cli.session, token: "changed", orgId: "organization_1" }
+  cli.change(next, false)
+  assert.equal(await cli.run("auth", "whoami"), 1)
+  cli.change(next)
+  assert.equal(await cli.run("auth", "whoami"), 0)
+  const request = cli.sent("GET", "/v1/me").at(-1)
+  assert.equal(request.headers.get("authorization"), "Bearer changed")
+  assert.equal(request.headers.get("x-openwork-org-id"), next.orgId)
+})
+
+test("Desktop credentials are private and the CLI rejects shared files", { skip: !process.getuid }, async t => {
+  const cli = await setup(t)
+  assert.equal(statSync(cli.path).mode & 0o777, 0o600)
+  assert.equal(statSync(join(cli.home, ".openwork", "cli")).mode & 0o777, 0o700)
+  chmodSync(cli.path, 0o644)
+  assert.equal(await cli.run("auth", "whoami"), 1)
+  cli.change(null)
+  assert.equal(existsSync(cli.path), false)
 })
