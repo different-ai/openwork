@@ -125,6 +125,20 @@ export function defaultProperty(target: string) {
   return name === "render" || definitions[path].fields.includes(name) ? native + " / native" : null
 }
 
+export function nativeDisplay(path: string, value: object) {
+  const def = definitions[path]
+  const compact = def?.fields.includes("compact") && "compact" in value ? value.compact : undefined
+  if (!def?.options && typeof compact !== "boolean") return
+  const display: Record<string, string | boolean> = {}
+  if (typeof compact === "boolean") display.compact = compact
+  for (const [name, options] of Object.entries(def.options ?? {})) {
+    const current: unknown = Reflect.get(value, name)
+    const selected = options.find(item => item === current)
+    if (selected !== undefined) display[name] = selected
+  }
+  return Object.freeze(display)
+}
+
 function baseNode(path: string, index: number) {
   const def = definitions[path]
   const fields = def ? [...def.fields, "render"] : []

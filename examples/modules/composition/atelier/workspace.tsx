@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { usePrimitives, type ClientFeatures, type PartProps } from "@openwork/ui/modules"
+import { usePartRef, usePrimitives, type ClientFeatures, type PartProps } from "@openwork/ui/modules"
 
 const checks = [
   ["Audience", "Who needs this, and what should they do next?"],
@@ -8,12 +8,13 @@ const checks = [
 ]
 
 function Studio({ slots, section, mobile }: PartProps<"app.layout">) {
+  const marker = usePartRef()
   const [review, setReview] = useState(false)
   const { Button } = usePrimitives()
   const toggle = review ? "Close brief" : "Review brief"
   return <>
     {slots.navigation}
-    <div data-atelier={section} style={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column" }}>
+    <div ref={marker} data-atelier={section} style={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 16px", borderBottom: "1px solid var(--border)" }}>
         <svg width="23" height="23" viewBox="0 0 24 24" fill="none" aria-hidden="true">
           <path d="M2 20 11 3h3L5 20zm6 0 7.5-14L22 20h-3l-3.5-8L11 20z" fill="currentColor"/>

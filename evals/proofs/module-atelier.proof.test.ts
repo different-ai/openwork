@@ -54,7 +54,7 @@ test("Atelier can change a child or the workspace, then recover a draft from a b
     await checkDraft();
     const current = await inspect();
     expect(current.state.app.id).toBe("studio");
-    expect(part(current.tree, layout)).toMatchObject({ owner: "atelier/desk", mounted: true, displaced: { render: "native" } });
+    expect(part(current.tree, layout)).toMatchObject({ owner: "atelier/desk", mounted: true, visibility: "visible", displaced: { render: "native" } });
     expect(part(current.tree, navigation)).toMatchObject({ owner: "atelier/divider", mounted: true });
     expect(part(current.tree, library).owners.label).toBe("atelier/collection");
     expect((await probe.dom("[data-atelier-divider]")).elements).toHaveLength(1);

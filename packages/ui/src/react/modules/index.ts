@@ -5,7 +5,7 @@ export type { EditableField, PartPath, PartProps, PartChange, PartCondition, Par
 export { partDefinitions, type Parts } from "./parts.generated"
 export * from "./resolve"
 export { attachParts, type ResolvedPart, type PartPlan } from "./part-plan"
-export { PublicPart, PublicParts, createPartHost, useLayoutProtection, type PartHost } from "./part-host"
+export { PublicPart, PublicParts, createPartHost, useLayoutProtection, usePartRef, type PartHost } from "./part-host"
 export { useModuleServices, usePrimitives, type ComponentServices, type Primitives } from "./component-scope"
 export { Microphone } from "./microphone"
 export { appLayout } from "./app-layout"

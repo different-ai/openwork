@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { StrictMode, act, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { compose, createPartHost, PublicPart, PublicParts, useModuleServices, usePrimitives, type ComponentServices, type UI } from "@openwork/ui/modules";
+import { compose, createPartHost, PublicPart, PublicParts, useModuleServices, usePartRef, usePrimitives, type ComponentServices, type UI } from "@openwork/ui/modules";
 import { inspectPresentation } from "../src/react-app/kernel/modules/presentation";
 
 const needsDom = !GlobalRegistrator.isRegistered && typeof document === "undefined";
@@ -276,4 +276,68 @@ test("inspect direct DOM surfaces and opted-in primitives without replacing refs
     expect(host.samples(path, 10)).toEqual([]);
     el.remove();
   }
+});
+
+test("custom renderers, wrappers and siblings may mark an element without publishing its contents", async () => {
+  const change: Change = {
+    render: function Panel({ native }) {
+      return <main ref={usePartRef()} aria-label="Private panel">{native}</main>;
+    },
+    wrap: function Frame({ children }) {
+      return <section ref={usePartRef()}>{children}</section>;
+    },
+    after: [{ id: "info", render: function Note() {
+      return <aside ref={usePartRef()}>Private value</aside>;
+    } }],
+  };
+  const { el, inspect, draw, host, close } = setup(change);
+  try {
+    await draw();
+    for (const tag of ["section", "main", "aside"]) {
+      const element = el.querySelector(tag);
+      if (!element) throw new Error("Missing " + tag);
+      Object.defineProperty(element, "getClientRects", { value: () => [{}] });
+    }
+    const current = inspect();
+    const frame = current.children.find(node => node.props.position === "wrap");
+    const note = current.children.find(node => node.props.position === "after");
+    expect(current.visibility).toBe("visible");
+    expect(frame?.visibility).toBe("visible");
+    expect(note?.visibility).toBe("visible");
+    expect([frame, current, note].map(node => node?.observations?.[0]?.documentOrder)).toEqual([0, 1, 2]);
+    expect(JSON.stringify(current)).not.toMatch(/Private|Draft|innerHTML|renderer|current/);
+    el.querySelector("main")?.setAttribute("hidden", "");
+    expect(inspect().visibility).toBe("hidden");
+    expect(inspect().children.find(node => node.props.position === "after")?.visibility).toBe("visible");
+    await act(async () => host.commit(new Map()));
+    expect(el.querySelector("main")).toBeNull();
+    expect(inspect().visibility).toBe("unknown");
+    expect(host.samples(note?.id ?? "", 3)).toEqual([]);
+    expect(host.samples(frame?.id ?? "", 3)).toEqual([]);
+  } finally { await close(); }
+});
+
+test("report the original finite appearance per instance and keep dynamic values private", async () => {
+  const { host, draw, close } = setup({});
+  const data = { bubbles: false, children: "private draft", provider: "internal service" };
+  try {
+    await draw(<>
+      <PublicPart path="chat.reply.prose" value={data}>{() => null}</PublicPart>
+      <PublicPart path="chat.reply.prose" value={{ bubbles: true }}>{() => null}</PublicPart>
+      <PublicPart path="tools.group" value={{ results: "all" }}>{() => null}</PublicPart>
+      <PublicPart path="settings.providers.row.tile"
+        value={{ providerId: "private id", connectionId: "private connection", scope: "device", synthetic: false, compact: false }}>
+        {() => null}
+      </PublicPart>
+      <PublicPart path="settings.providers.heading" value={{ label: "private label" }}>{() => null}</PublicPart>
+    </>);
+    const observations = (id: string) => host.samples(id, 8).map(row => row.nativeProps);
+    expect(observations("chat.reply.prose")).toEqual([{ bubbles: false }, { bubbles: true }]);
+    expect(observations("tools.group")).toEqual([{ results: "all" }]);
+    expect(observations("settings.providers.row.tile")).toEqual([{ compact: false }]);
+    expect(observations("settings.providers.heading")).toEqual([undefined]);
+    await draw(<PublicPart path="tools.group" value={{ results: "hideSuccessfulReads" }}>{() => null}</PublicPart>);
+    expect(observations("tools.group")).toEqual([{ results: "hideSuccessfulReads" }]);
+    expect(host.samples("chat.reply.prose", 1)).toEqual([]);
+  } finally { await close(); }
 });

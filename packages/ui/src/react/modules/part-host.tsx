@@ -7,7 +7,7 @@ import { RequiredSlots } from "./required-slots"
 import { partDefinitions } from "./parts.generated"
 import type { Glyph, Icon } from "./contract"
 import type { PartPath, PartProps } from "./part-contract"
-import type { PartElement, PartPlan, ResolvedPart } from "./part-plan"
+import { nativeDisplay, type PartElement, type PartPlan, type ResolvedPart } from "./part-plan"
 
 function equal(left?: ResolvedPart, right?: ResolvedPart) {
   if (!left || !right) return left === right
@@ -21,13 +21,27 @@ function equal(left?: ResolvedPart, right?: ResolvedPart) {
   return true
 }
 
-type Observation = { id: string; active: boolean; disabled?: boolean; visibility?: "visible" | "hidden"; documentOrder?: number }
-type Subscription = Observation & { element?: { current: Element | null } }
+type Observation = {
+  id: string
+  active: boolean
+  disabled?: boolean
+  visibility?: "visible" | "hidden"
+  documentOrder?: number
+  nativeProps?: Readonly<Record<string, string | boolean>>
+}
+type Marker = { current: Element | null }
+type Subscription = Observation & { element?: Marker; renderer?: Marker }
+const PublicElement = createContext<((element: Element | null) => void) | undefined>(undefined)
+
+export function usePartRef() {
+  return useContext(PublicElement)
+}
 
 const empty: PartPlan = new Map()
 let nextHost = 0
 
 export function createPartHost(initial: PartPlan = empty, current: () => boolean = () => true, holdEditing?: () => () => void, access?: ServiceAccess) {
+  let nextMarker = 0
   const subscriptions = new Map<string, Set<() => void>>()
   const observations = new Map<string, Set<Subscription>>()
   const instances = new Map<string, Set<object>>()
@@ -85,16 +99,22 @@ export function createPartHost(initial: PartPlan = empty, current: () => boolean
     count: (path: string) => instances.get(path)?.size ?? 0,
     inactive: (path: string) => inactive.get(path)?.size ?? 0,
     errors: (path: string) => failed.get(path)?.size ?? 0,
-    mount: (path: string) => observe(instances, path, {}),
+    mount(path: string, element?: Marker) {
+      const unmount = observe(instances, path, {})
+      if (!element) return unmount
+      const remove = observe(observations, path, { id: "part-" + ++nextMarker, active: true, element })
+      return () => { remove(); unmount() }
+    },
     fail: (path: string) => observe(failed, path, {}),
     read: (path: string) => parts.get(path),
     samples: (path: string, limit: number, present?: (element: Element, sample: Observation) => boolean) => {
       const rows: Observation[] = []
       for (const item of observations.get(path) ?? []) {
         if (rows.length >= limit) break
-        const { element, ...sample } = item
-        if (present && element?.current && typeof Element !== "undefined" && element.current instanceof Element) {
-          sample.visibility = present(element.current, sample) ? "visible" : "hidden"
+        const { element, renderer, ...sample } = item
+        const target = renderer?.current ?? element?.current
+        if (present && target && typeof Element !== "undefined" && target instanceof Element) {
+          sample.visibility = present(target, sample) ? "visible" : "hidden"
         }
         rows.push(sample)
       }
@@ -137,18 +157,20 @@ export class PublicParts extends Component<HostProps> {
   }
 }
 
-type GuardProps = { host: PartHost; id: string; owner: string; children: ReactNode; fallback?: ReactNode }
+type GuardProps = { host: PartHost; id: string; owner: string; children: ReactNode; fallback?: ReactNode; renderer?: Marker }
 class Guard extends Component<GuardProps, { failed: boolean }> {
   state = { failed: false }
   private release?: () => void
   private clear?: () => void
   static getDerivedStateFromError() { return { failed: true } }
   private lifetime?: AbortController
+  private marker: Marker = this.props.renderer ?? { current: null }
+  private measure = (element: Element | null) => { this.marker.current = element }
   private services = this.props.host.access
     ? componentServices(this.props.host.current, this.props.host.access, () => this.lifetime?.signal, this.props.owner)
     : null
   componentDidMount() {
-    this.release = this.props.host.mount(this.props.id)
+    this.release = this.props.host.mount(this.props.id, this.props.renderer ? undefined : this.marker)
     if (this.services && !this.state.failed) this.lifetime = new AbortController()
   }
   componentDidCatch() {
@@ -158,7 +180,9 @@ class Guard extends Component<GuardProps, { failed: boolean }> {
   componentWillUnmount() { this.lifetime?.abort(); this.release?.(); this.clear?.() }
   render() {
     if (this.state.failed) return this.props.fallback ?? null
-    return <Services.Provider value={this.services}>{this.props.children}</Services.Provider>
+    return <Services.Provider value={this.services}>
+      <PublicElement.Provider value={this.measure}>{this.props.children}</PublicElement.Provider>
+    </Services.Provider>
   }
 }
 
@@ -231,14 +255,16 @@ export function PublicPart<P extends PartPath>({ path, value, children, active =
   const layout = Boolean(required?.length)
   const id = useId()
   const element = useRef<Element | null>(null)
+  const renderer = useRef<Element | null>(null)
   const disabled = "disabled" in value && typeof value.disabled === "boolean" ? value.disabled : undefined
+  const nativeProps = env ? nativeDisplay(path, value) : undefined
   const live = useMemo(() => ({ active: false }), [env, path, invoke, active, disabled])
   const subscribe = useCallback((fn: () => void) => {
     if (!env) return noop
-    const unsubscribe = env.host.subscribe(path, fn, active, layout, { id, active, disabled, element: anchor ?? element })
+    const unsubscribe = env.host.subscribe(path, fn, active, layout, { id, active, disabled, element: anchor ?? element, renderer, nativeProps })
     live.active = true
     return () => { live.active = false; unsubscribe() }
-  }, [env, path, live, active, layout, id, disabled, anchor])
+  }, [env, path, live, active, layout, id, disabled, anchor, nativeProps])
   const read = useCallback(() => active ? env?.host.read(path) : undefined, [env, path, active])
   const part = useSyncExternalStore(subscribe, read, env ? read : absent)
   const existing = "Icon" in value ? value.Icon : undefined
@@ -258,7 +284,7 @@ export function PublicPart<P extends PartPath>({ path, value, children, active =
     let body: ReactNode = native
     const replacement = part.render
     if (replacement) {
-      body = <Guard key={env.host.instance + replacement.id} host={env.host} id={replacement.id} owner={replacement.owner} fallback={native}>
+      body = <Guard key={env.host.instance + replacement.id} host={env.host} id={replacement.id} owner={replacement.owner} renderer={renderer} fallback={native}>
         {createElement(replacement.render, { ...input, native })}
       </Guard>
     }

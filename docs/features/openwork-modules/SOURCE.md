@@ -116,6 +116,23 @@ Keep required slots mounted exactly once. The host falls back when a required sl
 
 A condition can gate a whole feature, branch or item. Export a root function to derive a branch from `UIState`. Use `user.can` there for service discovery. In the primary app, reviewed parts can call `usePrimitives()` for the host Button and Badge and `useModuleServices()` for their own source's `discover` and `call` methods. Start service requests from a mounted component, respect cancellation and handle authorization failure. The host rechecks the workspace and grants. These hooks assume the host supplies those bindings. The dashboard has its own release and supplies no primary-app service broker.
 
+A custom renderer can mark a single visible root with `usePartRef()`. The inspector can then measure visibility and document order without a wrapper. A component can omit the ref. Its measured visibility can remain unknown.
+
+```tsx
+import { usePartRef, type ClientFeatures } from "@openwork/ui/modules"
+
+function Hint() {
+  const marker = usePartRef()
+  return <p ref={marker}>Choose a connection to view its limits.</p>
+}
+
+export default {
+  hint: { ui: { settings: { providers: { heading: {
+    after: [{ id: "about", render: Hint }],
+  } } } } },
+} satisfies ClientFeatures
+```
+
 `pnpm ui:examples` checks all generated author examples and editable source packages against the SDK. A generated example documents the available edits. The [team deployment](../../../examples/modules/composition/teams/README.md) combines multiple packages and a live session frame.
 
 ## Own only the change
@@ -195,7 +212,7 @@ This command requests a review. Inspect the result in the selected window. Only 
 
 The [example launcher](../../../examples/modules/composition/start.mjs) can also run this query from its own terminal with `--snapshots ./inspections`. Keep the credentials out of screenshots and shell history.
 
-The JSON describes public targets. It includes sidebar entries, registered pages, composer controls, registered Artifacts and Library contributions, selected owners, displaced values, order, conflicts, source paths and the release. `order` describes the published role or item order. `documentOrder` ranks observed elements in this snapshot. Repeated instances share a public path. The host samples up to 32 instances per path. Keyboard focus and CSS positioning can differ from DOM order. `configured` records the composition's eligibility. `mounted` records a live host or child. `visibility` distinguishes visible, hidden and unknown. `visible` is true only when a browser marker confirms visibility. An unmarked mounted component can be unknown. `instances`, bounded observations, native fallbacks and deferred ownership distinguish repeated or protected hosts. `native` in a property means that the value depends on the running host. A button's live label can differ from its default while recording. Component state, editor text, private service responses, credentials and React internals stay out of the tree. Source code is the authority for arbitrary component internals.
+The JSON describes public targets. It includes sidebar entries, registered pages, composer controls, registered Artifacts and Library contributions, selected owners, displaced values, order, conflicts, source paths and the release. `order` describes the published role or item order. `documentOrder` ranks observed elements in this snapshot. Repeated instances share a public path. The host samples up to 32 instances per path. Keyboard focus and CSS positioning can differ from DOM order. `configured` records the composition's eligibility. `mounted` records a live host or child. `visibility` distinguishes visible, hidden and unknown. `visible` is true only when a browser marker confirms visibility. An unmarked mounted component can be unknown. `instances`, bounded observations, native fallbacks and deferred ownership distinguish repeated or protected hosts. `native` in a property means that the value depends on the running host. For `compact` and finite `EditableField` choices, `observations[].nativeProps` also records each instance's original value. Free-form text fields stay private. A button's live label can differ from its default while recording. Component state, editor text, private service responses, credentials and React internals stay out of the tree. Source code is the authority for arbitrary component internals.
 
 Read `modules.ui.inspect` first. Pass the current opaque revision and one edit to the `modules.ui.preview` command. A person applies or cancels in the app. A stale revision fails. The older registry retains its own review and undo actions in `modules.inspect`.
 

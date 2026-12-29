@@ -119,9 +119,7 @@ export function CompositionProvider({ scope, workspace, reviewing, children }: {
   active.current = visit;
   const current = useCallback(() => !!store && active.current === visit && !voice.signal().aborted
     && store.decode(store.read()).app === app && allowed(scope), [scope, store, visit, app, voice]);
-  // Discovery, conditional UI and inspection share one scoped snapshot. Revoking
-  // a service must invalidate pending previews even when the app hasn't changed.
-  const discover = useCallback(async (signal: AbortSignal) => {
+  const refreshScopedServices = useCallback(async (signal: AbortSignal) => {
     signal.throwIfAborted();
     if (!current() || !release) throw new Error("App changed.");
     const result = await refreshCatalog({ cancelRefetch: false, throwOnError: true });
@@ -129,8 +127,8 @@ export function CompositionProvider({ scope, workspace, reviewing, children }: {
     if (!current() || !result.isSuccess) throw new Error("Service access changed.");
     return result.data;
   }, [current, release, refreshCatalog]);
-  const services = useMemo(() => digest && store ? bindServices(digest, current, voice.signal, discover) : null,
-    [store, current, voice, discover]);
+  const services = useMemo(() => digest && store ? bindServices(digest, current, voice.signal, refreshScopedServices) : null,
+    [store, current, voice, refreshScopedServices]);
   const resolved = useMemo(() => saved && workspace ? compose(saved.app, {
     workspaceId: workspace, app: identityOf(saved.app), recording, services: available, activePage, newSessionLabel: t("session.new_task"),
   }, saved.edits) : null, [saved, recording, workspace, available, activePage]);
@@ -169,7 +167,7 @@ export function CompositionProvider({ scope, workspace, reviewing, children }: {
     return {
       discover: async signal => {
         const lifetime = signal ? AbortSignal.any([voice.signal(), signal]) : voice.signal();
-        const fresh = await discover(lifetime);
+        const fresh = await refreshScopedServices(lifetime);
         return (fresh.services[source] ?? []).filter(item => permissions.includes(item));
       },
       call: (operation, input, signal, requestId) => {
@@ -177,7 +175,7 @@ export function CompositionProvider({ scope, workspace, reviewing, children }: {
         return services.call(source, operation, input, signal, requestId);
       },
     };
-  }, [app, services, discover, voice]);
+  }, [app, services, refreshScopedServices, voice]);
   const provider = saved?.provider;
   const ui: SourceUI | null = release && saved && resolved && services && workspace ? {
     instance: visit, resolved, apps: release.apps.map(identityOf), app: saved.app, revision, locked: locked || applying, current, report: voice.report,

@@ -23,7 +23,7 @@ test("a reviewed board replaces Library, moves one card and loses write access i
     await user.see(heading, ready);
     await user.see(move);
     const initial = await world.inspectUI();
-    expect(library(initial)).toMatchObject({ owner: "board/kanban", mounted: true, displaced: { render: "native" } });
+    expect(library(initial)).toMatchObject({ owner: "board/kanban", mounted: true, visibility: "visible", displaced: { render: "native" } });
     expect(initial.state.services?.board).toContain("board.move@1");
     expect(JSON.stringify(initial)).not.toContain(title);
     expect((await probe.dom('section[aria-label="Ready"] ' + card + ":enabled")).elements).toHaveLength(1);

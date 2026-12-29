@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react"
-import { useModuleServices, usePrimitives, type ClientFeatures } from "@openwork/ui/modules"
+import { useModuleServices, usePartRef, usePrimitives, type ClientFeatures } from "@openwork/ui/modules"
 import { syncBoard, type Board, type Move } from "./cards"
 import styles from "./board.css"
 
@@ -11,6 +11,7 @@ type View = {
 
 function ProjectBoard({ native }: { native: ReactNode }) {
   const services = useModuleServices()
+  const marker = usePartRef()
   const { Button, Badge } = usePrimitives()
   const [library, showLibrary] = useState(false)
   const [view, setView] = useState<View>({ phase: "reading" })
@@ -63,7 +64,7 @@ function ProjectBoard({ native }: { native: ReactNode }) {
   const locked = phase === "blocked" || board?.editable === false
   return <>
     <style>{styles}</style>
-    <header className="ow-board-bar">
+    <header ref={marker} className="ow-board-bar">
       {!library && <h2>Project board</h2>}
       {!library && <Button label="Refresh board" disabled={busy} onClick={() => request.current?.()}>Refresh board</Button>}
       <Button label={toggle} disabled={phase === "moving"} onClick={() => {
