@@ -37,6 +37,8 @@ export default {
   "composer.loading_commands": "Chargement des Commands...",
   "composer.mcps_label": "MCPs",
   "composer.no_commands": "Aucune commande trouvée.",
+  "composer.unknown_command": "/{name} ne correspond à aucune commande ni skill ici. Votre message n’a pas été envoyé.",
+  "composer.use_command": "Utiliser /{name}",
   "composer.placeholder": "Décrivez votre tâche...",
   "composer.run_task": "Exécuter la tâche",
   "composer.skill_source": "Skill",

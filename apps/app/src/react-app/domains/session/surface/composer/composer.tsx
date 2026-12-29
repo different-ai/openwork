@@ -21,6 +21,7 @@ import {
   type ComposerSettingsSection,
 } from "@/react-app/domains/settings/library";
 import { ModelSelect } from "@/components/model-select";
+import { Button } from "@/components/ui/button";
 import { CloudEngineCatalogContext, type CloudCatalogControls } from "@/react-app/kernel/cloud-catalog-state";
 import { ImageLightbox } from "@/components/chat/image-lightbox";
 import {
@@ -36,11 +37,13 @@ import { readDrop, type FolderSource } from "./folder-attachments";
 import { isHtmlTextPaste, isOfficeTextPaste } from "./html-paste-links";
 import type { ComposerMentionKind } from "./mention-encoding";
 import {
+  checkSlashCommand,
   connectSkillSlashCommandOptions,
   filterSlashCommands,
   getSlashCommandQuery,
   parseSlashCommandInvocation,
   pastedSkillToken,
+  replaceSlashCommand,
   skillSlashCommandName,
   type ComposerSlashCommandOption,
   type SlashTrigger,
@@ -196,6 +199,7 @@ const FOCUS_PROMPT_EVENT = "openwork:focusPrompt";
 
 let lastFocusedComposerRoot: HTMLElement | null = null;
 const DEFAULT_AGENT_NAME = "openwork";
+const SLASH_COMMAND_CHECK_TIMEOUT_MS = 4_000;
 
 function isNonDefaultAgent(agent: Agent) {
   return agent.name !== DEFAULT_AGENT_NAME;
@@ -279,6 +283,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const inlineSuggestions = props.inlineSuggestions === true;
   const [legacySlashOpen, setSlashOpen] = useState(false);
   const [pastedSlash, setPastedSlash] = useState<string | null>(null);
+  const [unknownSlash, setUnknownSlash] = useState<{ sessionId?: string; name: string; suggestion: ComposerSlashCommandOption | null } | null>(null);
   const pendingSkill = useRef<Promise<string | null> | null>(null);
   const slashTriggerRef = useRef<SlashTrigger | null>(null);
   const [activeSlashTrigger, setActiveSlashTrigger] = useState<SlashTrigger | null>(null);
@@ -350,6 +355,25 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   });
   const submissionPending = useRef(false);
   const [dictationSubmitting, setDictationSubmitting] = useState(false);
+  const confirmSlashCommand = async () => {
+    const { sessionId, draft } = latestProps.current;
+    if (!parseSlashCommandInvocation(draft)) return true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const result = await Promise.race([
+      checkSlashCommand(draft, { commands: loadCommands, refreshCommands: () => loadCommands(true), skills: loadSkills }),
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), SLASH_COMMAND_CHECK_TIMEOUT_MS); }),
+    ]);
+    clearTimeout(timer);
+    const latest = latestProps.current;
+    if (!rootRef.current || latest.sessionId !== sessionId || latest.draft !== draft) return false;
+    if (result?.status === "unknown") {
+      setUnknownSlash({ sessionId, name: result.name, suggestion: result.suggestion });
+      blockFirstSubmit("runtime", "send_failed");
+      return false;
+    }
+    if (result?.status === "replace") flushSync(() => latest.onDraftChange(result.draft));
+    return true;
+  };
   const prepareSubmission = async () => {
     if (submissionPending.current) return null;
     if (dictation.holdActive) return null;
@@ -366,7 +390,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
         provisionalDraft.current = null;
         flushSync(() => current.onDraftChange(text));
       }
-      return latestProps.current;
+      return await confirmSlashCommand() ? latestProps.current : null;
     } finally {
       submissionPending.current = false;
       if (dictation.localRecording) setDictationSubmitting(false);
@@ -588,8 +612,8 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     commandsRequestRef.current = null;
   }, [props.listCommands]);
 
-  const loadCommands = useCallback(() => {
-    if (commandsCacheRef.current !== null) {
+  const loadCommands = useCallback((refresh = false) => {
+    if (!refresh && commandsCacheRef.current !== null) {
       return Promise.resolve(commandsCacheRef.current);
     }
     if (commandsRequestRef.current) {
@@ -1052,6 +1076,15 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     props.onDraftChange(`/${command.name} `);
     setSlashOpen(false);
     setToolMenuOpen(false);
+  };
+
+  const unknownCommand = unknownSlash && unknownSlash.sessionId === props.sessionId
+    && parseSlashCommandInvocation(props.draft)?.name === unknownSlash.name ? unknownSlash : null;
+  const applySuggestedCommand = () => {
+    if (!unknownCommand?.suggestion) return;
+    props.onDraftChange(replaceSlashCommand(props.draft, unknownCommand.name, unknownCommand.suggestion));
+    setUnknownSlash(null);
+    editorRef.current?.focus();
   };
 
   const applySlashSelection = (command: ComposerSlashCommandOption) => {
@@ -1919,6 +1952,16 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               }}
             />
 
+            {unknownCommand ? (
+              <div data-testid="unknown-slash-command" role="alert" className="mt-2 flex flex-wrap items-center gap-x-1 text-xs text-muted-foreground">
+                <span>{t("composer.unknown_command", { name: unknownCommand.name })}</span>
+                {unknownCommand.suggestion ? (
+                  <Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={applySuggestedCommand}>
+                    {t("composer.use_command", { name: unknownCommand.suggestion.name })}
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
             <ModelRecoveryNote
               scope={props.modelRecoveryScope}
               sessionId={props.sessionId}

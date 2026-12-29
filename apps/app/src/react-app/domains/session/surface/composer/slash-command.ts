@@ -83,3 +83,64 @@ export function parseSlashCommandInvocation(value: string) {
   if (!name) return null;
   return { name, arguments: match[2] ?? "" };
 }
+
+function editDistance(left: string, right: string) {
+  let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
+  for (let row = 1; row <= left.length; row += 1) {
+    const current = [row];
+    for (let column = 1; column <= right.length; column += 1) {
+      const swap = left[row - 1] === right[column - 1] ? 0 : 1;
+      current.push(Math.min(previous[column] + 1, current[column - 1] + 1, previous[column - 1] + swap));
+    }
+    previous = current;
+  }
+  return previous[right.length];
+}
+
+export function closestSlashCommand<T extends SlashCommandOption>(name: string, items: T[]) {
+  const query = name.toLowerCase();
+  const limit = query.length < 4 ? 1 : Math.max(2, Math.floor(query.length / 3));
+  const near = items
+    .map((item) => ({ item, distance: editDistance(query, item.name.toLowerCase()) }))
+    .filter((entry) => entry.distance <= limit)
+    .sort((left, right) => left.distance - right.distance)[0];
+  if (near) return near.item;
+  return query.length > 1 ? fuzzysort.go(query, items, { key: "name", limit: 1 })[0]?.obj ?? null : null;
+}
+
+export type SlashCommandCheck =
+  | { status: "ready" }
+  | { status: "replace"; draft: string }
+  | { status: "unknown"; name: string; suggestion: ComposerSlashCommandOption | null };
+
+export async function checkSlashCommand(draft: string, sources: {
+  commands: () => Promise<SlashCommandOption[]>;
+  refreshCommands: () => Promise<SlashCommandOption[]>;
+  skills: () => Promise<SkillCard[]>;
+}): Promise<SlashCommandCheck> {
+  const name = parseSlashCommandInvocation(draft)?.name;
+  if (!name) return { status: "ready" };
+  try {
+    const known = await sources.commands();
+    if (known.length === 0 || known.some((item) => item.name === name)) return { status: "ready" };
+    const commands = await sources.refreshCommands();
+    if (commands.length === 0 || commands.some((item) => item.name === name)) return { status: "ready" };
+    const skills = await sources.skills().catch(() => []);
+    const token = pastedSkillToken(name, commands, skills);
+    if (token) return { status: "replace", draft: draft.replace(`/${name}`, () => token) };
+    return {
+      status: "unknown",
+      name,
+      suggestion: closestSlashCommand(name, [...commands, ...connectSkillSlashCommandOptions(skills)]),
+    };
+  } catch {
+    return { status: "ready" };
+  }
+}
+
+export function replaceSlashCommand(draft: string, name: string, command: ComposerSlashCommandOption) {
+  const token = command.skill
+    ? connectSkillDraft(command.skill)
+    : command.source === "skill" ? `[skill ${command.name}]` : `/${command.name}`;
+  return draft.trim() === `/${name}` ? `${token} ` : draft.replace(`/${name}`, () => token);
+}

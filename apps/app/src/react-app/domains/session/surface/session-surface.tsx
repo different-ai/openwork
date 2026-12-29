@@ -1693,6 +1693,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     pendingSendsRef.current.set(submissionId, sessionOwner);
     setPendingSendSessions([...pendingSendsRef.current.values()]);
     setError(null);
+    useSessionActivityStore.getState().clearError(props.workspaceId, props.sessionId);
     setSandboxSendNotice(null);
     try {
       if (childReadOnly) return { outcome: "cancelled", reason: "context_changed" };
