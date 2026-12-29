@@ -68,10 +68,10 @@ Open the computer menu in an existing chat. Under **Command approvals in this ch
 | --- | --- |
 | Ask every time | None. This is the default. |
 | Allow basic checks | `pwd`, `pwd -P`, `pwd -L` on Mac/Linux, or `ver`, `cd`, `dir`, `dir /b` on Windows, without a working directory. |
-| Auto | Basic checks and successful foreground commands you approved in this chat, repeated with the exact command, directory and time limit. |
+| Auto | Basic checks, low-risk system queries such as `/usr/bin/id` and `dir /a`, and exact repeats of successful foreground commands you approved in this chat. |
 | Full access | All native commands, after you choose **Allow full access**. They can read, change or delete files and use the network as the host user. |
 
-Choose 15 minutes, one hour or this chat. These settings apply to one chat and one host grant, in memory. Restarting the source server or restarting sharing resets them. **Revoke access** restores prompts for future commands. To stop sharing, end it on the host. Organization and chat policies still apply. Native commands are unavailable when OpenWork Sandbox is on or required.
+Choose 15 minutes, one hour, this chat, or **Until revoked**. Only the last option saves the approval mode across source restarts. It applies to this chat and the current host grant. Restarting sharing requires a fresh decision. **Revoke access** restores prompts for future commands. To stop sharing, end it on the host. Organization and chat policies still apply. Native commands are unavailable when OpenWork Sandbox is on or required.
 
 In this example, MacBook stays selected. Full access applies only to Windows PC. If sharing changes while the dialog is open, reopen the menu to choose the current computer.
 
@@ -89,12 +89,12 @@ Switching to a native shell and renaming a computer each need a separate decisio
 
 Ordinary commands start a fresh `/bin/sh` on macOS and Linux or `cmd.exe` on Windows. The starting directory is the host's working directory unless specified. Use full paths for programs outside the host's `PATH`. Neither the interactive viewer's shell state nor the laptop's environment is forwarded.
 
-- Foreground commands have a 120-second limit. Results include an exit status and up to 32,000 bytes of combined output. For interactive work, use the terminal viewer.
-- A native `runs_on` job with `background: true` returns a run ID. Use `follow` with that ID to check the result or set `cancel: true` to request a stop. Updated hosts support up to 600,000 milliseconds. Results stay available for 15 minutes after completion in the same running source server, chat and grant. Stopping cannot undo changes already made.
-- With Full access on an updated host, ask for a private shell to keep a directory and variables across commands. `session` accepts `start`, `resume` or `close`. A shell expires after five idle minutes. A new approval or grant cannot resume it.
-- Use `readFile` for text or, on updated hosts, `searchFile` or `editFile` for a literal search or a single exact replacement in a regular UTF-8 file up to 1 MiB. Use absolute host paths. Search returns up to 100 matching lines.
+- Foreground commands default to 120 seconds. Set `timeout` in milliseconds for a longer build. For output beyond the first 32,000 bytes, pass the returned run ID and byte `offset` to `follow`. Updated hosts keep overflow in private temporary files until sharing ends.
+- `background: true` returns a run ID. Use `follow` to check results or `cancel: true` to request a stop. On updated hosts, omit `timeout` to run until completion or cancellation while the source stays connected. Results remain available in the same running source server, chat and grant. Stopping cannot undo changes already made.
+- Use `session: "start"`, `"resume"` or `"close"` for a private shell that retains its directory and variables without an idle timer. Each command needs approval unless Full access is active. Changing approvals or sharing prevents resuming the previous shell. Close it when finished.
+- Use `readFile` for text or, on updated hosts, `searchFile` or `editFile` for a streaming literal search or a single exact replacement in a regular UTF-8 file. Supply absolute paths. Each search or replacement string can contain up to 32,000 UTF-16 units within the request size limit.
 
-One native command runs at a time per host grant. After 256 requests, including cancellations, restart sharing and choose the host again.
+Updated hosts accept up to 16 simultaneous independent commands per grant, with no lifetime request cap. Issue one command at a time in a given private shell.
 
 ## What you should see
 

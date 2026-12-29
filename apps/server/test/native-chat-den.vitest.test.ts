@@ -121,7 +121,7 @@ test("submits exactly one run with Den's limits, retries a transient poll on the
     .mockResolvedValueOnce(Response.json({ ...done, output }));
   const maxInput = prepareNativeShell(false, "shell", { command, workdir });
   await expect(f.den.runNative(target.id, target.grantId.toUpperCase(), maxInput, new AbortController().signal))
-    .resolves.toEqual({ output, truncated: done.truncated, exitCode: done.exitCode });
+    .resolves.toEqual({ output, truncated: done.truncated, exitCode: done.exitCode, logId: expect.any(String) });
   const id = f.posted()[0]?.id;
   expect(id).toMatch(/^[0-9a-f-]{36}$/);
   const ids = { id, computerId: target.id, grantId: target.grantId };
@@ -140,7 +140,7 @@ test("submits exactly one run with Den's limits, retries a transient poll on the
 });
 
 test.each([
-  { command: "x".repeat(8_193) },
+  { command: "x".repeat(96_001) },
   { command: " " },
   { command: "x\0" },
   { command: "pwd", workdir: "x".repeat(1_025) },
@@ -149,7 +149,7 @@ test.each([
   { command: "pwd", workdir: "x\0" },
   { command: "pwd", timeoutMs: 0 },
   { command: "pwd", timeoutMs: 1.5 },
-  { command: "pwd", timeoutMs: 600_001 },
+  { command: "pwd", timeoutMs: 2_147_483_648 },
   { command: "pwd", action: "cancel" },
 ])("rejects invalid command fields locally", async fields => {
   const f = fixture();

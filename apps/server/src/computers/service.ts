@@ -105,7 +105,7 @@ export function createComputerService(config: ServerConfig, den: ComputerDen, ex
     const targets = await nativeTargets().catch(() => []);
     signal.throwIfAborted();
     const currentTarget = targets.find(target => target.id === deviceId && target.grantId === nativeGrantId && nativeShellLabel(target.label) === binding.label);
-    if (!currentTarget || (job?.extended && !currentTarget.extended)) throw new Error(nativeShellUnavailable);
+    if (!currentTarget || ((job?.extended || call.timeoutMs > 120_000) && !currentTarget.extended)) throw new Error(nativeShellUnavailable);
     if (!await allowNativeShell(directory)) throw new Error(nativeChatSandboxConflict);
     if (!job) {
       const current = await bindings.get(directory, rootId);
@@ -119,11 +119,11 @@ export function createComputerService(config: ServerConfig, den: ComputerDen, ex
     if (ticket?.autoRevision && ticket.autoRevision !== access.auto(binding.platform, call)) throw new Error(computerBindingChanged);
     if (job?.session) {
       const state = access.describe();
-      if (!ticket?.autoRevision || state.accessMode !== "full" || state.accessVersion !== ticket.accessVersion) throw new Error(computerBindingChanged);
+      if (state.accessVersion !== ticket?.accessVersion || (ticket.autoRevision && state.accessMode !== "full")) throw new Error(computerBindingChanged);
       call.session = { action: job.session, key: state.accessVersion };
     }
     if (job?.fileTask) call.fileTask = job.fileTask;
-    if (job?.extendedTimeout) call.timeoutMs = job.extendedTimeout;
+    if (job?.background && job.unlimited && currentTarget.extended) call.timeoutMs = 2_147_483_647;
     const runNative = den.runNative;
     const run = async (runSignal: AbortSignal) => {
       const result = await runNative(deviceId, nativeGrantId, call, runSignal);
@@ -135,10 +135,15 @@ export function createComputerService(config: ServerConfig, den: ComputerDen, ex
       const id = jobs.start({ directory, rootId, deviceId, grantId: nativeGrantId }, run);
       return { content: [{ type: "text" as const, text: `Run ID: ${id}. Use follow with this ID to check the result or cancel. Completion is not yet verified.` }] };
     }
-    const { output, truncated, exitCode } = await run(signal);
+    const result = await run(signal);
+    const { output, truncated, exitCode } = result;
     const content = [{ type: "text" as const, text: output }];
     if (exitCode !== 0 || truncated) {
       content.push({ type: "text", text: `Exit code: ${exitCode}.${truncated ? " Output truncated." : ""}` });
+    }
+    if (truncated && result.logId && currentTarget.extended) {
+      const id = jobs.record({ directory, rootId, deviceId, grantId: nativeGrantId }, result);
+      content.push({ type: "text", text: `Use follow with run ID ${id} and offset ${Buffer.byteLength(output)} for more output.` });
     }
     return { content, metadata: { sandbox: false as const, truncated, exitCode } };
   }
@@ -189,12 +194,10 @@ export function createComputerService(config: ServerConfig, den: ComputerDen, ex
       duplicateName = targets.some(t => t.id !== device && nativeShellLabel(t.label) === nativeShellLabel(target.label));
       if (!await allowNativeShell(directory)) throw new Error(nativeChatSandboxConflict);
       if (extended && !target.extended) throw new Error("Update OpenWork or the CLI on the host and restart sharing for this operation. Nothing ran.");
-      if (session && nativeAccess(directory, rootId, computer, target.grantId).describe().accessMode !== "full") {
-        throw new Error("A persistent shell requires Full access for this computer in this chat. Use independent commands instead. Nothing ran.");
-      }
       binding = { id: computer, label: nativeShellLabel(target.label), folder: "/", nativeGrantId: target.grantId,
         platform: nativeChatPlatformSchema.parse(target.platform) };
     } else {
+      if (extendedTimeout) throw new Error("Long commands require a native shell. Nothing ran.");
       if (background || session) throw new Error("Background jobs and persistent shells require a native shell. Nothing ran.");
       const target = listed.computers.find(t => t.id === computer);
       if (!target) throw new Error("Unknown target. List computers and use its exact ID.");
@@ -205,7 +208,7 @@ export function createComputerService(config: ServerConfig, den: ComputerDen, ex
     }
     binding.revision = createHash("sha256").update(JSON.stringify([directory, rootId, binding, job])).digest("hex");
     const label = duplicateName ? `${binding.label} (…${computer.slice(-6)})` : binding.label;
-    const destination = { binding, label, file, fileTask, extended, extendedTimeout, background, session };
+    const destination = { binding, label, file, fileTask, extended, unlimited: !shell.timeout, background, session };
     if (file) {
       if (device) {
         const read = nativeFileCommand(binding.platform, file);
@@ -217,7 +220,7 @@ export function createComputerService(config: ServerConfig, den: ComputerDen, ex
       if (editFile) return { ...destination, tool: "edit", args: editFile };
       return { ...destination, tool: "read", args: { path: file } };
     }
-    const args = { ...shell, ...(extendedTimeout && { timeout: 120_000 }), ...(session === "close" && { command: "exit" }) };
+    const args = { ...shell, ...(session === "close" && { command: "exit" }) };
     return { ...destination, tool: "shell", args };
   }
 
@@ -283,9 +286,13 @@ export function createComputerService(config: ServerConfig, den: ComputerDen, ex
     listComputers: (): Promise<ComputerList> => den.listComputers(),
     nativeTargets,
     close: jobs.close,
-    follow(directory: string, rootId: string, id: string, cancel = false) {
+    follow(directory: string, rootId: string, id: string, cancel = false, offset = 0) {
       return jobs.follow(directory, rootId, id, cancel, async (deviceId, grantId) =>
-        await allowNativeShell(directory) && (await nativeTargets()).some(t => t.id === deviceId && t.grantId === grantId));
+        await allowNativeShell(directory) && (await nativeTargets()).some(t => t.id === deviceId && t.grantId === grantId),
+      offset, async ({ deviceId, grantId }, logId) => {
+        if (!den.runNative || config.readOnly) throw new Error(nativeShellUnavailable);
+        return den.runNative(deviceId, grantId, { fileTask: "output", command: JSON.stringify({ id: logId, offset }), timeoutMs: 30_000 }, AbortSignal.timeout(30_000));
+      });
     },
     async routes(directory: string, rootId: string) {
       const [listed, native, binding] = await Promise.all([enabledList(), nativeTargets().catch(() => null), bindings.get(directory, rootId)]);
@@ -302,7 +309,7 @@ export function createComputerService(config: ServerConfig, den: ComputerDen, ex
         for (const { label, platform, id, grantId, extended } of native) {
           if (id === listed.self?.id) continue;
           const mode = nativeAccess(directory, rootId, nativeTargetPrefix + id, grantId).describe().accessMode;
-          const support = extended ? "searchFile, editFile, 10 min background, private sessions with Full access" : "120s, update host for extended jobs";
+          const support = extended ? "searchFile, editFile, background runs, private sessions" : "120s, update host for extended jobs";
           lines.push(`${JSON.stringify(label)} [native:${id}] ${platform} Native shell: ${allowed ? `ready (${mode}); command, readFile, ${support}` : nativeChatSandboxConflict}`);
         }
       }

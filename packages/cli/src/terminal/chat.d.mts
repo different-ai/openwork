@@ -3,7 +3,7 @@ export type ChatCommandJob = {
   command: string
   workdir?: string
   session?: { key: string; action: "start" | "resume" | "close" }
-  fileTask?: "search" | "edit"
+  fileTask?: "search" | "edit" | "output"
   timeoutMs: number
   /** Relay deadline in Unix milliseconds. */
   expiresAt: number

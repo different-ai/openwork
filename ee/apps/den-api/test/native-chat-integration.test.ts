@@ -196,6 +196,24 @@ test("the granted chat source runs a native shell command until the CLI stops sh
     assert.equal((await shell("start", `cd "${workdir}"`)).exitCode, 0)
     assert.match((await shell("resume", process.platform === "win32" ? `type ${outputFile}` : `cat ${outputFile}`)).output, /edited marker/)
     assert.equal((await shell("close", "exit")).exitCode, 0)
+    const large = join(project, "large.txt")
+    const prefix = "x".repeat(64 * 1024 * 17 - 2)
+    writeFileSync(large, `${prefix}match\n`)
+    const changed = await chat.runNative(grant.id, grant.grantId, {
+      fileTask: "edit", command: JSON.stringify({ path: large, oldString: "match", newString: "done" }), timeoutMs: 8_000,
+    }, t.signal)
+    assert.equal(changed.exitCode, 0)
+    assert.equal(readFileSync(large, "utf8"), `${prefix}done\n`)
+    const [first, second] = await Promise.all([
+      chat.runNative(grant.id, grant.grantId, { command: process.platform === "win32" ? `type "${large}"` : `cat "${large}"`, timeoutMs: 2_147_483_647 }, t.signal),
+      chat.runNative(grant.id, grant.grantId, { command: "echo independent", timeoutMs: 3_600_000 }, t.signal),
+    ])
+    assert.equal(second.output.trim(), "independent")
+    assert.ok(first.truncated && first.logId)
+    const last = await chat.runNative(grant.id, grant.grantId, {
+      fileTask: "output", command: JSON.stringify({ id: first.logId, offset: prefix.length }), timeoutMs: 8_000,
+    }, t.signal)
+    assert.equal(last.output.trim(), "done")
   } finally {
     stop.abort()
     await host

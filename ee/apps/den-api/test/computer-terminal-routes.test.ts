@@ -344,7 +344,7 @@ void test("malformed and oversize bodies never reach the relay or leak request c
     app.app.request(`${path}/chat?code=${code}`, { headers: { Authorization: "source-runner" } }),
     app.chat({ ...chatRun, code }),
     app.chat({ ...chatRun, command: code.repeat(4_097) }),
-    app.chat({ ...chatRun, command: "x".repeat(8_193) }),
+    app.chat({ ...chatRun, command: "x".repeat(96_001) }),
     app.chat({ ...chatRun, workdir: "x".repeat(1_025) }),
     app.chat({ ...chatRun, workdir: "  " }),
     app.chat({ ...chatRun, workdir: "/fixture/\nfolder" }),

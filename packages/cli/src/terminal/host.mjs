@@ -11,9 +11,8 @@ const STOP_TIMEOUT_MS = 2_000
 const CHAT_SOURCE_ID = /^rdv_[0-7][0-9a-hjkmnp-tv-z]{25}$/
 const JOB_ID = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|0{8}-0{4}-0{4}-0{4}-0{12}|f{8}-f{4}-f{4}-f{4}-f{12})$/
 const CHAT_JOB_FIELDS = new Set(["id", "sourceId", "grantId", "command", "workdir", "timeoutMs", "expiresAt", "session", "fileTask"])
-const MAX_CHAT_TIMEOUT_MS = 600_000
+const MAX_CHAT_TIMEOUT_MS = 2_147_483_647
 const MAX_RELAY_CLOCK_SKEW_MS = 5_000
-const MAX_CHAT_JOBS = 256
 
 async function untilAborted(pending, signal) {
   const { promise, reject } = Promise.withResolvers()
@@ -62,75 +61,74 @@ function validChatJob(job, chat, now) {
     && Object.keys(job).every((key) => CHAT_JOB_FIELDS.has(key))
     && job.sourceId === chat.sourceId && job.grantId === chat.grantId
     && typeof job.id === "string" && job.id.length === 36 && JOB_ID.test(job.id)
-    && typeof job.command === "string" && job.command.length <= 8_192
+    && typeof job.command === "string" && job.command.length <= 96_000
     && job.command.trim().length > 0 && !job.command.includes("\0")
-    && (job.fileTask === undefined || (["search", "edit"].includes(job.fileTask) && !job.workdir && !job.session))
+    && (job.fileTask === undefined || (["search", "edit", "output"].includes(job.fileTask) && !job.workdir && !job.session))
     && (job.session === undefined || (job.session && !job.workdir && Object.keys(job.session).length === 2
       && typeof job.session.key === "string" && /^[a-f0-9]{64}$/.test(job.session.key)
       && ["start", "resume", "close"].includes(job.session.action)))
     && (job.workdir === undefined || (typeof job.workdir === "string"
       && job.workdir.length <= 1_024 && job.workdir.trim().length > 0 && !/\p{Cc}/u.test(job.workdir)))
     && Number.isSafeInteger(job.timeoutMs) && job.timeoutMs > 0 && job.timeoutMs <= MAX_CHAT_TIMEOUT_MS
-    && Number.isSafeInteger(job.expiresAt) && job.expiresAt >= 0 && job.expiresAt <= now + job.timeoutMs + MAX_RELAY_CLOCK_SKEW_MS
+    && Number.isSafeInteger(job.expiresAt) && job.expiresAt >= 0 && (job.timeoutMs === MAX_CHAT_TIMEOUT_MS ? job.expiresAt === Number.MAX_SAFE_INTEGER : job.expiresAt <= now + job.timeoutMs + MAX_RELAY_CLOCK_SKEW_MS)
 }
 
 function createChatHost(chat, runner, signal) {
   const seen = new Set()
-  let current
-
-  const expired = (work) => Date.now() >= work.job.expiresAt || performance.now() >= work.deadline
-
+  const active = new Map()
+  const expired = work => Date.now() >= work.job.expiresAt || performance.now() >= work.deadline
+  const offered = response => response.chatJob ? [response.chatJob, ...(response.chatJobs ?? [])] : []
   return {
-    get pollingFast() { return Boolean(current) },
+    get pollingFast() { return active.size > 0 },
     request() {
-      const result = current && !expired(current) ? current.result : undefined
-      return result ? { ...chat, result } : { ...chat }
+      for (const work of active.values()) if (work.result && !expired(work)) return { ...chat, result: work.result }
+      return { ...chat }
     },
     validate(response) {
-      const { chatJob: job } = response
       if (!Object.hasOwn(response, "chatJob") || response.computerId === chat.sourceId
-        || (job !== null && !validChatJob(job, chat, Date.now()))) throw invalidResponse()
-      if (job && current?.job.id === job.id) {
-        const previous = current.job
-        if (job.command !== previous.command || job.workdir !== previous.workdir
+        || (response.chatJob !== null && !validChatJob(response.chatJob, chat, Date.now()))
+        || (response.chatJobs !== undefined && (!response.chatJob || !Array.isArray(response.chatJobs) || response.chatJobs.length > 15))) throw invalidResponse()
+      const ids = new Set()
+      for (const job of offered(response)) {
+        if (!validChatJob(job, chat, Date.now()) || ids.has(job.id)) throw invalidResponse()
+        ids.add(job.id)
+        const previous = active.get(job.id)?.job
+        if (previous && (job.command !== previous.command || job.workdir !== previous.workdir
           || job.fileTask !== previous.fileTask || job.session?.key !== previous.session?.key || job.session?.action !== previous.session?.action
-          || job.timeoutMs !== previous.timeoutMs || job.expiresAt !== previous.expiresAt) throw invalidResponse()
+          || job.timeoutMs !== previous.timeoutMs || job.expiresAt !== previous.expiresAt)) throw invalidResponse()
       }
     },
-    accept(job) {
-      if (current && (job?.id !== current.job.id || expired(current))) {
-        // The relay finished, cancelled or expired this job.
-        if (current.result) current = undefined
-        else current.controller.abort()
-      }
-
-      // Wait for cleanup or acknowledgement before picking up a replacement.
-      if (!job || current || seen.has(job.id)) return
-      if (seen.size >= MAX_CHAT_JOBS) throw invalidResponse()
-      seen.add(job.id)
-      const remaining = Math.min(job.timeoutMs, job.expiresAt - Date.now())
-      if (remaining <= 0) return
-
-      const controller = new AbortController()
-      const work = { job: { ...job }, controller, deadline: performance.now() + remaining }
-      current = work
-      work.done = (async () => {
-        let result
-        try {
-          result = await runner.run(work.job, AbortSignal.any([signal, controller.signal]))
-        } catch {
-          result = { id: job.id, output: "Could not execute the chat command on this computer.", truncated: false, exitCode: 1 }
+    accept(response) {
+      const jobs = offered(response)
+      for (const [id, work] of active) {
+        if (!jobs.some(job => job.id === id) || expired(work)) {
+          work.controller.abort()
+          if (work.result) active.delete(id)
         }
-        if (signal.aborted || controller.signal.aborted || expired(work)) current = undefined
-        else work.result = result
-      })()
+      }
+      for (const job of jobs) {
+        if (seen.has(job.id)) continue
+        seen.add(job.id)
+        const remaining = job.timeoutMs === MAX_CHAT_TIMEOUT_MS ? Infinity : Math.min(job.timeoutMs, job.expiresAt - Date.now())
+        if (remaining <= 0) continue
+        const controller = new AbortController()
+        const work = { job: { ...job }, controller, deadline: performance.now() + remaining }
+        active.set(job.id, work)
+        work.done = (async () => {
+          try {
+            work.result = await runner.run(work.job, AbortSignal.any([signal, controller.signal]))
+          } catch {
+            work.result = { id: job.id, output: "Could not execute the chat command on this computer.", truncated: false, exitCode: 1 }
+          }
+          if (signal.aborted || controller.signal.aborted || expired(work)) active.delete(job.id)
+        })()
+      }
     },
     async dispose() {
-      const work = current
-      work?.controller.abort()
-      await work?.done
+      for (const work of active.values()) work.controller.abort()
+      await Promise.all([...active.values()].map(work => work.done))
       await runner.dispose()
-      current = undefined
+      active.clear()
     },
   }
 }
@@ -232,7 +230,7 @@ export async function runTerminalHost({ request, spawn, cwd, signal, onReady, ch
         throw new Error("Could not update the terminal on this computer.")
       }
       checkActive()
-      chatHost?.accept(response.chatJob)
+      chatHost?.accept(response)
       body = undefined
       await timers.setTimeout(response.attached || chatHost?.pollingFast ? ACTIVE_POLL_MS : IDLE_POLL_MS, undefined, { signal: exchangeSignal })
     }

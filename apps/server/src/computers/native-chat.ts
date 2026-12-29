@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { REMOTE_DEVICE_PLATFORMS } from "@openwork/types/den/remote-devices";
 import { z } from "zod";
 
-export type NativeRunResult = { output: string; truncated: boolean; exitCode: number };
+export type NativeRunResult = { logId?: string; output: string; truncated: boolean; exitCode: number };
 
 export const nativeTargetPrefix = "native:";
 const nativeShellSuffix = " · Native shell";
@@ -36,28 +36,28 @@ export function nativeShellLabel(label: string) {
   return label.endsWith(nativeShellSuffix) ? label : `${label}${nativeShellSuffix}`;
 }
 
-const maxTimeoutMs = 120_000;
+const maxTimeoutMs = 2_147_483_646;
 const nativeShellFields = {
-  command: z.string().min(1).max(8_192).refine(value => value.trim().length > 0 && !value.includes("\0")),
+  command: z.string().min(1).max(96_000).refine(value => value.trim().length > 0 && !value.includes("\0")),
   workdir: z.string().min(1).max(1_024).refine(value => value.trim().length > 0 && !/\p{Cc}/u.test(value)).optional(),
 };
 const timeoutMsSchema = z.int().min(1).max(maxTimeoutMs);
-const extendedTimeout = z.int().min(1).max(600_000);
+const extendedTimeout = z.int().min(1).max(2_147_483_647);
 const sessionAction = z.enum(["start", "resume", "close"]);
 export const nativeChatRunInputSchema = z.strictObject({
   ...nativeShellFields, timeoutMs: extendedTimeout,
-  fileTask: z.enum(["search", "edit"]).optional(),
+  fileTask: z.enum(["search", "edit", "output"]).optional(),
   session: z.strictObject({ key: z.string().regex(/^[a-f0-9]{64}$/), action: sessionAction }).optional(),
 });
 export type NativeRunInput = z.infer<typeof nativeChatRunInputSchema>;
 
 const nativeShellInput = z.strictObject({
   ...nativeShellFields,
-  timeout: timeoutMsSchema.default(maxTimeoutMs),
+  timeout: timeoutMsSchema.default(120_000),
   background: z.literal(false).optional(),
 });
 const absoluteFile = nativeShellFields.workdir.unwrap();
-const fileText = z.string().max(3_000).refine(value => !value.includes("\0"));
+const fileText = z.string().max(32_000).refine(value => !value.includes("\0"));
 export const computerJobSchema = z.strictObject({
   computer: z.string().min(1).max(256).describe("Exact target ID from runs_on. Use native:… only for a native shell."),
   ...nativeShellFields,
@@ -65,16 +65,16 @@ export const computerJobSchema = z.strictObject({
   readFile: nativeShellFields.workdir.describe("Read a text file by absolute path instead of sending a command."),
   searchFile: z.strictObject({ path: absoluteFile, text: fileText.min(1).regex(/^[^\r\n]+$/) }).optional().describe("Find literal text in one UTF-8 file by absolute path."),
   editFile: z.strictObject({ path: absoluteFile, oldString: fileText.min(1), newString: fileText }).optional().describe("Replace exactly one literal match in a UTF-8 file."),
-  session: sessionAction.optional().describe("Only when requested, with Full access: start or resume a private shell in this chat, or close it without a command. Idle timeout 5 minutes."),
-  timeout: extendedTimeout.optional().describe("Milliseconds. Defaults to 120000. Native background jobs can request up to 600000 on an updated host."),
+  session: sessionAction.optional().describe("Only when requested, start or resume a private shell in this chat, or close it without a command."),
+  timeout: timeoutMsSchema.optional().describe("Milliseconds. Foreground defaults to 120000. Updated native hosts run background jobs until completion or cancellation unless a timeout is supplied."),
   background: z.boolean().optional().describe("Native command only. Return a run ID to follow or cancel in this chat."),
 }).refine(job => {
   const files = [job.readFile, job.searchFile, job.editFile].filter(Boolean);
   if (files.length) return files.length === 1 && !job.command && !job.workdir && !job.background && !job.timeout && !job.session;
   if (job.session === "close") return !job.command && !job.workdir && !job.background && !job.timeout;
-  return !!job.command && !(job.session && job.workdir) && (job.background || (job.timeout ?? 0) <= maxTimeoutMs);
-}, "Choose one operation per computer. Only background commands can exceed 120 seconds.");
-export const computerRunQuery = z.strictObject({ id: z.uuid(), cancel: z.boolean().optional() });
+  return !!job.command && !(job.session && job.workdir);
+}, "Choose one operation per computer.");
+export const computerRunQuery = z.strictObject({ id: z.uuid(), cancel: z.boolean().optional(), offset: z.int().nonnegative().optional() });
 export const computerChangeSchema = z.strictObject({
   computer: z.string().min(1).max(256),
   renameTo: z.string().trim().min(1).max(80).regex(/^[^\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]+$/u).optional(),
@@ -94,7 +94,7 @@ export function prepareNativeShell(readOnly: boolean | undefined, name: string, 
   if (readOnly) throw new Error(nativeShellReadOnly);
   if (name !== "shell") throw new Error(nativeChatShellOnly);
   const parsed = nativeShellInput.safeParse(input);
-  if (!parsed.success) throw new Error("Check the command, working directory and 120-second foreground limit. For background work, use a runs_on job. Nothing ran.");
+  if (!parsed.success) throw new Error("Check the command, working directory and timeout. For background work, use a runs_on job. Nothing ran.");
   const { command, workdir, timeout } = parsed.data;
   return { command, ...(workdir === undefined ? {} : { workdir }), timeoutMs: timeout };
 }

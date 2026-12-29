@@ -96,7 +96,7 @@ test("chat requests are job- and grant-bound, with limits on command, cwd and ti
   assert.deepEqual(terminalChatSchema.parse({ ...job, action: "poll" }), { ...job, action: "poll" })
   assert.deepEqual(terminalChatSchema.parse({ ...job, action: "cancel" }), { ...job, action: "cancel" })
   for (const input of [
-    { ...run, command: `${run.command}x` },
+    { ...run, command: "x".repeat(96_001) },
     { ...run, command: " \n" },
     { ...run, command: "printf\0x" },
     { ...run, workdir: `${run.workdir}x` },
@@ -104,7 +104,7 @@ test("chat requests are job- and grant-bound, with limits on command, cwd and ti
     { ...run, workdir: "  " },
     { ...run, workdir: "/fixture\0x" },
     { ...run, workdir: "/fixture\nx" },
-    { ...run, timeoutMs: 600_001 },
+    { ...run, timeoutMs: 2_147_483_648 },
     { ...run, timeoutMs: 0 },
     { ...run, sourceId: createDenTypeId("remoteDevice") },
     { ...run, code },

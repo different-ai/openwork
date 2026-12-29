@@ -26,7 +26,7 @@ export const nativeApprovalSchema = z.enum(["ask", "reads", "auto", "full"])
 export type NativeApproval = z.infer<typeof nativeApprovalSchema>
 export const nativeAccessSchema = z.strictObject({
   mode: nativeApprovalSchema,
-  duration: z.enum(["15m", "hour", "chat"]),
+  duration: z.enum(["15m", "hour", "chat", "persistent"]),
   version: z.string().min(1).max(128),
 })
 export type NativeAccess = z.infer<typeof nativeAccessSchema>
@@ -39,6 +39,7 @@ export const pickerComputerSchema = z.object({
   native: z.literal(true).optional(),
   accessMode: nativeApprovalSchema.optional(),
   accessVersion: z.string().optional(),
+  accessPersistent: z.boolean().optional(),
   accessExpires: z.number().optional(),
   requiresReselection: z.literal(true).optional(),
   provider: z.enum([...REMOTE_DEVICE_PROVIDERS, LOCAL_SANDBOX_PROVIDER]),

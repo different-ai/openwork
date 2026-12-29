@@ -14,8 +14,8 @@ import type { HostNativeTool, SandboxEngineResult, SandboxPluginContext, Sandbox
 const controlInput = z.strictObject({
   computer: z.string().max(256).optional().describe("Change the default only when explicitly asked to switch."),
   routes: z.boolean().optional().describe("List target IDs, execution modes, access and setup issues without switching."),
-  jobs: z.array(computerJobSchema).min(1).max(8).optional().describe("One command per target, in parallel, leaving the default untouched."),
-  follow: computerRunQuery.optional().describe("Check or stop a background run by ID in this chat. Results expire after 15 minutes."),
+  jobs: z.array(computerJobSchema).min(1).optional().describe("Independent commands in parallel, leaving the default untouched."),
+  follow: computerRunQuery.optional().describe("Check or stop a background run by ID in this chat. Use offset to page through longer results."),
   change: computerChangeSchema.optional().describe("Request confirmation to switch the chat to a native: ID, or rename an owned desktop in OpenWork with its rdv_ ID and renameTo. Never change OS hostnames."),
 });
 export const computerStatusSchema = z.enum(["off", "enabled", "unavailable"]);
@@ -79,7 +79,7 @@ export function computerRouting(context: SandboxPluginContext, dependencies: Com
   };
   const control = (mode: SandboxToolMode): HostNativeTool => ({
     name: "runs_on",
-    description: "For ‘run on Windows’ or ‘test on all my computers’, list with routes:true. Use jobs with exact IDs to run once in parallel without switching. Prefer sandbox; use native: IDs for host access (cmd.exe on Windows, /bin/sh on Mac/Linux). One job per device. For all computers, also use normal shell in parallel when local. Report skipped devices, errors and exit status. Use follow for background jobs. Never retry uncertain results. Only for explicit switches use computer (regular) or change (native).",
+    description: "For ‘run on Windows’ or ‘test on all my computers’, list with routes:true. Use jobs with exact IDs to run once in parallel without switching. Prefer sandbox; use native: IDs for host access (cmd.exe on Windows, /bin/sh on Mac/Linux). Independent native jobs may share a device. For all computers, also use normal shell in parallel when local. Report skipped devices, errors and exit status. Use follow for background jobs. Never retry uncertain results. Only for explicit switches use computer (regular) or change (native).",
     input: z.toJSONSchema(controlInput), options: { codemode: false },
     async execute(value: unknown, call: SandboxToolCall) {
       call.signal.throwIfAborted();
@@ -110,7 +110,10 @@ export function computerRouting(context: SandboxPluginContext, dependencies: Com
           return dependencies.execute(location, approval, "change_computer", input.change, call.signal);
         }
         const jobs = input.jobs ?? [];
-        if (new Set(jobs.map(job => job.computer.replace(/^native:/, ""))).size !== jobs.length) throw new Error("Choose one command per computer.");
+        const targets = new Set(jobs.map(job => job.computer));
+        if (jobs.some(job => targets.has(`native:${job.computer}`))) throw new Error("Choose one command mode per computer.");
+        const exclusive = jobs.filter(job => job.session || !nativeDeviceForBinding(job.computer));
+        if (new Set(exclusive.map(job => job.computer)).size !== exclusive.length) throw new Error("Choose one command per computer for private shells or sandboxes.");
         const approvals = await Promise.allSettled(jobs.map(job => dependencies.permissions(location, "run_on", job, call.signal)));
         let previousDecision = Promise.resolve();
         const execute = async (index: number) => {
@@ -132,7 +135,8 @@ export function computerRouting(context: SandboxPluginContext, dependencies: Com
           if (job.editFile || job.searchFile) resources.unshift(job.editFile ? "Replace one exact match" : "Find literal text");
           if (command && !resources.includes(command)) resources.unshift(command);
           if (job.workdir && !approval.native) resources.push(`Working directory: ${JSON.stringify(job.workdir)}`);
-          if (job.background) resources.push(`Run in background for up to ${(job.timeout ?? 120_000) / 1000} seconds`);
+          if (job.background) resources.push(job.timeout ? `Run in background for up to ${job.timeout / 1000} seconds` : "Run in background until completion or cancellation");
+          else if (job.timeout) resources.push(`Timeout: ${job.timeout / 1000} seconds`);
           if (job.session) resources.push(`Private shell: ${job.session}`);
           const decision = previousDecision.then(async () => {
             call.signal.throwIfAborted();

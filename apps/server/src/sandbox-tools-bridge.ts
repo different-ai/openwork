@@ -58,7 +58,7 @@ export async function createSandboxToolsBridge(
         if (call.operation === "computer-select") {
           if ((await runtime.status(call.directory)).mode !== "off") throw new Error(computersSandboxConflict);
           const { computer, routes, follow } = z.strictObject({ computer: z.string().max(256).optional(), routes: z.boolean().optional(), follow: computerRunQuery.optional() }).parse(call.input);
-          if (follow) return Response.json({ text: await computers.follow(call.directory, call.sessionId, follow.id, follow.cancel) }, { headers: { "Cache-Control": "no-store" } });
+          if (follow) return Response.json({ text: await computers.follow(call.directory, call.sessionId, follow.id, follow.cancel, follow.offset) }, { headers: { "Cache-Control": "no-store" } });
           if (routes) return Response.json({ text: await computers.routes(call.directory, call.sessionId) });
           return Response.json({ text: await computers.select(call.directory, call.sessionId, computer) });
         }

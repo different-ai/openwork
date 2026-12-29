@@ -214,7 +214,11 @@ test("extended jobs require host support, recheck file policy, and isolate priva
   for (const job of [session, edit, long]) expect(JSON.stringify(await f.jobs([job]))).toContain("Update OpenWork");
   const extended = { ...target, extended: true as const };
   f.den.nativeTargets.mockResolvedValue([extended]);
-  expect(JSON.stringify(await f.jobs([session]))).toContain("requires Full access");
+  await f.jobs([session]);
+  expect(f.assert.mock.calls[0]?.[0].metadata.openworkConfirmRemoteCommand).toBe(true);
+  expect(f.den.runNative.mock.calls[0]?.[2].session?.action).toBe("start");
+  f.assert.mockClear();
+  f.den.runNative.mockClear();
   expect(f.den.runNative).not.toHaveBeenCalled();
   const access = nativeAccess(directory, sessionId, nativeId, target.grantId);
   access.set({ mode: "full", duration: "15m", version: access.describe().accessVersion });
@@ -235,6 +239,19 @@ test("extended jobs require host support, recheck file policy, and isolate priva
   await expect(f.service.execute(directory, sessionId, approval!.bindingId, "run_on", resume, f.signal, approval!)).rejects.toThrow(computerBindingChanged);
   expect(f.den.runNative).toHaveBeenCalledTimes(2);
   f.service.close();
+});
+
+test("durable access survives reload only for the exact chat and grant and can be revoked", async () => {
+  const access = nativeAccess(directory, sessionId, nativeId, target.grantId, directory);
+  expect(access.set({ mode: "full", duration: "persistent", version: access.describe().accessVersion })).toBe(true);
+  vi.resetModules();
+  const { nativeAccess: reload } = await import("../src/computers/native-access.js");
+  const restored = reload(directory, sessionId, nativeId, target.grantId, directory);
+  expect(restored.describe()).toMatchObject({ accessMode: "full", accessPersistent: true });
+  expect(reload(directory, sessionId, nativeId, replacementGrant, directory).describe().accessMode).toBe("ask");
+  expect(reload(directory, "other", nativeId, target.grantId, directory).describe().accessMode).toBe("ask");
+  expect(restored.set({ mode: "ask", duration: "chat", version: restored.describe().accessVersion })).toBe(true);
+  expect(access.describe().accessMode).toBe("ask");
 });
 
 test("a background job can be followed and stopped only in its original chat and grant", async () => {
@@ -411,13 +428,13 @@ test.each([
   ["empty command", { command: "" }],
   ["blank command", { command: " \n" }],
   ["NUL in the command", { command: "printf '\0'" }],
-  ["oversized command", { command: "a".repeat(8_193) }],
+  ["oversized command", { command: "a".repeat(96_001) }],
   ["empty workdir", { ...shell, workdir: "" }],
   ["blank workdir", { ...shell, workdir: " " }],
   ["oversized workdir", { ...shell, workdir: "a".repeat(1_025) }],
   ["NUL in the workdir", { ...shell, workdir: "/a\0b" }],
   ["line break in the workdir", { ...shell, workdir: "/a\nb" }],
-  ["timeout above two minutes", { ...shell, timeout: 120_001 }],
+  ["timeout beyond timer range", { ...shell, timeout: 2_147_483_647 }],
   ["zero timeout", { ...shell, timeout: 0 }],
   ["fractional timeout", { ...shell, timeout: 2.5 }],
   ["background execution", { ...shell, background: true }],

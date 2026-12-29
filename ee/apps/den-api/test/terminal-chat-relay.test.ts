@@ -224,6 +224,37 @@ test("job deadlines are fixed and neither polling nor cancellation renews the ho
   assert.throws(() => hostExchange(cancelled.state, { ...chatHost, renew: true }, nearExpiry + 1), { status: 410 })
 })
 
+test("a background job outlives the old deadline only while its source keeps polling", () => {
+  const extended = { ...host, chat: { ...chat, extended: true as const } }
+  const grant = hostExchange(null, extended, 0).state
+  let state = chatExchange(grant, sourceId, { ...run, timeoutMs: 2_147_483_647 }, 1).state
+  for (let now = 1_000; now <= 720_000; now += 1_000) {
+    const offered = hostExchange(state, extended, now)
+    assert.ok(offered.state)
+    assert.equal(offered.response.chatJob?.id, id)
+    state = offered.state
+    if (now % 30_000 === 0) state = chatExchange(state, sourceId, poll, now).state
+  }
+  for (let now = 721_000; now < 780_000; now += 1_000) {
+    const renewed = hostExchange(state, extended, now)
+    assert.ok(renewed.state)
+    state = renewed.state
+  }
+  assert.equal(hostExchange(state, extended, 780_000).response.chatJob, null)
+})
+
+test("extended grants continue beyond 256 requests and preserve cancellation history", () => {
+  const extended = { ...host, chat: { ...chat, extended: true as const } }
+  const grant = hostExchange(null, extended, 0).state
+  let state = chatExchange(grant, sourceId, cancel, 1).state
+  for (let index = 0; index < 300; index++) {
+    state = chatExchange(state, sourceId, { ...cancel, id: randomUUID() }, 2).state
+  }
+  assert.equal(chatExchange(state, sourceId, run, 3).response.state, "cancelled")
+  const next = chatExchange(state, sourceId, { ...run, id: randomUUID() }, 4)
+  assert.equal(next.response.state, "running")
+})
+
 test("bounded job history reserves room to cancel the current job", () => {
   let state = start()
   for (let index = 1; index < MAX_CHAT_JOBS; index++) {

@@ -14,15 +14,15 @@ const details = {
   auto: "composer.native_auto_detail", full: "composer.native_full_detail",
 } as const;
 const modes: NativeApproval[] = ["ask", "reads", "auto", "full"];
-const durations: NativeAccess["duration"][] = ["15m", "hour", "chat"];
-const labels = { "15m": "composer.native_quarter", hour: "composer.native_hour", chat: "composer.native_chat" } as const;
+const durations: NativeAccess["duration"][] = ["15m", "hour", "chat", "persistent"];
+const labels = { "15m": "composer.native_quarter", hour: "composer.native_hour", chat: "composer.native_chat", persistent: "composer.native_persistent" } as const;
 
 export function NativeCommandAccess({ computer, name, unavailable, locked, onClose, onAccess }: {
   computer: PickerComputer; name: string; unavailable: boolean; locked: boolean; onClose(): void;
   onAccess(id: string, access: NativeAccess): void;
 }) {
   const [mode, setMode] = useState<NativeApproval>(computer.accessMode ?? "ask");
-  const [duration, setDuration] = useState<NativeAccess["duration"]>("15m");
+  const [duration, setDuration] = useState<NativeAccess["duration"]>(computer.accessPersistent ? "persistent" : "15m");
   const cancel = useRef<HTMLButtonElement>(null);
   const elevated = computer.accessMode && computer.accessMode !== "ask";
   function apply(next: NativeApproval) {

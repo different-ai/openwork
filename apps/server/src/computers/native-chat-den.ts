@@ -182,7 +182,7 @@ export function createNativeChatDen(runnerCredential: () => RunnerCredential | n
       if (!runner) throw new Error(nativeShellUnavailable);
 
       const ids = { computerId: computer.data, grantId: grant.data, id: randomUUID() };
-      const deadline = AbortSignal.timeout(parsed.data.timeoutMs);
+      const deadline = parsed.data.timeoutMs === 2_147_483_647 ? new AbortController().signal : AbortSignal.timeout(parsed.data.timeoutMs);
       const runSignal = AbortSignal.any([signal, deadline]);
       let dispatched = false;
       let acknowledged = false;
@@ -222,7 +222,7 @@ export function createNativeChatDen(runnerCredential: () => RunnerCredential | n
         throw new Error(`${reason} ${outcome}`);
       }
       if (reply.state === "cancelled") throw new Error("The native chat command was cancelled or expired.");
-      return { output: reply.output, truncated: reply.truncated, exitCode: reply.exitCode };
+      return { output: reply.output, truncated: reply.truncated, exitCode: reply.exitCode, ...(reply.truncated && { logId: ids.id }) };
     },
   };
 }
