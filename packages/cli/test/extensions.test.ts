@@ -7,7 +7,7 @@ import { join } from "node:path"
 import test from "node:test"
 import ts from "typescript"
 import { buildCliTarGz } from "../scripts/pack-cli.ts"
-import { loadExtension } from "../src/extension-source.ts"
+import { extensionTypes, loadExtension } from "../src/extension-source.ts"
 import { BETA, DETAILS, ORG, harness, type Reply } from "./harness.ts"
 
 const metadata = {
@@ -44,6 +44,84 @@ function fixture() {
   writeFileSync(join(dir, "package.json"), '{"scripts":{"prepare":"exit 2"}}')
   return { dir, root, path: join(root, "release.json") }
 }
+
+test("workspace imports require a reviewed client and keep backend permissions separate", async t => {
+  const { dir, root } = fixture()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const client = "ui/client.tsx"
+  const write = (permissions: string[], extra: object = {}) =>
+    writeFileSync(join(dir, "openwork.json"), JSON.stringify({ ...metadata, client, permissions, ...extra }))
+  writeFileSync(join(dir, client), [
+    'import { useCollection, useWorkspace } from "openwork:workspace"',
+    'import { getNote } from "openwork:backend"',
+    'export const content = { useCollection, useWorkspace, getNote }',
+  ].join("\n"))
+  await assert.rejects(loadExtension(dir), /workspace.read/)
+  for (const permissions of [
+    ["workspace.write"], ["workspace.read", "workspace.guests"], ["workspace.read", "workspace.read"],
+    ["workspace.read", "workspace.unknown"],
+  ]) {
+    write(["storage.read", ...permissions])
+    await assert.rejects(loadExtension(dir))
+  }
+  write(["storage.read"], { workspacePermissions: ["workspace.read"] })
+  await assert.rejects(loadExtension(dir))
+  write(["storage.read", "workspace.read"], { client: undefined })
+  await assert.rejects(loadExtension(dir))
+  write(["storage.read", "workspace.read", "workspace.agent"])
+  const { release, digest } = await loadExtension(dir)
+  assert.deepEqual(release.workspacePermissions, ["workspace.read", "workspace.agent"])
+  assert.deepEqual(release.permissions, ["storage.read"])
+  assert.match(release.client?.code ?? "", /openwork:workspace/)
+  assert.doesNotMatch(release.client?.code ?? "", /node_modules|synthetic-server-secret/)
+  write(["storage.read", "workspace.read"])
+  assert.notEqual((await loadExtension(dir)).digest, digest)
+  const example = new URL("../../../examples/modules/meetings/openwork.d.ts", import.meta.url)
+  assert.equal(readFileSync(example, "utf8"), extensionTypes())
+  const cli = harness()
+  assert.equal(await cli.run("extensions", "review", dir), 0, cli.err.join("\n"))
+  assert.match(cli.out.join("\n"), /workspace.read/)
+  assert.equal(cli.calls.length + cli.started.length, 0)
+})
+
+test("only a separately reviewed guest program can run for an app invitation", async t => {
+  const { dir, root, path } = fixture()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const guest = "ui/guest.tsx"
+  const permissions = ["storage.read", "workspace.read", "workspace.share", "workspace.guests", "workspace.app"]
+  const write = (extra: object = {}) => writeFileSync(join(dir, "openwork.json"), JSON.stringify({
+    ...metadata, client: "ui/client.tsx", permissions, guest, ...extra,
+  }))
+  const page = (source: string) => writeFileSync(join(dir, guest), source)
+  for (const invalid of [{ guest: undefined }, { guest: "ui/client.tsx" }, { permissions: permissions.slice(0, -1) }]) {
+    write(invalid)
+    await assert.rejects(loadExtension(dir), /separate guest entry/)
+  }
+  write()
+  for (const source of [
+    'import { getNote } from "openwork:backend"; export default getNote',
+    'import { useAgent } from "openwork:workspace"; export default useAgent',
+    'import { Button } from "@openwork/ui/modules"; export default Button',
+    'export default () => import("../common")',
+    'export const Page = () => null',
+  ]) {
+    page(source)
+    await assert.rejects(loadExtension(dir), /Client compilation failed/)
+  }
+  const component = 'import type { GuestPageProps } from "openwork:workspace"; export default function Page({name}: GuestPageProps) { return <h1>Visitor screen {name}</h1> }'
+  page(component)
+  const { release, digest } = await loadExtension(dir)
+  const program = release.client?.guest
+  assert.ok(program && release.client)
+  assert.match(program.code, /Visitor screen/)
+  assert.doesNotMatch(program.code, /synthetic-server-secret|openwork:backend|__openworkCall|Microphone/)
+  assert.doesNotMatch(release.client.code, /Visitor screen/)
+  assert.equal((await loadExtension(dir)).digest, digest)
+  page(component.replace("Visitor screen", "Guest view"))
+  assert.notEqual((await loadExtension(dir)).digest, digest)
+  writeFileSync(path, JSON.stringify({ ...release, client: { ...release.client, guest: { ...program, code: program.code + " " } } }))
+  await assert.rejects(loadExtension(path), /integrity/)
+})
 
 test("offline build emits a stable one-file client using the host peers and validated RPC for this activation", async () => {
   const { dir, path } = fixture()

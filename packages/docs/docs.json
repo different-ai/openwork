@@ -178,6 +178,7 @@
           "extensions/backend",
           "extensions/build",
           "extensions/services",
+          "extensions/workspaces",
           "extensions/install",
           "extensions/model-behaviors",
           "extensions/persistent",

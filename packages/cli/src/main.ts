@@ -249,7 +249,7 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     ui: { usage: `preview ui --revision <revision> --edit <json> ${UI_SURFACE} [--dry-run]`, summary: "Propose one UI change for a person to review in the local app", run: async (context) => (await import("./commands/modules.ts")).previewUI(context) },
   },
   extensions: {
-    sdk: { usage: "extensions sdk --out <openwork.d.ts>", summary: "Generate standalone TypeScript definitions for model behavior extensions", run: async (context) => (await import("./commands/extensions.ts")).sdk(context) },
+    sdk: { usage: "extensions sdk --out <openwork.d.ts>", summary: "Generate TypeScript definitions for model behaviors and shared workspaces", run: async (context) => (await import("./commands/extensions.ts")).sdk(context) },
     build: { usage: "extensions build <dir> --out <release.json>", summary: "Build an alpha extension from local source without running it", run: async (context) => (await import("./commands/extensions.ts")).build(context) },
     client: { usage: "extensions client <source> --out <backend.d.ts>", summary: "Generate TypeScript declarations for openwork:backend", run: async (context) => (await import("./commands/extensions.ts")).client(context) },
     review: { usage: "extensions review <source> [--out <release.json>] [--org <id> --provider <id-or-openai>]", summary: "Review a local, HTTPS or commit-pinned Git release before approval", run: async (context) => (await import("./commands/extensions.ts")).review(context) },

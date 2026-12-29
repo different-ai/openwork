@@ -8,6 +8,7 @@
 | Add a page, persist data and offer chat one read tool | [Build a typed extension](../../../packages/docs/extensions/build.mdx) |
 | Use your hosted CLI login and granted models | [Account preview](DEV.md) |
 | Install trusted React and a remote service once for Desktop and Web | [Operator guide](../../../packages/docs/extensions/install.mdx) · [Daily brief example](../../../examples/modules/installed/README.md) |
+| Invite guests to one app, set item or team permissions, share notes and use an assistant | [Workspace hooks](../../../packages/docs/extensions/workspaces.mdx) · [Meetings example](../../../examples/modules/meetings/README.md) |
 | Bind a separate service or implement an operation endpoint | [Service protocol, restrictions and example calls](REMOTE.md) |
 | Publish an organization module using the declarative format | [Declarative manifest](#start-with-a-declarative-openworkjson) |
 
