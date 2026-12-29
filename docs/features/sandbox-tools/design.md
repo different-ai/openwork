@@ -94,7 +94,7 @@ Supported tool surfaces:
 | Desktop computer use, scripting, clipboard/files | Block via host `computer-agent-permissions.mjs` and server browser/computer bridges, not just tool hiding |
 | Built-in browser | Block: page JavaScript, uploads/downloads and loopback access run on the host, not under guest egress rules |
 | Local/stdio MCP | Disable before connection/spawn through the MCP transform |
-| Other MCP, including remote | Disable all transports initially. A remote tool can also command the host; no namespace is presumed safe |
+| Other MCP, including remote | Disable all transports initially. A remote tool can also command the host; no namespace is presumed safe. Exception, behind `sandboxConnectors`: remote connectors the person turned on, matched by name and address ([contract](../sandbox-connectors/README.md)) |
 | Host files/transfer/office helpers | Remove from required catalog and guard local path APIs, file attachments and fulfillment bridges |
 | Patch, worktree mutation, custom tools | Default-deny unless they are one of the six verified guest implementations |
 | Delegation | Not available initially; no child task may create a host-capable execution rail |
