@@ -470,6 +470,11 @@ export type OpenworkSandboxSettingsResponse = {
 };
 
 export type SandboxSettingsUpdate = { useSandbox?: boolean; forceSandbox?: boolean };
+export type OpenworkSandboxConnector = { name: string; url: string; allowed: boolean };
+export type OpenworkSandboxConnectorsResponse = {
+  access: "allowed" | "organization" | "off";
+  connectors: OpenworkSandboxConnector[];
+};
 export type SandboxStepId = "download" | "start" | "folders";
 export type SandboxFailureCode = "unsupported_platform" | "virtualization_unavailable" | "image_failed" | "start_failed"
   | "folders_failed" | "timed_out" | "unavailable";
@@ -1993,6 +1998,18 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
           body,
           timeoutMs: timeouts.config,
         },
+      ),
+    getSandboxConnectors: (workspaceId: string) =>
+      requestJson<OpenworkSandboxConnectorsResponse>(
+        baseUrl,
+        `/workspace/${encodeURIComponent(workspaceId)}/sandbox-connectors`,
+        { token, hostToken, timeoutMs: timeouts.config },
+      ),
+    setSandboxConnector: (workspaceId: string, body: OpenworkSandboxConnector) =>
+      requestJson<OpenworkSandboxConnectorsResponse>(
+        baseUrl,
+        `/workspace/${encodeURIComponent(workspaceId)}/sandbox-connectors`,
+        { token, hostToken, method: "PUT", body, timeoutMs: timeouts.config },
       ),
     getSandboxStatus: (workspaceId: string) =>
       requestJson<OpenworkSandboxStatusResponse>(

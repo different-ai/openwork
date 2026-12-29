@@ -106,3 +106,22 @@ export function useSandboxSupport(client: OpenworkServerClient | null) {
   });
   return { support, turnOn };
 }
+
+export function useSandboxConnectors({ client, workspaceId }: SandboxConnection, enabled: boolean) {
+  const queryKey = ["openwork-server", client?.baseUrl, workspaceId, "sandbox-connectors"];
+  const connectors = useQuery({
+    queryKey,
+    queryFn: async () => {
+      if (!client || !workspaceId) return null;
+      try {
+        return await client.getSandboxConnectors(workspaceId);
+      } catch (error) {
+        if (error instanceof OpenworkServerError && error.status === 404) return null;
+        throw error;
+      }
+    },
+    enabled: enabled && Boolean(client && workspaceId),
+    retry: false,
+  });
+  return { connectors, queryKey };
+}

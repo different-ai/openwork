@@ -52,6 +52,7 @@ export { default as providerAudience } from "@openwork/features/flags/provider-a
 export { default as remoteDesktopDeviceLogin } from "@openwork/features/flags/remote-desktop-device-login"
 export { default as remoteSessionLiveSync } from "@openwork/features/flags/remote-session-live-sync"
 export { default as runnerDurableEngine } from "@openwork/features/flags/runner-durable-engine"
+export { default as sandboxConnectors } from "@openwork/features/flags/sandbox-connectors"
 export { default as sandboxLink } from "@openwork/features/flags/sandbox-link"
 export { default as slackFileUploads } from "@openwork/features/flags/slack-file-uploads"
 export { default as slackRichMessages } from "@openwork/features/flags/slack-rich-messages"

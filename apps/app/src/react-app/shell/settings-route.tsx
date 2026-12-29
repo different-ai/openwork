@@ -1,9 +1,11 @@
 /** @jsxImportSource react */
 import { useChatEngineClient } from "@/react-app/domains/models/use-chat-engine-client";
 import { cloudMcpModelContext } from "@/react-app/domains/connections/cloud-mcp-model-context";
-import { orgDefaultModelForEngine } from "@/react-app/domains/models/org-default-model";
+import { newChatDefaultModel, orgDefaultModelForEngine } from "@/react-app/domains/models/org-default-model";
+import { modelTitle } from "@/react-app/domains/models/model-catalog";
 import { useSessionModelStore } from "@/react-app/domains/session/surface/session-model-store";
-import { useWorkspaceDefaultModel, workspaceModelScope } from "@/react-app/kernel/model-config";
+import { setWorkspaceDefaultModel, useWorkspaceDefaultModel, workspaceModelScope } from "@/react-app/kernel/model-config";
+import { workspaceDefaultModelPayload } from "@/react-app/kernel/workspace-default-model-sync";
 import { useWorkspaceModelProfile } from "@/react-app/kernel/use-workspace-model-default";
 import { useProviderListQuery } from "@/react-app/infra/provider-list-query";
 import { useAutoAccess } from "@/react-app/domains/cloud/auto-access-ui";
@@ -106,10 +108,11 @@ import { buildExtensionItems } from "@/react-app/domains/settings/extension-item
 import { isOpenWorkExtensionEnabled, OPENWORK_EXTENSION_STATE_CHANGED } from "@/react-app/domains/settings/extension-state";
 import { PreferencesView } from "@/react-app/domains/settings/pages/preferences-view";
 import { GeneralSettingsView } from "@/react-app/domains/settings/pages/general-view";
+import { ProjectSettingsView } from "@/react-app/domains/settings/pages/project-settings-view";
 import { AuthorizedFoldersPanel } from "@/react-app/domains/settings/panels/authorized-folders-panel";
 import { SandboxPanel } from "@/react-app/domains/settings/panels/sandbox-panel";
 import { EffectivePermissionsPanel } from "@/react-app/domains/settings/panels/effective-permissions-panel";
-import { SettingsStack } from "@/react-app/domains/settings/settings-section";
+import { SettingsNotice, SettingsStack } from "@/react-app/domains/settings/settings-section";
 import { SETTINGS_DISCOVERY_TIMEOUT_MS, settingsWorkspaceState, type WorkspaceRegistryState } from "@/react-app/domains/settings/state/workspace-discovery";
 import { SETTINGS_FIND_LABEL } from "@/react-app/domains/settings/find/settings-find";
 import { useSettingsFindStore } from "@/react-app/domains/settings/find/settings-find-store";
@@ -117,6 +120,7 @@ import { AdvancedView } from "@/react-app/domains/settings/pages/advanced-view";
 import { ClaudeImportView } from "@/react-app/domains/settings/pages/claude-import-view";
 import { AppearanceView } from "@/react-app/domains/settings/pages/appearance-view";
 import { useChatProjects } from "./use-chat-projects";
+import { useSettingsProject } from "./use-settings-project";
 import { newChatWorkspace } from "@/react-app/domains/session/sidebar/chat-projects";
 import { KeyboardShortcutsView } from "@/react-app/domains/settings/pages/keyboard-shortcuts-view";
 import { ComputerUseView } from "@/react-app/domains/settings/pages/computer-use-view";
@@ -222,6 +226,8 @@ import { useUiStateStore } from "./ui-state-store";
 import {
   automationsRoute,
   globalExtensionsRoute,
+  projectSettingsPath,
+  projectSettingsReturnRoute,
   settingsReturnRoute,
   workspaceExtensionsRoute,
   workspaceSessionRoute,
@@ -313,6 +319,7 @@ export function parseSettingsPath(pathname: string): {
   advancedSection?: string;
   extensionsSection?: ExtensionsSection;
   extensionDetailId?: string;
+  projectGroupId?: string;
 } {
   const trimmed = pathname
     .replace(/^\/workspace\/[^/]+\/settings\/?/, "")
@@ -338,6 +345,8 @@ export function parseSettingsPath(pathname: string): {
     case "debug":
     case "import":
       return { tab: head, redirectPath: null };
+    case "project":
+      return { tab: "project", redirectPath: null, projectGroupId: tail ? decodeURIComponent(tail) : undefined };
     case "advanced":
       return { tab: "advanced", redirectPath: null, advancedSection: tail };
     case "cloud-account":
@@ -427,6 +436,11 @@ function readNavigationSessionId(state: unknown): string | null {
   return typeof value === "string" ? value.trim() || null : null;
 }
 
+function readNavigationGroup(state: unknown, key: "groupId" | "draftGroup"): string | null | undefined {
+  const value: unknown = state && typeof state === "object" ? Reflect.get(state, key) : undefined;
+  return value === null || typeof value === "string" ? value : undefined;
+}
+
 export function settingsDeveloperModePaletteItem(
   developerMode: boolean,
   action: () => void,
@@ -452,6 +466,7 @@ function findSessionWorkspaceId(
 
 export function settingsPathForRoute(route: ReturnType<typeof parseSettingsPath>) {
   if (route.tab === "advanced" && route.advancedSection) return `advanced/${route.advancedSection}`;
+  if (route.tab === "project") return projectSettingsPath(route.projectGroupId);
   if (route.tab === "extensions" && route.extensionDetailId) {
     return `extensions/${encodeURIComponent(route.extensionDetailId)}`;
   }
@@ -501,7 +516,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const navigate = useNavigate();
   const toggleSidebar = useUiStateStore((state) => state.toggleSidebar);
   const location = useLocation();
-  const params = useParams<{ workspaceId?: string }>();
+  const params = useParams<{ workspaceId?: string; sessionId?: string }>();
   const routeWorkspaceId = props.workspaceId?.trim() || params.workspaceId?.trim() || "";
   const routeWorkspaceIdRef = useRef(routeWorkspaceId);
   routeWorkspaceIdRef.current = routeWorkspaceId;
@@ -1343,12 +1358,13 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     importedProviders: providerAuthSnapshot.importedCloudProviders,
   });
   const modelProfileId = useWorkspaceModelProfile();
-  const workspaceDefault = useWorkspaceDefaultModel(workspaceModelScope({
+  const workspaceDefaultScope = workspaceModelScope({
     profileId: modelProfileId,
     workspaceId: runtimeWorkspaceId ?? "",
     opencodeBaseUrl: chatEngine.baseUrl,
     localRuntime: isDesktopRuntime(),
-  }));
+  });
+  const workspaceDefault = useWorkspaceDefaultModel(workspaceDefaultScope);
   const connectSessionId = navigationWorkspaceId === selectedWorkspaceId ? navigationSessionId : null;
   const connectSessionModel = useSessionModelStore((state) =>
     connectSessionId ? state.bySessionId[connectSessionId]?.model ?? null : null);
@@ -1694,6 +1710,42 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   }, [markBootRouteReady, navigationSessionId, navigationWorkspaceId, routeWorkspaceId]);
 
   const projects = useChatProjects(workspaces, openworkClient, refreshRouteState);
+  const project = useSettingsProject({
+    projects,
+    workspace: selectedWorkspace,
+    workspacesListed: workspaceRegistry === "listed",
+    endpoint: selectedWorkspaceEndpoint,
+    groupId: route.tab === "project" ? route.projectGroupId ?? null : props.embedded ? undefined : readNavigationGroup(location.state, "groupId"),
+    sessionId: props.embedded ? params.sessionId : navigationSessionId,
+  });
+  const appWorkspace = project ? workspaces.find((workspace) => workspace.id === projects.homeId) ?? selectedWorkspace : selectedWorkspace;
+  const appWorkspaceEndpoint = useWorkspaceServerClient(appWorkspace, { baseUrl, token });
+  const appWorkspaceId = appWorkspaceEndpoint?.workspaceId ?? appWorkspace?.id ?? null;
+  const appScope = project ? t("project_settings.scope") : undefined;
+  const defaultModel = project && route.tab === "project"
+    ? newChatDefaultModel({ workspaceDefault, orgDefault: orgModel,
+      appDefault: { model: local.prefs.defaultModel, variant: local.prefs.modelVariant ?? null } })
+    : { model: local.prefs.defaultModel, variant: local.prefs.modelVariant ?? null };
+  const changeDefaultModel = (model: ModelRef, behavior?: string | null) => {
+    if (!project || route.tab !== "project") {
+      local.setPrefs((previous) => applyDefaultModelPreference(previous, model, behavior));
+      return;
+    }
+    const { modelVariant } = applyDefaultModelPreference({ defaultModel: defaultModel.model, modelVariant: defaultModel.variant }, model, behavior);
+    if (!setWorkspaceDefaultModel(workspaceDefaultScope, model, modelVariant)) {
+      toast.error(t("project_settings.default_model_failed"));
+      return;
+    }
+    if (selectedWorkspaceEndpoint?.client) {
+      void selectedWorkspaceEndpoint.client.setWorkspaceDefaultModel(selectedWorkspaceEndpoint.workspaceId, workspaceDefaultModelPayload(model, modelVariant))
+        .catch((error: unknown) => console.warn("[workspace-default-model] sync failed", error));
+    }
+  };
+  const openModelPicker = () => {
+    modelPicker.setQuery("");
+    modelPicker.setRecentProviderIds(new Set());
+    modelPicker.setOpen(true);
+  };
   const handleCreatePaletteSession = () => {
     const workspaceId = newChatWorkspace(projects, readActiveWorkspaceId() || selectedWorkspaceId);
     if (workspaceId) openNewSessionDraft({ workspaceId }, navigate);
@@ -1837,7 +1889,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     };
   }, [refreshRouteState, discoveryRetry]);
 
-  const compactionWorkspaceId = runtimeWorkspaceId?.trim() || selectedWorkspaceId;
+  const compactionWorkspaceId = appWorkspaceId?.trim() || selectedWorkspaceId;
   useEffect(() => {
     setAutoCompactContextEditable(false);
     if (!openworkClient || !compactionWorkspaceId) return;
@@ -2213,7 +2265,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const routeOpenworkStatus = openworkClient ? "connected" : "disconnected";
   const permissionsWorkspaceState = settingsWorkspaceState({
     registry: workspaceRegistry,
-    workspaceFound: Boolean(selectedWorkspace),
+    workspaceFound: Boolean(appWorkspace),
     deadlineReached: discoveryDeadlineReached,
   });
   const retryPermissionsDiscovery = () => {
@@ -2372,6 +2424,10 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     return <Navigate to={target} replace state={location.state} />;
   }
 
+  if (!props.embedded && route.tab === "project" && !loading && !project) {
+    return <Navigate to={selectedWorkspaceId ? workspaceSettingsRoute(selectedWorkspaceId) : "/settings/general"} replace state={location.state} />;
+  }
+
   if (!props.embedded && settingsTabBlocked) {
     const target = route.tab === "extensions"
       ? selectedWorkspaceId
@@ -2387,28 +2443,68 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     navigateSettingsPath("cloud-account");
   };
 
+  const openChatSettings = projects.homeId && (!props.embedded || selectedWorkspaceId === projects.homeId) ? () => {
+    if (props.embedded || !projects.homeId) navigateSettingsPath("project");
+    else navigate(workspaceSettingsRoute(projects.homeId, "project"), { state: { workspaceId: navigationWorkspaceId ?? selectedWorkspaceId, sessionId: navigationSessionId, groupId: null } });
+  } : undefined;
+
   const settingsView = (() => {
     switch (route.tab) {
       case "general":
         return (
           <GeneralSettingsView
             onNavigateTab={(tab) => navigateSettingsPath(tab)}
+            projects={project !== null}
+            onOpenChatSettings={openChatSettings}
             developerMode={developerMode}
             onSendFeedback={() => platform.openLink(buildFeedbackUrl({ entrypoint: "settings" }))}
             onReportIssue={() => platform.openLink("https://github.com/different-ai/openwork/issues/new?template=bug.yml")}
           />
         );
+      case "project": {
+        if (!project || project.status === "loading") return null;
+        if (project.status === "missing") return <SettingsNotice>{t("project_settings.missing")}</SettingsNotice>;
+        const option = modelPicker.actionOptions.find((item) =>
+          item.providerID === defaultModel.model?.providerID && item.modelID === defaultModel.model.modelID);
+        const providerModel = providers.find((item) => item.id === defaultModel.model?.providerID)?.models?.[defaultModel.model?.modelID ?? ""];
+        const modelName = option ? modelTitle(option) : defaultModel.model
+          ? modelTitle({ ...defaultModel.model, title: providerModel?.name ?? resolveModelDisplayName(defaultModel.model.modelID) })
+          : t("session.default_model");
+        const behavior = option?.behaviorOptions?.find((item) => item.value === defaultModel.variant)?.label;
+        return (
+          <ProjectSettingsView
+            key={`${selectedWorkspaceId}:${project.groupId ?? ""}`}
+            name={project.name}
+            folder={project.sharing ? undefined : selectedWorkspaceRoot}
+            sharing={project.sharing}
+            client={selectedWorkspaceEndpoint?.client ?? null}
+            workspaceId={runtimeWorkspaceId}
+            modelLabel={defaultModel.variant && behavior ? `${modelName} · ${behavior}` : modelName}
+            onRename={project.sharing === "chats" ? undefined : async (name) => {
+              if (project.groupId) return project.renameGroup(name);
+              if (!openworkClient) throw new Error(t("context_panel.server_disconnected"));
+              await openworkClient.updateWorkspaceDisplayName(selectedWorkspaceId, name);
+              await refreshRouteState();
+            }}
+            onReveal={platform.capabilities.revealInFileManager ? () => void handleRevealWorkspace(selectedWorkspaceId) : undefined}
+            onChangeModel={openModelPicker}
+            onOpenSkills={() => navigateSettingsPath("extensions/skills")}
+            onOpenConnections={() => navigateSettingsPath("extensions/mcps")}
+          />
+        );
+      }
       case "permissions":
         return (
           <SettingsStack>
             <PermissionsRouteStart />
             <AuthorizedFoldersPanel
+              scope={appScope}
               workspaceState={permissionsWorkspaceState}
               onRetryDiscovery={retryPermissionsDiscovery}
-              openworkServerClient={selectedWorkspaceEndpoint?.client ?? openworkClient}
+              openworkServerClient={appWorkspaceEndpoint?.client ?? openworkClient}
               openworkServerCapabilities={routeOpenworkCapabilities}
-              runtimeWorkspaceId={runtimeWorkspaceId}
-              selectedWorkspaceRoot={selectedWorkspaceRoot}
+              runtimeWorkspaceId={appWorkspaceId}
+              selectedWorkspaceRoot={appWorkspace?.path?.trim() || ""}
               onConfigUpdated={() => {
                 setConfigActionStatus(t("settings.config_updated"));
                 setPermissionsRefreshToken((token) => token + 1);
@@ -2417,11 +2513,12 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
               }}
             />
             <SandboxPanel
+              scope={appScope}
               workspaceState={permissionsWorkspaceState}
-              client={selectedWorkspaceEndpoint?.client ?? openworkClient}
+              client={appWorkspaceEndpoint?.client ?? openworkClient}
               computerClient={openworkClient}
               cloudChats={cloudChats}
-              workspaceId={runtimeWorkspaceId}
+              workspaceId={appWorkspaceId}
               onUpdated={() => {
                 setPermissionsRefreshToken((token) => token + 1);
                 void connectionsStore.refreshMcpServers();
@@ -2576,6 +2673,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       case "preferences":
         return (
           <PreferencesView
+            scope={appScope}
             busy={busy}
             linkOpenDestination={local.prefs.linkOpenDestination}
             onLinkOpenDestinationChange={(linkOpenDestination) => {
@@ -2813,6 +2911,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
               openworkServerStatus={routeOpenworkStatus}
               openworkServerCapabilities={routeOpenworkCapabilities}
               runtimeWorkspaceId={runtimeWorkspaceId}
+              projectName={project?.name}
               refreshToken={permissionsRefreshToken}
             />
           </SettingsStack>
@@ -2922,7 +3021,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       ) : (
         <SettingsShell
           activeTab={route.tab}
-          onSelectTab={(tab) => navigateSettingsPath(tab)}
+          projectName={project?.name}
+          onSelectTab={(tab) => navigateSettingsPath(tab === "project" ? projectSettingsPath(project?.groupId) : tab)}
           developerMode={developerMode}
           selectedWorkspaceId={selectedWorkspaceId}
           selectedWorkspaceName={selectedWorkspaceName}
@@ -2931,11 +3031,9 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
           onSelectWorkspace={handleSelectSettingsWorkspace}
           headerStatus={route.tab === "permissions" && permissionsWorkspaceState !== "connected" && permissionsWorkspaceState !== "disconnected" ? undefined : routeOpenworkStatus}
           busyHint={loading && route.tab !== "permissions" ? t("session.loading_detail") : busyLabel}
-          onClose={props.onClose ?? (() => navigate(settingsReturnRoute(
-            selectedWorkspaceId,
-            navigationWorkspaceId,
-            navigationSessionId,
-          )))}
+          onClose={props.onClose ?? (() => navigate(project
+            ? projectSettingsReturnRoute(selectedWorkspaceId, navigationWorkspaceId, navigationSessionId, readNavigationGroup(location.state, "draftGroup"))
+            : settingsReturnRoute(selectedWorkspaceId, navigationWorkspaceId, navigationSessionId)))}
           compact={props.embedded}
           paneHistory={props.embedded ? {
             canGoBack: pane.index > 0,
@@ -2980,15 +3078,11 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             : globalExtensionsRoute(section);
           navigate(target);
         }}
-        onOpenModelPicker={() => {
-          modelPicker.setQuery("");
-          modelPicker.setRecentProviderIds(new Set());
-          window.requestAnimationFrame(() => modelPicker.setOpen(true));
-        }}
+        onOpenModelPicker={() => window.requestAnimationFrame(openModelPicker)}
         modelOptions={modelPicker.actionOptions}
-        selectedModel={local.prefs.defaultModel ?? undefined}
-        selectedModelBehavior={local.prefs.modelVariant ?? null}
-        onSelectModel={(next, behavior) => local.setPrefs((prev) => applyDefaultModelPreference(prev, next, behavior))}
+        selectedModel={defaultModel.model ?? undefined}
+        selectedModelBehavior={defaultModel.variant}
+        onSelectModel={changeDefaultModel}
         sessions={paletteSessionOptions}
         extraItems={[
           ...(checkDesktopRestriction({ restriction: "allowControlSettings" }) ? [] : [developerModePaletteItem]),
@@ -3108,15 +3202,14 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         query={modelPicker.query}
         setQuery={modelPicker.setQuery}
         target="default"
-        currentBehaviorValue={local.prefs.modelVariant ?? null}
-        current={
-          local.prefs.defaultModel ?? { providerID: "", modelID: "" }
-        }
+        currentBehaviorValue={defaultModel.variant}
+        current={defaultModel.model ?? { providerID: "", modelID: "" }}
         onSelect={(next: ModelRef) => {
-          local.setPrefs((prev) => applyDefaultModelPreference(prev, next));
+          changeDefaultModel(next);
           modelPicker.setOpen(false);
         }}
-        onBehaviorChange={(_model, value) => local.setPrefs((previous) => ({ ...previous, modelVariant: value }))}
+        onBehaviorChange={project && route.tab === "project" ? changeDefaultModel
+          : (_model, value) => local.setPrefs((previous) => ({ ...previous, modelVariant: value }))}
         catalogState={modelPicker.catalogState}
         onRefreshOrganizationModels={async () => { await providerAuthStore.refreshCloudOrgProviders({ force: true }); }}
         onOpenSettings={() => {
