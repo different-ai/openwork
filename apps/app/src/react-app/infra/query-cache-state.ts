@@ -1,14 +1,26 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 
-import type { QueryClient } from "@tanstack/react-query";
+import { hashKey, type QueryClient } from "@tanstack/react-query";
 
 import { getReactQueryClient } from "./query-client";
 
+function subscribeToQueries(queryClient: QueryClient, hashes: ReadonlySet<string>, callback: () => void) {
+  if (hashes.size === 0) return () => {};
+  return queryClient.getQueryCache().subscribe((event) => {
+    if (hashes.has(event.query.queryHash)) callback();
+  });
+}
+
 export function useQueryCacheState<T>(queryKey: readonly unknown[] | null, fallback: T): T {
   const queryClient = getReactQueryClient();
+  const hash = queryKey ? hashKey(queryKey) : null;
+  const subscribe = useCallback(
+    (callback: () => void) => subscribeToQueries(queryClient, new Set(hash === null ? [] : [hash]), callback),
+    [hash, queryClient],
+  );
   return useSyncExternalStore(
-    (callback) => (queryKey ? queryClient.getQueryCache().subscribe(callback) : () => {}),
-    () => (queryKey ? queryClient.getQueryData<T>(queryKey) ?? fallback : fallback),
+    subscribe,
+    () => (hash === null ? fallback : queryClient.getQueryCache().get<T>(hash)?.state.data ?? fallback),
     () => fallback,
   );
 }
@@ -18,29 +30,25 @@ export function useQueryCacheArrayState<T>(
   fallback: T[],
 ): T[] {
   const queryClient = getReactQueryClient();
-  const getSnapshot = useMemo(() => {
-    let previousEntries: T[][] = [];
+  const { getSnapshot, subscribe } = useMemo(() => {
+    const cache = queryClient.getQueryCache();
+    const hashes = new Set(queryKeys.map(hashKey));
     let previousValue = fallback;
 
-    return () => {
-      const entries = queryKeys.map((queryKey) => queryClient.getQueryData<T[]>(queryKey) ?? fallback);
-      if (
-        entries.length === previousEntries.length &&
-        entries.every((entry, index) => entry === previousEntries[index])
-      ) {
+    return {
+      subscribe: (callback: () => void) => subscribeToQueries(queryClient, hashes, callback),
+      getSnapshot: () => {
+        const value: T[] = [];
+        for (const hash of hashes) value.push(...cache.get<T[]>(hash)?.state.data ?? []);
+        if (value.length !== previousValue.length || value.some((item, index) => item !== previousValue[index])) {
+          previousValue = value;
+        }
         return previousValue;
-      }
-      previousEntries = entries;
-      previousValue = entries.flat();
-      return previousValue;
+      },
     };
   }, [fallback, queryClient, queryKeys]);
 
-  return useSyncExternalStore(
-    (callback) => queryClient.getQueryCache().subscribe(callback),
-    getSnapshot,
-    () => fallback,
-  );
+  return useSyncExternalStore(subscribe, getSnapshot, () => fallback);
 }
 
 export function useQueryCacheSelection<T extends string | number | boolean | null>(

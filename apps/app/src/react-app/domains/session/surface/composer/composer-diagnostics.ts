@@ -26,11 +26,19 @@ export function composerDiagnosticBlockers(input: ComposerDiagnosticInput): Send
   return reasons;
 }
 
-export function firstSubmitBlock(reasons: readonly SendDiagnosticReason[] | undefined): FirstSubmitBlock {
-  if (reasons?.includes("send_model_unavailable") || reasons?.includes("send_model_transition")) return "model";
-  if (reasons?.includes("send_archive_held")) return "policy";
-  if (reasons?.includes("send_admission_unknown")) return "network";
-  return "runtime";
+type FirstSubmitBlockDetail = "archive_held" | "model_unavailable" | "model_transition" | "admission_unknown" | "runtime" | "unknown";
+
+type FirstSubmitBlockDiagnostic = [reason: FirstSubmitBlock, detail: FirstSubmitBlockDetail];
+
+export function firstSubmitBlock(reasons: readonly SendDiagnosticReason[] | undefined): FirstSubmitBlockDiagnostic {
+  if (reasons?.includes("send_model_unavailable")) return ["model", "model_unavailable"];
+  if (reasons?.includes("send_model_transition")) return ["model", "model_transition"];
+  if (reasons?.includes("send_archive_held")) return ["policy", "archive_held"];
+  if (reasons?.includes("send_admission_unknown")) return ["network", "admission_unknown"];
+  if (reasons?.some((reason) => reason !== "send_archive_unknown" && reason !== "send_parent_disabled")) {
+    return ["runtime", "runtime"];
+  }
+  return ["runtime", "unknown"];
 }
 
 export function sessionComposerDiagnosticReasons(input: {

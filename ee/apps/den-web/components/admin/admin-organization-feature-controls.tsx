@@ -70,8 +70,12 @@ function describeSource(state: AdminFeatureState): string {
   }
 }
 
-function visibleKeys(features: AdminOrganizationFeatures): FeatureKey[] {
-  return FEATURE_KEYS.filter((key) => features[key].source !== "unavailable");
+function isFinishedRollout(state: AdminFeatureState): boolean {
+  return state.source === "everyone" && !state.overrideApplies;
+}
+
+export function visibleKeys(features: AdminOrganizationFeatures): FeatureKey[] {
+  return FEATURE_KEYS.filter((key) => features[key].source !== "unavailable" && !isFinishedRollout(features[key]));
 }
 
 export type FeatureSettingsGrouping = "recent" | "category" | "author";

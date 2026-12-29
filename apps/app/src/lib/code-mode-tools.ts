@@ -79,7 +79,19 @@ function capturedDetails(part: DynamicToolUIPart, codeMode: Record<string, unkno
   });
 }
 
+type ExpandedCalls = { sources: readonly unknown[]; calls: DynamicToolUIPart[] | null };
+const expandedCalls = new WeakMap<DynamicToolUIPart, ExpandedCalls>();
+
 export function codeModeToolCalls(part: DynamicToolUIPart): DynamicToolUIPart[] | null {
+  const sources = [part.callProviderMetadata?.openwork?.codeMode, part.toolCallId, part.state, part.output, part.errorText];
+  const known = expandedCalls.get(part);
+  if (known?.sources.every((source, index) => source === sources[index])) return known.calls;
+  const calls = expandCodeModeCalls(part);
+  expandedCalls.set(part, { sources, calls });
+  return calls;
+}
+
+function expandCodeModeCalls(part: DynamicToolUIPart): DynamicToolUIPart[] | null {
   const codeMode = part.callProviderMetadata?.openwork?.codeMode;
   if (!isRecord(codeMode) || !Array.isArray(codeMode.calls)) return null;
   const calls = codeMode.calls;

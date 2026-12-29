@@ -65,7 +65,8 @@ import { WorkbenchPanelGroup, PRIMARY_PANEL_ID, sideChatPanelId } from "./workbe
 import ProviderAuthModal, { type ProviderAuthModalProps } from "../../connections/provider-auth/provider-auth-modal";
 import { RenameSessionModal } from "../modals/rename-session-modal";
 import { AppSidebar } from "../sidebar/app-sidebar";
-import { projectForChat, projectGroup, projectHistory, projectLabel, type ChatProjects } from "../sidebar/chat-projects";
+import type { ChatHistoryStatus } from "../sidebar/session-feed";
+import { projectArchive, projectForChat, projectGroup, projectHistory, projectLabel, type ChatProjects } from "../sidebar/chat-projects";
 import { WorkbenchPaneHeader } from "./workbench-pane-header";
 import { SessionHeaderOrigin } from "./session-header-origin";
 import { ComputerHeaderProvider, SessionHeaderComputerSlot } from "../surface/composer/session-computer-header";
@@ -77,6 +78,7 @@ import type { MenuAction } from "@/components/ui/action-menu-model";
 import { COMPACT_MENU_CONTENT_CLASS } from "../sidebar/compact-menu-style";
 import { buildSessionMenuActions, captureSessionActionTarget, chatGroupMenu, newAssignmentLabel, type SessionActionTarget } from "../sidebar/session-menu-actions";
 import type { SessionArchiveToggle } from "../sidebar/use-session-archive";
+import { useLatestHandlers } from "@/react-app/infra/latest-functions";
 import { SessionSurface, type SessionSurfaceProps } from "../surface/session-surface";
 import { useSessionFindStore } from "../surface/find-store";
 import {
@@ -193,6 +195,8 @@ export type SessionPageSidebarProps = {
   connectingWorkspaceId: string | null;
   workspaceConnectionStateById: Record<string, WorkspaceConnectionState>;
   newTaskDisabled: boolean;
+  chatHistoryStatus?: ChatHistoryStatus;
+  onRetryChatHistory?: () => void;
   sidebarHydratedFromCache: boolean;
   startupPhase: BootPhase;
   onSelectWorkspace: (workspaceId: string) => Promise<boolean> | boolean | void;
@@ -208,6 +212,7 @@ export type SessionPageSidebarProps = {
   ) => Promise<void>;
   onOpenRenameWorkspace: (workspaceId: string) => void;
   onRevealWorkspace: (workspaceId: string) => void;
+  onOpenProjectSettings?: (workspaceId: string, groupId?: string) => void;
   onRetryWorkspace: (workspaceId: string) => Promise<unknown> | void;
   onForgetWorkspace: (workspaceId: string) => void;
   onOpenCreateWorkspace: () => void;
@@ -442,7 +447,9 @@ function controlStringArg(args: unknown, key: string) {
   return typeof value === "string" ? value.trim() : "";
 }
 
-export function SessionPage(props: SessionPageProps) {
+export function SessionPage(pageProps: SessionPageProps) {
+  const sidebar = useLatestHandlers(pageProps.sidebar);
+  const props = { ...pageProps, sidebar };
   const extensions = useSessionExtensions();
   const hiddenSidebarSessionIds = extensions.hiddenSidebarSessionIds;
   const desktopRuns = props.sidebar.desktopRuns;
@@ -488,9 +495,11 @@ export function SessionPage(props: SessionPageProps) {
       name: workspaceName,
       folder: isChatHome ? undefined : projectWorkspace.workspace.path,
       chats: projectHistory(projectWorkspace.sessions, parents, projectState, groupId),
+      archived: projectArchive(projectWorkspace.sessions, projectState, groupId),
       open: (id: string) => props.sidebar.onOpenSession(props.selectedWorkspaceId, id),
+      openSettings: props.sidebar.onOpenProjectSettings && (() => props.sidebar.onOpenProjectSettings?.(props.selectedWorkspaceId, groupId)),
     };
-  }, [inProject, props.selectedSessionId, props.selectedWorkspaceId, props.sidebar.onOpenSession, projectWorkspace, isChatHome, groupId, projectState, parents, workspaceName]);
+  }, [inProject, props.selectedSessionId, props.selectedWorkspaceId, props.sidebar.onOpenSession, props.sidebar.onOpenProjectSettings, projectWorkspace, isChatHome, groupId, projectState, parents, workspaceName]);
   const workbenchInput = useMemo(() => {
     const workspaceGroup = props.sidebar.workspaceSessionGroups.find(
       (group) => group.workspace.id === props.selectedWorkspaceId,
@@ -1114,9 +1123,8 @@ export function SessionPage(props: SessionPageProps) {
       props.surface,
   );
   const canRenderSplitSurface = Boolean(canRenderReactSurface && splitSession);
-  const unifiedFileActionsEnabled = useDesktopFeature("unifiedFileActions");
   const runPages = useCloudChatAccess(useRemoteHelperScope()).enabled;
-  const fileActionController = useMemo(() => unifiedFileActionsEnabled ? createFileActionController({
+  const fileActionController = useMemo(() => createFileActionController({
     officeVisualReview,
     runtimeKey: fileActionRuntimeKey(props.openworkServerClient, props.selectedWorkspaceRoot),
     desktop: isElectronRuntime(),
@@ -1127,7 +1135,7 @@ export function SessionPage(props: SessionPageProps) {
     sandboxBackend: props.selectedWorkspaceDisplay.sandboxBackend,
     sessionId: panelSessionId ?? undefined,
     onPreview: (target, sourceSessionId) => openTarget(target, { intent: "preview" }, sourceSessionId),
-  }) : undefined, [unifiedFileActionsEnabled, officeVisualReview, props.openworkServerClient, props.runtimeWorkspaceId, props.selectedWorkspaceRoot, props.selectedWorkspaceDisplay.sandboxBackend, panelSessionId, openTarget]);
+  }), [officeVisualReview, props.openworkServerClient, props.runtimeWorkspaceId, props.selectedWorkspaceRoot, props.selectedWorkspaceDisplay.sandboxBackend, panelSessionId, openTarget]);
   const paneRuntimeFor = (pane: WorkbenchSessionTab): SessionPagePaneRuntime => {
     const paneWorkspaceTitle = pane.workspaceTitle ?? workspaceTitleForId(props.sidebar.workspaceSessionGroups, pane.workspaceId);
     if (pane.workspaceId !== props.selectedWorkspaceId) {
@@ -1151,7 +1159,7 @@ export function SessionPage(props: SessionPageProps) {
         workspaceTitle: paneWorkspaceTitle,
         workspaceRoot: props.selectedWorkspaceRoot,
         workspaceType: props.selectedWorkspaceDisplay.workspaceType,
-        sandboxBackend: unifiedFileActionsEnabled ? props.selectedWorkspaceDisplay.sandboxBackend : undefined,
+        sandboxBackend: props.selectedWorkspaceDisplay.sandboxBackend,
         runtimeWorkspaceId: props.runtimeWorkspaceId,
         opencodeBaseUrl: reactSessionBaseUrl,
         openworkToken: reactSessionToken,
@@ -1659,11 +1667,8 @@ export function SessionPage(props: SessionPageProps) {
       client={props.openworkServerClient}
       workspaceId={props.runtimeWorkspaceId}
       workspaceRoot={props.selectedWorkspaceRoot}
-      onOpenTarget={openTarget}
-      isLocalWorkspace={sessionRunsLocally}
       runPages={runPages}
       fileService={fileService}
-      unifiedFileActionsEnabled={unifiedFileActionsEnabled}
       fileActionController={fileActionController}
       onClose={closeRightPane}
       compactChrome={compactChrome}
@@ -1935,6 +1940,22 @@ export function SessionPage(props: SessionPageProps) {
             </div>}
           </header>;
 
+  const sidebarStatus = useLatestHandlers({
+    clientConnected: props.clientConnected,
+    openworkServerStatus: props.openworkServerStatus,
+    developerMode: props.developerMode,
+    showConnectionStatus: Boolean(props.selectedWorkspaceId),
+    providerConnectedIds: props.providerConnectedIds,
+    mcpConnectedCount: props.mcpConnectedCount,
+    showSettingsButton: props.statusBar?.showSettingsButton,
+    reloadBusy: props.statusBar?.reloadBusy,
+    reloadError: props.statusBar?.reloadError,
+    openWorkConnectState: props.statusBar?.openWorkConnectState,
+    onOpenDiagnostics: props.statusBar?.onOpenDiagnostics,
+    onSendFeedback: props.onSendFeedback,
+    directSignIn: nativeSignIn,
+  });
+
   return (
     <ComputerHeaderProvider slot="primary" connection={props.clientConnected ? "connected" : "disconnected"}>
     <SessionReferenceProvider
@@ -1974,6 +1995,8 @@ export function SessionPage(props: SessionPageProps) {
           onReturnSideChatToParent={props.onReturnSideChatToParent}
           onCloseSidePane={parentSideChatsEnabled ? closeSplitPane : undefined}
           workspaceSessionGroups={sidebarSessionGroups}
+          chatHistoryStatus={props.sidebar.chatHistoryStatus}
+          onRetryChatHistory={props.sidebar.onRetryChatHistory}
           selectedWorkspaceId={props.sidebar.selectedWorkspaceId}
           developerMode={props.sidebar.developerMode}
           selectedSessionId={props.sidebar.selectedSessionId}
@@ -2004,6 +2027,7 @@ export function SessionPage(props: SessionPageProps) {
           onOpenCreateGroupModal={openCreateGroupModal}
           onOpenRenameWorkspace={props.sidebar.onOpenRenameWorkspace}
           onRevealWorkspace={props.sidebar.onRevealWorkspace}
+          onOpenProjectSettings={props.sidebar.onOpenProjectSettings}
           onForgetWorkspace={props.sidebar.onForgetWorkspace}
           onOpenCreateWorkspace={props.sidebar.onOpenCreateWorkspace}
           onOpenSessionSearch={props.sidebar.onOpenSessionSearch}
@@ -2028,21 +2052,7 @@ export function SessionPage(props: SessionPageProps) {
             />
           ) : undefined}
           extensionsActive={props.extensionsActive}
-          status={{
-            clientConnected: props.clientConnected,
-            openworkServerStatus: props.openworkServerStatus,
-            developerMode: props.developerMode,
-            showConnectionStatus: Boolean(props.selectedWorkspaceId),
-            providerConnectedIds: props.providerConnectedIds,
-            mcpConnectedCount: props.mcpConnectedCount,
-            showSettingsButton: props.statusBar?.showSettingsButton,
-            reloadBusy: props.statusBar?.reloadBusy,
-            reloadError: props.statusBar?.reloadError,
-            openWorkConnectState: props.statusBar?.openWorkConnectState,
-            onOpenDiagnostics: props.statusBar?.onOpenDiagnostics,
-            onSendFeedback: props.onSendFeedback,
-            directSignIn: nativeSignIn,
-          }}
+          status={sidebarStatus}
         />
         <SidebarInset
           className="min-h-0 min-w-0 overflow-hidden bg-sidebar mac:bg-transparent"
@@ -2113,7 +2123,7 @@ export function SessionPage(props: SessionPageProps) {
               <SessionFloatingLayer />
               {props.primarySlot && !props.retainedArtifactSlot?.active ? (
                 <div className="h-full overflow-y-auto" data-workspace-primary-slot>
-                  <OpenTargetProvider sessionId={props.selectedSessionId ?? undefined} onOpenTarget={openTargetFromPrimarySlot} unifiedFileActionsEnabled={unifiedFileActionsEnabled}>
+                  <OpenTargetProvider sessionId={props.selectedSessionId ?? undefined} onOpenTarget={openTargetFromPrimarySlot}>
                     {props.primarySlot}
                   </OpenTargetProvider>
                 </div>
@@ -2276,7 +2286,8 @@ export function SessionPage(props: SessionPageProps) {
                         onLibraryStart={props.onLibraryStart}
                         connectedAppSuggestions={props.connectedAppSuggestions}
                         key={props.newTaskComposer?.draftOwnerKey}
-                        project={projectPage}
+                        project={projectPage && { ...projectPage, restore: props.onArchiveSession && !props.archiveDisabledReason
+                          ? (id) => { void props.onArchiveSession?.(id, false, props.selectedWorkspaceId); } : undefined }}
                         providerCount={providerCount}
                         onRunTask={(prompt, attachments, handoff) =>
                           props.sidebar.onCreateTaskWithPrompt?.(props.selectedWorkspaceId, prompt, attachments, handoff)

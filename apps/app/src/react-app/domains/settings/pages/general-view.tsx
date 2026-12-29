@@ -7,6 +7,7 @@ import {
   FolderLock,
   Keyboard,
   LifeBuoy,
+  MessagesSquare,
   MessageCircle,
   Paintbrush,
   RefreshCcw,
@@ -21,15 +22,16 @@ import { Button } from "@/components/ui/button";
 
 export type GeneralSettingsViewProps = {
   onNavigateTab: (tab: SettingsTab) => void;
+  projects?: boolean;
+  onOpenChatSettings?: () => void;
   developerMode: boolean;
   onSendFeedback: () => void;
   onReportIssue: () => void;
 };
 
-type SettingsCardDefinition = { tab: SettingsTab; icon: typeof Sparkles } & (
-  | { title: string; desc: string }
-  | { titleKey: string; descKey: string }
-);
+type SettingsCardDefinition = { tab: SettingsTab; icon: typeof Sparkles }
+  & ({ title: string } | { titleKey: string })
+  & ({ desc: string } | { descKey: string });
 
 const workspaceCards: SettingsCardDefinition[] = [
   { tab: "preferences", icon: Cog, get title() { return t("settings.preferences"); }, get desc() { return t("settings.default_model_reasoning_and_compaction"); } },
@@ -45,6 +47,9 @@ const globalCards: SettingsCardDefinition[] = [
   { tab: "environment", icon: Terminal, get title() { return t("settings.provider_source_env"); }, get desc() { return t("settings.environment_variables_and_paths"); } },
   { tab: "updates", icon: RefreshCcw, get title() { return t("settings.tab_updates"); }, get desc() { return t("settings.app_version_and_update_channel"); } },
 ];
+
+const projectAppCards = [...workspaceCards, ...globalCards].map((card): SettingsCardDefinition =>
+  card.tab === "preferences" ? { tab: card.tab, icon: card.icon, titleKey: "settings.preferences", descKey: "project_settings.preferences_desc" } : card);
 
 function cardTitle(card: SettingsCardDefinition) {
   return "titleKey" in card ? t(card.titleKey) : card.title;
@@ -81,7 +86,16 @@ function SettingsCard(props: {
 export function GeneralSettingsView(props: GeneralSettingsViewProps) {
   return (
     <div className="w-full max-w-3xl space-y-8">
-      <div className="space-y-3">
+      {props.projects ? props.onOpenChatSettings ? (
+        <div className="grid grid-cols-2 gap-2">
+          <SettingsCard
+            icon={MessagesSquare}
+            title="OpenWork Chat"
+            desc={t("project_settings.chats_desc")}
+            onClick={props.onOpenChatSettings}
+          />
+        </div>
+      ) : null : <div className="space-y-3">
         <div className="text-[11px] font-semibold uppercase tracking-[0.15em] text-dls-secondary">
           {t("session.workspace_fallback")}
         </div>
@@ -96,14 +110,14 @@ export function GeneralSettingsView(props: GeneralSettingsViewProps) {
             />
           ))}
         </div>
-      </div>
+      </div>}
 
       <div className="space-y-3">
         <div className="text-[11px] font-semibold uppercase tracking-[0.15em] text-dls-secondary">
-          {t("plugins.scope_global")}
+          {props.projects ? t("project_settings.app") : t("plugins.scope_global")}
         </div>
         <div className="grid grid-cols-2 gap-2">
-          {globalCards.map((card) => (
+          {(props.projects ? projectAppCards : globalCards).map((card) => (
             <SettingsCard
               key={card.tab}
               icon={card.icon}

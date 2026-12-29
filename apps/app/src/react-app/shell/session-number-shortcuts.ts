@@ -79,8 +79,14 @@ export function resolveSessionNumberShortcutOs(
 export function assignSessionNumberShortcuts(
   candidates: readonly SessionNumberShortcutCandidate[],
 ): SessionNumberShortcutTarget[] {
+  const seen = new Set<string>();
   return candidates
-    .filter((candidate) => candidate.visible && candidate.actionable)
+    .filter((candidate) => {
+      const key = sessionNumberShortcutTargetKey(candidate.workspaceId, candidate.sessionId);
+      if (!candidate.visible || !candidate.actionable || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
     .slice(0, SESSION_NUMBER_SHORTCUT_LIMIT)
     .map((candidate, index) => ({
       workspaceId: candidate.workspaceId,

@@ -285,6 +285,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
   const hydratedRouteSessionIdsRef = useRef<Record<string, string>>({});
   const startupRetryTimerRef = useRef<number | null>(null);
   const [retryingWorkspaceIds, setRetryingWorkspaceIds] = useState<string[]>([]);
+  const [failedWorkspaceIds, setFailedWorkspaceIds] = useState<string[]>([]);
   const reconnectAttemptedWorkspaceIdRef = useRef("");
   const backgroundSessionLoadCoalescerRef = useRef(createRouteWorkspaceLoadCoalescer());
   const workspaceSessionLoadScopesRef = useRef(new Map<string, string | null>());
@@ -466,6 +467,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
           if (!isSessionReferenceInventoryCurrent(scope, sessionReferenceLoadsRef.current.get(workspace.id)?.scope)) {
             setSessionReferenceLoad(workspace.id);
           }
+          setFailedWorkspaceIds((current) => current.includes(workspace.id) ? current.filter((id) => id !== workspace.id) : current);
           const runtimeChanges = new Map<string, RuntimeSessionChange>();
           runtimeSessionChangesRef.current.set(workspace.id, runtimeChanges);
           const isCurrent = () => {
@@ -535,6 +537,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
                 return;
               }
               invalidateSessionInventory(workspace.id);
+              setFailedWorkspaceIds((current) => current.includes(workspace.id) ? current : [...current, workspace.id]);
               if (error instanceof Error && "code" in error && error.code === "opencode_config_invalid") {
                 setErrorsByWorkspaceId((current) => ({ ...current, [workspace.id]: error.message }));
               }
@@ -557,6 +560,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     },
     [endpointForWorkspace, invalidateSessionInventory, mergeFetchedSessionsWithPending, sessionLoadScopeForWorkspace, setSessionReferenceLoad],
   );
+  const refreshRouteStateRef = useRef<(options?: { supersede?: boolean }) => Promise<void>>(async () => undefined);
   const reloadWorkspaceSessions = useCallback(async (workspaceId: string): Promise<void> => {
     const workspace = workspacesRef.current.find((item) => item.id === workspaceId);
     if (!workspace) return;
@@ -564,6 +568,15 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     loadedWorkspaceIdsRef.current.delete(workspaceId);
     await loadWorkspaceSessionsInBackground([workspace]);
     if (hadInFlightLoad) await loadWorkspaceSessionsInBackground([workspace]);
+  }, [loadWorkspaceSessionsInBackground]);
+  const retryWorkspaceHistory = useCallback(async (workspaceIds: string[]): Promise<void> => {
+    if (!workspaceListAuthorizedRef.current) {
+      await refreshRouteStateRef.current({ supersede: true });
+      return;
+    }
+    setFailedWorkspaceIds((current) => current.filter((id) => !workspaceIds.includes(id)));
+    setRetryingWorkspaceIds((current) => Array.from(new Set([...current, ...workspaceIds])));
+    await loadWorkspaceSessionsInBackground(workspacesRef.current.filter((workspace) => workspaceIds.includes(workspace.id)));
   }, [loadWorkspaceSessionsInBackground]);
   const workspaceSelectionCommitRef = useRef<(workspaceId: string) => Promise<void>>(async () => undefined);
   workspaceSelectionCommitRef.current = async (workspaceId) => {
@@ -602,6 +615,7 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
             const localWorkspaces = desktopWorkspaces.filter((workspace) => workspace.workspaceType === "local");
             if (localWorkspaces.length) {
               setWorkspaces(orderRouteWorkspaces(localWorkspaces, workspaceOrderIdsRef.current));
+              setRetryingWorkspaceIds(localWorkspaces.map((workspace) => workspace.id));
               setLegacySelectedWorkspaceId((current) => current || resolveWorkspaceListSelectedId(desktopList) || localWorkspaces[0].id);
             }
           }
@@ -794,6 +808,8 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
       }
     }
   }, [commitStableWorkspaceOrder, invalidateSessionInventories, invalidateSessionInventory, legacyWorkspaceInferenceKey, loadWorkspaceSessionsInBackground, markBootRouteReady, updateLocalServer]);
+
+  refreshRouteStateRef.current = refreshRouteState;
 
   const previousSessionErrorsRef = useRef(errorsByWorkspaceId);
   useEffect(() => {
@@ -1417,6 +1433,8 @@ export function useWorkspaceRouteState(input: UseWorkspaceRouteStateInput) {
     setLegacySelectedWorkspaceId,
     retryingWorkspaceIds,
     setRetryingWorkspaceIds,
+    failedWorkspaceIds,
+    retryWorkspaceHistory,
     startupRetryTimerRef,
     selectedWorkspaceId,
     selectedWorkspace,

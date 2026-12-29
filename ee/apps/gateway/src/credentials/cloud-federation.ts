@@ -59,7 +59,7 @@ const assumeRole = (input: AssumeRoleCommandInput) => sts.send(new AssumeRoleCom
 export async function bedrockLease(role: string, externalId: string, identity: FederationIdentity, assume = assumeRole, attributionEmail?: string): Promise<Lease> {
   const member = identity.orgMembershipId
   const input = { RoleArn: role, RoleSessionName: attributionEmail ?? member, SourceIdentity: member, DurationSeconds: 900,
-    Tags: [{ Key: "OpenWorkMember", Value: member }] }
+    Tags: [{ Key: "OpenWorkMember", Value: member }, { Key: "OpenWorkOrganization", Value: identity.organizationId }] }
   for (const wrongId of [undefined, generateAwsExternalId()]) {
     try { await assume({ ...input, ExternalId: wrongId }) }
     catch (error) {

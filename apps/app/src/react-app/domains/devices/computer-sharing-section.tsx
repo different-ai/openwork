@@ -14,6 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { currentLocale, t } from "@/i18n"
+import { ComputerTerminals } from "./computer-terminals"
 import { isThisComputer } from "./this-device-store"
 import { useComputerSharing } from "./use-computer-sharing"
 
@@ -95,7 +96,7 @@ export function ComputerSharingSection({ scope, devices, organizationId, thisDev
   const errorText = folderError || (error instanceof OpenworkServerError && error.status === 400 ? error.message : "")
     || (error ? t("settings.devices.sharing_save_failed") : "")
   const inlineError = errorText ? <p role="alert" className="text-sm text-destructive">{errorText}</p> : null
-  return <section ref={section} className="flex flex-col gap-4">
+  return <><section ref={section} className="flex flex-col gap-4">
     <h3 className="text-base font-medium text-foreground">{t("settings.devices.sharing_title")}</h3>
     {!desktop ? <LockedNote>{t("settings.devices.sharing_desktop_only")}</LockedNote> : null}
     {desktop && query.isPending ? <Skeleton aria-label={t("settings.devices.sharing_checking")} className="h-12 w-full" /> : null}
@@ -145,7 +146,7 @@ export function ComputerSharingSection({ scope, devices, organizationId, thisDev
         </div>
       </div> : inlineError}
     </div> : null}
-  </section>
+  </section><ComputerTerminals scope={scope} organizationId={organizationId} /></>
 }
 
 function FolderRow({ folder, editable, onChange }: { folder: SharingFolder; editable: boolean; onChange: (access: SharingFolder["access"] | null) => void }) {

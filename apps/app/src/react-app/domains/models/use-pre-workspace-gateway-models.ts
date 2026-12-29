@@ -4,6 +4,8 @@ import { createDenClient, readDenSettings } from "@/app/lib/den";
 import { useDenAuth } from "@/react-app/domains/cloud/den-auth-provider";
 import { assignedGatewayModelOptions } from "../connections/provider-auth/assigned-model-options";
 
+const NO_MODELS: ReturnType<typeof assignedGatewayModelOptions> = [];
+
 export function usePreWorkspaceGatewayModels(input: { enabled: boolean; sessionVersion: number }) {
   const auth = useDenAuth();
   const settings = readDenSettings();
@@ -28,5 +30,5 @@ export function usePreWorkspaceGatewayModels(input: { enabled: boolean; sessionV
   const refresh = useCallback(async () => {
     if (enabled) await refetch();
   }, [enabled, refetch]);
-  return { options: enabled && !query.isError ? query.data ?? [] : [], refresh };
+  return { options: enabled && !query.isError ? query.data ?? NO_MODELS : NO_MODELS, refresh };
 }

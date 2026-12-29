@@ -238,6 +238,8 @@ function finishGlobalCloudProviderSync(batch: GlobalCloudProviderSyncBatch): voi
   if (trailing) startGlobalCloudProviderSync(trailing);
 }
 
+class ProviderKeyRejectedError extends Error {}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -1494,6 +1496,13 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
     emitChange();
   };
 
+  const assertKeyNotRejected = (result: { error?: unknown }) => {
+    const { error } = result;
+    if (isRecord(error) && error.code === "provider_key_rejected" && typeof error.message === "string") {
+      throw new ProviderKeyRejectedError(error.message);
+    }
+  };
+
   const assertNoClientError = (result: unknown) => {
     const maybe = result as { error?: unknown } | null | undefined;
     if (!maybe || maybe.error === undefined) return;
@@ -2263,7 +2272,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
       });
       assertNoClientError(result);
       if (workspaceId) useProviderCredentialHealth.getState().changed(workspaceId, resolved);
-      const updated = await refreshProviders({ dispose: true });
+      const updated = await refreshProviders({ dispose: true, configChanged: true });
       const connectedNow = Array.isArray(updated?.connected) && updated.connected.includes(resolved);
       if (connectedNow) {
         reportOAuthConnected(resolved);
@@ -2320,6 +2329,7 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
         if (!integration) throw new ProviderAccessError(disconnectError(409));
         const result = await integration.replaceKey({ integrationID: providerId, credentialID: replaceID, key: trimmed, answer });
         if (result.error !== undefined) {
+          assertKeyNotRejected(result);
           await refreshDeviceAccounts();
           throw new ProviderAccessError(result.response.status === 422
             ? t("connections.the_new_key_couldnt_be_saved_your")
@@ -2327,17 +2337,22 @@ export function createProviderAuthStore(options: CreateProviderAuthStoreOptions)
             : t("connections.couldnt_confirm_the_replacement_check_your"));
         }
       } else if (integration) {
-        assertNoClientError(await integration.connectKey({ integrationID: providerId, key: trimmed, answer }));
+        const result = await integration.connectKey({ integrationID: providerId, key: trimmed, answer });
+        assertKeyNotRejected(result);
+        assertNoClientError(result);
       } else {
-        assertNoClientError(await c.auth.set({ providerID: providerId, auth: { type: "api", key: trimmed } }));
+        const result = await c.auth.set({ providerID: providerId, auth: { type: "api", key: trimmed } });
+        assertKeyNotRejected(result);
+        assertNoClientError(result);
       }
       featureAnalytics.providerConnected(providerId, "api_key");
       if (workspaceId) useProviderCredentialHealth.getState().changed(workspaceId, providerId);
-      await refreshProviders(isOpencodeV2Client(c) ? { force: true } : { dispose: true });
+      await refreshProviders(isOpencodeV2Client(c) ? { force: true } : { dispose: true, configChanged: true });
       await refreshDeviceAccounts();
       return `${t("status.connected")} ${providerId}`;
     } catch (error) {
-      const message = describeProviderError(error, t("providers.save_api_key_failed"));
+      const message = error instanceof ProviderKeyRejectedError
+        ? error.message : describeProviderError(error, t("providers.save_api_key_failed"));
       setStateField("providerAuthError", message);
       throw error instanceof Error ? error : new Error(message);
     } finally {

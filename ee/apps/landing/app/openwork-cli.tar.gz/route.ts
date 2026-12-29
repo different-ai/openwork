@@ -1,11 +1,11 @@
 import { join } from "node:path";
-import { buildCliTarGz } from "../../lib/pack-cli";
+import { buildPublicCli } from "../../lib/public-cli";
 
 export const dynamic = "force-static";
 
-export function GET() {
+export async function GET() {
   const cliRoot = join(process.cwd(), "..", "..", "..", "packages", "cli");
-  const archive = buildCliTarGz(cliRoot);
+  const archive = await buildPublicCli(cliRoot);
   return new Response(new Uint8Array(archive), {
     headers: {
       "content-type": "application/gzip",

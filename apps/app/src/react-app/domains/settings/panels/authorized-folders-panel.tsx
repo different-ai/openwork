@@ -44,6 +44,7 @@ import {
 } from "../settings-layout";
 
 export type AuthorizedFoldersPanelProps = {
+  scope?: string;
   workspaceState: SettingsWorkspaceState;
   onRetryDiscovery: () => void;
   openworkServerClient: OpenworkServerClient | null;
@@ -163,8 +164,9 @@ export function AuthorizedFoldersPanel(props: AuthorizedFoldersPanelProps) {
   const workspaceRootFolder = serverWorkspaceRoot || props.selectedWorkspaceRoot.trim();
   const visibleAuthorizedFolders = useMemo(() => {
     const root = workspaceRootFolder;
+    if (props.scope) return authorizedFolders.filter((folder) => folder !== root);
     return root ? [root, ...authorizedFolders.filter((folder) => folder !== root)] : authorizedFolders;
-  }, [authorizedFolders, workspaceRootFolder]);
+  }, [authorizedFolders, props.scope, workspaceRootFolder]);
 
   useEffect(() => {
     const openworkClient = props.openworkServerClient;
@@ -296,7 +298,7 @@ export function AuthorizedFoldersPanel(props: AuthorizedFoldersPanelProps) {
           {t("context_panel.authorized_folders")}
         </LayoutSectionItemTitle>
         <LayoutSectionItemDescription>
-          {t("context_panel.authorized_folders_desc")}
+          {props.scope ?? t("context_panel.authorized_folders_desc")}
         </LayoutSectionItemDescription>
         {canUseNativeFilePicker ? (
           <LayoutSectionItemHeaderActions>
@@ -348,11 +350,11 @@ export function AuthorizedFoldersPanel(props: AuthorizedFoldersPanelProps) {
                 <EmptyTitle>
                   {t("context_panel.no_external_folders")}
                 </EmptyTitle>
-                <EmptyDescription>
+                {props.scope ? null : <EmptyDescription>
                   {canUseNativeFilePicker
                     ? t("context_panel.add_folder_hint")
                     : t("context_panel.manage_folders_from_workspace")}
-                </EmptyDescription>
+                </EmptyDescription>}
               </EmptyHeader>
             {canUseNativeFilePicker ? (
               <EmptyContent>

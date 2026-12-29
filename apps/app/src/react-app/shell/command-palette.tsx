@@ -1,6 +1,7 @@
 /** @jsxImportSource react */
 import { agentDisplayName } from "../kernel/capability-draft";
 import {
+  memo,
   useEffect,
   useMemo,
   useRef,
@@ -139,7 +140,9 @@ export type CommandPaletteProps = {
   onSelectAgent?: (agent: string | null) => void;
 };
 
-export function CommandPalette(props: CommandPaletteProps) {
+export const CommandPalette = memo(CommandPaletteDialog, (previous, next) => !previous.open && !next.open);
+
+function CommandPaletteDialog(props: CommandPaletteProps) {
   const platform = usePlatform();
   const shortcutOs = resolveShortcutOs(platform.os, typeof navigator === "undefined" ? "" : navigator.platform);
   const engine = useOpencodeEngineControls(props.engineClient, props.open);
@@ -350,6 +353,7 @@ export function CommandPalette(props: CommandPaletteProps) {
         organization.open();
       } : undefined,
       developerMode: props.developerMode,
+      projects: props.projects,
       capabilities: platform.capabilities,
       checkRestriction: checkDesktopRestriction,
       onOpenSettings: (route) => {
@@ -369,6 +373,7 @@ export function CommandPalette(props: CommandPaletteProps) {
       props.onClose,
       props.onOpenExtensions,
       props.onOpenSettings,
+      props.projects,
     ],
   );
 
