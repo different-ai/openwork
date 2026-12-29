@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Plus } from "lucide-react";
 import { toast } from "sonner";
 
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { ActionContextMenu } from "@/components/ui/action-context-menu";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
@@ -198,38 +199,51 @@ export function AgentSidebarSection() {
     <SidebarGroup data-agents-section className="pb-0 pt-4">
       <SidebarGroupContent>
         <div className="flex h-6 items-center pe-2 ps-2.5">
-          <span className="text-[11px] font-light text-muted-foreground">{t("agents.section")}</span>
-          <button
-            type="button"
-            data-agents-new
-            className="ml-auto flex size-5 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-sidebar-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
-            disabled={open.isPending}
-            onClick={() => open.mutate(null)}
-            aria-label={t("agents.new_label")}
-            title={t("agents.new_label")}
-          >
-            <Plus className="size-3.5" />
-          </button>
+          <PublicPart path="agents.sidebar.heading" value={{ label: t("agents.section") }}>
+            {({ label }) => (
+              <span className="text-[11px] font-light text-muted-foreground">{label}</span>
+            )}
+          </PublicPart>
+          <PublicPart path="agents.sidebar.create" value={{ label: t("agents.new_label"), Icon: Plus, disabled: open.isPending }}>
+            {({ label, Icon, disabled }) => (
+              <button
+                type="button"
+                data-agents-new
+                className="ml-auto flex size-5 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:bg-sidebar-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+                disabled={disabled}
+                onClick={() => open.mutate(null)}
+                aria-label={label}
+                title={label}
+              >
+                <Icon className="size-3.5" />
+              </button>
+            )}
+          </PublicPart>
         </div>
         <SidebarMenu>
           {rows.map((row) => {
             const actions = rowMenu(row);
+            const selected = row.chat !== null && row.chat.sessionId === runtime.selectedSessionId;
             const button = (
-              <SidebarMenuButton
-                type="button"
-                data-agent-row={row.agentId ?? "new"}
-                data-agent-name={row.name ?? ""}
-                isActive={row.chat !== null && row.chat.sessionId === runtime.selectedSessionId}
-                tooltip={row.name ?? t("agents.new")}
-                disabled={open.isPending}
-                onClick={() => open.mutate(row)}
-              >
-                <AgentFace name={row.name} />
-                <span className="min-w-0 flex-1 truncate">{row.name ?? t("agents.new")}</span>
-                {row.ownerName ? <small className="max-w-20 truncate text-[11px] text-muted-foreground">{t("agents.row_from", { name: row.ownerName })}</small> : null}
-                {row.needsAttention ? <span role="img" aria-label={t("agents.row_needs_attention")} className="size-1.5 shrink-0 rounded-full bg-amber-9" />
-                  : row.working ? <span role="status" aria-label={t("agents.row_working")} className="size-1.5 shrink-0 motion-safe:animate-pulse rounded-full bg-blue-9" /> : null}
-              </SidebarMenuButton>
+              <PublicPart path="agents.sidebar.row" value={{ selected, disabled: open.isPending, working: Boolean(row.working), needsAttention: Boolean(row.needsAttention) }}>
+                <SidebarMenuButton
+                  type="button"
+                  data-agent-row={row.agentId ?? "new"}
+                  data-agent-name={row.name ?? ""}
+                  isActive={selected}
+                  tooltip={row.name ?? t("agents.new")}
+                  disabled={open.isPending}
+                  onClick={() => open.mutate(row)}
+                >
+                  <PublicPart path="agents.sidebar.row.avatar" value={{ selected, compact: true }}>
+                    {({ compact }) => <AgentFace name={row.name} size={compact ? "sm" : "md"} />}
+                  </PublicPart>
+                  <span className="min-w-0 flex-1 truncate">{row.name ?? t("agents.new")}</span>
+                  {row.ownerName ? <small className="max-w-20 truncate text-[11px] text-muted-foreground">{t("agents.row_from", { name: row.ownerName })}</small> : null}
+                  {row.needsAttention ? <span role="img" aria-label={t("agents.row_needs_attention")} className="size-1.5 shrink-0 rounded-full bg-amber-9" />
+                    : row.working ? <span role="status" aria-label={t("agents.row_working")} className="size-1.5 shrink-0 motion-safe:animate-pulse rounded-full bg-blue-9" /> : null}
+                </SidebarMenuButton>
+              </PublicPart>
             );
             return (
               <SidebarMenuItem
@@ -250,21 +264,27 @@ export function AgentSidebarSection() {
           {unopened.length > 0 && (
             <SidebarMenuItem>
               <Popover open={sharingOpen} onOpenChange={setSharingOpen}>
-                <PopoverTrigger render={<SidebarMenuButton type="button" className="text-xs text-muted-foreground" disabled={open.isPending} data-agents-shared />}>
-                  <span className="min-w-0 flex-1 truncate">{sharedLabel}</span>
-                  <ChevronRight aria-hidden="true" />
-                </PopoverTrigger>
+                <PublicPart path="agents.sidebar.shared" value={{ label: sharedLabel, Icon: ChevronRight, disabled: open.isPending }}>
+                  {({ label, Icon, disabled }) => (
+                    <PopoverTrigger render={<SidebarMenuButton type="button" className="text-xs text-muted-foreground" disabled={disabled} data-agents-shared />}>
+                      <span className="min-w-0 flex-1 truncate">{label}</span>
+                      <Icon aria-hidden="true" />
+                    </PopoverTrigger>
+                  )}
+                </PublicPart>
                 <PopoverContent side="inline-end" align="start" className="w-64 gap-0 rounded-2xl p-1.5">
                   <PopoverTitle className="sr-only">{sharedLabel}</PopoverTitle>
                   {unopened.map((row) => (
-                    <Button key={row.key} type="button" variant="ghost" size="sm" className="h-9 justify-start px-2" data-agent-shared-offer={row.agentId} onClick={() => {
-                      setSharingOpen(false);
-                      open.mutate(row);
-                    }}>
-                      <AgentFace name={row.name} />
-                      <span className="min-w-0 flex-1 truncate text-start">{row.name}</span>
-                      {row.ownerName && <small className="max-w-20 truncate text-xs font-normal text-muted-foreground">{t("agents.row_from", { name: row.ownerName })}</small>}
-                    </Button>
+                    <PublicPart key={row.key} path="agents.sidebar.offer" value={{ disabled: false }}>
+                      <Button type="button" variant="ghost" size="sm" className="h-9 justify-start px-2" data-agent-shared-offer={row.agentId} onClick={() => {
+                        setSharingOpen(false);
+                        open.mutate(row);
+                      }}>
+                        <AgentFace name={row.name} />
+                        <span className="min-w-0 flex-1 truncate text-start">{row.name}</span>
+                        {row.ownerName && <small className="max-w-20 truncate text-xs font-normal text-muted-foreground">{t("agents.row_from", { name: row.ownerName })}</small>}
+                      </Button>
+                    </PublicPart>
                   ))}
                 </PopoverContent>
               </Popover>

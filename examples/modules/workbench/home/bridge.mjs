@@ -55,14 +55,19 @@ export async function deviceBridge(ids, filename = ":memory:") {
   }
 }
 
+export function bindDevice(host, org, bridge) {
+  return host.bind(org, "home", "device", connectDevice(bridge), { readOnly: input => !Object.hasOwn(input, "change") })
+}
+
 export function connectDevice({ origin, token }) {
   const url = new URL(origin)
   check(origin === url.origin && (url.protocol === "https:" || (url.protocol === "http:" && url.hostname === "127.0.0.1")), "private_origin")
-  return async ({ device, change }) => {
+  return async ({ device, change }, { signal } = {}) => {
     const endpoint = origin + "/device/" + encodeURIComponent(device)
     const send = body => fetch(endpoint, { method: body ? "PUT" : "GET", redirect: "error", cache: "no-store",
       headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-      signal: AbortSignal.timeout(3000), body: body && JSON.stringify(command.parse(body)) })
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(3000)]) : AbortSignal.timeout(3000),
+      body: body && JSON.stringify(command.parse(body)) })
     if (change) {
       const sent = await send(change).catch(() => null)
       await sent?.body?.cancel()

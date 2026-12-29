@@ -3,31 +3,53 @@ import { join } from "node:path";
 import { setTimeout as capture } from "node:timers/promises";
 import { browserScript, callFunctionOnSurface, clickAt } from "@openwork/cdp";
 import type { Place, Seed } from "@openwork/env";
-import { setup } from "../../examples/modules/composition/test/setup.mjs";
+import { demoBoard } from "../../examples/modules/composition/adapters/board.mjs";
+import { atelier, planner, sample, setup, teams } from "../../examples/modules/composition/test/setup.mjs";
 import { previewWorkspace } from "./local-module-preview.ts";
 import { speechSample } from "./module-speech.ts";
 
-type Node = {
-  id: string; owner: string; children: Node[]; visible: boolean; mounted: boolean; label?: string;
+export type InspectedNode = {
+  id: string; owner: string; children: InspectedNode[]; visible: boolean; mounted: boolean; label?: string;
+  order: number; configured: boolean; instances: number; failures?: number; effective?: string;
   props: Record<string, string>; owners: Record<string, string>; displaced: Record<string, string>;
 };
-type Tree = { tree: Node; revision: string; provider: string | null; state: { recording: boolean; app: { id: string } };
-  choices: { target: string; conflict: boolean }[] };
+export type Tree = {
+  tree: InspectedNode; revision: string; provider: string | null;
+  state: { recording: boolean; app: { id: string; version: string }; workspaceId: string; services?: Record<string, string[]> };
+  items: { id: string; target: string; owner: string; enabled: boolean }[];
+  choices: { target: string; conflict: boolean; selected: string; candidates: { owner: string; value: string; visible: boolean }[] }[];
+  sources: { id: string; permissions: string[] }[];
+  decisions: { disabled: string[]; choose: Record<string, string> };
+  preview: { target: string; before: string | null; after: string | null }[] | null;
+};
 
-export async function moduleSource(seed: Seed, { place }: { place: Place }) {
+export function moduleBoard(seed: Seed, context: { place: Place }) {
+  return moduleSource(seed, context, planner);
+}
+
+export function moduleAtelier(seed: Seed, context: { place: Place }) {
+  return moduleSource(seed, context, atelier);
+}
+
+export function moduleTeams(seed: Seed, context: { place: Place }) {
+  return moduleSource(seed, context, teams);
+}
+
+export async function moduleSource(seed: Seed, { place }: { place: Place }, deployment = sample) {
   if (place.kind !== "local") throw new Error("Use local fake media.");
   const cleanup = new AsyncDisposableStack();
   try {
     const { speech, wav } = await speechSample(cleanup);
-    const services = await setup(speech ? { speech } : { fixture: async () => ({ text: "Send the project notes tomorrow morning." }) });
+    const services = await setup(deployment === planner ? { board: demoBoard({ writable: true }) }
+      : speech ? { speech } : { fixture: async () => ({ text: "Send the project notes tomorrow morning." }) }, deployment);
     cleanup.defer(services.close);
     const workspace = await previewWorkspace(seed, { binding: "[]", correctors: "[]", wav }, undefined, services.env);
     return {
-      ...workspace, clips: services.clips, usage: services.usage, invoke: services.invoke, revoke: services.revoke,
+      ...workspace, clips: services.clips, usage: services.usage, invoke: services.invoke, revoke: services.revoke, restrictBoard: services.restrictBoard,
       mode: speech ? "Local Whisper" : "Protocol fixture",
       recordSample: () => capture(speech ? 6_500 : 400),
       inspectUI: () => workspace.inspect("modules.ui.inspect") as Promise<Tree>,
-      async archive(name: "office" | "recording" | "preview" | "conflict" | "chosen" | "selective-undo" | "field" | "restored" | "metering", data?: unknown) {
+      async archive(name: "office" | "recording" | "preview" | "conflict" | "chosen" | "selective-undo" | "field" | "restored" | "metering" | `teams-${string}` | `atelier-${string}` | `board-${string}`, data?: unknown) {
         const folder = process.env.OPENWORK_COMPOSITION_EVIDENCE;
         if (!folder) return;
         const snapshot = data ?? await workspace.inspectCLI();

@@ -5,7 +5,7 @@ import { fixture, rejected } from "./fixture.mjs"
 import { browserFor, open, shot } from "./browser.mjs"
 import { home } from "../home/operations.mjs"
 import { homeAssets } from "../home/assets.mjs"
-import { deviceBridge, connectDevice } from "../home/bridge.mjs"
+import { deviceBridge, bindDevice } from "../home/bridge.mjs"
 import { workspace } from "../workspace.mjs"
 import { sessions } from "../sessions.mjs"
 import { sessionAssets } from "../session-assets.mjs"
@@ -22,7 +22,7 @@ async function setup(t) {
   })
   const bridge = await deviceBridge(["kitchen", "living"])
   t.after(() => bridge.close())
-  f.host.bind("tenant", "home", "device", connectDevice(bridge))
+  bindDevice(f.host, "tenant", bridge)
   return f
 }
 

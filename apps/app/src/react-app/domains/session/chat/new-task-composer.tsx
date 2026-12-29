@@ -1,6 +1,7 @@
 /** @jsxImportSource react */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { isCloudEngineScope } from "@/react-app/kernel/cloud-engine";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { useCloudFolderReview } from "./cloud-folder";
 import { attachWorkspaceCopies, ConfirmCloudFiles, workspaceMentions, type CloudWorkspaceFiles } from "./cloud-workspace-files";
 import type { Agent } from "@opencode-ai/sdk/v2/client";
@@ -749,7 +750,8 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
         }}
       />
     ) : null;
-  const composer = (
+  const disabled = cloudRunning ? submissionPreparing : inCloud ? cloudSendDisabled : Boolean(context?.modelUnavailable);
+  const editor = (
     <ReactSessionComposer
       key={inCloud ? JSON.stringify(["cloud", draftKey, remoteHelperScope]) : "device"}
       {...(inCloud ? cloudOptions.settings : localSettings)}
@@ -801,7 +803,7 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
       submissionPreparing={submissionPreparing}
       submissionPreparingLabel={failedSubmission ? "Restore the unsent message before sending" : "Send"}
       queuedCount={0}
-      disabled={cloudRunning ? submissionPreparing : inCloud ? cloudSendDisabled : Boolean(context?.modelUnavailable)}
+      disabled={disabled}
       disabledReasons={cloudRunning ? ["send_submitting"] : cloudBlock || cloudThread?.sendPending ? ["send_admission_unknown"] : ["send_model_unavailable"]}
       preparingReasons={failedSubmission ? ["send_restore_unsent"] : cloudThread ? ["send_submitting"] : ["send_creating_session"]}
       statusLabel=""
@@ -825,6 +827,12 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
       draftScopeKey={ownedDraftKey || `new-task:${workspaceId ?? "chat-first"}`}
     />
   );
+  const composer = (
+    <PublicPart path="session.newTask.composer" value={{ cloud: inCloud, busy: controlsBusy, disabled }}>
+      {editor}
+    </PublicPart>
+  );
+  const restoreDisabled = Boolean(props.draft || attachments.length);
 
   return (
     <div className={inCloud ? "min-w-0" : undefined}>
@@ -833,16 +841,38 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
         void handleRunTask(fileReview.key);
       }} /> : null}
       {foldersSupported ? folderReview.dialog : null}
-      {inCloud ? <span role="status" className="sr-only">{cloudSendPending && !cloudRunning ? "You can keep drafting while Cloud connects." : ""}</span> : null}
-      {cloudSelection?.computer?.registered && !cloudThread ? <p role="status" className="mb-2 text-sm text-muted-foreground">Start a session on {cloudSelection.computer.label} using its default model. Text only.</p> : null}
-      {statusError ? <div role={destinationError ? "alert" : "status"} className={destinationError ? "mb-2 text-sm text-destructive" : "mb-2 text-sm text-muted-foreground"}>{statusError}</div> : null}
-      {displayedSubmissionError ? <TaskRecovery title={isGatewayProviderAuthFailure ? displayedSubmissionError.title : displayedSubmissionError.kind === "generic" ? "Couldn’t send your message" : displayedSubmissionError.title}
-        description={isGatewayProviderAuthFailure ? displayedSubmissionError.description : failedSubmission ? "Your unsent message is saved below." : "Your draft is still here. Try sending it again."}
-        technicalDetails={displayedSubmissionError.technicalDetails} /> : null}
-      {failedSubmission ? <button type="button" disabled={Boolean(props.draft || attachments.length)} className="mb-2 text-sm disabled:opacity-50" onClick={() => {
-        restoreComposer(failedSubmission);
-        setFailedSubmission(null);
-      }}>Clear the current draft to restore the unsent message</button> : null}
+      {inCloud ? (
+        <PublicPart path="session.newTask.cloud.connecting" active={cloudSendPending && !cloudRunning} value={{}}>
+          <span role="status" className="sr-only">{cloudSendPending && !cloudRunning ? "You can keep drafting while Cloud connects." : ""}</span>
+        </PublicPart>
+      ) : null}
+      {cloudSelection?.computer?.registered && !cloudThread ? (
+        <PublicPart path="session.newTask.cloud.remote" value={{}}>
+          <p role="status" className="mb-2 text-sm text-muted-foreground">Start a session on {cloudSelection.computer.label} using its default model. Text only.</p>
+        </PublicPart>
+      ) : null}
+      {statusError ? (
+        <PublicPart path="session.newTask.problem" value={{ kind: destinationError ? "destination" : "cloud" }}>
+          <div role={destinationError ? "alert" : "status"} className={destinationError ? "mb-2 text-sm text-destructive" : "mb-2 text-sm text-muted-foreground"}>{statusError}</div>
+        </PublicPart>
+      ) : null}
+      {displayedSubmissionError ? (
+        <PublicPart path="session.newTask.recovery" value={{ unsent: Boolean(failedSubmission) }}>
+          <TaskRecovery title={isGatewayProviderAuthFailure ? displayedSubmissionError.title : displayedSubmissionError.kind === "generic" ? "Couldn’t send your message" : displayedSubmissionError.title}
+            description={isGatewayProviderAuthFailure ? displayedSubmissionError.description : failedSubmission ? "Your unsent message is saved below." : "Your draft is still here. Try sending it again."}
+            technicalDetails={displayedSubmissionError.technicalDetails} />
+        </PublicPart>
+      ) : null}
+      {failedSubmission ? (
+        <PublicPart path="session.newTask.recovery.restore" value={{ label: "Clear the current draft to restore the unsent message", disabled: restoreDisabled }}>
+          {({ label }) => (
+            <button type="button" disabled={restoreDisabled} className="mb-2 text-sm disabled:opacity-50" onClick={() => {
+              restoreComposer(failedSubmission);
+              setFailedSubmission(null);
+            }}>{label}</button>
+          )}
+        </PublicPart>
+      ) : null}
       {inCloud ? <SessionReferenceProvider inventories={EMPTY_SESSION_REFERENCES} onOpenReference={noop}>
         <SessionHeaderComputerContent>{cloudComputer}</SessionHeaderComputerContent>
         {composer}

@@ -3,6 +3,7 @@ import { readRelease } from "../../../packages/module-host/source/release.mjs"
 import { installService } from "../../../packages/module-host/source/server.mjs"
 import { gateway } from "../workbench/gateway.mjs"
 import { daybook, localSpeech } from "../workbench/sound/notes.mjs"
+import { installBoard } from "./adapters/board.mjs"
 import { sales } from "./sales/service.mjs"
 import { denGateway } from "./den-gateway.mjs"
 
@@ -15,7 +16,7 @@ const contracts = {
   },
 }
 
-export async function startServices({ directory, digest, filename, speech, fixture, denVoice, limit = 60, actor = "seller", scope = "local" }) {
+export async function startServices({ directory, digest, filename, speech, fixture, denVoice, board, limit = 60, actor = "seller", scope = "local" }) {
   const { review } = readRelease(directory, digest)
   const org = review.organizationId
   check(scope === "local" ? org === "local" : org === scope.organizationId && actor === scope.userId, "wrong_organization")
@@ -35,15 +36,20 @@ export async function startServices({ directory, digest, filename, speech, fixtu
     const action = "dictation.transcribe@1"
     const source = "composer"
     const clips = []
+    check(!board || (scope === "local" && services.board?.includes("board.list@1")), "board_not_installed")
     const allowed = [
+      ...(board ? installBoard(host, org, actor, board) : []),
       "sales.board@1", "sales.log@1", "sales.approve@1", "daybook.list@1", "daybook.open@1", "daybook.save@1", "daybook.mark@1",
       ...(denVoice ? [] : ["gateway.usage@1"]), ...(live ? [action, "gateway.voice@1"] : []),
     ]
     const route = { name: "transcriber", access: "private", purpose: ["voice"], cents: 3 }
-    const configure = reviewers => host.configure(org, { permitted: allowed, rules: {
+    let boardMoves = true
+    let reviewers = []
+    const configure = () => host.configure(org, {
+      permitted: boardMoves ? allowed : allowed.filter(action => action !== "board.move@1"), rules: {
       sales: { reviewers }, gateway: { privateOnly: true, cap: limit, preferEconomyAt: limit, routes: [route] },
     } })
-    configure([])
+    configure()
     const account = active => host.account(org, actor, { kind: "person", member: actor, active, allowed })
     account(true)
     host.install(org, app, { allowed })
@@ -51,13 +57,13 @@ export async function startServices({ directory, digest, filename, speech, fixtu
     if (live) {
       services[source] = [action]
       uninstall = await installService(host, directory, digest, "dictation", contracts)
-      if (!denVoice) host.bind(org, "gateway", route.name, async ({ mode, operation, access, payload, ceiling }) => {
+      if (!denVoice) host.bind(org, "gateway", route.name, async ({ mode, operation, access, payload, ceiling }, { signal }) => {
         check(mode === "voice" && access === "private" && ceiling === route.cents, "wrong_route")
         const bytes = Buffer.from(payload.media, "base64")
         check(bytes.length > 40 && bytes.readUInt32BE(0) === 0x1a45dfa3, "invalid_audio")
         clips.push(bytes.length)
         bytes.fill(0)
-        const reply = await transcribe({ clip: payload.media })
+        const reply = await transcribe({ clip: payload.media }, { signal })
         return { operation, result: reply.text, cents: route.cents }
       })
     }
@@ -70,7 +76,8 @@ export async function startServices({ directory, digest, filename, speech, fixtu
       binding, clips, uninstall,
       usage: () => host.invoke(token, "gateway.usage@1", {}),
       invoke: (action, input, request) => host.invoke(token, action, input, request, true),
-      authorizeReviewer: active => configure(active ? [actor] : []),
+      authorizeReviewer: active => { reviewers = active ? [actor] : []; configure() },
+      restrictBoard: () => { boardMoves = false; configure() },
       revoke: () => account(false),
       close: () => cleanup.disposeAsync(),
     }

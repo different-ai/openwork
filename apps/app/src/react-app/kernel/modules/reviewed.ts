@@ -1,4 +1,6 @@
 import type { Release } from "@openwork/ui/modules"
 
-const reviewed: (() => Promise<Omit<Release, "digest">>) | null = null
+type Catalog = Omit<Release, "digest">
+export type ReviewedApps = ((appId?: string) => Promise<Catalog>) & { catalog?: Catalog }
+const reviewed: ReviewedApps | null = null
 export default reviewed

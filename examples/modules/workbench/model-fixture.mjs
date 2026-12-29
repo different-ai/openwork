@@ -1,4 +1,5 @@
 import { createServer } from "node:http"
+import { randomUUID } from "node:crypto"
 import { once } from "node:events"
 import { readJson, issueSecret } from "../../../packages/module-host/index.mjs"
 
@@ -28,6 +29,7 @@ export async function fixtureModel({ onRequest = () => {}, output, hold } = {}) 
   await once(server, "listening")
   return {
     token, receipts, origin: "http://127.0.0.1:" + server.address().port,
+    deduplication: { generation: randomUUID(), retryWindowMs: 900_000 },
     close: () => new Promise(resolve => { server.close(resolve); server.closeAllConnections() }),
   }
 }

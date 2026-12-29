@@ -21,7 +21,7 @@ import { sampleProjection, serveOffice } from "./accounts/export.mjs"
 import { serveArchive } from "./memory/archive.mjs"
 import { bindArchive } from "./memory/search.mjs"
 import { rooms, wakeHome } from "./home/operations.mjs"
-import { connectDevice, deviceBridge } from "./home/bridge.mjs"
+import { bindDevice, deviceBridge } from "./home/bridge.mjs"
 import { bindSpeech } from "./sound/notes.mjs"
 import { route } from "./territory.mjs"
 
@@ -66,7 +66,7 @@ export async function startWorkbench({ root, port = 0, rendering = false, speech
     bindScreen(host, org, "screen", "screen")
     host.bind(org, "territory", "route", route)
     const bridge = use(await deviceBridge(roomIds, file("lights")))
-    host.bind(org, "home", "device", connectDevice(bridge))
+    bindDevice(host, org, bridge)
     const controller = use(createController({
       provider: "west", filename: file("fleet"), devices: sixMacs(), previews: previewPool(),
     }))

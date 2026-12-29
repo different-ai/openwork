@@ -1,15 +1,20 @@
 /** @jsxImportSource react */
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import type { ClientApp, PartHost, UI } from "@openwork/ui/modules";
+import type { KeyboardShortcutsViewProps } from "../src/react-app/domains/settings/pages/keyboard-shortcuts-view";
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" });
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+const { createOpencodeClient } = await import("@opencode-ai/sdk/v2/client");
+const { compose, createPartHost, PublicParts } = await import("@openwork/ui/modules");
 const desktopConfig = await import("../src/react-app/domains/cloud/desktop-config-provider");
 const { PlatformProvider, createDefaultPlatform } = await import("../src/react-app/kernel/platform");
 const { actionKeys, useActionShortcutsStore } = await import("../src/react-app/kernel/app-actions");
+const { useModelShortcutsStore } = await import("../src/react-app/domains/shortcuts/model-shortcuts-store");
 const { KeyboardShortcutsView } = await import("../src/react-app/domains/settings/pages/keyboard-shortcuts-view");
 type Root = import("react-dom/client").Root;
 
@@ -43,27 +48,53 @@ afterEach(async () => {
   restrictionSpy = null;
 });
 
-async function mount(os: "macos" | "windows" | "linux") {
+async function mount(
+  os: "macos" | "windows" | "linux",
+  host?: PartHost,
+  { pickerOptions = [], client = null }: Partial<Pick<KeyboardShortcutsViewProps, "pickerOptions" | "client">> = {},
+) {
   container = document.createElement("div");
   document.body.append(container);
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   root = createRoot(container);
+  const view = (
+    <KeyboardShortcutsView
+      client={client}
+      pickerOptions={pickerOptions}
+      baseUrl="http://localhost"
+      directory=""
+      pushToTalkEnabled={pushToTalkEnabled}
+      onOpenProviders={() => {}}
+    />
+  );
   await act(async () => {
     root?.render(
       <PlatformProvider value={{ ...createDefaultPlatform(), os }}>
         <QueryClientProvider client={queryClient!}>
-          <KeyboardShortcutsView
-            client={null}
-            pickerOptions={[]}
-            baseUrl="http://localhost"
-            directory=""
-            pushToTalkEnabled={pushToTalkEnabled}
-            onOpenProviders={() => {}}
-          />
+          {host ? <PublicParts environment={{ host }}>{view}</PublicParts> : view}
         </QueryClientProvider>
       </PlatformProvider>,
     );
   });
+}
+
+type ShortcutUI = NonNullable<NonNullable<UI["settings"]>["shortcuts"]>;
+
+function plan(shortcuts: ShortcutUI, activePage = "shortcuts", disabled: string[] = []) {
+  const app: ClientApp = {
+    id: "test", name: "Test", version: "1",
+    sources: [{
+      id: "keys", name: "Keys", version: "1", entry: "client.tsx", digest: "test",
+      files: [], permissions: [], features: {}, exports: { settings: { shortcuts } },
+    }],
+  };
+  return compose(app, { app, workspaceId: "test", recording: false, activePage }, { disabled });
+}
+
+function buttonNamed(text: string) {
+  const button = Array.from(container?.querySelectorAll("button") ?? []).find(node => node.textContent?.trim() === text);
+  if (!button) throw new Error(`Missing ${text} button`);
+  return button;
 }
 
 function holdRow(): HTMLElement {
@@ -230,4 +261,179 @@ test("shows cross-OS mismatch notice when a macOS-only modifier hold is loaded o
   await mount("linux");
   expect(holdRow().textContent).toContain("Available on macOS — choose a key for this device");
   expect(holdButton().textContent).toBe("Right Meta");
+});
+
+test("a conditional editor sibling and its selective undo keep focus, validation and chord capture", async () => {
+  const host = createPartHost();
+  await mount("macos", host, { pickerOptions: [{
+    providerID: "test", modelID: "local", title: "Example", isFree: false,
+    behaviorTitle: "Reasoning", behaviorLabel: "Default", behaviorDescription: "", behaviorValue: null,
+  }] });
+  const change: ShortcutUI = {
+    editor: {
+      before: [{
+        id: "note", when: state => state.activePage === "shortcuts",
+        render: ({ recording }) => recording ? <span data-note="">Listening</span> : null,
+      }],
+      keyName: { label: "Binding" },
+    },
+  };
+  await act(async () => host.commit(plan(change, "elsewhere").parts));
+  await act(async () => buttonNamed("Add model shortcut").click());
+  const editor = container?.querySelector('[data-testid="model-shortcut-editor"]');
+  const recorder = editor?.querySelector<HTMLButtonElement>("[data-shortcut-recorder]");
+  if (!editor || !recorder) throw new Error("Missing shortcut editor");
+  await act(async () => { recorder.focus(); recorder.click(); });
+  await dispatchKey(recorder, "keydown", { code: "KeyF", key: "f", shiftKey: true, metaKey: true });
+  const save = buttonNamed("Save shortcut");
+  const checkCapture = () => {
+    expect(container?.querySelector('[data-testid="model-shortcut-editor"]')).toBe(editor);
+    expect(document.activeElement).toBe(recorder);
+    expect(recorder.dataset.shortcutRecorder).toBe("recording");
+    expect(editor.querySelector('[role="status"]')?.textContent).toContain("used for search sessions");
+    expect(save.disabled).toBe(true);
+    expect(editor.textContent).toContain("Binding");
+  };
+  expect(container?.querySelector("[data-note]")).toBeNull();
+  checkCapture();
+  const { parts, report } = plan(change);
+  await act(async () => host.commit(parts));
+  expect(editor.previousElementSibling?.textContent).toBe("Listening");
+  checkCapture();
+  const item = report.items.find(entry => entry.target === "settings.shortcuts.editor");
+  if (!item) throw new Error("Missing editor addition");
+  await act(async () => host.commit(plan(change, "shortcuts", [item.id]).parts));
+  expect(container?.querySelector("[data-note]")).toBeNull();
+  checkCapture();
+  await dispatchKey(recorder, "keydown", { code: "Digit8", key: "8", metaKey: true, altKey: true });
+  expect(recorder.textContent).toBe("⌥⌘8");
+  expect(save.disabled).toBe(false);
+  expect(editor.querySelector('[role="status"]')?.textContent).toBe("");
+  await act(async () => save.click());
+  const saved = useModelShortcutsStore.getState().shortcuts.find(entry => entry.action.providerID === "test");
+  if (!saved) throw new Error("Missing saved model shortcut");
+  try {
+    expect(saved.keys).toBe("Mod+Alt+8");
+    expect(container?.querySelector('[data-testid="model-shortcut-row"] kbd')?.textContent).toBe("⌥⌘8");
+  } finally {
+    await act(async () => useModelShortcutsStore.getState().remove(saved.id));
+  }
+});
+
+test("a live addition targets one action while a held modifier survives insertion and removal", async () => {
+  const host = createPartHost();
+  await mount("macos", host);
+  const recorder = holdButton();
+  await act(async () => recorder.focus());
+  await startRecordingHold();
+  await dispatchKey(recorder, "keydown", { key: "Alt", code: "AltRight", location: 2, altKey: true });
+  const change: ShortcutUI = {
+    recorder: { before: [{
+      id: "held", when: state => state.activePage === "shortcuts",
+      render: ({ actionId, recording }) => actionId === "dictation.hold" && recording ? <b data-held="">Listening</b> : null,
+    }] },
+  };
+  await act(async () => host.commit(plan(change).parts));
+  expect(container?.querySelectorAll("[data-held]").length).toBe(1);
+  expect(recorder.previousElementSibling?.textContent).toBe("Listening");
+  expect(document.activeElement).toBe(recorder);
+  await act(async () => host.commit(plan(change, "elsewhere").parts));
+  expect(container?.querySelector("[data-held]")).toBeNull();
+  expect(holdButton()).toBe(recorder);
+  expect(document.activeElement).toBe(recorder);
+  expect(holdRow().querySelector('[role="status"]')?.textContent).toContain("Release Right ⌥");
+  await dispatchKey(recorder, "keyup", { key: "Alt", code: "AltRight", location: 2 });
+  expect(actionKeys(useActionShortcutsStore.getState(), "dictation.hold")).toBe("Hold:AltRight");
+});
+
+test("only the reset title changes and the native reset restores the default", async () => {
+  const host = createPartHost();
+  const id = "command-palette.toggle";
+  useActionShortcutsStore.getState().setActionKeys(id, "Mod+Alt+I");
+  try {
+    await mount("windows", host);
+    const row = container?.querySelector('[data-action="command-palette.toggle"]');
+    const reset = row?.querySelector<HTMLButtonElement>('[title="Reset to default"]');
+    if (!row || !reset) throw new Error("Missing reset control");
+    const native = row.innerHTML;
+    const { parts } = plan({ actions: { row: { reset: { title: "Restore binding" } } } });
+    await act(async () => host.commit(parts));
+    expect(reset.title).toBe("Restore binding");
+    expect(row.querySelector('[title="Clear key"]')).not.toBeNull();
+    expect(reset.getAttribute("aria-label")).toBe("Reset Command palette to Ctrl+K");
+    await act(async () => host.commit(new Map()));
+    expect(row.innerHTML).toBe(native);
+    await act(async () => host.commit(parts));
+    await act(async () => reset.click());
+    expect(actionKeys(useActionShortcutsStore.getState(), id)).toBe("Mod+K");
+    expect(row.querySelector("[data-shortcut-recorder]")?.textContent).toBe("Ctrl+K");
+  } finally {
+    await act(async () => useActionShortcutsStore.getState().resetAction(id));
+  }
+});
+
+test("the resolver rejects attempts to replace protected recorders, OS restrictions or validation", async () => {
+  const host = createPartHost();
+  useActionShortcutsStore.getState().setActionKeys("dictation.hold", "Hold:AltRight");
+  await mount("windows", host);
+  const hide = { before: [], render: () => null };
+  const attempts: ShortcutUI[] = [
+    { actions: { row: { hint: hide } } },
+    { recorder: hide },
+    { recorder: { validation: hide } },
+    { editor: { recorder: hide } },
+    { editor: { validation: hide } },
+    { models: { row: { status: hide } } },
+  ];
+  for (const attempt of attempts) {
+    const rejected = plan(attempt);
+    expect(rejected.report.features[0]?.error).toBeTruthy();
+    expect(rejected.parts.size).toBe(0);
+    await act(async () => host.commit(rejected.parts));
+  }
+  expect(holdRow().textContent).toContain("Available on macOS — choose a key for this device");
+  const recorder = await startRecordingHold();
+  await dispatchKey(recorder, "keydown", { key: "Alt", code: "AltRight", location: 2, altKey: true });
+  await dispatchKey(recorder, "keyup", { key: "Alt", code: "AltRight", location: 2 });
+  expect(holdRow().querySelector('[role="status"]')?.textContent).toContain("Right Ctrl");
+  expect(recorder.dataset.shortcutRecorder).toBe("recording");
+});
+
+test("skill search retains focus, its query and filtered options when its placeholder changes and is restored", async () => {
+  const host = createPartHost();
+  const respond = async (request: RequestInfo | URL) => {
+    const url = new URL(typeof request === "object" && "url" in request ? request.url : String(request));
+    return Response.json(url.pathname === "/command" ? [
+      { name: "format", source: "skill" },
+      { name: "publish", source: "skill" },
+      { name: "format-hidden", source: "mcp" },
+    ] : { providers: [], default: {} });
+  };
+  const client = createOpencodeClient({
+    baseUrl: "http://localhost",
+    fetch: Object.assign(respond, { preconnect: () => {} }),
+  });
+  await mount("linux", host, { client });
+  await act(async () => buttonNamed("Add skill shortcut").click());
+  const input = document.querySelector<HTMLInputElement>('input[placeholder="Search skills"]');
+  if (!input) throw new Error("Missing skill search");
+  await act(async () => {
+    input.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "for");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const checkSearch = () => {
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("for");
+    const choices = document.querySelector('ul[aria-label="Skills"]');
+    expect(choices?.textContent).toBe("/format");
+  };
+  const { parts } = plan({ skills: { picker: { search: { placeholder: "Find a skill" } } } });
+  await act(async () => host.commit(parts));
+  expect(input.placeholder).toBe("Find a skill");
+  expect(input.getAttribute("aria-label")).toBe("Find a skill");
+  checkSearch();
+  await act(async () => host.commit(new Map()));
+  expect(input.placeholder).toBe("Search skills");
+  checkSearch();
 });

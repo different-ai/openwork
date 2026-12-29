@@ -112,7 +112,7 @@ test("start is synchronous, at most once per gesture and cannot exceed the captu
 
 test("one org keeps per-app choices, rejects stale saves and isolates version, workspace, person and release", () => {
   const map = new Map<string, string>();
-  const storage = { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => map.set(k, v) } as Storage;
+  const storage = { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => map.set(k, v) };
   const field = { ...app, id: "field", name: "Field Sales", version: "2.0.0" };
   const release = { digest: "release", organizationId: "org", apps: [app, field] };
   const store = compositionStore(release, "person", "ws", storage);

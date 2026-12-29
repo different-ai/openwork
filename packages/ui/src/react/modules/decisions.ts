@@ -1,7 +1,7 @@
 import type { ClientApp, Decisions } from "./contract"
 import type { Composition } from "./resolve"
 
-export type Edit = { feature: string; enabled: boolean } | { target: string; owner: string | null } | { restore: true }
+export type Edit = { item: string; enabled: boolean } | { feature: string; enabled: boolean } | { target: string; owner: string | null } | { restore: true }
 
 export function defaultsFor(app: ClientApp): Decisions {
   return { disabled: [...(app.defaults?.disabled ?? [])].sort(), choose: { ...app.defaults?.choose } }
@@ -11,7 +11,11 @@ export function propose(report: Composition["report"], current: Decisions, edit:
   const disabled = new Set(current.disabled)
   const choose = { ...current.choose }
   if ("restore" in edit) return { disabled: report.features.map(feature => feature.id).sort(), choose: {} }
-  if ("feature" in edit) {
+  if ("item" in edit) {
+    if (!report.items.some(item => item.id === edit.item)) throw new Error("No such item in this app.")
+    if (edit.enabled) disabled.delete(edit.item)
+    else disabled.add(edit.item)
+  } else if ("feature" in edit) {
     if (!report.features.some(item => item.id === edit.feature)) throw new Error("No such feature in this app.")
     if (edit.enabled) disabled.delete(edit.feature)
     else {

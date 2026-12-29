@@ -7,6 +7,7 @@ import { DenApiError, isDenSessionSnapshotCurrent, readDenSettings } from "@/app
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogTitle } from "@/components/ui/dialog";
 import { getVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { terminalApi } from "./computer-terminal-api";
 
 const POLL_MS = 200;
@@ -212,34 +213,42 @@ export function ComputerTerminalViewer({ computerId, code, label, onClose }: {
   const ending = status === "ending";
   const failed = status === "unavailable" || status === "disconnected" || status === "unconfirmed";
   return (
-    <Dialog open onOpenChange={(open, details) => {
-      if (open) return;
-      const target = details.event.target;
-      const escapeInTerminal = status === "attached" && details.reason === "escape-key"
-        && target instanceof Node && viewportRef.current?.contains(target);
-      if (ending || escapeInTerminal) {
-        details.cancel();
-        return;
-      }
-      onClose();
-    }}>
-      <DialogContent showCloseButton={false} className="h-[min(80dvh,45rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-3 p-4 lg:max-w-4xl">
-        <DialogTitle className="truncate">Terminal on {label}</DialogTitle>
-        <div className="min-h-0 overflow-hidden rounded-lg bg-muted p-2">
-          <div ref={attachViewport} dir="ltr" className="h-full bg-muted font-mono text-foreground [&_.xterm]:h-full [&_.xterm-viewport]:!bg-transparent" />
-        </div>
-        <DialogFooter className="m-0 items-center justify-between gap-3 border-none bg-transparent p-0 sm:justify-between">
-          <span role={failed ? "alert" : "status"} className={failed ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
-            {status === "attached" && inputFull ? "Input buffer full. Wait or try a smaller paste." : statuses[status]}
-          </span>
-          <div className="flex shrink-0 items-center gap-2">
-            <Button size="sm" variant="destructive" disabled={status !== "attached"} onClick={() => endTerminal.current?.()}>End terminal</Button>
-            <DialogClose render={<Button size="sm" variant="outline" disabled={ending} aria-keyshortcuts="Control+]" />}>
-              {status === "stopped" ? "Close" : "Detach"}
-            </DialogClose>
+    <PublicPart path="settings.devices.terminals.viewer" value={{}}>
+      <Dialog open onOpenChange={(open, details) => {
+        if (open) return;
+        const target = details.event.target;
+        const escapeInTerminal = status === "attached" && details.reason === "escape-key"
+          && target instanceof Node && viewportRef.current?.contains(target);
+        if (ending || escapeInTerminal) {
+          details.cancel();
+          return;
+        }
+        onClose();
+      }}>
+        <DialogContent showCloseButton={false} className="h-[min(80dvh,45rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-3 p-4 lg:max-w-4xl">
+          <DialogTitle className="truncate">Terminal on {label}</DialogTitle>
+          <div className="min-h-0 overflow-hidden rounded-lg bg-muted p-2">
+            <div ref={attachViewport} dir="ltr" className="h-full bg-muted font-mono text-foreground [&_.xterm]:h-full [&_.xterm-viewport]:!bg-transparent" />
           </div>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+          <DialogFooter className="m-0 items-center justify-between gap-3 border-none bg-transparent p-0 sm:justify-between">
+            <PublicPart path="settings.devices.terminals.viewer.status" value={{}}>
+              <span role={failed ? "alert" : "status"} className={failed ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+                {status === "attached" && inputFull ? "Input buffer full. Wait or try a smaller paste." : statuses[status]}
+              </span>
+            </PublicPart>
+            <div className="flex shrink-0 items-center gap-2">
+              <PublicPart path="settings.devices.terminals.viewer.end" value={{ disabled: status !== "attached" }}>
+                <Button size="sm" variant="destructive" disabled={status !== "attached"} onClick={() => endTerminal.current?.()}>End terminal</Button>
+              </PublicPart>
+              <PublicPart path="settings.devices.terminals.viewer.detach" value={{ disabled: ending }}>
+                <DialogClose render={<Button size="sm" variant="outline" disabled={ending} aria-keyshortcuts="Control+]" />}>
+                  {status === "stopped" ? "Close" : "Detach"}
+                </DialogClose>
+              </PublicPart>
+            </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </PublicPart>
   );
 }

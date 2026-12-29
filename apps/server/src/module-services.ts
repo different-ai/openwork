@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { ApiError } from "./errors.js";
 import { readBoundedBody } from "./free-auto/http.js";
@@ -20,11 +20,14 @@ const service = z.strictObject({
   provider: z.strictObject({ source: sourceId, name: z.string().min(1).max(90), action: operation }).nullable(),
 });
 const inventory = z.object({
-  identity: z.object({ org: z.string(), member: z.string(), actor: z.string(), kind: z.literal("person") }),
-  operations: z.array(z.object({ action: operation })),
+  identity: z.object({ org: z.string(), member: z.string(), actor: z.string(), app: z.string().optional(), kind: z.literal("person") }),
+  operations: z.array(z.object({ action: operation, effect: z.enum(["read", "write", "provider"]).optional(), requiresRequest: z.boolean().optional() })),
 });
-const call = z.strictObject({ source: sourceId, operation, input: z.record(z.string(), z.unknown()) });
-const invalid = () => new ApiError(400, "module_service_invalid", "Provide a source, operation and input object.");
+const call = z.strictObject({
+  source: sourceId, operation, input: z.record(z.string(), z.unknown()),
+  requestId: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,95}$/).optional(),
+});
+const invalid = () => new ApiError(400, "module_service_invalid", "Provide a source, operation, input object and a stable request ID for writes.");
 function parseCall(bytes: Uint8Array) {
   let data: unknown;
   try { data = JSON.parse(new TextDecoder().decode(bytes)); }
@@ -78,12 +81,18 @@ export function createServiceBroker(settings: string | undefined, access: Access
         if (!await access.allowed(scope)) throw denied();
         return { provider: provider && services[provider.source]?.includes(provider.action) ? provider : null, services };
       }
-      const { source, operation: action, input } = payload;
+      const { source, operation: action, input, requestId } = payload;
       if (!Object.hasOwn(services, source) || !services[source].includes(action)) throw denied();
+      if (!requestId && operations.some(item => item.action === action && (item.effect === "write" || item.requiresRequest))) throw invalid();
       const verify = action === provider?.action || action === "daybook.transcribe@1" ? await access.voice() : undefined;
       if (!await access.allowed(scope)) throw denied();
       verify?.();
-      const result = await serviceRequest(JSON.stringify({ action, input, request: randomUUID() }));
+      const operationFamily = action.split(".")[0];
+      const intent = createHash("sha256").update(JSON.stringify([
+        "openwork.module.v1", scope === "local" ? "local" : scope.denOrigin,
+        identity.org, identity.actor, identity.app, source, operationFamily, requestId ?? randomUUID(),
+      ])).digest("hex");
+      const result = await serviceRequest(JSON.stringify({ action, input, request: intent }));
       if (!await access.allowed(scope)) throw denied();
       verify?.();
       signal.throwIfAborted();

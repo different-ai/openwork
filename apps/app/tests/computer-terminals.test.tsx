@@ -2,6 +2,7 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test"
 import { act } from "react"
+import { compose, createPartHost, PublicParts, type PartHost, type PartPlan, type UI } from "@openwork/ui/modules"
 import type { Root } from "react-dom/client"
 import { CLOUD_CHAT_SOURCE_ID } from "@openwork/types/den/computers"
 import { remoteDeviceSchema, type RemoteDevice } from "@openwork/types/den/remote-devices"
@@ -19,6 +20,7 @@ const { useThisDeviceStore } = await import("../src/react-app/domains/devices/th
 const { getReactQueryClient } = await import("../src/react-app/infra/query-client")
 const { orgFeaturesQueryKey } = await import("../src/react-app/infra/org-feature-query")
 const { DenAuthContext, publishVerifiedDenIdentity } = await import("../src/react-app/kernel/den-auth-context")
+const { inspectPresentation } = await import("../src/react-app/kernel/modules/presentation")
 
 const orgId = "org_01j00000000000000000000012"
 const baseUrl = "https://den.example.test"
@@ -94,11 +96,22 @@ async function emulateDesktop() {
   return bridge
 }
 
-async function renderDevices() {
+function review(ui: UI) {
+  const app = { id: "office", version: "1", name: "Office" }
+  const { parts, report } = compose({ ...app, sources: [{ ...app, entry: "ui.tsx", digest: "demo", files: [], permissions: [], features: {
+    computer: { ui },
+  } }] }, { app, workspaceId: "test", recording: false })
+  expect(report.features[0]?.error).toBeUndefined()
+  const registry = createPartHost(parts)
+  return { host: registry, plan: parts, inspect: () => inspectPresentation(report.tree, registry) }
+}
+
+async function renderDevices(reviewed?: { host: PartHost; plan: PartPlan }, member = identity) {
+  const sharing = <ComputerSharingSection scope={[orgId]} devices={[]} organizationId={orgId} thisDeviceId={null} cloudChatsEnabled={false} />
   await act(async () => root.render(
     <QueryClientProvider client={getReactQueryClient()}>
-      <DenAuthContext.Provider value={{ status: "signed_in", isSignedIn: true, verifiedIdentity: identity, user: principal, error: null, refresh: async () => {} }}>
-        <ComputerSharingSection scope={[orgId]} devices={[]} organizationId={orgId} thisDeviceId={null} cloudChatsEnabled={false} />
+      <DenAuthContext.Provider value={{ status: "signed_in", isSignedIn: true, verifiedIdentity: member, user: principal, error: null, refresh: async () => {} }}>
+        {reviewed ? <PublicParts environment={{ host: reviewed.host }} plan={reviewed.plan}>{sharing}</PublicParts> : sharing}
       </DenAuthContext.Provider>
     </QueryClientProvider>,
   ))
@@ -175,6 +188,78 @@ afterEach(async () => {
 })
 
 afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister() })
+
+test("terminal additions follow verified identity and policy without acquiring start or shell privileges", async () => {
+  const bridge = await emulateDesktop()
+  listStatus = 403
+  const reviewed = review({ computers: { terminals: {
+    heading: { label: "Team terminals" },
+    sharing: {
+      start: { after: [{ id: "guide", render: ({ disabled }) => disabled ? <button>Read access guide</button> : null }] },
+      setup: { before: [{ id: "info", render: () => <button>Read shell policy</button> }] },
+    },
+  } } })
+  await renderDevices(reviewed, { ...identity, principalId: "unverified" })
+  expect(reviewed.host.count("computers.terminals")).toBe(0)
+  expect(listRequests).toBe(0)
+  await renderDevices(reviewed)
+  await until(() => shows("Allow native terminals") && shows("Read access guide"))
+  expect(shows("Team terminals")).toBe(true)
+  expect(button("Start sharing").disabled).toBe(true)
+  expect(button("Set up native shell").disabled).toBe(true)
+  expect(reviewed.host.count("computers.terminals.commandLine")).toBe(0)
+  await act(async () => { button("Read access guide").click(); button("Read shell policy").click() })
+  expect(bridge.start).not.toHaveBeenCalled()
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+  await renderDevices(reviewed, { ...identity, organizationId: "another-org" })
+  expect(reviewed.host.count("computers.terminals")).toBe(0)
+  expect(shows("Read access guide")).toBe(false)
+})
+
+test("extra terminal buttons stay outside the code form and restoring keeps the password and its focus", async () => {
+  const bridge = await emulateDesktop()
+  const observed: object[] = []
+  const reviewed = review({ computers: { terminals: {
+    list: {
+      heading: { render: () => <h4>Shared shells</h4> },
+      open: { after: [{ id: "details", render: props => { observed.push(props); return <button>Details</button> } }] },
+    },
+    sharing: { code: { after: [{ id: "privacy", render: props => { observed.push(props); return <button>Code privacy</button> } }] } },
+    connect: { before: [{ id: "help", render: props => { observed.push(props); return <button>Code help</button> } }] },
+  } } })
+  await renderDevices(reviewed)
+  await until(() => shows("Shared shells") && shows("Sharing is off") && shows(computer.label))
+  await act(async () => button("Details").click())
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+  await act(async () => button("Start sharing").click())
+  await until(() => shows("Code privacy"))
+  await act(async () => button("Code privacy").click())
+  expect(shows(code)).toBe(false)
+  expect(bridge.stop).not.toHaveBeenCalled()
+  await act(async () => button("Open terminal on Build box").click())
+  const dialog = element('[role="dialog"]')
+  const field = dialog.querySelector("input")
+  if (!field) throw new Error("Missing access code field")
+  expect(field.type).toBe("password")
+  field.value = code
+  const help = button("Code help", dialog)
+  expect(help.form).toBeNull()
+  await act(async () => help.click())
+  expect(exchanges).toEqual([])
+  expect(observed).toContainEqual({})
+  expect(observed).toContainEqual({ disabled: false })
+  expect(observed.every(props => Object.keys(props).every(name => name === "disabled"))).toBe(true)
+  expect(JSON.stringify([observed, reviewed.inspect()])).not.toMatch(/Build box|build-box|Test desktop|test-session|0123456789abcdef/)
+  await act(async () => { field.focus(); reviewed.host.commit(new Map()) })
+  expect(shows("Computers sharing a terminal")).toBe(true)
+  expect(shows("Shared shells")).toBe(false)
+  expect(document.activeElement).toBe(field)
+  expect(field.value).toBe(code)
+  expect(help.isConnected).toBe(false)
+  await act(async () => button("Open terminal", dialog).click())
+  await until(() => exchanges.length > 0)
+  expect(exchanges[0]).toMatchObject({ action: "open", computerId: computer.id, code })
+})
 
 test("uses the verified organization flags before listing terminals", async () => {
   features.computerTerminals = false

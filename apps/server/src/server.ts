@@ -4129,6 +4129,8 @@ function createRoutes(
   registerUiControlRoutes({
     routes, jsonResponse, readJsonBody, requireClientScope,
     cachedPersonalAgentsEnabled: () => managedDesktopPolicy(config).cachedPersonalAgentsEnabled(),
+    sessionGeneration: () => managedDesktopPolicy(config).uiSessionGeneration(),
+    allowsModules: scope => managedDesktopPolicy(config).allowsModuleServices(scope),
   });
 
   const activeRecordings = new Set<string>();

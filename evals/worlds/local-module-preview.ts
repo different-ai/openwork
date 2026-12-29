@@ -32,8 +32,20 @@ export async function previewWorkspace(seed: Seed, speech?: { binding: string; c
       models: { notes: { name: "Notes fixture model" } },
     } },
   }, "v2");
+  const uiCLI = async (...args: string[]) => {
+    try {
+      const { stdout } = await promisify(execFile)(process.execPath, [
+        fileURLToPath(new URL("../../packages/cli/bin/openwork.mjs", import.meta.url)), ...args, "--json",
+      ], { env: { OPENWORK_SERVER_URL: app.openworkUrl, OPENWORK_SERVER_TOKEN: token }, maxBuffer: 8 * 1024 * 1024 });
+      return JSON.parse(stdout);
+    } catch (error) {
+      const stderr = isRecord(error) && typeof error.stderr === "string" ? error.stderr : "";
+      const code = /"error":"([a-z_]+)"/.exec(stderr)?.[1] ?? "cli_error";
+      throw new Error(code);
+    }
+  };
   return {
-    app, secondPath, workspaceId: workspace.workspaceId,
+    app, secondPath, workspaceId: workspace.workspaceId, uiCLI,
     selection: () => seed.evalIn(app, browserScript(() => ({
       id: window.__openwork?.slice("route")?.selectedWorkspaceId,
       lifetime: performance.timeOrigin,
@@ -56,12 +68,7 @@ export async function previewWorkspace(seed: Seed, speech?: { binding: string; c
       ], { env: { OPENWORK_SERVER_URL: app.openworkUrl, OPENWORK_SERVER_TOKEN: token } });
       return JSON.parse(stdout);
     },
-    async inspectCLI() {
-      const { stdout } = await promisify(execFile)(process.execPath, [
-        fileURLToPath(new URL("../../packages/cli/bin/openwork.mjs", import.meta.url)), "inspect", "ui", "--json",
-      ], { env: { OPENWORK_SERVER_URL: app.openworkUrl, OPENWORK_SERVER_TOKEN: token } });
-      return JSON.parse(stdout);
-    },
+    inspectCLI: () => uiCLI("inspect", "ui"),
     async inspect(id = "modules.inspect") {
       const response = await fetch(`${app.openworkUrl}/experimental/ui-control/request`, {
         method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },

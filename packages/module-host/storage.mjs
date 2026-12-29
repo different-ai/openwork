@@ -25,6 +25,14 @@ export function openStorage(filename) {
       org TEXT, actor TEXT, app TEXT, operation TEXT, request TEXT, input TEXT,
       PRIMARY KEY(org,actor,app,operation,request)
     );
+    CREATE TABLE IF NOT EXISTS provider_leases (
+      invocation TEXT PRIMARY KEY, lease TEXT NOT NULL, expires INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS provider_dispatches (
+      invocation TEXT NOT NULL, step INTEGER NOT NULL, binding TEXT NOT NULL, generation TEXT NOT NULL,
+      payload TEXT NOT NULL, started INTEGER NOT NULL, deduplication TEXT, retryUntil INTEGER, confirmed INTEGER,
+      PRIMARY KEY(invocation,step)
+    );
     CREATE TABLE IF NOT EXISTS results (
       org TEXT, actor TEXT, app TEXT, operation TEXT, request TEXT, input TEXT, output TEXT,
       PRIMARY KEY(org,actor,app,operation,request)

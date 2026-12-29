@@ -11,7 +11,7 @@ export type ViewState = {
   services?: Record<string, string[]>
 }
 export type Services = {
-  call(operation: string, input?: unknown, signal?: AbortSignal): Promise<unknown>
+  call(operation: string, input?: unknown, signal?: AbortSignal, requestId?: string): Promise<unknown>
 }
 export type PageProps = Services & ViewState & {
   discover(signal?: AbortSignal): Promise<string[]>
@@ -60,12 +60,14 @@ export type SidebarItem = Addition & (
   | { render: ComponentType<PageProps>; link?: never; action?: never }
 )
 export type Page = Ordered & { label: string; render: ComponentType<PageProps> }
-export type Feature = {
+export type NewSessionChange = Conditional & { label?: string; icon?: Icon }
+export type Feature = Conditional & {
+  ui?: ClientExports
   title?: string
   sidebar?: SidebarItem | readonly SidebarItem[]
   content?: Readonly<Record<string, Page>>
   microphone?: VoiceChange
-  newSession?: Conditional & { label?: string; icon?: Icon }
+  newSession?: NewSessionChange
 }
 export type ClientFeatures = Readonly<Record<string, Feature>>
 export type ClientSource = AppIdentity & {

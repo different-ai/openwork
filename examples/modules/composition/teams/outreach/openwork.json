@@ -1,0 +1,6 @@
+{
+  "id": "outreach",
+  "name": "Field outreach",
+  "client": "./visits.tsx",
+  "permissions": ["sales.board@1"]
+}

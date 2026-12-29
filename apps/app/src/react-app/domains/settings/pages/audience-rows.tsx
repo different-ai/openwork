@@ -3,8 +3,8 @@ import { Ellipsis } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { ProviderIcon } from "@/react-app/design-system/provider-icon";
 import {
+  CLAUDE_AGENT_HOST_PROVIDER_ID,
   CLAUDE_AGENT_PROVIDER_ID,
   CLAUDE_CODE_NAME,
   claudeAgentConnected,
@@ -14,7 +14,7 @@ import { t } from "@/i18n";
 import type { AiSettingsViewProps, ConnectedProvider } from "./ai-view";
 import { accountMethod, ProviderAccessError } from "@/react-app/infra/provider-accounts";
 import { ProviderAccountsDialog } from "./provider-accounts-dialog";
-import { ProviderList } from "./provider-rows";
+import { ProviderList, ProviderRow } from "./provider-rows";
 
 export function ProviderActions({ label, children, disabled }: { label: string; children: ReactNode; disabled?: boolean }) {
   return (
@@ -39,6 +39,10 @@ export function ProviderActions({ label, children, disabled }: { label: string; 
 
 export function AudienceRow({
   id,
+  iconId = id,
+  connectionId,
+  modelCount,
+  quota,
   name,
   state,
   children,
@@ -46,6 +50,10 @@ export function AudienceRow({
   testId,
 }: {
   id: string;
+  iconId?: string;
+  connectionId?: string;
+  modelCount?: number;
+  quota?: ReactNode;
   name: string;
   state: ReactNode;
   children?: ReactNode;
@@ -53,20 +61,19 @@ export function AudienceRow({
   testId?: string;
 }) {
   return (
-    <div
-      data-testid={testId}
-      data-provider-scope={team ? "organization" : "device"}
-      className="flex min-h-12 items-center gap-3 px-4 py-2"
-    >
-      <ProviderIcon providerId={id} providerName={name} size={20} />
-      <div className="flex min-w-0 flex-1 flex-col gap-x-3 @md/settings:flex-row @md/settings:items-center @md/settings:justify-between">
-        <span className="truncate font-medium" title={name}>
-          {name}
-        </span>
-        <span className="min-w-0 break-words text-muted-foreground">{state}</span>
-      </div>
-      {children}
-    </div>
+    <ProviderRow
+      audience
+      scope={team ? "organization" : "device"}
+      providerId={id}
+      connectionId={connectionId}
+      modelCount={modelCount}
+      quota={quota}
+      testId={testId}
+      iconId={iconId}
+      name={name}
+      status={state}
+      actions={children}
+    />
   );
 }
 
@@ -143,11 +150,12 @@ export function PersonalProviders({
   return (
     <>
       {managedProvider && <ProviderAccountsDialog provider={managedProvider} settings={settings} onClose={() => setManaging(null)} />}
-      <ProviderList>
+      <ProviderList scope="device">
         {children}
         {claude ? (
           <AudienceRow
-            id="anthropic"
+            id={CLAUDE_AGENT_PROVIDER_ID}
+            iconId={CLAUDE_AGENT_HOST_PROVIDER_ID}
             name={CLAUDE_CODE_NAME}
             testId="local-provider-claude-agent"
             state={
@@ -175,6 +183,7 @@ export function PersonalProviders({
           <AudienceRow
             key={provider.id}
             id={provider.id}
+            connectionId={settings.localProviderStates?.get(provider.id) === "managed_by_organization" ? undefined : provider.accounts?.[0]?.id}
             name={provider.name}
             state={state(provider)}
             testId={`local-provider-${provider.id}`}

@@ -8,19 +8,18 @@ import { z } from "zod";
 import { LocalTrackerDetail } from "./local-tracker-detail";
 import { removeTracker, useLocalTrackerScope, useLocalTrackers } from "./use-local-trackers";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Blocks, ChevronRight, MessageSquare, Pin, PinOff, Plus, RefreshCw, Share2, Trash2 } from "lucide-react";
+import { ArrowLeft, MessageSquare, Pin, PinOff, Plus, RefreshCw, Share2, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Skeleton } from "@/components/ui/skeleton";
 import { mcpAppToolRepairPrompt } from "@/components/chat/mcp-app-tool-change";
 import { BuiltAppShareDialog } from "../apps/built-app-share-button";
 import { ArtifactWindow } from "@/react-app/shell/artifact-window";
 import { useSavedApps } from "../apps/use-apps";
 import { useCloudArtifactHost } from "@/react-app/kernel/cloud-artifact-host";
 import { artifactDeclarations } from "@/react-app/kernel/modules/manifest-ui";
-import { ModuleControls, ModuleSlot } from "@/react-app/kernel/modules/controls";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { useModules } from "@/react-app/kernel/modules/runtime";
+import { ArtifactGallery } from "./artifact-gallery";
 import { useBuiltDashboardApps } from "./built-dashboard-apps";
 import { SavedDashboardApp, type CreateDashboardApp } from "./dashboard-apps";
 import { McpAppTile, type DashboardLaunchEndpoint } from "./mcp-app-tile";
@@ -155,97 +154,113 @@ export function ArtifactsPage({ onCreateApp, fallbackEndpoints, headerActionsTar
       return { id: row.id, title: row.title };
     },
   }] : []);
-  const controls = <Button size="sm" disabled={create.isPending || !built.identityVerified} onClick={() => create.mutate()}><Plus className="size-4" />New artifact</Button>;
+  const createDisabled = create.isPending || !built.identityVerified;
+  const controls = <PublicPart path="artifacts.gallery.create" value={{ Icon: Plus, label: "New artifact", disabled: createDisabled }}>
+    {({ Icon, label }) => <Button size="sm" disabled={createDisabled} onClick={() => create.mutate()}><Icon className="size-4" />{label}</Button>}
+  </PublicPart>;
   const loading = built.identityVerified && built.query.isPending;
-  const matching = groups.some((group) => group.rows.length > 0);
-  return <div className="flex h-full min-h-0 flex-col" data-artifacts-workspace>
-    {headerActionsTarget ? createPortal(controls, headerActionsTarget) : headerActionsTarget === undefined ? <div className="mb-5 flex justify-end">{controls}</div> : null}
-    {discuss.isError ? <p role="alert" className="m-5 text-sm text-destructive">Could not open a conversation. Try Open in chat again.</p> : null}
-    {create.isError ? <p role="alert" className="mb-4 text-sm text-destructive">Could not open a conversation. Try New artifact again.</p> : null}
-    {built.query.isError || saved.query.isError ? <div className="mb-4 flex items-center gap-3"><p role="alert" className="text-sm">Some artifacts could not be loaded.</p><Button size="sm" variant="outline" onClick={() => { void built.query.refetch(); void saved.query.refetch(); }}>Try again</Button></div> : null}
-    {placement.isError ? <p role="alert" className="mb-4 text-sm text-destructive">Could not update this pin. Try again.</p> : null}
-    {local.failed ? <p role="alert" className="mx-5 text-sm text-destructive">Couldn’t read trackers saved on this device.</p> : null}
-    <div className="flex min-h-0 min-w-0 flex-1">
-      <section data-public-ui="artifacts" aria-label="Artifacts" data-artifacts-layout={artifactLayout} className={`w-full min-w-0 shrink-0 overflow-y-auto p-5 md:w-80 md:border-r ${selected && detailVisible ? "hidden md:block" : ""}`}>
-        <ModuleSlot target="artifacts.search" surface="artifacts" active={active}>
-          <Input ref={searchInput} data-public-ui="artifacts.search" aria-label="Search artifacts" placeholder={searchHint ?? "Search artifacts"} value={search} onChange={(event) => setSearch(event.target.value)} className="mb-5" />
-        </ModuleSlot>
-        {showLayoutControls ? <div className="mb-3 flex flex-wrap items-center gap-2 empty:hidden"><ModuleControls surface="artifacts" /></div> : null}
-        {loading && !rows.length ? <div role="status" aria-label="Loading artifacts" className="space-y-3">
-          <Skeleton className="h-4 w-20" />
-          {grid ? <div className="grid grid-cols-2 gap-2">{[0, 1, 2].map((item) => <Skeleton key={item} className="h-16 w-full" />)}</div>
-            : [0, 1, 2].map((item) => <Skeleton key={item} className="h-11 w-full" />)}
-        </div> : null}
-        {groups.map((group) => group.rows.length ? <section key={group.title} aria-label={group.title} className="mb-6">
-          <h2 className="mb-2 text-xs font-medium text-muted-foreground">{group.title}</h2>
-          <ul className={grid ? "grid grid-cols-2 gap-2" : "divide-y divide-border border-y border-border"}>
-            {group.rows.map((row) => <li key={row.id} className={grid ? "min-w-0" : undefined}>
-              <Button variant="ghost" aria-label={`Open ${row.title}`} aria-current={selected?.id === row.id ? "true" : undefined} onClick={() => choose(row)} className={`w-full px-3 text-left font-normal ${grid ? "h-16 flex-col items-start justify-center gap-1 border border-border" : "h-11 justify-start gap-3 rounded-none"} ${selected?.id === row.id ? "bg-muted" : ""}`}>
-                <Blocks aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-                <span className={grid ? "w-full truncate" : "min-w-0 flex-1 truncate"} title={grid ? row.title : undefined}>{row.title}</span>
-                {!grid ? <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" /> : null}
-              </Button>
-            </li>)}
-          </ul>
-        </section> : null)}
-        {!loading && !matching ? <div className="py-12 text-center"><p className="text-sm text-muted-foreground">{rows.length ? "No artifacts match your search." : "No artifacts yet."}</p>{!rows.length ? <Button variant="ghost" size="sm" className="mt-3" disabled={create.isPending} onClick={() => create.mutate()}>Create an artifact</Button> : null}</div> : null}
-      </section>
-      {selected ? <section ref={detailPane} tabIndex={-1} aria-label={`${selected.title} detail`} className={`min-h-0 min-w-0 flex-1 flex-col focus-visible:outline-2 focus-visible:outline-ring ${detailVisible ? "flex" : "hidden md:flex"}`}>
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-5 py-3">
-          <Button variant="ghost" size="sm" className="md:hidden" onClick={() => { clearTrackerLink(); setShowDetail(false); requestAnimationFrame(() => searchInput.current?.focus()); }}><ArrowLeft className="size-4" />Artifacts</Button>
-          <h2 className={`min-w-0 truncate text-sm font-medium ${selected.kind === "tracker" ? "" : "hidden md:block"}`}>{selected.title}</h2>
-          <div className="ml-auto flex shrink-0 items-center gap-1">
-            <span ref={setChromeSlot} className="flex items-center gap-1" data-artifact-host-chrome />
-            {selected.kind === "tracker" && trackerScope ? <>
-              <span className="hidden text-xs text-muted-foreground sm:inline">On this device only</span>
-              <ArtifactDelete key={`${trackerScope}:${selected.id}`} active={active} title={selected.title} local
-                onDelete={async () => {
-                  try { removeTracker(trackerScope, workspaceId, selected.tracker.id); }
-                  catch { throw new Error("Couldn’t delete the tracker on this device. Try again."); }
-                  clearTrackerLink();
-                  rememberArtifactSelection(scope, null);
-                  setSelection({ scope, id: null });
-                }} />
-            </> : null}
-            {selected.kind === "built" || (selected.kind === "saved" && saved.canManage) ? <Button variant="ghost" size="sm" aria-pressed={selected.pinned} disabled={selected.kind === "saved" && placement.isPending} onClick={() => {
-              if (selected.kind === "built") built.setAdded(selected.app.connectionId, !selected.pinned);
-              else placement.mutate({ appId: selected.app.view.id, added: !selected.pinned });
-            }}>{selected.pinned ? <PinOff className="size-4" /> : <Pin className="size-4" />}{selected.pinned ? "Unpin" : "Pin"}</Button> : null}
-            {selected.kind === "built" && selected.app.canDelete ? <ArtifactDelete key={`${scope}:delete:${selected.id}`} active={active} title={selected.title}
-              onDelete={async () => {
-                if (!built.client || !built.orgId) throw new Error("Sign in to delete this artifact.");
-                await built.client.deleteBuiltMcpApp(built.orgId, selected.app.connectionId);
-                built.setAdded(selected.app.connectionId, false);
-                removeDashboardTileCache(scope, selected.id);
-                rememberArtifactSelection(scope, null);
-                setSelection({ scope, id: null });
-                await cache.invalidateQueries({ queryKey: ["built-dashboard-apps", ...built.scope] });
-              }} /> : null}
-            {selected.kind === "built" ? <>
-              <ArtifactShare key={`${scope}:${selected.id}`} active={active} appId={selected.app.connectionId} pluginId={selected.app.pluginId} title={selected.title} />
-              <Button variant="ghost" size="sm" disabled={discuss.isPending} onClick={() => discuss.mutate({ appId: selected.app.connectionId, title: selected.title })}><MessageSquare className="size-4" />Open in chat</Button>
-            </> : null}
+  const missingTracker = Boolean(linkedTracker && trackerScope && !local.failed);
+  const back = () => {
+    clearTrackerLink();
+    setShowDetail(false);
+    requestAnimationFrame(() => searchInput.current?.focus());
+  };
+  return <PublicPart path="artifacts.gallery" value={{ active, grid, selected: selected?.kind ?? null }}>
+    <div className="flex h-full min-h-0 flex-col" data-artifacts-workspace>
+      {headerActionsTarget ? createPortal(controls, headerActionsTarget) : headerActionsTarget === undefined ? <div className="mb-5 flex justify-end">{controls}</div> : null}
+      {discuss.isError ? <p role="alert" className="m-5 text-sm text-destructive">Could not open a conversation. Try Open in chat again.</p> : null}
+      {create.isError ? <p role="alert" className="mb-4 text-sm text-destructive">Could not open a conversation. Try New artifact again.</p> : null}
+      {built.query.isError || saved.query.isError ? <div className="mb-4 flex items-center gap-3">
+        <p role="alert" className="text-sm">Some artifacts could not be loaded.</p>
+        <PublicPart path="artifacts.gallery.retry" value={{ label: "Try again" }}>
+          {({ label }) => <Button size="sm" variant="outline" onClick={() => { void built.query.refetch(); void saved.query.refetch(); }}>{label}</Button>}
+        </PublicPart>
+      </div> : null}
+      {placement.isError ? <p role="alert" className="mb-4 text-sm text-destructive">Could not update this pin. Try again.</p> : null}
+      {local.failed ? <p role="alert" className="mx-5 text-sm text-destructive">Couldn’t read trackers saved on this device.</p> : null}
+      <div className="flex min-h-0 min-w-0 flex-1">
+        <ArtifactGallery active={active} layout={artifactLayout} showLayoutControls={showLayoutControls} searchHint={searchHint}
+          searchInput={searchInput} search={search} onSearch={setSearch} loading={loading} hasRows={rows.length > 0}
+          groups={groups} selected={selected} detailVisible={detailVisible} onSelect={choose}
+          creating={create.isPending} onCreate={() => create.mutate()} />
+        {selected ? <section ref={detailPane} tabIndex={-1} aria-label={`${selected.title} detail`} className={`min-h-0 min-w-0 flex-1 flex-col focus-visible:outline-2 focus-visible:outline-ring ${detailVisible ? "flex" : "hidden md:flex"}`}>
+          <PublicPart path="artifacts.gallery.detail.header" value={{ kind: selected.kind, pinned: selected.pinned }}>
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-5 py-3">
+              <PublicPart path="artifacts.gallery.detail.back" value={{ Icon: ArrowLeft, label: "Artifacts", invoke: back }}>
+                {({ Icon, label, invoke }) => <Button variant="ghost" size="sm" className="md:hidden" onClick={invoke}><Icon className="size-4" />{label}</Button>}
+              </PublicPart>
+              <PublicPart path="artifacts.gallery.detail.heading" value={{ kind: selected.kind }}>
+                <h2 className={`min-w-0 truncate text-sm font-medium ${selected.kind === "tracker" ? "" : "hidden md:block"}`}>{selected.title}</h2>
+              </PublicPart>
+              <div className="ml-auto flex shrink-0 items-center gap-1">
+                <span ref={setChromeSlot} className="flex items-center gap-1" data-artifact-host-chrome />
+                {selected.kind === "tracker" && trackerScope ? <>
+                  <span className="hidden text-xs text-muted-foreground sm:inline">On this device only</span>
+                  <ArtifactDelete key={`${trackerScope}:${selected.id}`} active={active} title={selected.title} local
+                    onDelete={async () => {
+                      try { removeTracker(trackerScope, workspaceId, selected.tracker.id); }
+                      catch { throw new Error("Couldn’t delete the tracker on this device. Try again."); }
+                      clearTrackerLink();
+                      rememberArtifactSelection(scope, null);
+                      setSelection({ scope, id: null });
+                    }} />
+                </> : null}
+                {selected.kind === "built" || (selected.kind === "saved" && saved.canManage) ? (
+                  <PublicPart path="artifacts.gallery.detail.pin" value={{ Icon: selected.pinned ? PinOff : Pin, label: selected.pinned ? "Unpin" : "Pin",
+                    pinned: selected.pinned, disabled: selected.kind === "saved" && placement.isPending }}>
+                    {({ Icon, label, disabled }) => <Button variant="ghost" size="sm" aria-pressed={selected.pinned} disabled={disabled} onClick={() => {
+                      if (selected.kind === "built") built.setAdded(selected.app.connectionId, !selected.pinned);
+                      else placement.mutate({ appId: selected.app.view.id, added: !selected.pinned });
+                    }}><Icon className="size-4" />{label}</Button>}
+                  </PublicPart>
+                ) : null}
+                {selected.kind === "built" && selected.app.canDelete ? <ArtifactDelete key={`${scope}:delete:${selected.id}`} active={active} title={selected.title}
+                  onDelete={async () => {
+                    if (!built.client || !built.orgId) throw new Error("Sign in to delete this artifact.");
+                    await built.client.deleteBuiltMcpApp(built.orgId, selected.app.connectionId);
+                    built.setAdded(selected.app.connectionId, false);
+                    removeDashboardTileCache(scope, selected.id);
+                    rememberArtifactSelection(scope, null);
+                    setSelection({ scope, id: null });
+                    await cache.invalidateQueries({ queryKey: ["built-dashboard-apps", ...built.scope] });
+                  }} /> : null}
+                {selected.kind === "built" ? <>
+                  <ArtifactShare key={`${scope}:${selected.id}`} active={active} appId={selected.app.connectionId} pluginId={selected.app.pluginId} title={selected.title} />
+                  <PublicPart path="artifacts.gallery.detail.discuss" value={{ Icon: MessageSquare, label: "Open in chat", disabled: discuss.isPending }}>
+                    {({ Icon, label }) => <Button variant="ghost" size="sm" disabled={discuss.isPending} onClick={() => discuss.mutate({ appId: selected.app.connectionId, title: selected.title })}><Icon className="size-4" />{label}</Button>}
+                  </PublicPart>
+                </> : null}
+              </div>
+            </div>
+          </PublicPart>
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-5" data-artifact-detail-body>
+            {selected.kind === "tracker" ? <>
+              <span className="mb-2 block text-xs text-muted-foreground sm:hidden">On this device only</span>
+              <LocalTrackerDetail key={`${trackerScope}:${selected.id}`} tracker={selected.tracker} />
+            </> : <ArtifactWindow title={selected.title} artifactKey={`${scope}:${selected.id}`}
+              controlContainer={chromeSlot} active={active && (selected.kind === "built" ? built.ready && !built.query.isError : !saved.query.isError)}>
+              {(_, floating) => selected.kind === "built" ? <McpAppTile key={`${scope}:${selected.id}`} cacheScopeKey={built.cacheScopeKey} fallbackEndpoints={cloudHost ? [cloudHost] : fallbackEndpoints}
+                entry={{ ...selected.app, kind: "mcp", id: selected.id, launchArguments: { input: {} }, autoLaunch: true }}
+                chromeTarget={floating ? undefined : chromeSlot}
+                onFixChangedTool={selected.app.canDelete ? async (tool) => {
+                  await onCreateApp(mcpAppToolRepairPrompt({ appId: selected.app.connectionId, title: selected.title, tool }));
+                } : undefined}
+                renderActions={({ onRefresh, refreshing }) => onRefresh ? (
+                  <PublicPart path="artifacts.gallery.detail.refresh" value={{ Icon: RefreshCw, disabled: Boolean(refreshing) }}>
+                    {({ Icon }) => <Button variant="ghost" size="icon" className="size-7" aria-label={`Refresh ${selected.title}`} disabled={refreshing} onClick={onRefresh}><Icon className={`size-4 ${refreshing ? "animate-spin" : ""}`} /></Button>}
+                  </PublicPart>
+                ) : null} />
+                : <SavedDashboardApp key={`${scope}:${selected.id}`} app={selected.app} onCreateApp={onCreateApp} fallbackEndpoints={fallbackEndpoints} removing={placement.isPending} onRemove={() => placement.mutate({ appId: selected.app.view.id, added: false })} />}
+            </ArtifactWindow>}
           </div>
-        </div>
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-5" data-artifact-detail-body>
-          {selected.kind === "tracker" ? <>
-            <span className="mb-2 block text-xs text-muted-foreground sm:hidden">On this device only</span>
-            <LocalTrackerDetail key={`${trackerScope}:${selected.id}`} tracker={selected.tracker} />
-          </> : <ArtifactWindow title={selected.title} artifactKey={`${scope}:${selected.id}`}
-            controlContainer={chromeSlot} active={active && (selected.kind === "built" ? built.ready && !built.query.isError : !saved.query.isError)}>
-            {(_, floating) => selected.kind === "built" ? <McpAppTile key={`${scope}:${selected.id}`} cacheScopeKey={built.cacheScopeKey} fallbackEndpoints={cloudHost ? [cloudHost] : fallbackEndpoints}
-              entry={{ ...selected.app, kind: "mcp", id: selected.id, launchArguments: { input: {} }, autoLaunch: true }}
-              chromeTarget={floating ? undefined : chromeSlot}
-              onFixChangedTool={selected.app.canDelete ? async (tool) => {
-                await onCreateApp(mcpAppToolRepairPrompt({ appId: selected.app.connectionId, title: selected.title, tool }));
-              } : undefined}
-              renderActions={({ onRefresh, refreshing }) => onRefresh ? <Button variant="ghost" size="icon" className="size-7" aria-label={`Refresh ${selected.title}`} disabled={refreshing} onClick={onRefresh}><RefreshCw className={`size-4 ${refreshing ? "animate-spin" : ""}`} /></Button> : null} />
-              : <SavedDashboardApp key={`${scope}:${selected.id}`} app={selected.app} onCreateApp={onCreateApp} fallbackEndpoints={fallbackEndpoints} removing={placement.isPending} onRemove={() => placement.mutate({ appId: selected.app.view.id, added: false })} />}
-          </ArtifactWindow>}
-        </div>
-      </section> : <div className="hidden min-w-0 flex-1 items-center justify-center p-6 md:flex"><p className="text-sm text-muted-foreground">{linkedTracker && trackerScope && !local.failed ? "This tracker isn’t saved in this workspace on this device." : "Select an artifact to open it."}</p></div>}
+        </section> : <div className="hidden min-w-0 flex-1 items-center justify-center p-6 md:flex">
+          <PublicPart path="artifacts.gallery.unselected" value={{ missingTracker, label: missingTracker ? "This tracker isn’t saved in this workspace on this device." : "Select an artifact to open it." }}>
+            {({ label }) => <p className="text-sm text-muted-foreground">{label}</p>}
+          </PublicPart>
+        </div>}
+      </div>
     </div>
-  </div>;
+  </PublicPart>;
 }
 
 function ArtifactDelete({ title, active, onDelete, local = false }: { title: string; active: boolean; onDelete: () => Promise<void>; local?: boolean }) {
@@ -253,7 +268,9 @@ function ArtifactDelete({ title, active, onDelete, local = false }: { title: str
   const deletion = useMutation({ mutationFn: onDelete });
   useEffect(() => { if (!active) setOpen(false); }, [active]);
   return <>
-    <Button variant="ghost" size="sm" disabled={!active} onClick={() => { deletion.reset(); setOpen(true); }}><Trash2 className="size-4" />Delete</Button>
+    <PublicPart path="artifacts.gallery.detail.delete" value={{ Icon: Trash2, disabled: !active, local }}>
+      {({ Icon }) => <Button variant="ghost" size="sm" disabled={!active} onClick={() => { deletion.reset(); setOpen(true); }}><Icon className="size-4" />Delete</Button>}
+    </PublicPart>
     <Dialog open={active && open} onOpenChange={(next) => { if (!deletion.isPending) setOpen(next); }}>
       <DialogContent>
         <DialogHeader>
@@ -273,5 +290,10 @@ function ArtifactDelete({ title, active, onDelete, local = false }: { title: str
 function ArtifactShare({ appId, pluginId, title, active }: { appId: string; pluginId: string; title: string; active: boolean }) {
   const [open, setOpen] = useState(false);
   useEffect(() => { if (!active) setOpen(false); }, [active]);
-  return <><Button variant="ghost" size="sm" disabled={!active} onClick={() => setOpen(true)}><Share2 className="size-4" />Share</Button><BuiltAppShareDialog appId={appId} pluginId={pluginId} title={title} open={active && open} onOpenChange={setOpen} /></>;
+  return <>
+    <PublicPart path="artifacts.gallery.detail.share" value={{ Icon: Share2, disabled: !active }}>
+      {({ Icon }) => <Button variant="ghost" size="sm" disabled={!active} onClick={() => setOpen(true)}><Icon className="size-4" />Share</Button>}
+    </PublicPart>
+    <BuiltAppShareDialog appId={appId} pluginId={pluginId} title={title} open={active && open} onOpenChange={setOpen} />
+  </>;
 }

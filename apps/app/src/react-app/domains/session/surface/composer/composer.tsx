@@ -8,6 +8,7 @@ import { Check, ChevronDown, FileText, Paperclip, RefreshCw, Terminal, Zap } fro
 import { Button } from "@/components/ui/button";
 import { SelectionRewrite } from "./selection-rewrite";
 import { ComposerView } from "./module-composer";
+import { composerControls } from "@/react-app/kernel/modules/composer-policy";
 import { isSelectedPrompt, promptEditorSelector, requestPromptFocus } from "./prompt-focus";
 import { ComposerFrame } from "./composer-frame";
 import { ComposerSendButton } from "./composer-send-button";
@@ -87,6 +88,7 @@ import { resolveExtensionIconSrc } from "@/react-app/design-system/extension-ico
 import { ComputerKindIcon } from "./computer-picker";
 import { computerPickerRows } from "./computer-picker-model";
 import { ModuleControls, ModuleSlot } from "@/react-app/kernel/modules/controls";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { COMPOSER_DRAFT_TOKEN_RE } from "./composer-pills";
 import { isComputerTarget } from "./computer-mentions";
 import { isComposerModuleKeyTarget, useComposerModuleSlots, type ComposerModuleSubmission } from "./text-composer";
@@ -1883,6 +1885,10 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   };
   const toolbar = moduleSlots.toolbar && !moduleDisabled && !showStop && !sendPreparing && !props.busy;
   const combined = moduleSlots.voice.when === "empty" && !showStop && !props.stopping && !sendPreparing && !props.answeringQuestion;
+  const controls = composerControls({
+    surface: "session", combined, ready: canSend, recording: dictation.active, recovering: Boolean(dictation.error),
+    toolbar, attachments: !props.registeredSession, registry: moduleSlots.registry,
+  });
   const view = moduleSlots.view && !props.disabled && !props.busy && !props.stopping && !props.editing
     && !props.answeringQuestion && !props.questionPlaceholder && !props.attachments.length && !props.pastedText.length
     && !catalogUnavailable && (!props.draft.trim() || isPlainModuleMessage(props.draft, props.mentions)) ? moduleSlots.view : null;
@@ -2013,7 +2019,8 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                 <ModuleControls {...moduleControls} />
               </div>
             ) : null}
-            <div data-composer-toolbar className={`mt-2 grid items-center gap-x-1.5 gap-y-2 ${toolbar ? "grid-cols-[auto_minmax(0,1fr)] flex-wrap" : "grid-cols-[minmax(0,1fr)_auto]"} ${hasTaskPickers ? "@min-[430px]/composer:flex" : "@min-[560px]/composer:flex max-lg:flex"}`}>
+            <PublicPart path="composer.toolbar" value={{ surface: "session", disabled: moduleDisabled, busy: props.busy, recording: dictation.active }}>
+            <div ref={controls.attach} data-public-composer="" data-composer-toolbar className={`mt-2 grid items-center gap-x-1.5 gap-y-2 ${toolbar ? "grid-cols-[auto_minmax(0,1fr)] flex-wrap" : "grid-cols-[minmax(0,1fr)_auto]"} ${hasTaskPickers ? "@min-[430px]/composer:flex" : "@min-[560px]/composer:flex max-lg:flex"}`}>
               <div className="col-start-1 row-start-2 flex shrink-0 items-center">
                 <input
                   ref={fileInputRef}
@@ -2043,11 +2050,17 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                     }}
                   />
                 ) : null}
-                {!props.registeredSession && moduleSlots.plus === "files" && <Button data-public-ui="composer.button.plus"
-                  type="button" variant="ghost" size="icon" aria-label="Attach files" title={props.attachmentsDisabledReason ?? "Attach files"}
-                  disabled={props.disabled} aria-disabled={!props.attachmentsEnabled} onClick={openFilePicker}>
-                  <Paperclip size={16} aria-hidden="true" />
-                </Button>}
+                {!props.registeredSession && moduleSlots.plus === "files" && (
+                  <PublicPart path="composer.attachments.direct" value={{ label: "Attach files", Icon: Paperclip, disabled: props.disabled || !props.attachmentsEnabled }}>
+                    {({ label, Icon }) => (
+                      <Button data-public-ui="composer.button.plus"
+                        type="button" variant="ghost" size="icon" aria-label={label} title={props.attachmentsDisabledReason ?? label}
+                        disabled={props.disabled} aria-disabled={!props.attachmentsEnabled} onClick={openFilePicker}>
+                        <Icon size={16} aria-hidden="true" />
+                      </Button>
+                    )}
+                  </PublicPart>
+                )}
                 {!props.registeredSession && !moduleSlots.plus && <ComposerPlusMenu
                   open={toolMenuOpen}
                   onOpenChange={(open) => {
@@ -2082,76 +2095,88 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
 
               <div data-composer-settings className={`col-span-2 row-start-1 flex min-w-0 ${toolbar ? "grow basis-48" : "flex-1"} flex-wrap items-center gap-1 border-dls-border ${hasTaskPickers ? "@max-[430px]/composer:border-b @max-[430px]/composer:pb-2" : "@max-[560px]/composer:lg:border-b @max-[560px]/composer:lg:pb-2"}`}>
                 <div className="flex min-w-0 items-center gap-1">
-                  {props.runModeControl}
+                  {props.runModeControl && <PublicPart path="composer.toolbar.runMode" value={{}}>{props.runModeControl}</PublicPart>}
                   <div className={showAgentPicker ? "relative min-w-0 max-w-[40%]" : "hidden"}>
-                    <DropdownMenu open={agentMenuOpen} onOpenChange={setAgentMenuOpen}>
-                      <DropdownMenuTrigger
-                        className="flex h-9 max-h-9 max-w-full items-center gap-1 rounded-md px-1.5 text-[12px] font-medium text-gray-10 transition-colors hover:bg-gray-3 hover:text-gray-12"
-                        title={agentLabel}
-                      >
-                        <span className="max-w-[140px] truncate">{agentLabel}</span>
-                        <ChevronDown size={13} className="shrink-0" />
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-64">
-                        <DropdownMenuGroup>
-                          <DropdownMenuLabel>{t("composer.agent_label")}</DropdownMenuLabel>
-                          {plusMenuAgents.map(({ name, label, description }) => (
-                            <DropdownMenuItem key={name ?? ""} title={description} onClick={() => applyAgentSelection(name)}>
-                              <span className="min-w-0 flex-1 truncate">{label}</span>
-                              {props.selectedAgent === name ? <Check aria-hidden="true" /> : null}
-                            </DropdownMenuItem>
-                          ))}
-                        </DropdownMenuGroup>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
+                    <PublicPart path="composer.toolbar.agent" active={showAgentPicker} value={{ Icon: ChevronDown, open: agentMenuOpen }}>
+                      {({ Icon }) => (
+                        <DropdownMenu open={agentMenuOpen} onOpenChange={setAgentMenuOpen}>
+                          <DropdownMenuTrigger
+                            className="flex h-9 max-h-9 max-w-full items-center gap-1 rounded-md px-1.5 text-[12px] font-medium text-gray-10 transition-colors hover:bg-gray-3 hover:text-gray-12"
+                            title={agentLabel}
+                          >
+                            <span className="max-w-[140px] truncate">{agentLabel}</span>
+                            <Icon size={13} className="shrink-0" />
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent side="top" align="start" sideOffset={8} className="w-64">
+                            <DropdownMenuGroup>
+                              <DropdownMenuLabel>{t("composer.agent_label")}</DropdownMenuLabel>
+                              {plusMenuAgents.map(({ name, label, description }) => (
+                                <DropdownMenuItem key={name ?? ""} title={description} onClick={() => applyAgentSelection(name)}>
+                                  <span className="min-w-0 flex-1 truncate">{label}</span>
+                                  {props.selectedAgent === name ? <Check aria-hidden="true" /> : null}
+                                </DropdownMenuItem>
+                              ))}
+                            </DropdownMenuGroup>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      )}
+                    </PublicPart>
                   </div>
 
-                  {!props.registeredSession && <ModelSelect
-                    cloudCatalog={props.cloudModelCatalog}
-                    cloudCatalogState={catalog?.cloudCatalogState}
-                    cloudCatalogMessage={catalog?.cloudCatalogMessage}
-                    onRetryCloudCatalog={catalog?.onRetryCloudCatalog}
-                    open={props.modelPickerOpen}
-                    value={props.selectedModel}
-                    hideValue={props.organizationModelsEmpty}
-                    onOpenChange={props.onModelPickerOpenChange}
-                    onChange={(model, variant) => {
-                      if (!props.steering && !props.modelSelectionPending) {
-                        props.onModelChange(model, variant);
-                        if (props.modelRecoveryScope) useModelRecoveryStore.getState().clear(modelRecoveryChatKey(props.modelRecoveryScope, props.sessionId));
-                      }
-                    }}
-                    disabled={props.steering || props.modelSelectionPending}
-                    sessionId={props.sessionId}
-                    openWorkModelsEntitled={props.openWorkModelsEntitled}
-                    openWorkModelsSyncing={props.openWorkModelsSyncing}
-                    fallbackOptions={catalog?.cloudCatalogState === "loading" ? undefined : props.modelOptions}
-                    behaviorValue={props.modelVariant}
-                    behaviorLabel={props.modelVariantLabel}
-                    behaviorOptions={props.modelBehaviorOptions}
-                    onBehaviorChange={(value) => {
-                      if (!props.steering && !props.modelSelectionPending) props.onModelVariantChange(value);
-                    }}
-                  />}
-                  {props.contextControl}
+                  {!props.registeredSession && (
+                    <PublicPart path="composer.toolbar.model" value={{ open: props.modelPickerOpen, disabled: Boolean(props.steering || props.modelSelectionPending) }}>
+                      <ModelSelect
+                        cloudCatalog={props.cloudModelCatalog}
+                        cloudCatalogState={catalog?.cloudCatalogState}
+                        cloudCatalogMessage={catalog?.cloudCatalogMessage}
+                        onRetryCloudCatalog={catalog?.onRetryCloudCatalog}
+                        open={props.modelPickerOpen}
+                        value={props.selectedModel}
+                        hideValue={props.organizationModelsEmpty}
+                        onOpenChange={props.onModelPickerOpenChange}
+                        onChange={(model, variant) => {
+                          if (!props.steering && !props.modelSelectionPending) {
+                            props.onModelChange(model, variant);
+                            if (props.modelRecoveryScope) useModelRecoveryStore.getState().clear(modelRecoveryChatKey(props.modelRecoveryScope, props.sessionId));
+                          }
+                        }}
+                        disabled={props.steering || props.modelSelectionPending}
+                        sessionId={props.sessionId}
+                        openWorkModelsEntitled={props.openWorkModelsEntitled}
+                        openWorkModelsSyncing={props.openWorkModelsSyncing}
+                        fallbackOptions={catalog?.cloudCatalogState === "loading" ? undefined : props.modelOptions}
+                        behaviorValue={props.modelVariant}
+                        behaviorLabel={props.modelVariantLabel}
+                        behaviorOptions={props.modelBehaviorOptions}
+                        onBehaviorChange={(value) => {
+                          if (!props.steering && !props.modelSelectionPending) props.onModelVariantChange(value);
+                        }}
+                      />
+                    </PublicPart>
+                  )}
+                  {props.contextControl && <PublicPart path="composer.toolbar.context" value={{}}>{props.contextControl}</PublicPart>}
                 </div>
-                {props.sandboxModeControl}
+                {props.sandboxModeControl && <PublicPart path="composer.toolbar.sandbox" value={{}}>{props.sandboxModeControl}</PublicPart>}
                 {props.modelUnavailable && !catalogUnavailable ? props.onRefreshOrganizationModels ? (
-                  <button
-                    type="button"
-                    className="inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 px-2 text-xs text-dls-secondary transition-colors hover:text-foreground disabled:cursor-wait disabled:opacity-70 sm:max-w-80"
-                    onClick={() => void handleRefreshOrganizationModels()}
-                    disabled={refreshingOrganizationModels}
-                    title={t("models.refresh_organization_models")}
-                  >
-                    <span className="min-w-0 truncate">
-                      {props.modelUnavailableMessage ?? t("models.model_unavailable_short")}
-                    </span>
-                    <span className="inline-flex shrink-0 items-center gap-1">
-                      <RefreshCw size={11} className={refreshingOrganizationModels ? "animate-spin" : ""} />
-                      {refreshingOrganizationModels ? t("models.refreshing_organization_models") : t("models.retry_organization_models")}
-                    </span>
-                  </button>
+                  <PublicPart path="composer.toolbar.refresh" active={!refreshingOrganizationModels} value={{ label: t("models.retry_organization_models"), Icon: RefreshCw, disabled: refreshingOrganizationModels }}>
+                    {({ label, Icon }) => (
+                      <button
+                        type="button"
+                        className="inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 px-2 text-xs text-dls-secondary transition-colors hover:text-foreground disabled:cursor-wait disabled:opacity-70 sm:max-w-80"
+                        onClick={() => void handleRefreshOrganizationModels()}
+                        disabled={refreshingOrganizationModels}
+                        title={t("models.refresh_organization_models")}
+                      >
+                        <span className="min-w-0 truncate">
+                          {props.modelUnavailableMessage ?? t("models.model_unavailable_short")}
+                        </span>
+                        <span className="inline-flex shrink-0 items-center gap-1">
+                          <Icon size={11} className={refreshingOrganizationModels ? "animate-spin" : ""} />
+                          {refreshingOrganizationModels ? t("models.refreshing_organization_models") : label}
+                        </span>
+                      </button>
+                    )}
+                  </PublicPart>
                 ) : (
                   <span className="min-w-0 max-w-full truncate text-xs text-dls-secondary">
                     {props.modelUnavailableMessage ?? t("models.model_unavailable_short")}
@@ -2160,10 +2185,10 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               </div>
 
               <div data-composer-actions className={`col-start-2 row-start-2 ml-auto flex shrink-0 items-center gap-1.5${toolbar ? " min-w-0 max-w-full flex-wrap justify-end" : ""}`}>
-                {(!combined || !canSend || dictation.active) && <ModuleSlot target="composer.button.voice" {...moduleControls} active={toolbar}>
+                {controls.voice && <ModuleSlot target="composer.button.voice" {...moduleControls} active={controls.voicePlacements}>
                   <NativeDictationControl dictation={dictation} disabled={props.disabled} text={props.draft} showLabel={moduleSlots.voice.appearance === "label"} />
                 </ModuleSlot>}
-                {(!combined || (canSend && !dictation.active)) && <ModuleSlot target="composer.button.send" {...moduleControls} active={toolbar}>
+                {controls.send && <ModuleSlot target="composer.button.send" {...moduleControls} active={controls.placements}>
                 <ComposerSendButton
                   showLabel={toolbar && moduleSlots.showSendLabel}
                   mode={props.stopping ? "stopping" : showStop ? "stop" : sendPreparing ? "preparing" : "send"}
@@ -2198,6 +2223,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
                 </ModuleSlot>}
               </div>
             </div>
+            </PublicPart>
             </>}
           </div>
         </ComposerFrame>

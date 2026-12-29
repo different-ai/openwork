@@ -3,7 +3,7 @@ import test from "node:test"
 import { join } from "node:path"
 import { fixture, rejected } from "./fixture.mjs"
 import { browserFor, open, shot } from "./browser.mjs"
-import { deviceBridge, connectDevice } from "../home/bridge.mjs"
+import { deviceBridge, bindDevice } from "../home/bridge.mjs"
 import { rooms, home, wakeHome } from "../home/operations.mjs"
 import { homeAssets } from "../home/assets.mjs"
 import { workspace } from "../workspace.mjs"
@@ -16,7 +16,7 @@ async function setup(t) {
   } })
   const bridge = await deviceBridge(rooms.map(item => item.id), join(f.root, "bridge.db"))
   t.after(() => bridge.close())
-  const attach = () => f.host.bind("tenant", "home", "device", connectDevice(bridge))
+  const attach = () => bindDevice(f.host, "tenant", bridge)
   attach()
   const worker = () => f.client("timer", "worker", ["home.layout@1", "home.switch@1"])
   return { f, bridge, attach, worker }
@@ -59,6 +59,18 @@ test("21, 22 — an actual lost controller response, one switch action and three
   assert.equal((await f.client().call("workspace.open@1")).start, "home")
   assert.equal((await f.client("owner", "phone").call("workspace.open@1")).start, null)
   await shot(page, "21-home")
+})
+
+test("rechecking the same read after a switch returns the current state", async t => {
+  const { f, bridge } = await setup(t)
+  const owner = f.client()
+  const refresh = () => owner.call("home.read@1", { device }, { request: "refresh" })
+  assert.equal((await refresh()).on, false)
+  await owner.call("home.switch@1", { device, on: true })
+  const after = await refresh()
+  assert.equal(after.on, true)
+  assert.equal(after.revision, 1)
+  assert.equal(bridge.reads, 4)
 })
 
 test("40 — scheduled work cannot bypass a shift ending or a withdrawn controller binding", async t => {

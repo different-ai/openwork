@@ -128,3 +128,24 @@ test("the phone loses a revoked note while open and the owner keeps an unsaved e
   await owner.getByText("Sign out").click()
   await owner.getByLabel("Owner key").waitFor()
 })
+
+test("a denied read can be repeated after a grant and an expiring grant cannot survive identity lookup", async t => {
+  let now = Date.now(), cutoff
+  let checks = 0
+  const { owner, visitor } = await demo(t, {
+    clock: () => now,
+    identify: actor => {
+      if (++checks === 5) now = cutoff
+      return demoAccount(actor)
+    },
+  })
+  const [{ key, revision }] = await owner.call("shelf.list@1")
+  const read = () => visitor.call("reader.open@1", { key }, { request: "same-read" })
+  await assert.rejects(read(), refused("not_shared"))
+  await owner.call("shelf.share@1", { key, revision, email })
+  cutoff = (await read()).until
+  assert.equal(checks, 3)
+  now = cutoff - 1
+  await assert.rejects(read(), refused("not_shared"))
+  assert.equal(now, cutoff)
+})

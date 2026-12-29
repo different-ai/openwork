@@ -1,5 +1,6 @@
 import { composerSources, librarySections, type ModuleView } from "@openwork/types/modules";
 import { node, type PublicNode } from "@openwork/ui/modules";
+import type { ComposerPolicy } from "./composer-policy";
 
 export function composerDeclarations(modules: ModuleView[]) {
   const styled = modules.filter(module => module.permissions.includes("composer.style"));
@@ -47,21 +48,25 @@ function property(target: PublicNode, prop: string, value: string, owner?: Modul
   target.owners[prop] = owner ? attribution(owner) : "openwork";
 }
 
-export function withRegistry(root: PublicNode, modules: ModuleView[], layout: "grid" | "list" | null) {
+export function withRegistry(root: PublicNode, modules: ModuleView[], layout: "grid" | "list" | null, policy?: ComposerPolicy) {
   const tree = structuredClone(root);
   const composer = tree.children.find(child => child.id === "composer");
   const mic = composer?.children.find(child => child.id === "composer.button.voice");
   if (!composer || !mic) throw new Error("The public composer target is missing.");
-  const { owners, view, placeholder, tone, showSendLabel, plus, voice } = composerDeclarations(modules);
+  const { owners, view: configuredView, placeholder, tone, showSendLabel, plus, voice } = composerDeclarations(policy && !policy.registry ? [] : modules);
+  const view = !policy || policy.surface === "view" ? configuredView : undefined;
+  const toolbar = policy?.placements ?? !view;
   const nativeVoice = composerSources()["composer.button.voice"].source;
-  const attachment = node("composer.button.plus", "openwork", 0, !view && plus !== "hidden", { action: "menu" });
+  const attachment = node("composer.button.plus", "openwork", 0, !view && plus !== "hidden" && (policy?.attachments ?? true), { action: "menu" });
   if (plus) property(attachment, "action", plus, owners.plus);
-  const send = node("composer.button.send", "openwork", 2, true, { action: "composer.send", showLabel: "false" });
-  if (showSendLabel !== undefined) property(send, "showLabel", String(showSendLabel), owners.send);
+  const send = node("composer.button.send", "openwork", 2, policy?.send ?? true, { action: "composer.send", showLabel: "false" });
+  if (toolbar && showSendLabel !== undefined) property(send, "showLabel", String(showSendLabel), owners.send);
   mic.order = 1;
+  mic.visible = policy?.voice ?? true;
   for (const prop of ["appearance", "when"] as const) {
     property(mic, prop, nativeVoice[prop]);
-    if (owners.voice || owners.view) property(mic, prop, (view?.voice ?? voice)[prop], owners.view ?? owners.voice);
+    const active = view ? owners.view : owners.voice;
+    if (active) property(mic, prop, (view?.voice ?? voice)[prop], active);
   }
   if (owners.view && view) {
     composer.owner = attribution(owners.view);
@@ -71,12 +76,14 @@ export function withRegistry(root: PublicNode, modules: ModuleView[], layout: "g
   }
   if (view || placeholder) property(composer, "placeholder", view?.placeholder ?? placeholder ?? "", owners.view ?? owners.placeholder);
   if (tone) property(composer, "tone", tone, owners.tone);
-  composer.children = [attachment, mic, send];
+  composer.children = [attachment, mic, send, ...composer.children.filter(child => child !== mic)];
 
   const { gallery, search, presentation, searchHint } = artifactDeclarations(modules);
   const field = node("artifacts.search", "openwork", 0, true, { placeholder: "Search artifacts" });
   if (searchHint) property(field, "placeholder", searchHint, search);
   const artifacts = node("artifacts", "openwork", 3, true, { layout: "list", sort: "recent" }, [field]);
+  const additions = tree.children.filter(child => child !== composer && child.id !== "sidebar" && child.id !== "content");
+  tree.children = tree.children.filter(child => !additions.includes(child));
   if (presentation) {
     property(artifacts, "layout", layout ?? presentation.layout, gallery);
     if (presentation.sort) property(artifacts, "sort", presentation.sort, gallery);
@@ -97,17 +104,18 @@ export function withRegistry(root: PublicNode, modules: ModuleView[], layout: "g
       const target = targets.get(item.target);
       if (!target) continue;
       const replace = item.position === "replace";
-      const shown = !replace || !replaced.has(item.target);
+      const allowed = target === field || (target === mic ? policy?.voicePlacements ?? toolbar : toolbar);
+      const shown = allowed && (!replace || !replaced.has(item.target)) && (target.visible || replaced.has(item.target));
       addButton(target, placementId(module, index), item.action, item.position, shown);
       if (replace && shown) {
         replaced.add(item.target);
         target.visible = false;
       }
     }
-    for (const id of module.surfaces?.composer?.buttons ?? []) addButton(composer, actionId(module, id, "composer"), id, "toolbar");
+    for (const id of module.surfaces?.composer?.buttons ?? []) addButton(composer, actionId(module, id, "composer"), id, "toolbar", !view && (policy?.registry ?? true));
     const rewrite = module.surfaces?.composer?.rewrite;
     if (rewrite) {
-      addButton(composer, actionId(module, rewrite, "rewrite"), rewrite, "selection", !rewriteVisible);
+      addButton(composer, actionId(module, rewrite, "rewrite"), rewrite, "selection", !rewriteVisible && !view && (policy?.registry ?? true));
       rewriteVisible = true;
     }
     for (const action of module.actions) {
@@ -123,6 +131,11 @@ export function withRegistry(root: PublicNode, modules: ModuleView[], layout: "g
       for (const id of section.buttons) addButton(child, actionId(module, id, child.id), id, "section");
       library.children.push(child);
     }
+  }
+  for (const addition of additions) {
+    const host = addition.id === "artifacts" ? artifacts : addition.id === "library" ? library : null;
+    if (!host) tree.children.push(addition);
+    else host.children.push(...addition.children);
   }
   return tree;
 }

@@ -39,11 +39,14 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { SidebarTitlebar } from "../../../shell/sidebar-chrome";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import type { HistoryControls } from "../../../shell/view-history";
+import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { t } from "../../../../i18n";
@@ -258,15 +261,6 @@ export function SettingsBetaBadge({ className }: { className?: string }) {
   );
 }
 
-function SettingsSidebarTabLabel({ tab }: { tab: SettingsTab }) {
-  return (
-    <>
-      <span>{getSettingsTabLabel(tab)}</span>
-      {isSettingsTabBeta(tab) ? <SettingsBetaBadge className="ml-auto" /> : null}
-    </>
-  );
-}
-
 export type SettingsNavGroups = {
   hub: SettingsTab[];
   workspace: SettingsTab[];
@@ -321,40 +315,130 @@ type SettingsSidebarProps = Pick<SettingsPageProps, "activeTab" | "onSelectTab" 
   onSelectWorkspace: (workspaceId: string) => void;
 };
 
+type Category = keyof SettingsNavGroups;
+
+export function SettingsCategory(props: { category: Category; activeTab: SettingsTab; embedded: boolean }) {
+  const { category, embedded } = props;
+  if (category === "hub") return null;
+  const keys = {
+    workspace: "settings.group_workspace",
+    global: "settings.group_global",
+    cloud: "settings.group_cloud",
+  } as const;
+  return (
+    <PublicPart path="settings.navigation.category" active={props.activeTab !== "recovery"}
+      value={{ category, embedded, label: t(keys[category]) }}>
+      {({ label }) => embedded ? <DropdownMenuLabel>{label}</DropdownMenuLabel> : <SidebarGroupLabel>{label}</SidebarGroupLabel>}
+    </PublicPart>
+  );
+}
+
+export function SettingsNavEntry(props: Pick<SettingsSidebarProps, "activeTab" | "onSelectTab"> & {
+  tab: SettingsTab;
+  category: Category;
+  embedded: boolean;
+}) {
+  const { category, embedded, tab } = props;
+  const selected = isSettingsTabActive(props.activeTab, tab);
+  return (
+    <PublicPart path="settings.navigation.entry" active={props.activeTab !== "recovery"} value={{
+      category, embedded, tab, selected, Icon: getSettingsTabIcon(tab), label: getSettingsTabLabel(tab),
+      invoke: () => props.onSelectTab(tab),
+    }}>
+      {({ Icon, label, invoke }) => {
+        const caption = <>
+          <span>{label}</span>
+          {isSettingsTabBeta(tab) ? <SettingsBetaBadge className="ml-auto" /> : null}
+        </>;
+        return embedded ? (
+          <DropdownMenuItem onClick={invoke} className={selected ? "bg-foreground/10 text-accent-foreground" : undefined}>
+            <Icon />
+            {caption}
+          </DropdownMenuItem>
+        ) : category === "hub" ? (
+          <SidebarMenuItem>
+            <SidebarMenuButton type="button" isActive={selected} aria-current={selected ? "page" : undefined}
+              tooltip={label} onClick={invoke}>
+              <Icon />
+              {caption}
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        ) : (
+          <SidebarDestination active={selected} icon={Icon} label={label} labelContent={caption} onSelect={invoke} />
+        );
+      }}
+    </PublicPart>
+  );
+}
+
 function SettingsSidebarGroup(props: {
-  label: string;
+  category: Category;
   tabs: SettingsTab[];
   activeTab: SettingsTab;
   onSelectTab: (tab: SettingsTab) => void;
 }) {
-  if (props.tabs.length === 0) return null;
   return (
     <SidebarGroup>
-      <SidebarGroupLabel>{props.label}</SidebarGroupLabel>
+      <SettingsCategory category={props.category} activeTab={props.activeTab} embedded={false} />
       <SidebarGroupContent>
         <SidebarMenu>
-          {props.tabs.map((tab) => {
-            const Icon = getSettingsTabIcon(tab);
-            return (
-              <SidebarDestination
-                key={tab}
-                active={isSettingsTabActive(props.activeTab, tab)}
-                icon={Icon}
-                label={getSettingsTabLabel(tab)}
-                labelContent={<SettingsSidebarTabLabel tab={tab} />}
-                onSelect={() => props.onSelectTab(tab)}
-              />
-            );
-          })}
+          {props.tabs.map(tab => (
+            <SettingsNavEntry key={tab} tab={tab} category={props.category} activeTab={props.activeTab}
+              embedded={false} onSelectTab={props.onSelectTab} />
+          ))}
         </SidebarMenu>
       </SidebarGroupContent>
     </SidebarGroup>
   );
 }
 
+export function SettingsWorkspaceMenu(props: Pick<SettingsSidebarProps,
+  "selectedWorkspaceId" | "selectedWorkspaceName" | "workspaces" | "onSelectWorkspace" | "activeTab"
+> & { embedded: boolean }) {
+  const { embedded } = props;
+  return (
+    <PublicPart path="settings.navigation.workspaceMenu" active={props.activeTab !== "recovery"}
+      value={{ embedded, Icon: ChevronDown }}>
+      {({ Icon }) => (
+        <DropdownMenu>
+          <DropdownMenuTrigger render={embedded ? (
+            <Button type="button" variant="ghost" size="sm" className="min-w-0 max-w-36 justify-start gap-2 text-dls-secondary">
+              <span className="truncate">{props.selectedWorkspaceName}</span>
+              <Icon className="ml-auto size-4 shrink-0" />
+            </Button>
+          ) : (
+            <SidebarMenuButton type="button">
+              <span className="truncate">{props.selectedWorkspaceName}</span>
+              <Icon className="ml-auto" />
+            </SidebarMenuButton>
+          )} />
+          <DropdownMenuContent className={embedded ? "w-56" : "w-(--anchor-width)"}>
+            {props.workspaces.map(workspace => {
+              const disabled = workspace.id === props.selectedWorkspaceId;
+              return (
+                <PublicPart key={workspace.id} path="settings.navigation.workspaceMenu.option"
+                  active={props.activeTab !== "recovery"} value={{ embedded, disabled }}>
+                  <DropdownMenuItem onClick={() => props.onSelectWorkspace(workspace.id)} disabled={disabled}>
+                    <span className="truncate">{workspace.name}</span>
+                  </DropdownMenuItem>
+                </PublicPart>
+              );
+            })}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </PublicPart>
+  );
+}
+
 export function SettingsSidebar(props: SettingsSidebarProps) {
   const groups = useSettingsNavGroups(props.developerMode);
   const { open, isMobile } = useSidebar();
+  const active = props.activeTab !== "recovery";
+  const group = (category: Category) => groups[category].length ? (
+    <SettingsSidebarGroup category={category} tabs={groups[category]} activeTab={props.activeTab} onSelectTab={props.onSelectTab} />
+  ) : null;
+  const slots = { hub: group("hub"), workspace: group("workspace"), global: group("global"), cloud: group("cloud") };
 
   return (
     <Sidebar collapsible="icon" className="mac:**:data-[sidebar=sidebar]:bg-transparent">
@@ -362,76 +446,26 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton type="button" onClick={props.onClose}>
-              <MessagesSquare size={14} />
-              <span>{t("dashboard.back_to_app")}</span>
-            </SidebarMenuButton>
+            <PublicPart path="settings.navigation.back" active={active}
+              value={{ mobile: isMobile, label: t("dashboard.back_to_app"), Icon: MessagesSquare, invoke: props.onClose }}>
+              {({ label, Icon, invoke }) => (
+                <SidebarMenuButton type="button" onClick={invoke}>
+                  <Icon size={14} />
+                  <span>{label}</span>
+                </SidebarMenuButton>
+              )}
+            </PublicPart>
           </SidebarMenuItem>
           <SidebarMenuItem>
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                render={
-                  <SidebarMenuButton type="button">
-                    <span className="truncate">{props.selectedWorkspaceName}</span>
-                    <ChevronDown className="ml-auto" />
-                  </SidebarMenuButton>
-                }
-              />
-              <DropdownMenuContent className="w-(--anchor-width)">
-                {props.workspaces.map((workspace) => (
-                  <DropdownMenuItem
-                    key={workspace.id}
-                    onClick={() => props.onSelectWorkspace(workspace.id)}
-                    disabled={workspace.id === props.selectedWorkspaceId}
-                  >
-                    <span className="truncate">{workspace.name}</span>
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <SettingsWorkspaceMenu activeTab={props.activeTab} embedded={false} selectedWorkspaceId={props.selectedWorkspaceId}
+              selectedWorkspaceName={props.selectedWorkspaceName} workspaces={props.workspaces} onSelectWorkspace={props.onSelectWorkspace} />
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarHeader>
       <SidebarContent>
-        {groups.hub.length > 0 ? (
-          <SidebarGroup>
-            <SidebarGroupContent>
-              <SidebarMenu>
-                <SidebarMenuItem>
-                  <SidebarMenuButton
-                    type="button"
-                    isActive={isSettingsTabActive(props.activeTab, "general")}
-                    aria-current={isSettingsTabActive(props.activeTab, "general") ? "page" : undefined}
-                    tooltip={getSettingsTabLabel("general")}
-                    onClick={() => props.onSelectTab("general")}
-                  >
-                    <Cog />
-                    <span>{getSettingsTabLabel("general")}</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              </SidebarMenu>
-            </SidebarGroupContent>
-          </SidebarGroup>
-        ) : null}
-
-        <SettingsSidebarGroup
-          label={t("settings.group_workspace")}
-          tabs={groups.workspace}
-          activeTab={props.activeTab}
-          onSelectTab={props.onSelectTab}
-        />
-        <SettingsSidebarGroup
-          label={t("settings.group_global")}
-          tabs={groups.global}
-          activeTab={props.activeTab}
-          onSelectTab={props.onSelectTab}
-        />
-        <SettingsSidebarGroup
-          label={t("settings.group_cloud")}
-          tabs={groups.cloud}
-          activeTab={props.activeTab}
-          onSelectTab={props.onSelectTab}
-        />
+        <PublicPart path="settings.navigation.groups" active={active} value={{ slots }}>
+          {({ slots }) => <>{slots.hub}{slots.workspace}{slots.global}{slots.cloud}</>}
+        </PublicPart>
       </SidebarContent>
       <SidebarRail />
     </Sidebar>
@@ -441,8 +475,16 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
 export function SettingsPageHeading({ activeTab }: Pick<SettingsPageProps, "activeTab">) {
   return (
     <SettingsPanelHeading>
-      <SettingsPanelTitle>{getSettingsTabLabel(activeTab)}</SettingsPanelTitle>
-      {activeTab !== "devices" ? <SettingsPanelDescription>{getSettingsTabDescription(activeTab)}</SettingsPanelDescription> : null}
+      <PublicPart path="settings.page.heading" active={activeTab !== "recovery"}
+        value={{ tab: activeTab, title: getSettingsTabLabel(activeTab) }}>
+        {({ title }) => <SettingsPanelTitle>{title}</SettingsPanelTitle>}
+      </PublicPart>
+      {activeTab !== "devices" ? (
+        <PublicPart path="settings.page.description" active={activeTab !== "recovery"}
+          value={{ tab: activeTab, label: getSettingsTabDescription(activeTab) }}>
+          {({ label }) => <SettingsPanelDescription>{label}</SettingsPanelDescription>}
+        </PublicPart>
+      ) : null}
     </SettingsPanelHeading>
   );
 }
@@ -474,7 +516,9 @@ export function SettingsPage(props: SettingsPageProps) {
               ) : null}
             </SettingsPanelToolbarActions>
             {props.updateRestartBlockedMessage ? (
-              <SettingsPanelToolbarMessage>{props.updateRestartBlockedMessage}</SettingsPanelToolbarMessage>
+              <PublicPart path="settings.page.update.notice" value={{}}>
+                <SettingsPanelToolbarMessage>{props.updateRestartBlockedMessage}</SettingsPanelToolbarMessage>
+              </PublicPart>
             ) : null}
           </SettingsPanelToolbar>
         ) : null}

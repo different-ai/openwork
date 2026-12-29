@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, useEffect } from "react";
 
-import { AutomationRunStack, type AutomationRunStackProps } from "../src/react-app/design-system/automation-run-stack";
+import type { AutomationRunStackProps } from "../src/react-app/design-system/automation-run-stack";
 
 async function withStack(
   check: (view: {
@@ -12,6 +12,7 @@ async function withStack(
 ) {
   const ownsDom = !GlobalRegistrator.isRegistered && typeof document === "undefined";
   if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" });
+  const { AutomationRunStack } = await import("../src/react-app/design-system/automation-run-stack");
   const previousActEnvironment = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
   Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");

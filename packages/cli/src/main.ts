@@ -39,6 +39,7 @@ type Command = { usage: string; summary: string; run(context: Context & { flags:
 const NOTIFY_OPTIONS = "[--title <text>] [--link <https-url>] [--urgent] [--via auto|desktop,slack,email] [--key <name>]"
 const SANDBOX_LINK_OPTIONS = "[--port-mode native|gateway] [--server-version <40-hex-characters>] [--prompt-key | --file <path>]"
 const TEAM_AUDIENCE = "(--everyone | --teams <ids-or-names>)"
+const UI_SURFACE = "[--surface <surface-id> --epoch <epoch>]"
 
 const COMMANDS: Record<string, Record<string, Command>> = {
   auth: {
@@ -231,13 +232,17 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     run: { usage: "secrets run <name> -- <command> [arguments]", summary: "Run a command with a command-line secret in its environment; its output is shown with the value replaced", run: secrets.run },
   },
   dev: {
-    "": { usage: "dev <dir> [--once] [--preview | --sync --org <test-org-id-or-slug>]", summary: "Watch a module, propose changes in your local app, or sync to a test organization", run: async (context) => (await import("./commands/modules.ts")).dev(context) },
+    "": { usage: `dev <dir> [--once] [--preview ${UI_SURFACE} | --sync --org <test-org-id-or-slug>]`, summary: "Watch a module, propose changes in your local app, or sync to a test organization", run: async (context) => (await import("./commands/modules.ts")).dev(context) },
   },
   publish: {
     "": { usage: "publish <dir> [--dry-run] [--force]", summary: "Review and publish a module to the organization", run: async (context) => (await import("./commands/modules.ts")).publish(context) },
   },
   inspect: {
-    ui: { usage: "inspect ui", summary: "Print the current public UI tree, source owners and conflicts", run: async (context) => (await import("./commands/modules.ts")).inspectUI(context) },
+    surfaces: { usage: "inspect surfaces", summary: "List the connected local windows and their workspace IDs", run: async (context) => (await import("./commands/modules.ts")).inspectSurfaces(context) },
+    ui: { usage: `inspect ui [--path <public-path>] ${UI_SURFACE}`, summary: "Print the current public UI tree or one branch, revision, source owners and conflicts", run: async (context) => (await import("./commands/modules.ts")).inspectUI(context) },
+  },
+  preview: {
+    ui: { usage: `preview ui --revision <revision> --edit <json> ${UI_SURFACE} [--dry-run]`, summary: "Propose one UI change for a person to review in the local app", run: async (context) => (await import("./commands/modules.ts")).previewUI(context) },
   },
   modules: {
     list: { usage: "modules list", summary: "List installed modules", run: async (context) => (await import("./commands/modules.ts")).list(context) },
@@ -314,6 +319,7 @@ const TEXT_OPTIONS = [
   "credential-set", "credentials", "url", "auth", "routine", "size", "agent", "channel", "as", "allow", "block", "ask", "storage", "input", "workflow", "run", "filter", "args",
   "header", "prefix", "rule", "api", "login", "program", "env", "username", "data", "link", "via", "key",
   "poll", "wait", "set", "instructions-file", "every", "model", "until", "for", "project", "template", "port-mode", "server-version",
+  "surface", "epoch", "path", "revision", "edit",
 ] as const
 const OPTIONS_EVERY_COMMAND_TAKES = new Set(["json", "profile", "org", "dry-run", "force", "help", "version"])
 
@@ -403,7 +409,7 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
     const args = standalone ? positionals.slice(1) : nested ? rest.slice(1) : rest
     if (!command) throw new CliError("usage", `Unknown command "${resource} ${verb}". Try: ${Object.keys(verbs).join(", ")}.`)
     refuseOptionsTheCommandDoesNotTake(command, Object.keys(values))
-    if (command.run === join || resource === "dev") {
+    if (command.run === join || resource === "dev" || resource === "inspect" || resource === "preview") {
       const optionNames = tokens.flatMap(token => token.kind === "option" ? [token.name] : [])
       if (new Set(optionNames).size !== optionNames.length) {
         throw new CliError("usage", `Use each option once. Usage: openwork ${command.usage}`)
@@ -459,6 +465,11 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       devOnce: resource === "dev" && values.once === true,
       devSync: values.sync === true,
       devPreview: values.preview === true,
+      surface: textOption(values, "surface"),
+      epoch: textOption(values, "epoch"),
+      uiPath: textOption(values, "path"),
+      revision: textOption(values, "revision"),
+      edit: textOption(values, "edit"),
       until: textOption(values, "until"),
       eventOnly: values["event-only"] === true,
       timezone: textOption(values, "timezone"),

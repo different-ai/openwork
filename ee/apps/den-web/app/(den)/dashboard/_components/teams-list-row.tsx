@@ -1,5 +1,6 @@
 "use client";
 
+import { PublicPart } from "@openwork/ui/modules";
 import type { LucideIcon } from "lucide-react";
 import { ChevronRight, Lock } from "lucide-react";
 import Link from "next/link";
@@ -16,7 +17,11 @@ export function TeamsListHeader({ agentPermissions }: { columns: string; agentPe
   return <RowListHeader lead="Team" menu>
     <RowLaneLabel lane={TEAM_LANE}>Role</RowLaneLabel>
     {agentPermissions ? <RowLaneLabel lane={TEAM_LANE}>Agent permissions</RowLaneLabel> : null}
-    <RowLaneLabel lane={TEAM_LANE}>Members</RowLaneLabel>
+    <RowLaneLabel lane={TEAM_LANE}>
+      <PublicPart path="dashboard.members.teams.membersHeading" value={{ label: "Members" }}>
+        {({ label }) => label}
+      </PublicPart>
+    </RowLaneLabel>
   </RowListHeader>;
 }
 
@@ -47,9 +52,13 @@ const ICON_ACTION = "flex h-7 w-7 items-center justify-center rounded-lg text-gr
 
 export function TeamsListOpenLink({ href, name }: { href: string; name: string }) {
   return (
-    <Link href={href} aria-label={`Open ${name}`} title="Open" className={ICON_ACTION}>
-      <ChevronRight className="h-4 w-4" aria-hidden />
-    </Link>
+    <PublicPart path="dashboard.members.teams.open" value={{ label: "Open", Icon: ChevronRight }}>
+      {({ label, Icon }) => (
+        <Link href={href} aria-label={`${label} ${name}`} title={label} className={ICON_ACTION}>
+          <Icon className="h-4 w-4" aria-hidden />
+        </Link>
+      )}
+    </PublicPart>
   );
 }
 

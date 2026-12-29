@@ -219,6 +219,16 @@ export const CHECKS = [
     fix: "Add the missing key to apps/app/src/i18n/locales/en.ts, or remove the unused one.",
   },
   {
+    name: "ui-examples",
+    command: ["node", "scripts/check-ui-examples.mjs"],
+    fix: "Align the typed author examples with the supported public UI contract. Run pnpm ui:examples.",
+  },
+  {
+    name: "ui-composition",
+    command: ["node", "scripts/check-ui-composition.mjs"],
+    fix: "Give each new product decision a typed path or a reviewed host-only reason. Run pnpm ui:generate, then pnpm ui:check --prune.",
+  },
+  {
     name: "app-structure",
     command: ["node", "scripts/check-app-structure.mjs"],
     fix: "Move the code to the folder the message names. Do not add the violation to the baseline.",

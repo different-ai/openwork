@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { useDragControls } from "motion/react";
+import { PublicPart, useLayoutProtection } from "@openwork/ui/modules";
 import { AGENT_VIEWPORTS, DEFAULT_AGENT_VIEWPORT, type AgentViewportKey } from "@openwork/browser-tabs";
 
 import type { OpenworkServerClient } from "@/app/lib/openwork-server";
@@ -102,35 +103,48 @@ if (import.meta.hot) {
   });
 }
 
+const pageSizes = Object.keys(AGENT_VIEWPORTS).filter((key): key is AgentViewportKey => Object.hasOwn(AGENT_VIEWPORTS, key));
+
 function PageSizeMenu({ tabId, viewport }: { tabId: string; viewport: { key: AgentViewportKey; scale: number } | null }) {
   const active = viewport?.key ?? DEFAULT_AGENT_VIEWPORT;
   const fixed = !AGENT_VIEWPORTS[active].fitsPanel;
   return (
-    <Popover>
-      <PopoverTrigger
-        render={(
-          <Button variant="ghost" size={fixed ? "sm" : "icon-sm"} className={fixed ? "h-6 shrink-0 px-2 text-xs text-muted-foreground" : "shrink-0"}
-            aria-label={`Page size: ${AGENT_VIEWPORTS[active].label}. Change it`} data-testid="browser-page-size">
-            {fixed ? `${AGENT_VIEWPORTS[active].label}${viewport && viewport.scale < 1 ? ` · ${Math.round(viewport.scale * 100)}%` : ""}` : <MonitorSmartphone />}
-          </Button>
-        )}
-      />
-      <PopoverContent align="end" side="bottom" sideOffset={8} className="w-64 gap-0 p-1">
-        <p className="px-2 pb-1.5 pt-1 text-xs text-muted-foreground">
-          Pages show at the panel's width, like any website. Pick a fixed size to check a phone, tablet or desktop layout.
-        </p>
-        {(Object.keys(AGENT_VIEWPORTS) as AgentViewportKey[]).map((key) => (
-          <button key={key} type="button" aria-pressed={key === active} data-testid={`browser-page-size-${key}`}
-            className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs hover:bg-muted aria-pressed:bg-muted"
-            onClick={() => chooseTabPageSize(tabId, key)}>
-            <span className="font-medium">{AGENT_VIEWPORTS[key].label}</span>
-            <span className="text-muted-foreground">
-              {AGENT_VIEWPORTS[key].fitsPanel ? "Fits the panel" : `${AGENT_VIEWPORTS[key].width} × ${AGENT_VIEWPORTS[key].height}`}
-            </span>
-          </button>
-        ))}
-      </PopoverContent>
-    </Popover>
+    <PublicPart path="session.panel.browser.pageSize" value={{ Icon: MonitorSmartphone, viewport: active, fixed }}>
+      {({ Icon }) => (
+        <Popover>
+          <PopoverTrigger
+            render={(
+              <Button variant="ghost" size={fixed ? "sm" : "icon-sm"} className={fixed ? "h-6 shrink-0 px-2 text-xs text-muted-foreground" : "shrink-0"}
+                aria-label={`Page size: ${AGENT_VIEWPORTS[active].label}. Change it`} data-testid="browser-page-size">
+                {fixed ? `${AGENT_VIEWPORTS[active].label}${viewport && viewport.scale < 1 ? ` · ${Math.round(viewport.scale * 100)}%` : ""}` : <Icon />}
+              </Button>
+            )}
+          />
+          <PopoverContent align="end" side="bottom" sideOffset={8} className="w-64 gap-0 p-1">
+            <PublicPart path="session.panel.browser.pageSize.hint" value={{
+              label: "Pages show at the panel's width, like any website. Pick a fixed size to check a phone, tablet or desktop layout.",
+            }}>
+              {({ label }) => <p className="px-2 pb-1.5 pt-1 text-xs text-muted-foreground">{label}</p>}
+            </PublicPart>
+            {pageSizes.map((key) => (
+              <PublicPart key={key} path="session.panel.browser.pageSize.option"
+                value={{ label: AGENT_VIEWPORTS[key].label, viewport: key, selected: key === active }}>
+                {({ label }) => (
+                  <button type="button" aria-pressed={key === active} data-testid={`browser-page-size-${key}`}
+                    className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs hover:bg-muted aria-pressed:bg-muted"
+                    onClick={() => chooseTabPageSize(tabId, key)}>
+                    <span className="font-medium">{label}</span>
+                    <span className="text-muted-foreground">
+                      {AGENT_VIEWPORTS[key].fitsPanel ? "Fits the panel" : `${AGENT_VIEWPORTS[key].width} × ${AGENT_VIEWPORTS[key].height}`}
+                    </span>
+                  </button>
+                )}
+              </PublicPart>
+            ))}
+          </PopoverContent>
+        </Popover>
+      )}
+    </PublicPart>
   );
 }
 
@@ -159,8 +173,14 @@ type SidePanelTabProps = {
 };
 
 export function BrowserTabIcon({ tab }: { tab: BrowserPanelTab }) {
-  if (tab.favicon) return <img src={tab.favicon} alt="" className="size-3.5 shrink-0 rounded-[2px]" />;
-  return tab.status === "loading" ? <Loader2 className="animate-spin" /> : <Globe />;
+  const loading = tab.status === "loading";
+  return (
+    <PublicPart path="session.panel.tabs.item.browserSymbol" value={{ loading, hasFavicon: Boolean(tab.favicon), Icon: Globe }}>
+      {({ Icon }) => tab.favicon
+        ? <img src={tab.favicon} alt="" className="size-3.5 shrink-0 rounded-[2px]" />
+        : loading ? <Loader2 className="animate-spin" /> : <Icon />}
+    </PublicPart>
+  );
 }
 
 function SidePanelTab({ tab, active, onSelect, onClose }: SidePanelTabProps) {
@@ -181,58 +201,62 @@ function SidePanelTab({ tab, active, onSelect, onClose }: SidePanelTabProps) {
   };
 
   return (
-    <PanelTabItem
-      value={tab.id}
-      id={tab.id}
-      dragControls={tab.type === "browser" ? dragControls : undefined}
-      onContextMenu={tab.type === "browser" ? (event: React.MouseEvent<HTMLDivElement>) => {
-        event.preventDefault();
-        event.stopPropagation();
-        showBrowserTabContextMenu({ clientX: event.clientX, clientY: event.clientY });
-      } : undefined}
-      onMouseDown={(event: React.MouseEvent<HTMLDivElement>) => {
-        if (event.button === 1) event.preventDefault();
-      }}
-      onAuxClick={(event: React.MouseEvent<HTMLDivElement>) => {
-        if (event.button !== 1) return;
-        event.preventDefault();
-        onClose(tab);
-      }}
-    >
-      <div ref={tabRef} className="relative" data-browser-shortcut-tab={tab.type === "browser" ? tab.id : undefined}>
-        <PanelTab
-          active={active}
-          onClick={() => onSelect(tab.id)}
-          onPointerDown={tab.type === "browser" ? (event) => {
-            if (event.button !== 0) {
-              return;
-            }
+    <PublicPart path="session.panel.tabs.item" value={{ kind: tab.type, selected: active }}>
+      <PanelTabItem
+        value={tab.id}
+        id={tab.id}
+        dragControls={tab.type === "browser" ? dragControls : undefined}
+        onContextMenu={tab.type === "browser" ? (event: React.MouseEvent<HTMLDivElement>) => {
+          event.preventDefault();
+          event.stopPropagation();
+          showBrowserTabContextMenu({ clientX: event.clientX, clientY: event.clientY });
+        } : undefined}
+        onMouseDown={(event: React.MouseEvent<HTMLDivElement>) => {
+          if (event.button === 1) event.preventDefault();
+        }}
+        onAuxClick={(event: React.MouseEvent<HTMLDivElement>) => {
+          if (event.button !== 1) return;
+          event.preventDefault();
+          onClose(tab);
+        }}
+      >
+        <div ref={tabRef} className="relative" data-browser-shortcut-tab={tab.type === "browser" ? tab.id : undefined}>
+          <PanelTab
+            active={active}
+            onClick={() => onSelect(tab.id)}
+            onPointerDown={tab.type === "browser" ? (event) => {
+              if (event.button !== 0) {
+                return;
+              }
 
-            dragControls.start(event);
-          } : undefined}
-          onKeyDown={tab.type === "browser" ? (event: React.KeyboardEvent<HTMLButtonElement>) => {
-            if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) {
-              return;
-            }
+              dragControls.start(event);
+            } : undefined}
+            onKeyDown={tab.type === "browser" ? (event: React.KeyboardEvent<HTMLButtonElement>) => {
+              if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) {
+                return;
+              }
 
-            event.preventDefault();
-            showBrowserTabContextMenu();
-          } : undefined}
-          title={tab.label}
-          aria-label={`Select tab: ${tab.label}`}
-        >
-          {tab.type === "browser" ? <BrowserTabIcon tab={tab} /> : (tab.type === "app" || tab.type === "mcp-app") ? <Blocks /> : tab.type === "remote-thread" ? <MessagesSquare /> : (
-            <ArtifactIcon type={tab.preview} />
-          )}
-          <span className="min-w-0 flex-1 truncate text-left">{tab.label}</span>
-        </PanelTab>
-        <PanelTabClose
-          active={active}
-          label={tab.label}
-          onClose={() => onClose(tab)}
-        />
-      </div>
-    </PanelTabItem>
+              event.preventDefault();
+              showBrowserTabContextMenu();
+            } : undefined}
+            title={tab.label}
+            aria-label={`Select tab: ${tab.label}`}
+          >
+            {tab.type === "browser" ? <BrowserTabIcon tab={tab} /> : (tab.type === "app" || tab.type === "mcp-app") ? <Blocks /> : tab.type === "remote-thread" ? <MessagesSquare /> : (
+              <ArtifactIcon type={tab.preview} />
+            )}
+            <span className="min-w-0 flex-1 truncate text-left">{tab.label}</span>
+          </PanelTab>
+          <PublicPart path="session.panel.tabs.item.close" value={{ kind: tab.type, selected: active }}>
+            <PanelTabClose
+              active={active}
+              label={tab.label}
+              onClose={() => onClose(tab)}
+            />
+          </PublicPart>
+        </div>
+      </PanelTabItem>
+    </PublicPart>
   );
 }
 
@@ -242,6 +266,58 @@ type BrowserPanelContentProps = {
   onClose: () => void;
   presentation?: BrowserPresentationControls & { mode: "side" | "fullscreen" | "window" };
 };
+
+export function BrowserModeButtons({ mode, onPresent }: NonNullable<BrowserPanelContentProps["presentation"]>) {
+  return (
+    <>
+      {mode !== "side" ? (
+        <PublicPart path="session.panel.browser.presentation.side"
+          value={{ label: "Open beside chat", Icon: PanelRight }}>
+          {({ label, Icon }) => (
+            <Tooltip>
+              <TooltipTrigger render={(
+                <Button variant="ghost" size="icon-sm" aria-label={label} data-testid="browser-mode-side" onClick={() => onPresent("side")}>
+                  <Icon />
+                </Button>
+              )} />
+              <TooltipContent>{label}</TooltipContent>
+            </Tooltip>
+          )}
+        </PublicPart>
+      ) : null}
+      {mode !== "window" ? (
+        <PublicPart path="session.panel.browser.presentation.floating"
+          value={{ label: "Pop out browser", title: "Pop out into its own window", Icon: PictureInPicture2 }}>
+          {({ label, title, Icon }) => (
+            <Tooltip>
+              <TooltipTrigger render={(
+                <Button variant="ghost" size="icon-sm" aria-label={label} data-testid="browser-mode-float" onClick={() => onPresent("floating")}>
+                  <Icon />
+                </Button>
+              )} />
+              <TooltipContent>{title}</TooltipContent>
+            </Tooltip>
+          )}
+        </PublicPart>
+      ) : null}
+      {mode === "side" ? (
+        <PublicPart path="session.panel.browser.presentation.fullscreen"
+          value={{ label: "Full screen", Icon: Maximize2 }}>
+          {({ label, Icon }) => (
+            <Tooltip>
+              <TooltipTrigger render={(
+                <Button variant="ghost" size="icon-sm" aria-label={label} data-testid="browser-mode-fullscreen" onClick={() => onPresent("fullscreen")}>
+                  <Icon />
+                </Button>
+              )} />
+              <TooltipContent>{label}</TooltipContent>
+            </Tooltip>
+          )}
+        </PublicPart>
+      ) : null}
+    </>
+  );
+}
 
 export function BrowserPanelContent({
   sessionId,
@@ -256,6 +332,7 @@ export function BrowserPanelContent({
   const pageFailure = tab.loadError?.code === "page_load_failed" ? tab.loadError : null;
   const blockedSite = tab.loadError?.code === "blocked_by_organization" ? tab.loadError : null;
   const [urlInput, setUrlInput] = React.useState(tab.url);
+  useLayoutProtection(isAvailable && urlInput !== tab.url);
   const urlFocusedRef = React.useRef(false);
   const contentRef = React.useRef<HTMLDivElement>(null);
   const urlInputRef = React.useRef<HTMLInputElement>(null);
@@ -380,223 +457,215 @@ export function BrowserPanelContent({
   }, [isAvailable, sessionId, reportFailure, extendedOccluders]);
 
   return (
-    <>
-      {failure?.owner === failureOwner ? <div className="shrink-0 px-3 py-2"><TaskRecovery compact title={failure.title} technicalDetails={failure.details}
-        actions={<Button variant="ghost" size="xs" onClick={() => setFailure(null)}>Dismiss</Button>} /></div> : null}
-      <SidePaneToolbar>
-        {isAvailable ? (
-          <div data-browser-shortcut-tab={tab.id} className="flex min-w-0 flex-1 items-center gap-1">
-            <Tooltip>
-              <TooltipTrigger
-                render={(
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    onClick={back}
-                    disabled={suspended || busy || !tab.canGoBack}
-                    aria-label="Go back"
-                  >
-                    <ArrowLeft />
-                  </Button>
-                )}
-              />
-              <TooltipContent>Back</TooltipContent>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger
-                render={(
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    onClick={forward}
-                    disabled={suspended || busy || !tab.canGoForward}
-                    aria-label="Go forward"
-                  >
-                    <ArrowRight />
-                  </Button>
-                )}
-              />
-              <TooltipContent>Forward</TooltipContent>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger
-                render={(
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    onClick={reload}
-                    disabled={busy}
-                    aria-label="Reload page"
-                  >
-                    {tab.status === "loading" || busy ? <Loader2 className="animate-spin" /> : <RotateCw />}
-                  </Button>
-                )}
-              />
-              <TooltipContent>Reload</TooltipContent>
-            </Tooltip>
-            <InputGroup className="mx-1 h-7 flex-1 rounded-md">
-              <InputGroupInput
-                ref={urlInputRef}
-                type="text"
-                className="h-7"
-                value={urlInput}
-                disabled={suspended || busy}
-                onChange={(event) => setUrlInput(event.target.value)}
-                onKeyDown={handleUrlKeyDown}
-                onFocus={() => {
-                  urlFocusedRef.current = true;
-                  urlInputRef.current?.select();
-                }}
-                onBlur={() => {
-                  urlFocusedRef.current = false;
-                }}
-                aria-label={addressSearch ? "Search Google or enter an address" : "Website address"}
-                placeholder={addressSearch ? "Search Google or enter an address" : "Enter URL..."}
-                spellCheck={false}
-                autoComplete="off"
-              />
-              <InputGroupAddon align="inline-start" className="ps-2">
-                <Globe />
-              </InputGroupAddon>
-            </InputGroup>
-            <PageSizeMenu tabId={tab.id} viewport={tab.agentViewport ?? null} />
-            {tab.siteToolCount > 0 ? (
-              <Popover>
-                <PopoverTrigger
-                  render={(
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-6 shrink-0 rounded-md bg-muted/60 px-2 text-[11px] font-medium"
-                      aria-label={`${tab.siteToolCount} site ${tab.siteToolCount === 1 ? "tool" : "tools"} available; inspect site tools and activity`}
-                    >
-                      {tab.siteToolCount} {tab.siteToolCount === 1 ? "tool" : "tools"}
-                    </Button>
-                  )}
-                />
-                <PopoverContent align="end" side="bottom" sideOffset={8} className="w-80 max-w-[calc(100vw-2rem)] gap-0 p-0">
-                  <div className="border-b border-border px-4 py-3">
-                    <p className="text-sm font-semibold">Site tools</p>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
-                      Actions offered by this page. Review the website and the requested action before allowing it.
-                    </p>
-                  </div>
-                  <div className="max-h-64 overflow-y-auto px-4 py-2">
-                    {(tab.siteTools ?? []).map((tool) => (
-                      <div key={`${tool.origin}:${tool.name}`} className="border-b border-border/60 py-2 last:border-b-0">
-                        <div className="flex items-center justify-between gap-3">
-                          <p className="min-w-0 truncate text-xs font-medium">{tool.title || tool.name}</p>
-                          <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                            {tool.readOnly ? "Site says read-only" : "May change data"}
-                          </span>
-                        </div>
-                        <p className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">{tool.name}</p>
-                        <p className="truncate text-[10px] text-muted-foreground">{tool.origin}</p>
-                      </div>
-                    ))}
-                  </div>
-                  {(tab.siteToolActivity ?? []).length > 0 ? (
-                    <div className="border-t border-border px-4 py-3">
-                      <p className="mb-1.5 text-xs font-semibold">Recent activity</p>
-                      {(tab.siteToolActivity ?? []).slice(0, 5).map((activity, index) => (
-                        <div key={`${activity.at}:${activity.name}:${index}`} className="flex items-center justify-between gap-3 py-1 text-[10px]">
-                          <span className="min-w-0 truncate font-mono">{activity.name}</span>
-                          <span className={activity.status === "completed" ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"}>
-                            {activity.status === "completed" ? "Returned" : activity.code || "Failed"}
-                          </span>
-                        </div>
-                      ))}
-                      <p className="mt-1 text-[10px] text-muted-foreground">Arguments and results are not retained in this activity view.</p>
-                    </div>
-                  ) : null}
-                </PopoverContent>
-              </Popover>
-            ) : null}
+    <PublicPart path="session.panel.browser" value={{ mode: presentation?.mode ?? "side", available: isAvailable, suspended, busy }}>
+      {failure?.owner === failureOwner ? (
+        <PublicPart path="session.panel.browser.failure" value={{ kind: "command" }}>
+          <div className="shrink-0 px-3 py-2">
+            <TaskRecovery compact title={failure.title} technicalDetails={failure.details} actions={
+              <PublicPart path="session.panel.browser.failure.dismiss" value={{ label: "Dismiss" }}>
+                {({ label }) => <Button variant="ghost" size="xs" onClick={() => setFailure(null)}>{label}</Button>}
+              </PublicPart>
+            } />
           </div>
-        ) : (
-          <p className="px-2 text-sm text-muted-foreground">
-            Browser panel is only available in the desktop app.
-          </p>
-        )}
-        {isAvailable && presentation?.mode === "side" ? (
-          <>
-            <Tooltip>
-              <TooltipTrigger
-                render={(
-                  <Button variant="ghost" size="icon-sm" aria-label="Pop out browser" data-testid="browser-mode-float" onClick={() => presentation.onPresent("floating")}>
-                    <PictureInPicture2 />
-                  </Button>
+        </PublicPart>
+      ) : null}
+      <PublicPart path="session.panel.browser.toolbar" value={{ available: isAvailable }}>
+        <SidePaneToolbar>
+          {isAvailable ? (
+            <div data-browser-shortcut-tab={tab.id} className="flex min-w-0 flex-1 items-center gap-1">
+              <PublicPart path="session.panel.browser.back"
+                value={{ label: "Go back", title: "Back", Icon: ArrowLeft, disabled: suspended || busy || !tab.canGoBack }}>
+                {({ label, title, Icon, disabled }) => (
+                  <Tooltip>
+                    <TooltipTrigger render={(
+                      <Button variant="ghost" size="icon-sm" onClick={back} disabled={disabled} aria-label={label}>
+                        <Icon />
+                      </Button>
+                    )} />
+                    <TooltipContent>{title}</TooltipContent>
+                  </Tooltip>
                 )}
-              />
-              <TooltipContent>Pop out into its own window</TooltipContent>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger
-                render={(
-                  <Button variant="ghost" size="icon-sm" aria-label="Full screen" data-testid="browser-mode-fullscreen" onClick={() => presentation.onPresent("fullscreen")}>
-                    <Maximize2 />
-                  </Button>
+              </PublicPart>
+              <PublicPart path="session.panel.browser.forward"
+                value={{ label: "Go forward", title: "Forward", Icon: ArrowRight, disabled: suspended || busy || !tab.canGoForward }}>
+                {({ label, title, Icon, disabled }) => (
+                  <Tooltip>
+                    <TooltipTrigger render={(
+                      <Button variant="ghost" size="icon-sm" onClick={forward} disabled={disabled} aria-label={label}>
+                        <Icon />
+                      </Button>
+                    )} />
+                    <TooltipContent>{title}</TooltipContent>
+                  </Tooltip>
                 )}
-              />
-              <TooltipContent>Full screen</TooltipContent>
-            </Tooltip>
-          </>
-        ) : null}
-        {isAvailable && presentation?.mode === "window" ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={(
-                <Button variant="ghost" size="icon-sm" aria-label="Open beside chat" data-testid="browser-mode-side" onClick={() => presentation.onPresent("side")}>
-                  <PanelRight />
+              </PublicPart>
+              <PublicPart path="session.panel.browser.reload"
+                value={{ label: "Reload page", title: "Reload", Icon: RotateCw, disabled: busy, loading: tab.status === "loading" || busy }}>
+                {({ label, title, Icon, disabled, loading }) => (
+                  <Tooltip>
+                    <TooltipTrigger render={(
+                      <Button variant="ghost" size="icon-sm" onClick={reload} disabled={disabled} aria-label={label}>
+                        {loading ? <Loader2 className="animate-spin" /> : <Icon />}
+                      </Button>
+                    )} />
+                    <TooltipContent>{title}</TooltipContent>
+                  </Tooltip>
+                )}
+              </PublicPart>
+              <PublicPart path="session.panel.browser.address" value={{
+                placeholder: addressSearch ? "Search Google or enter an address" : "Enter URL...",
+                Icon: Globe, disabled: suspended || busy, search: addressSearch,
+              }}>
+                {({ placeholder, Icon, disabled }) => (
+                  <InputGroup className="mx-1 h-7 flex-1 rounded-md">
+                    <InputGroupInput
+                      ref={urlInputRef}
+                      type="text"
+                      className="h-7"
+                      value={urlInput}
+                      disabled={disabled}
+                      onChange={(event) => setUrlInput(event.target.value)}
+                      onKeyDown={handleUrlKeyDown}
+                      onFocus={() => {
+                        urlFocusedRef.current = true;
+                        urlInputRef.current?.select();
+                      }}
+                      onBlur={() => {
+                        urlFocusedRef.current = false;
+                      }}
+                      aria-label={addressSearch ? "Search Google or enter an address" : "Website address"}
+                      placeholder={placeholder}
+                      spellCheck={false}
+                      autoComplete="off"
+                    />
+                    <InputGroupAddon align="inline-start" className="ps-2">
+                      <Icon />
+                    </InputGroupAddon>
+                  </InputGroup>
+                )}
+              </PublicPart>
+              <PageSizeMenu tabId={tab.id} viewport={tab.agentViewport ?? null} />
+              {tab.siteToolCount > 0 ? (
+                <PublicPart path="session.panel.browser.siteTools" value={{ count: tab.siteToolCount }}>
+                  <Popover>
+                    <PopoverTrigger
+                      render={(
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-6 shrink-0 rounded-md bg-muted/60 px-2 text-[11px] font-medium"
+                          aria-label={`${tab.siteToolCount} site ${tab.siteToolCount === 1 ? "tool" : "tools"} available; inspect site tools and activity`}
+                        >
+                          {tab.siteToolCount} {tab.siteToolCount === 1 ? "tool" : "tools"}
+                        </Button>
+                      )}
+                    />
+                    <PopoverContent align="end" side="bottom" sideOffset={8} className="w-80 max-w-[calc(100vw-2rem)] gap-0 p-0">
+                      <div className="border-b border-border px-4 py-3">
+                        <p className="text-sm font-semibold">Site tools</p>
+                        <p className="mt-0.5 text-xs text-muted-foreground">
+                          Actions offered by this page. Review the website and the requested action before allowing it.
+                        </p>
+                      </div>
+                      <div className="max-h-64 overflow-y-auto px-4 py-2">
+                        {(tab.siteTools ?? []).map((tool) => (
+                          <PublicPart key={`${tool.origin}:${tool.name}`} path="session.panel.browser.siteTools.entry" value={{ readOnly: tool.readOnly }}>
+                            <div className="border-b border-border/60 py-2 last:border-b-0">
+                              <div className="flex items-center justify-between gap-3">
+                                <p className="min-w-0 truncate text-xs font-medium">{tool.title || tool.name}</p>
+                                <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                  {tool.readOnly ? "Site says read-only" : "May change data"}
+                                </span>
+                              </div>
+                              <p className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">{tool.name}</p>
+                              <p className="truncate text-[10px] text-muted-foreground">{tool.origin}</p>
+                            </div>
+                          </PublicPart>
+                        ))}
+                      </div>
+                      {(tab.siteToolActivity ?? []).length > 0 ? (
+                        <PublicPart path="session.panel.browser.siteTools.activity" value={{ count: tab.siteToolActivity.length }}>
+                          <div className="border-t border-border px-4 py-3">
+                            <p className="mb-1.5 text-xs font-semibold">Recent activity</p>
+                            {(tab.siteToolActivity ?? []).slice(0, 5).map((activity, index) => (
+                              <div key={`${activity.at}:${activity.name}:${index}`} className="flex items-center justify-between gap-3 py-1 text-[10px]">
+                                <span className="min-w-0 truncate font-mono">{activity.name}</span>
+                                <span className={activity.status === "completed" ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"}>
+                                  {activity.status === "completed" ? "Returned" : activity.code || "Failed"}
+                                </span>
+                              </div>
+                            ))}
+                            <p className="mt-1 text-[10px] text-muted-foreground">Arguments and results are not retained in this activity view.</p>
+                          </div>
+                        </PublicPart>
+                      ) : null}
+                    </PopoverContent>
+                  </Popover>
+                </PublicPart>
+              ) : null}
+            </div>
+          ) : (
+            <PublicPart path="session.panel.browser.unavailable" value={{ label: "Browser panel is only available in the desktop app." }}>
+              {({ label }) => <p className="px-2 text-sm text-muted-foreground">{label}</p>}
+            </PublicPart>
+          )}
+          {isAvailable && presentation && presentation.mode !== "fullscreen" ? <BrowserModeButtons {...presentation} /> : null}
+          {presentation?.mode === "fullscreen" || presentation?.mode === "window" ? null : (
+            <PublicPart path="session.panel.close" value={{ label: "Close panel", Icon: X }}>
+              {({ label, Icon }) => (
+                <Button variant="ghost" size="icon-sm" onClick={onClose} title={label} aria-label={label}>
+                  <Icon />
                 </Button>
               )}
-            />
-            <TooltipContent>Open beside chat</TooltipContent>
-          </Tooltip>
-        ) : null}
-        {presentation?.mode === "fullscreen" || presentation?.mode === "window" ? null : (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={onClose}
-            title="Close panel"
-            aria-label="Close panel"
-          >
-            <X />
-          </Button>
-        )}
-      </SidePaneToolbar>
+            </PublicPart>
+          )}
+        </SidePaneToolbar>
+      </PublicPart>
       {tab.loadError && !pageFailure && !blockedSite ? (
-        <div data-browser-shortcut-tab={tab.id} role="alert" className="shrink-0 border-b border-border bg-muted px-3 py-2 text-xs">
-          {tab.loadError.message}
-        </div>
-      ) : null}
-      <SidePanePage>
-        {isAvailable ? (
-          <div ref={contentRef} data-browser-shortcut-tab={tab.id} className={`h-full overflow-hidden${tab.agentViewport ? " bg-muted" : ""}`}>
-            {blockedSite && !suspended ? (
-              <BlockedSitePage url={blockedSite.url} message={blockedSite.message} errorDescription={blockedSite.errorDescription} />
-            ) : pageFailure && !suspended ? (
-              <div className="flex h-full items-center justify-center p-6" data-testid="browser-page-load-error">
-                <TaskRecovery
-                  compact
-                  title={pageFailure.message}
-                  technicalDetails={`${pageFailure.errorDescription} (${pageFailure.errorCode})\n${pageFailure.url}`}
-                  actions={<Button variant="outline" size="sm" disabled={tab.status === "loading" || busy} onClick={reload}>Reload</Button>}
-                />
-              </div>
-            ) : suspended ? (
-              <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
-                <p className="text-sm font-medium">Tab suspended</p>
-                <p className="text-sm text-muted-foreground">Reload opens the saved URL, not the previous page state.</p>
-                <Button variant="outline" size="sm" onClick={reload}>Reload</Button>
-              </div>
-            ) : null}
+        <PublicPart path="session.panel.browser.failure" value={{ kind: "tab" }}>
+          <div data-browser-shortcut-tab={tab.id} role="alert" className="shrink-0 border-b border-border bg-muted px-3 py-2 text-xs">
+            {tab.loadError.message}
           </div>
-        ) : null}
-      </SidePanePage>
-    </>
+        </PublicPart>
+      ) : null}
+      <PublicPart path="session.panel.browser.surface" value={{ suspended, blocked: Boolean(blockedSite), failed: Boolean(pageFailure) }}>
+        <SidePanePage>
+          {isAvailable ? (
+            <div ref={contentRef} data-browser-shortcut-tab={tab.id} className={`h-full overflow-hidden${tab.agentViewport ? " bg-muted" : ""}`}>
+              {blockedSite && !suspended ? (
+                <BlockedSitePage url={blockedSite.url} message={blockedSite.message} errorDescription={blockedSite.errorDescription} />
+              ) : pageFailure && !suspended ? (
+                <PublicPart path="session.panel.browser.failure" value={{ kind: "page" }}>
+                  <div className="flex h-full items-center justify-center p-6" data-testid="browser-page-load-error">
+                    <TaskRecovery
+                      compact
+                      title={pageFailure.message}
+                      technicalDetails={`${pageFailure.errorDescription} (${pageFailure.errorCode})\n${pageFailure.url}`}
+                      actions={
+                        <PublicPart path="session.panel.browser.retry" value={{ label: "Reload", disabled: tab.status === "loading" || busy, suspended: false }}>
+                          {({ label, disabled }) => <Button variant="outline" size="sm" disabled={disabled} onClick={reload}>{label}</Button>}
+                        </PublicPart>
+                      }
+                    />
+                  </div>
+                </PublicPart>
+              ) : suspended ? (
+                <PublicPart path="session.panel.browser.suspended" value={{}}>
+                  <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+                    <p className="text-sm font-medium">Tab suspended</p>
+                    <p className="text-sm text-muted-foreground">Reload opens the saved URL, not the previous page state.</p>
+                    <PublicPart path="session.panel.browser.retry" value={{ label: "Reload", disabled: false, suspended: true }}>
+                      {({ label }) => <Button variant="outline" size="sm" onClick={reload}>{label}</Button>}
+                    </PublicPart>
+                  </div>
+                </PublicPart>
+              ) : null}
+            </div>
+          ) : null}
+        </SidePanePage>
+      </PublicPart>
+    </PublicPart>
   );
 }
 
@@ -810,138 +879,148 @@ export function SidePanel({
 
   return (
     <TooltipProvider delay={1000}>
-      <div
-        className="flex h-full flex-col"
-        onKeyDownCapture={(event) => {
-          if (!handlePanelEscape(event.key, onClose)) return;
-          event.preventDefault();
-          event.stopPropagation();
-        }}
-      >
-        {titlebar || !(tabs.length === 1 && (activeTab?.type === "mcp-app" || activeTab?.type === "remote-thread")) ? <SidePaneTitlebar titlebar={Boolean(titlebar)} onClose={onClose}>
-            <SidePaneTabs titlebar={Boolean(titlebar)}>
-              <PanelTabList
-                values={tabs.map((tab) => tab.id)}
-                onReorder={reorderTabs}
-              >
-                {tabs.map((tab) => (
-                  <SidePanelTab
-                    key={tab.id}
-                    tab={tab}
-                    active={tab.id === activeTab?.id}
-                    onSelect={selectTab}
-                    onClose={closeTab}
-                  />
-                ))}
-              </PanelTabList>
-            </SidePaneTabs>
-            {!activeTab ? <span className="sr-only">Panel destinations</span> : null}
-            {activeTab && (isBrowserAvailable || compactChrome) ? (
-              <Tooltip>
-                <TooltipTrigger
-                  render={(
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      onClick={() => {
-                        if (compactChrome) usePanelTabStore.getState().selectTab(sessionId, null);
-                        else void createTab();
-                      }}
-                      aria-label={compactChrome ? "Choose panel destination" : "New tab"}
-                    >
-                      <Plus />
+      <PublicPart path="session.panel" value={{ selected: activeTab?.type ?? null, count: tabs.length }}>
+        <div
+          className="flex h-full flex-col"
+          onKeyDownCapture={(event) => {
+            if (!handlePanelEscape(event.key, onClose)) return;
+            event.preventDefault();
+            event.stopPropagation();
+          }}
+        >
+          {titlebar || !(tabs.length === 1 && (activeTab?.type === "mcp-app" || activeTab?.type === "remote-thread")) ? (
+            <SidePaneTitlebar titlebar={Boolean(titlebar)} onClose={onClose}>
+              <PublicPart path="session.panel.tabs" value={{ count: tabs.length, detached: false }}>
+                <SidePaneTabs titlebar={Boolean(titlebar)}>
+                  <PanelTabList
+                    values={tabs.map((tab) => tab.id)}
+                    onReorder={reorderTabs}
+                  >
+                    {tabs.map((tab) => (
+                      <SidePanelTab
+                        key={tab.id}
+                        tab={tab}
+                        active={tab.id === activeTab?.id}
+                        onSelect={selectTab}
+                        onClose={closeTab}
+                      />
+                    ))}
+                  </PanelTabList>
+                </SidePaneTabs>
+              </PublicPart>
+              {!activeTab ? <span className="sr-only">Panel destinations</span> : null}
+              {activeTab && (isBrowserAvailable || compactChrome) ? (
+                <PublicPart path="session.panel.tabs.newTab"
+                  value={{ label: compactChrome ? "Choose panel destination" : "New tab", Icon: Plus, chooser: compactChrome }}>
+                  {({ label, Icon }) => (
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={(
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            onClick={() => {
+                              if (compactChrome) usePanelTabStore.getState().selectTab(sessionId, null);
+                              else void createTab();
+                            }}
+                            aria-label={label}
+                          >
+                            <Icon />
+                          </Button>
+                        )}
+                      />
+                      <TooltipContent>{label}</TooltipContent>
+                    </Tooltip>
+                  )}
+                </PublicPart>
+              ) : !activeTab && !titlebar ? (
+                <PublicPart path="session.panel.close" value={{ label: "Close panel", Icon: X }}>
+                  {({ label, Icon }) => (
+                    <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label={label}>
+                      <Icon />
                     </Button>
                   )}
-                />
-                <TooltipContent>{compactChrome ? "Choose panel destination" : "New tab"}</TooltipContent>
-              </Tooltip>
-            ) : !activeTab && !titlebar ? (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                onClick={onClose}
-                aria-label="Close panel"
-              >
-                <X />
-              </Button>
+                </PublicPart>
+              ) : null}
+            </SidePaneTitlebar>
+          ) : null}
+          <SidePaneCard titlebar={Boolean(titlebar)}>
+            {!activeTab ? (
+              <PanelEmpty
+                view={emptyView}
+                onShowChooser={onShowEmptyChooser}
+                onOpenFiles={onOpenFiles}
+                compact={compactChrome}
+                files={files}
+                onOpenFile={onOpenFile}
+                fileActionController={unifiedFileActionsEnabled ? fileActionController : undefined}
+                workspaceTree={compactChrome && client && workspaceId && onOpenFile ? (
+                  <React.Suspense fallback={<div className="h-80 rounded-xl border border-border bg-background" />}>
+                    <WorkspaceFileTree
+                      client={client}
+                      workspaceId={workspaceId}
+                      workspaceName={workspaceRoot.split(/[/\\]/).filter(Boolean).pop() ?? "Workspace"}
+                      selectedPath=""
+                      unifiedMenu={unifiedFileActionsEnabled && fileActionController ? { controller: fileActionController, surface: "working-folder-tree" } : undefined}
+                      className="h-80 w-full overflow-hidden rounded-xl border border-border bg-background"
+                      onOpenFile={(entry) => {
+                        const target = openTargetFromWorkspaceFile(entry.path, { size: entry.size, updatedAt: entry.mtimeMs });
+                        if (target) onOpenFile(unifiedFileActionsEnabled ? { ...target, fileScope: "workspace" } : target);
+                      }}
+                    />
+                  </React.Suspense>
+                ) : undefined}
+                onOpenBrowser={isBrowserAvailable ? onOpenBrowser ?? createTab : undefined}
+                onOpenExtensions={onOpenExtensions}
+              />
             ) : null}
-        </SidePaneTitlebar> : null}
-        <SidePaneCard titlebar={Boolean(titlebar)}>
-        {!activeTab ? (
-          <PanelEmpty
-            view={emptyView}
-            onShowChooser={onShowEmptyChooser}
-            onOpenFiles={onOpenFiles}
-            compact={compactChrome}
-            files={files}
-            onOpenFile={onOpenFile}
-            fileActionController={unifiedFileActionsEnabled ? fileActionController : undefined}
-            workspaceTree={compactChrome && client && workspaceId && onOpenFile ? (
-              <React.Suspense fallback={<div className="h-80 rounded-xl border border-border bg-background" />}>
-                <WorkspaceFileTree
-                  client={client}
-                  workspaceId={workspaceId}
-                  workspaceName={workspaceRoot.split(/[/\\]/).filter(Boolean).pop() ?? "Workspace"}
-                  selectedPath=""
-                  unifiedMenu={unifiedFileActionsEnabled && fileActionController ? { controller: fileActionController, surface: "working-folder-tree" } : undefined}
-                  className="h-80 w-full overflow-hidden rounded-xl border border-border bg-background"
-                  onOpenFile={(entry) => {
-                    const target = openTargetFromWorkspaceFile(entry.path, { size: entry.size, updatedAt: entry.mtimeMs });
-                    if (target) onOpenFile(unifiedFileActionsEnabled ? { ...target, fileScope: "workspace" } : target);
-                  }}
+            {activeTab?.type === "browser" ? (
+              browserShownElsewhere ? null : (
+                <BrowserPanelContent
+                  sessionId={sessionId}
+                  tab={activeTab}
+                  onClose={onClose}
+                  presentation={browserPresentation ? { ...browserPresentation, mode: "side" } : undefined}
                 />
-              </React.Suspense>
-            ) : undefined}
-            onOpenBrowser={isBrowserAvailable ? onOpenBrowser ?? createTab : undefined}
-            onOpenExtensions={onOpenExtensions}
-          />
-        ) : null}
-        {activeTab?.type === "browser" ? (
-          browserShownElsewhere ? null : (
-            <BrowserPanelContent
-              sessionId={sessionId}
-              tab={activeTab}
-              onClose={onClose}
-              presentation={browserPresentation ? { ...browserPresentation, mode: "side" } : undefined}
-            />
-          )
-        ) : activeTab?.type === "mcp-app" ? (
-          <BuiltMcpAppPanel key={activeTab.id} tab={activeTab} onClose={onClose} />
-        ) : activeTab?.type === "remote-thread" ? (
-          <div className="min-h-0 flex-1 overflow-hidden">
-            <RemoteThreadPanel
-              key={activeTab.id}
-              tab={activeTab}
-              onClose={onClose}
-              onExpand={onOpenRemoteTask ? () => {
-                onClose();
-                onOpenRemoteTask(activeTab.threadKey);
-              } : undefined}
-            />
-          </div>
-        ) : activeTab?.type === "app" ? (
-          <div className="min-h-0 flex-1 overflow-hidden"><AppArtifact key={activeTab.id} appId={activeTab.appId} revisionId={activeTab.revisionId} receiptId={activeTab.receiptId} onClose={onClose} /></div>
-        ) : activeTab?.type === "artifact" ? (
-          <div className="min-h-0 flex-1 overflow-hidden">
-            <ArtifactPanel
-              sessionId={sessionId}
-              tab={activeTab}
-              client={fileService ?? client}
-              readOnly={Boolean(fileService)}
-              workspaceId={workspaceId}
-              workspaceRoot={workspaceRoot}
-              onOpenTarget={onOpenTarget}
-              isLocalWorkspace={isLocalWorkspace}
-              runPages={runPages}
-              tabNamesFile={Boolean(titlebar && fileService)}
-              unifiedFileActionsEnabled={unifiedFileActionsEnabled}
-              fileActionController={fileActionController}
-              onClose={onClose}
-            />
-          </div>
-        ) : null}
-        </SidePaneCard>
-      </div>
+              )
+            ) : activeTab?.type === "mcp-app" ? (
+              <BuiltMcpAppPanel key={activeTab.id} tab={activeTab} onClose={onClose} />
+            ) : activeTab?.type === "remote-thread" ? (
+              <div className="min-h-0 flex-1 overflow-hidden">
+                <RemoteThreadPanel
+                  key={activeTab.id}
+                  tab={activeTab}
+                  onClose={onClose}
+                  onExpand={onOpenRemoteTask ? () => {
+                    onClose();
+                    onOpenRemoteTask(activeTab.threadKey);
+                  } : undefined}
+                />
+              </div>
+            ) : activeTab?.type === "app" ? (
+              <div className="min-h-0 flex-1 overflow-hidden"><AppArtifact key={activeTab.id} appId={activeTab.appId} revisionId={activeTab.revisionId} receiptId={activeTab.receiptId} onClose={onClose} /></div>
+            ) : activeTab?.type === "artifact" ? (
+              <div className="min-h-0 flex-1 overflow-hidden">
+                <ArtifactPanel
+                  sessionId={sessionId}
+                  tab={activeTab}
+                  client={fileService ?? client}
+                  readOnly={Boolean(fileService)}
+                  workspaceId={workspaceId}
+                  workspaceRoot={workspaceRoot}
+                  onOpenTarget={onOpenTarget}
+                  isLocalWorkspace={isLocalWorkspace}
+                  runPages={runPages}
+                  tabNamesFile={Boolean(titlebar && fileService)}
+                  unifiedFileActionsEnabled={unifiedFileActionsEnabled}
+                  fileActionController={fileActionController}
+                  onClose={onClose}
+                />
+              </div>
+            ) : null}
+          </SidePaneCard>
+        </div>
+      </PublicPart>
     </TooltipProvider>
   );
 }
@@ -956,15 +1035,17 @@ function siteHost(url: string): string {
 
 function BlockedSitePage({ url, message, errorDescription }: { url: string; message: string; errorDescription: string }) {
   return (
-    <div className="flex h-full items-center justify-center p-6" data-testid="browser-blocked-site" role="alert">
-      <div className="flex max-w-sm flex-col items-start gap-3">
-        <ShieldOff className="size-8 text-muted-foreground" aria-hidden="true" strokeWidth={1.5} />
-        <h2 className="text-lg font-medium text-foreground">
-          <span className="break-all">{siteHost(url)}</span> is blocked
-        </h2>
-        <p className="text-sm text-muted-foreground">{message}</p>
-        <p className="font-mono text-xs text-muted-foreground">{errorDescription}</p>
+    <PublicPart path="session.panel.browser.blocked" value={{}}>
+      <div className="flex h-full items-center justify-center p-6" data-testid="browser-blocked-site" role="alert">
+        <div className="flex max-w-sm flex-col items-start gap-3">
+          <ShieldOff className="size-8 text-muted-foreground" aria-hidden="true" strokeWidth={1.5} />
+          <h2 className="text-lg font-medium text-foreground">
+            <span className="break-all">{siteHost(url)}</span> is blocked
+          </h2>
+          <p className="text-sm text-muted-foreground">{message}</p>
+          <p className="font-mono text-xs text-muted-foreground">{errorDescription}</p>
+        </div>
       </div>
-    </div>
+    </PublicPart>
   );
 }

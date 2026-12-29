@@ -2,6 +2,7 @@
 import { useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import { Globe, Info, Loader2, Plus } from "lucide-react";
 
+import { PublicPart, useLayoutProtection, type Glyph } from "@openwork/ui/modules";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -87,7 +88,11 @@ export function LibrarySharePage(props: {
   const unchanged = JSON.stringify(targetsFor(audience)) === JSON.stringify(targetsFor(props.initialAudience));
   const audienceName = libraryAudienceName(audience);
 
+  const submitDisabled = busy || unchanged || (!shared && !wasShared);
+  useLayoutProtection(busy || !unchanged);
+
   const submit = async () => {
+    if (submitDisabled) return;
     setBusy(true);
     setError(null);
     try {
@@ -118,68 +123,86 @@ export function LibrarySharePage(props: {
           : t("extensions.share_footer_just_me")}
       actions={(
         <>
-          <Button variant="outline" disabled={busy} onClick={props.onCancel}>{t("common.cancel")}</Button>
-          <Button
-            className="min-w-0 shrink"
-            title={primaryLabel}
-            disabled={busy || unchanged || (!shared && !wasShared)}
-            onClick={() => void submit()}
-          >
-            {busy ? <Loader2 size={14} className="animate-spin" /> : null}
-            <span className="truncate">{primaryLabel}</span>
-          </Button>
+          <PublicPart path="library.share.cancel" value={{ label: t("common.cancel"), disabled: busy }}>
+            {({ label }) => (
+              <Button type="button" variant="outline" disabled={busy} onClick={props.onCancel}>{label}</Button>
+            )}
+          </PublicPart>
+          <PublicPart path="library.share.submit" value={{ shared, disabled: submitDisabled }}>
+            <Button
+              type="button"
+              className="min-w-0 shrink"
+              title={primaryLabel}
+              disabled={submitDisabled}
+              onClick={() => void submit()}
+            >
+              {busy ? <Loader2 size={14} className="animate-spin" /> : null}
+              <span className="truncate">{primaryLabel}</span>
+            </Button>
+          </PublicPart>
         </>
       )}
     >
       <section aria-labelledby="library-share-who" className="flex flex-col">
-        <h2 id="library-share-who" className="mb-1 text-[15px] font-semibold text-dls-text">{t("extensions.share_who_can_use")}</h2>
+        <PublicPart path="library.share.heading" value={{ label: t("extensions.share_who_can_use") }}>
+          {({ label }) => (
+            <h2 id="library-share-who" className="mb-1 text-[15px] font-semibold text-dls-text">{label}</h2>
+          )}
+        </PublicPart>
         {props.canShareOrgWide ? (
-          <AudienceRow
-            testId="everyone"
-            avatar={(
-              <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-dls-border text-dls-secondary">
-                <Globe size={15} />
-              </span>
-            )}
-            title={t("extensions.share_everyone_title")}
-            hint={audience.orgWide ? t("extensions.share_everyone_on") : t("extensions.share_everyone_off")}
-            trailing={(
-              <Switch
-                aria-label={t("extensions.share_everyone_title")}
-                checked={audience.orgWide}
-                disabled={busy}
-                onCheckedChange={(checked) => setAudience((current) => ({ ...current, orgWide: checked }))}
-              />
-            )}
-          />
+          <PublicPart path="library.share.everyone" value={{ selected: audience.orgWide, disabled: busy }}>
+            <AudienceRow
+              testId="everyone"
+              avatar={(
+                <span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-dls-border text-dls-secondary">
+                  <Globe size={15} />
+                </span>
+              )}
+              title={t("extensions.share_everyone_title")}
+              hint={audience.orgWide ? t("extensions.share_everyone_on") : t("extensions.share_everyone_off")}
+              trailing={(
+                <Switch
+                  aria-label={t("extensions.share_everyone_title")}
+                  checked={audience.orgWide}
+                  disabled={busy}
+                  onCheckedChange={(checked) => setAudience((current) => ({ ...current, orgWide: checked }))}
+                />
+              )}
+            />
+          </PublicPart>
         ) : null}
-        <AudienceRow
-          testId="owner"
-          avatar={<Avatar name={owner?.name ?? "?"} tone="owner" />}
-          title={t("extensions.share_owner_title", { name: owner?.name ?? t("extensions.share_you") })}
-          hint={t("extensions.share_owner_hint")}
-          trailing={<span className="text-xs text-dls-secondary">{t("extensions.share_owner_role")}</span>}
-        />
-        <AudienceRecipients directory={directory} audience={audience} setAudience={setAudience} busy={busy} />
+        <PublicPart path="library.share.owner" value={{}}>
+          <AudienceRow
+            testId="owner"
+            avatar={<Avatar name={owner?.name ?? "?"} tone="owner" />}
+            title={t("extensions.share_owner_title", { name: owner?.name ?? t("extensions.share_you") })}
+            hint={t("extensions.share_owner_hint")}
+            trailing={<span className="text-xs text-dls-secondary">{t("extensions.share_owner_role")}</span>}
+          />
+        </PublicPart>
+        <AudienceRecipients library directory={directory} audience={audience} setAudience={setAudience} busy={busy} />
       </section>
-      <p className="flex items-start gap-2 rounded-lg bg-dls-hover px-3.5 py-3 text-[13px] text-dls-secondary">
-        <Info size={15} className="mt-0.5 shrink-0" />
-        <span>
-          {whatTheyGet(props.taxonomy)}
-          {shared && directory ? ` ${t("extensions.share_people_count", { count: String(libraryAudiencePeopleCount(audience, directory)) })}` : ""}
-        </span>
-      </p>
+      <PublicPart path="library.share.summary" value={{ shared }}>
+        <p className="flex items-start gap-2 rounded-lg bg-dls-hover px-3.5 py-3 text-[13px] text-dls-secondary">
+          <Info size={15} className="mt-0.5 shrink-0" />
+          <span>
+            {whatTheyGet(props.taxonomy)}
+            {shared && directory ? ` ${t("extensions.share_people_count", { count: String(libraryAudiencePeopleCount(audience, directory)) })}` : ""}
+          </span>
+        </p>
+      </PublicPart>
       {error ? <p role="alert" className="text-[13px] text-red-11">{error}</p> : null}
     </LibraryPage>
   );
 }
 
-export function AudienceRecipients({ directory, audience, setAudience, busy, includeSelf = false }: {
+export function AudienceRecipients({ directory, audience, setAudience, busy, includeSelf = false, library = false }: {
   directory: DenLibraryOrgDirectory | null;
   audience: LibraryAudience;
   setAudience: Dispatch<SetStateAction<LibraryAudience>>;
   busy: boolean;
   includeSelf?: boolean;
+  library?: boolean;
 }) {
   const teamsLeft = (directory?.teams ?? []).filter((team) => !audience.teams.some((entry) => entry.id === team.id));
   const peopleLeft = (directory?.members ?? []).filter((member) =>
@@ -202,16 +225,19 @@ export function AudienceRecipients({ directory, audience, setAudience, busy, inc
                 hint={team.peopleCount === 1 ? t("extensions.share_team_hint_one", { team: team.name })
                   : t("extensions.share_team_hint", { count: String(team.peopleCount), team: team.name })}
                 trailing={(
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="text-red-11 hover:text-red-11"
-                    disabled={busy}
-                    aria-label={t("extensions.share_remove", { name: team.name })}
-                    onClick={() => setAudience((current) => ({ ...current, teams: current.teams.filter((entry) => entry.id !== team.id) }))}
-                  >
-                    {t("extensions.share_remove_short")}
-                  </Button>
+                  <PublicPart active={library} path="library.share.remove" value={{ kind: "team", disabled: busy }}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="text-red-11 hover:text-red-11"
+                      disabled={busy}
+                      aria-label={t("extensions.share_remove", { name: team.name })}
+                      onClick={() => setAudience((current) => ({ ...current, teams: current.teams.filter((entry) => entry.id !== team.id) }))}
+                    >
+                      {t("extensions.share_remove_short")}
+                    </Button>
+                  </PublicPart>
                 )}
               />
             ))}
@@ -222,53 +248,67 @@ export function AudienceRecipients({ directory, audience, setAudience, busy, inc
                 title={person.name}
                 hint={t("extensions.share_person_hint")}
                 trailing={(
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="text-red-11 hover:text-red-11"
-                    disabled={busy}
-                    aria-label={t("extensions.share_remove", { name: person.name })}
-                    onClick={() => setAudience((current) => ({ ...current, people: current.people.filter((entry) => entry.id !== person.id) }))}
-                  >
-                    {t("extensions.share_remove_short")}
-                  </Button>
+                  <PublicPart active={library} path="library.share.remove" value={{ kind: "person", disabled: busy }}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="text-red-11 hover:text-red-11"
+                      disabled={busy}
+                      aria-label={t("extensions.share_remove", { name: person.name })}
+                      onClick={() => setAudience((current) => ({ ...current, people: current.people.filter((entry) => entry.id !== person.id) }))}
+                    >
+                      {t("extensions.share_remove_short")}
+                    </Button>
+                  </PublicPart>
                 )}
               />
             ))}
           </div>
         ) : null}
         <div className="mt-3 flex flex-wrap gap-2">
-          <AddAudienceMenu
-            label={t("extensions.share_add_person")}
-            empty={t("extensions.share_add_person_empty")}
-            disabled={busy}
-            options={peopleLeft.map(member => ({ id: member.id, label: displayName(member) }))}
-            onPick={(id) => {
-              const member = peopleLeft.find((entry) => entry.id === id);
-              if (!member) return;
-              setAudience((current) => ({ ...current, people: [...current.people, { id: member.id, name: displayName(member), grantId: null }] }));
-            }}
-          />
-          <AddAudienceMenu
-            label={t("extensions.share_add_team")}
-            empty={t("extensions.share_add_team_empty")}
-            disabled={busy}
-            options={teamsLeft.map((team) => ({ id: team.id, label: team.name }))}
-            onPick={(id) => {
-              const team = teamsLeft.find((entry) => entry.id === id);
-              if (!team) return;
-              setAudience((current) => ({
-                ...current,
-                teams: [...current.teams, { id: team.id, name: team.name, peopleCount: team.memberIds.length, grantId: null }],
-              }));
-            }}
-          />
+          <PublicPart active={library} path="library.share.addPerson" value={{ label: t("extensions.share_add_person"), Icon: Plus, disabled: busy }}>
+            {({ label, Icon }) => (
+              <AddAudienceMenu
+                label={label}
+                Icon={Icon}
+                empty={t("extensions.share_add_person_empty")}
+                disabled={busy}
+                options={peopleLeft.map(member => ({ id: member.id, label: displayName(member) }))}
+                onPick={(id) => {
+                  const member = peopleLeft.find((entry) => entry.id === id);
+                  if (!member) return;
+                  setAudience((current) => ({ ...current, people: [...current.people, { id: member.id, name: displayName(member), grantId: null }] }));
+                }}
+              />
+            )}
+          </PublicPart>
+          <PublicPart active={library} path="library.share.addTeam" value={{ label: t("extensions.share_add_team"), Icon: Plus, disabled: busy }}>
+            {({ label, Icon }) => (
+              <AddAudienceMenu
+                label={label}
+                Icon={Icon}
+                empty={t("extensions.share_add_team_empty")}
+                disabled={busy}
+                options={teamsLeft.map((team) => ({ id: team.id, label: team.name }))}
+                onPick={(id) => {
+                  const team = teamsLeft.find((entry) => entry.id === id);
+                  if (!team) return;
+                  setAudience((current) => ({
+                    ...current,
+                    teams: [...current.teams, { id: team.id, name: team.name, peopleCount: team.memberIds.length, grantId: null }],
+                  }));
+                }}
+              />
+            )}
+          </PublicPart>
         </div>
     </>
   );
 }
 
 function AddAudienceMenu(props: {
+  Icon: Glyph;
   label: string;
   empty: string;
   disabled: boolean;
@@ -280,7 +320,7 @@ function AddAudienceMenu(props: {
       <DropdownMenuTrigger
         render={<Button variant="outline" size="sm" className="rounded-full" disabled={props.disabled} />}
       >
-        <Plus size={13} />
+        <props.Icon size={13} />
         {props.label}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="min-w-48">

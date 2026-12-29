@@ -17,5 +17,5 @@ export function bindScene(host, org, member, worker) {
   return host.bind(org, "lighting", "blender", (data, identity) => {
     check(identity.kind === "person" && member === identity.actor, "device_owner", "Only the device owner can use this scene.")
     return worker.send(data)
-  })
+  }, { readOnly: data => data.action === "inspect" })
 }

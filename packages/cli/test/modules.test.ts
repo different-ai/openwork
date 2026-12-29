@@ -55,6 +55,25 @@ test("dev --preview confines the client proposal to a local app and never falls 
   assert.equal(cli.calls.length, 0)
 })
 
+test("dev sends a client preview to the chosen window only, keeping selectors out of sync", async () => {
+  const { dir } = fixture()
+  const manifest = { ...MANIFEST, actions: [] }
+  writeFileSync(join(dir, "openwork.json"), JSON.stringify(manifest))
+  const target = { surfaceId: "91c6ef0f-a419-4197-a91a-ff40d837b36b", epoch: "247c7dfa-89f9-45b2-84ef-547c4c266ead" }
+  const options = ["--surface", target.surfaceId, "--epoch", target.epoch]
+  const cli = harness({
+    env: { OPENWORK_SERVER_URL: "http://127.0.0.1:8808", OPENWORK_SERVER_TOKEN: TOKEN },
+    routes: () => ({ body: { ok: true, id: "modules.preview", result: { status: "awaiting_review", id: manifest.id } } }),
+  })
+  assert.equal(await cli.run("dev", dir, "--once", "--sync", "--org", BETA.id, ...options), 1)
+  assert.equal(await cli.run("dev", dir, "--once", "--preview", "--epoch", target.epoch), 1)
+  assert.equal(await cli.run("dev", dir, "--once", "--preview", ...options), 0)
+  assert.equal(cli.calls.length, 1)
+  assert.deepEqual(cli.sent("POST", "/experimental/ui-control/request")[0]?.body, {
+    kind: "command", input: { id: "modules.preview", args: { manifest } }, target,
+  })
+})
+
 test("dev --once expands and validates the local module without executing its server source", async () => {
   const cli = harness()
   assert.equal(await cli.run("dev", fixture().dir, "--once", "--json"), 0, cli.err.join("\n"))

@@ -35,6 +35,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   AgentContextDiagnosticsSection,
@@ -306,7 +307,9 @@ function RuntimeConfigOwnershipCard(props: {
   return (
     <div className={cardClass}>
       <div className={sectionHeaderClass}>
-        <div className={sectionTitleClass}>{t("settings.runtime_config_ownership_title")}</div>
+        <PublicPart path="settings.diagnostics.debug.config.heading" value={{ label: t("settings.runtime_config_ownership_title") }}>
+          {({ label }) => <div className={sectionTitleClass}>{label}</div>}
+        </PublicPart>
         <div className={sectionDescClass}>{t("settings.runtime_config_one_writer_rule")}</div>
       </div>
 
@@ -325,20 +328,23 @@ function RuntimeConfigOwnershipCard(props: {
         </div>
       </div>
 
-      <details className="group">
-        <summary className="cursor-pointer select-none text-[11px] font-medium uppercase tracking-wider text-dls-secondary">
-          {t("settings.runtime_config_redacted_content")}
-        </summary>
-        <pre className={`${monoPreClass} mt-2`}>
-          {props.status?.managedFileContentRedacted ?? t("settings.runtime_config_content_unavailable")}
-        </pre>
-      </details>
+      <PublicPart path="settings.diagnostics.debug.config.details" value={{ label: t("settings.runtime_config_redacted_content") }}>
+        {({ label }) => (
+          <details className="group">
+            <summary className="cursor-pointer select-none text-[11px] font-medium uppercase tracking-wider text-dls-secondary">{label}</summary>
+            <pre className={`${monoPreClass} mt-2`}>
+              {props.status?.managedFileContentRedacted ?? t("settings.runtime_config_content_unavailable")}
+            </pre>
+          </details>
+        )}
+      </PublicPart>
 
     </div>
   );
 }
 
 type ServiceCardProps = {
+  service: "engine" | "server";
   title: string;
   description: string;
   pill: StatusPill;
@@ -363,7 +369,9 @@ function ServiceCard(props: ServiceCardProps) {
     <div className={subCardClass}>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <div className="text-sm font-semibold tracking-[-0.1px] text-dls-text">{props.title}</div>
+          <PublicPart path="settings.diagnostics.debug.service.heading" value={{ service: props.service, label: props.title }}>
+            {({ label }) => <div className="text-sm font-semibold tracking-[-0.1px] text-dls-text">{label}</div>}
+          </PublicPart>
           <div className="text-[12px] text-dls-secondary">{props.description}</div>
         </div>
         <div className={`rounded-full border px-2 py-1 text-[11px] font-medium ${props.pill.className}`}>
@@ -376,31 +384,46 @@ function ServiceCard(props: ServiceCardProps) {
       {props.execution ? <ExecutionDetails execution={props.execution} /> : null}
 
       <div className="flex flex-wrap items-center gap-2">
-        <Button
-          onClick={() => void props.onRestart()}
-          disabled={restartDisabled}
-          size="sm"
-          title={!props.isDesktop ? t("settings.sandbox_requires_desktop") : ""}
+        <PublicPart
+          path="settings.diagnostics.debug.service.restart"
+          value={{ service: props.service, busy: props.restarting, disabled: restartDisabled, Icon: RefreshCcw }}
         >
-          <RefreshCcw className={`mr-1.5 h-3.5 w-3.5 ${props.restarting ? "animate-spin" : ""}`} />
-          {props.restarting ? t("settings.restarting") : props.restartLabel}
-        </Button>
-        <Button
-          variant="outline"
-          onClick={() => void props.onCopyLogs()}
-          size="sm"
-        >
-          <Copy size={13} className="mr-1.5" />
-          {t("settings.copy_logs")}
-        </Button>
-        <Button
-          variant="outline"
-          onClick={() => void props.onExportLogs()}
-          size="sm"
-        >
-          <Download size={13} className="mr-1.5" />
-          {t("settings.export_log_button")}
-        </Button>
+          {({ Icon }) => (
+            <Button
+              onClick={() => void props.onRestart()}
+              disabled={restartDisabled}
+              size="sm"
+              title={!props.isDesktop ? t("settings.sandbox_requires_desktop") : ""}
+            >
+              <Icon className={`mr-1.5 h-3.5 w-3.5 ${props.restarting ? "animate-spin" : ""}`} />
+              {props.restarting ? t("settings.restarting") : props.restartLabel}
+            </Button>
+          )}
+        </PublicPart>
+        <PublicPart path="settings.diagnostics.debug.service.copyLogs" value={{ service: props.service, Icon: Copy }}>
+          {({ Icon }) => (
+            <Button
+              variant="outline"
+              onClick={() => void props.onCopyLogs()}
+              size="sm"
+            >
+              <Icon size={13} className="mr-1.5" />
+              {t("settings.copy_logs")}
+            </Button>
+          )}
+        </PublicPart>
+        <PublicPart path="settings.diagnostics.debug.service.exportLogs" value={{ service: props.service, Icon: Download }}>
+          {({ Icon }) => (
+            <Button
+              variant="outline"
+              onClick={() => void props.onExportLogs()}
+              size="sm"
+            >
+              <Icon size={13} className="mr-1.5" />
+              {t("settings.export_log_button")}
+            </Button>
+          )}
+        </PublicPart>
       </div>
 
       {props.serviceStatus ? (
@@ -408,33 +431,38 @@ function ServiceCard(props: ServiceCardProps) {
       ) : null}
       {props.logStatus ? <StatusBanner tone="info" message={props.logStatus} /> : null}
 
-      <details className="group">
-        <summary className="cursor-pointer select-none text-[11px] font-medium uppercase tracking-wider text-dls-secondary">
-          {t("settings.last_stdout")} / {t("settings.last_stderr")}
-        </summary>
-        <div className="mt-2 grid gap-2">
-          <div>
-            <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-dls-secondary">
-              {t("settings.last_stdout")}
-            </div>
-            <pre className={miniPreClass}>{props.stdout || t("settings.no_logs_captured")}</pre>
-          </div>
-          <div>
-            <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-dls-secondary">
-              {t("settings.last_stderr")}
-            </div>
-            <pre className={miniPreClass}>{props.stderr || t("settings.no_logs_captured")}</pre>
-          </div>
-          {props.error ? (
-            <div>
-              <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-dls-secondary">
-                {t("settings.last_error")}
+      <PublicPart
+        path="settings.diagnostics.debug.service.output"
+        value={{ service: props.service, label: `${t("settings.last_stdout")} / ${t("settings.last_stderr")}` }}
+      >
+        {({ label }) => (
+          <details className="group">
+            <summary className="cursor-pointer select-none text-[11px] font-medium uppercase tracking-wider text-dls-secondary">{label}</summary>
+            <div className="mt-2 grid gap-2">
+              <div>
+                <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-dls-secondary">
+                  {t("settings.last_stdout")}
+                </div>
+                <pre className={miniPreClass}>{props.stdout || t("settings.no_logs_captured")}</pre>
               </div>
-              <pre className={miniPreClass}>{props.error}</pre>
+              <div>
+                <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-dls-secondary">
+                  {t("settings.last_stderr")}
+                </div>
+                <pre className={miniPreClass}>{props.stderr || t("settings.no_logs_captured")}</pre>
+              </div>
+              {props.error ? (
+                <div>
+                  <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-dls-secondary">
+                    {t("settings.last_error")}
+                  </div>
+                  <pre className={miniPreClass}>{props.error}</pre>
+                </div>
+              ) : null}
             </div>
-          ) : null}
-        </div>
-      </details>
+          </details>
+        )}
+      </PublicPart>
     </div>
   );
 }
@@ -456,26 +484,36 @@ export function DebugView(props: DebugViewProps) {
       <div className={cardClass}>
         <div className="flex items-start justify-between gap-3">
           <div>
-            <div className={sectionTitleClass}>{t("settings.runtime_debug_title")}</div>
+            <PublicPart path="settings.diagnostics.debug.heading" value={{ label: t("settings.runtime_debug_title") }}>
+              {({ label }) => <div className={sectionTitleClass}>{label}</div>}
+            </PublicPart>
             <div className={sectionDescClass}>{t("settings.runtime_debug_desc")}</div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void props.onCopyRuntimeDebugReport()}
-            >
-              <Copy size={13} className="mr-1.5" />
-              {t("settings.copy_json")}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void props.onExportRuntimeDebugReport()}
-            >
-              <Download size={13} className="mr-1.5" />
-              {t("settings.export")}
-            </Button>
+            <PublicPart path="settings.diagnostics.debug.copy" value={{ Icon: Copy }}>
+              {({ Icon }) => (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void props.onCopyRuntimeDebugReport()}
+                >
+                  <Icon size={13} className="mr-1.5" />
+                  {t("settings.copy_json")}
+                </Button>
+              )}
+            </PublicPart>
+            <PublicPart path="settings.diagnostics.debug.exportReport" value={{ Icon: Download }}>
+              {({ Icon }) => (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void props.onExportRuntimeDebugReport()}
+                >
+                  <Icon size={13} className="mr-1.5" />
+                  {t("settings.export")}
+                </Button>
+              )}
+            </PublicPart>
           </div>
         </div>
         <div className="grid gap-2 text-[12px] text-dls-secondary md:grid-cols-2">
@@ -491,12 +529,14 @@ export function DebugView(props: DebugViewProps) {
           </div>
         </div>
         {props.runtimeDebugStatus ? <StatusBanner tone="info" message={props.runtimeDebugStatus} /> : null}
-        <details className="group">
-          <summary className="cursor-pointer select-none text-[11px] font-medium uppercase tracking-wider text-dls-secondary">
-            JSON
-          </summary>
-          <pre className={`${monoPreClass} mt-2`}>{props.runtimeDebugReportJson}</pre>
-        </details>
+        <PublicPart path="settings.diagnostics.debug.reportJson" value={{ label: "JSON" }}>
+          {({ label }) => (
+            <details className="group">
+              <summary className="cursor-pointer select-none text-[11px] font-medium uppercase tracking-wider text-dls-secondary">{label}</summary>
+              <pre className={`${monoPreClass} mt-2`}>{props.runtimeDebugReportJson}</pre>
+            </details>
+          )}
+        </PublicPart>
         <div className={subCardClass}>
           <div>
             <div className="text-sm font-semibold tracking-[-0.1px] text-dls-text">Bootstrap config</div>
@@ -513,12 +553,15 @@ export function DebugView(props: DebugViewProps) {
 
       <div className={cardClass}>
         <div className={sectionHeaderClass}>
-          <div className={sectionTitleClass}>{t("settings.services_section_title")}</div>
+          <PublicPart path="settings.diagnostics.debug.services.heading" value={{ label: t("settings.services_section_title") }}>
+            {({ label }) => <div className={sectionTitleClass}>{label}</div>}
+          </PublicPart>
           <div className={sectionDescClass}>{t("settings.services_section_desc")}</div>
         </div>
 
         <div className="grid gap-3 grid-cols-1 lg:grid-cols-2">
           <ServiceCard
+            service="server"
             title={t("settings.openwork_server_label")}
             description={t("settings.openwork_config_sidecar_desc")}
             pill={props.openworkCard}
@@ -538,6 +581,7 @@ export function DebugView(props: DebugViewProps) {
           />
 
           <ServiceCard
+            service="engine"
             title={t("settings.opencode_engine_sidecar")}
             description={t("settings.opencode_engine_sidecar_desc")}
             pill={props.engineCard}
@@ -611,7 +655,9 @@ export function DebugView(props: DebugViewProps) {
 
       <div className={cardClass}>
         <div className={sectionHeaderClass}>
-          <div className={sectionTitleClass}>{t("settings.openwork_diagnostics_title")}</div>
+          <PublicPart path="settings.diagnostics.debug.server.heading" value={{ label: t("settings.openwork_diagnostics_title") }}>
+            {({ label }) => <div className={sectionTitleClass}>{label}</div>}
+          </PublicPart>
           <div className={sectionDescClass}>
             <span className="font-mono text-[11px] text-dls-secondary">
               {props.openworkServerDiagnostics?.version ?? "—"}
@@ -719,7 +765,9 @@ export function DebugView(props: DebugViewProps) {
 
       <div className={cardClass}>
         <div className={sectionHeaderClass}>
-          <div className={sectionTitleClass}>{t("settings.activity_section_title")}</div>
+          <PublicPart path="settings.diagnostics.debug.activity.heading" value={{ label: t("settings.activity_section_title") }}>
+            {({ label }) => <div className={sectionTitleClass}>{label}</div>}
+          </PublicPart>
           <div className={sectionDescClass}>{t("settings.activity_section_desc")}</div>
         </div>
 
@@ -778,15 +826,17 @@ export function DebugView(props: DebugViewProps) {
             <div className="text-[11px] font-medium uppercase tracking-wider text-dls-secondary">
               {t("settings.workspace_debug_events_label")}
             </div>
-            <Button
-              variant="outline"
-              size="xs"
-              className="shrink-0"
-              onClick={() => void props.onClearWorkspaceDebugEvents()}
-              disabled={props.busy}
-            >
-              {t("settings.clear_button")}
-            </Button>
+            <PublicPart path="settings.diagnostics.debug.activity.clear" value={{ disabled: props.busy }}>
+              <Button
+                variant="outline"
+                size="xs"
+                className="shrink-0"
+                onClick={() => void props.onClearWorkspaceDebugEvents()}
+                disabled={props.busy}
+              >
+                {t("settings.clear_button")}
+              </Button>
+            </PublicPart>
           </div>
           <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words text-[11px] font-mono text-dls-text">
             {props.safeStringify(props.workspaceDebugEvents)}
@@ -800,21 +850,33 @@ export function DebugView(props: DebugViewProps) {
       <div className={cardClass}>
         <div className="flex items-start justify-between gap-3">
           <div>
-            <div className={sectionTitleClass}>{t("settings.developer_log_title")}</div>
+            <PublicPart path="settings.diagnostics.debug.log.heading" value={{ label: t("settings.developer_log_title") }}>
+              {({ label }) => <div className={sectionTitleClass}>{label}</div>}
+            </PublicPart>
             <div className={sectionDescClass}>{t("settings.developer_log_desc")}</div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <Button variant="outline" size="sm" onClick={() => void props.onClearDeveloperLog()}>
-              {t("settings.clear_button")}
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => void props.onCopyDeveloperLog()}>
-              <Copy size={13} className="mr-1.5" />
-              {t("settings.copy_log_button")}
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => void props.onExportDeveloperLog()}>
-              <Download size={13} className="mr-1.5" />
-              {t("settings.export_log_button")}
-            </Button>
+            <PublicPart path="settings.diagnostics.debug.log.clear" value={{}}>
+              <Button variant="outline" size="sm" onClick={() => void props.onClearDeveloperLog()}>
+                {t("settings.clear_button")}
+              </Button>
+            </PublicPart>
+            <PublicPart path="settings.diagnostics.debug.log.copy" value={{ Icon: Copy }}>
+              {({ Icon }) => (
+                <Button variant="outline" size="sm" onClick={() => void props.onCopyDeveloperLog()}>
+                  <Icon size={13} className="mr-1.5" />
+                  {t("settings.copy_log_button")}
+                </Button>
+              )}
+            </PublicPart>
+            <PublicPart path="settings.diagnostics.debug.log.exportLogs" value={{ Icon: Download }}>
+              {({ Icon }) => (
+                <Button variant="outline" size="sm" onClick={() => void props.onExportDeveloperLog()}>
+                  <Icon size={13} className="mr-1.5" />
+                  {t("settings.export_log_button")}
+                </Button>
+              )}
+            </PublicPart>
           </div>
         </div>
         <div className="text-[11px] text-dls-secondary">
@@ -826,7 +888,9 @@ export function DebugView(props: DebugViewProps) {
 
       <div className={cardClass}>
         <div className={sectionHeaderClass}>
-          <div className={sectionTitleClass}>{t("settings.tools_section_title")}</div>
+          <PublicPart path="settings.diagnostics.debug.tools.heading" value={{ label: t("settings.tools_section_title") }}>
+            {({ label }) => <div className={sectionTitleClass}>{label}</div>}
+          </PublicPart>
           <div className={sectionDescClass}>{t("settings.tools_section_desc")}</div>
         </div>
 
@@ -844,28 +908,34 @@ export function DebugView(props: DebugViewProps) {
             <div className="space-y-3">
               <div className="text-[12px] text-dls-secondary">{t("settings.engine_source_debug")}</div>
               <div className={props.developerMode ? "grid grid-cols-3 gap-2" : "grid grid-cols-2 gap-2"}>
-                <Button
-                  variant={props.engineSource === "sidecar" ? "secondary" : "outline"}
-                  onClick={() => props.onSetEngineSource("sidecar")}
-                  disabled={props.busy}
-                >
-                  {t("settings.engine_bundled")}
-                </Button>
-                <Button
-                  variant={props.engineSource === "path" ? "secondary" : "outline"}
-                  onClick={() => props.onSetEngineSource("path")}
-                  disabled={props.busy}
-                >
-                  {t("settings.engine_system_path")}
-                </Button>
-                {props.developerMode ? (
+                <PublicPart path="settings.diagnostics.debug.tools.engineOption" value={{ option: "sidecar", disabled: props.busy }}>
                   <Button
-                    variant={props.engineSource === "custom" ? "secondary" : "outline"}
-                    onClick={() => props.onSetEngineSource("custom")}
+                    variant={props.engineSource === "sidecar" ? "secondary" : "outline"}
+                    onClick={() => props.onSetEngineSource("sidecar")}
                     disabled={props.busy}
                   >
-                    {t("settings.engine_custom_binary")}
+                    {t("settings.engine_bundled")}
                   </Button>
+                </PublicPart>
+                <PublicPart path="settings.diagnostics.debug.tools.engineOption" value={{ option: "path", disabled: props.busy }}>
+                  <Button
+                    variant={props.engineSource === "path" ? "secondary" : "outline"}
+                    onClick={() => props.onSetEngineSource("path")}
+                    disabled={props.busy}
+                  >
+                    {t("settings.engine_system_path")}
+                  </Button>
+                </PublicPart>
+                {props.developerMode ? (
+                  <PublicPart path="settings.diagnostics.debug.tools.engineOption" value={{ option: "custom", disabled: props.busy }}>
+                    <Button
+                      variant={props.engineSource === "custom" ? "secondary" : "outline"}
+                      onClick={() => props.onSetEngineSource("custom")}
+                      disabled={props.busy}
+                    >
+                      {t("settings.engine_custom_binary")}
+                    </Button>
+                  </PublicPart>
                 ) : null}
               </div>
               <div className="text-[11px] text-dls-secondary">{t("settings.engine_bundled_hint")}</div>
@@ -881,23 +951,30 @@ export function DebugView(props: DebugViewProps) {
                   >
                     {props.engineCustomBinPathLabel}
                   </div>
-                  <Button
-                    variant="outline"
-                    className="shrink-0"
-                    onClick={() => void props.onPickEngineBinary()}
-                    disabled={props.busy}
+                  <PublicPart path="settings.diagnostics.debug.tools.chooseBinary" value={{ disabled: props.busy }}>
+                    <Button
+                      variant="outline"
+                      className="shrink-0"
+                      onClick={() => void props.onPickEngineBinary()}
+                      disabled={props.busy}
+                    >
+                      {t("settings.choose")}
+                    </Button>
+                  </PublicPart>
+                  <PublicPart
+                    path="settings.diagnostics.debug.tools.clearBinary"
+                    value={{ disabled: props.busy || !props.engineCustomBinPath.trim() }}
                   >
-                    {t("settings.choose")}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    className="shrink-0"
-                    onClick={props.onClearEngineCustomBinPath}
-                    disabled={props.busy || !props.engineCustomBinPath.trim()}
-                    title={!props.engineCustomBinPath.trim() ? t("settings.no_custom_path_set") : t("settings.clear")}
-                  >
-                    {t("settings.clear")}
-                  </Button>
+                    <Button
+                      variant="outline"
+                      className="shrink-0"
+                      onClick={props.onClearEngineCustomBinPath}
+                      disabled={props.busy || !props.engineCustomBinPath.trim()}
+                      title={!props.engineCustomBinPath.trim() ? t("settings.no_custom_path_set") : t("settings.clear")}
+                    >
+                      {t("settings.clear")}
+                    </Button>
+                  </PublicPart>
                 </div>
                 <div className="text-[11px] text-dls-secondary">{t("settings.custom_binary_hint")}</div>
               </div>

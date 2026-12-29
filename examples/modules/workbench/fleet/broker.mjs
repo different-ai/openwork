@@ -15,11 +15,12 @@ export async function registerFleet(host, org, operator, { provider, origin, cre
   const base = new URL(origin)
   check(base.origin === origin && (base.protocol === "https:" || (base.protocol === "http:" && base.hostname === "127.0.0.1")), "invalid_endpoint")
   const call = async (input, context) => {
-    const request = context?.request ?? "describe"
+    const request = context?.effectId ?? context?.request ?? "describe"
+    const deadline = ms => context ? AbortSignal.any([context.signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms)
     try {
       const response = await fetch(origin + "/dispatch", {
         method: "POST", headers: { Authorization: "Bearer " + credential, "Content-Type": "application/json", "Idempotency-Key": request },
-        body: JSON.stringify(input), redirect: "error", signal: AbortSignal.timeout(4_000),
+        body: JSON.stringify(input), redirect: "error", signal: deadline(4_000),
       })
       check(response.ok, "provider_refused", "The provider rejected this operation.", 409)
       const body = await response.json()
@@ -34,7 +35,7 @@ export async function registerFleet(host, org, operator, { provider, origin, cre
         if (context.action !== "fleet.preview@1") return { ...session, origin }
         const response = await fetch(origin + "/session", {
           method: "POST", headers: { Authorization: "Bearer " + session.credential },
-          redirect: "error", signal: AbortSignal.timeout(4500),
+          redirect: "error", signal: deadline(4500),
         })
         check(response.ok, "preview_unavailable")
         const result = parse(z.strictObject({
@@ -57,7 +58,23 @@ export async function registerFleet(host, org, operator, { provider, origin, cre
   }
   const catalog = await call({ method: "describe" })
   check(operator.approved.includes(catalog.provider), "unapproved_provider")
-  return host.bind(org, "fleet", provider, call)
+  async function dispatch(input, context) {
+    if (input.method === "allocate") {
+      const { org, actor, operation } = input.body
+      const current = await call({ method: "status", body: { org, actor, operation } }, context)
+      if (current.state !== "missing") return current
+    }
+    return call(input, context)
+  }
+  return host.bind(org, "fleet", provider, dispatch, {
+    readOnly: ({ method }) => method === "describe" || method === "status",
+    idempotencyKey: ({ method, body }, { effectId }) => {
+      if (method === "allocate") return body.operation
+      if (["pause", "resume", "restart"].includes(method)) return effectId
+      return null
+    },
+    retryWindowMs: 3_600_000,
+  })
 }
 
 function routes(ctx) {
@@ -148,11 +165,10 @@ export const fleet = pack("fleet", {
     const order = ctx.atomic(tx => reserve(tx, operation, spec, provider, inventory))
     if (closed.includes(order.state)) return order.status
     const body = reference(order, operation)
-    let result = await ctx.invoke(provider, { method: "status", body })
-    if (result.state === "missing" && order.state === "pending") {
-      const { project, revision, profile, seconds } = spec
-      result = await ctx.invoke(provider, { method: "allocate", body: { ...body, project, revision, profile, seconds, ceiling: order.ceiling } })
-    }
+    const { project, revision, profile, seconds } = spec
+    const result = await ctx.invoke(provider, order.state === "pending"
+      ? { method: "allocate", body: { ...body, project, revision, profile, seconds, ceiling: order.ceiling } }
+      : { method: "status", body })
     return ctx.atomic(tx => reconcile(tx, operation, result))
   }, { cache: false }),
   list: fields("Open my existing allocations", {}, ctx => listAll(ctx, "orders").flatMap(({ key, value }) =>

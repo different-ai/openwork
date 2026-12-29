@@ -14,14 +14,32 @@ function appVersion(app: ClientApp) {
   return JSON.stringify([app.version, defaultsFor(app), app.sources.map(source => [source.id, source.digest])]);
 }
 
-export function compositionStore(release: Release, scope: string, workspace: string, storage: Storage) {
+function browserStorage() {
+  try { return window.localStorage; } catch { return null; }
+}
+
+function browserLocks(): Pick<LockManager, "request"> | null | undefined {
+  if (typeof window === "undefined") return undefined;
+  try { return window.navigator.locks ?? null; } catch { return null; }
+}
+
+type PreferenceEdit = { app?: ClientApp; edits?: Decisions; provider?: string | null };
+const busy = "Save or discard file edits, stop recording or finish changing the app in the other window first.";
+
+export function compositionStore(release: Release, scope: string, workspace: string,
+  storage: Pick<Storage, "getItem" | "setItem"> | null = browserStorage(), locks = browserLocks()) {
   const key = "openwork.ui.v1:" + JSON.stringify([release.organizationId, scope, workspace]);
   const listeners = new Set<() => void>();
+  const captures = new Set<AbortController>();
+  const editors = new Set<AbortController>();
   let memory: string | undefined;
+  let recordingSnapshot: string | undefined;
   const read = () => {
+    if (recordingSnapshot !== undefined) return recordingSnapshot;
     if (memory !== undefined) return memory;
-    try { return storage.getItem(key) ?? ""; } catch { return ""; }
+    try { return storage?.getItem(key) ?? ""; } catch { return ""; }
   };
+  if (!storage || locks === null) memory = read();
   function decode(raw: string) {
     let prefs: Preferences;
     try { prefs = preferences.parse(JSON.parse(raw)); }
@@ -33,8 +51,10 @@ export function compositionStore(release: Release, scope: string, workspace: str
     return { app, edits, provider, revision: prefs.revision, prefs };
   }
   function notify() { for (const fn of listeners) fn(); }
-  function save(raw: string, edit: { app?: ClientApp; edits?: Decisions; provider?: string | null }) {
-    if (read() !== raw) throw new Error("The app changed. Review the current version first.");
+  function commit(raw: string, edit: PreferenceEdit, ready?: () => void) {
+    if (captures.size) throw new Error(busy);
+    if ((memory ?? storage?.getItem(key) ?? "") !== raw) throw new Error("The app changed. Review the current version first.");
+    ready?.();
     const { app, prefs } = decode(raw);
     if (edit.app) {
       if (!release.apps.includes(edit.app)) throw new Error("This app is no longer installed.");
@@ -44,24 +64,55 @@ export function compositionStore(release: Release, scope: string, workspace: str
     if (edit.provider !== undefined) prefs.provider = edit.provider ? { source: edit.provider, release: release.digest } : null;
     prefs.revision = crypto.randomUUID();
     const value = JSON.stringify(prefs);
-    try { storage.setItem(key, value); memory = undefined; } catch { memory = value; }
+    if (memory !== undefined || !storage) memory = value;
+    else try { storage.setItem(key, value); } catch { memory = value; }
     notify();
+  }
+  function save(raw: string, edit: PreferenceEdit, ready?: () => void) {
+    if (!locks || memory !== undefined) return commit(raw, edit, ready);
+    return locks.request(key, { mode: "exclusive", ifAvailable: true }, async lock => {
+      if (!lock) throw new Error(busy);
+      commit(raw, edit, ready);
+    });
+  }
+  function holdActivity(editing: boolean) {
+    const capture = new AbortController();
+    recordingSnapshot ??= read();
+    captures.add(capture);
+    if (editing) editors.add(capture);
+    if (locks && memory === undefined) {
+      const stopped = new Promise<void>(resolve => { capture.signal.onabort = () => resolve(); });
+      void locks.request(key, { mode: "shared" }, () => stopped).catch(() => {
+        if (captures.has(capture)) memory = read();
+      });
+    }
+    return () => {
+      capture.abort();
+      if (!captures.delete(capture)) return;
+      editors.delete(capture);
+      if (captures.size) return;
+      const prior = recordingSnapshot;
+      recordingSnapshot = undefined;
+      if (prior !== read()) notify();
+    };
   }
   function subscribe(fn: () => void) {
     const update = (event: StorageEvent) => {
+      if (memory !== undefined || captures.size) return;
       if (event.key !== null && event.key !== key) return;
-      memory = undefined;
       fn();
     };
     listeners.add(fn);
     window.addEventListener("storage", update);
     return () => { listeners.delete(fn); window.removeEventListener("storage", update); };
   }
-  return { read, decode, subscribe, save };
+  return { read, decode, subscribe, save, holdRecording: () => holdActivity(false), holdEditing: () => holdActivity(true),
+    editing: () => editors.size > 0, temporary: () => memory !== undefined };
 }
 
-export function recordingStore() {
+export function recordingStore(store?: Pick<ReturnType<typeof compositionStore>, "holdRecording"> | null) {
   let controller = new AbortController();
+  let release: (() => void) | undefined;
   const live = new Set<string>();
   const listeners = new Set<() => void>();
   return {
@@ -72,14 +123,23 @@ export function recordingStore() {
       listeners.add(fn);
       return () => {
         listeners.delete(fn);
-        if (!listeners.size) controller.abort();
+        if (!listeners.size) {
+          controller.abort();
+          live.clear();
+          release?.();
+          release = undefined;
+        }
       };
     },
     report(id: string, active: boolean) {
-      const before = live.size;
+      if (controller.signal.aborted) return;
+      const wasRecording = live.size > 0;
       if (active) live.add(id);
       else live.delete(id);
-      if (!before !== !live.size) for (const fn of listeners) fn();
+      if (wasRecording === (live.size > 0)) return;
+      if (live.size) release = store?.holdRecording();
+      else { release?.(); release = undefined; }
+      for (const fn of listeners) fn();
     },
   };
 }

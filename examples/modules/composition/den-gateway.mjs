@@ -42,7 +42,7 @@ export function denGateway(scope, settings) {
   const authorize = ({ identity }) => identity.kind === "person" && identity.org === organizationId &&
     identity.actor === userId && identity.member === userId
   async function transcribe(ctx, { media }) {
-    const signal = AbortSignal.timeout(20_000)
+    const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(20_000)])
     const den = async path => read(await fetch(denOrigin + path, {
       signal, redirect: "error", headers: { authorization: "Bearer " + token, "x-openwork-org-id": organizationId },
     }), 2_097_152)

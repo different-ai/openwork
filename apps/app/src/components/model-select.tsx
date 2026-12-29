@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { PublicPart } from "@openwork/ui/modules";
 import { ChevronDown } from "lucide-react";
 import { useIsMobile } from "@/hooks/use-mobile";
 import type { ModelOption, ModelRef } from "@/app/types";
@@ -48,13 +49,15 @@ export function ModelSelect(props: ModelSelectProps) {
 
 function ModelSelectTrigger({ label, ariaLabel = "Change model", fast, disabled }: { label: string; ariaLabel?: string; fast?: boolean; disabled?: boolean }) {
   return (
-    <PopoverTrigger type="button" disabled={disabled} aria-label={ariaLabel} title={fast ? `${label} · Fast` : label}
-      className="inline-flex h-9 min-w-0 items-center gap-1 px-1.5 text-sm text-muted-foreground hover:text-foreground focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50">
-      <span className="max-w-56 truncate">
-        {label}{fast ? <span data-testid="model-fast-indicator" className="text-xs font-medium"> · Fast</span> : null}
-      </span>
-      <ChevronDown className="size-3 shrink-0" />
-    </PopoverTrigger>
+    <PublicPart path="models.trigger" value={{ Icon: ChevronDown, fast: Boolean(fast), disabled: Boolean(disabled) }}>
+      {({ Icon }) => <PopoverTrigger type="button" disabled={disabled} aria-label={ariaLabel} title={fast ? `${label} · Fast` : label}
+        className="inline-flex h-9 min-w-0 items-center gap-1 px-1.5 text-sm text-muted-foreground hover:text-foreground focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50">
+        <span className="max-w-56 truncate">
+          {label}{fast ? <span data-testid="model-fast-indicator" className="text-xs font-medium"> · Fast</span> : null}
+        </span>
+        <Icon className="size-3 shrink-0" />
+      </PopoverTrigger>}
+    </PublicPart>
   );
 }
 

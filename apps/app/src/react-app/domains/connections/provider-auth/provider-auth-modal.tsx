@@ -40,6 +40,7 @@ import { toast } from "@/components/ui/sonner";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { openDesktopUrl } from "@/app/lib/desktop";
 import { accountMethod, type ProviderAccount } from "@/react-app/infra/provider-accounts";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { isDesktopRuntime } from "@/app/utils";
 import { compareProviders } from "@/app/utils/providers";
 import { Button } from "@/components/ui/button";
@@ -788,6 +789,9 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
 
   const handleListKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (resolvedView !== "list") return;
+    const origin = event.target;
+    if (origin !== searchInputRef.current && origin !== event.currentTarget
+      && !(origin instanceof HTMLButtonElement && providerButtonsRef.current.get(origin.dataset.providerId ?? "") === origin)) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       stepEntryIndex(1);
@@ -930,7 +934,13 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
         initialFocus={() => isMobile ? titleRef.current : searchInputRef.current ?? titleRef.current}
         className="flex max-h-[min(680px,calc(100dvh-2rem))] min-h-0 w-[calc(100vw-2rem)] max-w-[34rem] flex-col overflow-hidden sm:max-w-[34rem]">
         <DialogHeader className="pr-8">
-          <DialogTitle ref={titleRef} tabIndex={-1}>{props.replacing !== undefined ? "Replace API key" : props.renderPicker ? "Add provider just for me" : "Connect a provider"}</DialogTitle>
+          {props.replacing !== undefined || props.renderPicker ? (
+            <DialogTitle ref={titleRef} tabIndex={-1}>{props.replacing !== undefined ? "Replace API key" : "Add provider just for me"}</DialogTitle>
+          ) : (
+            <PublicPart path="connections.provider.heading" value={{ title: "Connect a provider" }}>
+              {({ title }) => <DialogTitle ref={titleRef} tabIndex={-1}>{title}</DialogTitle>}
+            </PublicPart>
+          )}
           {props.replacing === undefined && !props.renderPicker ? <DialogDescription className="text-pretty">
             Connects a provider on this device only.{props.organizationName ? ` Providers from ${props.organizationName} are already included and managed in Den.` : ""}
           </DialogDescription> : null}
@@ -944,38 +954,46 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
               {errorMessage}
             </div>
           ) : props.loading ? (
-            <div className="rounded-xl border border-gray-6 bg-gray-1/60 px-4 py-3 text-sm text-gray-10 animate-pulse">
-              Loading providers…
-            </div>
+            <PublicPart path="connections.provider.picker.loading" value={{ label: "Loading providers…" }}>
+              {({ label }) => <div className="rounded-xl border border-gray-6 bg-gray-1/60 px-4 py-3 text-sm text-gray-10 animate-pulse">
+                {label}
+              </div>}
+            </PublicPart>
           ) : null}
 
           {!props.loading ? (
             <div className="-mr-1 min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
               {resolvedView === "list" && props.replacing === undefined ? (
                 <div className="space-y-4" role="presentation" onKeyDown={handleListKeyDown}>
-                  <div className="sticky top-0 z-10 bg-background pb-1">
-                    <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden />
-                    <input
-                      ref={searchInputRef}
-                      type="search"
-                      aria-label="Search providers"
-                      placeholder="Filter providers by name or ID"
-                      value={searchQuery}
-                      onChange={(event) => {
-                        setSearchQuery(event.currentTarget.value);
-                        setActiveEntryIndex(0);
-                      }}
-                      autoComplete="off"
-                      autoCapitalize="off"
-                      spellCheck={false}
-                      disabled={actionDisabled}
-                      className="h-10 w-full rounded-xl border border-dls-border bg-dls-surface pl-9 pr-3 text-base text-dls-text placeholder:text-muted-foreground transition-colors focus:border-gray-8 focus:outline-none lg:text-[13px]"
-                    />
-                  </div>
+                  <PublicPart path="connections.provider.picker.search" value={{ placeholder: "Filter providers by name or ID", Icon: Search, disabled: actionDisabled }}>
+                    {({ Icon, placeholder }) => (
+                      <div className="sticky top-0 z-10 bg-background pb-1">
+                        <Icon size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden />
+                        <input
+                          ref={searchInputRef}
+                          type="search"
+                          aria-label="Search providers"
+                          placeholder={placeholder}
+                          value={searchQuery}
+                          onChange={(event) => {
+                            setSearchQuery(event.currentTarget.value);
+                            setActiveEntryIndex(0);
+                          }}
+                          autoComplete="off"
+                          autoCapitalize="off"
+                          spellCheck={false}
+                          disabled={actionDisabled}
+                          className="h-10 w-full rounded-xl border border-dls-border bg-dls-surface pl-9 pr-3 text-base text-dls-text placeholder:text-muted-foreground transition-colors focus:border-gray-8 focus:outline-none lg:text-[13px]"
+                        />
+                      </div>
+                    )}
+                  </PublicPart>
 
                   {showIncludedAuto || connectedCount ? (
                     <div role="group" aria-labelledby="connect-provider-device">
-                      <ProviderSectionLabel id="connect-provider-device" count={connectedCount + Number(showIncludedAuto)}>On this device</ProviderSectionLabel>
+                      <PublicPart path="connections.provider.picker.device" value={{ label: "On this device" }}>
+                        {({ label }) => <ProviderSectionLabel id="connect-provider-device" count={connectedCount + Number(showIncludedAuto)}>{label}</ProviderSectionLabel>}
+                      </PublicPart>
                       {showIncludedAuto ? (
                         <div className="flex items-center gap-3 rounded-xl px-2 py-2" data-testid="included-openwork-provider">
                           <ProviderTile providerId="openwork" size="sm" />
@@ -994,7 +1012,9 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
 
                   {filteredEntries.length > connectedCount ? (
                     <div role="group" aria-labelledby="connect-provider-available">
-                      <ProviderSectionLabel id="connect-provider-available" count={filteredEntries.length - connectedCount}>Available to add</ProviderSectionLabel>
+                      <PublicPart path="connections.provider.picker.available" value={{ label: "Available to add" }}>
+                        {({ label }) => <ProviderSectionLabel id="connect-provider-available" count={filteredEntries.length - connectedCount}>{label}</ProviderSectionLabel>}
+                      </PublicPart>
                       {filteredEntries.slice(connectedCount).map((entry, offset) => renderEntry(entry, connectedCount + offset))}
                     </div>
                   ) : null}
@@ -1011,9 +1031,12 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                   ) : null}
 
                   {!filteredEntries.length && !showIncludedAuto && !showRetiredZen ? (
-                    <div className="px-2 py-6 text-center text-sm text-muted-foreground">
-                      {entries.length ? "No providers match your search." : "No providers available."}
-                    </div>
+                    <PublicPart path="connections.provider.picker.empty" value={{
+                      filtered: entries.length > 0,
+                      label: entries.length ? "No providers match your search." : "No providers available.",
+                    }}>
+                      {({ label }) => <div className="px-2 py-6 text-center text-sm text-muted-foreground">{label}</div>}
+                    </PublicPart>
                   ) : null}
                 </div>
               ) : null}
@@ -1023,7 +1046,9 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                   <div className="flex items-center justify-between gap-4">
                     <div>
                       <div className="text-sm font-medium text-gray-12">{selectedEntry.name}</div>
-                      <div className="text-xs text-gray-10 mt-1">Choose how you'd like to connect.</div>
+                      <PublicPart path="connections.provider.detail.methods" value={{ label: "Choose how you'd like to connect." }}>
+                        {({ label }) => <div className="text-xs text-gray-10 mt-1">{label}</div>}
+                      </PublicPart>
                     </div>
                     <Button variant="outline" onClick={handleBack} disabled={actionDisabled}>
                       Back
@@ -1032,10 +1057,12 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                   <div className="grid gap-2">
                     {selectedEntry.methods.filter(method => !isFallback(selectedEntry, method)).map(renderMethod)}
                     {selectedEntry.methods.some(method => isFallback(selectedEntry, method)) && (
-                      <details className="text-sm">
-                        <summary className="cursor-pointer py-2 text-muted-foreground">Having trouble signing in?</summary>
-                        <div className="grid gap-2">{selectedEntry.methods.filter(method => isFallback(selectedEntry, method)).map(renderMethod)}</div>
-                      </details>
+                      <PublicPart path="connections.provider.detail.alternatives" value={{ label: "Having trouble signing in?" }}>
+                        {({ label }) => <details className="text-sm">
+                          <summary className="cursor-pointer py-2 text-muted-foreground">{label}</summary>
+                          <div className="grid gap-2">{selectedEntry.methods.filter(method => isFallback(selectedEntry, method)).map(renderMethod)}</div>
+                        </details>}
+                      </PublicPart>
                     )}
                   </div>
                 </div>
@@ -1104,12 +1131,14 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                       <div className="text-[11px] text-gray-9 font-mono truncate">{selectedEntry.id}</div>
                     </div>
                   </div>
-                  <div className="text-xs text-gray-10">
-                    {isOpencodeZenProvider(selectedEntry.id)
-                      ? "Sign in to OpenCode Zen with an API key from opencode.ai/auth."
-                      : props.replacing !== undefined ? `Replace ${props.replacing || selectedEntry.name} on this device. The previous key will be removed.`
-                      : "Paste your API key to connect."}
-                  </div>
+                  <PublicPart path="connections.provider.detail.apiKey" value={{ replacing: props.replacing !== undefined }}>
+                    <div className="text-xs text-gray-10">
+                      {isOpencodeZenProvider(selectedEntry.id)
+                        ? "Sign in to OpenCode Zen with an API key from opencode.ai/auth."
+                        : props.replacing !== undefined ? `Replace ${props.replacing || selectedEntry.name} on this device. The previous key will be removed.`
+                        : "Paste your API key to connect."}
+                    </div>
+                  </PublicPart>
                   {isOpencodeZenProvider(selectedEntry.id) ? (
                     <div className="rounded-lg border border-indigo-5/30 bg-indigo-3/15 px-3 py-2.5 text-xs text-indigo-12 space-y-1.5">
                       <div>
@@ -1138,17 +1167,19 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                     disabled={actionDisabled}
                   />
                   {selectedEntry.env.length > 0 ? (
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-gray-9">
-                      Env vars:
-                      {selectedEntry.env.map((envVar) => (
-                        <span
-                          key={envVar}
-                          className="rounded-md bg-gray-3/40 px-1.5 py-0.5 font-mono text-[10px] text-gray-11"
-                        >
-                          {envVar}
-                        </span>
-                      ))}
-                    </div>
+                    <PublicPart path="connections.provider.detail.environment" value={{}}>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-gray-9">
+                        Env vars:
+                        {selectedEntry.env.map((envVar) => (
+                          <span
+                            key={envVar}
+                            className="rounded-md bg-gray-3/40 px-1.5 py-0.5 font-mono text-[10px] text-gray-11"
+                          >
+                            {envVar}
+                          </span>
+                        ))}
+                      </div>
+                    </PublicPart>
                   ) : null}
                 </div>
               ) : null}
@@ -1177,9 +1208,11 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                       Back
                     </Button>
                   </div>
-                  <div className="text-xs text-gray-9">
-                    Complete sign-in in your browser, then paste the code here.
-                  </div>
+                  <PublicPart path="connections.signIn.browser" value={{ phase: errorMessage ? "error" : props.submitting ? "waiting" : "instructions" }}>
+                    <div className="text-xs text-gray-9">
+                      Complete sign-in in your browser, then paste the code here.
+                    </div>
+                  </PublicPart>
                   {oauthInstructions ? (
                     <div className="rounded-lg border border-gray-6/60 bg-gray-1/60 px-3 py-2 text-[11px] text-gray-9 font-mono break-all">
                       {oauthInstructions}
@@ -1258,16 +1291,20 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                       </Button>
                     </div>
                   ) : null}
-                  {isOpenAiHeadlessSession && !oauthBrowserOpened ? (
-                    <div className="flex items-center gap-2 text-xs text-gray-9">
-                      <span>Authorization checks will start after you click Open Browser.</span>
-                    </div>
-                  ) : (
-                    <div className="flex items-center gap-2 text-xs text-gray-9">
-                      <Loader2 size={14} className={props.submitting || pollingBusy || oauthAutoBusy ? "animate-spin" : ""} />
-                      <span>Checking connection status automatically…</span>
-                    </div>
-                  )}
+                  <PublicPart path="connections.signIn.browser" value={{
+                    phase: errorMessage ? "error" : isOpenAiHeadlessSession && !oauthBrowserOpened ? "instructions" : "waiting",
+                  }}>
+                    {isOpenAiHeadlessSession && !oauthBrowserOpened ? (
+                      <div className="flex items-center gap-2 text-xs text-gray-9">
+                        <span>Authorization checks will start after you click Open Browser.</span>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2 text-xs text-gray-9">
+                        <Loader2 size={14} className={props.submitting || pollingBusy || oauthAutoBusy ? "animate-spin" : ""} />
+                        <span>Checking connection status automatically…</span>
+                      </div>
+                    )}
+                  </PublicPart>
                   <div className="flex items-center justify-between gap-3">
                     <Button
                       variant="outline"
@@ -1300,9 +1337,11 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                 {props.onOpenDen ? <><span aria-hidden>·</span><button type="button" className="shrink-0 font-medium text-dls-text underline-offset-2 hover:underline" onClick={props.onOpenDen}>Manage in Den</button></> : null}
               </div>
             ) : <span className="text-xs text-muted-foreground">{props.submitting ? submittingLabel() : "Keys stay on this device."}</span>}
-            <div className="hidden shrink-0 items-center gap-1 sm:flex" aria-hidden>
-              {["↑↓", "↵", "esc"].map((key) => <kbd key={key} className="rounded-md border border-dls-border bg-dls-surface px-1.5 py-0.5 font-sans text-[11px] text-muted-foreground">{key}</kbd>)}
-            </div>
+            <PublicPart path="connections.provider.picker.shortcuts" value={{}}>
+              <div className="hidden shrink-0 items-center gap-1 sm:flex" aria-hidden>
+                {["↑↓", "↵", "esc"].map((key) => <kbd key={key} className="rounded-md border border-dls-border bg-dls-surface px-1.5 py-0.5 font-sans text-[11px] text-muted-foreground">{key}</kbd>)}
+              </div>
+            </PublicPart>
           </DialogFooter>
         ) : (
         <DialogFooter className="shrink-0 flex-col gap-3 sm:flex-col sm:justify-start">

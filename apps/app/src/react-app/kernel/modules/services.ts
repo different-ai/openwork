@@ -13,22 +13,27 @@ function client() {
 export async function availableServices(digest: string, signal: AbortSignal) {
   return catalog.parse(await client().moduleServices(digest, signal));
 }
-export function bindServices(digest: string, current: () => boolean, session: () => AbortSignal) {
+export function bindServices(
+  digest: string,
+  current: () => boolean,
+  session: () => AbortSignal,
+  discover = (signal: AbortSignal) => availableServices(digest, signal),
+) {
   function check() {
     if (!current() || session().aborted) throw new Error("This app is no longer active.");
   }
-  async function call(source: string, operation: string, input: unknown = {}, signal?: AbortSignal) {
+  async function call(source: string, operation: string, input: unknown = {}, signal?: AbortSignal, requestId: string = crypto.randomUUID()) {
     check();
     const lifetime = signal ? AbortSignal.any([session(), signal]) : session();
     lifetime.throwIfAborted();
-    const result = await client().moduleServices(digest, lifetime, { source, operation, input });
+    const result = await client().moduleServices(digest, lifetime, { source, operation, input, requestId });
     lifetime.throwIfAborted();
     check();
     return result;
   }
   async function transcribe(source: string, signal: AbortSignal, audio?: Blob) {
     check();
-    const { provider } = await availableServices(digest, AbortSignal.any([session(), signal]));
+    const { provider } = await discover(AbortSignal.any([session(), signal]));
     check();
     if (!provider || provider.source !== source) throw new Error("The selected transcription service is unavailable.");
     if (!audio) return { text: "" };

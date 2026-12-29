@@ -12,6 +12,7 @@ import { toast } from "@/components/ui/sonner";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useAllowComputerAccess } from "@/react-app/kernel/computer-access";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { settingsNavigationFromPathname, workspaceSettingsRoute } from "@/react-app/shell/workspace-routes";
 import { ComputerPicker } from "./computer-picker";
 import { computerPickerRows } from "./computer-picker-model";
@@ -152,6 +153,7 @@ function PortaledComputerPicker({ header, target }: { header: ComputerHeader; ta
     }
   } : undefined;
   const cancelLabel = t("common.cancel");
+  const exitDisabled = busy || target.lockedCode !== "local_sandbox";
   const loadingIcon = busy ? <LoaderCircle aria-hidden="true" data-icon="inline-start" className="motion-safe:animate-spin" /> : null;
   return (
     <>
@@ -175,16 +177,18 @@ function PortaledComputerPicker({ header, target }: { header: ComputerHeader; ta
       </span>
       <AlertDialog open={sandboxDialog !== null} onOpenChange={onDialogOpenChange}>
         <AlertDialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto" initialFocus={sandboxCancel} finalFocus={returnFocus} data-testid="composer-computer-sandbox-off-dialog">
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("composer.computer_picker_sandbox_off_title")}</AlertDialogTitle>
-            <AlertDialogDescription className="min-w-0 [overflow-wrap:anywhere]">{sandboxDialog ? sandboxOffBody(sandboxDialog) : null}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel ref={sandboxCancel} aria-disabled={busy || undefined}>{cancelLabel}</AlertDialogCancel>
-            <AlertDialogAction aria-disabled={busy || target.lockedCode !== "local_sandbox" || undefined} aria-busy={busy} onClick={() => { if (sandboxDialog) void switchFromSandbox(sandboxDialog.id); }}>
-              {loadingIcon}{t("composer.computer_picker_sandbox_off_confirm")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
+          <PublicPart path="computers.sandbox.exit" value={{ disabled: exitDisabled }}>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{t("composer.computer_picker_sandbox_off_title")}</AlertDialogTitle>
+              <AlertDialogDescription className="min-w-0 [overflow-wrap:anywhere]">{sandboxDialog ? sandboxOffBody(sandboxDialog) : null}</AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel ref={sandboxCancel} aria-disabled={busy || undefined}>{cancelLabel}</AlertDialogCancel>
+              <AlertDialogAction aria-disabled={exitDisabled || undefined} aria-busy={busy} onClick={() => { if (sandboxDialog) void switchFromSandbox(sandboxDialog.id); }}>
+                {loadingIcon}{t("composer.computer_picker_sandbox_off_confirm")}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </PublicPart>
         </AlertDialogContent>
       </AlertDialog>
       <ComputerSetupDialog

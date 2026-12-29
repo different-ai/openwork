@@ -133,6 +133,7 @@ test("the share dialog retains organization sharing and does not carry a public 
   const list = spyOn(client, "listMeLibraryItems").mockResolvedValue([]);
   const directory = spyOn(client, "getLibraryOrgDirectory").mockResolvedValue({ members: [], teams: [], currentMemberId: null });
   const grants = spyOn(client, "listManagedPluginAccess").mockResolvedValue(new Map());
+  const organizationLink = spyOn(client, "getBuiltMcpAppShareLink").mockResolvedValue({ url: "https://den.example.test/artifact" });
   const state = spyOn(client, "getBuiltMcpAppPublicSharing").mockResolvedValueOnce({ revisionId: "cov_public", publicUrl, canPublish: true }).mockResolvedValue({ revisionId: "cov_private", publicUrl: null, canPublish: true });
   const renderDialog = async (open: boolean) => {
     await act(async () => root.render(
@@ -161,6 +162,7 @@ test("the share dialog retains organization sharing and does not carry a public 
     list.mockRestore();
     directory.mockRestore();
     grants.mockRestore();
+    organizationLink.mockRestore();
     state.mockRestore();
   }
 });

@@ -1,6 +1,6 @@
 # OpenWork modules v0.5
 
-For a trusted internal React app, start with [source composition](SOURCE.md) and [run the two example apps](../../../examples/modules/composition/README.md). The source manifest identifies entry files and requested access. Administrators review and pin the code at build time.
+For a trusted internal React app, start with [source composition](SOURCE.md) and [run the example apps](../../../examples/modules/composition/README.md). See the [UI composition rule](../../quality/ui-composition.md) for adding a host path and the [case map](EXPERIMENTS.md) for acceptance tests. The source manifest identifies entry files and requested access. Administrators review and pin the code at build time.
 
 The rest of this guide covers the existing declarative path. It uses its own schema for native slots, actions and confined local code. OpenWork owns the composer and applies the same action rules to user clicks and agent calls. With no approved modules, the app looks and works as before.
 
@@ -8,7 +8,7 @@ See [Extending the composer and launching independent apps](EXTENDING.md) for ed
 
 ## Start with a declarative `openwork.json`
 
-This client-only module adds an **Outline** button to the composer. It inserts editable text; it does not send a message or need a module backend.
+This client-only module adds an **Outline** button to the composer. It inserts editable text. It does not send a message or need a module backend.
 
 ```json
 {

@@ -1,4 +1,5 @@
 import { ConnectionCard } from "@/components/chat/connection-card";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import type { ConnectorToolIdentity } from "@/react-app/kernel/connector-tool-identity";
 import type { ChatToolReconnectCallbacks } from "@/components/tools/use-chat-tool-reconnect";
 import { createDenClient, readDenSettings } from "@/app/lib/den";
@@ -51,6 +52,8 @@ export function DashboardConnectionCard({ toolName, toolCallId, output, onConnec
     },
     onReopenAuthorization: async (_target, url) => { await openDesktopUrl(url); },
   };
-  return <ConnectionCard part={{ type: "dynamic-tool", toolName, toolCallId, state: "output-available", input: {}, output }}
-    callbacks={callbacks} subject={subject} connectorIdentities={connectorIdentities} />;
+  return <PublicPart path="catalog.tile.connection" value={{}}>
+    <ConnectionCard part={{ type: "dynamic-tool", toolName, toolCallId, state: "output-available", input: {}, output }}
+      callbacks={callbacks} subject={subject} connectorIdentities={connectorIdentities} />
+  </PublicPart>;
 }

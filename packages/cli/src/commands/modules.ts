@@ -5,16 +5,19 @@ import { join } from "node:path"
 import { moduleRun, moduleSet, moduleView, voiceUpstream, composerSources, reviewVoiceUpdate, moduleManifest, type ModuleChange, type ModuleManifest } from "#module-schema"
 import { api, ApiError } from "../api.ts"
 import type { Session } from "../config.ts"
-import { confirmDestructive, myOrganizations, noArgs, oneArg, openSession, type Context } from "../context.ts"
+import { confirmDestructive, dryRun, myOrganizations, noArgs, oneArg, openSession, type Context } from "../context.ts"
 import { CliError } from "../io.ts"
-import { field } from "../json.ts"
+import { field, isRecord } from "../json.ts"
 import { moduleReader, packageModule } from "../module-source.ts"
 import { emit, table } from "../output.ts"
 
 const PATH = "/v1/org/modules"
 const SLUG = /^[a-z][a-z0-9-]{0,47}$/
 const memberView = moduleView
-export type ModuleFlags = { devOnce: boolean; devSync: boolean; devPreview: boolean }
+export type ModuleFlags = {
+  devOnce: boolean; devSync: boolean; devPreview: boolean
+  surface?: string; epoch?: string; uiPath?: string; revision?: string; edit?: string
+}
 type ModuleContext = Context & { flags: ModuleFlags }
 
 function slug(value: string | undefined, name: string): string {
@@ -115,33 +118,130 @@ export async function publish(context: Context): Promise<void> {
   emit(context.io, context.json, { moduleId: manifest.id, revision, changed: true }, `Published ${manifest.id} to ${session.orgId} at revision ${revision}.`)
 }
 
-async function localUI({ io }: Context, request: unknown) {
+type Target = { surfaceId: string; epoch: string }
+type UIRequest = { target?: Target } & (
+  | { kind: "query"; input: { id: "modules.ui.inspect"; args?: { path: string } } }
+  | { kind: "command"; input: { id: "modules.ui.preview"; args: { revision: string; edit: ReturnType<typeof parseEdit> } } }
+  | { kind: "command"; input: { id: "modules.preview"; args: { manifest: ModuleManifest } } }
+)
+
+function isUuid(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)
+}
+
+function surfaceTarget({ surface, epoch }: ModuleFlags): Target | undefined {
+  if (surface === undefined && epoch === undefined) return
+  if (!isUuid(surface) || !isUuid(epoch)) {
+    throw new CliError("usage", "Use both --surface and --epoch exactly as returned by openwork inspect surfaces.")
+  }
+  return { surfaceId: surface, epoch }
+}
+
+async function localUI({ io }: Context, request?: UIRequest) {
   const url = URL.parse(io.env.OPENWORK_SERVER_URL ?? "")
   const token = io.env.OPENWORK_SERVER_TOKEN
   if (!token || !url || !["127.0.0.1", "[::1]"].includes(url.hostname) || !["http:", "https:"].includes(url.protocol)
     || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
     throw new CliError("local_app_required", "Use a local OpenWork environment with a loopback OPENWORK_SERVER_URL and OPENWORK_SERVER_TOKEN.")
   }
-  const response = await io.fetch(`${url.origin}/experimental/ui-control/request`, {
-    method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+  const endpoint = request ? "request" : "surfaces"
+  const response = await io.fetch(`${url.origin}/experimental/ui-control/${endpoint}`, {
+    method: request ? "POST" : "GET", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     redirect: "error", signal: AbortSignal.timeout(7_000),
     body: JSON.stringify(request),
   }).catch(() => null)
   const reply: unknown = await response?.json().catch(() => null)
-  return response?.ok && field(reply, "ok") === true ? field(reply, "result") : null
-}
-
-export async function inspectUI(context: Context) {
-  noArgs(context)
-  const result = await localUI(context, { kind: "query", input: { id: "modules.ui.inspect" } })
-  if (field(field(result, "tree"), "id") !== "app" || typeof field(result, "revision") !== "string") {
-    throw new CliError("ui_unavailable", "Open a workspace with an approved UI release and try again.")
+  const code = field(reply, "code")
+  if (code === "ui_surface_ambiguous") {
+    throw new CliError(code, "Multiple windows are connected. Run openwork inspect surfaces and specify --surface and --epoch.")
   }
-  emit(context.io, context.json, result, pretty(result))
+  if (code === "ui_surface_unavailable") {
+    throw new CliError(code, "That window is unavailable. Run openwork inspect surfaces and inspect the selected window again.")
+  }
+  if (!response?.ok) return null
+  if (!request) return reply
+  const id = field(reply, "id")
+  return field(reply, "ok") === true && (id === undefined || id === request.input.id) ? field(reply, "result") : null
 }
 
-async function previewClient(context: Context, manifest: ModuleManifest) {
-  const result = await localUI(context, { kind: "command", input: { id: "modules.preview", args: { manifest } } })
+export async function inspectSurfaces(context: Context) {
+  noArgs(context)
+  const rows = field(await localUI(context), "surfaces")
+  if (!Array.isArray(rows)) throw new CliError("ui_unavailable", "Could not list local windows. Check the local server and the Modules setting.")
+  const seen = new Set<string>()
+  const surfaces = rows.map(row => {
+    const surfaceId = field(row, "surfaceId")
+    const epoch = field(row, "epoch")
+    const workspaceId = field(row, "workspaceId")
+    if (!isUuid(surfaceId) || !isUuid(epoch) || seen.has(surfaceId) || typeof workspaceId !== "string"
+      || !workspaceId.trim() || workspaceId.length > 256 || /[\u0000-\u001f\u007f-\u009f]/.test(workspaceId)) {
+      throw new CliError("unexpected_response", "The server returned an invalid list of windows.")
+    }
+    seen.add(surfaceId)
+    return { surfaceId, epoch, workspaceId }
+  })
+  emit(context.io, context.json, { surfaces }, surfaces.length
+    ? table(["WORKSPACE", "SURFACE", "EPOCH"], surfaces.map(row => [row.workspaceId, row.surfaceId, row.epoch]))
+    : "No local windows available.")
+}
+
+function identifier(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && !/[\s\u0000-\u001f\u007f-\u009f]/.test(value)
+}
+
+export async function inspectUI(context: ModuleContext) {
+  noArgs(context)
+  const path = context.flags.uiPath
+  if (path !== undefined && (!identifier(path) || path.length > 256)) {
+    throw new CliError("usage", "Pass a nonblank public UI path of up to 256 characters with --path.")
+  }
+  const result = await localUI(context, {
+    kind: "query", input: { id: "modules.ui.inspect", ...(path && { args: { path } }) }, target: surfaceTarget(context.flags),
+  })
+  if (field(field(result, "tree"), "id") !== "app" || !identifier(field(result, "revision"))) {
+    throw new CliError("ui_unavailable", path
+      ? "Could not inspect that branch. Check its public path in the selected window with openwork inspect ui."
+      : "Open a workspace with Modules enabled and inspect it again.")
+  }
+  emit(context.io, context.json, result, context.json ? "" : pretty(result))
+}
+
+function parseEdit(raw?: string) {
+  let edit: unknown
+  try { edit = JSON.parse(raw ?? "") } catch {}
+  if (isRecord(edit)) {
+    const size = Object.keys(edit).length
+    if (size === 1 && edit.restore === true) return { restore: true }
+    if (size === 2 && typeof edit.enabled === "boolean") {
+      if (identifier(edit.item)) return { item: edit.item, enabled: edit.enabled }
+      if (identifier(edit.feature)) return { feature: edit.feature, enabled: edit.enabled }
+    }
+    if (size === 2 && identifier(edit.target) && (edit.owner === null || identifier(edit.owner))) {
+      return { target: edit.target, owner: edit.owner }
+    }
+  }
+  throw new CliError("usage", `Pass one JSON edit with --edit, such as '{"target":"composer.button.voice.icon","owner":"openwork"}'.`)
+}
+
+export async function previewUI(context: ModuleContext) {
+  noArgs(context)
+  const { revision, edit, force } = context.flags
+  if (force) throw new CliError("usage", "Only a person can apply changes in the app. Omit --force.")
+  if (!identifier(revision)) throw new CliError("usage", "Pass --revision from openwork inspect ui for this window.")
+  const request: UIRequest = {
+    kind: "command", input: { id: "modules.ui.preview", args: { revision, edit: parseEdit(edit) } },
+    target: surfaceTarget(context.flags),
+  }
+  if (dryRun(context, "POST", "/experimental/ui-control/request", request)) return
+  const result = await localUI(context, request)
+  if (field(result, "status") !== "awaiting_review") {
+    throw new CliError("preview_unconfirmed", "Preview not confirmed. Check for a pending review in the app and inspect the current revision again. No retry was sent.")
+  }
+  emit(context.io, context.json, result, `Review the proposed changes in your OpenWork window.\n${pretty(result)}`)
+}
+
+async function previewClient(context: Context, manifest: ModuleManifest, target?: Target) {
+  const result = await localUI(context, { kind: "command", input: { id: "modules.preview", args: { manifest } }, target })
   if (field(result, "status") !== "awaiting_review" || field(result, "id") !== manifest.id) {
     throw new CliError("preview_unconfirmed", "Preview not confirmed. Check the local window for a pending review and make sure module previews are enabled.")
   }
@@ -150,6 +250,8 @@ async function previewClient(context: Context, manifest: ModuleManifest) {
 export async function dev(context: ModuleContext): Promise<void> {
   const directory = oneArg(context, "module directory")
   const { devOnce, devSync, devPreview, dryRun, org } = context.flags
+  const target = surfaceTarget(context.flags)
+  if (target && !devPreview) throw new CliError("usage", "Use --surface and --epoch only with dev --preview.")
   if (devPreview && devSync) throw new CliError("usage", "Choose --preview for this window or --sync for a test organization.")
   if (devSync && !org?.trim()) throw new CliError("usage", "To sync, choose a test organization explicitly with --sync --org <id-or-slug>.")
   let sync: { session: Session; id: string; revision: number; installed?: ModuleManifest } | undefined
@@ -178,7 +280,7 @@ export async function dev(context: ModuleContext): Promise<void> {
       throw new CliError("client_module_required", "Local previews accept client-only modules. Use --sync with a test organization for hosted actions.")
     }
     if (devPreview && !dryRun) {
-      await previewClient(context, manifest)
+      await previewClient(context, manifest, target)
       output({ moduleId: manifest.id, status: "awaiting_review" }, `Review ${manifest.id} in your local OpenWork window.`)
     } else if (devSync && !dryRun) {
       if (!sync) {

@@ -6,18 +6,21 @@ import { publish, review } from "../../../../packages/module-host/source/build.m
 import { startServices } from "../services.mjs"
 
 export const sample = fileURLToPath(new URL("../deployment.json", import.meta.url))
-export async function setup(options = {}) {
+export const planner = fileURLToPath(new URL("../board.json", import.meta.url))
+export const atelier = fileURLToPath(new URL("atelier.json", import.meta.url))
+export const teams = fileURLToPath(new URL("../teams.json", import.meta.url))
+export async function setup(options = {}, deploymentFile = sample) {
   const root = await mkdtemp(join(tmpdir(), "openwork-composition-"))
   const cleanup = new AsyncDisposableStack()
   cleanup.defer(() => rm(root, { recursive: true, force: true }))
   try {
     const directory = join(root, "release")
-    let config = sample
+    let config = deploymentFile
     if (options.scope && options.scope !== "local") {
-      const deployment = JSON.parse(await readFile(sample, "utf8"))
-      const local = path => relative(root, join(dirname(sample), path))
+      const deployment = JSON.parse(await readFile(deploymentFile, "utf8"))
+      const local = path => relative(root, join(dirname(deploymentFile), path))
       deployment.organizationId = options.scope.organizationId
-      deployment.services = deployment.services.map(local)
+      deployment.services = (deployment.services ?? []).map(local)
       for (const app of deployment.apps) app.modules = app.modules.map(local)
       config = join(root, "deployment.json")
       await writeFile(config, JSON.stringify(deployment))

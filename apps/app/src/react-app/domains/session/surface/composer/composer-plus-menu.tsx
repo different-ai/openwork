@@ -25,6 +25,7 @@ import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { composerHighlightSegments } from "./composer-search";
 import { composerConnectorLogoUrls } from "@/react-app/design-system/connector-logos";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { loadComposerPlusMenuRecents, recordComposerPlusMenuRecent } from "./composer-plus-menu-recents";
 import {
   buildPlusMenuModel,
@@ -148,14 +149,12 @@ function ConnectorLogo(props: { connector: PlusMenuConnector }) {
   );
 }
 
-function ItemIcon(props: { item: PlusMenuItem }) {
+type MenuChoice = Exclude<PlusMenuItem, { kind: "attach" | "attach-folder" }>;
+
+function ItemIcon(props: { item: MenuChoice }) {
   const { item } = props;
   const iconClass = "size-4 text-gray-10";
   switch (item.kind) {
-    case "attach":
-      return <Paperclip className={iconClass} aria-hidden="true" />;
-    case "attach-folder":
-      return <FolderPlus className={iconClass} aria-hidden="true" />;
     case "section": {
       const Icon = SECTION_ICONS[item.section];
       return <Icon className={iconClass} aria-hidden="true" />;
@@ -179,12 +178,8 @@ function ItemIcon(props: { item: PlusMenuItem }) {
   }
 }
 
-function itemText(item: PlusMenuItem): ReactNode {
+function itemText(item: MenuChoice): ReactNode {
   switch (item.kind) {
-    case "attach":
-      return t("composer.plus_attach");
-    case "attach-folder":
-      return t("composer.plus_add_folder");
     case "section":
       return sectionLabel(item.section);
     case "manage":
@@ -199,6 +194,33 @@ function itemText(item: PlusMenuItem): ReactNode {
     default:
       return <HighlightedLabel label={item.label} highlights={item.highlights} />;
   }
+}
+
+function itemDetails(icon: ReactNode, text: ReactNode) {
+  return (
+    <>
+      <span className="flex size-4 shrink-0 items-center justify-center">{icon}</span>
+      <span className="min-w-0 flex-1 truncate">{text}</span>
+    </>
+  );
+}
+
+function menuChoice(item: PlusMenuItem, enabled: boolean) {
+  if (item.kind === "attach") {
+    return (
+      <PublicPart path="composer.attachments.file" value={{ label: t("composer.plus_attach"), Icon: Paperclip, disabled: !enabled }}>
+        {({ Icon, label }) => itemDetails(<Icon className="size-4 text-gray-10" aria-hidden="true" />, label)}
+      </PublicPart>
+    );
+  }
+  if (item.kind === "attach-folder") {
+    return (
+      <PublicPart path="composer.attachments.folder" value={{ label: t("composer.plus_add_folder"), Icon: FolderPlus, disabled: !enabled }}>
+        {({ Icon, label }) => itemDetails(<Icon className="size-4 text-gray-10" aria-hidden="true" />, label)}
+      </PublicPart>
+    );
+  }
+  return itemDetails(<ItemIcon item={item} />, itemText(item));
 }
 
 function itemTitle(item: PlusMenuItem): string | undefined {
@@ -304,7 +326,7 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
 
   const sectionEmpty = view.kind !== "root" && !query && model.groups.every((group) => group.id === "manage");
   const searchPlaceholder = view.kind === "root"
-    ? t("composer.plus_search_placeholder")
+    ? undefined
     : view.kind === "section"
       ? t("composer.plus_search_in", { section: sectionLabel(view.section).toLowerCase() })
       : t("composer.plus_search_in", {
@@ -375,19 +397,23 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
         if (!nextOpen) reset();
       }}
     >
-      <PopoverTrigger
-        type="button"
-        disabled={props.disabled}
-        data-composer-plus-trigger="" data-public-ui="composer.button.plus"
-        title={t("composer.plus_label")}
-        aria-label={t("composer.plus_label")}
-        className={cn(
-          "inline-flex h-9 max-h-9 w-9 shrink-0 items-center justify-center rounded-md outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/30",
-          props.open ? "bg-gray-3 text-gray-12" : "text-gray-10 hover:bg-gray-3",
+      <PublicPart path="composer.attachments" value={{ label: t("composer.plus_label"), Icon: Plus, open: props.open, disabled: Boolean(props.disabled) }}>
+        {({ label, Icon }) => (
+          <PopoverTrigger
+            type="button"
+            disabled={props.disabled}
+            data-composer-plus-trigger="" data-public-ui="composer.button.plus"
+            title={label}
+            aria-label={label}
+            className={cn(
+              "inline-flex h-9 max-h-9 w-9 shrink-0 items-center justify-center rounded-md outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/30",
+              props.open ? "bg-gray-3 text-gray-12" : "text-gray-10 hover:bg-gray-3",
+            )}
+          >
+            <Icon size={16} />
+          </PopoverTrigger>
         )}
-      >
-        <Plus size={16} />
-      </PopoverTrigger>
+      </PublicPart>
       <PopoverContent
         data-composer-plus-menu=""
         side="top"
@@ -400,40 +426,48 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
         <Command mode="none" items={itemIds} value={query} onValueChange={(value) => setQuery(value)}>
           <div className="flex h-11 shrink-0 items-center gap-1 border-b border-gray-3 px-1.5">
             {view.kind !== "root" ? (
-              <button
-                type="button"
-                className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-gray-10 outline-none transition-colors hover:bg-gray-3 hover:text-gray-12 focus-visible:ring-3 focus-visible:ring-ring/30"
-                aria-label={t("composer.plus_back")}
-                title={t("composer.plus_back")}
-                onClick={() => goBack()}
-              >
-                <ChevronLeft className="size-4" aria-hidden="true" />
-              </button>
+              <PublicPart path="composer.attachments.back" value={{ label: t("composer.plus_back"), Icon: ChevronLeft }}>
+                {({ label, Icon }) => (
+                  <button
+                    type="button"
+                    className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-gray-10 outline-none transition-colors hover:bg-gray-3 hover:text-gray-12 focus-visible:ring-3 focus-visible:ring-ring/30"
+                    aria-label={label}
+                    title={label}
+                    onClick={() => goBack()}
+                  >
+                    <Icon className="size-4" aria-hidden="true" />
+                  </button>
+                )}
+              </PublicPart>
             ) : null}
             <div className="min-w-0 flex-1">
-              <CommandInput
-                ref={inputRef}
-                autoFocus={false}
-                placeholder={searchPlaceholder}
-                aria-label={searchPlaceholder}
-                className="h-9 text-[13px] sm:text-[13px]"
-                onKeyDown={(event) => {
-                  if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "u") {
-                    event.preventDefault();
-                    attach();
-                    return;
-                  }
-                  if (event.key === "Escape") {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    if (!goBack()) close();
-                    return;
-                  }
-                  if (event.key === "Backspace" && !event.currentTarget.value && goBack()) {
-                    event.preventDefault();
-                  }
-                }}
-              />
+              <PublicPart path="composer.attachments.search" active={view.kind === "root"} value={{ placeholder: t("composer.plus_search_placeholder"), view: view.kind }}>
+                {({ placeholder }) => (
+                  <CommandInput
+                    ref={inputRef}
+                    autoFocus={false}
+                    placeholder={searchPlaceholder ?? placeholder}
+                    aria-label={searchPlaceholder ?? placeholder}
+                    className="h-9 text-[13px] sm:text-[13px]"
+                    onKeyDown={(event) => {
+                      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "u") {
+                        event.preventDefault();
+                        attach();
+                        return;
+                      }
+                      if (event.key === "Escape") {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if (!goBack()) close();
+                        return;
+                      }
+                      if (event.key === "Backspace" && !event.currentTarget.value && goBack()) {
+                        event.preventDefault();
+                      }
+                    }}
+                  />
+                )}
+              </PublicPart>
             </div>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain">
@@ -444,7 +478,9 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
             ) : null}
             {sectionEmpty ? (
               <p role="status" className="px-4 pb-1 pt-3 text-[13px] text-gray-10">
-                {props.loading ? t("composer.plus_loading") : t("composer.plus_section_empty")}
+                <PublicPart path="composer.attachments.empty" value={{ label: props.loading ? t("composer.plus_loading") : t("composer.plus_section_empty"), loading: props.loading }}>
+                  {({ label }) => label}
+                </PublicPart>
               </p>
             ) : null}
             <CommandList className="not-empty:p-1.5">
@@ -456,7 +492,11 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
                     className={cn(index > 0 && "mt-1 border-t border-gray-3 pt-1")}
                   >
                     {label ? (
-                      <CommandGroupLabel className="px-2 pb-1 pt-1.5 text-xs font-medium text-gray-10">{label}</CommandGroupLabel>
+                      <CommandGroupLabel className="px-2 pb-1 pt-1.5 text-xs font-medium text-gray-10">
+                        <PublicPart path="composer.attachments.group" value={{ label, group: group.id }}>
+                          {(part) => part.label}
+                        </PublicPart>
+                      </CommandGroupLabel>
                     ) : null}
                     {group.items.map((item) => (
                       <CommandItem
@@ -467,10 +507,7 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
                         className="group min-h-8 gap-2.5 rounded-lg px-2 py-0 text-[13px] text-gray-11 data-highlighted:bg-gray-3 data-highlighted:text-gray-12"
                         onClick={() => choose(item)}
                       >
-                        <span className="flex size-4 shrink-0 items-center justify-center">
-                          <ItemIcon item={item} />
-                        </span>
-                        <span className="min-w-0 flex-1 truncate">{itemText(item)}</span>
+                        {menuChoice(item, props.attachmentsEnabled)}
                         {renderTrailing(item)}
                       </CommandItem>
                     ))}

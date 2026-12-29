@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
+import { PublicPart } from "@openwork/ui/modules";
 import { Globe, LockKeyhole, Plus, User, Users } from "lucide-react";
 import type { GatewayProviderTestResult } from "@openwork/types/den/gateway";
 import { createAuditOperationContext, type AuditOperationContext } from "@openwork/types/den/audit";
@@ -343,11 +344,23 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
   if (inferenceProviderId && !provider) {
     return (
       <div className={embedded ? undefined : "mx-auto max-w-[860px] px-6 py-6"}>
-        <Link href={getAiGatewayProvidersRoute(orgSlug)} className="text-[12px] text-gray-500 hover:text-gray-900">Back to AI Providers</Link>
-        {busy ? <div className="mt-3 flex flex-col gap-3" aria-busy="true" aria-label="Loading provider" data-testid="gateway-provider-loading">
-          <DenSkeleton className="mb-2 h-7 w-48" />
-          {[0, 1, 2].map((index) => <div key={index} className={CARD}><DenSkeleton className="h-4 w-24" /><DenSkeleton className="mt-3 h-8 w-full" /><DenSkeleton className="mt-3 h-8 w-full" /></div>)}
-        </div> : <DenNotice className="mt-4" tone="error" message={error ? "Could not load this provider. Retry or return to AI Providers." : "Provider not found. Return to AI Providers."} action={<DenButton size="sm" variant="secondary" onClick={() => void reload()}>Retry</DenButton>} />}
+        <PublicPart path="dashboard.gateway.editor.back" value={{ label: "Back to AI Providers" }}>
+          {({ label }) => <Link href={getAiGatewayProvidersRoute(orgSlug)} className="text-[12px] text-gray-500 hover:text-gray-900">{label}</Link>}
+        </PublicPart>
+        {busy ? (
+          <PublicPart path="dashboard.gateway.editor.loading" value={{ label: "Loading provider" }}>
+            {({ label }) => (
+              <div className="mt-3 flex flex-col gap-3" aria-busy="true" aria-label={label} data-testid="gateway-provider-loading">
+                <DenSkeleton className="mb-2 h-7 w-48" />
+                {[0, 1, 2].map((index) => <div key={index} className={CARD}><DenSkeleton className="h-4 w-24" /><DenSkeleton className="mt-3 h-8 w-full" /><DenSkeleton className="mt-3 h-8 w-full" /></div>)}
+              </div>
+            )}
+          </PublicPart>
+        ) : <DenNotice className="mt-4" tone="error" message={error ? "Could not load this provider. Retry or return to AI Providers." : "Provider not found. Return to AI Providers."} action={
+          <PublicPart path="dashboard.gateway.editor.retry" value={{ label: "Retry" }}>
+            {({ label }) => <DenButton size="sm" variant="secondary" onClick={() => void reload()}>{label}</DenButton>}
+          </PublicPart>
+        } />}
       </div>
     );
   }
@@ -363,18 +376,36 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
   const included = members.filter((member) => access.allMembers || includedIds.has(member.id));
   const teamOptions = teams.filter((team) => !access.teamIds.includes(team.id)).map((team) => ({ value: team.id, label: team.name, description: `${team.memberIds.length} ${team.memberIds.length === 1 ? "member" : "members"}` }));
   const memberOptions = members.filter((member) => !access.memberIds.includes(member.id)).map((member) => ({ value: member.id, label: member.user.name, description: member.user.email }));
+  const retryModels = (
+    <PublicPart path="dashboard.gateway.models.retry" value={{ label: "Retry" }}>
+      {({ label }) => (
+        <DenButton size="sm" variant="secondary" data-testid="gateway-models-retry" onClick={() => { setSaveError(null); setCatalogAttempt((current) => current + 1); }}>
+          {label}
+        </DenButton>
+      )}
+    </PublicPart>
+  );
 
   return (
     <div className={embedded ? "pb-28" : "mx-auto max-w-[860px] px-6 py-6 pb-28"}>
       <nav className="text-[12px] text-gray-500" aria-label="Breadcrumb">
-        <Link href={getAiGatewayProvidersRoute(orgSlug)} className="hover:text-gray-900">AI Providers</Link>
-        {!provider ? <><span className="mx-1.5 text-[var(--dls-text-secondary)]">/</span><Link href={getNewAiGatewayProviderRoute(orgSlug)} className="hover:text-gray-900">Add a provider</Link></> : null}
+        <PublicPart path="dashboard.gateway.editor.providers" value={{ label: "AI Providers" }}>
+          {({ label }) => <Link href={getAiGatewayProvidersRoute(orgSlug)} className="hover:text-gray-900">{label}</Link>}
+        </PublicPart>
+        {!provider ? <>
+          <span className="mx-1.5 text-[var(--dls-text-secondary)]">/</span>
+          <PublicPart path="dashboard.gateway.editor.catalog" value={{ label: "Add a provider" }}>
+            {({ label }) => <Link href={getNewAiGatewayProviderRoute(orgSlug)} className="hover:text-gray-900">{label}</Link>}
+          </PublicPart>
+        </> : null}
         <span className="mx-1.5 text-[var(--dls-text-secondary)]">/</span><span className="text-gray-900">{displayName}</span>
       </nav>
       <div className="mt-3 flex items-center gap-3">
         <DenBrandMark name={displayName} simpleIconSlug={getProviderIconSlug(providerId)} serviceUrl={detail?.doc ?? (provider ? getProviderDocUrl(provider.providerConfig) : null)} className="h-8 w-8 rounded-[8px]" imageClassName="h-4 w-4" />
-        <DenInlineEditableTitle as={Heading} className="text-[20px] font-medium tracking-[-0.02em] text-gray-900" testId="gateway-provider-title"
-          prefix={provider ? null : "Add "} value={name} onChange={setName} placeholder={provider?.name ?? displayName} />
+        <PublicPart path="dashboard.gateway.editor.name" value={{}}>
+          <DenInlineEditableTitle as={Heading} className="text-[20px] font-medium tracking-[-0.02em] text-gray-900" testId="gateway-provider-title"
+            prefix={provider ? null : "Add "} value={name} onChange={setName} placeholder={provider?.name ?? displayName} />
+        </PublicPart>
       </div>
       {saveError ? <DenNotice tone="error" message={saveError} className="mt-4" /> : null}
       {provider?.catalogWarning ? <DenNotice tone="warning" message={provider.catalogWarning} className="mt-4" /> : null}
@@ -588,9 +619,11 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
       />
 
       <section className={`${CARD} mt-3`} aria-labelledby="gateway-models-heading" aria-busy={catalogBusy}>
-        <h2 id="gateway-models-heading" className={CARD_TITLE}>Models</h2>
-        {catalogError ? <div data-testid="gateway-models-error"><DenNotice tone="error" presentation="inline" message={catalogError} className="mt-3" action={<DenButton size="sm" variant="secondary" data-testid="gateway-models-retry" onClick={() => { setSaveError(null); setCatalogAttempt((current) => current + 1); }}>Retry</DenButton>} /></div> : null}
-        {!catalogBusy && !catalogError && detail && !models.length ? <div data-testid="gateway-models-empty"><DenNotice tone="neutral" presentation="inline" message="No models are available in this provider's catalog." className="mt-3" action={<DenButton size="sm" variant="secondary" data-testid="gateway-models-retry" onClick={() => { setSaveError(null); setCatalogAttempt((current) => current + 1); }}>Retry</DenButton>} /></div> : null}
+        <PublicPart path="dashboard.gateway.models.heading" value={{ label: "Models" }}>
+          {({ label }) => <h2 id="gateway-models-heading" className={CARD_TITLE}>{label}</h2>}
+        </PublicPart>
+        {catalogError ? <div data-testid="gateway-models-error"><DenNotice tone="error" presentation="inline" message={catalogError} className="mt-3" action={retryModels} /></div> : null}
+        {!catalogBusy && !catalogError && detail && !models.length ? <div data-testid="gateway-models-empty"><DenNotice tone="neutral" presentation="inline" message="No models are available in this provider's catalog." className="mt-3" action={retryModels} /></div> : null}
         <GatewayModelScopePicker allLabel={`All ${displayName} models`} allowAll={allowAllModels} onAllowAll={() => setAllowAllModels(true)}
           onPick={() => { setAllowAllModels(false); if (!provider) setModelIds([]); }}
           models={scopeModels} selected={modelIds} onSelectedChange={setModelIds} loading={catalogBusy} unavailable={Boolean(catalogError)}

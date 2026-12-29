@@ -84,6 +84,7 @@ export function authority(store, clock) {
     }
     return {
       settings, allowed, now, expires: token.expires,
+      generation: fingerprint([settings.revision, token.memberVersion, token.appVersion]),
       identity,
     }
   }

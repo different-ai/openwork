@@ -95,20 +95,24 @@ export const gateway = pack("gateway", {
   }),
 })
 
-export function bindModel(host, org, name, { origin, token, access }) {
+export function bindModel(host, org, name, { origin, token, access, deduplication }) {
   const url = new URL(origin)
   check(url.origin === origin && (url.protocol === "https:" || (url.protocol === "http:" && url.hostname === "127.0.0.1")), "invalid_endpoint")
-  return host.bind(org, "gateway", name, async ({ operation, mode, payload, ceiling, access: requested }) => {
+  return host.bind(org, "gateway", name, async ({ operation, mode, payload, ceiling, access: requested }, context) => {
     check(access === requested, "route_mismatch")
     if (access === "redacted") check(typeof payload.text === "string" && redact(payload.text) === payload.text, "redaction_required")
     try {
       const response = await fetch(origin + "/v1/" + mode, {
-        method: "POST", redirect: "error", signal: AbortSignal.timeout(8_000),
+        method: "POST", redirect: "error", signal: AbortSignal.any([context.signal, AbortSignal.timeout(8_000)]),
         headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", "Idempotency-Key": operation },
         body: JSON.stringify({ operation, ceiling, ...payload }),
       })
       if (!response.ok) throw new Error()
       return parse(receipt, await response.json())
-    } catch { throw new Fault(503, "provider_unavailable", "The provider has not confirmed this request. Retry with the same request ID.") }
-  })
+    } catch { throw new Fault(503, "provider_unavailable", "The provider has not confirmed this request. Check its status before trying again.") }
+  }, deduplication ? {
+    generation: fingerprint([origin, access, parse(id, deduplication.generation)]),
+    retryWindowMs: deduplication.retryWindowMs,
+    idempotencyKey: ({ operation }) => operation,
+  } : undefined)
 }

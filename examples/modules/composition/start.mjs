@@ -9,14 +9,15 @@ import { parseArgs, promisify } from "node:util"
 import { launchHeadlessWeb } from "../../../packages/world/src/headless-web.ts"
 import { isolatedRuntimeEnvironment } from "../../../evals/packages/env/src/app-web-runtime.ts"
 import { readRelease } from "../../../packages/module-host/source/release.mjs"
+import { demoBoard } from "./adapters/board.mjs"
 import { startServices } from "./services.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(here, "../../..")
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
-  approve: { type: "string" }, whisper: { type: "string" }, database: { type: "string" }, snapshots: { type: "string" },
+  approve: { type: "string" }, "demo-board": { type: "string" }, whisper: { type: "string" }, database: { type: "string" }, snapshots: { type: "string" },
 } })
-if (positionals.length !== 1 || !values.approve) throw new Error("Use start.mjs <release-folder> --approve <digest> [--whisper /path/to/python] [--database ./demo.sqlite] [--snapshots ./inspections]")
+if (positionals.length !== 1 || !values.approve) throw new Error("Use start.mjs <release-folder> --approve <digest> [--whisper /path/to/python] [--demo-board read|edit] [--database ./demo.sqlite] [--snapshots ./inspections]")
 const directory = resolve(positionals[0])
 const digest = values.approve
 const { review } = readRelease(directory, digest)
@@ -44,7 +45,11 @@ if (values.whisper) {
   ])
   speech = { token, port: JSON.parse(String(line)).port }
 }
-const services = await startServices({ directory, digest, speech, filename: values.database && resolve(values.database) })
+const mode = values["demo-board"]
+if (mode !== undefined && !["read", "edit"].includes(mode)) throw new Error("Use --demo-board read or --demo-board edit.")
+if (mode && values.database) throw new Error("The sample board and its receipts reset together. Run it without --database.")
+const board = mode && demoBoard({ writable: mode === "edit" })
+const services = await startServices({ directory, digest, speech, board, filename: values.database && resolve(values.database) })
 cleanup.defer(services.close)
 const hostToken = randomUUID()
 const name = "composition-" + randomUUID().slice(0, 8)

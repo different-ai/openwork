@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Field, FieldContent, FieldDescription, FieldLabel, FieldTitle } from "@/components/ui/field";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { ConfirmModal } from "@/react-app/design-system/modals/confirm-modal";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { LayoutSection, LayoutSectionHeader, LayoutSectionTitle } from "../settings/settings-layout";
 
 export const sessionAccessQueryKey = ["desktop", "remote-session-access"] as const;
@@ -51,7 +52,9 @@ function describeChoices(state: RemoteSessionAccessState) {
 export function SessionAccessSection() {
   const bridge = typeof window === "undefined" ? undefined : window.__OPENWORK_ELECTRON__?.remoteSessionAccess;
   if (!bridge?.get || !bridge.set) return null;
-  return <SessionAccessChoices read={bridge.get} write={bridge.set} />;
+  return <PublicPart path="settings.devices.sessionAccess" value={{}}>
+    <SessionAccessChoices read={bridge.get} write={bridge.set} />
+  </PublicPart>;
 }
 
 function SessionAccessChoices({ read, write }: {
@@ -80,32 +83,43 @@ function SessionAccessChoices({ read, write }: {
   return <LayoutSection>
     <LayoutSectionHeader><LayoutSectionTitle>{HEADING}</LayoutSectionTitle></LayoutSectionHeader>
     {query.isPending ? <div aria-label="Checking this computer's choice" className="h-12 animate-pulse rounded bg-muted motion-reduce:animate-none" /> : null}
-    {query.isError && !state ? <div role="alert" className="flex flex-wrap items-center gap-3 text-sm"><span>Couldn't read this computer's choice.</span><Button size="sm" variant="outline" onClick={() => void query.refetch()}>Try again</Button></div> : null}
-    {state ? <RadioGroup aria-label={HEADING} value={shown ?? ""} onValueChange={next => { if (next === "all") setConfirming(true); else if (next === "off" || next === "created") void choose(next); }}>
-      {describeChoices(state).map(choice => <FieldLabel key={choice.mode} htmlFor={`session-access-${choice.mode}`}><Field orientation="horizontal">
-        <RadioGroupItem
-          id={`session-access-${choice.mode}`}
-          value={choice.mode}
-          disabled={saving || choice.locked}
-          onClick={() => { if (state.mode === null && shown === choice.mode) void choose(choice.mode); }}
-        />
-        <FieldContent>
-          <FieldTitle>{choice.title}</FieldTitle>
-          <FieldDescription>{choice.description}</FieldDescription>
-          {choice.note ? <FieldDescription data-testid={`session-access-reason-${choice.mode}`}>{choice.note}</FieldDescription> : null}
-        </FieldContent>
-      </Field></FieldLabel>)}
-    </RadioGroup> : null}
+    {query.isError && !state ? <div role="alert" className="flex flex-wrap items-center gap-3 text-sm">
+      <span>Couldn't read this computer's choice.</span>
+      <PublicPart path="settings.devices.sessionAccess.retry" value={{ label: "Try again" }}>
+        {({ label }) => <Button size="sm" variant="outline" onClick={() => void query.refetch()}>{label}</Button>}
+      </PublicPart>
+    </div> : null}
+    {state ? <PublicPart path="settings.devices.sessionAccess.choices" value={{ disabled: saving }}>
+      <RadioGroup aria-label={HEADING} value={shown ?? ""} onValueChange={next => { if (next === "all") setConfirming(true); else if (next === "off" || next === "created") void choose(next); }}>
+        {describeChoices(state).map(choice => <PublicPart key={choice.mode} path="settings.devices.sessionAccess.choices.option" value={{ mode: choice.mode, disabled: saving || choice.locked }}>
+          <FieldLabel htmlFor={`session-access-${choice.mode}`}><Field orientation="horizontal">
+            <RadioGroupItem
+              id={`session-access-${choice.mode}`}
+              value={choice.mode}
+              disabled={saving || choice.locked}
+              onClick={() => { if (state.mode === null && shown === choice.mode) void choose(choice.mode); }}
+            />
+            <FieldContent>
+              <FieldTitle>{choice.title}</FieldTitle>
+              <FieldDescription>{choice.description}</FieldDescription>
+              {choice.note ? <FieldDescription data-testid={`session-access-reason-${choice.mode}`}>{choice.note}</FieldDescription> : null}
+            </FieldContent>
+          </Field></FieldLabel>
+        </PublicPart>)}
+      </RadioGroup>
+    </PublicPart> : null}
     {note ? <p role="status" data-testid="session-access-unchosen" className="text-sm text-muted-foreground">{note}</p> : null}
     {failed ? <p role="alert" className="text-sm text-destructive">Couldn't change this. Try again.</p> : null}
-    <ConfirmModal
-      open={confirming}
-      title="Let other devices reach all sessions?"
-      message="Your other devices, Workbot and agents working for you will be able to open any session on this computer, continue it, stop it and answer its questions and permission requests. You can turn this off here at any time."
-      confirmLabel="Allow all sessions"
-      cancelLabel="Cancel"
-      onConfirm={() => void choose("all")}
-      onCancel={() => setConfirming(false)}
-    />
+    <PublicPart path="settings.devices.sessionAccess.confirm" active={confirming} value={{}}>
+      <ConfirmModal
+        open={confirming}
+        title="Let other devices reach all sessions?"
+        message="Your other devices, Workbot and agents working for you will be able to open any session on this computer, continue it, stop it and answer its questions and permission requests. You can turn this off here at any time."
+        confirmLabel="Allow all sessions"
+        cancelLabel="Cancel"
+        onConfirm={() => void choose("all")}
+        onCancel={() => setConfirming(false)}
+      />
+    </PublicPart>
   </LayoutSection>;
 }

@@ -2,6 +2,7 @@
 
 import { useMemo, useState, type ReactNode } from "react";
 import { Search } from "lucide-react";
+import { PublicPart } from "@openwork/ui/modules";
 import { DenCheckbox } from "../../_components/ui/checkbox";
 import { DenInput } from "../../_components/ui/input";
 import { DenSkeleton } from "../../_components/ui/skeleton";
@@ -48,8 +49,16 @@ export function GatewayModelScopePicker({
       {!allowAll ? (
         <div className="mt-3 rounded-[10px] bg-gray-50 p-2">
           <div className="flex items-center gap-3">
-            <div className="w-[200px]"><DenInput type="search" icon={Search} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter models" aria-label="Filter models" className="h-8 bg-white text-[12px]" /></div>
-            {!loading && !unavailable ? <span className="text-[12px] text-gray-500" data-testid="gateway-models-count">{selected.length} of {models.length} selected</span> : null}
+            <PublicPart path="dashboard.gateway.models.search" value={{ placeholder: "Filter models", Icon: Search }}>
+              {({ placeholder, Icon }) => (
+                <div className="w-[200px]"><DenInput type="search" icon={Icon} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={placeholder} aria-label={placeholder} className="h-8 bg-white text-[12px]" /></div>
+              )}
+            </PublicPart>
+            {!loading && !unavailable ? (
+              <PublicPart path="dashboard.gateway.models.summary" value={{}}>
+                <span className="text-[12px] text-gray-500" data-testid="gateway-models-count">{selected.length} of {models.length} selected</span>
+              </PublicPart>
+            ) : null}
             <span className="ml-auto flex items-center gap-3 text-[12px]">
               <button type="button" data-testid="gateway-models-select-all" disabled={listDisabled} className="font-medium text-gray-700 hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-50" onClick={() => onSelectedChange(models.map((model) => model.id))}>Select all</button>
               <button type="button" data-testid="gateway-models-clear" disabled={listDisabled} className="font-medium text-gray-700 hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-50" onClick={() => onSelectedChange([])}>Clear</button>
@@ -75,7 +84,13 @@ export function GatewayModelScopePicker({
               );
             })}
             {loading ? Array.from({ length: 4 }, (_, index) => <li key={index} className="flex items-center gap-3 px-2 py-1.5" data-testid="gateway-models-loading"><DenSkeleton className="size-4" /><DenSkeleton className="size-5 rounded" /><DenSkeleton className="h-4 flex-1" /><DenSkeleton className="h-3 w-20" /></li>) : null}
-            {!loading && !unavailable && models.length > 0 && !filtered.length ? <li className="px-2 py-3 text-[12px] text-gray-500" data-testid="gateway-models-filter-empty">No models match that filter. Try another name.</li> : null}
+            {!loading && !unavailable && models.length > 0 && !filtered.length ? (
+              <li className="px-2 py-3 text-[12px] text-gray-500" data-testid="gateway-models-filter-empty">
+                <PublicPart path="dashboard.gateway.models.noMatches" value={{ label: "No models match that filter. Try another name." }}>
+                  {({ label }) => label}
+                </PublicPart>
+              </li>
+            ) : null}
           </ul>
         </div>
       ) : null}

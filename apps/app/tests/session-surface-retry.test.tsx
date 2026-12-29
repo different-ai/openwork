@@ -7,11 +7,14 @@ import type { Root } from "react-dom/client";
 import type { UIMessage } from "ai";
 import type { ComposerDraft } from "../src/app/types";
 import type { OpenworkSessionHistory } from "../src/app/lib/openwork-server";
+import type { PartHost } from "@openwork/ui/modules";
 
 GlobalRegistrator.register({ url: "https://web.example/" });
 const previousAct = Reflect.get(globalThis, "IS_REACT_ACT_ENVIRONMENT");
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 const { createRoot } = await import("react-dom/client");
+const { createPartHost, PublicParts } = await import("@openwork/ui/modules");
+const { sessionLayoutPlan } = await import("./session-layout-plan");
 const { MemoryRouter } = await import("react-router");
 const { TooltipProvider } = await import("../src/components/ui/tooltip");
 const { createOpenworkServerClient } = await import("../src/app/lib/openwork-server");
@@ -68,7 +71,7 @@ const otherText = "Keep this newer draft";
 const retrySelector = '[data-testid="session-error-card"] [data-testid="session-error-resume"]';
 const sendSelector = 'button[aria-label="Run task"]';
 
-async function openSurface() {
+async function openSurface(layout?: { host: PartHost; approval?: boolean }) {
   globalThis.fetch = async () => Response.json({ pendingChanges: false });
   const sessionId = `ses_retry_surface_${++nextSession}`;
   const baseUrl = "https://fixture.example";
@@ -83,10 +86,15 @@ async function openSurface() {
   const attempts: ComposerDraft[] = [];
   type Sent = { outcome: "sent"; bypassed: boolean };
   const submissions: ReturnType<typeof Promise.withResolvers<Sent>>[] = [];
+  const environment = layout ? { host: layout.host } : null;
+  const respond = mock(noop);
   const render = (archived: boolean) => act(async () => root.render(<MemoryRouter><QueryClientProvider client={queries}>
     <PlatformProvider value={platform}><DenAuthProvider><DesktopConfigProvider><LocalProvider><ShellConfigProvider><TooltipProvider>
     <WorkspaceProvider client={null} workspaceId="workspace_fixture" selectedWorkspaceRoot="/fixture" openworkServerClient={client}>
+      <PublicParts environment={environment}>
       <SessionSurface client={client} workspaceId="workspace_fixture" workspaceRoot="/fixture" sessionId={sessionId} draftScope="fixture-scope"
+        activePermission={layout?.approval ? { id: "per_fixture", sessionID: sessionId, permission: "read", patterns: ["notes.md"], always: [], metadata: {}, receivedAt: 1, protocol: "v2" } : undefined}
+        respondPermission={respond}
         isControlTarget={false} archived={archived} opencodeBaseUrl={opencodeBaseUrl} openworkToken={openworkToken}
         developerMode={false} modelLabel="Fixture model" modelPickerOpen={false} selectedModel={{ providerID: "fixture", modelID: "fixture" }}
         onModelClick={noop} onModelPickerOpenChange={noop} onModelChange={noop} onOpenConnect={noop} onDraftChange={noop}
@@ -94,6 +102,7 @@ async function openSurface() {
         cloudMcpSubmissionState={IDLE_CLOUD_MCP_SUBMISSION_GATE_STATE} attachmentsEnabled attachmentsDisabledReason={null}
         modelVariantLabel="Default" modelVariant={null} onModelVariantChange={noop} agentLabel="Default" selectedAgent={null}
         listAgents={async () => []} onSelectAgent={noop} listCommands={async () => []} recentFiles={[]} searchFiles={async () => []} />
+      </PublicParts>
     </WorkspaceProvider>
     </TooltipProvider></ShellConfigProvider></LocalProvider></DesktopConfigProvider></DenAuthProvider></PlatformProvider>
   </QueryClientProvider></MemoryRouter>));
@@ -106,6 +115,7 @@ async function openSurface() {
       id: "msg_job_owner", role: "user", parts: [{ type: "text", text: "Review notes" }],
     }] satisfies UIMessage[]);
     queries.setQueryData(jobsKey, [{ id: "job_helper", kind: "subagent", childSessionId: "ses_helper", agent: "general", label: "Review notes", startedAt: 1 }]);
+    await new Promise(resolve => setTimeout(resolve, 0));
   });
   const edit = async (text: string) => { await act(async () => useComposerStateStore.getState().setDraft(sessionId, text)); };
   const click = async (selector: string) => {
@@ -130,8 +140,77 @@ async function openSurface() {
     const value = useComposerStateStore.getState();
     return { composer: value.sessions[sessionId]?.draft ?? "", failed: Object.values(value.failedDrafts).flat().map((entry) => entry.draft) };
   };
-  return { sessionId, host, attempts, edit, click, finish, state, seedFailedTurn, seedRunningJob, render, cachedJobs: () => queries.getQueryData(jobsKey) };
+  return { sessionId, host, attempts, edit, click, finish, state, seedFailedTurn, seedRunningJob, render, respond, cachedJobs: () => queries.getQueryData(jobsKey) };
 }
+
+test("session layout can move and restore the live composer without losing the draft or disconnecting transcript scroll", async () => {
+  const host = createPartHost();
+  const surface = await openSurface({ host });
+  const viewport = () => surface.host.querySelector<HTMLDivElement>("[data-thread-scroll]");
+  const initial = viewport();
+  const shell = surface.host.querySelector("[data-session-surface-id]");
+  await surface.edit(draftText);
+  const editor = surface.host.querySelector("[data-composer-editor]");
+  expect(editor).toBeTruthy();
+  const plan = sessionLayoutPlan({ session: { layout: {
+    render: ({ slots, pane, readOnly }) => (
+      <section data-layout={pane} data-read-only={readOnly}>
+        <div data-input>{slots.composer}</div>
+        <div data-history>{slots.transcript}</div>
+      </section>
+    ),
+  } } });
+  await act(async () => host.commit(plan, true));
+  expect(host.deferred("session.layout")).toBe(true);
+  expect(surface.host.querySelector("[data-composer-editor]")).toBe(editor);
+  expect(viewport()).toBe(initial);
+  await act(async () => host.commit(plan));
+  expect(host.deferred("session.layout")).toBe(false);
+  expect(host.errors("session.layout")).toBe(0);
+  expect(surface.host.querySelector("[data-session-surface-id]")).toBe(shell);
+  expect(surface.host.querySelector('[data-layout="primary"][data-read-only="false"] [data-input] [data-composer-editor]')).toBeTruthy();
+  expect(surface.host.querySelector("[data-history] [data-thread-scroll]")).toBe(viewport());
+  expect(viewport()?.style.overflowAnchor).toBe("none");
+  expect(initial?.isConnected).toBe(false);
+  expect(surface.state().composer).toBe(draftText);
+  const { useSessionFindStore } = await import("../src/react-app/domains/session/surface/find-store");
+  const focusNonce = useSessionFindStore.getState().focusNonce;
+  const mac = /Mac/i.test(navigator.platform);
+  await act(async () => {
+    viewport()?.focus();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: !mac, metaKey: mac }));
+  });
+  expect(useSessionFindStore.getState().sessionId).toBe(surface.sessionId);
+  expect(useSessionFindStore.getState().focusNonce).toBe(focusNonce + 1);
+  await act(async () => useSessionFindStore.getState().closeFind());
+  await act(async () => host.commit(new Map()));
+  expect(surface.host.querySelector("[data-layout]")).toBeNull();
+  expect(viewport()?.style.overflowAnchor).toBe("none");
+  expect(surface.state().composer).toBe(draftText);
+  await surface.click(sendSelector);
+  await surface.finish(true);
+  expect(surface.attempts.map(item => item.text)).toEqual([draftText]);
+});
+
+test("a session layout that omits the composer falls back to one actionable native approval", async () => {
+  const host = createPartHost();
+  const surface = await openSurface({ host, approval: true });
+  const plan = sessionLayoutPlan({ session: { layout: {
+    render: ({ slots }) => <div data-incomplete>{slots.transcript}</div>,
+  } } });
+  await act(async () => host.commit(plan));
+  expect(host.errors("session.layout")).toBe(1);
+  expect(surface.host.querySelector("[data-incomplete]")).toBeNull();
+  const requests = surface.host.querySelectorAll('[data-composer-interaction="permission"]');
+  expect(requests).toHaveLength(1);
+  const deny = [...requests[0].querySelectorAll("button")].find(button => button.textContent === "Deny");
+  if (!deny) throw new Error("Missing native denial");
+  await act(async () => deny.click());
+  expect(surface.respond).toHaveBeenCalledTimes(1);
+  expect(surface.attempts).toHaveLength(0);
+  await act(async () => host.commit(new Map()));
+  expect(host.errors("session.layout")).toBe(0);
+});
 
 test("archiving hides the transcript's background-agent banner without clearing cached jobs", async () => {
   const surface = await openSurface();

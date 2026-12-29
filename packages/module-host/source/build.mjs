@@ -3,6 +3,7 @@ import { dirname, relative, resolve, join } from "node:path"
 import { build } from "esbuild"
 import { z } from "zod"
 import { sha } from "./release.mjs"
+import { namedRoots } from "./roots.generated.mjs"
 
 const key = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/)
 const label = z.string().trim().min(1).max(90)
@@ -82,7 +83,7 @@ async function prepare(root, path, side) {
   const { id, name, version, permissions } = spec
   const info = { id, name, version, permissions, entry: spec[side], files: inputs, digest: sha(JSON.stringify([spec, hashes, code])) }
   const keys = Object.values(result.metafile.outputs)[0].exports
-  const named = client && keys.some(key => ["sidebar", "content", "composer"].includes(key))
+  const named = client && keys.some(key => namedRoots.includes(key))
   if (!named && !keys.includes("default")) throw new Error("No recognized entry point in " + path)
   return { code, info, named, grouped: keys.includes("default") }
 }
@@ -129,19 +130,25 @@ export async function review(file) {
     const sources = ${JSON.stringify(clientInfo)}
     const apps = ${JSON.stringify(apps)}
     const entries = [${modules.join(",\n")}]
-    export default async function load() {
+    const describe = modules => ({
+      organizationId: ${JSON.stringify(config.organizationId)},
+      apps: apps.map(app => ({...app, sources: app.sources.map(i => modules[i])})),
+    })
+    export default async function load(appId) {
+      const selected = appId === undefined ? apps : apps.filter(app => app.id === appId)
+      if (!selected.length) throw new Error("Unknown reviewed app.")
+      const active = new Set(selected.flatMap(app => app.sources))
       const modules = await Promise.all(sources.map(async (source, index) => {
+        if (!active.has(index)) return { ...source, features: {} }
         try {
           return { ...source, ...await entries[index]() }
         } catch {
           return { ...source, features: {}, failed: true }
         }
       }))
-      return {
-        organizationId: ${JSON.stringify(config.organizationId)},
-        apps: apps.map(app => ({...app, sources: app.sources.map(i => modules[i])})),
-      }
+      return describe(modules)
     }
+    load.catalog = describe(sources.map(source => ({...source, features: {}})))
   `, true)
   const handlers = services.map(({ info }, i) => `{ ...${JSON.stringify(info)}, handlers: m${i}.default }`)
   const server = await bundle(services, `

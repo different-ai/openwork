@@ -14,10 +14,12 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { t } from "@/i18n";
 import { ModuleControls, ModuleSlot } from "@/react-app/kernel/modules/controls";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { moduleInstance, useModules } from "@/react-app/kernel/modules/runtime";
 import { composerDeclarations, actionId } from "@/react-app/kernel/modules/manifest-ui";
 import { SelectionRewrite } from "./selection-rewrite";
 import { ComposerView } from "./module-composer";
+import { composerControls } from "@/react-app/kernel/modules/composer-policy";
 import type { TextComposerConversationMentions, TextComposerProps } from "@/react-app/kernel/text-composer-slot";
 
 import { QuestionPanel } from "../../modals/question-modal";
@@ -58,7 +60,7 @@ export function useComposerModuleSlots(chat: string | undefined, root: RefObject
   const rewrite = rewriter?.actions.find(action => action.id === rewriter.surfaces?.composer?.rewrite && action.kind === "local" && action.input === "text");
   const toolbar = showSendLabel || modules.some(module => module.placements?.some(item => item.target.startsWith("composer.")));
   return {
-    scope, placeholder, toolbar, showSendLabel, view, voice, plus, rewrite,
+    scope, placeholder, toolbar, showSendLabel, view, voice, plus, rewrite, registry: modules.length > 0,
     rewriteId: rewriter && rewrite && actionId(rewriter, rewrite.id, "rewrite"),
     hasButtons: Boolean(rewrite) || modules.some((module) => module.actions.some((action) => module.surfaces?.composer?.buttons?.includes(action.id))),
     toneClass: tone === "accent" ? " [&_[data-composer-editor]]:text-dls-accent dark:[&_[data-composer-editor]]:text-foreground"
@@ -287,6 +289,10 @@ export function TextComposer({
   const toolbar = moduleSlots.toolbar && !moduleDisabled && !onStop && !stopping;
   const references = conversationMentions?.references ?? [];
   const combined = moduleSlots.voice.when === "empty" && !onStop && !stopping && !sending && !question;
+  const controls = composerControls({
+    surface: "text", combined, ready: canSend, recording: dictation.active, recovering: Boolean(dictation.error),
+    toolbar, registry: moduleSlots.registry,
+  });
   const view = !disabled && !sending && !question && !onStop && !images?.busy && !images?.items.length
     && !references.length && !status && moduleSlots.view;
   const empty = conversationMentions && mentionTrigger ? emptyMentionReason(conversationMentions, mentionTrigger.query) : null;
@@ -428,17 +434,18 @@ export function TextComposer({
             <ModuleControls {...moduleControls} />
           </div>
         ) : null}
-        <div data-composer-toolbar className={`mt-2 flex items-center justify-end gap-2${toolbar ? " flex-wrap" : ""}`}>
+        <PublicPart path="composer.toolbar" value={{ surface: "text", disabled: moduleDisabled, busy: Boolean(sending || stopping || onStop), recording: dictation.active }}>
+        <div ref={controls.attach} data-public-composer="" data-composer-toolbar className={`mt-2 flex items-center justify-end gap-2${toolbar ? " flex-wrap" : ""}`}>
           {tools && <TextComposerTools tools={tools} disabled={disabled || sending || Boolean(question)} insert={insert} onAttach={images ? () => fileInput.current?.click() : undefined}
             returnFocus={() => anchorRef.current?.querySelector<HTMLElement>("[contenteditable='true']") ?? null} />}
           <div className="me-auto min-w-0">
             {status && <p role="status" className="text-xs text-dls-secondary">{status}</p>}
             {stopFailed && <p role="alert" className="text-xs text-dls-secondary">Couldn’t stop the agent. Try again.</p>}
           </div>
-          {(!combined || !canSend || dictation.active) && <ModuleSlot target="composer.button.voice" {...moduleControls} active={toolbar}>
+          {controls.voice && <ModuleSlot target="composer.button.voice" {...moduleControls} active={controls.voicePlacements}>
             <NativeDictationControl dictation={dictation} disabled={disabled || sending || Boolean(question)} text={draft} showLabel={moduleSlots.voice.appearance === "label"} />
           </ModuleSlot>}
-          {(!combined || (canSend && !dictation.active)) && <ModuleSlot target="composer.button.send" {...moduleControls} active={toolbar}>
+          {controls.send && <ModuleSlot target="composer.button.send" {...moduleControls} active={controls.placements}>
             <ComposerSendButton
               showLabel={toolbar && moduleSlots.showSendLabel}
               mode={stopping ? "stopping" : sending || finishingVoice ? "preparing" : onStop ? "stop" : "send"}
@@ -449,6 +456,7 @@ export function TextComposer({
             />
           </ModuleSlot>}
         </div>
+        </PublicPart>
         </>}
       </div>
     </ComposerFrame>

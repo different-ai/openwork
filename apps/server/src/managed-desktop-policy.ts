@@ -119,6 +119,7 @@ class ManagedDesktopPolicy {
   private session: CloudProviderDenSession | null = null;
   readonly computersDen = createComputersDen(() => this.session, { runnerCredential: () => getRunnerCredential(this.config) });
   hasDenSession() { return this.session !== null; }
+  uiSessionGeneration() { return this.generation; }
   async verifyComputerSharingMember(baseUrl: string, organizationId: string, memberId: string) {
     const session = this.session;
     const generation = this.generation;

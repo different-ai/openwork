@@ -56,6 +56,8 @@ test("the checks CI requires are the commands pnpm check runs", () => {
     "node-source-imports",
     "features",
     "typecheck",
+    "ui-composition",
+    "ui-examples",
     "app-structure",
     "package-names",
     "code-habits",

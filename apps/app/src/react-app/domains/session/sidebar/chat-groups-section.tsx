@@ -1,5 +1,5 @@
 import { useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { CornerDownRight, MoreHorizontal, Plus, Tag, Trash2 } from "lucide-react";
+import { ChevronRight, CornerDownRight, MoreHorizontal, Plus, Tag, Trash2 } from "lucide-react";
 import { markFeatureUsed } from "@/app/lib/den";
 import type { WorkspaceSessionGroup } from "@/app/types";
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,7 @@ import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui
 import { toast } from "@/components/ui/sonner";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { projectGroupsHeading, PublicPart } from "@openwork/ui/modules";
 import { isSameWorkbenchSession } from "../chat/workbench-store";
 import { useSidebarContext } from "./app-sidebar-provider";
 import {
@@ -20,7 +21,7 @@ import {
 import { useSessionManagementStore, type WorkspaceGroupState } from "./session-management-store";
 import type { ParentSideChatIndex } from "./parent-side-chats";
 import { sessionSelectionKey, useSessionSelectionStore } from "./session-selection-store";
-import { SIDEBAR_HEADER_ICON_BUTTON, SIDEBAR_SECTION_LABEL, SidebarDisclosureChevron } from "./sidebar-lanes";
+import { SIDEBAR_HEADER_ICON_BUTTON, SidebarDisclosureChevron } from "./sidebar-lanes";
 
 const changed = "openwork:chat-groups";
 function subscribe(listener: () => void) {
@@ -109,18 +110,25 @@ export function ChatGroupsSection({ controls, index, editor, setEditor, renderAc
     const only = section.sources.length === 1 ? section.sources[0] : undefined;
     setEditor(only && !only.project ? only : section);
   };
+  const createButton = (
+    <PublicPart path="sidebar.projects.groups.create" value={{
+      label: t("chat_groups.new"), Icon: Plus, empty: sections.length === 0, invoke: create,
+    }}>
+      {({ label, Icon, empty, invoke }) => empty
+        ? <SidebarMenuButton onClick={invoke} className="ps-3 text-sm text-muted-foreground"><Icon />{label}</SidebarMenuButton>
+        : <button type="button" className={cn("ms-auto", SIDEBAR_HEADER_ICON_BUTTON)} onClick={invoke}
+            aria-label={label} title={label}><Icon className="size-3.5" /></button>}
+    </PublicPart>
+  );
   return <div data-chat-groups className="mt-3">
     {sections.length ? <div className="flex h-6 items-center pe-2 ps-3">
-      <button type="button" className={cn(SIDEBAR_SECTION_LABEL, "flex items-center gap-1 hover:text-foreground")}
-        aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>
-        {t("chat_groups.title")}
-        <SidebarDisclosureChevron expanded={!collapsed} />
-      </button>
-      <button type="button" className={cn("ms-auto", SIDEBAR_HEADER_ICON_BUTTON)} onClick={create}
-        aria-label={t("chat_groups.new")} title={t("chat_groups.new")}><Plus className="size-3.5" /></button>
-    </div> : <SidebarMenuButton onClick={create} className="ps-3 text-sm text-muted-foreground">
-      <Plus />{t("chat_groups.new")}
-    </SidebarMenuButton>}
+      <PublicPart path="sidebar.projects.groups.heading" value={{
+        label: t("chat_groups.title"), Icon: ChevronRight, expanded: !collapsed, count: sections.length, invoke: () => setCollapsed(!collapsed),
+      }}>
+        {projectGroupsHeading}
+      </PublicPart>
+      {createButton}
+    </div> : createButton}
     {!readable && <p role="alert" className="px-3 text-xs text-destructive">{t("chat_groups.storage_error")}</p>}
     {!collapsed && sections.length > 0 && <SidebarMenu>
       {sections.map(group => {
@@ -130,19 +138,27 @@ export function ChatGroupsSection({ controls, index, editor, setEditor, renderAc
           <Collapsible open={open} onOpenChange={next => setExpanded(ids => next ? [...ids, group.key] : ids.filter(id => id !== group.key))}>
             <div className="group/collection flex items-center rounded-md pe-3 hover:bg-sidebar-accent focus-within:bg-sidebar-accent">
               <CollapsibleTrigger render={<SidebarMenuButton className="min-w-0 flex-1 gap-1.5 bg-transparent! ps-3 text-[13px]" />}>
-                <span className="min-w-0 truncate" title={group.label}>{group.label}</span>
+                <PublicPart path="sidebar.projects.groups.item" value={{ expanded: open, sourceCount: group.sources.length }}>
+                  <span className="min-w-0 truncate" title={group.label}>{group.label}</span>
+                </PublicPart>
                 <SidebarDisclosureChevron expanded={open} />
               </CollapsibleTrigger>
-              <button type="button" className={cn(SIDEBAR_HEADER_ICON_BUTTON, "shrink-0 text-muted-foreground opacity-0 group-hover/collection:opacity-100 group-focus-within/collection:opacity-100 pointer-coarse:opacity-100")} onClick={() => edit(group)}
-                aria-label={`${t("chat_groups.edit")}: ${group.label}`} title={t("chat_groups.edit")}>
-                <MoreHorizontal className="size-3.5" />
-              </button>
+              <PublicPart path="sidebar.projects.groups.item.edit" value={{ label: t("chat_groups.edit"), Icon: MoreHorizontal, invoke: () => edit(group) }}>
+                {({ label, Icon, invoke }) => <button type="button" className={cn(SIDEBAR_HEADER_ICON_BUTTON, "shrink-0 text-muted-foreground opacity-0 group-hover/collection:opacity-100 group-focus-within/collection:opacity-100 pointer-coarse:opacity-100")} onClick={invoke}
+                  aria-label={`${label}: ${group.label}`} title={label}>
+                  <Icon className="size-3.5" />
+                </button>}
+              </PublicPart>
             </div>
             <CollapsibleContent>
               {open && <SectionChats members={members} />}
-              {open && !members.length && <SidebarMenuButton className="h-7 text-xs text-muted-foreground" onClick={() => edit(group)}>
-                <Plus />{t("chat_groups.add_chats")}
-              </SidebarMenuButton>}
+              {open && !members.length && <PublicPart path="sidebar.projects.groups.item.empty" value={{
+                label: t("chat_groups.add_chats"), Icon: Plus, invoke: () => edit(group),
+              }}>
+                {({ label, Icon, invoke }) => <SidebarMenuButton className="h-7 text-xs text-muted-foreground" onClick={invoke}>
+                  <Icon />{label}
+                </SidebarMenuButton>}
+              </PublicPart>}
             </CollapsibleContent>
           </Collapsible>
         </SidebarMenuItem>;

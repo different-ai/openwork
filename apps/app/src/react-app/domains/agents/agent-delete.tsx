@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import type { MenuAction } from "@/components/ui/action-menu-model";
 import {
   AlertDialog,
@@ -88,9 +89,11 @@ export function AgentDeleteDialog(props: {
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel variant="outline" disabled={props.busy}>{t("common.cancel")}</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" data-agent-delete-confirm disabled={props.busy} onClick={props.onDelete}>
-            {t("agents.delete")}
-          </AlertDialogAction>
+          <PublicPart path="agents.sidebar.delete.confirm" value={{ disabled: props.busy }}>
+            <AlertDialogAction variant="destructive" data-agent-delete-confirm disabled={props.busy} onClick={props.onDelete}>
+              {t("agents.delete")}
+            </AlertDialogAction>
+          </PublicPart>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

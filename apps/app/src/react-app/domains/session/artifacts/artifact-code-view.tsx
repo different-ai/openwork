@@ -2,6 +2,7 @@
 import { useCallback, useRef } from "react";
 import { CodeView, EditProvider, type CreateEditor } from "@pierre/diffs/react";
 import { Editor } from "@pierre/diffs/edit";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 
 const OPENWORK_CODE_CSS = `
   :host {
@@ -35,7 +36,7 @@ export function ArtifactCodeView({ name, path, content, editable = false, versio
   }
   const createEditor = useCallback<CreateEditor<undefined>>((options) => new Editor(options), []);
 
-  return (
+  const editor = (
     <div className="h-full overflow-hidden bg-background" data-artifact-code-view={path}>
       <EditProvider createEditor={createEditor}>
         <CodeView
@@ -60,4 +61,5 @@ export function ArtifactCodeView({ name, path, content, editable = false, versio
       </EditProvider>
     </div>
   );
+  return <PublicPart path="artifacts.editor.code" value={{ readOnly: !editable }}>{editor}</PublicPart>;
 }

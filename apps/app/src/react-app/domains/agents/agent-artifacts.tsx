@@ -19,6 +19,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useMemo, useRef, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { markFeatureUsed } from "@/app/lib/den";
 import { useOfficeVisualReview } from "@/lib/target-provider";
 import { PanelTab, PanelTabClose, PanelTabItem, PanelTabList } from "@/components/panel-tabs";
@@ -98,15 +99,16 @@ export function AgentDesktopCards({
   return (
     <div className="flex flex-col gap-2.5 pt-2" data-agent-desktop-cards={turnId}>
       {activity.views.map((view) => (
-        <RemoteBrowserCard
-          key={view}
-          view={view}
-          task={task}
-          summary={activity.summary}
-          pages={view === "browser" ? activity.pages : undefined}
-          watchable={watchable}
-          onOpen={() => openDesktop(view, task)}
-        />
+        <PublicPart key={view} path="agents.desktop.card" value={{ view, watchable }}>
+          <RemoteBrowserCard
+            view={view}
+            task={task}
+            summary={activity.summary}
+            pages={view === "browser" ? activity.pages : undefined}
+            watchable={watchable}
+            onOpen={() => openDesktop(view, task)}
+          />
+        </PublicPart>
       ))}
     </div>
   );
@@ -114,32 +116,49 @@ export function AgentDesktopCards({
 
 export function AgentDesktopBar({ agentName }: { agentName: string }) {
   const openDesktop = useOpenAgentDesktop();
+  const slots = {
+    browser: (
+      <PublicPart path="agents.desktop.launcher.browser" value={{ label: "Browser", Icon: Globe }}>
+        {({ label, Icon }) => (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-7 gap-1.5 rounded-full px-2.5 text-xs text-muted-foreground hover:text-foreground"
+            data-agent-open-browser=""
+            aria-label={label === "Browser" ? `Open ${agentName}'s browser` : label}
+            onClick={() => openDesktop("browser")}
+          >
+            <Icon aria-hidden="true" className="size-3.5" />
+            {label}
+          </Button>
+        )}
+      </PublicPart>
+    ),
+    computer: (
+      <PublicPart path="agents.desktop.launcher.computer" value={{ label: "Computer", Icon: Monitor }}>
+        {({ label, Icon }) => (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-7 gap-1.5 rounded-full px-2.5 text-xs text-muted-foreground hover:text-foreground"
+            data-agent-open-computer=""
+            aria-label={label === "Computer" ? `Open ${agentName}'s computer` : label}
+            onClick={() => openDesktop("computer")}
+          >
+            <Icon aria-hidden="true" className="size-3.5" />
+            {label}
+          </Button>
+        )}
+      </PublicPart>
+    ),
+  };
   return (
     <div className="flex shrink-0 items-center justify-end gap-1.5 border-b border-border/60 px-3 py-1.5 sm:px-5" data-agent-desktop-bar="">
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        className="h-7 gap-1.5 rounded-full px-2.5 text-xs text-muted-foreground hover:text-foreground"
-        data-agent-open-browser=""
-        aria-label={`Open ${agentName}'s browser`}
-        onClick={() => openDesktop("browser")}
-      >
-        <Globe aria-hidden="true" className="size-3.5" />
-        Browser
-      </Button>
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        className="h-7 gap-1.5 rounded-full px-2.5 text-xs text-muted-foreground hover:text-foreground"
-        data-agent-open-computer=""
-        aria-label={`Open ${agentName}'s computer`}
-        onClick={() => openDesktop("computer")}
-      >
-        <Monitor aria-hidden="true" className="size-3.5" />
-        Computer
-      </Button>
+      <PublicPart path="agents.desktop.launcher" value={{ slots }} required={["browser", "computer"]}>
+        {({ slots }) => <>{slots.browser}{slots.computer}</>}
+      </PublicPart>
     </div>
   );
 }

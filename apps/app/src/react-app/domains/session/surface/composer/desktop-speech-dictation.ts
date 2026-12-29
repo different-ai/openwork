@@ -12,7 +12,13 @@ const titles = {
   online: "Dictate message · Windows online speech recognition transcribes it",
 } as const;
 
-export function useDesktopSpeechDictation() {
+export function useDesktopSpeechDictation(): {
+  recognition?: new () => BrowserSpeechRecognition;
+  recognitionTitle?: string;
+  providerKey?: string;
+  local?: boolean;
+  finalizationTimeoutMs?: number;
+} {
   const selected = useSourceUI()?.speech;
   const reviewed = useMemo(() => selected ? moduleRecognizer("reviewed", undefined,
     () => (_name, signal, audio) => selected.transcribe(signal, audio)) : undefined, [selected?.key]);

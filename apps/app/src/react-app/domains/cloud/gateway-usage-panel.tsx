@@ -18,18 +18,24 @@ import {
   gatewayPeriodPossessives,
 } from "./gateway-usage-state";
 import { useGatewayUsage } from "./use-gateway-usage";
-import { GatewayMemberUsageSections, UsageSettingsSection, useGatewayMemberUsage } from "./gateway-member-usage-section";
+import { GatewayMemberUsageSections, UsageSettingsSection } from "./gateway-member-usage-section";
 import { gatewayApprovalKey, useGatewayApprovalDismissals } from "./gateway-usage-approval-store";
 import { UsageLimitCard, UsageLimitLocked, UsageLimitRetry, useUsageLimitViewer } from "./usage-limit-card";
 import { useOpenOrganizationPage } from "@/react-app/infra/organization-navigation";
 import { openAlternativeModelPicker } from "@/app/lib/inference-access";
 import { usePlatform } from "@/react-app/kernel/platform";
+import { useHostSubmit } from "@/react-app/kernel/modules/host-submit";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 
 export const GATEWAY_USAGE_SETTINGS_PATH = "/settings/usage";
 
 export function GatewayResetTime({ value, midSentence = false }: { value: string; midSentence?: boolean }) {
   const text = formatGatewayReset(value, Date.now());
-  return <time dateTime={value} title={new Date(value).toLocaleString()}>{midSentence ? `r${text.slice(1)}` : text}</time>;
+  return (
+    <PublicPart path="settings.usage.resetTime" value={{}}>
+      <time dateTime={value} title={new Date(value).toLocaleString()}>{midSentence ? `r${text.slice(1)}` : text}</time>
+    </PublicPart>
+  );
 }
 
 function exhausted(bucket: GatewayUsageBucket) {
@@ -68,21 +74,35 @@ export function GatewayIncreaseForm({ pending, error, onSubmit, onCancel }: {
   onCancel?: () => void;
 }) {
   const [reason, setReason] = useState("");
+  const submit = useHostSubmit();
   const id = useId();
   const trimmed = reason.trim();
+  const disabled = pending || !trimmed || trimmed.length > 2000;
   return (
-    <form className="flex flex-col gap-2" onSubmit={(event) => {
-      event.preventDefault();
-      if (!pending && trimmed && trimmed.length <= 2000) onSubmit(trimmed);
-    }}>
-      <label htmlFor={id} className="text-xs font-medium text-foreground">What do you need it for?</label>
-      <Textarea id={id} required maxLength={2000} value={reason} autoFocus onChange={(event) => setReason(event.target.value)} disabled={pending} className="min-h-16" />
-      {error ? <p role="alert" className="text-xs text-muted-foreground">Your request couldn’t be confirmed. Check your usage before asking again.</p> : null}
-      <div className="flex items-center justify-end gap-1">
-        {onCancel ? <Button type="button" size="sm" variant="ghost" disabled={pending} onClick={onCancel}>Cancel</Button> : null}
-        <Button type="submit" size="sm" disabled={pending || !trimmed || trimmed.length > 2000}>{pending ? "Sending…" : "Send request"}</Button>
-      </div>
-    </form>
+    <PublicPart path="settings.usage.request.form" value={{}}>
+      <form className="flex flex-col gap-2" onSubmit={(event) => {
+        event.preventDefault();
+        if (submit.accepts(event) && !disabled) onSubmit(trimmed);
+      }}>
+        <PublicPart path="settings.usage.request.reason" value={{ label: "What do you need it for?", disabled: pending }}>
+          {({ label }) => <>
+            <label htmlFor={id} className="text-xs font-medium text-foreground">{label}</label>
+            <Textarea id={id} required maxLength={2000} value={reason} autoFocus onChange={(event) => setReason(event.target.value)} disabled={pending} className="min-h-16" />
+          </>}
+        </PublicPart>
+        {error ? <p role="alert" className="text-xs text-muted-foreground">Your request couldn’t be confirmed. Check your usage before asking again.</p> : null}
+        <div className="flex items-center justify-end gap-1">
+          {onCancel ? (
+            <PublicPart path="settings.usage.request.cancel" value={{ label: "Cancel", disabled: pending }}>
+              {({ label }) => <Button type="button" size="sm" variant="ghost" disabled={pending} onClick={onCancel}>{label}</Button>}
+            </PublicPart>
+          ) : null}
+          <PublicPart path="settings.usage.request.send" value={{ disabled }}>
+            <Button ref={submit.button} type="submit" size="sm" disabled={disabled}>{pending ? "Sending…" : "Send request"}</Button>
+          </PublicPart>
+        </div>
+      </form>
+    </PublicPart>
   );
 }
 
@@ -102,7 +122,11 @@ export function GatewayUsageNotice({ state, status, stale, providerName = null, 
   const buckets = status.buckets.filter((bucket) => exhausted(bucket) && (state !== "blocked" || bucket.hardLimit));
   const bucket = longestBlock(buckets);
   if (!bucket) return null;
-  const seeUsage = <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => navigate(GATEWAY_USAGE_SETTINGS_PATH)}>See usage</Button>;
+  const seeUsage = (
+    <PublicPart path="composer.usage.seeUsage" value={{ label: "See usage", invoke: () => navigate(GATEWAY_USAGE_SETTINGS_PATH) }}>
+      {({ label, invoke }) => <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={invoke}>{label}</Button>}
+    </PublicPart>
+  );
   const staleNote = stale ? "Couldn’t refresh, showing the last known limit" : null;
   const forProvider = providerName ? ` for ${providerName}` : "";
   const switchNote = canSwitchProvider ? <span data-testid="gateway-usage-switch-provider"> Switch to a model from another provider to keep working.</span> : null;
@@ -135,9 +159,11 @@ export function GatewayUsageNotice({ state, status, stale, providerName = null, 
         title={`Ask for ${amount} more ${gatewayPeriodLabels[askable.timeframe].toLowerCase()}${forProvider}`}
         detail="An admin reviews it">
         <div className="ps-7">
-          <GatewayIncreaseForm pending={usage.reset.isPending} error={usage.reset.isError}
-            onCancel={() => { usage.reset.reset(); setAsking(false); }}
-            onSubmit={(reason) => usage.reset.mutate({ bucketId: askable.id, reason }, { onSuccess: () => setAsking(false) })} />
+          <PublicPart path="composer.usage.request" value={{}}>
+            <GatewayIncreaseForm key={askable.id} pending={usage.reset.isPending} error={usage.reset.isError}
+              onCancel={() => { usage.reset.reset(); setAsking(false); }}
+              onSubmit={(reason) => usage.reset.mutate({ bucketId: askable.id, reason }, { onSuccess: () => setAsking(false) })} />
+          </PublicPart>
           {retry ? <div className="mt-1 flex justify-end">{retry}</div> : null}
         </div>
       </ComposerNoticeCard>
@@ -149,10 +175,20 @@ export function GatewayUsageNotice({ state, status, stale, providerName = null, 
       title={`You’ve used ${gatewayPeriodPossessives[bucket.timeframe]} ${formatGatewayMoney(bucket.allowanceMicroUsd)}${forProvider}`}
       reset={staleNote ?? <><GatewayResetTime value={bucket.resetAt} />{switchNote}</>}
       actions={<>
-        {viewer.canBuy ? <Button size="sm" onClick={() => manage(viewer.denBaseUrl, "gatewayLimits")}>Raise budget</Button>
-          : askable && amount ? <Button size="sm" disabled={stale} onClick={() => { usage.reset.reset(); setAsking(true); }}>Ask for {amount} more</Button>
-            : <UsageLimitLocked label="Ask an admin for more" reason="An admin can raise your budget" />}
-        {sessionId ? <Button size="sm" variant="ghost" onClick={() => openAlternativeModelPicker(sessionId)}>Use another model</Button> : null}
+        {viewer.canBuy ? (
+          <PublicPart path="composer.usage.raiseBudget" value={{ label: "Raise budget" }}>
+            {({ label }) => <Button size="sm" onClick={() => manage(viewer.denBaseUrl, "gatewayLimits")}>{label}</Button>}
+          </PublicPart>
+        ) : askable && amount ? (
+          <PublicPart path="composer.usage.ask" value={{ disabled: stale }}>
+            <Button size="sm" disabled={stale} onClick={() => { usage.reset.reset(); setAsking(true); }}>Ask for {amount} more</Button>
+          </PublicPart>
+        ) : <UsageLimitLocked label="Ask an admin for more" reason="An admin can raise your budget" />}
+        {sessionId ? (
+          <PublicPart path="composer.usage.switchModel" value={{ label: "Use another model" }}>
+            {({ label }) => <Button size="sm" variant="ghost" onClick={() => openAlternativeModelPicker(sessionId)}>{label}</Button>}
+          </PublicPart>
+        ) : null}
         {seeUsage}
       </>} />
   );
@@ -177,7 +213,12 @@ export function GatewayUsageApprovalNotice() {
       <ComposerNoticeCard testId="gateway-usage-approved-notice" icon={<CheckCircle2 className="text-green-11" />}
         title={`You got ${formatGatewayMoney(first.extensionMicroUsd)} more ${gatewayPeriodLabels[first.timeframe].toLowerCase()}`}
         detail={<>{formatGatewayMoney(first.allowanceMicroUsd)} for {gatewayPeriodLabels[first.timeframe].toLowerCase()}, <GatewayResetTime value={first.resetAt} midSentence /></>}
-        actions={<Button size="sm" variant="ghost" className="text-muted-foreground" aria-label="Dismiss usage increase approval" onClick={() => dismiss(approved.map((bucket) => gatewayApprovalKey(JSON.stringify([scopeKey, bucket.extensionMicroUsd]), bucket)))}>Dismiss</Button>} />
+        actions={
+          <PublicPart path="composer.usage.approval.dismiss" value={{ label: "Dismiss" }}>
+            {({ label }) => <Button size="sm" variant="ghost" className="text-muted-foreground" aria-label="Dismiss usage increase approval"
+              onClick={() => dismiss(approved.map((bucket) => gatewayApprovalKey(JSON.stringify([scopeKey, bucket.extensionMicroUsd]), bucket)))}>{label}</Button>}
+          </PublicPart>
+        } />
     </div>
   );
 }
@@ -191,28 +232,38 @@ export function GatewayUsageMenuItem() {
   const external = status?.externalBudgets ?? [];
   const labelled = external.length > 0 || groups.some((group) => group.providerName !== null);
   return (
-    <DropdownMenuItem data-testid="gateway-usage-menu-item" className="flex-col items-stretch gap-0.5" onClick={() => navigate(GATEWAY_USAGE_SETTINGS_PATH)}>
-      <span className="flex items-center gap-2">
-        <Gauge className="size-3.5" />
-        <span className="flex-1">Usage</span>
-        <ChevronRight className="size-3.5 text-muted-foreground" />
-      </span>
-      {usage.query.isPending ? <Skeleton className="ms-5.5 h-3 w-20" /> : null}
-      {usage.query.isError ? <span className="ps-5.5 text-xs text-muted-foreground">Limits not verified</span> : null}
-      {status && !usage.query.isError && !groups.length && !external.length ? <span className="ps-5.5 text-xs text-muted-foreground">{status.externalBudgets ? "No limit" : "No OpenWork limit"}</span> : null}
-      {external.map((budget) => <span key={budget.providerId} className="truncate ps-5.5 text-xs text-muted-foreground">{budget.providerName}: {gatewayExternalBudgetLabel(budget)}</span>)}
-      {groups.map((group) => (
-        <span key={group.key} className={`flex flex-col gap-0.5 ${labelled ? "pt-1" : ""}`} data-testid={group.providerName === null ? "gateway-usage-menu-default" : "gateway-usage-menu-provider"}>
-          {labelled ? <span className="truncate ps-5.5 text-xs font-medium text-foreground">{group.providerName ?? (external.length ? "Default OpenWork limit" : "Default")}</span> : null}
-          {group.buckets.map((bucket) => (
-            <span key={bucket.id} className="flex justify-between ps-5.5 text-xs">
-              <span className="text-muted-foreground">{gatewayPeriodLabels[bucket.timeframe]}</span>
-              <span className="tabular-nums text-foreground">{gatewayPercentLeft(bucket)}% left</span>
+    <PublicPart path="sidebar.account.usage" value={{ label: "Usage", Icon: Gauge }}>
+      {({ label, Icon }) => (
+        <DropdownMenuItem data-testid="gateway-usage-menu-item" className="flex-col items-stretch gap-0.5" onClick={() => navigate(GATEWAY_USAGE_SETTINGS_PATH)}>
+          <span className="flex items-center gap-2">
+            <Icon className="size-3.5" />
+            <span className="flex-1">{label}</span>
+            <ChevronRight className="size-3.5 text-muted-foreground" />
+          </span>
+          {usage.query.isPending ? <Skeleton className="ms-5.5 h-3 w-20" /> : null}
+          {usage.query.isError ? <span className="ps-5.5 text-xs text-muted-foreground">Limits not verified</span> : null}
+          {status && !usage.query.isError && !groups.length && !external.length ? <span className="ps-5.5 text-xs text-muted-foreground">{status.externalBudgets ? "No limit" : "No OpenWork limit"}</span> : null}
+          {external.map((budget) => (
+            <PublicPart key={budget.providerId} path="sidebar.account.usage.external" value={{}}>
+              <span className="truncate ps-5.5 text-xs text-muted-foreground">{budget.providerName}: {gatewayExternalBudgetLabel(budget)}</span>
+            </PublicPart>
+          ))}
+          {groups.map((group) => (
+            <span key={group.key} className={`flex flex-col gap-0.5 ${labelled ? "pt-1" : ""}`} data-testid={group.providerName === null ? "gateway-usage-menu-default" : "gateway-usage-menu-provider"}>
+              {labelled ? <span className="truncate ps-5.5 text-xs font-medium text-foreground">{group.providerName ?? (external.length ? "Default OpenWork limit" : "Default")}</span> : null}
+              {group.buckets.map((bucket) => (
+                <PublicPart key={bucket.id} path="sidebar.account.usage.limit" value={{}}>
+                  <span className="flex justify-between ps-5.5 text-xs">
+                    <span className="text-muted-foreground">{gatewayPeriodLabels[bucket.timeframe]}</span>
+                    <span className="tabular-nums text-foreground">{gatewayPercentLeft(bucket)}% left</span>
+                  </span>
+                </PublicPart>
+              ))}
             </span>
           ))}
-        </span>
-      ))}
-    </DropdownMenuItem>
+        </DropdownMenuItem>
+      )}
+    </PublicPart>
   );
 }
 
@@ -228,8 +279,10 @@ function LimitRow({ bucket }: { bucket: GatewayUsageBucket }) {
         <span>{exhausted(bucket) ? <>Used up. <GatewayResetTime value={bucket.resetAt} /></> : <GatewayResetTime value={bucket.resetAt} />}</span>
         <span className="tabular-nums">{formatGatewayMoney(Math.max(0, bucket.allowanceMicroUsd - bucket.usedMicroUsd))} of {formatGatewayMoney(bucket.allowanceMicroUsd)} left</span>
       </div>
-      <Progress value={left} aria-label={`${left}% of ${gatewayPeriodLabels[bucket.timeframe].toLowerCase()} left`}
-        className="gap-0 [&_[data-slot=progress-indicator]]:bg-foreground [&_[data-slot=progress-track]]:h-1" />
+      <PublicPart path="settings.usage.limits.progress" value={{}}>
+        <Progress value={left} aria-label={`${left}% of ${gatewayPeriodLabels[bucket.timeframe].toLowerCase()} left`}
+          className="gap-0 [&_[data-slot=progress-indicator]]:bg-foreground [&_[data-slot=progress-track]]:h-1" />
+      </PublicPart>
     </div>
   );
 }
@@ -245,16 +298,22 @@ function RequestRow({ bucket, providerName, asking, onAsk, onCancel, onSubmit, p
         : bucket.resetRequestStatus === "denied" ? <span className="text-muted-foreground">Request declined</span>
           : <span className="text-muted-foreground">You can ask once it runs out</span>;
   return (
-    <div aria-label={`${gatewayPeriodLabels[bucket.timeframe]}${providerName ? ` ${providerName}` : ""} increase`} className="flex flex-col gap-3 px-3.5 py-2.5">
-      <div className="flex min-h-7 items-center gap-3 text-[13px]">
-        <span className="flex min-w-0 flex-1 items-baseline gap-2">
-          <span className="text-foreground">{gatewayPeriodLabels[bucket.timeframe]}</span>
-          {providerName ? <span className="truncate text-xs text-muted-foreground">{providerName}</span> : null}
-        </span>
-        <span className="text-xs">{state ?? (asking ? null : <Button size="sm" disabled={disabled} onClick={onAsk}>Ask for {amount} more</Button>)}</span>
+    <PublicPart path="settings.usage.request.row" value={{}}>
+      <div aria-label={`${gatewayPeriodLabels[bucket.timeframe]}${providerName ? ` ${providerName}` : ""} increase`} className="flex flex-col gap-3 px-3.5 py-2.5">
+        <div className="flex min-h-7 items-center gap-3 text-[13px]">
+          <span className="flex min-w-0 flex-1 items-baseline gap-2">
+            <span className="text-foreground">{gatewayPeriodLabels[bucket.timeframe]}</span>
+            {providerName ? <span className="truncate text-xs text-muted-foreground">{providerName}</span> : null}
+          </span>
+          <span className="text-xs">{state ?? (asking ? null : (
+            <PublicPart path="settings.usage.request.ask" value={{ disabled }}>
+              <Button size="sm" disabled={disabled} onClick={onAsk}>Ask for {amount} more</Button>
+            </PublicPart>
+          ))}</span>
+        </div>
+        {asking && !state ? <GatewayIncreaseForm pending={pending} error={error} onCancel={onCancel} onSubmit={onSubmit} /> : null}
       </div>
-      {asking && !state ? <GatewayIncreaseForm pending={pending} error={error} onCancel={onCancel} onSubmit={onSubmit} /> : null}
-    </div>
+    </PublicPart>
   );
 }
 
@@ -269,92 +328,141 @@ function TechnicalDetails({ status }: { status: GatewayUsageStatus }) {
   rows.push(["Chats still running", "Added when they finish"]);
   if (coverage.lastSettlementAt) rows.push(["Last updated", new Date(coverage.lastSettlementAt).toLocaleString()]);
   return (
-    <details className="group text-xs" data-testid="gateway-usage-technical-details">
-      <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 text-muted-foreground [&::-webkit-details-marker]:hidden">
-        <ChevronRight className="size-3.5 transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none" />Technical details
-      </summary>
-      <dl className="flex max-w-sm flex-col gap-2 ps-5 pt-3">
-        {rows.map(([label, value]) => (
-          <div key={label} className="flex justify-between gap-4">
-            <dt className="text-muted-foreground">{label}</dt>
-            <dd className="text-foreground">{value}</dd>
-          </div>
-        ))}
-      </dl>
-    </details>
+    <PublicPart path="settings.usage.details" value={{ label: "Technical details", Icon: ChevronRight }}>
+      {({ label, Icon }) => (
+        <details className="group text-xs" data-testid="gateway-usage-technical-details">
+          <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 text-muted-foreground [&::-webkit-details-marker]:hidden">
+            <Icon className="size-3.5 transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none" />{label}
+          </summary>
+          <dl className="flex max-w-sm flex-col gap-2 ps-5 pt-3">
+            {rows.map(([term, value]) => (
+              <div key={term} className="flex justify-between gap-4">
+                <dt className="text-muted-foreground">{term}</dt>
+                <dd className="text-foreground">{value}</dd>
+              </div>
+            ))}
+          </dl>
+        </details>
+      )}
+    </PublicPart>
+  );
+}
+
+function UsageRequests({ rows, reset, stale }: {
+  rows: { bucket: GatewayUsageBucket; providerName?: string }[];
+  reset: ReturnType<typeof useGatewayUsage>["reset"];
+  stale: boolean;
+}) {
+  const [askingId, setAskingId] = useState<string | null>(null);
+  return (
+    <PublicPart path="settings.usage.request" value={{ label: "More usage" }}>
+      {({ label }) => (
+        <UsageSettingsSection title={label} detail="Each approval adds 25% of your base allowance">
+          {rows.map(({ bucket, providerName }) => (
+            <RequestRow key={bucket.id} bucket={bucket} providerName={providerName} asking={askingId === bucket.id}
+              pending={reset.isPending} error={reset.isError} disabled={stale || reset.isPending}
+              onAsk={() => { reset.reset(); setAskingId(bucket.id); }}
+              onCancel={() => { reset.reset(); setAskingId(null); }}
+              onSubmit={(reason) => reset.mutate({ bucketId: bucket.id, reason }, { onSuccess: () => setAskingId(null) })} />
+          ))}
+        </UsageSettingsSection>
+      )}
+    </PublicPart>
   );
 }
 
 export function GatewayUsageSettingsView({ onOpenAccount }: { onOpenAccount: () => void }) {
   const usage = useGatewayUsage(true, true);
   const platform = usePlatform();
-  const memberUsage = useGatewayMemberUsage();
-  const [askingId, setAskingId] = useState<string | null>(null);
   const status = usage.data;
   const external = status?.externalBudgets ?? [];
   const groups = status ? gatewayUsageLimitGroups(status) : [];
   const labelled = external.length > 0 || groups.some((group) => group.providerName !== null);
   const requestable = groups.flatMap((group) => group.buckets.map((bucket) => ({ bucket, providerName: labelled ? group.providerName ?? (external.length ? "Default OpenWork limit" : "Default") : undefined })))
     .filter(({ bucket }) => bucket.allowRequestReset);
+  const retry = (
+    <PublicPart path="settings.usage.retry" value={{ label: "Try again", disabled: usage.query.isFetching }}>
+      {({ label }) => <Button size={status ? "xs" : "sm"} variant={status ? "ghost" : "outline"} disabled={usage.query.isFetching}
+        onClick={() => void usage.query.refetch()}>{label}</Button>}
+    </PublicPart>
+  );
   const content = !usage.authorized ? (
     <div className="flex flex-col items-start gap-3">
       <p className="text-[13px] text-muted-foreground">Sign in to OpenWork Cloud to see your usage limits.</p>
-      <Button size="sm" variant="outline" onClick={onOpenAccount}>Open Account</Button>
+      <PublicPart path="settings.usage.account" value={{ label: "Open Account" }}>
+        {({ label }) => <Button size="sm" variant="outline" onClick={onOpenAccount}>{label}</Button>}
+      </PublicPart>
     </div>
   ) : usage.query.isPending ? (
-    <div role="status" aria-label="Loading usage limits" className="flex flex-col gap-3">
-      <Skeleton className="h-4 w-32" />
-      <Skeleton className="h-28 w-full rounded-xl" />
-    </div>
+    <PublicPart path="settings.usage.loading" value={{}}>
+      <div role="status" aria-label="Loading usage limits" className="flex flex-col gap-3">
+        <Skeleton className="h-4 w-32" />
+        <Skeleton className="h-28 w-full rounded-xl" />
+      </div>
+    </PublicPart>
   ) : !status ? (
     <div className="flex flex-col items-start gap-3" role="alert">
       <p className="text-[13px] text-muted-foreground">Couldn’t load your usage. This doesn’t mean you have no limit.</p>
-      <Button size="sm" variant="outline" disabled={usage.query.isFetching} onClick={() => void usage.query.refetch()}>Try again</Button>
+      {retry}
     </div>
   ) : (
     <>
       {usage.query.isError ? (
         <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
           Couldn’t refresh, showing the last known limits.
-          <Button size="xs" variant="ghost" disabled={usage.query.isFetching} onClick={() => void usage.query.refetch()}>Try again</Button>
+          {retry}
         </p>
       ) : null}
-      {external.length ? <UsageSettingsSection title="Excluded from OpenWork limits" testId="gateway-provider-managed-budgets">
-        {external.map((budget) => <div key={budget.providerId} className="flex min-h-10 flex-wrap items-center justify-between gap-2 border-b border-border px-3.5 py-2 text-[13px] last:border-b-0">
-          {budget.portalUrl ? <Button size="xs" variant="link" className="px-0" onClick={() => budget.portalUrl && platform.openLink(budget.portalUrl)}>{budget.providerName}</Button> : <span>{budget.providerName}</span>}
-          <span className="text-muted-foreground">{gatewayExternalBudgetLabel(budget)}</span>
-        </div>)}
-      </UsageSettingsSection> : null}
-      {!groups.length && !external.length && !usage.query.isError ? (
-        <UsageSettingsSection title="Your limits">
-          <div className="px-3.5 py-3 text-[13px] text-foreground">{status.externalBudgets ? "No limit" : "No OpenWork limit"}</div>
-        </UsageSettingsSection>
-      ) : groups.map((group) => (
-        <UsageSettingsSection key={group.key}
-          testId={group.providerName === null ? "gateway-usage-default-limit" : "gateway-usage-provider-limit"}
-          title={!labelled ? "Your limits" : group.providerName ?? (external.length ? "Default OpenWork limit" : "Default")}
-          detail={external.length ? undefined : !labelled ? "Set by your organization" : group.providerName === null ? "For providers without their own limit" : `Only ${group.providerName} models count here`}>
-          {group.buckets.map((bucket) => <LimitRow key={bucket.id} bucket={bucket} />)}
-        </UsageSettingsSection>
-      ))}
-      {requestable.length ? (
-        <UsageSettingsSection title="More usage" detail="Each approval adds 25% of your base allowance">
-          {requestable.map(({ bucket, providerName }) => (
-            <RequestRow key={bucket.id} bucket={bucket} providerName={providerName} asking={askingId === bucket.id}
-              pending={usage.reset.isPending} error={usage.reset.isError} disabled={usage.query.isError || usage.reset.isPending}
-              onAsk={() => { usage.reset.reset(); setAskingId(bucket.id); }}
-              onCancel={() => { usage.reset.reset(); setAskingId(null); }}
-              onSubmit={(reason) => usage.reset.mutate({ bucketId: bucket.id, reason }, { onSuccess: () => setAskingId(null) })} />
-          ))}
-        </UsageSettingsSection>
+      {external.length ? (
+        <PublicPart path="settings.usage.external" value={{ label: "Excluded from OpenWork limits" }}>
+          {({ label }) => (
+            <UsageSettingsSection title={label} testId="gateway-provider-managed-budgets">
+              {external.map((budget) => (
+                <PublicPart key={budget.providerId} path="settings.usage.external.provider" value={{}}>
+                  <div className="flex min-h-10 flex-wrap items-center justify-between gap-2 border-b border-border px-3.5 py-2 text-[13px] last:border-b-0">
+                    {budget.portalUrl ? <Button size="xs" variant="link" className="px-0" onClick={() => budget.portalUrl && platform.openLink(budget.portalUrl)}>{budget.providerName}</Button> : <span>{budget.providerName}</span>}
+                    <span className="text-muted-foreground">{gatewayExternalBudgetLabel(budget)}</span>
+                  </div>
+                </PublicPart>
+              ))}
+            </UsageSettingsSection>
+          )}
+        </PublicPart>
       ) : null}
+      {!groups.length && !external.length && !usage.query.isError ? (
+        <PublicPart path="settings.usage.limits" value={{ label: "Your limits" }}>
+          {({ label }) => <UsageSettingsSection title={label}>
+            <div className="px-3.5 py-3 text-[13px] text-foreground">{status.externalBudgets ? "No limit" : "No OpenWork limit"}</div>
+          </UsageSettingsSection>}
+        </PublicPart>
+      ) : groups.map((group) => {
+        const rows = group.buckets.map((bucket) => (
+          <PublicPart key={bucket.id} path="settings.usage.limits.row" value={{}}>
+            <LimitRow bucket={bucket} />
+          </PublicPart>
+        ));
+        return labelled ? (
+          <PublicPart key={group.key} path="settings.usage.limits.provider" value={{}}>
+            <UsageSettingsSection testId={group.providerName === null ? "gateway-usage-default-limit" : "gateway-usage-provider-limit"}
+              title={group.providerName ?? (external.length ? "Default OpenWork limit" : "Default")}
+              detail={external.length ? undefined : group.providerName === null ? "For providers without their own limit" : `Only ${group.providerName} models count here`}>
+              {rows}
+            </UsageSettingsSection>
+          </PublicPart>
+        ) : (
+          <PublicPart key={group.key} path="settings.usage.limits" value={{ label: "Your limits" }}>
+            {({ label }) => <UsageSettingsSection testId="gateway-usage-default-limit" title={label} detail="Set by your organization">{rows}</UsageSettingsSection>}
+          </PublicPart>
+        );
+      })}
+      {requestable.length ? <UsageRequests rows={requestable} reset={usage.reset} stale={usage.query.isError} /> : null}
       <TechnicalDetails status={status} />
     </>
   );
   return (
-    <div data-testid="gateway-usage-settings" className="flex w-full max-w-3xl flex-col gap-8">
+    <div key={usage.scopeKey} data-testid="gateway-usage-settings" className="flex w-full max-w-3xl flex-col gap-8">
       {content}
-      {usage.authorized ? <GatewayMemberUsageSections memberUsage={memberUsage} /> : null}
+      {usage.authorized ? <GatewayMemberUsageSections /> : null}
     </div>
   );
 }

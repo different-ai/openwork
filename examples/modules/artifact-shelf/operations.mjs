@@ -61,7 +61,11 @@ export const reader = {
   id: "reader",
   operations: [
     define("reader.open@1", "Read one note addressed to this account", item,
-      (ctx, { key }) => ctx.invoke("access", { key }), { effect: "provider", cache: false }),
+      async (ctx, { key }) => {
+        const view = await ctx.invoke("access", { key })
+        check(Number.isSafeInteger(view.until) && ctx.check() < view.until, "not_shared", missing, 404)
+        return view
+      }, { effect: "provider", cache: false }),
   ],
 }
 
@@ -71,7 +75,7 @@ export function bindRecipient(portal, org, service, identify) {
     check(account?.verified === true && address.safeParse(account.email).success, "unverified", missing, 404)
     let result
     try {
-      result = await service.call("shelf.read-shared@1", { key, email: account.email })
+      result = await service.call("shelf.read-shared@1", { key, email: account.email }, { signal: identity.signal })
     } catch (error) {
       check(error.status !== 404, "not_shared", missing, 404)
       check(false, "unreachable", "The shelf is offline. Try again later.", 503)
@@ -79,5 +83,5 @@ export function bindRecipient(portal, org, service, identify) {
     const current = await identify(identity)
     check(current?.verified === true && current.email === account.email, "unverified", missing, 404)
     return result
-  })
+  }, { readOnly: () => true })
 }

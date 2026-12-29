@@ -184,9 +184,12 @@ jobs:
         with:
           path: ~/.cache/pnpm/lockfile-verified.jsonl
           key: ${{ runner.os }}-pnpm-lockfile-verified-${{ hashFiles('pnpm-lock.yaml', 'evals/pnpm-lock.yaml', 'pnpm-workspace.yaml', 'evals/pnpm-workspace.yaml') }}
-      # The root's dependencies bring the TypeScript parser the import check reads source with.
+      # Compile examples with the app's React types and the same ejection catalog as the CLI.
       - name: Install dependencies for source checks and the CLI archive
-        run: pnpm install --frozen-lockfile --prefer-offline --filter "@openwork/features" --filter "@different-ai/openwork-workspace" --filter "@openwork/cli..."
+        run: >-
+          pnpm install --frozen-lockfile --prefer-offline
+          --filter "@openwork/features" --filter "@different-ai/openwork-workspace" --filter "@openwork/cli..."
+          --filter "@openwork/module-host" --filter "@openwork/app" --filter "@openwork/ui"
       - name: Test the openwork command
         run: node --test packages/cli/test/*.test.ts
       # Den API and the Gateway load workspace packages from TypeScript source
@@ -203,13 +206,16 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          node --test scripts/check-app-structure.test.mjs scripts/check-code-habits.test.mjs scripts/check-prose-habits.test.mjs
+          node --test scripts/check-app-structure.test.mjs scripts/check-ui-composition.test.mjs scripts/check-ui-fields.test.mjs scripts/check-code-habits.test.mjs scripts/check-prose-habits.test.mjs
           node scripts/check-app-structure.mjs
+          node scripts/check-ui-examples.mjs
           if [ -n "${BASE_SHA:-}" ]; then
             git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            node scripts/check-ui-composition.mjs --base "$BASE_SHA"
             node scripts/check-code-habits.mjs --base "$BASE_SHA"
             node scripts/check-prose-habits.mjs --base "$BASE_SHA"
           else
+            node scripts/check-ui-composition.mjs
             node scripts/check-code-habits.mjs
             node scripts/check-prose-habits.mjs
           fi

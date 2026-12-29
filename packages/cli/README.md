@@ -768,6 +768,24 @@ openwork modules remove my-module
 
 Publishing, reading full source and removing a module require an owner or administrator with Manage Agent Permissions. Hosted actions run with the calling member's own access. See the [module guide](../../docs/features/openwork-modules/README.md) for the preview environment, permissions and hosting options.
 
+### Inspect a window and propose a UI change
+
+Use the local app's loopback `OPENWORK_SERVER_URL` and `OPENWORK_SERVER_TOKEN` with Modules enabled. With one window, run `openwork inspect ui --json`. For multiple windows, run `openwork inspect surfaces --json` and copy one row's `surfaceId` and `epoch` into `SURFACE` and `EPOCH`. Keep the pair together, even when two windows share a workspace.
+
+```sh
+openwork inspect ui --surface "$SURFACE" --epoch "$EPOCH" --json
+openwork inspect ui --surface "$SURFACE" --epoch "$EPOCH" --path settings.providers.row.usage --json
+```
+
+For a reviewed UI release, copy the selected window's `revision` into `REVISION` and choose a target from its `choices`. This example restores only the microphone icon when that target has an override.
+
+```sh
+openwork preview ui --surface "$SURFACE" --epoch "$EPOCH" --revision "$REVISION" \
+  --edit '{"target":"composer.button.voice.icon","owner":"openwork"}' --json
+```
+
+Pass one [edit](../../docs/features/openwork-modules/SOURCE.md) per preview. Use `owner: null` for automatic selection, a feature or item ID with `enabled` to toggle it, or `{"restore":true}` to propose restoring the native UI. `--dry-run` prints the request offline. Only a person can apply or cancel in the app. If the window or revision changed, check for pending review and inspect again. The CLI never retries a preview. `openwork dev ./my-module --preview` also accepts the selector pair for client manifest previews.
+
 ## Development
 
 Node runs the TypeScript sources directly, so there is no build step.

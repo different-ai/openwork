@@ -56,8 +56,10 @@ export async function listen(host, { port = 0, assets = new Map(), onError = () 
         return
       }
       check(req.method === "POST" && req.url === "/v1/call", "not_found", "Unknown endpoint.", 404)
+      const requestLife = new AbortController()
+      res.once("close", () => { if (!res.writableEnded) requestLife.abort() })
       const { action, input, request } = parse(invocation, await readJson(req))
-      res.end(JSON.stringify(await host.invoke(secret, action, input, request, true)))
+      res.end(JSON.stringify(await host.invoke(secret, action, input, request, true, { signal: requestLife.signal })))
     } catch (reason) {
       const error = reason instanceof Fault ? reason : new Fault(500, "operation_failed", "The operation could not finish.")
       if (error !== reason) onError(reason)

@@ -5,6 +5,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { toast } from "@/components/ui/sonner";
 import { glyph, SourceBoundary, useSourceProblem, useSourceUI, type SourceUI } from "@/react-app/kernel/modules/composition";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { workspaceSessionRoute } from "./workspace-routes";
 
 export function CompositionSidebar() {
@@ -20,19 +21,26 @@ function ReviewedItems({ ui }: { ui: SourceUI }) {
   const { isMobile, setOpenMobile } = useSidebar();
   return <>
     <SidebarMenuItem className="my-1 flex min-w-0 items-center gap-1">
-      <DropdownMenu>
-        <DropdownMenuTrigger disabled={ui.locked} render={<Button variant="outline" size="sm" aria-label="Switch OpenWork app"
-          className="min-w-0 flex-1 justify-between rounded-lg bg-sidebar text-[13px] text-sidebar-foreground" />}>
-          <span className="truncate">{ui.app.name}</span><ChevronDown className="size-3.5" />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="min-w-56 rounded-2xl">
-          {ui.apps.map(app => <DropdownMenuItem key={app.id} aria-label={app.name} onClick={() => ui.select(app.id)}>
-            <Check className={app.id === ui.app.id ? "size-4" : "size-4 invisible"} />
-            <span className="min-w-0 flex-1 truncate">{app.name}</span>
-            <span className="text-xs text-muted-foreground">{app.version}</span>
-          </DropdownMenuItem>)}
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <PublicPart path="sidebar.switcher" value={{ version: ui.app.version, locked: ui.locked }}>
+        <DropdownMenu>
+          <DropdownMenuTrigger disabled={ui.locked} render={<Button variant="outline" size="sm" aria-label="Switch OpenWork app"
+            className="min-w-0 flex-1 justify-between rounded-lg bg-sidebar text-[13px] text-sidebar-foreground" />}>
+            <PublicPart path="sidebar.switcher.name" value={{ label: ui.app.name }}>
+              {({ label }) => <span className="truncate">{label}</span>}
+            </PublicPart>
+            <ChevronDown className="size-3.5" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="min-w-56 rounded-2xl">
+            {ui.apps.map(app => <DropdownMenuItem key={app.id} aria-label={app.name} onClick={() => ui.select(app.id)}>
+              <Check className={app.id === ui.app.id ? "size-4" : "size-4 invisible"} />
+              <span className="min-w-0 flex-1 truncate">{app.name}</span>
+              <PublicPart path="sidebar.switcher.version" value={{ label: app.version, current: app.id === ui.app.id }}>
+                {({ label }) => <span className="text-xs text-muted-foreground">{label}</span>}
+              </PublicPart>
+            </DropdownMenuItem>)}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </PublicPart>
       <Button size="icon" variant="ghost" disabled={ui.locked || !ui.review} aria-busy={!ui.review}
         aria-label={ui.review ? "Customize app" : "Checking app services"} title={ui.review ? "Customize app" : "Checking app services"} onClick={ui.review}>
         <SlidersHorizontal className="size-4" />
@@ -43,7 +51,7 @@ function ReviewedItems({ ui }: { ui: SourceUI }) {
     {ui.resolved.sidebar.filter(row => row.node.visible).map(({ node, item, source }) => {
       const Render = item.render;
       const Icon = glyph(item.icon, PanelTop);
-      const path = node.props.link;
+      const path = item.link?.startsWith("/") || item.link?.startsWith("https://") ? item.link : node.props.link;
       const props = ui.props(source, node.id);
       const open = () => {
         if (!ui.current()) return;

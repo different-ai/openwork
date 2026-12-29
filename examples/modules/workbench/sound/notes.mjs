@@ -36,12 +36,12 @@ export function bindSpeech(host, org, config) {
 
 export function localSpeech(config) {
   const { port, token } = z.strictObject({ port: z.int().min(1024).max(65535), token: z.string().regex(/^[\w-]{32,256}$/) }).parse(config)
-  return async ({ clip }) => {
+  return async ({ clip }, { signal } = {}) => {
     const bytes = Buffer.from(clip, "base64")
     try {
       check(bytes.length > 40 && bytes.readUInt32BE(0) === 0x1a45dfa3, "invalid_clip")
       const reply = await fetch("http://127.0.0.1:" + port + "/v1/transcribe", {
-        method: "POST", redirect: "error", signal: AbortSignal.timeout(22_000),
+        method: "POST", redirect: "error", signal: AbortSignal.any([AbortSignal.timeout(22_000), ...(signal ? [signal] : [])]),
         headers: { "Content-Type": "audio/webm", Authorization: "Bearer " + token }, body: bytes,
       })
       check(reply.ok, "speech_failed", "Transcription failed. Your local recording is still available.", 502)

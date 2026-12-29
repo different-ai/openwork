@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { GatewayProviderQuota } from "./gateway-provider-quota";
 import { useChatEngineClient } from "@/react-app/domains/models/use-chat-engine-client";
 import { cloudMcpModelContext } from "@/react-app/domains/connections/cloud-mcp-model-context";
 import { orgDefaultModelForEngine } from "@/react-app/domains/models/org-default-model";
@@ -155,6 +156,7 @@ import { useDeviceProviderShareFlow } from "@/react-app/domains/settings/provide
 import { useControlAction, type OpenworkControlAction } from "./control/control-provider";
 import { useBootState } from "./boot-state";
 import { SettingsShell } from "@/react-app/domains/settings/shell/settings-shell";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { createExtensionsStore, useExtensionsStoreSnapshot } from "@/react-app/domains/settings/state/extensions-store";
 import { usePlatform } from "@/react-app/kernel/platform";
 import { useLocal } from "@/react-app/kernel/local-provider";
@@ -986,6 +988,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     onConnectGatewayProvider: (provider: GatewayConnectProvider) => { void handleConnectGatewayProvider(provider); },
     onCancelGatewayConnect: cancelGatewayConnect,
     liveGatewayProviders,
+    renderProviderQuota: (connectionId: string) => <GatewayProviderQuota connectionId={connectionId} providerScope={providerAuthSnapshot.gatewayUsageProviderScope ?? null} />,
     liveGatewaySyncedAt: providerAuthSnapshot.liveGatewaySyncedAt,
     runCloudProviderSync: syncGatewayProvidersManually,
   };
@@ -2942,7 +2945,10 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
             })),
           } : undefined}
         >
-          {settingsView}
+          <PublicPart path="settings.page.body" active={!settingsTabBlocked && route.tab !== "recovery"}
+            value={{ tab: route.tab, embedded: Boolean(props.embedded) }}>
+            {settingsView}
+          </PublicPart>
         </SettingsShell>
       )}
 
