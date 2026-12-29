@@ -1,5 +1,6 @@
 import type { ProviderListResponse } from "@opencode-ai/sdk/v2/client";
 import { isDesktopProviderBlocked, type DesktopAppRestrictionChecker } from "@/app/cloud/desktop-app-restrictions";
+import { isGroqClassifier } from "@/app/lib/model-behavior";
 import type { ModelRef } from "@/app/types";
 import { isCloudManagedProviderKey } from "@/react-app/domains/connections/provider-auth/cloud-provider-config";
 import { isAutoModel } from "@/react-app/domains/models/model-catalog";
@@ -26,7 +27,8 @@ export async function assertEngineHasModel(input: {
 }): Promise<void> {
   const { model } = input;
   if (!model?.providerID || !model.modelID || isAutoModel(model) || isCloudManagedProviderKey(model.providerID)) return;
-  if (isDesktopProviderBlocked({ providerId: model.providerID, checkRestriction: input.checkRestriction })) {
+  if (isGroqClassifier(model.providerID, model.modelID)
+    || isDesktopProviderBlocked({ providerId: model.providerID, checkRestriction: input.checkRestriction })) {
     throw modelNotFoundError(model);
   }
 

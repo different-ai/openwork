@@ -3,7 +3,7 @@ import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-quer
 import { z } from "zod";
 
 import type { Client, ModelRef, ProviderListItem } from "../../app/types";
-import { reservedEffort } from "../../app/lib/model-behavior";
+import { isGroqClassifier, reservedEffort } from "../../app/lib/model-behavior";
 import { unwrap } from "../../app/lib/opencode";
 import { dispatchNewProviders, subscribeProviderCatalogChanges, type ProviderCatalogScope } from "../../app/lib/provider-events";
 import { liveProviderSyncStatusQueryKey, usesLiveProviderSync, type LiveProviderSyncStatus } from "../domains/connections/provider-auth/live-provider-sync";
@@ -222,6 +222,7 @@ export function isModelAvailableInConnectedProviders(
   model: ModelRef | null | undefined,
 ) {
   if (!model?.providerID || !model.modelID) return true;
+  if (isGroqClassifier(model.providerID, model.modelID)) return false;
   return getConnectedProviderItems(value).some(
     (provider) => provider.id === model.providerID && Boolean(provider.models?.[model.modelID]),
   );
