@@ -10,6 +10,7 @@ import { resolveSandboxMounts, sandboxMountFingerprint, sandboxMountFingerprintF
 import { createSandboxToolsBridge } from "../src/sandbox-tools-bridge.js";
 import { serve } from "../src/serve-node.js";
 import type { ServerConfig } from "../src/types.js";
+import { createWindowsSandboxSetup } from "../src/windows-sandbox-setup.js";
 import { closeWorkspaceKvStoreForTests } from "../src/workspace-kv-store.js";
 
 test("Windows grants keep drive identities and never widen a read-only workspace", () => {
@@ -51,6 +52,11 @@ test("Windows canonical checks agree at preparation and grant change, and reject
     assert.throws(() => sandboxMountFingerprintForWrite(alias, {}, false, [state]), /protected runtime/);
     await assert.rejects(resolveSandboxMounts(plan, [state], { [`${project.toUpperCase()}/private/*`]: "deny" }), /restricted/);
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("Windows answers the sandbox readiness check without administrator rights", { skip: process.platform !== "win32" }, async () => {
+  const { state } = await createWindowsSandboxSetup({ libraryPresent: async () => false }).readiness();
+  assert.ok(["turn_on", "restart", "firmware"].includes(state), state);
 });
 
 test("Windows Force blocks host execution when the rollout is off or the guest fails to start", {

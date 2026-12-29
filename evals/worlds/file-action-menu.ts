@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { callFunctionOnSurface, connect, type Surface } from "@openwork/cdp";
 import type { Seed } from "@openwork/env";
 import { configureProvider } from "./chat.ts";
-import { enableOrganizationCapabilities } from "./organization-capabilities.ts";
 import { denForAppWeb, signedInAppWeb } from "./signed-in-app-web.ts";
 
 export const fileName = "00-project-brief.txt";
@@ -88,7 +87,6 @@ export async function fileActionMenuWorld(seed: Seed) {
   const den = await seed.den({ mocks: modelMocks(seed) });
   const model = den.mocks.model;
   if (!model) throw new Error("The file-action proof needs a fixture model.");
-  await enableOrganizationCapabilities(seed, den.admin, { unifiedFileActions: true });
   const app = await seed.desktop({ name: "file-action-menu", den, as: "admin", model: `${providerId}/${modelId}`, workspacePath,
     env: { XDG_DATA_HOME: dataHome, XDG_CONFIG_HOME: configHome, PATH: `${commands}:${process.env.PATH ?? "/usr/bin:/bin"}` },
   });
@@ -136,7 +134,6 @@ export async function remoteFileActionMenuWorld(seed: Seed) {
   const { den, webPort } = await denForAppWeb(seed, { mocks: modelMocks(seed) });
   const model = den.mocks.model;
   if (!model) throw new Error("The remote file-action proof needs a fixture model.");
-  await enableOrganizationCapabilities(seed, den.admin, { unifiedFileActions: true });
   const { app, workspace } = await signedInAppWeb(seed, { name: "remote-file-action-menu", workspacePath, den, webPort });
   await configureBriefModel(seed, app, workspace.workspaceId, model.url);
   const session = await seed.session(app, { title: "Download the hosted project brief" });

@@ -24,6 +24,7 @@ import { isGatewayCustomProviderId } from "@openwork/types/den/gateway-custom-pr
 import { getModelsDevProvider, type ModelsDevProvider } from "./models-dev.js"
 import { readProviderEnvNames } from "./provider-credentials.js"
 import { gatewayGroupAssignmentsComplete } from "./gateway-model-assignments.js"
+import { claimAwsRole } from "./gateway-aws-roles.js"
 
 export type GatewayTx = Parameters<Parameters<typeof db.transaction>[0]>[0]
 export type GatewayProvider = typeof GatewayProviderTable.$inferSelect
@@ -469,6 +470,8 @@ export async function writeGatewaySet(
     && !await organizationFeatureEnabled(provider.organization_id, "gatewayCloudFederation", { database: tx, lock: "share" })) {
     throw new GatewayWriteError(403, "federation_disabled", "Federated inference credentials are disabled.")
   }
+  const awsRole = credential?.kind === "aws_assume_role" ? await claimAwsRole(tx, provider.organization_id, credential.secret) : null
+  if (awsRole && "refusal" in awsRole) throw new GatewayWriteError(awsRole.refusal.status, awsRole.refusal.code, awsRole.refusal.message)
   const awaitingKey = options.awaitOrganizationKey === true && !existing && mode === "org"
   if (mode === "org" && !credential && !awaitingKey && (!existing || modeChanged || enabled && orgCredential?.status !== "active")) {
     throw new GatewayWriteError(400, "credential_required", "Provide a non-empty organization credential to create this set, switch to organization mode, or re-enable it without an active credential.")
@@ -481,7 +484,7 @@ export async function writeGatewaySet(
   if (existing) await tx.update(GatewayCredentialSetTable).set(values).where(eq(GatewayCredentialSetTable.id, id))
   else await tx.insert(GatewayCredentialSetTable).values({ id, gateway_provider_id: provider.id, created_by_org_membership_id: creatorId, ...values })
   if (credential) {
-    const value = { kind: credential.kind, secret: credential.secret, status: "active" as const, expires_at: null, refreshing_until: null, last_error: null, updated_at: new Date() }
+    const value = { kind: credential.kind, secret: credential.secret, aws_role_key: awsRole?.key ?? null, status: "active" as const, expires_at: null, refreshing_until: null, last_error: null, updated_at: new Date() }
     if (orgCredential) await tx.update(GatewayProviderCredentialTable).set(value).where(eq(GatewayProviderCredentialTable.id, orgCredential.id))
     else await tx.insert(GatewayProviderCredentialTable).values({ id: createDenTypeId("inferenceProviderCredential"), gateway_provider_id: provider.id, credential_set_id: id, organization_id: provider.organization_id, subject: "org", org_membership_id: null, ...value })
   }

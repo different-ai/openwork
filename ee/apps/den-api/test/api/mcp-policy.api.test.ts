@@ -232,6 +232,7 @@ test("credential, browser-only, destructive provider and legacy grant routes sta
   const resetPath = `${provider}/truefoundry/members/{memberId}/reset-tokens`
   const excluded = [
     ["get", `${provider}/connect`],
+    ["post", `${providers}/aws-external-id`],
     ["post", `${providers}/test-connection`],
     ["get", `${providers}/member-connections`],
     ["post", `${provider}/credential-sets`],

@@ -1242,6 +1242,9 @@ importers:
 
   ee/apps/landing:
     dependencies:
+      '@openwork/cli':
+        specifier: workspace:*
+        version: link:../../../packages/cli
       '@openwork/ui':
         specifier: workspace:*
         version: link:../../../packages/ui
@@ -1275,6 +1278,9 @@ importers:
       react-dom:
         specifier: catalog:react18
         version: 18.2.0(react@18.2.0)
+      yaml:
+        specifier: 2.9.0
+        version: 2.9.0
     devDependencies:
       '@types/node':
         specifier: 20.12.12
@@ -1864,6 +1870,10 @@ importers:
       typescript:
         specifier: ^5.9.0
         version: 5.9.3
+    optionalDependencies:
+      node-pty:
+        specifier: npm:@lydell/node-pty@1.2.0-beta.12
+        version: '@lydell/node-pty@1.2.0-beta.12'
 
   packages/codemode:
     dependencies:

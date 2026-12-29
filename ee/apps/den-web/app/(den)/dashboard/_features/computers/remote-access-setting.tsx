@@ -50,8 +50,8 @@ export function describeRemoteTasks(access: RemoteSessionAccessMode, optIn: bool
 }
 
 const SAVED_LINES: Record<RemoteSessionAccessMode, string> = {
-  off: "Saved. Other devices can no longer reach any computer in this organization.",
-  created: "Saved. Other devices can start tasks on a computer, and nothing more.",
+  off: "Saved. Other devices can no longer start tasks or open sessions.",
+  created: "Saved. Other devices can start new tasks and follow the ones they started.",
   all: "Saved. Members can now let other devices open sessions on their own computers.",
 };
 

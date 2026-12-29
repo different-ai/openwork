@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { projectForChat, projectKey, newChatWorkspace, projectGroup, projectHistory, projectLabel, projectLayout, recentChatOptions } from "../src/react-app/domains/session/sidebar/chat-projects";
+import { projectArchive, projectForChat, projectKey, newChatWorkspace, projectGroup, projectHistory, projectLabel, projectLayout, recentChatOptions } from "../src/react-app/domains/session/sidebar/chat-projects";
 import { mergeRouteWorkspaces } from "../src/react-app/shell/route-workspaces";
 import { draftWorkspaceChangeBlocked, newSessionDraftOwnerKey } from "../src/react-app/domains/session/chat/new-session-destination";
 
@@ -88,4 +88,17 @@ test("a newer side chat stays under its parent in project history, without dupli
   const rows = projectHistory(sessions, parents, state, "research");
   expect(rows.map(({ chat, children }) => [chat.id, ...children.map(item => item.id)])).toEqual([["other"], ["parent", "followup"]]);
   expect(projectHistory(sessions.slice(1), parents).map(({ chat }) => chat.id)).toEqual(["unrelated", "followup", "other"]);
+});
+
+test("a project's archive lists its own chats newest first, with side chats following their parent's project", () => {
+  const state = { assignments: { old: "research", parent: "research", elsewhere: "other" }, groups: [{ id: "research", label: "Research" }, { id: "other", label: "Other" }] };
+  const side = { kind: "side" as const, owned: true, parentID: "parent" };
+  const sessions = [
+    { id: "parent", title: "Open", time: { created: 1 } }, { id: "old", title: "Old", time: { created: 1, archived: 5 } },
+    { id: "side", title: "Side", time: { created: 1, archived: 9 }, openworkSessionLink: side },
+    { id: "elsewhere", title: "Elsewhere", time: { created: 1, archived: 7 } }, { id: "loose", title: "Loose", time: { created: 1, archived: 6 } },
+    { id: "agent", title: "Agent step", parentID: "old", time: { created: 1, archived: 8 } },
+  ];
+  expect(projectArchive(sessions, state, "research").map(chat => chat.id)).toEqual(["side", "old"]);
+  expect(projectArchive(sessions, state).map(chat => chat.id)).toEqual(["side", "elsewhere", "loose", "old"]);
 });

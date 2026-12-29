@@ -2813,6 +2813,7 @@ type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Respo
 type DenRequestOptions = {
   method?: string;
   cache?: RequestCache;
+  credentials?: RequestCredentials;
   redirect?: "error";
   cancellable?: boolean;
   token?: string | null;
@@ -2926,7 +2927,7 @@ async function requestJsonRaw<T>(
         method: options.method ?? "GET",
         headers,
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
-        credentials: "include",
+        credentials: options.credentials ?? "include",
         ...(options.redirect ? { redirect: options.redirect } : {}),
         ...(options.cancellable ? { cancellable: true } : {}),
         ...(options.cache ? { cache: options.cache } : {}),
@@ -2964,6 +2965,66 @@ async function requestJson<T>(
     throw error;
   }
   return raw.json as T;
+}
+
+function isComputerTerminalApiUrl(value: string): boolean {
+  if (!URL.canParse(value)) return false;
+  const url = new URL(value);
+  if (url.username || url.password || /[?#]/.test(value)) return false;
+  const loopback = url.hostname === "localhost" || url.hostname === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(url.hostname);
+  return url.protocol === "https:" || (url.protocol === "http:" && loopback);
+}
+
+export type TerminalClientRequest = {
+  computerId: string;
+  code: string;
+  after: number;
+  action?: "open" | "input" | "resize" | "close" | "detach";
+  data?: string;
+  cols?: number;
+  rows?: number;
+};
+
+export async function requestComputerTerminal(body: TerminalClientRequest | undefined, signal?: AbortSignal): Promise<unknown> {
+  signal?.throwIfAborted();
+  const settings = readDenSettings();
+  const { authToken: token, activeOrgId: organizationId, apiBaseUrl, baseUrl } = settings;
+  const sessionOrigin = readStoredDenSessionOrigin();
+  if (!token || !organizationId || !organizationIdPattern.test(organizationId) || readOrgSelectionPending().pending
+    || (sessionOrigin && sessionOrigin !== denOriginComparisonKey(baseUrl))) {
+    throw new DenApiError(401, "session_required", "Sign in to a Den organization to use computer terminals.");
+  }
+  if (!apiBaseUrl || !isComputerTerminalApiUrl(apiBaseUrl)) {
+    throw new Error("Computer terminals require an HTTPS or loopback Den API.");
+  }
+
+  const requireCurrentSession = () => {
+    signal?.throwIfAborted();
+    if (!isDenSessionSnapshotCurrent(settings) || readOrgSelectionPending().pending) {
+      throw new DOMException("Your Den sign-in or organization changed.", "AbortError");
+    }
+  };
+  const path = body === undefined ? "/v1/computer-terminals" : "/v1/computer-terminals/client";
+  const response = await requestJsonRaw<unknown>({ baseUrl, apiBaseUrl }, path, {
+    method: body === undefined ? "GET" : "POST",
+    body,
+    token,
+    organizationId,
+    cache: "no-store",
+    credentials: "omit",
+    redirect: "error",
+    cancellable: true,
+    unobserved: true,
+    signal,
+  }).catch(() => {
+    requireCurrentSession();
+    throw new Error("Could not reach Den for the computer terminal request.");
+  });
+  requireCurrentSession();
+  if (!response.ok) {
+    throw new DenApiError(response.status, "computer_terminal_request_failed", `Computer terminal request failed (${response.status}).`);
+  }
+  return response.json;
 }
 
 async function requestBinary(
@@ -4566,7 +4627,7 @@ export function createDenClient(options: {
       const payload = await readOrganizationPayload(baseUrls, token, { organizationId: orgId, representation: "settings" });
       const features = isRecord(payload) && isRecord(payload.features) ? payload.features : {};
       const flags = Object.fromEntries(Object.entries(features).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean"));
-      if (flags.organizationSetting && token) {
+      if (token && (flags.organizationSetting || flags.computerTerminals)) {
         const context = parseOrganizationContext(payload, orgId, "settings");
         if (context) {
           organizationFeatureContexts.set(flags, {

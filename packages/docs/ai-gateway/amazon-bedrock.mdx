@@ -29,9 +29,9 @@ For OpenWork Cloud, you can restrict role assumption with `aws:SourceIp` using t
 
 With the **Federated inference credentials** preview enabled, choose **Cross-account role** to keep employee AWS sessions out of Gateway. The customer's role controls inference access. OpenWork identifies the member to AWS. Requests pass through Gateway for model access, limits and usage reporting.
 
-1. Open **AI Gateway → AI Providers → Add a provider → Amazon Bedrock** and select **Cross-account role**. Copy the required external ID from the form. OpenWork generates a random one for each provider and keeps it with the provider's encrypted credential, so each role trusts only its own provider. It stays the same when you edit the provider, and the provider's page shows it again.
+1. Open **AI Gateway → AI Providers → Add a provider → Amazon Bedrock** and select **Cross-account role**. Copy the required external ID from the form. OpenWork creates one on the server for each provider and ties it to your organization. An ID you choose yourself, or one issued to another organization, is rejected. OpenWork keeps it with the provider's encrypted credential, so each role trusts only its own provider. It stays the same when you edit the provider, and the provider's page shows it again.
 2. Get the dedicated Gateway workload role ARN from your deployment operator. For self-hosting, run Gateway with AWS workload credentials for a role allowed to assume your target role, set source identity and pass session tags. Configure the AWS SDK region with `AWS_REGION` on Gateway.
-3. Create the inference role in the account where you use Bedrock. Use a trust policy like the following, replacing the example principal and external ID. Require the exact external ID on every statement that allows `sts:AssumeRole` to the Gateway principal. Keep `sts:SetSourceIdentity` and `sts:TagSession` in a separate statement without that condition: AWS does not evaluate the external ID for those two actions, so putting them under it denies every request. They grant nothing without the assume statement.
+3. Create the inference role in the account where you use Bedrock. Use a trust policy like the following, replacing the example principal, external ID and organization ID. Gateway sends the organization ID as the `OpenWorkOrganization` session tag, taken from the authenticated request, so the role also refuses sessions for any other OpenWork organization. The tag condition is optional. Require the exact external ID on every statement that allows `sts:AssumeRole` to the Gateway principal. Keep `sts:SetSourceIdentity` and `sts:TagSession` in a separate statement without that condition: AWS does not evaluate the external ID for those two actions, so putting them under it denies every request. They grant nothing without the assume statement.
 
 ```json
 {
@@ -42,7 +42,12 @@ With the **Federated inference credentials** preview enabled, choose **Cross-acc
       "Effect": "Allow",
       "Principal": { "AWS": "arn:aws:iam::111122223333:role/OpenWorkGateway" },
       "Action": "sts:AssumeRole",
-      "Condition": { "StringEquals": { "sts:ExternalId": "<external ID from OpenWork>" } }
+      "Condition": {
+        "StringEquals": {
+          "sts:ExternalId": "<external ID from OpenWork>",
+          "aws:RequestTag/OpenWorkOrganization": "<your OpenWork organization ID>"
+        }
+      }
     },
     {
       "Sid": "MemberAttribution",
@@ -58,7 +63,21 @@ With the **Federated inference credentials** preview enabled, choose **Cross-acc
 5. Enter the role ARN and inference region, select your models and audience, then test and save. Gateway checks that missing and incorrect external IDs are denied before using a 15-minute role session. A connection test sends a billable prompt.
 6. To verify attribution, send one request from each of two OpenWork members. Compare their IDs in the STS role session names, CloudTrail source identities, and enabled Bedrock invocation logs. Gateway adds `openwork_member` to `requestMetadata` for Converse and ConverseStream and to the `X-Amzn-Bedrock-Request-Metadata` JSON header for InvokeModel and InvokeModelWithResponseStream. It does not change model-specific InvokeModel bodies. Mantle uses STS attribution only. For per-member AWS spend, activate the `OpenWorkMember` IAM principal cost-allocation tag in the payer account and compare the two values after billing data arrives. [AWS principal attribution](https://docs.aws.amazon.com/bedrock/latest/userguide/cost-mgmt-iam-principal-tracking.html)
 
+Each role belongs to one OpenWork organization. An organization can connect several roles, and each provider has its own external ID. If another organization already uses a role, OpenWork refuses to test or save it. Create a separate role for each organization, or see [Share a role across organizations](#share-a-role-across-organizations).
+
+If an existing trust policy or service control policy limits session tags with `aws:TagKeys`, allow both `OpenWorkMember` and `OpenWorkOrganization`.
+
 With **Each member signs in**, Gateway instead holds a renewable IAM Identity Center account-access session. AWS can use this session to obtain credentials for account roles assigned to that person. Gateway selects the configured account and permission set when it requests role credentials.
+
+### Share a role across organizations
+
+To let several OpenWork organizations use one role, a Den API operator approves each organization. Set `DEN_GATEWAY_SHARED_AWS_ROLES` to a semicolon-separated list of exact `organizationId=roleArn` pairs, one for every organization that shares the role, and restart Den API. For example:
+
+```text
+DEN_GATEWAY_SHARED_AWS_ROLES=org_01arzg3ndektsv4rrffq69g5fa=arn:aws:iam::123456789012:role/inference;org_01arzg3ndektsv4rrffq69g5fb=arn:aws:iam::123456789012:role/inference
+```
+
+Each organization still gets its own external ID. List every external ID and, if you use the tag condition, every organization ID in the role's trust policy. On OpenWork Cloud, ask OpenWork support to approve the role. Removing an approval does not disconnect a provider that is already saved.
 
 ### Optional email attribution for cross-account roles
 

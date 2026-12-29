@@ -26,7 +26,6 @@ const { PlatformProvider, createDefaultPlatform } = await import("../src/react-a
 const { renderMarkdownHtml } = await import("../src/components/markdown/markdown-primitive");
 const { ArtifactPanel } = await import("../src/react-app/domains/session/artifacts/artifact-panel");
 const { AutomationRunDetails } = await import("../src/react-app/domains/automations/automation-run-details");
-const { ClientlessFileActionsEnabled } = await import("../src/react-app/design-system/clientless-file-action-provider");
 const { TooltipProvider } = await import("../src/components/ui/tooltip");
 
 const HOME = "/Users/test";
@@ -71,9 +70,23 @@ afterAll(async () => {
 });
 
 async function render(text: string, onOpenTarget: (target: OpenTarget) => void, streaming = false, targets: OpenTarget[] = []) {
+  const base = createFileActionController({ runtimeKey: "links", desktop: false, client: createOpenworkServerClient({ baseUrl: "https://remote.example" }), workspaceId: "work", workspaceRoot: ROOT });
+  let menuTarget: OpenTarget | undefined;
+  const controller: OpenTargetFileActionController = {
+    ...base,
+    normalizeTarget: (target, reference) => {
+      menuTarget = target;
+      return base.normalizeTarget(target, reference);
+    },
+    resolveReference: async (target) => target,
+    execute: async (_target, intent) => {
+      if (intent.kind === "preview") onOpenTarget(required(menuTarget));
+      return true;
+    },
+  };
   await act(async () => root?.render(
     <PlatformProvider value={createDefaultPlatform()}>
-      <OpenTargetProvider workspaceRoot={ROOT} openTargets={targets} onOpenTarget={onOpenTarget} unifiedFileActionsEnabled={false}>
+      <OpenTargetProvider workspaceRoot={ROOT} openTargets={targets} onOpenTarget={onOpenTarget} fileActionController={controller}>
         <MarkdownBlock text={text} streaming={streaming} />
       </OpenTargetProvider>
     </PlatformProvider>,
@@ -95,9 +108,8 @@ async function openMenu(element: Element, kind: "contextmenu" | "chevron") {
   else await act(async () => {
     element.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
   });
-  expect(document.querySelector('[role="menuitem"]')).toBeNull();
-  const button = Array.from(document.querySelectorAll("button")).find((node) => node.textContent?.trim() === "Open in panel");
-  await click(required(button));
+  await click(menuItem("Open in panel"));
+  await waitFor(() => expect(menuItems()).toHaveLength(0));
 }
 
 describe("directory reference context", () => {
@@ -563,7 +575,7 @@ async function renderUnified(text: string, controller: OpenTargetFileActionContr
   onOpenTarget?: (target: OpenTarget) => void;
 } = {}) {
   const contents = <div onContextMenu={options.onParentMenu} onKeyDown={options.onParentMenu}>
-    <OpenTargetProvider unifiedFileActionsEnabled fileActionController={controller} workspaceRoot={ROOT} sessionId="chat" openTargets={options.targets} onOpenTarget={options.onOpenTarget}>
+    <OpenTargetProvider fileActionController={controller} workspaceRoot={ROOT} sessionId="chat" openTargets={options.targets} onOpenTarget={options.onOpenTarget}>
       <MarkdownBlock text={text} streaming={options.streaming} />
     </OpenTargetProvider>
   </div>;
@@ -578,13 +590,6 @@ describe("unified Markdown file actions", () => {
     expect(html).toContain('href="https://tracker.example/a.mp4"');
     expect(html).toContain('href="https://evil.example/x"');
     expect(html).toContain('data-openwork-link-chevron="report.txt"');
-  });
-
-  test("flag off preserves the legacy chevron label and inline code still announces Open", async () => {
-    await render("[report](report.txt) and `report.txt`", () => {});
-    expect(button("Open with").dataset.openworkLinkChevron).toBe("report.txt");
-    expect(inline().getAttribute("aria-label")).toBe("Open report.txt");
-    expect(inline().hasAttribute("aria-haspopup")).toBe(false);
   });
 
   test("ordinary chat web links defer context gestures to the message and preserve the primary open handler", async () => {
@@ -716,9 +721,7 @@ describe("unified Markdown file actions", () => {
     const codePath = "folder/notes & 'draft'.txt";
     try {
       await act(async () => root?.render(
-        <ClientlessFileActionsEnabled.Provider value={true}>
-          <AutomationRunDetails events={[]} result={`[file](notes%2520v1.txt) and \`${codePath}\` and [site](${url})`} />
-        </ClientlessFileActionsEnabled.Provider>,
+        <AutomationRunDetails events={[]} result={`[file](notes%2520v1.txt) and \`${codePath}\` and [site](${url})`} />,
       ));
       await click(button("File actions for notes%20v1.txt"));
       expect(menuItems().map((node) => node.getAttribute("aria-label"))).toEqual(["Copy path"]);
@@ -762,15 +765,15 @@ function panelFixture(runtimeKey: string, contents = "Initial text") {
   const copyText = mock(async (_value: string) => {});
   const controller = createFileActionController({ runtimeKey, client, desktop: false, workspaceId: "work", sessionId: "chat", workspaceRoot: ROOT, copyText });
   const queries = queryClient();
-  const renderPanel = async (target: OpenTarget, enabled = true, other?: OpenTarget) => {
+  const renderPanel = async (target: OpenTarget, other?: OpenTarget) => {
     await act(async () => root?.render(
       <QueryClientProvider client={queries}>
         <PlatformProvider value={createDefaultPlatform()}>
           <TooltipProvider>
             <ArtifactPanel sessionId="chat" workspaceId="work" workspaceRoot={ROOT} client={client} onClose={() => {}}
               tab={{ id: target.id, type: "artifact", label: target.name, preview: target.preview, target }}
-              unifiedFileActionsEnabled={enabled} fileActionController={controller} />
-            {other ? <OpenTargetProvider unifiedFileActionsEnabled={enabled} fileActionController={controller} openTargets={[other]}>
+              fileActionController={controller} />
+            {other ? <OpenTargetProvider fileActionController={controller} openTargets={[other]}>
               <MarkdownBlock text={`[peer](${other.value})`} />
             </OpenTargetProvider> : null}
           </TooltipProvider>
@@ -794,7 +797,7 @@ function expectDisabled(item: HTMLElement, reason: string) {
 }
 
 describe("unified artifact header", () => {
-  test("URL tabs keep browser and copy actions; flag off preserves Open externally", async () => {
+  test("URL tabs keep browser and copy actions", async () => {
     const fixture = panelFixture("url");
     const url = "https://example.test/artifact";
     const target = required(openTargetForHref(url, [], ROOT));
@@ -809,9 +812,6 @@ describe("unified artifact header", () => {
       expect((await contextMenu(trigger)).defaultPrevented).toBe(true);
       await click(menuItem("Open in browser"));
       expect(opened).toHaveBeenCalledWith(url, "_blank", "noopener,noreferrer");
-      await fixture.renderPanel(target, false);
-      await click(button("Artifact actions"));
-      expect(menuItems().map((item) => item.textContent?.trim())).toEqual(["Open externally"]);
       expect(fixture.client.readWorkspaceFile).not.toHaveBeenCalled();
     } finally {
       opened.mockRestore();
@@ -986,7 +986,7 @@ describe("unified artifact header", () => {
     const pending = deferred<Awaited<ReturnType<typeof fixture.client.writeWorkspaceFile>>>();
     fixture.client.writeWorkspaceFile.mockReturnValueOnce(pending.promise);
     try {
-      await fixture.renderPanel(target, true, peer);
+      await fixture.renderPanel(target, peer);
       await waitFor(() => expect(host.querySelector("table input")).not.toBeNull());
       await click(button("Row"));
       const identity = { runtimeKey: "spreadsheet", workspaceId: "work", scope: "conversation", path: target.value, conversationSessionId: "chat" } satisfies Parameters<typeof getFileEditorState>[0];
@@ -1008,9 +1008,6 @@ describe("unified artifact header", () => {
       expectDisabled(menuItem("Download"), "Couldn't save your changes");
       await fixture.renderPanel(verified("other.txt"));
       expect(getFileEditorState(identity)).toBeUndefined();
-      await fixture.renderPanel(target, false);
-      await click(button("Artifact actions"));
-      expect(menuItems().map((item) => item.textContent?.trim())).toEqual(["Download"]);
     } finally {
       fixture.queries.clear();
     }

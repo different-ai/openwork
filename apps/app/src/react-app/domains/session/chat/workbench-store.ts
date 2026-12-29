@@ -207,7 +207,7 @@ export function useRouteWorkbench(input: SyncWorkbenchInput): WorkbenchSnapshot 
   const snapshot = useMemo(() => syncWorkbenchSnapshot(current, input), [current, input]);
   const sync = current.sync;
   useEffect(() => {
-    sync(input);
+    sync(input, { from: current, snapshot });
   }, [sync, input]);
   return snapshot;
 }
@@ -363,7 +363,7 @@ export function focusWorkbenchPane(
 }
 
 type WorkbenchStore = WorkbenchSnapshot & {
-  sync: (input: SyncWorkbenchInput) => void;
+  sync: (input: SyncWorkbenchInput, computed?: { from: WorkbenchSnapshot; snapshot: WorkbenchSnapshot }) => void;
   openTab: (tab: WorkbenchSessionTab) => void;
   closeTab: (tab: SessionKey) => void;
   archiveTab: (tab: SessionKey) => void;
@@ -392,7 +392,7 @@ function persistedSideChats(value: unknown): Record<string, WorkbenchSessionTab[
 
 export const useWorkbenchStore = create<WorkbenchStore>()(persist((set) => ({
   ...initialWorkbenchSnapshot,
-  sync: (input) => set((state) => syncWorkbenchSnapshot(state, input)),
+  sync: (input, computed) => set((state) => computed?.from === state ? computed.snapshot : syncWorkbenchSnapshot(state, input)),
   openTab: (tab) => set((state) => openWorkbenchTab(state, tab)),
   closeTab: (tab) => set((state) => closeWorkbenchTab(state, tab)),
   archiveTab: (tab) => set((state) => closeWorkbenchTab(state, tab, false)),

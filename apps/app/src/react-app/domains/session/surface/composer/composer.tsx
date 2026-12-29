@@ -457,14 +457,14 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       answeringQuestion: current.answeringQuestion,
     });
     if (catalogUnavailable && !current.answeringQuestion && (action === "send" || action === "queue" || action === "steer")) {
-      if (firstSubmit) blockFirstSubmit("model");
+      if (firstSubmit) blockFirstSubmit("model", "model_unavailable");
       toast.error(catalog.cloudCatalogMessage || t("common.couldnt_load_models_try_again"));
       return;
     }
     if (action === "send") void current.onSend();
     else if (action === "steer") void current.onSteer();
     else if (action === "queue") void current.onQueue();
-    else if (firstSubmit) blockFirstSubmit(firstSubmitBlock(current.disabled ? current.disabledReasons : current.preparingReasons));
+    else if (firstSubmit) blockFirstSubmit(...firstSubmitBlock(current.disabled ? current.disabledReasons : current.preparingReasons));
   }, [catalog, catalogUnavailable, dictation, props.childConversation, props.busy, props.disabled, props.editing, props.draft, props.attachments, props.onSend, props.onSteer, props.onQueue, props.submissionPreparing, props.stopping]);
 
   const showStop = props.busy && !props.editing;
@@ -996,7 +996,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
   const sendPreparing = Boolean(props.submissionPreparing) || dictationSubmitting;
   const sendUnavailable = (!canSend && !canSubmitVoice) || sendPreparing || (dictation.localRecording && dictation.state === "starting");
   const initialDraft = useRef(canSend);
-  const disabledSubmitReason = firstSubmitBlock(props.disabledReasons);
+  const disabledSubmitBlock = firstSubmitBlock(props.disabledReasons);
   const diagnosticsRef = useRef<ConnectionDiagnosticSource | null>(null);
   useEffect(() => {
     const diagnostics = connectionDiagnosticHistory.createSource();
@@ -1013,8 +1013,9 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
         : props.modelSelectionPending || props.openWorkModelsSyncing ? "pending" : "ready";
       observeFirstComposer(editable, modelState, props.firstTaskStarter);
       if (initialDraft.current) startFirstTask(props.attachments.length ? "attachment" : "typed", true);
-      const blocked = props.disabled ? disabledSubmitReason : sendUnavailable && !showStop ? firstSubmitBlock(props.preparingReasons) : null;
-      observeFirstSubmitDisabled(canSend ? blocked : null);
+      const blocked = props.disabled ? disabledSubmitBlock : sendUnavailable && !showStop ? firstSubmitBlock(props.preparingReasons) : null;
+      if (canSend && blocked) observeFirstSubmitDisabled(...blocked);
+      else observeFirstSubmitDisabled(null);
     }
     diagnosticsRef.current?.blockers(composerDiagnosticBlockers({
       disabled: props.disabled,
@@ -1866,7 +1867,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
               onDisabledSubmit={() => {
                 if (!canSend) return;
                 attemptFirstSubmit();
-                blockFirstSubmit(disabledSubmitReason);
+                blockFirstSubmit(...disabledSubmitBlock);
               }}
               onTextPaste={() => startFirstTask("paste")}
               onExpandPastedText={handleExpandPastedText}

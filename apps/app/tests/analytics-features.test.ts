@@ -94,6 +94,8 @@ test("desktop lifecycle IPC accepts only fixed phases/outcomes and projects away
   recordDesktopAutomationLifecycle(analytics, { phase: "finished", outcome: "failed", failureCategory: "auth", delivered: false, error: "private message" });
   recordDesktopAutomationLifecycle(analytics, { phase: "finished", outcome: "failed", failureCategory: "/private/file" });
   recordDesktopAutomationLifecycle(analytics, { phase: "finished", outcome: "cancelled", failureCategory: "cancelled" });
+  recordDesktopAutomationLifecycle(analytics, { phase: "finished", outcome: "failed", failureCategory: "timeout", failureStage: "run", failureDetail: "waiting_permission", suspended: true, delivered: false, deliveryFailure: "unreachable" });
+  recordDesktopAutomationLifecycle(analytics, { phase: "finished", outcome: "failed", failureStage: "/private/stage", failureDetail: "private detail", suspended: "private", deliveryFailure: "private" });
   recordDesktopAutomationLifecycle(analytics, { phase: "finished", outcome: "private outcome" });
   recordDesktopAutomationLifecycle(analytics, { phase: "private phase" });
   recordDesktopAutomationLifecycle(analytics, null);
@@ -102,6 +104,8 @@ test("desktop lifecycle IPC accepts only fixed phases/outcomes and projects away
     { event: "automation_run_finished", properties: { placement: "desktop", outcome: "failed", failure_category: "auth", completion_acknowledged: false } },
     { event: "automation_run_finished", properties: { placement: "desktop", outcome: "failed" } },
     { event: "automation_run_finished", properties: { placement: "desktop", outcome: "cancelled", failure_category: "cancelled" } },
+    { event: "automation_run_finished", properties: { placement: "desktop", outcome: "failed", failure_category: "timeout", failure_stage: "run", failure_detail: "waiting_permission", run_suspended: true, completion_acknowledged: false, completion_failure: "unreachable" } },
+    { event: "automation_run_finished", properties: { placement: "desktop", outcome: "failed" } },
   ]);
 });
 

@@ -23,6 +23,7 @@ import {
   LayoutSectionHeader,
   LayoutSectionItem,
   LayoutSectionItemDescription,
+  LayoutSectionItemFootnote,
   LayoutSectionItemHeader,
   LayoutSectionItemHeaderActions,
   LayoutSectionItemTitle,
@@ -32,6 +33,7 @@ import {
 import { DesktopIntegrationSection } from "../desktop-integration-section";
 
 export type PreferencesViewProps = {
+  scope?: string;
   busy: boolean;
   showThinking: boolean;
   onToggleShowThinking: () => void;
@@ -81,7 +83,7 @@ export function PreferencesView(props: PreferencesViewProps) {
       <LayoutSection>
         <LayoutSectionHeader>
           <LayoutSectionTitle>{t("settings.model_title")}</LayoutSectionTitle>
-          <LayoutSectionDescription>{t("settings.model_section_desc")}</LayoutSectionDescription>
+          {props.scope ? null : <LayoutSectionDescription>{t("settings.model_section_desc")}</LayoutSectionDescription>}
         </LayoutSectionHeader>
 
         <LayoutSectionItem>
@@ -102,7 +104,7 @@ export function PreferencesView(props: PreferencesViewProps) {
         <LayoutSectionItem>
           <LayoutSectionItemHeader>
             <LayoutSectionItemTitle>{t("settings.auto_compact")}</LayoutSectionItemTitle>
-            <LayoutSectionItemDescription>{t("settings.auto_compact_desc")}</LayoutSectionItemDescription>
+            <LayoutSectionItemDescription>{props.scope ? t("project_settings.auto_compact_desc") : t("settings.auto_compact_desc")}</LayoutSectionItemDescription>
             <LayoutSectionItemHeaderActions>
               <Switch
                 aria-label={t("settings.auto_compact")}
@@ -112,6 +114,7 @@ export function PreferencesView(props: PreferencesViewProps) {
               />
             </LayoutSectionItemHeaderActions>
           </LayoutSectionItemHeader>
+          {props.scope ? <LayoutSectionItemFootnote>{props.scope}</LayoutSectionItemFootnote> : null}
         </LayoutSectionItem>
       </LayoutSection>
 
