@@ -5,7 +5,7 @@ import { quietUiData } from "../worlds/quiet-ui-data.ts";
 const test = spec.world(quietUiData, { timeout: 180_000, resources: { surfaces: ["appWeb"], services: ["mock"] } });
 
 test("a signed-out developer can hide and restore completed reads while typing", async ({ world, user, probe, evidence, step }) => {
-  const draft = "Check the missing file nex";
+  const draft = "Check the missing file";
   const revision = (number: number) => probe.eventually(world.inspectGroup, {
     label: "The workspace sees revision " + number, within: 12_000, until: view => view.uiData?.revision === number,
   });
@@ -15,12 +15,12 @@ test("a signed-out developer can hide and restore completed reads while typing",
     await user.type("composer", "Review these notes");
     await user.press("Enter");
     await user.see({ text: "The notes are ready for review." }, { timeoutMs: 45_000 });
-    const rail = (await probe.dom('[data-testid="completed-work-rail"]')).elements.at(-1);
-    if (rail?.tag === "button") await user.click({ testId: "completed-work-rail" });
-    if ((await probe.dom("[data-text-group-summary]")).elements.length) await user.click({ role: "button", label: /2 files/ });
+    await user.click({ role: "button", label: /Show steps/ });
+    await user.click({ role: "button", label: /2 files/ });
+    await user.type("composer", draft);
+    expect(await world.focus()).toBe(true);
     expect((await probe.dom(row("brief"))).elements).toHaveLength(1);
     expect((await probe.dom(row("missing"))).elements).toHaveLength(1);
-    await user.type("composer", draft);
     await user.screenshot();
   });
   const before = await world.selection();
@@ -34,16 +34,18 @@ test("a signed-out developer can hide and restore completed reads while typing",
     expect((await probe.composer()).draftText).toBe(draft);
     await user.screenshot();
   });
-  await step("restoring all reads leaves the same editor ready for the next word", async () => {
+  await step("restoring all reads leaves the same editor ready for the next letter", async () => {
     await world.change(3, "all");
     await revision(3);
     expect((await probe.dom(row("brief"))).elements).toHaveLength(1);
     expect(await world.selection()).toEqual(before);
     expect(await world.focus()).toBe(true);
-    await user.press("t");
-    const text = (await probe.composer()).draftText;
-    evidence.recordAssertionEvidence("The draft stays editable without reloading", text, text === draft + "t");
-    expect(text).toBe(draft + "t");
+    await user.press("s");
+    const { draftText: text } = await probe.eventually(() => probe.composer(), {
+      label: "Typing continues in the same draft", within: 5_000, until: state => state.draftText === draft + "s",
+    });
+    evidence.recordAssertionEvidence("The draft stays editable without reloading", text, text === draft + "s");
+    expect(text).toBe(draft + "s");
     await user.screenshot();
   });
 });

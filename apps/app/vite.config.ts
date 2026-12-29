@@ -106,7 +106,7 @@ export default defineConfig(({ command, isPreview }) => {
     },
     optimizeDeps: { include: ["react/compiler-runtime", "@openwork/codemode/local"], esbuildOptions: { target: "esnext" } },
     plugins: [
-      uiData && devUiData(resolve(uiData)),
+      uiData ? devUiData(resolve(uiData)) : false,
       {
         name: "reviewed-openwork-ui",
         enforce: "pre",

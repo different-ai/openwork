@@ -26,12 +26,13 @@ Quiet can hide successful text reads from grouped chat activity. The native tool
 From a source checkout with the [development dependencies](../../../packages/docs/extensions/overview.mdx) installed, use a fresh browser profile and a new local server. Keep the file outside the app's source and public directories so the dev server will not reload the page when you save.
 
 ```sh
+pnpm --dir evals install --frozen-lockfile
 file="$(mktemp -d)/quiet.json"
 cp examples/modules/composition/quiet.json "$file"
 echo "$file"
 OPENWORK_UI_DATA="$file" VITE_OPENWORK_MODULES_DEV=1 \
   OPENWORK_DEV_HEADLESS_WEB_DEN_PROXY=0 VITE_DEN_API_BASE_URL=/api/den \
-  pnpm world up dev-app-web --detach
+  pnpm world up dev-app-web --place local --detach
 ```
 
 Open the printed web URL. In a chat with a completed file read, expand the work and start a draft. Leave the editor focused. In a second terminal, edit the printed file. The active window checks it about once a second.
