@@ -1458,9 +1458,12 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
         providerID: failedModel?.providerId, modelID: failedModel?.modelId,
       });
       if (credentialRun) {
+        const active = !credentialRun.failed && !credentialRun.completed;
         credentialRun.failed = true;
-        if (credentialRun.providerId && isProviderCredentialRejection(sessionError)) {
+        if (active && credentialRun.providerId && isProviderCredentialRejection(sessionError)) {
           useProviderCredentialHealth.getState().observe(workspaceId, credentialRun.providerId, "rejected", credentialRun.startedAt);
+        } else if (active && credentialRun.providerId && credentialRun.modelId && errorPresentation.kind === "provider-access-denied") {
+          useProviderCredentialHealth.getState().denyModel(workspaceId, credentialRun.providerId, credentialRun.modelId, credentialRun.startedAt);
         }
       }
       if (errorPresentation.gatewayUsage) void queryClient.invalidateQueries({ queryKey: gatewayUsageQueryPrefix });
@@ -2008,7 +2011,7 @@ function applySessionRunStatus(
       if (!usageRun.completed) {
         usageRun.completed = true;
         if (usageRun.providerId && !usageRun.failed && (options.completed === true || usageRun.responseCompleted)) {
-          useProviderCredentialHealth.getState().observe(workspaceId, usageRun.providerId, "verified", usageRun.startedAt);
+          useProviderCredentialHealth.getState().observe(workspaceId, usageRun.providerId, "verified", usageRun.startedAt, Date.now(), usageRun.modelId);
         }
         if (usageRun.providerId === null || usageRun.providerId.startsWith("ipr_")) {
           refreshGatewayUsageAfterCompletion(usageRun.scope, usageRun.key);
@@ -2525,7 +2528,7 @@ async function refreshSessionTodos(workspaceId: string, sessionId: string) {
 }
 
 export function observeProviderCredentialMessages(workspaceId: string, messages: ReadonlyArray<{
-  info: { role: string; providerID?: string; time?: { created?: number; completed?: number }; finish?: string; error?: unknown };
+  info: { role: string; providerID?: string; modelID?: string; time?: { created?: number; completed?: number }; finish?: string; error?: unknown };
 }>) {
   for (const { info } of messages) {
     if (info.role !== "assistant" || !info.providerID || !info.time?.created) continue;
@@ -2533,7 +2536,7 @@ export function observeProviderCredentialMessages(workspaceId: string, messages:
     if (info.error && isProviderCredentialRejection(info.error)) {
       useProviderCredentialHealth.getState().observe(workspaceId, info.providerID, "rejected", info.time.created, observedAt);
     } else if (!info.error && info.time.completed && info.finish && !["error", "aborted"].includes(info.finish)) {
-      useProviderCredentialHealth.getState().observe(workspaceId, info.providerID, "verified", info.time.created, observedAt);
+      useProviderCredentialHealth.getState().observe(workspaceId, info.providerID, "verified", info.time.created, observedAt, info.modelID);
     }
   }
 }

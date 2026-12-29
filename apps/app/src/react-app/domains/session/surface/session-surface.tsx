@@ -128,6 +128,8 @@ import { TaskRecovery } from "@/components/chat/task-recovery";
 import { SignInHandoffNotice } from "@/react-app/domains/cloud/sign-in-handoff-notice";
 import { RemoteAccessAsk } from "@/react-app/domains/devices/remote-access-ask";
 import { autoAccessRefreshEvent, autoAccessWallFromError, preflightAutoSubmission, type AutoAccessBlock } from "@/app/lib/inference-access";
+import { recentProviderRejection, type ProviderRejection } from "../../connections/provider-auth/credential-health";
+import { isCloudManagedProviderKey } from "../../connections/provider-auth/cloud-provider-config";
 import { isAutoModel, isRetiredStarterModel } from "@/react-app/domains/models/model-catalog";
 import { modelRefKey } from "../models/model-collections-store";
 import { useLocal } from "@/react-app/kernel/local-provider";
@@ -276,8 +278,8 @@ function sanitizedInspectorDiagnosticText(value: string) {
 
 const MESSAGE_NOT_SENT = "Message not sent. Your text was kept so you can send it again.";
 
-type DraftSessionRetry = { kind: "draft"; draft: ComposerSessionState; persistent?: ComposerDraft["persistent"] };
-type DirectSessionRetry = DraftSessionRetry | { kind: "resume"; prompt: string };
+type DraftSessionRetry = { kind: "draft"; rejection?: ProviderRejection; draft: ComposerSessionState; persistent?: ComposerDraft["persistent"] };
+type DirectSessionRetry = DraftSessionRetry | { kind: "resume"; rejection?: ProviderRejection; prompt: string };
 type SessionError = SessionErrorCardError & { retry?: DirectSessionRetry };
 
 export type SessionSurfaceProps = {
@@ -1889,6 +1891,30 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     return true;
   }, [archived, archiveStateKnown, buildDraft, clearComposer, persistedDraftKey, props.opencodeBaseUrl, props.sessionId]);
 
+  const warnBeforeResend = useCallback((retry: DirectSessionRetry) => {
+    const selected = sessionModel.selectedModel;
+    if (gatewaySelected || isAutoModel(selected) || isCloudManagedProviderKey(selected.providerID)) return false;
+    const rejection = recentProviderRejection(props.workspaceId, selected.providerID, selected.modelID);
+    if (!rejection || rejection === retry.rejection) return false;
+    const credentials = "status" in rejection;
+    const message = credentials ? "Check your model connection" : "Check access to this model";
+    setError({
+      message, retry: { ...retry, rejection },
+      presentation: {
+        kind: credentials ? "provider-credentials" : "provider-access-denied",
+        title: message,
+        description: credentials
+          ? "Your provider recently rejected this connection. Your message is unsent. Reconnect or choose another provider."
+          : "Your provider recently denied access to this model. Your message is unsent. Choose another model or check your access.",
+        technicalDetails: "", recoveryPrompt: interruptedTaskRecoveryPrompt,
+      },
+    });
+    if (retry.kind === "draft" && !retry.draft.revertMessageId) {
+      blockFirstSubmit(credentials ? "auth" : "policy", credentials ? "provider_credentials" : "provider_access_denied");
+    }
+    return true;
+  }, [gatewaySelected, props.workspaceId, sessionModel.selectedModel, setError]);
+
   const handleSend = useCallback(async (sourceComposer?: ComposerSessionState, steer = false, retry?: DraftSessionRetry, queue = false, firstTurn?: Pick<ComposerAutoSendPayload, "bindingRevision" | "persistent">) => {
     if (archived || !archiveStateKnown || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return;
     if ([...pendingSendsRef.current.values()].includes(sessionOwner)) return;
@@ -1923,6 +1949,17 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       ...(persistent ? { persistent } : {}),
       messageId: createPromptMessageID(),
     };
+    // Check before clearing the editor, claiming the queue or starting a task.
+    const original = retry?.draft ?? submittedComposer ?? savedComposer;
+    if (!steer && !queue && !nextDraft.command && nextDraft.mode === "prompt"
+      && warnBeforeResend({ kind: "draft", draft: original, persistent, rejection: retry?.rejection })) {
+      if (original !== composerCheckpoint && !retry) {
+        const location = restoreFailedComposer({ sessionId: props.sessionId, owner: sessionOwner, draft: original,
+          cleared: composerCheckpoint, scope: persistedDraftKey });
+        if (location === "composer") props.onDraftChange(nextDraft);
+      }
+      return;
+    }
     dispatchQueuedDrain(props.sessionId, { type: "user_retry" });
     if (!claimQueuedSend(props.sessionId, nextDraft.messageId, true)) return;
     if (retry && !consumeFailedComposer(props.sessionId, sessionOwner, retry.draft)) {
@@ -2018,7 +2055,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     } finally {
       setAttachmentsUploading(false);
     }
-  }, [archived, archiveStateKnown, attachments, baseRenderedMessages, buildDraft, clearComposer, draft, mentions, pasteParts, persistedDraftKey, props.onDraftChange, props.opencodeBaseUrl, props.sessionId, sendDraft, sessionOwner, setError, inboxClient, props.readPromptBindingRevision, answerQuestionFromComposer]);
+  }, [archived, archiveStateKnown, attachments, baseRenderedMessages, buildDraft, clearComposer, draft, mentions, pasteParts, persistedDraftKey, props.onDraftChange, props.opencodeBaseUrl, props.sessionId, sendDraft, sessionOwner, setError, inboxClient, props.readPromptBindingRevision, answerQuestionFromComposer, warnBeforeResend]);
 
   const [starterRecheck, recheckStarter] = useReducer((value: number) => value + 1, 0);
   useEffect(() => {
@@ -2925,8 +2962,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
 
   const resumeGuardRef = useRef(createSingleFlight());
   const [resuming, setResuming] = useState(false);
-  const handleResumeInterrupted = useCallback(async (recoveryPrompt: string) => {
+  const handleResumeInterrupted = useCallback(async (recoveryPrompt: string, confirmedRejection?: ProviderRejection) => {
     if (archived || !archiveStateKnown || sessionWorkHeld(props.opencodeBaseUrl, props.sessionId)) return;
+    if (warnBeforeResend({ kind: "resume", prompt: recoveryPrompt, rejection: confirmedRejection })) return;
     await resumeGuardRef.current.run(async () => {
       const messageID = createPromptMessageID();
       dispatchQueuedDrain(props.sessionId, { type: "user_retry" });
@@ -2947,7 +2985,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         setResuming(false);
       }
     });
-  }, [archived, archiveStateKnown, props.opencodeBaseUrl, props.sessionId, sendDraft]);
+  }, [archived, archiveStateKnown, props.opencodeBaseUrl, props.sessionId, sendDraft, warnBeforeResend]);
   const handleResumeUnknownOutcome = useCallback(() => {
     void handleResumeInterrupted(interruptedTaskRecoveryPrompt);
   }, [handleResumeInterrupted]);
@@ -2956,7 +2994,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     && queuedDrainState.phase.kind !== "admission_unknown";
   const retryDirect = canRetryFailedTurn && (retryOwner === "direct" || retryOwner === "gateway-direct") && directRetry
     ? directRetry.kind === "draft" ? () => { void handleSend(undefined, false, directRetry); }
-      : () => { void handleResumeInterrupted(directRetry.prompt); }
+      : () => { void handleResumeInterrupted(directRetry.prompt, directRetry.rejection); }
     : undefined;
   const gatewayPrompt = usageError?.presentation?.recoveryPrompt;
   const retryGatewayError = retryOwner === "gateway-direct" ? retryDirect
@@ -3329,7 +3367,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     error={error}
     onDismiss={handleDismissError}
     onRetry={retryDirect}
-    retryLabel={directRetry?.kind === "resume" ? "Retry task" : directRetry?.persistent ? "Retry with " + (directRetry.persistent.label ?? "Persistent") : "Retry sending"}
+    retryLabel={directRetry?.rejection ? "Send anyway" : directRetry?.kind === "resume" ? "Retry task" : directRetry?.persistent ? "Retry with " + (directRetry.persistent.label ?? "Persistent") : "Retry sending"}
     onChangeModel={handleModelChange}
     onOpenModelPicker={recoveryWritable ? handleOpenModelPicker : undefined}
     dispatchAction={recoveryWritable ? handleMessageListDispatchAction : undefined}

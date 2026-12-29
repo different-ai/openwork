@@ -43,6 +43,7 @@ mock.module("../src/app/lib/opencode-session-native", () => ({
   getNativeSession: async (_: unknown, id: string) => nativeSnapshot(id).session,
   getNativeSessionMessages: async () => [],
 }));
+const { useProviderCredentialHealth } = await import("../src/react-app/domains/connections/provider-auth/credential-health");
 const { SessionSurface } = await import("../src/react-app/domains/session/surface/session-surface");
 const { sessionHistoryCredential, sessionJobsKey, transcriptKey } = await import("../src/react-app/domains/session/sync/session-sync");
 const { sessionHistoryIdentity } = await import("../src/react-app/domains/session/surface/session-history");
@@ -63,6 +64,7 @@ afterEach(async () => {
     host.remove();
     mounted = undefined;
   }
+  useProviderCredentialHealth.setState({ entries: {}, revisions: {}, modelDenials: {} });
   setSystemTime();
   globalThis.fetch = originalFetch;
   useComposerStateStore.setState({ sessions: {}, failedDrafts: {}, pendingMessages: {}, queuedDrafts: {} });
@@ -161,6 +163,97 @@ async function openSurface(
   } }));
   return { sessionId, waitForFirstSend, host, attempts, edit, click, finish, state, seedFailedTurn, seedRunningJob, render, respond, cachedJobs: () => queries.getQueryData(jobsKey) };
 }
+
+test("a rejected provider keeps the draft until the user explicitly sends anyway", async () => {
+  const surface = await openSurface();
+  useProviderCredentialHealth.getState().observe("workspace_fixture", fixtureModel.providerID, "rejected", Date.now());
+  await surface.edit(draftText);
+  await surface.click(sendSelector);
+  expect(surface.attempts).toHaveLength(0);
+  expect(surface.state()).toEqual({ composer: draftText, failed: [] });
+  expect(surface.host.querySelector('[data-testid="session-error-gateway-connect"]')).toBeTruthy();
+  expect(surface.host.querySelector(retrySelector)?.getAttribute("aria-label")).toBe("Send anyway");
+  await surface.click(retrySelector);
+  expect(surface.attempts.map(item => item.text)).toEqual([draftText]);
+  await surface.finish(true);
+});
+
+test("reconnecting allows the preserved draft to send normally", async () => {
+  const surface = await openSurface();
+  const health = useProviderCredentialHealth.getState();
+  health.observe("workspace_fixture", fixtureModel.providerID, "rejected", Date.now());
+  await surface.edit(draftText);
+  await surface.click(sendSelector);
+  expect(surface.attempts).toHaveLength(0);
+  health.changed("workspace_fixture", fixtureModel.providerID);
+  await surface.click(sendSelector);
+  expect(surface.attempts.map(item => item.text)).toEqual([draftText]);
+  await surface.finish(true);
+});
+
+test("a denied model offers Change model and leaves other models on that provider usable", async () => {
+  const surface = await openSurface();
+  useProviderCredentialHealth.getState().denyModel("workspace_fixture", fixtureModel.providerID, fixtureModel.modelID, Date.now());
+  await surface.edit(draftText);
+  await surface.click(sendSelector);
+  expect(surface.attempts).toHaveLength(0);
+  expect(surface.host.querySelector('[data-testid="session-error-card"]')?.textContent).toContain("Change model");
+  expect(surface.state().composer).toBe(draftText);
+  await act(async () => useSessionModelStore.getState().setModel(surface.sessionId, { ...fixtureModel, modelID: "other" }));
+  await surface.click(sendSelector);
+  expect(surface.attempts.map(item => item.text)).toEqual([draftText]);
+  await surface.finish(true);
+});
+
+test("an interrupted task warns before resuming and preserves the continuation", async () => {
+  const surface = await openSurface();
+  await surface.seedFailedTurn();
+  useProviderCredentialHealth.getState().observe("workspace_fixture", fixtureModel.providerID, "rejected", Date.now());
+  await surface.click('[data-testid="session-error-resume"]');
+  expect(surface.attempts).toHaveLength(0);
+  await surface.click(retrySelector);
+  expect(surface.attempts.map(item => item.text)).toEqual([interruptedTaskRecoveryPrompt]);
+  await surface.finish(true);
+});
+
+test("a held first message can be sent once without replacing a newer draft", async () => {
+  const surface = await openSurface();
+  useProviderCredentialHealth.getState().observe("workspace_fixture", fixtureModel.providerID, "rejected", Date.now());
+  await surface.edit(otherText);
+  await surface.waitForFirstSend();
+  await surface.render(false);
+  expect(surface.attempts).toHaveLength(0);
+  expect(surface.state()).toEqual({ composer: otherText, failed: [draftText] });
+  await surface.click(retrySelector);
+  expect(surface.attempts.map(item => item.text)).toEqual([draftText]);
+  await surface.finish(true);
+  expect(surface.state()).toEqual({ composer: otherText, failed: [] });
+});
+
+test("Send anyway does not confirm a newer rejection", async () => {
+  const surface = await openSurface();
+  const health = useProviderCredentialHealth.getState();
+  health.observe("workspace_fixture", fixtureModel.providerID, "rejected", Date.now());
+  await surface.edit(draftText);
+  await surface.click(sendSelector);
+  setSystemTime(new Date(Date.now() + 1_000));
+  health.observe("workspace_fixture", fixtureModel.providerID, "rejected", Date.now());
+  await surface.click(retrySelector);
+  expect(surface.attempts).toHaveLength(0);
+  expect(surface.state().composer).toBe(draftText);
+  await surface.click(retrySelector);
+  expect(surface.attempts.map(item => item.text)).toEqual([draftText]);
+  await surface.finish(true);
+});
+
+test("gateway credentials stay on their own recovery path", async () => {
+  const surface = await openSurface({ ...fixtureModel, providerID: "ipr_fixture" });
+  useProviderCredentialHealth.getState().observe("workspace_fixture", "ipr_fixture", "rejected", Date.now());
+  await surface.edit(draftText);
+  await surface.click(sendSelector);
+  expect(surface.attempts.map(item => item.text)).toEqual([draftText]);
+  await surface.finish(true);
+});
 
 test("session layout can move and restore the live composer without losing the draft or disconnecting transcript scroll", async () => {
   const host = createPartHost();
