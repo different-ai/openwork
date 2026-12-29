@@ -787,6 +787,34 @@ The file format, areas and rules are described in
 
 **ALPHA · Experimental.** Extensions are off by default on Cloud and self-hosted deployments. A connected preview requires the hosted profile's effective `openworkModules` grant. See [setup and offline review](../docs/extensions/overview.mdx).
 
+### Install a reviewed release for a pilot
+
+An organization owner or administrator with Manage Agent Permissions can assign a release. Use a direct member session and the immutable organization ID. Inspect the entire release, including any backend descriptor and generated client code. The client runs with full page privileges. Set `DIGEST` to the exact reviewed release digest. Do not use an unreviewed digest printed by a mutable source.
+
+```sh
+openwork extensions review ./notes --out notes-release.json
+openwork members list --org "$ORG"
+openwork extensions install notes-release.json --org "$ORG" --approve "$DIGEST" --members "$PILOT" --dry-run
+openwork extensions install notes-release.json --org "$ORG" --approve "$DIGEST" --members "$PILOT"
+openwork extensions list --org "$ORG"
+openwork extensions audience field-notes --org "$ORG"
+```
+
+Replace `field-notes` with the reviewed extension ID. For `PILOT`, use comma-separated membership IDs, email addresses or exact, unambiguous names. Prefix matches only suggest candidates. These commands never invite people. A first installation requires one of `--members`, `--none` or `--everyone`. Everyone includes future members. Assignment does not grant permissions or enable feature flags.
+
+```sh
+openwork extensions audience field-notes --org "$ORG" --add "$MEMBER" --dry-run
+openwork extensions audience field-notes --org "$ORG" --add "$MEMBER"
+openwork extensions audience field-notes --org "$ORG" --remove "$MEMBER"
+openwork extensions why field-notes --org "$ORG" --json
+```
+
+Use `--members` to replace a selection and `--none` to withdraw access without removing the release. Use `--add` or `--remove` for a named audience. If everyone is assigned, replace the audience before making individual changes. The CLI checks both the audience and release revisions. If another admin changes either during an edit, review the new audience before trying again.
+
+Members can run `extensions why` to check their own access. Restart Desktop or refresh Web to load a newly assigned release. To update or roll back, review the chosen release and repeat `extensions install` with its approved digest, omitting the audience flags. Assignments stay in place. Installing the same digest leaves the release revision intact. To uninstall, run `openwork extensions remove field-notes --org "$ORG" --approve "$INSTALLED_DIGEST"`. You can preview these changes with `--dry-run` and get structured output with `--json`.
+
+### Develop locally
+
 From a workspace checkout, run `node packages/cli/bin/openwork.mjs dev ./my-app --account current --once` for an offline review of a typed deployment. Omit `--once` to approve the digest and start the local app. Extension inference and the native chat picker use the current CLI member's granted Gateway models. Real requests can incur charges. Use `--grant-tools notes.search,notes.get` to give native chat read-only access through specifically approved `@tool` exports. The default grants none. Read the [account preview guide](../../docs/features/openwork-modules/DEV.md) for storage, model selection, permissions, optional dictation and reload behavior.
 
 For the separate declarative format, start with an `openwork.json` module directory. `dev` watches for changes. `--once` validates a single revision. A client-only preview asks for review in the local OpenWork window. A sync writes to the selected organization. Choose one of `--preview` and `--sync`.

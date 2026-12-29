@@ -9,6 +9,7 @@ import { readOrgSelectionPending } from "@/app/lib/den-sign-in-intent";
 import { ORG_FEATURE_STALE_MS, orgFeatureRefetchInterval, useOrgFeatureInvalidation } from "@/react-app/infra/org-feature-polling";
 import { getVerifiedDenIdentity, useDenAuth } from "../den-auth-context";
 import { ModuleReview } from "./review";
+import { extensionSession, type ExtensionConnection } from "./installed-extensions";
 
 type Layout = "grid" | "list";
 type Runtime = {
@@ -17,6 +18,7 @@ type Runtime = {
   modules: ModuleView[];
   previews?: ReadonlyMap<string, number>;
   grant?: string | null;
+  extensions?: ExtensionConnection;
   revision: number;
   run: (moduleId: string, action: string, text?: string) => Promise<string>;
   layout: Layout | null;
@@ -113,7 +115,7 @@ export function ModuleProvider({ children, enabled, preview }: {
       return identity?.principalId === principal && identity.organizationId === activeOrgId
         && !readOrgSelectionPending().pending && isDenSessionSnapshotCurrent(settings);
     };
-    return { featureKey, client, organizationId: activeOrgId, principal, isCurrent };
+    return { featureKey, client, organizationId: activeOrgId, principal, isCurrent, extensions: extensionSession(client, activeOrgId, principal) };
   }, [verified, principal, baseUrl, apiBaseUrl, authToken, activeOrgId]);
   const sessionCurrent = useSyncExternalStore(subscribeModuleSession, () => scope?.isCurrent() === true, () => false);
   useOrgFeatureInvalidation(FEATURE_QUERY);
@@ -126,23 +128,26 @@ export function ModuleProvider({ children, enabled, preview }: {
       signal.throwIfAborted();
       if (!scope.isCurrent() || org.currentMember.userId !== scope.principal) throw unavailable();
       if (org.features.openworkModules !== true) return null;
-      return JSON.stringify([scope.client.baseUrls, org.deploymentCapabilities.deployment, scope.organizationId, scope.principal, org.currentMember.id]);
+      const memberId = org.currentMember.id;
+      const reviewScope = JSON.stringify([scope.client.baseUrls, org.deploymentCapabilities.deployment, scope.organizationId, scope.principal, memberId]);
+      return { memberId, reviewScope };
     },
     staleTime: ORG_FEATURE_STALE_MS,
     refetchInterval: query => query.state.data ? ORG_FEATURE_STALE_MS / 2 : orgFeatureRefetchInterval(query),
     refetchOnWindowFocus: "always",
     retry: false,
   });
-  const reviewScope = sessionCurrent && access.isSuccess && !access.isStale && !access.isPaused ? access.data ?? undefined : undefined;
+  const member = sessionCurrent && access.isSuccess && !access.isStale && !access.isPaused ? access.data : null;
+  const reviewScope = member?.reviewScope;
   const grant = useMemo(() => {
-    if (!scope || !reviewScope) return null;
+    if (!scope || !member) return null;
     const queryKey = ["den", "modules", ++nextVisit];
     const isCurrent = () => {
-      const state = cache.getQueryState<string | null>(scope.featureKey);
-      return scope.isCurrent() && freshGrant(state, ORG_FEATURE_STALE_MS) && state?.data === reviewScope;
+      const state = cache.getQueryState<typeof member | null>(scope.featureKey);
+      return scope.isCurrent() && freshGrant(state, ORG_FEATURE_STALE_MS) && state?.data === member;
     };
-    return { scope, queryKey, isCurrent };
-  }, [cache, scope, reviewScope]);
+    return { scope, queryKey, isCurrent, extensions: scope.extensions(member.memberId) };
+  }, [cache, scope, member]);
   const discovery = useQuery({
     queryKey: grant?.queryKey ?? ["den", "modules"],
     enabled: grant !== null,
@@ -259,7 +264,7 @@ export function ModuleProvider({ children, enabled, preview }: {
       return development ? { ...emptyRuntime, enabled: true, current: development, grant: "local" } : emptyRuntime;
     }
     return {
-      enabled: true, current, modules: approved, revision, run, layout: activeLayout, setLayout, grant: reviewScope,
+      enabled: true, current, modules: approved, revision, run, layout: activeLayout, setLayout, grant: reviewScope, extensions: epoch.grant.extensions,
     };
   }, [approved, revision, run, activeLayout, setLayout, reviewScope, epoch, development, current]);
 

@@ -342,6 +342,13 @@
     "reason": "This context sets feature access and selects a file renderer before the application mounts. Extensions customize the rendered document cards."
   },
   {
+    "file": "apps/app/src/react-app/shell/control/composition-provider.tsx",
+    "owner": "CompositionProvider",
+    "control": "Navigate",
+    "reviewer": "UI platform",
+    "reason": "The host must clear the active extension URL on withdrawal. An extension cannot redirect a revoked page or reopen it after a refresh."
+  },
+  {
     "file": "apps/app/src/react-app/shell/settings-route.tsx",
     "owner": "SettingsRouteContent",
     "control": "Navigate",

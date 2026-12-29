@@ -1842,6 +1842,13 @@
       "when": 1798524359085,
       "tag": "0263_organization_extensions",
       "breakpoints": true
+    },
+    {
+      "idx": 264,
+      "version": "5",
+      "when": 1798535059348,
+      "tag": "0264_extension_installations",
+      "breakpoints": true
     }
   ]
 }

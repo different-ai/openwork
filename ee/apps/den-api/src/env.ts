@@ -481,6 +481,7 @@ export const env = {
   generatedArtifactViewsEnabled,
   appMcpServersEnabled,
   artifactStorage,
+  extensionBindingsFile: optionalString(parsed.DEN_EXTENSION_BINDINGS_FILE),
   scimMaintenanceIntervalMs: Number(parsed.SCIM_MAINTENANCE_INTERVAL_MS ?? "300000"),
   lifecycleEmails: {
     enabled: parsed.LIFECYCLE_EMAILS_ENABLED?.trim() === "1",

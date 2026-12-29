@@ -768,6 +768,9 @@ importers:
       '@openwork/mcp-enterprise-client':
         specifier: workspace:*
         version: link:../../../packages/mcp-enterprise-client
+      '@openwork/module-host':
+        specifier: workspace:*
+        version: link:../../../packages/module-host
       '@openwork/sandbox':
         specifier: workspace:*
         version: link:../../../packages/sandbox

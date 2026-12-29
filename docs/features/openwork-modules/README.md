@@ -7,12 +7,13 @@
 | Run a local example without an account | [Developer quickstart](../../../packages/docs/extensions/overview.mdx) |
 | Add a page, persist data and offer chat one read tool | [Build a typed extension](../../../packages/docs/extensions/build.mdx) |
 | Use your hosted CLI login and granted models | [Account preview](DEV.md) |
+| Install trusted React and a remote service once for Desktop and Web | [Operator guide](../../../packages/docs/extensions/install.mdx) · [Daily brief example](../../../examples/modules/installed/README.md) |
 | Bind a separate service or implement an operation endpoint | [Service protocol, restrictions and example calls](REMOTE.md) |
 | Publish an organization module using the declarative format | [Declarative manifest](#start-with-a-declarative-openworkjson) |
 
-The two paths use different formats for `openwork.json`. A reviewed TypeScript deployment has a client or server entry and a deployment file. The declarative format below uses slots and actions. Publishing and syncing apply to the declarative format. A connected source preview stays local.
+Preview, organization releases and declarative modules use different formats for `openwork.json`. A reviewed TypeScript deployment has a client or server entry and a deployment file. The declarative format below uses slots and actions. Publishing and syncing apply to the declarative format. A connected source preview stays local.
 
-For a trusted internal React app, start with [source composition](SOURCE.md) and [run the example apps](../../../examples/modules/composition/README.md). See the [UI composition rule](../../quality/ui-composition.md) for adding a host path and the [case map](EXPERIMENTS.md) for acceptance tests. The source manifest identifies entry files and requested access. Administrators review and pin the code at build time.
+For a trusted internal React app, start with [source composition](SOURCE.md) and [run the example apps](../../../examples/modules/composition/README.md). See the [UI composition rule](../../quality/ui-composition.md) for adding a host path and the [case map](EXPERIMENTS.md) for acceptance tests. The source manifest identifies entry files and requested access. A fixed source deployment pins code at host build time. An organization installation pins an independent bundle in Den.
 
 The rest of this guide covers the existing declarative path. It uses its own schema for native slots, actions and confined local code. OpenWork owns the composer and applies the same action rules to user clicks and agent calls. With no approved modules, the app looks and works as before.
 

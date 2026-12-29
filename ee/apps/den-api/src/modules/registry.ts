@@ -16,7 +16,7 @@ type Snapshot = { revision: number; modules: ModuleManifest[] }
 const feature = "openworkModules"
 const maxRevision = 0xffff_ffff
 
-function normalizeActor(actor: Actor) {
+export function normalizeActor(actor: Actor) {
   return {
     organizationId: normalizeDenTypeId("organization", actor.organizationId),
     userId: normalizeDenTypeId("user", actor.userId),
@@ -62,21 +62,25 @@ export async function assertCurrent(actor: Actor, revision: number): Promise<voi
   if ((row?.revision ?? 0) !== revision) throw new Error("revision_conflict")
 }
 
+export async function lockModuleAdministrator(tx: Parameters<typeof lockFeatureForMutation>[0], subject: ReturnType<typeof normalizeActor>) {
+  const { organizationId, memberId } = subject
+  const [organization] = await tx.select({ id: OrganizationTable.id }).from(OrganizationTable)
+    .where(eq(OrganizationTable.id, organizationId)).limit(1).for("update")
+  if (!organization) throw new Error("forbidden")
+
+  const member = await activeMember(tx, subject, "update")
+  if (!member || !roleIncludesPrivileged(member.role)) throw new Error("forbidden")
+  const permissions = await resolvePermissionsForMember({ organizationId, memberId, database: tx })
+  if (!permissions.has("agent_permissions.manage")) throw new Error("forbidden")
+}
+
 export async function change(actor: Actor, input: ModuleChange): Promise<{ revision: number } | null> {
   const { expectedRevision, manifest, moduleId } = moduleChange.parse(input)
   const subject = normalizeActor(actor)
   const { organizationId, memberId, userId } = subject
 
   return db.transaction(async (tx) => {
-
-    const [organization] = await tx.select({ id: OrganizationTable.id }).from(OrganizationTable)
-      .where(eq(OrganizationTable.id, organizationId)).limit(1).for("update")
-    if (!organization) throw new Error("forbidden")
-
-    const member = await activeMember(tx, subject, "update")
-    if (!member || !roleIncludesPrivileged(member.role)) throw new Error("forbidden")
-    const permissions = await resolvePermissionsForMember({ organizationId, memberId, database: tx })
-    if (!permissions.has("agent_permissions.manage")) throw new Error("forbidden")
+    await lockModuleAdministrator(tx, subject)
 
     const [previous] = await tx.select({ revision: ModuleRegistryTable.revision, extensions: ModuleRegistryTable.extensions })
       .from(ModuleRegistryTable).where(eq(ModuleRegistryTable.organizationId, organizationId)).limit(1).for("update")

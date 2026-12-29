@@ -5,13 +5,14 @@ description: "Preview trusted source locally, build a release for your own infra
 ---
 
 <Warning>
-  **Alpha.** A connected preview runs on your computer. The alpha has no single command to upload arbitrary React or TypeScript source to managed hosting.
+  **Alpha.** An [organization installation](/extensions/install) serves approved React bundles to signed-in members. A connected preview stays on your computer. Operators deploy their own backend services.
 </Warning>
 
-OpenWork has two formats called `openwork.json`. Check the contents before choosing a command. A source extension names entry files such as `"server": "server.ts"`. A declarative module defines an `actions` list and can map action IDs to function bodies.
+Choose the command that matches your project. Preview and installation have separate build formats. Keep any server credentials outside the project.
 
 | What you have | What you want | Use |
 | --- | --- | --- |
+| A versioned client or a portable `backend.json` | Share an approved release with members on Desktop and Web | [Organization installation](/extensions/install) |
 | A client or server entry file and a deployment file | Try it with your account | [Connected preview](#preview-source-locally) |
 | The same source project | Run it on infrastructure you control | [Reviewed source release](#build-a-release-for-your-own-infrastructure) |
 | A declarative manifest with `actions` and supported UI changes | Distribute it to an organization | [Organization publishing](#publish-a-declarative-module) |
@@ -41,7 +42,7 @@ The preview uses a local Node worker and SQLite. The hosted account supplies the
 
 ## Build a release for your own infrastructure
 
-An operator can build trusted source and supply a service separately. The example below uses the local project. For a signed-in installation, set the deployment's `organizationId` to the intended organization **before review**. Keep `"local"` for local development.
+For the **build-time source path**, an operator can build trusted source and supply a service separately. A host built with a fixed source release uses that release in place of organization discovery. The example below uses the local project. For a signed-in installation, set the deployment's `organizationId` to the intended organization **before review**. Keep `"local"` for local development.
 
 ```sh
 source_cli=packages/module-host/source/cli.mjs
@@ -124,4 +125,4 @@ The alpha generates a client from a reviewed TypeScript entry. An operator can a
   The service returns `{"words":3}`. The browser never needs the service's bearer grant.
 </Accordion>
 
-A separate [portable backend experiment](https://github.com/different-ai/openwork/pull/8772) explores generating clients from `GET /v1/describe` and calling `POST /v1/invoke`. It includes Python and a Blood notebook compiled to WebAssembly on workerd. These experimental endpoints and managed worker deployment are outside the current alpha.
+For [organization installations](/extensions/install), the [portable backend contract](https://github.com/different-ai/openwork/blob/dev/packages/module-host/backend/CONTRACT.md) uses `GET /v1/describe` and `POST /v1/invoke`. See the [Python and Blood examples](https://github.com/different-ai/openwork/tree/dev/packages/module-host/backend/examples) for implementing a service. Deploy it separately. The installer does not provision a worker.
