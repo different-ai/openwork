@@ -109,7 +109,7 @@
     "apps/app/src/react-app/domains/session/remote-threads/remote-tracker-row.tsx": 2,
     "apps/app/src/react-app/domains/session/remote-threads/use-remote-thread-conversation.ts": 4,
     "apps/app/src/react-app/domains/session/sidebar/account-status-menu.tsx": 2,
-    "apps/app/src/react-app/domains/session/sidebar/app-sidebar.tsx": 7,
+    "apps/app/src/react-app/domains/session/sidebar/app-sidebar.tsx": 6,
     "apps/app/src/react-app/domains/session/sidebar/session-reorder.tsx": 2,
     "apps/app/src/react-app/domains/session/sidebar/session-title.tsx": 5,
     "apps/app/src/react-app/domains/session/sidebar/use-session-archive.tsx": 2,

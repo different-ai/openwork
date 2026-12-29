@@ -65,7 +65,7 @@ import { WorkbenchPanelGroup, PRIMARY_PANEL_ID, sideChatPanelId } from "./workbe
 import ProviderAuthModal, { type ProviderAuthModalProps } from "../../connections/provider-auth/provider-auth-modal";
 import { RenameSessionModal } from "../modals/rename-session-modal";
 import { AppSidebar } from "../sidebar/app-sidebar";
-import { projectForChat, projectGroup, projectHistory, projectLabel, type ChatProjects } from "../sidebar/chat-projects";
+import { projectArchive, projectForChat, projectGroup, projectHistory, projectLabel, type ChatProjects } from "../sidebar/chat-projects";
 import { WorkbenchPaneHeader } from "./workbench-pane-header";
 import { SessionHeaderOrigin } from "./session-header-origin";
 import { ComputerHeaderProvider, SessionHeaderComputerSlot } from "../surface/composer/session-computer-header";
@@ -491,6 +491,7 @@ export function SessionPage(pageProps: SessionPageProps) {
       name: workspaceName,
       folder: isChatHome ? undefined : projectWorkspace.workspace.path,
       chats: projectHistory(projectWorkspace.sessions, parents, projectState, groupId),
+      archived: projectArchive(projectWorkspace.sessions, projectState, groupId),
       open: (id: string) => props.sidebar.onOpenSession(props.selectedWorkspaceId, id),
     };
   }, [inProject, props.selectedSessionId, props.selectedWorkspaceId, props.sidebar.onOpenSession, projectWorkspace, isChatHome, groupId, projectState, parents, workspaceName]);
@@ -2277,7 +2278,8 @@ export function SessionPage(pageProps: SessionPageProps) {
                         onLibraryStart={props.onLibraryStart}
                         connectedAppSuggestions={props.connectedAppSuggestions}
                         key={props.newTaskComposer?.draftOwnerKey}
-                        project={projectPage}
+                        project={projectPage && { ...projectPage, restore: props.onArchiveSession && !props.archiveDisabledReason
+                          ? (id) => { void props.onArchiveSession?.(id, false, props.selectedWorkspaceId); } : undefined }}
                         providerCount={providerCount}
                         onRunTask={(prompt, attachments, handoff) =>
                           props.sidebar.onCreateTaskWithPrompt?.(props.selectedWorkspaceId, prompt, attachments, handoff)

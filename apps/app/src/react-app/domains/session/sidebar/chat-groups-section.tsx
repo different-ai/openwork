@@ -1,4 +1,4 @@
-import { useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Fragment, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { CornerDownRight, MoreHorizontal, Plus, Tag, Trash2 } from "lucide-react";
 import { markFeatureUsed } from "@/app/lib/den";
 import type { WorkspaceSessionGroup } from "@/app/types";
@@ -7,20 +7,26 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
+import {
+  SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSubItem,
+} from "@/components/ui/sidebar";
 import { toast } from "@/components/ui/sonner";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { isSameWorkbenchSession } from "../chat/workbench-store";
 import { useSidebarContext } from "./app-sidebar-provider";
 import {
-  chatGroupIndex, groupMembers, matchSections, readChatGroups, saveGroup, saveSectionLinks, sectionKey,
+  chatGroupIndex, groupMembers, inSection, matchSections, planSectionMove, readChatGroups, restoreSectionLinks,
+  saveGroup, saveSectionLinks, sectionKey,
   type ChatGroup, type ChatGroupControls, type ChatSection, type GroupChat, type GroupEntry,
 } from "./chat-groups";
 import { useSessionManagementStore, type WorkspaceGroupState } from "./session-management-store";
 import type { ParentSideChatIndex } from "./parent-side-chats";
+import type { FeedEntry } from "./session-feed";
+import { SessionDropZone, SessionSectionContext, type DraggedSession } from "./session-reorder";
+import { OUTCOME_DOT_NEEDS_ACTION, OUTCOME_DOT_UNREAD } from "./session-row-controls";
 import { sessionSelectionKey, useSessionSelectionStore } from "./session-selection-store";
 import { SIDEBAR_HEADER_ICON_BUTTON, SIDEBAR_SECTION_LABEL, SidebarDisclosureChevron } from "./sidebar-lanes";
+import { isNeedsAttentionSessionStatus, MAX_SESSIONS_PREVIEW } from "./utils";
 
 const changed = "openwork:chat-groups";
 function subscribe(listener: () => void) {
@@ -73,7 +79,47 @@ export function useChatSections(
 
 type SectionActions = (source: NonNullable<GroupEntry["project"]>, close: () => void) => ReactNode;
 
-export function ChatGroupsSection({ controls, index, editor, setEditor, renderActions }: {
+type SectionRows = {
+  entries: readonly FeedEntry[];
+  renderChat: (entry: FeedEntry) => ReactNode;
+  renderSideChat: (chat: GroupChat) => ReactNode;
+};
+
+const draggedKey = (session: DraggedSession) => sessionSelectionKey({ workspaceId: session.workspaceId, sessionId: session.id });
+
+function draggedKeys(session: DraggedSession) {
+  const key = draggedKey(session);
+  const selected = useSessionSelectionStore.getState().selected.map(sessionSelectionKey);
+  return selected.length > 1 && selected.includes(key) ? selected : [key];
+}
+
+export function moveChats({ key, chats }: Pick<ReturnType<typeof useChatSections>, "key" | "chats">, keys: readonly string[],
+  move: { leave: readonly ChatSection[]; join?: ChatSection }, notice: string) {
+  const plan = planSectionMove(chats, keys, move);
+  const before = readChatGroups(snapshot(key) ?? null) ?? [];
+  if (!update(key, plan.links)) return;
+  const { assignGroup } = useSessionManagementStore.getState();
+  for (const chat of plan.assignments) assignGroup(chat.workspaceId, chat.sessionId, chat.next);
+  useSessionSelectionStore.getState().clear();
+  if (!plan.left) return;
+  toast.success(notice, { id: "chat-section-move", action: { label: t("common.undo"), onClick: () => {
+    if (!update(key, saved => restoreSectionLinks(saved, before, keys))) return;
+    for (const chat of plan.assignments) assignGroup(chat.workspaceId, chat.sessionId, chat.previous);
+  } } });
+}
+
+export function RecentChatsDropZone({ index, filed, children }: {
+  index: ReturnType<typeof useChatSections>;
+  filed: ReadonlySet<string>;
+  children: ReactNode;
+}) {
+  return <SessionDropZone data-recent-chats accepts={session => filed.has(draggedKey(session))}
+    onDropSession={session => moveChats(index, draggedKeys(session), { leave: index.sections }, t("chat_groups.moved", { name: t("projects.recent") }))}>
+    {children}
+  </SessionDropZone>;
+}
+
+export function ChatGroupsSection({ controls, index, editor, setEditor, renderActions, ...rows }: SectionRows & {
   renderActions: SectionActions;
   controls: ChatGroupControls;
   index: ReturnType<typeof useChatSections>;
@@ -82,7 +128,8 @@ export function ChatGroupsSection({ controls, index, editor, setEditor, renderAc
 }) {
   const { groups, sections, chats, key, readable } = index;
   const [collapsed, setCollapsed] = useState(false);
-  const [expanded, setExpanded] = useState<string[]>([]);
+  const closed = useSessionManagementStore(state => state.collapsedSectionKeys);
+  const setClosed = useSessionManagementStore(state => state.setSectionCollapsed);
   const targets = controls.targets?.map(sessionSelectionKey) ?? [];
   const close = () => {
     setEditor(null);
@@ -94,7 +141,7 @@ export function ChatGroupsSection({ controls, index, editor, setEditor, renderAc
       ? saveSectionLinks(current, group, links)
       : saveGroup(current, { id: group.id, label, links }))) return;
     setCollapsed(false);
-    setExpanded(ids => [...new Set([...ids, sectionKey(label)])]);
+    setClosed(sectionKey(label), false);
     if (controls.targets) useSessionSelectionStore.getState().clear();
     close();
   };
@@ -116,6 +163,7 @@ export function ChatGroupsSection({ controls, index, editor, setEditor, renderAc
         {t("chat_groups.title")}
         <SidebarDisclosureChevron expanded={!collapsed} />
       </button>
+      {collapsed && <SectionAttention chats={sections.flatMap(section => groupMembers(section, chats))} />}
       <button type="button" className={cn("ms-auto", SIDEBAR_HEADER_ICON_BUTTON)} onClick={create}
         aria-label={t("chat_groups.new")} title={t("chat_groups.new")}><Plus className="size-3.5" /></button>
     </div> : <SidebarMenuButton onClick={create} className="ps-3 text-sm text-muted-foreground">
@@ -123,28 +171,38 @@ export function ChatGroupsSection({ controls, index, editor, setEditor, renderAc
     </SidebarMenuButton>}
     {!readable && <p role="alert" className="px-3 text-xs text-destructive">{t("chat_groups.storage_error")}</p>}
     {!collapsed && sections.length > 0 && <SidebarMenu>
-      {sections.map(group => {
-        const open = expanded.includes(group.key);
-        const members = open ? groupMembers(group, chats) : [];
-        return <SidebarMenuItem key={group.key}>
-          <Collapsible open={open} onOpenChange={next => setExpanded(ids => next ? [...ids, group.key] : ids.filter(id => id !== group.key))}>
-            <div className="group/collection flex items-center rounded-md pe-3 hover:bg-sidebar-accent focus-within:bg-sidebar-accent">
-              <CollapsibleTrigger render={<SidebarMenuButton className="min-w-0 flex-1 gap-1.5 bg-transparent! ps-3 text-[13px]" />}>
-                <span className="min-w-0 truncate" title={group.label}>{group.label}</span>
-                <SidebarDisclosureChevron expanded={open} />
-              </CollapsibleTrigger>
-              <button type="button" className={cn(SIDEBAR_HEADER_ICON_BUTTON, "shrink-0 text-muted-foreground opacity-0 group-hover/collection:opacity-100 group-focus-within/collection:opacity-100 pointer-coarse:opacity-100")} onClick={() => edit(group)}
-                aria-label={`${t("chat_groups.edit")}: ${group.label}`} title={t("chat_groups.edit")}>
-                <MoreHorizontal className="size-3.5" />
-              </button>
-            </div>
-            <CollapsibleContent>
-              {open && <SectionChats members={members} />}
-              {open && !members.length && <SidebarMenuButton className="h-7 text-xs text-muted-foreground" onClick={() => edit(group)}>
-                <Plus />{t("chat_groups.add_chats")}
-              </SidebarMenuButton>}
-            </CollapsibleContent>
-          </Collapsible>
+      {sections.map(section => {
+        const open = !closed.includes(section.key);
+        const drop = (session: DraggedSession) => {
+          setClosed(section.key, false);
+          moveChats(index, draggedKeys(session), { leave: sections.filter(item => item.key === session.section), join: section },
+            t("chat_groups.moved", { name: section.label }));
+        };
+        return <SidebarMenuItem key={section.key}>
+          <SessionDropZone data-chat-section={section.key} accepts={session => !inSection(section, draggedKey(session))} onDropSession={drop}>
+            <Collapsible open={open} onOpenChange={next => setClosed(section.key, !next)}>
+              <div className="group/collection flex items-center rounded-md pe-3 hover:bg-sidebar-accent focus-within:bg-sidebar-accent">
+                <CollapsibleTrigger render={<SidebarMenuButton className="min-w-0 flex-1 gap-1.5 bg-transparent! ps-3 text-[13px]" />}>
+                  <span className="min-w-0 truncate" title={section.label}>{section.label}</span>
+                  <SidebarDisclosureChevron expanded={open} />
+                  {!open && <SectionAttention chats={groupMembers(section, chats)} />}
+                </CollapsibleTrigger>
+                <button type="button" className={cn(SIDEBAR_HEADER_ICON_BUTTON, "shrink-0 text-muted-foreground opacity-0 group-hover/collection:opacity-100 group-focus-within/collection:opacity-100 pointer-coarse:opacity-100")} onClick={() => edit(section)}
+                  aria-label={`${t("chat_groups.edit")}: ${section.label}`} title={t("chat_groups.edit")}>
+                  <MoreHorizontal className="size-3.5" />
+                </button>
+              </div>
+              <CollapsibleContent>
+                {open && <SessionSectionContext.Provider value={{
+                  key: section.key,
+                  contains: session => inSection(section, draggedKey(session)),
+                  remove: session => moveChats(index, [draggedKey(session)], { leave: [section] }, t("chat_groups.chat_removed", { name: section.label })),
+                }}>
+                  <SectionChats section={section} chats={chats} {...rows} />
+                </SessionSectionContext.Provider>}
+              </CollapsibleContent>
+            </Collapsible>
+          </SessionDropZone>
         </SidebarMenuItem>;
       })}
     </SidebarMenu>}
@@ -171,21 +229,46 @@ export function ChatGroupsSection({ controls, index, editor, setEditor, renderAc
   </div>;
 }
 
-function SectionChats({ members }: { members: GroupChat[] }) {
-  const ctx = useSidebarContext();
-  const focused = members.find(chat => isSameWorkbenchSession(ctx.sideChatDisclosure?.focusedPane, chat));
-  return members.map(chat => <SidebarMenuButton key={chat.key} className="ps-3 text-[13px]" title={[chat.title, chat.location].filter(Boolean).join(" · ")}
-    isActive={focused ? chat === focused : ctx.selectedWorkspaceId === chat.workspaceId && ctx.selectedSessionId === chat.sessionId}
-    onClick={() => {
-      useSessionSelectionStore.getState().clear();
-      useSessionManagementStore.getState().clearUnread(chat.sessionId);
-      if (chat.parentId && ctx.sideChatDisclosure) {
-        ctx.sideChatDisclosure.onOpen(chat.workspaceId, chat.parentId, { id: chat.sessionId, title: chat.title });
-      } else ctx.onOpenSession(chat.workspaceId, chat.sessionId);
-    }}>
-    <span className={cn("min-w-0 truncate", chat.parentId && "ps-5")}>{chat.title}</span>
-    <span className="ms-auto max-w-[42%] truncate text-xs text-muted-foreground">{chat.project || t("projects.none")}</span>
-  </SidebarMenuButton>);
+function SectionChats({ section, chats, entries, renderChat, renderSideChat }: {
+  section: ChatSection;
+  chats: ReadonlyMap<string, GroupChat>;
+  entries: readonly FeedEntry[];
+  renderChat: SectionRows["renderChat"];
+  renderSideChat: SectionRows["renderSideChat"];
+}) {
+  const { sideChatDisclosure } = useSidebarContext();
+  const [limit, setLimit] = useState(MAX_SESSIONS_PREVIEW);
+  const keys = new Set([...section.assigned, ...section.links]);
+  const rows = entries.flatMap(entry => {
+    const key = sessionSelectionKey({ workspaceId: entry.group.workspace.id, sessionId: entry.session.id });
+    return keys.has(key) ? [{ key, row: () => renderChat(entry) }] : [];
+  });
+  for (const chat of groupMembers(section, chats)) {
+    if (!chat.parentId) continue;
+    const parent = { workspaceId: chat.workspaceId, sessionId: chat.parentId };
+    if (keys.has(sessionSelectionKey(parent)) && sideChatDisclosure?.isExpanded(parent.workspaceId, parent.sessionId)) continue;
+    rows.push({ key: chat.key, row: () => renderSideChat(chat) });
+  }
+  if (!rows.length) return <p className="py-1.5 ps-7 pe-3 text-[13px] text-muted-foreground">{t("chat_groups.drop_hint")}</p>;
+  return <SidebarMenuSub>
+    {rows.slice(0, limit).map(({ key, row }) => <Fragment key={key}>{row()}</Fragment>)}
+    {rows.length > limit && <SidebarMenuSubItem>
+      <SidebarMenuSubButton render={<button type="button" />} className="h-8 w-full ps-7 text-[13px] text-muted-foreground"
+        onClick={() => setLimit(limit + MAX_SESSIONS_PREVIEW)}>
+        {t("workspace_list.show_more", { count: Math.min(MAX_SESSIONS_PREVIEW, rows.length - limit) })}
+      </SidebarMenuSubButton>
+    </SidebarMenuSubItem>}
+  </SidebarMenuSub>;
+}
+
+function SectionAttention({ chats }: { chats: readonly GroupChat[] }) {
+  const { sessionStatusById, selectedSessionId } = useSidebarContext();
+  const unread = useSessionManagementStore(state => state.unreadIds);
+  const waiting = chats.some(chat => isNeedsAttentionSessionStatus(sessionStatusById?.[chat.sessionId]));
+  if (!waiting && !chats.some(chat => chat.sessionId !== selectedSessionId && unread.includes(chat.sessionId))) return null;
+  const label = waiting ? t("workspace_list.session_needs_attention") : t("workspace_list.session_unread");
+  return <span role="img" data-section-attention aria-label={label} title={label} className="size-1.5 shrink-0 rounded-full"
+    style={{ backgroundColor: waiting ? OUTCOME_DOT_NEEDS_ACTION : OUTCOME_DOT_UNREAD }} />;
 }
 
 function GroupEditor({ group, chats, close, save, remove, renderActions, editPersonal }: {

@@ -4,14 +4,22 @@ import { projectGroup, projectLabel } from "./chat-projects";
 import type { ParentSideChatIndex } from "./parent-side-chats";
 import type { SessionGroupDefinition, WorkspaceGroupState } from "./session-management-store";
 import { sessionSelectionKey, type SessionSelectionRef } from "./session-selection-store";
-import { getRootSessions, isSessionArchived, workspaceLabel } from "./utils";
+import { getRootSessions, isSessionArchived, workspaceLabel, type SessionListItem } from "./utils";
 
 export type ChatGroup = { id: string; label: string; links: string[] };
 export type GroupEntry = ChatGroup & {
   project?: { name: string; workspaceId: string; group: SessionGroupDefinition };
   assigned: Set<string>;
 };
-export type GroupChat = SessionSelectionRef & { key: string; title: string; location: string; parentId?: string; project: string };
+export type GroupChat = SessionSelectionRef & {
+  key: string;
+  title: string;
+  location: string;
+  parentId?: string;
+  project: string;
+  session: SessionListItem;
+  groupId?: string;
+};
 export type ChatGroupControls = {
   scope: string;
   homeId?: string;
@@ -64,9 +72,10 @@ export function chatGroupIndex(
       const key = sessionSelectionKey(ref);
       const groupId = projectGroup(state, parents, session.id);
       const parentId = parents?.get(session.id);
-      if (groupId && !parentId) local.get(groupId)?.assigned.add(key);
+      const owner = groupId && !parentId ? local.get(groupId) : undefined;
+      owner?.assigned.add(key);
       const location = projectLabel(workspaceId, homeId, folder, state, groupId);
-      chats.set(key, { ...ref, key, parentId, title: getDisplaySessionTitle(session.title),
+      chats.set(key, { ...ref, key, parentId, session, groupId: owner && groupId, title: getDisplaySessionTitle(session.title),
         project: workspaceId === homeId ? location : folder, location });
     }
   }
@@ -126,4 +135,52 @@ export function saveGroup(groups: readonly ChatGroup[], group: ChatGroup) {
   return groups.some(item => item.id === id)
     ? groups.map(item => item.id === id ? next : item)
     : [...groups, next];
+}
+
+export const inSection = (section: Pick<ChatSection, "assigned" | "links">, key: string) =>
+  section.assigned.has(key) || section.links.includes(key);
+
+export function sectionChatKeys(sections: readonly ChatSection[]) {
+  return new Set(sections.flatMap(section => [...section.assigned, ...section.links]));
+}
+
+export type SectionAssignment = SessionSelectionRef & { previous: string | null; next: string | null };
+
+export function planSectionMove(chats: ReadonlyMap<string, GroupChat>, keys: readonly string[], { leave, join }: {
+  leave: readonly ChatSection[];
+  join?: ChatSection;
+}) {
+  const leaving = leave.filter(section => section.key !== join?.key);
+  const assignments: SectionAssignment[] = [];
+  const linked: string[] = [];
+  for (const key of keys) {
+    const chat = chats.get(key);
+    if (!chat) continue;
+    const { workspaceId, sessionId, groupId: previous = null } = chat;
+    const released = leaving.some(section => section.assigned.has(key));
+    const group = join && !chat.parentId && (!previous || released)
+      ? join.sources.find(source => source.project?.workspaceId === workspaceId)?.project?.group.id : undefined;
+    const next = group ?? (released ? null : previous);
+    if (next !== previous) assignments.push({ workspaceId, sessionId, previous, next });
+    if (join && !group && !join.assigned.has(key)) linked.push(key);
+  }
+  const moved = new Set(keys);
+  const sources = new Set(leaving.flatMap(section => section.sources.map(source => source.id)));
+  return {
+    assignments,
+    left: leaving.some(section => keys.some(key => inSection(section, key))),
+    links: (saved: ChatGroup[]) => {
+      const kept = saved.map(group => sources.has(group.id) ? { ...group, links: group.links.filter(key => !moved.has(key)) } : group);
+      return join && linked.length ? saveSectionLinks(kept, join, [...join.links, ...linked]) : kept;
+    },
+  };
+}
+
+export function restoreSectionLinks(current: readonly ChatGroup[], before: readonly ChatGroup[], keys: readonly string[]) {
+  const moved = new Set(keys);
+  const previous = new Map(before.map(group => [group.id, group.links.filter(key => moved.has(key))]));
+  return current.flatMap(group => {
+    const links = [...group.links.filter(key => !moved.has(key)), ...previous.get(group.id) ?? []];
+    return !links.length && group.links.length && !previous.has(group.id) ? [] : [{ ...group, links }];
+  });
 }
