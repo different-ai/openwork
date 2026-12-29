@@ -1,6 +1,9 @@
 /** @jsxImportSource react */
 import { ChevronRight, Lock, RefreshCcw, ShieldAlert, ShieldCheck } from "lucide-react";
 import { Fragment, useId, useMemo } from "react";
+import { z } from "zod";
+import { NativeCommandDecision } from "../surface/composer/native-command-access";
+import type { SessionComputerTarget } from "../surface/composer/use-session-computer";
 import type { RemoteSessionPending } from "@openwork/types/automations";
 import { computerToolCallSchema, type ComputerToolCall } from "@openwork/types/den/computers";
 
@@ -33,6 +36,7 @@ type PermissionApprovalModalProps = {
   busy?: boolean;
 } & ({
   permission: PendingPermission;
+  computerTarget?: SessionComputerTarget;
   sourceTitle?: string;
   permissionScope?: "once";
   respondPermission?: (requestID: string, reply: "once" | "always" | "reject", remember?: "always") => void;
@@ -344,6 +348,8 @@ function cloudAgentToolApproval(permission: PendingPermission) {
   return { title, message: description, incomplete: false };
 }
 
+const nativeApprovalRequest = z.object({ version: z.string().min(1), nonce: z.uuid() });
+
 export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
   const local = "permission" in props ? props : null;
   const remote = "remotePermission" in props ? props : null;
@@ -366,12 +372,31 @@ export function PermissionApprovalPanel(props: PermissionApprovalModalProps) {
   const titleId = useId();
   const title = connector?.title ?? computerApproval?.title ?? agentTool?.title ?? (permission && presentation ? permissionTitle(permission, presentation.title) : remote?.remotePermission.title);
   const Icon = incomplete ? Lock : connector?.external ? ShieldAlert : presentation?.isDoomLoop ? RefreshCcw : ShieldCheck;
-  const disabled = props.busy || !(remote || local?.respondPermission);
+  const native = !onceOnly && permission?.permission === "shell" && metadata.nativeShell === true;
+  const request = native ? nativeApprovalRequest.safeParse(metadata.nativeApproval).data : undefined;
+  const disabled = props.busy || !(remote || local?.respondPermission) || (native && local?.computerTarget?.pending);
   const respond = (decision: "once" | "reject") => {
     if (decision === "once" && incomplete) return;
     if (remote) remote.onDecision(decision);
     else if (local) local.respondPermission?.(local.permission.id, decision);
   };
+
+  if (native && permission && presentation && typeof metadata.command === "string" && permission.patterns.includes(metadata.command)) {
+    return <ComposerApprovalPanel data-permission-approval="" role="group" aria-labelledby={titleId}>
+      <div className="max-h-[55dvh] space-y-2.5 overflow-y-auto px-4 py-3">
+        <div className="flex items-center gap-2 text-sm font-medium text-dls-text" id={titleId}>
+          <ShieldCheck aria-hidden="true" size={16} className="shrink-0 text-muted-foreground" /><span className="wrap-anywhere">{title}</span>
+        </div>
+        {local?.sourceTitle ? <div className="text-xs text-amber-11">{t("session.permission_requested_by", { session: local.sourceTitle })}</div> : null}
+        <pre tabIndex={0} dir="ltr" className="max-h-40 overflow-auto rounded-lg bg-background/80 px-3 py-2 font-mono text-xs leading-5 whitespace-pre-wrap wrap-anywhere ring-1 ring-border">{revealHidden(metadata.command).parts}</pre>
+        {permission.patterns.length > 1 ? <div className="max-h-24 overflow-auto text-xs whitespace-pre-wrap wrap-anywhere text-muted-foreground">
+          {permission.patterns.filter(item => item !== metadata.command).map((item, i) => <div key={i}>{revealHidden(item).parts}</div>)}
+        </div> : null}
+        <p className="text-xs leading-4 text-muted-foreground">{presentation.message}</p>
+        <NativeCommandDecision target={local?.computerTarget} request={request} disabled={disabled} respond={respond} />
+      </div>
+    </ComposerApprovalPanel>;
+  }
 
   return (
     <ComposerApprovalPanel data-permission-approval="" role={onceOnly ? "group" : undefined} aria-labelledby={onceOnly ? titleId : undefined}>

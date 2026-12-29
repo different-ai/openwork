@@ -92,7 +92,10 @@ test("a laptop owner runs a native build check on another computer from an exist
     await person.screenshot();
   });
   await step("the approved command returns macOS and writes the build computer's own receipt", async () => {
-    await person.click("Allow once");
+    await person.click({ testId: "native-future-approvals" });
+    await person.see({ role: "radio", label: "15 minutes" });
+    await person.screenshot();
+    await person.click("Allow once and use Auto");
     const call = await settle(command);
     const [there, here] = await world.files();
     const ok = call?.status === "completed" && !!call.output?.includes("Darwin") && call.output.includes(world.nonce) && there === world.nonce && here === null;
@@ -100,6 +103,18 @@ test("a laptop owner runs a native build check on another computer from an exist
     expect(ok).toBe(true);
     await probe.eventually(async () => (await visible("body")).some(row => row.text.includes("Darwin")),
       { within: 20_000, label: "the conversation displays the host OS" });
+    await person.screenshot();
+  });
+  await step("the composer shows Auto and both changed messages run without another approval", async () => {
+    await person.see({ testId: "composer-native-mode", label: /Build box.*Auto/ });
+    for (const n of [3, 4]) {
+      await person.see("Run task", { timeoutMs: 30_000 });
+      const check = `echo "Test ${n} from $(hostname) at $(date '+%H:%M:%S %Z')"`;
+      await send(`Run check ${n} with the build computer's name and time.`, check);
+      const call = await settle(check);
+      expect(call?.status).toBe("completed");
+      expect(call?.output).toContain(`Test ${n} from `);
+    }
     await person.screenshot();
   });
   await step("the owner switches the same conversation back to the laptop", async () => {
@@ -115,11 +130,11 @@ test("a laptop owner runs a native build check on another computer from an exist
     expect(ok).toBe(true);
     await person.screenshot();
   });
-  await step("the owner allows basic checks on the build computer while keeping the laptop selected", async () => {
+  await step("the owner reviews Auto on the build computer while keeping the laptop selected", async () => {
     await person.see("Run task", { timeoutMs: 30_000 });
     await openPicker();
     await person.click({ testId: "native-command-approvals" });
-    await person.click({ role: "radio", label: /^Allow basic checks/ });
+    await person.click({ role: "radio", label: /^Auto/ });
     await person.see({ role: "radio", label: "15 minutes" });
     await person.screenshot();
     await person.click("Save approvals");

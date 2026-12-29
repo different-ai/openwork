@@ -34,6 +34,10 @@ export type ComputerRouting = {
   execute(location: Location, approval: ComputerPermissions, name: string, input: unknown, signal: AbortSignal): Promise<SandboxEngineResult>;
 };
 
+function nativeApprovalMetadata(approval: ComputerPermissions) {
+  return approval.approvalNonce ? { nativeApproval: { nonce: approval.approvalNonce, version: approval.accessVersion } } : {};
+}
+
 const nativeShellOnly = "Use the shell tool for commands and file operations on the selected Native shell computer. Nothing ran.";
 const nativeLocalTools = new Set(["read_audio", "read_video", "use_private_values"]);
 
@@ -144,7 +148,7 @@ export function computerRouting(context: SandboxPluginContext, dependencies: Com
             if (job.searchFile && approval.native) await permission.assert({ ...common, action: "grep", resources: [job.searchFile.text], metadata: { computer: approval.label } });
             await permission.assert({
               ...common, action: request.action, resources,
-              metadata: { computer: approval.label, command, cwd: job.workdir, oneOff: true, nativeShell: approval.native,
+              metadata: { ...nativeApprovalMetadata(approval), computer: approval.label, command, cwd: job.workdir, oneOff: true, nativeShell: approval.native,
                 ...(!approval.native || !approval.autoRevision ? { openworkConfirmRemoteCommand: true } : {}) },
             });
           });
@@ -214,7 +218,7 @@ export function computerRouting(context: SandboxPluginContext, dependencies: Com
       }
       if (native) {
         const [request] = approval.requests;
-        const expected = nativeShellPermissionRequest(native.input);
+        const expected = nativeShellPermissionRequest(native.input, binding?.platform);
         if (approval.bindingId !== native.approvalId) throw new Error(computerBindingChanged);
         if (approval.native !== true || approval.label !== native.label || !approval.label.trim()
           || approval.requests.length !== 1 || request?.action !== expected.action || request.confirm !== true || request.save.length !== 0
@@ -235,7 +239,7 @@ export function computerRouting(context: SandboxPluginContext, dependencies: Com
           source: { type: "tool", messageID: call.messageID, id: call.id },
           action, resources, save,
           metadata: {
-            computer: approval.label, ...(confirm && !(native && approval.autoRevision) ? { openworkConfirmRemoteCommand: true } : {}),
+            ...nativeApprovalMetadata(approval), computer: approval.label, ...(confirm && !(native && approval.autoRevision) ? { openworkConfirmRemoteCommand: true } : {}),
             ...(nativeInput ? { nativeShell: true, command: nativeInput.command, ...(nativeInput.workdir !== undefined ? { cwd: nativeInput.workdir } : {}) } : {}),
           },
         });

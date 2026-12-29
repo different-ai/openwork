@@ -1,8 +1,8 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { THIS_COMPUTER_ID } from "@openwork/types/computer-picker";
+import { nativeAccessSchema, THIS_COMPUTER_ID } from "@openwork/types/computer-picker";
 import { listedComputerSchema } from "@openwork/types/den/computers";
 import { computerBindingChanged } from "../src/computers/messages.js";
 import { nativeShellReadOnly, nativeShellUnavailable, type NativeRunInput } from "../src/computers/native-chat.js";
@@ -18,7 +18,8 @@ const replacementGrant = "b77dce68-57dd-4557-9001-8600f529619b";
 const nativeId = `native:${target.id}`;
 const sessionId = "chat";
 const shell = { command: "  cd /fixture/project && printf '%s\\n' \"$(pwd)\" | cat ; exit 7\n", workdir: "/fixture/project", timeout: 2500 };
-const shellResources = [shell.command, `Working directory: ${JSON.stringify(shell.workdir)}`];
+const shellResources = [shell.command, "cd /fixture/project", `printf '%s\\n' "$(pwd)"`, "pwd", "cat", "exit 7",
+  `Working directory: ${JSON.stringify(shell.workdir)}`];
 const nativeResult = { output: "/fixture/project\n", truncated: true, exitCode: 7 };
 let directory: string;
 
@@ -71,7 +72,7 @@ function fixture(readOnly = false) {
     execute: (_location, approval, name, input, callSignal) => service.execute(directory, sessionId, approval.bindingId, name, input, callSignal, approval),
   });
   const call = { sessionID: sessionId, signal, id: "shell-call", messageID: "shell-message" };
-  const routeShell = () => routing.execute("shell", shell, call, "enabled", readMode);
+  const routeShell = (input: { command: string } = shell) => routing.execute("shell", input, call, "enabled", readMode);
   const runsOn = (computer?: string) => routing.control("off").execute(computer === undefined ? {} : { computer }, call);
   const expectNoFallback = () => {
     expect(den.authorize).not.toHaveBeenCalled();
@@ -153,17 +154,20 @@ test("a grant replacement between the prompt and dispatch cannot receive the old
   expect(f.den.runNative).not.toHaveBeenCalled();
 });
 
-test("Auto remembers only an approved successful exact command in that chat; revocation cancels pending passes", async () => {
+test("Auto never learns a successful command; revocation cancels pending passes", async () => {
   const f = fixture();
   f.den.runNative.mockResolvedValue({ output: "ok", exitCode: 0, truncated: false });
   const access = nativeAccess(directory, sessionId, nativeId, target.grantId);
   const version = access.describe().accessVersion;
   expect(access.set({ version, mode: "auto", duration: "15m" })).toBe(true);
   expect(access.set({ version, mode: "full", duration: "chat" })).toBe(false);
-  const job = { computer: nativeId, command: "pnpm test" };
-  await f.jobs([job]);
+  const job = { computer: nativeId, command: "pwd" };
+  const unknown = { ...job, command: "pnpm test" };
+  await f.jobs([unknown]);
   expect(f.assert.mock.calls[0]?.[0].metadata.openworkConfirmRemoteCommand).toBe(true);
   const permissions = (chat: string, body: unknown) => f.service.routePermissions(directory, chat, "run_on", body);
+  expect((await permissions(sessionId, unknown))?.autoRevision).toBeUndefined();
+  expect((await permissions(sessionId, { ...job, background: true }))?.autoRevision).toBeUndefined();
   const approved = await permissions(sessionId, job);
   expect(approved?.autoRevision).toBeTruthy();
   expect((await permissions("other", job))?.autoRevision).toBeUndefined();
@@ -172,6 +176,99 @@ test("Auto remembers only an approved successful exact command in that chat; rev
   expect(access.set({ version: access.describe().accessVersion, mode: "ask", duration: "chat" })).toBe(true);
   await expect(f.service.execute(directory, sessionId, approved!.bindingId, "run_on", job, f.signal, approved!)).rejects.toThrow(computerBindingChanged);
   expect(f.den.runNative).toHaveBeenCalledTimes(1);
+});
+
+const checks = [3, 4].map(n => `echo "Test ${n} from $(hostname) at $(date '+%H:%M:%S %Z')"`);
+
+test("Auto checks both substitutions on selected and one-off hosts without discretionary prompts", async () => {
+  const f = fixture();
+  await f.select();
+  const access = nativeAccess(directory, sessionId, nativeId, target.grantId);
+  access.set({ version: access.describe().accessVersion, mode: "auto", duration: "chat" });
+  for (const command of checks) {
+    await f.routeShell({ command });
+    await f.jobs([{ computer: nativeId, command }]);
+  }
+  expect(f.den.runNative.mock.calls.map(call => call[2].command)).toEqual(checks.flatMap(command => [command, command]));
+  expect(f.assert).toHaveBeenCalledTimes(4);
+  for (const [request] of f.assert.mock.calls) {
+    expect(request.resources).toEqual([request.metadata.command, "hostname", "date '+%H:%M:%S %Z'"]);
+    expect(request.metadata.openworkConfirmRemoteCommand).toBeUndefined();
+  }
+});
+
+test.each(["ask", "auto", "full"] as const)("a policy denial of a nested resource wins in %s", async mode => {
+  const f = fixture();
+  await f.select();
+  const access = nativeAccess(directory, sessionId, nativeId, target.grantId);
+  access.set({ version: access.describe().accessVersion, mode, duration: "chat" });
+  f.assert.mockImplementation(async request => {
+    if (request.resources.includes("hostname")) throw new Error("Policy denied");
+  });
+  await expect(f.routeShell({ command: checks[0]! })).rejects.toThrow("Policy denied");
+  expect(JSON.stringify(await f.jobs([{ computer: nativeId, command: checks[1] }]))).toContain("Policy denied");
+  expect(f.den.runNative).not.toHaveBeenCalled();
+});
+
+test("an in-flight choice activates only on its own approved command, never on a retry or denial", async () => {
+  const f = fixture();
+  await f.select();
+  const access = nativeAccess(directory, sessionId, nativeId, target.grantId);
+  f.assert.mockImplementationOnce(async ({ metadata }) => {
+    const pending = metadata.nativeApproval as { nonce: string; version: string };
+    expect(access.set({ mode: "full", duration: "15m", version: pending.version, afterApproval: pending.nonce })).toBe(true);
+    expect(access.describe().accessMode).toBe("ask");
+    throw new Error("Denied");
+  });
+  await expect(f.routeShell({ command: "pwd" })).rejects.toThrow("Denied");
+  expect(f.den.runNative).not.toHaveBeenCalled();
+  await f.routeShell({ command: "pwd" });
+  expect(access.describe().accessMode).toBe("ask");
+  expect(f.assert.mock.calls[1]?.[0].metadata.openworkConfirmRemoteCommand).toBe(true);
+});
+
+test.each(["expire", "revoke"])("a staged choice cannot survive %s", async change => {
+  const f = fixture();
+  const access = nativeAccess(directory, sessionId, nativeId, target.grantId);
+  const job = { computer: nativeId, command: "pwd" };
+  const ticket = await f.service.routePermissions(directory, sessionId, "run_on", job);
+  if (!ticket?.approvalNonce || !ticket.accessVersion) throw new Error("No scoped approval");
+  const version = ticket.accessVersion;
+  expect(access.set({ mode: "full", duration: "hour", version, afterApproval: ticket.approvalNonce })).toBe(true);
+  const clock = vi.spyOn(Date, "now");
+  try {
+    if (change === "expire") clock.mockReturnValue(Date.now() + 61_000);
+    else access.set({ mode: "ask", duration: "chat", version });
+    const run = f.service.execute(directory, sessionId, ticket.bindingId, "run_on", job, f.signal, ticket);
+    if (change === "revoke") await expect(run).rejects.toThrow(computerBindingChanged);
+    else await run;
+    expect(access.describe().accessMode).toBe("ask");
+  } finally { clock.mockRestore(); }
+});
+
+test("a pending Auto pass cannot cross shell dialects", async () => {
+  const f = fixture();
+  await f.select();
+  const access = nativeAccess(directory, sessionId, nativeId, target.grantId);
+  access.set({ version: access.describe().accessVersion, mode: "auto", duration: "chat" });
+  f.assert.mockImplementationOnce(async () => {
+    f.den.nativeTargets.mockResolvedValue([{ ...target, platform: "win32" }]);
+  });
+  await expect(f.routeShell({ command: "pwd" })).rejects.toThrow(computerBindingChanged);
+  expect(f.den.runNative).not.toHaveBeenCalled();
+});
+
+test("legacy basic checks restore as Ask and cannot be written by an old client", async () => {
+  const access = nativeAccess(directory, sessionId, nativeId, target.grantId, directory);
+  const version = access.describe().accessVersion;
+  expect(nativeAccessSchema.safeParse({ mode: "reads", duration: "chat", version }).success).toBe(false);
+  access.set({ mode: "auto", duration: "persistent", version });
+  const folder = join(directory, "native-approvals");
+  const path = join(folder, (await readdir(folder))[0]!);
+  const saved = JSON.parse(await readFile(path, "utf8"));
+  await writeFile(path, JSON.stringify({ ...saved, mode: "reads" }));
+  expect(access.describe().accessMode).toBe("ask");
+  expect(access.auto("darwin", { command: "pwd", timeoutMs: 10 })).toBeUndefined();
 });
 
 test("a refusal on one of two same-name computers does not mask the other result or change the chat", async () => {
@@ -281,7 +378,7 @@ test("checks expire and cannot be revived by a stale dialog; Full access still c
   const clock = vi.spyOn(Date, "now").mockReturnValue(now);
   try {
     const version = access.describe().accessVersion;
-    expect(access.set({ mode: "reads", duration: "15m", version })).toBe(true);
+    expect(access.set({ mode: "auto", duration: "15m", version })).toBe(true);
     const job = { computer: nativeId, command: "pwd" };
     const pending = await f.service.routePermissions(directory, sessionId, "run_on", job);
     expect(pending?.autoRevision).toBeTruthy();

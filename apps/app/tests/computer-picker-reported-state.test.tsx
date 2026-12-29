@@ -9,6 +9,8 @@ if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" });
 
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
+const { NativeApprovalControl } = await import("../src/react-app/domains/session/surface/composer/native-command-access");
+const { PermissionApprovalPanel } = await import("../src/react-app/domains/session/chat/permission-approval-modal");
 const { ComputerPicker } = await import("../src/react-app/domains/session/surface/composer/computer-picker");
 const { ComputerSetupDialog } = await import("../src/react-app/domains/session/surface/composer/computer-setup-dialog");
 const { TooltipProvider } = await import("../src/components/ui/tooltip");
@@ -153,6 +155,42 @@ async function mountSetup(target: SessionComputerTarget, overrides: Partial<Setu
   return { dialog: element(setupSelector, document), renderSetup };
 }
 
+test("the composer changes the selected native host without switching computers", async () => {
+  const pc = computer("native:example", "Build box · Native shell", { native: true, accessMode: "ask", accessVersion: "fresh" });
+  const target = sessionTarget({ computers: [pc], selectedId: pc.id, setAccess: mock(() => {}) });
+  const { host, render } = createHarness();
+  await render(<NativeApprovalControl target={target} />);
+  await click(element('[data-testid="composer-native-mode"]', host));
+  const panel = element('[data-slot="popover-content"]', document);
+  expect(panel.textContent).toContain("Build box");
+  await click(panel.querySelectorAll<HTMLElement>('[role="radio"]')[1]!);
+  await click([...panel.querySelectorAll("button")].find(item => item.textContent === "Save approvals")!);
+  expect(target.setAccess).toHaveBeenCalledWith(pc.id, { mode: "auto", duration: "15m", version: "fresh" });
+  expect(target.select).not.toHaveBeenCalled();
+});
+
+test("a running one-off command offers future access only for the matching grant, then replies once", async () => {
+  const pc = computer("native:example", "Build box · Native shell", { native: true, accessMode: "ask", accessVersion: "fresh" });
+  const nonce = "db4ee240-6366-4d1f-b493-7418a3e94c01";
+  const target = sessionTarget({ computers: [studio, pc], selectedId: studio.id, lockedCode: "busy", lockedReason: "Busy", stageAccess: mock(async () => true) });
+  const respond = mock(() => {});
+  const { host, render } = createHarness();
+  const panel = (version: string) => <PermissionApprovalPanel computerTarget={target} respondPermission={respond}
+    permission={{ id: "p", sessionID: "s", permission: "shell", always: [], protocol: "v2", receivedAt: 1, patterns: ["pwd"],
+      metadata: { computer: pc.name, nativeShell: true, command: "pwd", oneOff: true, nativeApproval: { nonce, version } } }} />;
+  await render(panel("stale"));
+  expect(host.textContent).not.toContain("Future commands");
+  expect(host.textContent).toContain("Allow once");
+  await render(panel("fresh"));
+  await click(element('[data-testid="native-future-approvals"]', host));
+  expect(respond).not.toHaveBeenCalled();
+  expect(host.textContent).toContain("pwd");
+  await click([...host.querySelectorAll("button")].find(item => item.textContent === "Allow once and use Auto")!);
+  expect(target.stageAccess).toHaveBeenCalledWith(pc.id, { mode: "auto", duration: "15m", version: "fresh", afterApproval: nonce });
+  expect(respond).toHaveBeenCalledWith("p", "once");
+  expect(target.select).not.toHaveBeenCalled();
+});
+
 test("a one-off target can receive a timed grant without moving the thread", async () => {
   const pc = computer("native:example", "Windows PC · Native shell", { native: true, platform: "win32", accessMode: "ask", accessVersion: "fresh" });
   const onAccess = mock(() => {});
@@ -160,7 +198,14 @@ test("a one-off target can receive a timed grant without moving the thread", asy
   await click(element('[data-testid="native-command-approvals"]', await open()));
   const panel = element('[role="alertdialog"]', document);
   expect(panel.textContent).toContain("Windows PC");
-  await click(panel.querySelectorAll<HTMLElement>('[role="radio"]')[3]!);
+  const modes = [...panel.querySelectorAll<HTMLElement>('[role="radio"]')];
+  expect(modes.map(item => item.parentElement?.textContent)).toEqual([
+    "AskReview every action requiring permission.",
+    "AutoAutomatically approve safe, in-scope actions. Ask when uncertain.",
+    "Full accessSkip discretionary prompts, subject to organization policies.",
+  ]);
+  await click(modes[2]!);
+  expect(panel.querySelectorAll('[role="radiogroup"]')).toHaveLength(2);
   expect(onAccess).not.toHaveBeenCalled();
   const allow = [...panel.querySelectorAll("button")].find(item => item.textContent === "Allow full access");
   expect(allow).toBeTruthy();

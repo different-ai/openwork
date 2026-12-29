@@ -62,14 +62,25 @@ For a host without a member sign-in, run `openwork computers pair` on the truste
 
 ## Command approvals
 
-Open the computer menu in an existing chat. Under **Command approvals in this chat**, choose a host. You can change its approvals while the chat stays on another computer.
+Start with **Ask**. When a foreground native command pauses, choose **Allow once** or **Deny** without setting anything up. To change how later commands run, open **Future commands** on the approval card, choose a mode and duration, then confirm. The current command still needs your permission. The new setting activates only when that request reaches dispatch, not when you open the card or if you decline it.
+
+The composer shows the current mode for the selected native computer. Click it to change or revoke access between turns. To configure another computer without moving the chat, open the computer menu and choose a host under **Command approvals in this chat**.
+
+| Above the composer | Selected computer’s mode menu |
+| --- | --- |
+| ![Approve the current command once and choose Auto for the next 15 minutes](native-inline.png) | ![Change the approval mode from the composer](native-mode.png) |
 
 | Setting | Which commands skip the native prompt? |
 | --- | --- |
-| Ask every time | None. This is the default. |
-| Allow basic checks | `pwd`, `pwd -P`, `pwd -L` on Mac/Linux, or `ver`, `cd`, `dir`, `dir /b` on Windows, without a working directory. |
-| Auto | Basic checks, low-risk system queries such as `/usr/bin/id` and `dir /a`, and exact repeats of successful foreground commands you approved in this chat. |
-| Full access | All native commands, after you choose **Allow full access**. They can read, change or delete files and use the network as the host user. |
+| Ask | None. Review every action requiring permission. This is the default. |
+| Auto | Safe, in-scope foreground checks. Anything uncertain asks, even after a successful one-time approval. |
+| Full access | Skip discretionary prompts, subject to organization policies. Commands can read, change or delete files and use the network as the host user. |
+
+On macOS and Linux, Auto checks every operation in a substitution such as `echo "Build 4 on $(hostname) at $(date '+%H:%M:%S %Z')"`. Changing the message doesn't require approval. A nested write, a redirect, dynamic evaluation or an explicit working directory does. Windows uses a separate set of literal `cmd.exe` inspections, including `ver` and `dir /b`. Background jobs, file tasks and private shells ask in Auto. Existing **Allow basic checks** settings fall back to **Ask**; choose Auto explicitly to broaden access.
+
+Both the selected host and one-off jobs use the same [OpenCode permission model](https://opencode.ai/docs/permissions/). The source passes the original command and scanned POSIX resources to the engine, without saved patterns. The shared `decideAgentPermission` evaluator applies ordered rules to each resource and takes the strictest result. A native pass only removes the additional confirmation; it never changes an engine or organization denial. The source checks the grant and approval revision again at dispatch.
+
+The plugin API exposes permission assertions but not scanning. `node apps/server/scripts/sync-opencode-scan.mjs` copies the standalone MIT scanner from the pinned V2 release without importing Core's runtime and native dependencies. When updating the pin, review the scanner and license, update the digest, regenerate and run the native routing tests.
 
 Choose 15 minutes, one hour, this chat, or **Until revoked**. Only the last option saves the approval mode across source restarts. It applies to this chat and the current host grant. Restarting sharing requires a fresh decision. **Revoke access** restores prompts for future commands. To stop sharing, end it on the host. Organization and chat policies still apply. Native commands are unavailable when OpenWork Sandbox is on or required.
 
@@ -102,7 +113,7 @@ The computer menu used to offer only a switch (left). Now you can change approva
 
 ![The same chat's computer menu before and after adding per-host approvals](native-before-after.png)
 
-With **Allow basic checks** enabled, the one-off `pwd` returned the build computer's directory. After the owner chose **Revoke access**, the next directory check asked for approval again.
+With **Auto** enabled, the one-off `pwd` returned the build computer's directory. After the owner chose **Revoke access**, the next directory check asked for approval again.
 
 ![Build box returns its working directory while the chat stays on Travel MacBook](native-one-off.png)
 

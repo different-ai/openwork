@@ -8,6 +8,7 @@ import { listedComputerSchema } from "@openwork/types/den/computers";
 import { afterEach, expect, test, vi } from "vitest";
 import { computersConnecting } from "../src/computers/den.js";
 import * as interactionsModule from "../src/computers/interactions.js";
+import { nativeAccess } from "../src/computers/native-access.js";
 import { nativeShellLabel, nativeTargetPrefix } from "../src/computers/native-chat.js";
 import { createComputerPicker, defaultComputerPicker, routedComputerList } from "../src/computers/picker.js";
 import { createComputerService } from "../src/computers/service.js";
@@ -205,6 +206,29 @@ test("lists a separate native shell choice without sending grant data or listing
   expect(selectById).not.toHaveBeenCalled();
   await expect(picker.select(directory, sessionId, nativeId)).resolves.toMatchObject({ selected: true, selectedId: nativeId });
   expect(selectById).toHaveBeenCalledExactlyOnceWith(directory, sessionId, nativeId);
+});
+
+test("inline access is scoped to the current host grant and never changes the selected computer", async () => {
+  const root = "ses_pending";
+  let grantId = nativeTarget.grantId;
+  let required = true;
+  const { picker, selectById } = fixture({ nativeTargets: async () => [{ ...nativeTarget, grantId }], sandboxRequired: async () => required });
+  const access = nativeAccess(directory, root, nativeId, grantId);
+  const choice = { mode: "auto", duration: "15m", version: access.describe().accessVersion, afterApproval: "66f95660-e6ce-473b-b9a9-5a20a54747d6" } as const;
+  const stage = () => picker.select(directory, root, nativeId, choice);
+  expect((await stage()).selected).toBe(false);
+  required = false;
+  grantId = "53b16bdd-7103-4cb1-a799-8a5e6271e318";
+  expect((await stage()).selected).toBe(false);
+  grantId = nativeTarget.grantId;
+  const response = await stage();
+  expect(response).toMatchObject({ selected: true, selectedId: THIS_COMPUTER_ID });
+  expect(response.computers.find(row => row.id === nativeId)?.accessMode).toBe("ask");
+  access.activate(choice.afterApproval, choice.version);
+  const state = await picker.state(directory, root);
+  expect(state.computers.find(row => row.id === nativeId)?.accessMode).toBe("auto");
+  expect(state.selectedId).toBe(THIS_COMPUTER_ID);
+  expect(selectById).not.toHaveBeenCalled();
 });
 
 test.each(["revoked", "lookup fails"])("preserves the offline selection when native access is %s", async failure => {

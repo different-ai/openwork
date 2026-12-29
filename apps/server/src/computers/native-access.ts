@@ -4,31 +4,19 @@ import { join } from "node:path";
 import { openworkConfigDir } from "@openwork/paths";
 import { nativeApprovalSchema } from "@openwork/types/computer-picker";
 import type { NativeAccess, NativeApproval } from "@openwork/types/computer-picker";
-import { nativeChatApprovalId, type NativeRunInput } from "./native-chat.js";
+import { nativeDecision } from "./native-policy.js";
+import type { NativeRunInput } from "./native-chat.js";
 
-type Rule = { persistent?: boolean; mode: NativeApproval; expires: number; revision: string; repeated: Set<string> };
+type Rule = { staged?: { nonce: string; until: number; access: NativeAccess }; persistent?: boolean; mode: NativeApproval; expires: number; revision: string };
 const rules = new Map<string, Rule>();
 const digest = (values: string[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
-
-function isBasicCheck(platform: string | undefined, input: NativeRunInput) {
-  if (input.workdir !== undefined) return false;
-  if (platform === "win32") return ["ver", "cd", "dir", "dir /b"].includes(input.command.toLowerCase());
-  return (platform === "darwin" || platform === "linux") && ["pwd", "pwd -P", "pwd -L"].includes(input.command);
-}
-
-function lowRisk(platform: string | undefined, input: NativeRunInput) {
-  if (input.workdir || input.session || input.fileTask) return false;
-  if (platform === "win32") return ["chdir", "dir /a", "dir /w"].includes(input.command.toLowerCase());
-  return (platform === "linux" || platform === "darwin")
-    && /^(?:\/bin\/(?:pwd|ls(?: -[alh]+)?|date|hostname)|\/usr\/bin\/(?:id|whoami|uname(?: -[amsr]+)?))$/.test(input.command);
-}
 
 export function nativeAccess(directory: string, rootId: string, id: string, grant: string, storage = openworkConfigDir()) {
   const key = digest([storage, directory, rootId, id, grant]);
   const folder = join(storage, "native-approvals");
   const path = join(folder, key);
   const reset = (mode: NativeApproval, expires: number) => {
-    const rule: Rule = { mode, expires, revision: randomUUID(), repeated: new Set() };
+    const rule: Rule = { mode, expires, revision: randomUUID() };
     rules.set(key, rule);
     if (rules.size > 512) {
       const oldest = rules.keys().next();
@@ -42,6 +30,7 @@ export function nativeAccess(directory: string, rootId: string, id: string, gran
     if (!rule || rule.persistent) {
       try {
         const saved = JSON.parse(readFileSync(path, "utf8"));
+        if (saved.mode === "reads") return reset("ask", Infinity);
         const mode = nativeApprovalSchema.parse(saved.mode);
         if (saved.key === key && typeof saved.revision === "string") {
           if (rule && rule.revision === saved.revision && rule.mode === mode) return rule;
@@ -64,8 +53,21 @@ export function nativeAccess(directory: string, rootId: string, id: string, gran
   };
   return {
     describe,
-    set({ mode, duration, version }: NativeAccess) {
-      if (describe().accessVersion !== version) return false;
+    activate(nonce: string, version?: string) {
+      const rule = current();
+      const staged = rule.staged;
+      if (!staged || staged.nonce !== nonce || staged.access.version !== version) return;
+      delete rule.staged;
+      if (staged.until > Date.now()) this.set(staged.access);
+    },
+    set({ mode, duration, version, afterApproval }: NativeAccess) {
+      const state = describe();
+      if (state.accessVersion !== version) return false;
+      if (afterApproval) {
+        if (mode === "ask" || state.accessMode !== "ask") return false;
+        current().staged = { nonce: afterApproval, until: Date.now() + 60_000, access: { mode, duration, version } };
+        return true;
+      }
       if (duration === "persistent" && mode !== "ask") {
         mkdirSync(folder, { recursive: true, mode: 0o700 });
         const revision = randomUUID();
@@ -79,18 +81,9 @@ export function nativeAccess(directory: string, rootId: string, id: string, gran
       reset(mode, mode === "ask" || duration === "chat" ? Infinity : Date.now() + (duration === "hour" ? 60 : 15) * 60_000);
       return true;
     },
-    auto(platform: string | undefined, input: NativeRunInput) {
+    auto(platform: string | undefined, input: NativeRunInput, extendedJob = false) {
       const rule = current();
-      if (rule.mode === "ask") return undefined;
-      if (rule.mode === "full" || isBasicCheck(platform, input)
-        || (rule.mode === "auto" && (lowRisk(platform, input) || rule.repeated.has(nativeChatApprovalId(key, input))))) return rule.revision;
-      return undefined;
-    },
-    remember(input: NativeRunInput, version: string) {
-      const rule = current();
-      if (rule.mode === "auto" && describe().accessVersion === version) {
-        rule.repeated.add(nativeChatApprovalId(key, input));
-      }
+      return nativeDecision(rule.mode, platform, input, extendedJob) === "allow" ? rule.revision : undefined;
     },
   };
 }
