@@ -235,6 +235,7 @@ export function renderOpencodeV2Config(input: {
   const enabledProviders = input.providers.filter((provider) => !disabled.has(provider.id)
     && (!input.desktopSession || !/^ipr_/i.test(provider.id)));
   const providerConfig: Record<string, unknown> = {};
+  const modelsWithoutTools: { providerID: string; id: string }[] = [];
   for (const provider of enabledProviders) {
     if (provider.native) {
       providerConfig[provider.id] = { settings: { apiKey: provider.apiKey } };
@@ -245,6 +246,9 @@ export function renderOpencodeV2Config(input: {
     for (const model of provider.models) {
       if (!passesModelFilters(provider, model)) continue;
       const config = model.config ?? {};
+      if (providerPackage === "@opencode/ai/providers/openai-compatible" && config.tool_call === false) {
+        modelsWithoutTools.push({ providerID: provider.id, id: model.id });
+      }
       const modalities = isRecord(config.modalities) ? config.modalities : {};
       const compatibility = modelCompatibility(config, model.id, providerPackage);
       models[model.id] = {
@@ -302,10 +306,6 @@ export function renderOpencodeV2Config(input: {
       package: pathToFileURL(input.gatewayQuotaPluginDirectory).href,
       options: { providers: gatewayProviders, ...(input.desktopSession ? { liveProviders: true } : {}) },
     }] : []),
-    ...(Object.keys(filters).length && input.providerFiltersPluginDirectory ? [{
-      package: pathToFileURL(input.providerFiltersPluginDirectory).href,
-      options: { providers: filters },
-    }] : []),
     ...(keyedProviders.length && input.providerKeysPluginDirectory ? [{
       package: pathToFileURL(input.providerKeysPluginDirectory).href,
       options: { providers: keyedProviders },
@@ -325,6 +325,10 @@ export function renderOpencodeV2Config(input: {
     ...(input.contextTools?.sandbox && input.sandboxPluginDirectory ? [{
       package: pathToFileURL(input.sandboxPluginDirectory).href,
       options: { ...input.contextTools.sandbox, computers: true },
+    }] : []),
+    ...((Object.keys(filters).length || modelsWithoutTools.length) && input.providerFiltersPluginDirectory ? [{
+      package: pathToFileURL(input.providerFiltersPluginDirectory).href,
+      options: { providers: filters, ...(modelsWithoutTools.length ? { modelsWithoutTools } : {}) },
     }] : []),
     ...(input.privateValuesPluginDirectory ? [{
       package: pathToFileURL(input.privateValuesPluginDirectory).href,
