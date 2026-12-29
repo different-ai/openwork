@@ -129,7 +129,8 @@ import { DevicesView } from "@/react-app/domains/settings/pages/devices-view";
 import { ComputerSharingSection } from "@/react-app/domains/devices/computer-sharing-section";
 import { useOrgFeature, useOrgFeatureState } from "@/react-app/domains/cloud/use-org-feature";
 import { isOpencodeV2Client } from "@/app/lib/opencode-v2-adapter";
-import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
+import { useCloudChatAccess, useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
+import { useRemoteHelperScope } from "@/react-app/domains/session/remote-threads/use-remote-helper-scope";
 import { CloudAccountView, DenSignedOutPanel } from "@/react-app/domains/settings/pages/cloud-account-view";
 import {
   connectPluginsForComposer,
@@ -542,6 +543,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const navigationWorkspaceId = readNavigationWorkspaceId(location.state);
   const navigationSessionId = readNavigationSessionId(location.state);
   const onboardingImprovement = useDesktopFeature("onboardingImprovement");
+  const cloudChats = useCloudChatAccess(useRemoteHelperScope()).enabled;
   const requestedAdd = props.standaloneExtensions ? new URLSearchParams(location.search).get("add") : null;
 
   const permissionsTabRef = useRef(route.tab === "permissions");
@@ -2514,6 +2516,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
               scope={appScope}
               workspaceState={permissionsWorkspaceState}
               client={appWorkspaceEndpoint?.client ?? openworkClient}
+              computerClient={openworkClient}
+              cloudChats={cloudChats}
               workspaceId={appWorkspaceId}
               onUpdated={() => {
                 setPermissionsRefreshToken((token) => token + 1);
