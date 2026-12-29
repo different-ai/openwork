@@ -54,15 +54,59 @@ Use `Ctrl+]` in the CLI or detach in the desktop viewer to leave the shell runni
    ```
 
    `MacBook` is the source computer, not the host. Keep Desktop running or leave `join` running in the foreground. Stop sharing on the host (Ctrl+C for `join`) to revoke the grant. Sharing an interactive terminal, knowing its code, or having sandbox access does not grant agent access.
-2. On MacBook, the chat owner chooses **Studio Mac · Native shell** in the chat's computer picker, separately from any sandbox row. Review and approve each command before it runs.
+2. On MacBook, ask for a one-off check on Studio Mac to keep the current selection. To switch the chat, choose **Studio Mac · Native shell** in the computer picker or confirm the proposed switch in chat.
 
 3. For example, ask "Which macOS version and Blender version are installed?" On a Mac with Blender in Applications, the proposed command could be `sw_vers && /Applications/Blender.app/Contents/MacOS/Blender --version`. Check the computer and command on the approval card. To switch back, pick the laptop in the same chat.
 
-Each command runs in a fresh, non-interactive shell (`/bin/sh` on macOS and Linux, `cmd.exe` on Windows). It starts in the host's working directory unless the command specifies another one. Use full paths for programs that aren't on the host process's `PATH`. It does not inherit the interactive terminal's shell state or forward the laptop's environment. Use approved shell commands for file operations; the chat's separate file tools are unavailable on a native target.
+For a host without a member sign-in, run `openwork computers pair` on the trusted computer and follow the [pairing instructions](../../../packages/cli/README.md#pair-a-computer-without-signing-in-on-it). The source checks that the new computer is sharing with the requested desktop.
 
-Commands run in the foreground for up to 120 seconds. The result includes the exit status and up to 32,000 bytes of combined output. For an interactive session, use the terminal viewer. Native commands are unavailable when OpenWork Sandbox is on or required by policy. After 256 distinct command requests, including cancellations, restart sharing on the host and select it again in the picker.
+## Command approvals
+
+Open the computer menu in an existing chat. Under **Command approvals in this chat**, choose a host. You can change its approvals while the chat stays on another computer.
+
+| Setting | Which commands skip the native prompt? |
+| --- | --- |
+| Ask every time | None. This is the default. |
+| Allow basic checks | `pwd`, `pwd -P`, `pwd -L` on Mac/Linux, or `ver`, `cd`, `dir`, `dir /b` on Windows, without a working directory. |
+| Auto | Basic checks, low-risk system queries such as `/usr/bin/id` and `dir /a`, and exact repeats of successful foreground commands you approved in this chat. |
+| Full access | All native commands, after you choose **Allow full access**. They can read, change or delete files and use the network as the host user. |
+
+Choose 15 minutes, one hour, this chat, or **Until revoked**. Only the last option saves the approval mode across source restarts. It applies to this chat and the current host grant. Restarting sharing requires a fresh decision. **Revoke access** restores prompts for future commands. To stop sharing, end it on the host. Organization and chat policies still apply. Native commands are unavailable when OpenWork Sandbox is on or required.
+
+In this example, MacBook stays selected. Full access applies only to Windows PC. If sharing changes while the dialog is open, reopen the menu to choose the current computer.
+
+| Confirm the scope | The host is no longer available |
+| --- | --- |
+| ![A 15-minute grant for Windows PC](native-full-access.png) | ![A stale grant cannot be approved](native-grant-changed.png) |
+
+![MacBook stays selected with Full access on Windows PC](native-active.png)
+
+Switching to a native shell and renaming a computer each need a separate decision in the main chat. Renaming changes the OpenWork display name only.
+
+![Separate one-time prompts for switching and renaming](native-confirmations.png)
+
+## Running and resuming work
+
+Ordinary commands start a fresh `/bin/sh` on macOS and Linux or `cmd.exe` on Windows. The starting directory is the host's working directory unless specified. Use full paths for programs outside the host's `PATH`. Neither the interactive viewer's shell state nor the laptop's environment is forwarded.
+
+- Foreground commands default to 120 seconds. Set `timeout` in milliseconds for a longer build. For output beyond the first 32,000 bytes, pass the returned run ID and byte `offset` to `follow`. Updated hosts keep overflow in private temporary files until sharing ends.
+- `background: true` returns a run ID. Use `follow` to check results or `cancel: true` to request a stop. On updated hosts, omit `timeout` to run until completion or cancellation while the source stays connected. Results remain available in the same running source server, chat and grant. Stopping cannot undo changes already made.
+- Use `session: "start"`, `"resume"` or `"close"` for a private shell that retains its directory and variables without an idle timer. Each command needs approval unless Full access is active. Changing approvals or sharing prevents resuming the previous shell. Close it when finished.
+- Use `readFile` for text or, on updated hosts, `searchFile` or `editFile` for a streaming literal search or a single exact replacement in a regular UTF-8 file. Supply absolute paths. Each search or replacement string can contain up to 32,000 UTF-16 units within the request size limit.
+
+Updated hosts accept up to 16 simultaneous independent commands per grant, with no lifetime request cap. Issue one command at a time in a given private shell.
 
 ## What you should see
+
+The computer menu used to offer only a switch (left). Now you can change approvals for **Build box** while **Travel MacBook** stays selected (right).
+
+![The same chat's computer menu before and after adding per-host approvals](native-before-after.png)
+
+With **Allow basic checks** enabled, the one-off `pwd` returned the build computer's directory. After the owner chose **Revoke access**, the next directory check asked for approval again.
+
+![Build box returns its working directory while the chat stays on Travel MacBook](native-one-off.png)
+
+![The next check asks for permission on Build box after revocation](native-revoked.png)
 
 In this Desktop test, the owner chose **Build box** in an existing chat. The host ran `uname -s && cat build.txt | tee receipt.txt` only after approval. The chat showed `Darwin` and the host's unique build ID. Switching back to **Travel MacBook** let the owner write a different local receipt. The test used a real CLI and Desktop on one Mac, with separate working directories and a disposable self-hosted Den.
 

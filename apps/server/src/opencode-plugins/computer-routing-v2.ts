@@ -5,13 +5,19 @@ import { computersSandboxConflict, localComputerTools, routedComputerTool } from
 import { computerApprovalUnavailable, computerBindingChanged } from "../computers/messages.js";
 import {
   isNativeChatBinding, nativeChatApprovalId, nativeChatGrantIdSchema, nativeChatPlatformSchema, nativeDeviceForBinding,
-  nativeShellUnavailable, prepareNativeShell, type NativeRunInput,
+  computerChangeSchema, computerJobSchema, computerRunQuery, nativeShellUnavailable, prepareNativeShell, type NativeRunInput,
 } from "../computers/native-chat.js";
 import { nativeChatSandboxConflict, nativeShellPermissionRequest, type ComputerPermissions } from "../computers/permissions.js";
 import type { SandboxToolCall } from "../sandbox-tool-host.js";
 import type { HostNativeTool, SandboxEngineResult, SandboxPluginContext, SandboxToolMode } from "./openwork-sandbox-v2.js";
 
-const controlInput = z.strictObject({ computer: z.string().max(256).optional() });
+const controlInput = z.strictObject({
+  computer: z.string().max(256).optional().describe("Change the default only when explicitly asked to switch."),
+  routes: z.boolean().optional().describe("List target IDs, execution modes, access and setup issues without switching."),
+  jobs: z.array(computerJobSchema).min(1).optional().describe("Independent commands in parallel, leaving the default untouched."),
+  follow: computerRunQuery.optional().describe("Check or stop a background run by ID in this chat. Use offset to page through longer results."),
+  change: computerChangeSchema.optional().describe("Request confirmation to switch the chat to a native: ID, or rename an owned desktop in OpenWork with its rdv_ ID and renameTo. Never change OS hostnames."),
+});
 export const computerStatusSchema = z.enum(["off", "enabled", "unavailable"]);
 type ComputerStatus = z.infer<typeof computerStatusSchema>;
 export const computerBindingSchema = z.object({
@@ -45,7 +51,7 @@ export function computerInstruction(binding: ComputerBinding, mode: SandboxToolM
     if (status !== "enabled") return `${target} ${nativeShellUnavailable} Do not use local tools in its place.`;
     const shell = binding.platform === "win32" ? "Windows cmd.exe" : binding.platform === "darwin" ? "macOS /bin/sh"
       : binding.platform === "linux" ? "Linux /bin/sh" : "the target's native shell";
-    return `${target} Use the \`shell\` tool for commands and file operations, including reading, searching, and editing files on that computer. Each command starts a fresh ${shell} process, requires approval and runs in the foreground for at most 120 seconds. Set \`workdir\` to an absolute path on that computer when needed. Use \`runs_on\` with "this computer" when the person asks to switch back.`;
+    return `${target} Use the \`shell\` tool for commands and file operations on that computer. Each command starts a fresh ${shell} process and follows this chat's approval settings. Set \`workdir\` to an absolute path there. Use \`runs_on\` jobs for remote files, persistent sessions or background runs. Use \`runs_on\` with "this computer" when the person asks to switch back.`;
   }
   if (binding.shares) {
     const folders = binding.shares.folders.map(path => `${path} (${binding.shares?.writableFolders?.includes(path) ? "can edit" : "read-only"})`).join(", ");
@@ -73,18 +79,105 @@ export function computerRouting(context: SandboxPluginContext, dependencies: Com
   };
   const control = (mode: SandboxToolMode): HostNativeTool => ({
     name: "runs_on",
-    description: "Use this when the person names one of their computers, such as ‘on my build box’. Normal file and shell tools work on that computer. Without a name, list their computers and where this chat runs now. Choose ‘this computer’ to switch back. Only the person can select Native shell in the computer picker; use shell for commands and file operations there.",
+    description: "For ‘run on Windows’ or ‘test on all my computers’, list with routes:true. Use jobs with exact IDs to run once in parallel without switching. Prefer sandbox; use native: IDs for host access (cmd.exe on Windows, /bin/sh on Mac/Linux). Independent native jobs may share a device. For all computers, also use normal shell in parallel when local. Report skipped devices, errors and exit status. Use follow for background jobs. Never retry uncertain results. Only for explicit switches use computer (regular) or change (native).",
     input: z.toJSONSchema(controlInput), options: { codemode: false },
     async execute(value: unknown, call: SandboxToolCall) {
       call.signal.throwIfAborted();
-      const text = mode !== "off" ? computersSandboxConflict : await dependencies.select(await root(call.sessionID), controlInput.parse(value), call.signal);
+      const input = controlInput.parse(value);
+      if (mode !== "off") throw new Error(computersSandboxConflict);
+      if ([input.computer !== undefined, !!input.routes, !!input.jobs, !!input.follow, !!input.change].filter(Boolean).length > 1) throw new Error("Choose one: list, run, follow, switch, or rename.");
+      if (input.jobs || input.change) {
+        const location = await root(call.sessionID);
+        const permission = context.permission;
+        const source = call.messageID && call.id ? { type: "tool" as const, messageID: call.messageID, id: call.id } : null;
+        if (closed || !source || !permission?.assert || await status() !== "enabled" || !await (permissionHook ??= installPermissionHook())) throw new Error(computerApprovalUnavailable);
+        const common = { sessionID: call.sessionID, agent: call.agent, source, save: [] };
+        async function recheck() {
+          const current = await root(call.sessionID);
+          if (closed || current.sessionId !== location.sessionId || current.directory !== location.directory || await status() !== "enabled") throw new Error(computerBindingChanged);
+          call.signal.throwIfAborted();
+        }
+        if (input.change) {
+          if (location.sessionId !== call.sessionID) throw new Error("Request computer changes in the main chat.");
+          const approval = await dependencies.permissions(location, "change_computer", input.change, call.signal);
+          const [request] = approval?.requests ?? [];
+          const action = input.change.renameTo ? "rename_computer" : "switch_computer";
+          if (!approval || !request?.confirm || request.action !== action || approval.requests.length !== 1
+            || !request.resources[0] || !approval.label.trim() || approval.autoRevision) throw new Error(computerApprovalUnavailable);
+          call.signal.throwIfAborted();
+          await permission.assert({ ...common, action, resources: request.resources, metadata: { computer: approval.label, openworkConfirmRemoteCommand: true } });
+          await recheck();
+          return dependencies.execute(location, approval, "change_computer", input.change, call.signal);
+        }
+        const jobs = input.jobs ?? [];
+        const targets = new Set(jobs.map(job => job.computer));
+        if (jobs.some(job => targets.has(`native:${job.computer}`))) throw new Error("Choose one command mode per computer.");
+        const exclusive = jobs.filter(job => job.session || !nativeDeviceForBinding(job.computer));
+        if (new Set(exclusive.map(job => job.computer)).size !== exclusive.length) throw new Error("Choose one command per computer for private shells or sandboxes.");
+        const approvals = await Promise.allSettled(jobs.map(job => dependencies.permissions(location, "run_on", job, call.signal)));
+        let previousDecision = Promise.resolve();
+        const execute = async (index: number) => {
+          const job = jobs[index];
+          const prepared = approvals[index];
+          if (!job || !prepared) throw new Error(computerApprovalUnavailable);
+          if (prepared.status === "rejected") throw prepared.reason;
+          const approval = prepared.value;
+          const [request] = approval?.requests ?? [];
+          const file = job.readFile ?? job.searchFile?.path ?? job.editFile?.path;
+          const fileAction = job.editFile ? "edit" : job.searchFile ? "grep" : "read";
+          const command = file ? approval?.fileCommand : job.session === "close" ? "exit" : job.command;
+          if (!approval || !request || approval.requests.length !== 1 || request.action !== (file && !approval.native ? fileAction : "shell")
+            || (approval.native && !command)
+            || !!approval.native !== !!nativeDeviceForBinding(job.computer) || !approval.label.trim()) throw new Error(computerApprovalUnavailable);
+          const resources = [...request.resources];
+          if (job.searchFile && !approval.native) resources.push(job.searchFile.path);
+          if (job.editFile && !approval.native) resources.push(`${JSON.stringify(job.editFile.oldString)} → ${JSON.stringify(job.editFile.newString)}`);
+          if (job.editFile || job.searchFile) resources.unshift(job.editFile ? "Replace one exact match" : "Find literal text");
+          if (command && !resources.includes(command)) resources.unshift(command);
+          if (job.workdir && !approval.native) resources.push(`Working directory: ${JSON.stringify(job.workdir)}`);
+          if (job.background) resources.push(job.timeout ? `Run in background for up to ${job.timeout / 1000} seconds` : "Run in background until completion or cancellation");
+          else if (job.timeout) resources.push(`Timeout: ${job.timeout / 1000} seconds`);
+          if (job.session) resources.push(`Private shell: ${job.session}`);
+          const decision = previousDecision.then(async () => {
+            call.signal.throwIfAborted();
+            if (file && approval.native) await permission.assert({ ...common, action: job.editFile ? "edit" : "read", resources: [file], metadata: { computer: approval.label } });
+            if (job.searchFile && approval.native) await permission.assert({ ...common, action: "grep", resources: [job.searchFile.text], metadata: { computer: approval.label } });
+            await permission.assert({
+              ...common, action: request.action, resources,
+              metadata: { computer: approval.label, command, cwd: job.workdir, oneOff: true, nativeShell: approval.native,
+                ...(!approval.native || !approval.autoRevision ? { openworkConfirmRemoteCommand: true } : {}) },
+            });
+          });
+          previousDecision = decision.catch(() => {});
+          await decision;
+          await recheck();
+          const result = await dependencies.execute(location, approval, "run_on", job, call.signal);
+          const output = result.content.map(c => c.text).join("\n");
+          const exit = result.metadata?.exitCode;
+          const status = typeof exit === "number" && (!approval.native || (exit === 0 && !result.metadata?.truncated))
+            ? ` Exit code: ${exit}.` : "";
+          const limit = !approval.native && result.metadata?.truncated ? " Output truncated." : "";
+          return `${JSON.stringify(approval.label)} [${job.computer}]${status}${limit}\n${output}`;
+        };
+        const order = approvals.map((result, index) => ({ index, auto: result.status === "fulfilled" && !!result.value?.autoRevision }));
+        const runs = order.sort((a, b) => Number(b.auto) - Number(a.auto)).map(({ index }) => ({ index, run: execute(index) }));
+        const results = await Promise.allSettled(runs.sort((a, b) => a.index - b.index).map(item => item.run));
+        return { content: results.map((result, index) => {
+          const prepared = approvals[index];
+          const label = prepared?.status === "fulfilled" && prepared.value ? `${JSON.stringify(prepared.value.label)} ` : "";
+          const text = result.status === "fulfilled" ? result.value
+            : `${label}[${jobs[index]?.computer ?? "Computer"}]: ${result.reason instanceof Error ? result.reason.message : "Could not verify execution. Check before retrying."}`;
+          return { type: "text", text };
+        }) };
+      }
+      const text = await dependencies.select(await root(call.sessionID), input, call.signal);
       return { content: [{ type: "text", text }] };
     },
   });
   const routes = (id: string) => routedComputerTool(id) !== undefined;
   const status = () => dependencies.status().catch((): ComputerStatus => "unavailable");
   const installPermissionHook = () => context.permission?.hook?.("evaluate", async event => {
-    if (event.action === "shell" && event.metadata?.openworkConfirmRemoteCommand === true && event.effect === "allow") event.effect = "ask";
+    if (event.metadata?.openworkConfirmRemoteCommand === true && event.effect === "allow") event.effect = "ask";
   });
   let permissionHook: ReturnType<typeof installPermissionHook>;
   let closed = false;
@@ -142,8 +235,8 @@ export function computerRouting(context: SandboxPluginContext, dependencies: Com
           source: { type: "tool", messageID: call.messageID, id: call.id },
           action, resources, save,
           metadata: {
-            computer: approval.label, ...(confirm ? { openworkConfirmRemoteCommand: true } : {}),
-            ...(nativeInput ? { command: nativeInput.command, ...(nativeInput.workdir !== undefined ? { cwd: nativeInput.workdir } : {}) } : {}),
+            computer: approval.label, ...(confirm && !(native && approval.autoRevision) ? { openworkConfirmRemoteCommand: true } : {}),
+            ...(nativeInput ? { nativeShell: true, command: nativeInput.command, ...(nativeInput.workdir !== undefined ? { cwd: nativeInput.workdir } : {}) } : {}),
           },
         });
       }

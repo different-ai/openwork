@@ -30,11 +30,15 @@ test("pairing is atomic and a Windows host credential has no account or viewer a
   assert.equal(field(grant, "renewWhileRunning"), true)
   const token = text(field(grant, "token"), "machine credential")
   const computerId = text(field(grant, "computerId"), "computer ID")
+  assert.equal(field(pair.body, "computerId"), computerId)
+  const status = async () => (await member("GET", path, undefined, { "X-OpenWork-Pairing-Device": computerId })).body
+  assert.deepEqual(await status(), { connected: false })
   const machine = `Machine ${token}`
   const host = { ack: 0, code: "a".repeat(32) }
   for (const secret of [code, token]) assert.equal((await den.request(secret, "GET", "/v1/me")).status, 401)
   assert.equal((await post("host", machine, host)).status, 401)
   assert.equal((await post("machine", machine, host)).status, 200)
+  assert.deepEqual(await status(), { connected: true, computerId, sourceId: null })
   const ticket = eq(AuthVerificationTable.identifier, "computer-terminal:host")
   const almostExpired = new Date(Date.now() + 60_000)
   await db.update(AuthVerificationTable).set({ createdAt: new Date(Date.now() - 9 * 3600_000), expiresAt: almostExpired }).where(ticket)
@@ -47,6 +51,7 @@ test("pairing is atomic and a Windows host credential has no account or viewer a
   assert.equal((await post("client", machine, viewer)).status, 401)
   assert.equal((await member("POST", `${path}/client`, viewer)).status, 200)
   assert.equal((await member("POST", `/v1/remote-devices/${computerId}/disconnect`)).status, 200)
+  assert.deepEqual(await status(), { connected: false })
   assert.equal((await post("machine", machine, host)).status, 403)
   assert.equal((await member("GET", "/v1/me")).status, 200)
 })

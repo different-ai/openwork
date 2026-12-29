@@ -4,23 +4,30 @@ description: "Run an OpenWork chat on another laptop or a cloud computer, start 
 keywords: ["remote session", "remote tasks", "another computer", "devices", "run this chat on", "shared folders", "cloud computer", "Workbot", "phone"]
 ---
 
-If you use OpenWork on more than one computer, they can work together. There are two ways, and each has its own setting on the computer that does the work:
+If you use OpenWork on more than one computer, they can work together. Each kind of access has its own setting on the computer that does the work:
 
 | | What happens | Setting on that computer |
 | --- | --- | --- |
-| **Run a chat there** | Your chat stays where it is. Its commands and file work happen on the other computer. | **Run code from my other computers** |
+| **Work in a shared folder** | A sandbox on the other computer runs commands and works with the folders you share. | **Run code from my other computers** |
+| **Use installed programs** | A native shell runs commands as your account on the other computer. | **Computer terminals** |
 | **Start a task there** | A separate task runs in OpenWork on the other computer. You follow it from here, from another device or from [Workbot](/workbot/overview). | **What other devices can do on this computer** |
 
-Both reach only your own computers. Nobody else in your organization can use them this way.
+These settings reach only your own computers. Nobody else in your organization can use them this way.
 
 ## Before you start
 
-- Open OpenWork on both computers and sign in to the same OpenWork account and organization.
-- Keep the other computer on, online and running OpenWork.
+- Sign in to the same OpenWork account and organization on both computers. For a computer without the app, you can [pair it from a terminal](#use-installed-programs-or-a-windows-pc).
+- Keep the other computer on, online and running OpenWork or its CLI.
+
+## Check one computer or several
+
+Once you've set up access, ask “Check the Windows version on my PC once” or “Run the tests on all my computers in parallel.” OpenWork reports each result separately. The computer selected at the top of the chat stays the same.
+
+To send future commands there too, ask to switch or choose the computer under **Run this chat on**.
 
 ## Run a chat on another computer
 
-First, on the computer that will do the work:
+To work in a sandbox, start on the computer that will do the work:
 
 1. Open **Settings › Devices**.
 2. Turn on **Let my other computers run code here (in the sandbox)**.
@@ -36,24 +43,34 @@ Then, in your chat:
   ![The Run this chat on menu, listing this computer, other computers and Add a computer](/images/computer-picker.png)
 </Frame>
 
-You can also name the computer in your message, for example "Run the tests on Studio Mac."
+You can also ask “Switch this chat to Studio Mac.”
 
 If a computer isn't listed, click **Add a computer…**. It shows which of your computers need one more step, and what that step is.
 
 ### What it can reach
 
-On a personal computer, the work runs in a sandbox. It sees only the folders you shared, it can't use the internet, and it can't use the apps or programs installed on that computer.
+The sandbox on a personal computer sees only the folders you shared. It can't use the internet or the programs installed on that computer.
 
 A cloud computer you registered is different. When you choose **Allow access**, your signed-in OpenWork apps can run commands and read, change or delete files anywhere on it.
 
 ### Which computers can do this
 
-Any desktop can send work to another computer. To take work, a personal computer needs to be one of these:
+Any desktop can send work to another computer. To receive sandboxed work, a personal computer needs to be one of these:
 
 - a Mac with Apple silicon
 - a Linux computer with KVM
 
-Windows PCs and Intel Macs can send work but can't take it.
+Windows PCs and Intel Macs can receive native commands instead.
+
+## Use installed programs or a Windows PC
+
+Native shell runs outside the sandbox. Commands can read, change or delete files and use the network as your account on that computer. Your organization's rules still apply.
+
+On the receiving computer, open **Settings › Devices › Computer terminals** and allow native shell from the computer where your chat runs. If the receiving computer only has the [CLI](/cloud/cli), run `openwork computers pair` on your signed-in computer. Choose your chat's computer as the source. Run `openwork computers enroll` on the receiving computer, enter the code at the hidden prompt and confirm the source. Keep the code out of chat.
+
+Open the computer menu in your chat. Under **Command approvals in this chat**, choose the other computer. **Ask every time** is the default. **Allow basic checks** skips prompts for simple directory or version checks. **Auto** also remembers exact repeats of successful commands you approved. **Full access** skips native prompts for all commands on that computer.
+
+Choose 15 minutes, one hour or this chat. **Revoke access** restores prompts for future commands. To end sharing, stop it on the receiving computer.
 
 ## Start a task on another computer
 
@@ -75,6 +92,7 @@ To start a task from your phone, ask [Workbot](/workbot/overview) in your phone'
 
 ## Turn it off
 
+- **Native shell:** stop sharing in **Settings › Devices › Computer terminals**, or press Ctrl+C in the terminal running the CLI.
 - **On one computer:** in **Settings › Devices**, turn off **Let my other computers run code here (in the sandbox)** and choose **Nothing** under **What other devices can do on this computer**.
 - **A computer you lost or no longer use:** in OpenWork Cloud, open **My Computers** and disconnect it. It's cut off at once, and only a new sign-in on that computer reconnects it.
 

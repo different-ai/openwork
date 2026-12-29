@@ -93,6 +93,8 @@ function fileSendScope(metadata: Record<string, unknown>, kind: string): string 
 }
 
 function readablePermissionLabel(permission: string): string {
+  if (permission === "switch_computer") return t("session.permission_switch_kind");
+  if (permission === "rename_computer") return t("session.permission_rename_kind");
   if (permission === "bash") return "Bash";
   if (permission === "drive_upload_file") return t("session.permission_kind_drive_upload");
   if (permission === "edit") return t("session.permission_kind_edit");
@@ -106,6 +108,8 @@ function readablePermissionLabel(permission: string): string {
 }
 
 function permissionCopy(permission: string): Pick<PermissionPresentation, "title" | "message"> {
+  if (permission === "switch_computer") return { title: t("session.permission_switch_kind"), message: t("composer.computer_picker_native_risk") };
+  if (permission === "rename_computer") return { title: t("session.permission_rename_kind"), message: t("session.permission_rename_computer_detail") };
   if (permission === "drive_upload_file") {
     return { title: t("session.permission_title_drive_upload"), message: t("session.permission_message_drive_upload") };
   }
@@ -150,6 +154,8 @@ function permissionTitle(permission: PendingPermission, title: string): string {
   const computer = typeof name === "string" ? name.trim() : "";
   if (!computer) return title;
   switch (permission.permission) {
+    case "switch_computer": return t("session.permission_switch_computer", { computer });
+    case "rename_computer": return t("session.permission_rename_computer", { computer });
     case "bash":
     case "shell": return t("session.permission_title_shell_on_computer", { computer });
     case "edit": return t("session.permission_title_edit_on_computer", { computer });
@@ -245,11 +251,12 @@ function describePermissionRequest(permission: PendingPermission): PermissionPre
     };
   }
   const copy = permissionCopy(permission.permission);
+  const native = permission.permission === "shell" && permission.metadata?.nativeShell === true;
   const uploadPath = permission.permission === "drive_upload_file" && typeof permission.metadata?.path === "string"
     ? permission.metadata.path : null;
   return {
     title: copy.title,
-    message: copy.message,
+    message: native ? t(permission.metadata?.oneOff ? "session.permission_native_once" : "session.permission_native_shell") : copy.message,
     permissionLabel: readablePermissionLabel(permission.permission),
     scopeLabel: t("session.scope_label"),
     scopeValue: uploadPath

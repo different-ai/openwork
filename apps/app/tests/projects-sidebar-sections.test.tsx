@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import type { SidebarSessionItem, WorkspaceSessionGroup } from "../src/app/types";
 import type { RecentChatOptions } from "../src/react-app/domains/session/sidebar/chat-projects";
+import type { ChatHistoryStatus } from "../src/react-app/domains/session/sidebar/session-feed";
 
 const ownsDom = typeof window === "undefined";
 if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" });
@@ -63,7 +64,7 @@ const assigned = (workspaceId: string) => useSessionManagementStore.getState().g
 
 let root: Root | undefined;
 let container: HTMLElement;
-const calls = { open: mock((..._: string[]) => {}), pane: mock((..._: unknown[]) => {}), archive: mock((..._: unknown[]) => {}) };
+const calls = { open: mock((..._: string[]) => {}), pane: mock((..._: unknown[]) => {}), archive: mock((..._: unknown[]) => {}), retry: mock(() => {}) };
 
 beforeEach(() => {
   localStorage.clear();
@@ -81,7 +82,9 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister();
 });
 
-async function openSidebar({ statuses = {}, inventory = folders }: { statuses?: Record<string, string>; inventory?: WorkspaceSessionGroup[] } = {}) {
+async function openSidebar({ statuses = {}, inventory = folders, history }: {
+  statuses?: Record<string, string>; inventory?: WorkspaceSessionGroup[]; history?: ChatHistoryStatus;
+} = {}) {
   container = document.createElement("div");
   document.body.append(container);
   function App() {
@@ -95,6 +98,7 @@ async function openSidebar({ statuses = {}, inventory = folders }: { statuses?: 
       sessionNumberShortcuts={{ modifierHeld: false, os: "macos", targets: [] }}
       parentSideChatIndex={buildParentSideChatIndex(inventory, { groups })}
       openSideChatPanes={new Map()} onOpenSideChat={calls.pane} onOpenSideChatAsMain={noop}
+      chatHistoryStatus={history} onRetryChatHistory={calls.retry}
       workspaceSessionGroups={inventory} selectedWorkspaceId="home" selectedSessionId={null} developerMode={false}
       sessionStatusById={statuses} connectingWorkspaceId={null} workspaceConnectionStateById={{}} newTaskDisabled={false}
       onSelectWorkspace={noop} onOpenSession={calls.open} onCreateTaskInWorkspace={noop} onCreateSplitTaskInWorkspace={noop}
@@ -251,6 +255,33 @@ test("archived chats open from the Recent chats menu with search and restore", a
   expect(calls.archive.mock.calls).toEqual([["Older plan", false, "North"]]);
   await click(button("Back to recent chats"));
   expect(chats(recents())).toContain("Budget");
+});
+
+test("Recent chats and Archived chats say when chats are loading or failed instead of empty", async () => {
+  const inventory = [folder("home", [], true), folder("North", [])];
+  await openSidebar({ inventory, history: "loading" });
+  expect(recents().querySelector("[data-chat-history-loading]")).not.toBeNull();
+  await click(button("Recent chat options"));
+  await click(button("Archived chats"));
+  const archive = () => container.querySelector("[data-archived-chats]")!;
+  expect(archive().querySelector("[data-chat-history-loading]")).not.toBeNull();
+  expect(archive().textContent).not.toContain("No archived chats");
+  await act(async () => root?.unmount());
+  container.remove();
+
+  await openSidebar({ inventory, history: "failed" });
+  expect(recents().querySelector("[data-chat-history-failed]")).not.toBeNull();
+  await click(button("Recent chat options"));
+  await click(button("Archived chats"));
+  await click(button("Retry", archive()));
+  expect(calls.retry).toHaveBeenCalledTimes(1);
+});
+
+test("Recent chats does not promise a first chat when every chat is in a section", async () => {
+  await openSidebar({ inventory: [folder("home", [], true), folder("North", [chat("North quote", 2)])], history: "ready" });
+  expect(chats(section("sales"))).toEqual(["North quote"]);
+  expect(chats(recents())).toEqual([]);
+  expect(recents().textContent).not.toContain("Your first chat will appear here");
 });
 
 test("a section keeps chats with the same id in different projects apart, and opens a side chat beside its parent", async () => {

@@ -172,6 +172,7 @@ export interface EngineV2Preview {
   assertSandboxReady(directory: string): Promise<void>;
   assertProjectConfigReady(): Promise<void>;
   ensureProjectIsolation(options?: { deferBusy?: boolean }): Promise<void>;
+  ensureReadIsolation(): Promise<void>;
   projectIsolationStatus(): Promise<{ pending: boolean; effectiveAllowHostExecution: boolean }>;
   reloadConfig(timeoutMs: number): Promise<void>;
   refreshProviders(): Promise<void>;
@@ -838,6 +839,7 @@ export function createEngineV2Preview(options: {
   let privateValuesBridge: Awaited<ReturnType<typeof createV2PrivateValuesBridge>> | undefined;
   let unsubscribe: (() => void) | undefined;
   let startPromise: Promise<void> | undefined;
+  let servingPromise: Promise<void> | undefined;
   let restartAttempts = 0;
   let restartTimer: ReturnType<typeof setTimeout> | undefined;
   let healthySince: number | undefined;
@@ -1010,14 +1012,22 @@ export function createEngineV2Preview(options: {
       if (timer) clearTimeout(timer);
     }
   }
+  async function isolationChangeNeeded(): Promise<boolean> {
+    return sidecar !== undefined && (sidecar.projectConfigDisabled !== await managedDesktopPolicy(config).requiresSandbox() || await localSandboxSettingsPending());
+  }
+  async function ensureReadIsolation(): Promise<void> {
+    if (servingPromise) await waitForIsolation(servingPromise);
+    if (startPromise && sidecar && !isolationRefreshing && !managedDesktopPolicy(config).projectIsolationTransition()
+      && !await isolationChangeNeeded()) return;
+    await ensureProjectIsolation();
+  }
   async function ensureProjectIsolation(change: { deferBusy?: boolean } = {}): Promise<void> {
     if (isolationInFlight) return waitForIsolation(isolationInFlight).catch(error => handleIsolationError(error, change.deferBusy));
     const pending = (async () => {
       if (startPromise) await startPromise;
       const policy = managedDesktopPolicy(config);
       if (!sidecar) { if (!policy.projectIsolationTransition()) await applySandboxSettings(config); return; }
-      const needsChange = async () => sidecar !== undefined && (sidecar.projectConfigDisabled !== await policy.requiresSandbox() || await localSandboxSettingsPending());
-      if (!await needsChange()) return;
+      if (!await isolationChangeNeeded()) return;
       await withEngineSwitchFence(config, { from: "v2", to: "v2", rejectActive: true, operation: async () => {
         const active = sidecar;
         if (!active) throw new ApiError(503, "sandbox_unavailable", "OpenWork stopped before it could apply your sandbox setting. Try again. Nothing ran.");
@@ -1025,7 +1035,7 @@ export function createEngineV2Preview(options: {
           try { await policy.verifySandboxHostAuthority(); }
           catch (error) { if (!await policy.requiresSandbox()) throw error; }
         }
-        if (!await needsChange()) return;
+        if (!await isolationChangeNeeded()) return;
         await assertSandboxEngineIdle(active);
         isolationRefreshing = true;
         policy.setProjectIsolationTransition(true);
@@ -1287,7 +1297,7 @@ export function createEngineV2Preview(options: {
     }
   }
 
-  async function startSidecar(): Promise<void> {
+  async function startSidecar(serving: () => void): Promise<void> {
     const resolved = await resolveBinary(config);
     binSource = resolved.source;
     if (!enabled || !allowRunning) return;
@@ -1368,6 +1378,7 @@ export function createEngineV2Preview(options: {
       unsubscribe = () => { unsubscribeConfig(); unsubscribeEnv?.(); };
       scheduleMirror();
       warmActiveWorkspace();
+      serving();
       if (mirrorInFlight) await mirrorInFlight;
       if (!enabled || !allowRunning) {
         await closeSidecar();
@@ -1389,12 +1400,18 @@ export function createEngineV2Preview(options: {
       await startPromise;
       return;
     }
-    const pending = startSidecar().catch(async error => { await closeSidecar(); throw error; });
+    let markServing = () => {};
+    const served = new Promise<void>((resolve) => { markServing = resolve; });
+    const pending = startSidecar(markServing).catch(async error => { await closeSidecar(); throw error; });
+    const serving = Promise.race([served, pending]);
+    void serving.catch(() => undefined);
     startPromise = pending;
+    servingPromise = serving;
     try {
       await pending;
     } finally {
       if (startPromise === pending) startPromise = undefined;
+      if (servingPromise === serving) servingPromise = undefined;
     }
   }
 
@@ -1617,7 +1634,7 @@ export function createEngineV2Preview(options: {
     } else if (enabled && engineOrigin !== "reverted" && !(autoUpgradeEnabled && !chatRouting && !chosenV1Manually())) void start().catch(recordStartError);
   }
   if (!options.deferStart) startWhenReady();
-  return { start: startWhenReady, setForcePolicy, setV2Only, status, setEnabled, setChatRouting, connection, ensureWorkspaceReady, assertSandboxReady, assertProjectConfigReady, ensureProjectIsolation, projectIsolationStatus, reloadConfig, refreshProviders,
+  return { start: startWhenReady, setForcePolicy, setV2Only, status, setEnabled, setChatRouting, connection, ensureWorkspaceReady, assertSandboxReady, assertProjectConfigReady, ensureProjectIsolation, ensureReadIsolation, projectIsolationStatus, reloadConfig, refreshProviders,
     verifyProviderBudgetTransport: async (sessionId, input, signal) => {
       const bridge = providerSessionBridge;
       const session = options.providerSession?.();

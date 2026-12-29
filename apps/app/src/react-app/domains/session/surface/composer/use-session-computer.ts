@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from "react";
+import type { NativeAccess } from "@openwork/types/computer-picker";
 import { keepPreviousData, skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LOCAL_SANDBOX_ID, THIS_COMPUTER_ID, type PickerComputer, type PickerLockCode, type PickerSandboxMode, type SessionComputerSelectResponse, type SessionComputerState } from "@openwork/types/computer-picker";
 
@@ -21,6 +22,7 @@ export type SessionComputerTarget = {
   lockedReason: string | null;
   lockedCode: PickerLockCode | "busy" | "unverified" | null;
   select(computerId: string): void;
+  setAccess?(computerId: string, access: NativeAccess): void;
   refresh(): void;
   refreshAndSelect(computerId: string): Promise<boolean>;
   turnOffSandbox(): Promise<"off" | "pending" | "required" | "busy">;
@@ -50,6 +52,7 @@ const computerQueryKey = (baseUrl: string | null, workspaceId: string | null, se
 
 type SelectionVariables = SessionComputerSession & {
   computerId: string;
+  access?: NativeAccess;
   queryKey: readonly [...ReturnType<typeof computerQueryKey>, number];
 };
 
@@ -90,6 +93,7 @@ export function useSessionComputer({
         : undefined,
     retry: false,
     staleTime: 10_000,
+    refetchInterval: query => query.state.data?.computers.some(c => c.accessExpires) ? 10_000 : false,
     refetchOnWindowFocus: true,
   });
   const { refetch } = query;
@@ -99,8 +103,8 @@ export function useSessionComputer({
 
   const mutation = useMutation({
     mutationKey: targetKey,
-    mutationFn: ({ client, workspaceId, sessionId, computerId }: SelectionVariables) =>
-      client.setSessionComputer(workspaceId, sessionId, computerId),
+    mutationFn: ({ client, workspaceId, sessionId, computerId, access }: SelectionVariables) =>
+      access ? client.setSessionComputer(workspaceId, sessionId, computerId, access) : client.setSessionComputer(workspaceId, sessionId, computerId),
     onSuccess: async (result, { queryKey }) => {
       await queryClient.cancelQueries({ queryKey, exact: true });
       queryClient.setQueryData(queryKey, result);
@@ -241,6 +245,10 @@ export function useSessionComputer({
     lockedReason,
     lockedCode,
     select,
+    setAccess: sessionId && client && workspaceId && !lastConfirmed ? (computerId, access) => {
+      if (isPending || (lockedReason && access.mode !== "ask")) return;
+      mutate({ client, workspaceId, sessionId, computerId, access, queryKey });
+    } : undefined,
     refresh,
     refreshAndSelect,
     turnOffSandbox,

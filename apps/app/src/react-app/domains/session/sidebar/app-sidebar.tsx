@@ -65,6 +65,7 @@ import {
   SidebarFooter,
   SidebarMenuSub,
   SidebarMenuSubButton,
+  SidebarMenuSkeleton,
   SidebarMenuSubItem,
   SidebarRail,
 } from "@/components/ui/sidebar";
@@ -159,7 +160,7 @@ import {
   type SidebarView,
 } from "./session-management-store";
 import { sessionLastActivityAt, useActivityNow } from "./session-activity";
-import { buildSessionFeed, feedKeyBetween, flattenVisibleFeedRows, type FeedEntry, type FeedSection, type SessionFeed, type VisibleFeedRow } from "./session-feed";
+import { buildSessionFeed, feedKeyBetween, flattenVisibleFeedRows, type ChatHistoryStatus, type FeedEntry, type FeedSection, type SessionFeed, type VisibleFeedRow } from "./session-feed";
 import { cn } from "@/lib/utils";
 import { getSessionActivityStatusLabel, useSessionActivityStore, type SessionWaitingKind } from "../status/session-activity-store";
 import { SessionDotMatrixLoader } from "./session-dot-matrix-loader";
@@ -612,6 +613,8 @@ export type AppSidebarProps = {
   draftScope?: string | null;
   sessionNumberShortcuts: SessionNumberShortcutsState;
   workspaceSessionGroups: WorkspaceSessionGroup[];
+  chatHistoryStatus?: ChatHistoryStatus;
+  onRetryChatHistory?: () => void;
   selectedWorkspaceId: string;
   developerMode: boolean;
   selectedSessionId: string | null;
@@ -848,6 +851,11 @@ function AppSidebarContent(props: AppSidebarProps) {
     sideChatErrorParentIds: props.sideChatErrorParentIds,
   });
   const feedView = feed !== null && !projects?.active;
+  const history: FeedHistory = {
+    historyStatus: props.chatHistoryStatus,
+    hasOtherChats: pinnedSessions.length > 0 || archivedSessions.length > 0 || filedKeys.size > 0,
+    onRetryHistory: props.onRetryChatHistory,
+  };
 
   return (
     <SidebarContext.Provider value={contextValue}>
@@ -938,7 +946,7 @@ function AppSidebarContent(props: AppSidebarProps) {
             ) : null}
             <extensions.SidebarSection />
             {projects?.active && feed ? <ProjectsList key={projects.chatGroups?.scope} groups={props.workspaceSessionGroups} projects={projects}
-              feed={feed} sections={sections} filedKeys={filedKeys} archived={archivedSessions} create={props.onOpenCreateWorkspace} connect={props.onConnectFolder} /> : (
+              feed={feed} history={history} sections={sections} filedKeys={filedKeys} archived={archivedSessions} create={props.onOpenCreateWorkspace} connect={props.onConnectFolder} /> : (
             <div className={cn("group/workspaces-header flex h-6 shrink-0 items-center mt-4", SIDEBAR_SECTION_LANE)}>
               <SidebarViewSwitch
                 view={feedView ? "feed" : "workspaces"}
@@ -971,7 +979,7 @@ function AppSidebarContent(props: AppSidebarProps) {
                 </button>
               ) : null}
             </div>)}
-            {projects?.active ? null : feed ? <SessionFeedList feed={feed} /> : <Reorder.Group
+            {projects?.active ? null : feed ? <SessionFeedList feed={feed} {...history} /> : <Reorder.Group
               as="div"
               axis="y"
               values={props.workspaceSessionGroups.map((group) => group.workspace.id)}
@@ -1059,10 +1067,11 @@ function ProjectsOffer({ projects, groups }: { projects: ChatProjects; groups: W
 
 const NO_WORKSPACES: WorkspaceSessionGroup[] = [];
 
-function ProjectsList({ groups, projects, feed, sections, filedKeys, archived, create, connect }: {
+function ProjectsList({ groups, projects, feed, history, sections, filedKeys, archived, create, connect }: {
   groups: WorkspaceSessionGroup[];
   projects: ChatProjects;
   feed: SessionFeed;
+  history: FeedHistory;
   sections: ReturnType<typeof useChatSections>;
   filedKeys: ReadonlySet<string>;
   archived: GlobalArchivedSessionEntry[];
@@ -1107,7 +1116,7 @@ function ProjectsList({ groups, projects, feed, sections, filedKeys, archived, c
           <SessionGroupActions workspaceId={source.workspaceId} group={source.group} projectName={source.name}
             groups={states[source.workspaceId]?.groups ?? []} onComplete={close} />} />}
     </SidebarGroup>
-    {showArchived ? <ArchivedChats entries={archived} homeId={projects.homeId} close={() => setShowArchived(false)} />
+    {showArchived ? <ArchivedChats entries={archived} history={history} homeId={projects.homeId} close={() => setShowArchived(false)} />
       : <RecentChatsDropZone index={sections} filed={filedKeys}>
         <SidebarGroup className="pb-0 pt-4">
           <div className="flex h-6 items-center justify-between pe-2 ps-3">
@@ -1122,12 +1131,17 @@ function ProjectsList({ groups, projects, feed, sections, filedKeys, archived, c
             </React.Fragment>)}
           </SidebarMenuSub>
         </SidebarGroup>
-        <SessionFeedList feed={feed} />
+        <SessionFeedList feed={feed} {...history} />
       </RecentChatsDropZone>}
   </>;
 }
 
-function ArchivedChats({ entries, homeId, close }: { entries: GlobalArchivedSessionEntry[]; homeId?: string; close: () => void }) {
+function ArchivedChats({ entries, history: { historyStatus = "ready", onRetryHistory }, homeId, close }: {
+  entries: GlobalArchivedSessionEntry[];
+  history: FeedHistory;
+  homeId?: string;
+  close: () => void;
+}) {
   const states = useSessionManagementStore(state => state.groupsByWorkspace);
   const [query, setQuery] = React.useState("");
   const term = query.trim().toLowerCase();
@@ -1147,6 +1161,7 @@ function ArchivedChats({ entries, homeId, close }: { entries: GlobalArchivedSess
       onKeyDown={event => { if (event.key === "Escape") close(); }}
       placeholder={t("recent.find_archived")} aria-label={t("recent.find_archived")} />
     {rows.length ? <SidebarMenu><SidebarMenuItem><FeedRows rows={rows} /></SidebarMenuItem></SidebarMenu>
+      : historyStatus !== "ready" ? <EmptySessionFeed status={historyStatus} hasOtherChats onRetry={onRetryHistory} />
       : <p role="status" className="px-3 py-1.5 text-xs text-muted-foreground">{term ? t("session.palette_no_matches") : t("recent.no_archived")}</p>}
   </SidebarGroup>;
 }
@@ -1458,7 +1473,36 @@ function FeedRows({ rows, draggable }: { rows: readonly VisibleFeedRow[]; dragga
   );
 }
 
-function SessionFeedList({ feed }: { feed: SessionFeed }) {
+function EmptySessionFeed({ status, hasOtherChats, onRetry }: {
+  status: ChatHistoryStatus;
+  hasOtherChats: boolean;
+  onRetry?: () => void;
+}) {
+  const { projects } = useSidebarContext();
+  if (status === "loading") return (
+    <div role="status" aria-label={t("workspace_list.loading_chats")} data-chat-history-loading className="px-3 py-1">
+      <SidebarMenuSkeleton />
+      <SidebarMenuSkeleton />
+      <SidebarMenuSkeleton />
+    </div>
+  );
+  if (status === "failed") return (
+    <div role="alert" data-chat-history-failed className="flex flex-wrap items-center gap-x-2 px-5 py-3 text-xs text-muted-foreground">
+      <span>{t("workspace_list.chats_load_failed")}</span>
+      {onRetry ? <Button type="button" variant="link" size="xs" className="px-0" onClick={onRetry}>{t("common.retry")}</Button> : null}
+    </div>
+  );
+  if (projects && hasOtherChats) return null;
+  return <p className="px-5 py-3 text-xs text-muted-foreground">{projects ? t("projects.empty") : t("workspace_list.feed_empty")}</p>;
+}
+
+type FeedHistory = {
+  historyStatus?: ChatHistoryStatus;
+  hasOtherChats?: boolean;
+  onRetryHistory?: () => void;
+};
+
+export function SessionFeedList({ feed, historyStatus = "ready", hasOtherChats = false, onRetryHistory }: FeedHistory & { feed: SessionFeed }) {
   const { sideChatDisclosure, projects } = useSidebarContext();
   const visibleSections = React.useMemo(() => feed.sections.map(({ section, entries }) => ({
     section,
@@ -1517,7 +1561,7 @@ function SessionFeedList({ feed }: { feed: SessionFeed }) {
     <div data-sidebar-feed className="flex flex-col pb-2">
       {visibleSections.map(({ section: key, rows }) => section(key, key === "all" ? null : FEED_SECTION_LABEL[key](), rows))}
       {feed.sections.length === 0 ? (
-        <p className="px-5 py-3 text-xs text-muted-foreground">{projects ? t("projects.empty") : t("workspace_list.feed_empty")}</p>
+        <EmptySessionFeed status={historyStatus} hasOtherChats={hasOtherChats} onRetry={onRetryHistory} />
       ) : null}
     </div>
   );

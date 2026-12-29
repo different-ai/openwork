@@ -56,6 +56,7 @@ type HostResponse = {
   commands: Command[]
   attached: boolean
   chatJob?: ChatJob | null
+  chatJobs?: ChatJob[]
 }
 
 export function isLive(state: RelayState | null, now: number): state is RelayState {
@@ -124,11 +125,11 @@ export function hostExchange(state: RelayState | null, request: HostRequest, now
     output = appendOutput(output, request.output)
   }
 
-  const { chat, chatJob } = hostChatExchange(live.chat, request.chat, now)
+  const { chat, chatJob, chatJobs } = hostChatExchange(live.chat, request.chat, now)
   const attached = live.attachedUntil !== null && live.attachedUntil > now
   return {
     state: { ...live, expiresAt, commands, deliveredThrough: live.commandSeq, outputSeq, output, ...(chat && { chat }) },
-    response: request.chat ? { commands, attached, chatJob } : { commands, attached },
+    response: request.chat ? { commands, attached, chatJob, ...(chatJobs && { chatJobs }) } : { commands, attached },
   }
 }
 

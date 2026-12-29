@@ -132,6 +132,46 @@ function joinContext(cli: ReturnType<typeof harness>): Context {
   }
 }
 
+test("pair resolves a desktop name, confirms the online source and keeps ambiguous grants closed", async () => {
+  const device = { label: "Laptop", provider: "openwork_desktop", access: "mine", kind: "desktop", disconnectedAt: null, availability: "online", id: `rdv_${"1".repeat(26)}` }
+  const peer = { ...device, id: `rdv_${"2".repeat(26)}`, availability: "offline" }
+  const owner = harness({ interactive: true, confirm: true, env: { OPENWORK_API_TOKEN: "member" },
+    routes: ({ path }) => path.endsWith("remote-devices") ? { body: { devices: [peer, device] } } : { body: { code: "b".repeat(32) } } })
+  const run = () => owner.run("computers", "pair", "--name", "Workshop", "--from", "Laptop")
+  assert.equal(await run(), 0)
+  assert.deepEqual(owner.calls[1]?.body, { label: "Workshop", sourceId: device.id })
+  peer.availability = "online"
+  assert.notEqual(await run(), 0)
+  assert.equal(owner.calls.filter(c => c.path.endsWith("/pair")).length, 1)
+})
+
+test("guided pairing and a rename use the chosen owned desktop, not its OS name", async () => {
+  const computerId = `rdv_${"2".repeat(26)}`
+  const desktop = { label: "Desk", id: `rdv_${"3".repeat(26)}`, kind: "desktop", access: "mine", canRename: true,
+    disconnectedAt: null, availability: "online", provider: "openwork_desktop" }
+  const owner = harness({ interactive: true, confirm: true, env: { OPENWORK_API_TOKEN: "member" },
+    routes: ({ path, method }) => {
+      if (path.endsWith("remote-devices")) return { body: { devices: [desktop] } }
+      if (method === "PATCH") return { body: { device: { ...desktop, label: "Studio" } } }
+      if (method === "GET") return { body: { connected: true, computerId, sourceId: desktop.id } }
+      return { body: { code: "a".repeat(32), computerId } }
+    } })
+  const answers = ["Workshop", "1"]
+  owner.io.prompt = async () => answers.shift()!
+  assert.equal(await owner.run("computers", "pair"), 0)
+  assert.deepEqual(owner.calls[1]?.body, { label: "Workshop", sourceId: desktop.id })
+  assert.match(owner.out.at(-1) ?? "", /Workshop connected. Native shell is available from "Desk"/)
+  assert.equal(owner.calls[2]?.headers.get("X-OpenWork-Pairing-Device"), computerId)
+  assert.equal(await owner.run("computers", "rename", "Desk", "--name", "Studio"), 0)
+  const patch = owner.calls.at(-1)
+  assert.equal(patch?.method, "PATCH")
+  assert.equal(patch?.path, `/v1/remote-devices/${desktop.id}`)
+  assert.deepEqual(patch?.body, { label: "Studio" })
+  desktop.canRename = false
+  assert.notEqual(await owner.run("computers", "rename", "Desk", "--name", "Other"), 0)
+  assert.equal(owner.calls.filter(call => call.method === "PATCH").length, 1)
+})
+
 test("pair needs a member; enroll never uses or saves account credentials", async () => {
   const code = "a".repeat(32)
   const token = "b".repeat(64)
@@ -284,7 +324,7 @@ test("join asks separately for the resolved source before starting the native ch
   assert.equal(ready?.headers.get("authorization"), "Bearer runner")
   assert.equal(field(field(ready?.body, "chat"), "sourceId"), sourceId)
   assert.equal(field(stop?.body, "stop"), true)
-  assert.match(cli.out.join("\n"), /Native shell entry.*chat computer picker/)
+  assert.match(cli.out.join("\n"), /check this computer’s OS.*Native shell in the computer menu/)
   assert.equal(cli.out.at(-1), "Terminal sharing stopped.")
   assert.deepEqual(process.listeners("SIGINT"), previousListeners)
 })

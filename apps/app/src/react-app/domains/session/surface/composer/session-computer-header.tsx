@@ -160,6 +160,7 @@ function PortaledComputerPicker({ header, target }: { header: ComputerHeader; ta
           computers={target.computers}
           selectedId={target.selectedId}
           onSelect={target.select}
+          onAccess={target.setAccess}
           loading={target.loading}
           error={target.error}
           onRetry={target.refresh}

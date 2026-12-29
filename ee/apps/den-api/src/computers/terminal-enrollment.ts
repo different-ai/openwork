@@ -41,7 +41,7 @@ export const enrollment = {
     await db.insert(tickets).values({
       ...ticket("pair", code), value: JSON.stringify(grant), expiresAt: new Date(Date.now() + 5 * 60_000),
     })
-    return { code }
+    return { code, computerId: grant.deviceId }
   },
 
   async lookup(purpose: Purpose, secret: string) {

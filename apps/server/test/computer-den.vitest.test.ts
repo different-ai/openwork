@@ -41,6 +41,31 @@ test("uses the actual runner identity for listing, authorizing, enqueueing and f
   ]);
 });
 
+test("renaming uses member authority, rechecks the sign-in and refuses shared devices", async () => {
+  const id = `rdv_${"1".repeat(26)}`;
+  const member = { baseUrl: "https://member.example.test", orgId: "fixture-org", token: "member-token" };
+  let current: CloudProviderDenSession | null = member;
+  const device = { id, kind: "desktop", access: "mine", provider: "openwork_desktop", canRename: true, disconnectedAt: null, label: "Laptop" };
+  const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+    expect(url).toBe(`${member.baseUrl}/v1/remote-devices/${id}`);
+    expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer member-token");
+    return Response.json({ device: init?.method === "PATCH" ? { ...device, label: "Studio" } : device });
+  });
+  const den = createComputersDen(() => current, { runnerCredential: () => ({ baseUrl: member.baseUrl, token: "runner" }), fetch });
+  const pending = await den.prepareRename(id, "Studio");
+  expect(pending.previous).toBe("Laptop");
+  const signal = new AbortController().signal;
+  current = null;
+  await expect(pending.apply(signal)).rejects.toThrow("own");
+  current = member;
+  device.access = "shared";
+  await expect(den.prepareRename(id, "Studio")).rejects.toThrow("own");
+  device.access = "mine";
+  await (await den.prepareRename(id, "Studio")).apply(signal);
+  expect(fetch.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "GET", "GET", "PATCH"]);
+  expect(fetch.mock.calls.at(-1)?.[1]?.body).toBe(JSON.stringify({ label: "Studio" }));
+});
+
 function fixture() {
   let clock = 0;
   let enabled = false;

@@ -15,7 +15,7 @@ import * as secrets from "./commands/secrets.ts"
 import * as connectors from "./commands/connectors.ts"
 import * as invitations from "./commands/invitations.ts"
 import { join } from "./commands/join.ts"
-import { pair, enroll } from "./commands/enroll.ts"
+import { pair, enroll, rename } from "./commands/enroll.ts"
 import { target } from "./commands/target.ts"
 import * as limits from "./commands/limits.ts"
 import * as members from "./commands/members.ts"
@@ -149,7 +149,8 @@ const COMMANDS: Record<string, Record<string, Command>> = {
   },
   computers: {
     list: { usage: "computers list", summary: "List the organization's computers", run: computers.list },
-    pair: { usage: "computers pair --name <label> [--from <desktop-id>]", summary: "Issue a one-time terminal pairing code on a trusted computer", run: pair },
+    pair: { usage: "computers pair [--name <label>] [--from <desktop-name-or-id>]", summary: "Connect a terminal and optionally enable commands from a chat", run: pair },
+    rename: { usage: "computers rename <computer-name-or-id> --name <new-name>", summary: "Change a desktop’s name in OpenWork only", run: rename },
     enroll: { usage: "computers enroll [--base-url <url>]", summary: "Host a terminal with a private pairing code instead of signing in", run: enroll },
     target: { usage: "computers target <folder> --name <label> --from <computer-name-or-id> [--write]", summary: "Make this folder available to chats on your other computer in a sandbox", run: target },
     join: { usage: "computers join --name <label> [--from <computer-name-or-id>]", summary: "Share a terminal while this command runs; --from also lets chats on one of your desktops run native shell commands", run: join },
@@ -384,7 +385,7 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
     const args = nested ? rest.slice(1) : rest
     if (!command) throw new CliError("usage", `Unknown command "${resource} ${verb}". Try: ${Object.keys(verbs).join(", ")}.`)
     refuseOptionsTheCommandDoesNotTake(command, Object.keys(values))
-    if (command.run === join || command.run === pair || command.run === enroll) {
+    if (command.run === join || command.run === pair || command.run === enroll || command.run === rename) {
       const optionNames = tokens.flatMap(token => token.kind === "option" ? [token.name] : [])
       if (new Set(optionNames).size !== optionNames.length) {
         throw new CliError("usage", `Use each option once. Usage: openwork ${command.usage}`)

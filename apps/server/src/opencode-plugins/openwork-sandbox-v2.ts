@@ -245,7 +245,7 @@ export async function setupSandboxTools(context: SandboxPluginContext, dependenc
             if (nativeBlocksTool(id) || (id === "shell" && (current !== "off" || computerStatus !== "enabled"))) delete event.tools[id];
           }
           if (event.tools.shell) event.tools.shell = {
-            description: "Run a foreground command on the selected computer with its installed programs, files and network. Workdir is a path on that computer. Each command needs approval.",
+            description: "Run a foreground command on the selected computer with its installed programs, files and network. Workdir is a path on that computer. This chat’s command approval settings apply.",
             input: nativeShellToolInput,
           };
         }
@@ -305,9 +305,9 @@ export default {
         async permissions(location, name, input, signal) {
           return z.object({ approval: computerPermissionsSchema.nullable() }).parse(await request({ operation: "computer-permissions", ...location, directory: location.directory ?? directory, name, input }, signal)).approval;
         },
-        async execute(location, { bindingId, label }, name, input, signal) {
+        async execute(location, { bindingId, label, autoRevision, accessVersion }, name, input, signal) {
           const lostReply = () => computerOutcomeUnknown(label, signal.aborted);
-          const response = await request({ operation: "computer-execute", ...location, directory: location.directory ?? directory, bindingId, name, input }, signal, lostReply);
+          const response = await request({ operation: "computer-execute", ...location, directory: location.directory ?? directory, bindingId, autoRevision, accessVersion, name, input }, signal, lostReply);
           const parsed = z.object({ result: resultSchema }).safeParse(response);
           if (!parsed.success) throw new Error(lostReply());
           return parsed.data.result;

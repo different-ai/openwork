@@ -5,6 +5,7 @@ import {
   LOCAL_SANDBOX_PROVIDER,
   THIS_COMPUTER_ID,
   type PickerComputer,
+  type NativeAccess,
   type PickerSandboxMode,
   type PickerUnavailableCode,
   type SessionComputerSelectResponse,
@@ -17,6 +18,7 @@ import { checkSandboxPlatform } from "../sandbox-preparation.js";
 import type { ServerConfig } from "../types.js";
 import { computersUnavailable } from "./den.js";
 import { computerInteractions } from "./interactions.js";
+import { nativeAccess } from "./native-access.js";
 import { nativeDeviceForBinding, nativeShellLabel, nativeTargetPrefix, type NativeTarget } from "./native-chat.js";
 import { createComputerService, localSandboxUnavailable } from "./service.js";
 import { computersSandboxConflict, computersSandboxRequired } from "./tool-names.js";
@@ -121,11 +123,12 @@ export function createComputerPicker(deps: PickerDeps) {
         if (id === self?.id || seen.has(pickerId) || !nativeDeviceForBinding(pickerId)) continue;
         seen.add(pickerId);
         const computer = routed.find(computer => computer.id === id);
-        const grantChanged = binding?.id === pickerId && binding.nativeGrantId !== grantId;
+        const grantChanged = binding?.id === pickerId && (binding.nativeGrantId !== grantId || binding.label !== nativeShellLabel(label));
         computers.push({
           id: pickerId, name: nativeShellLabel(label), kind: "desktop", native: true, provider: "openwork_desktop", host: null,
           platform: pickerPlatform(platform), online: true, lastActiveAt: computer?.lastSeenAt ?? now, lastInteractedAt: interactedAt(pickerId),
           selectable: !required, unavailableReason: required ? computersSandboxRequired : grantChanged ? nativeGrantChanged : null,
+          ...(rootId && !required ? nativeAccess(directory, rootId, pickerId, grantId).describe() : {}),
           unavailableCode: null, canAllowAccess: false,
           ...(!required && grantChanged ? { requiresReselection: true } : {}),
         });
@@ -153,7 +156,14 @@ export function createComputerPicker(deps: PickerDeps) {
 
   return {
     state: (directory: string, rootId: string | null) => state(directory, rootId),
-    async select(directory: string, rootId: string, computerId: string): Promise<SessionComputerSelectResponse> {
+    async select(directory: string, rootId: string, computerId: string, access?: NativeAccess): Promise<SessionComputerSelectResponse> {
+      if (access) {
+        const id = nativeDeviceForBinding(computerId);
+        const target = id && (await deps.nativeTargets?.())?.find(t => t.id === id);
+        const allowed = target && (access.mode === "ask" || (await deps.sandboxMode(directory) === "off" && !await sandboxRequired()));
+        const selected = !!(allowed && target && nativeAccess(directory, rootId, computerId, target.grantId).set(access));
+        return { ...await state(directory, rootId), selected, message: selected ? "Updated command approvals." : nativeGrantChanged };
+      }
       const mode = await deps.sandboxMode(directory);
       if (mode !== "off") {
         const current = await state(directory, rootId, mode);

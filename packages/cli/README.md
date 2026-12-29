@@ -297,12 +297,26 @@ node packages/cli/scripts/pack-target.mjs
 
 ## Pair a computer without signing in on it
 
-On a trusted computer, sign in and run `openwork computers pair --name "Windows PC"`.
-For native commands from one of your desktops' chats, add `--from <desktop-id>` using its exact ID.
+On a trusted computer, sign in and run `openwork computers pair`. Name the other
+computer and choose which desktop can send chat commands, or choose **Interactive
+terminal only**. To specify both names up front:
+
+```sh
+openwork computers pair --name "Windows PC" --from "MacBook"
+```
+
+`--name` without `--from` shares only the interactive terminal. `--from` accepts
+an exact desktop name or ID. If names repeat, the CLI prefers a single online
+match. If several still match, choose the ID from the list.
+
 On the PC, use the [standard CLI installer](../docs/cloud/cli.mdx#install) and run
 `openwork computers enroll` (for self-hosted Den, add `--base-url https://den.example.org`).
 Enter the one-use code at the hidden prompt within five minutes. Check the owner and any
-chat source before confirming. Never enter a pairing code sent by someone you don't trust.
+chat source before confirming. Only use a code you requested, and keep it out of chat. On current servers,
+`pair` waits for the new computer ID and checks the requested chat grant. Ctrl+C
+on the source stops the check. To give an owned desktop a distinctive name,
+run `openwork computers rename "Windows PC" --name "Workshop"` and confirm.
+This changes its name in OpenWork only.
 
 Only the pairing owner can attach using `openwork computers terminal <id>` and the
 separate terminal access code printed on the PC. The PC receives an in-memory host
@@ -354,12 +368,13 @@ openwork computers join --profile self-hosted --name "Studio Mac" --from "MacBoo
 
 Confirm terminal sharing, then check the source desktop's name and ID before
 allowing chat commands. Use its exact ID with `--from` if two computers have
-the same name. In the existing MacBook chat, open **Run this chat on**,
-choose **Studio Mac · Native shell**, and approve the command. Choose the
-MacBook again to switch back. `Ctrl+C` on the Studio ends sharing.
+the same name. In the MacBook chat, ask "Check the build on Studio Mac once"
+to leave MacBook selected. To move the chat, choose **Studio Mac · Native shell**
+under **Run this chat on** or confirm a switch in chat. `Ctrl+C` on the Studio ends sharing.
 
 Each command runs outside the sandbox as the host user, with access to their
-files, programs and network. The host starts a fresh shell for each command.
+files, programs and network. Commands start in fresh shells by default. To change
+which commands prompt you, open **Command approvals in this chat** in the computer menu.
 Use `computers target` instead to share just a folder inside a Linux sandbox.
 
 See the [Computer terminals guide](../../docs/features/computer-terminals/README.md)
