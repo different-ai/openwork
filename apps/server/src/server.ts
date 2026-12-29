@@ -1427,7 +1427,7 @@ async function forwardOpencodeV2Request(input: {
   workspace: WorkspaceInfo;
   proxyPath: string;
   connection: { url: string; username: string; password: string };
-  providerMirror?: Pick<EngineV2Preview, "status" | "refreshProviders">;
+  providerMirror?: Pick<EngineV2Preview, "status" | "refreshProviders" | "persistentPin">;
   resolveConnection?: () => { url: string; username: string; password: string } | undefined;
   currentTaskAccess?: boolean;
   assertAdmission?: () => Promise<void>;
@@ -1714,8 +1714,13 @@ async function forwardOpencodeV2Request(input: {
         "id", "modelID", "providerID", "canonical", "family", "name", "package",
         "capabilities", "time", "cost", "status", "enabled", "limit",
       ].includes(key)));
-      const variants = (Array.isArray(value.variants) ? value.variants : []).flatMap((variant) =>
-        isRecord(variant) && typeof variant.id === "string" ? [{ id: variant.id }] : []);
+      const { providerID, id } = value;
+      const variants = (Array.isArray(value.variants) ? value.variants : []).flatMap((variant) => {
+        if (!isRecord(variant) || typeof variant.id !== "string") return [];
+        if (!variant.id.startsWith("ow_persist_")) return [{ id: variant.id }];
+        const pin = input.providerMirror?.persistentPin?.(providerID, id, variant.id);
+        return pin ? [{ id: variant.id, settings: { openworkPersistent: pin } }] : [];
+      });
       return { ...metadata, variants };
     };
     return jsonResponse({ data: Array.isArray(raw) ? raw.map(publicModel) : publicModel(raw) });

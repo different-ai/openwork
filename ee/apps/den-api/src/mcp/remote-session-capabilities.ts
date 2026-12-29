@@ -1565,7 +1565,8 @@ async function sendCloudChatTurn(input: RemoteSessionExecuteInput, body: unknown
     const rawReceipt: unknown = await response.json().catch(() => null)
     if (response.status === 202) {
       const delivery = cloudChatDeliveryReceiptSchema.safeParse(rawReceipt)
-      if (delivery.success && delivery.data.messageId === messageId && parsed.data.delivery === ("queued" in delivery.data ? "queue" : "steer")) {
+      if (delivery.success && delivery.data.messageId === messageId && parsed.data.delivery !== undefined
+        && ("queued" in delivery.data || (parsed.data.delivery === "steer" && !parsed.data.model?.variant))) {
         return jsonResult(delivery.data)
       }
     }

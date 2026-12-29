@@ -1,6 +1,6 @@
 import {
   extensionAudienceChange, extensionCatalog, extensionChange, extensionInvocation, extensionPin,
-  extensionSnapshot, extensionSourceCatalog, extensionStatus, MAX_EXTENSION_BYTES,
+  extensionSnapshot, extensionSourceCatalog, extensionStatus, MAX_EXTENSION_BYTES, modelBehaviorCatalog,
 } from "@openwork/types/extensions"
 import type { Context, Hono } from "hono"
 import { describeRoute } from "hono-openapi"
@@ -8,7 +8,7 @@ import { z } from "zod"
 import { addAuditRequestResource } from "../../audit/request-capture.js"
 import { orgMemberRoute, paramValidator } from "../../middleware/index.js"
 import {
-  callInstallation, changeAudience, changeInstallation, InstallationError, installationStatus, listInstallations, readInstallation, type Principal,
+  callInstallation, changeAudience, changeInstallation, InstallationError, installationStatus, listInstallations, modelBehaviors, readInstallation, type Principal,
 } from "../../modules/extension-registry.js"
 import { jsonResponse } from "../../openapi.js"
 import { actor, administrator, bodyErrors, directSession, enabled, limitJson, manage, moduleErrors, moduleJson, security, type ModuleRouteEnv } from "./module-access.js"
@@ -58,6 +58,12 @@ export function registerOrgExtensionRoutes<T extends ModuleRouteEnv>(app: Hono<T
     description: "List approved releases available to the signed-in member, including the exact revision and digest to load.",
     responses: { ...failures, 200: jsonResponse("Available installations.", extensionCatalog) },
   }), orgMemberRoute(), directSession, enabled, c => respond(c, principal => listInstallations(principal)))
+
+  app.get("/v1/org/extensions/behaviors", describeRoute({
+    "x-mcp": false, tags, security, summary: "Discover approved model behaviors",
+    description: "List installed model behaviors and eligible Gateway routes for the current member. The engine checks direct provider access independently.",
+    responses: { ...failures, 200: jsonResponse("Current member and approved routes.", modelBehaviorCatalog) },
+  }), orgMemberRoute(), directSession, enabled, c => respond(c, modelBehaviors))
 
   app.get("/v1/org/extensions/source", describeRoute({
     "x-mcp": false, tags, security, summary: "List installed OpenWork extensions",

@@ -10,21 +10,27 @@ export function useInstalledExtensions(connection: ExtensionConnection | undefin
   const queryKey = useMemo(() => ["den", "installed-extensions", session], [session]);
   const catalog = useQuery<Installations>({
     queryKey, enabled: !!connection && !!session, retry: false, gcTime: 0, staleTime: ttl,
-    refetchOnWindowFocus: "always", refetchInterval: query => query.state.data?.pins.length === 0 ? false : 10_000,
+    refetchOnWindowFocus: "always", refetchInterval: query => query.state.data?.pins.length === 0 && !query.state.data.persistent ? false : 10_000,
     queryFn: async ({ signal }) => {
       if (!connection || !session) throw new Error("Select a signed-in workspace first.");
       return connection.discover(granted, signal);
     },
   });
-  const current = catalog.isSuccess && !catalog.isStale && !catalog.isPaused ? catalog.data : null;
-  return useMemo(() => {
-    if (!connection || !session || !current?.pins.length) return null;
-    return connection.bind(current, () => {
-      const state = cache.getQueryState<Installations>(queryKey);
-      return granted() && freshGrant(state, ttl) && state?.data === current;
-    }, () => {
+  const current = connection && session && catalog.isSuccess && !catalog.isStale && !catalog.isPaused ? catalog.data : null;
+  const visible = useMemo(() => () => {
+    const state = cache.getQueryState<Installations>(queryKey);
+    return granted() && freshGrant(state, ttl) ? state?.data : undefined;
+  }, [cache, granted, queryKey]);
+  const pins = current?.pins;
+  const digest = current?.digest;
+  const ui = useMemo(() => {
+    if (!connection || !pins?.length || !digest) return null;
+    return connection.bind({ digest, pins }, () => visible()?.pins === pins, () => {
       cache.setQueryData(queryKey, null);
       void cache.invalidateQueries({ queryKey, exact: true });
     });
-  }, [cache, connection, session, queryKey, current, granted]);
+  }, [cache, connection, queryKey, digest, pins, visible]);
+  const approval = current?.persistent;
+  const persistent = useMemo(() => approval && { ...approval, current: () => visible()?.persistent === approval }, [approval, visible]);
+  return { ui, persistent };
 }

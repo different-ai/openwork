@@ -5,6 +5,7 @@ import { generateClient } from "../backend/generate.mjs"
 import { activation } from "../source/bridge.mjs"
 import { namedRoots } from "../source/roots.generated.mjs"
 import { checkBackend } from "./release.mjs"
+import { modelVariants } from "./variants.mjs"
 
 const peers = ["react", "react/jsx-runtime", "react-dom", "@openwork/ui/modules"]
 const extensions = [".tsx", ".ts", ".jsx", ".js"]
@@ -49,8 +50,7 @@ function localFiles(read) {
   return { files, resolve }
 }
 
-function bundlePlugin(read, backend) {
-  const { files, resolve } = localFiles(read)
+function bundlePlugin({ files, resolve }, backend) {
   return { name: "openwork-client", setup(engine) {
     engine.onResolve({ filter: /.*/ }, ref => {
       if (ref.kind === "entry-point") return resolve("", ref.path)
@@ -81,12 +81,18 @@ function bundlePlugin(read, backend) {
 }
 
 export async function compileClient(read, manifest, entry) {
+  const sources = localFiles(read)
   const bundle = await build({
     bundle: true, write: false, metafile: true, format: "esm", platform: "browser", target: "es2022",
     jsx: "automatic", keepNames: true, charset: "utf8", legalComments: "inline", logLevel: "silent",
-    tsconfigRaw: {}, entryPoints: [entry], plugins: [bundlePlugin(read, checkBackend(manifest))],
+    tsconfigRaw: {}, entryPoints: [entry], plugins: [bundlePlugin(sources, checkBackend(manifest))],
   })
   const [output] = Object.values(bundle.metafile.outputs)
+  if (output.exports.includes("variants")) {
+    const source = sources.files.get(posix.normalize(entry))
+    if (output.exports.length !== 1 || !source) throw new Error("Install model variants separately from native UI.")
+    return { variants: modelVariants(entry, source.contents) }
+  }
   if (bundle.outputFiles.length !== 1 || output.imports.length || !output.exports.length ||
       output.exports.some(root => root !== "default" && !namedRoots.includes(root))) {
     throw new Error("Export a default feature group or named OpenWork UI roots.")

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { createHeadlessThreadClient } from "@openwork/headless-threads"
+import { createGatewayModelAlias } from "@openwork-ee/gateway-catalog"
+import { createDenTypeId } from "@openwork-ee/utils/typeid"
 import { chatCellDeps, chatCellRequest } from "../src/remote-sessions/chat-cell.ts"
 import { cloudChatOperation } from "../src/remote-sessions/cloud-chats.ts"
 
@@ -239,6 +241,63 @@ test("managed explicit turns fail closed when the catalog cannot be loaded", asy
   assert.equal(result.status, 503)
   assert.doesNotMatch(await result.text(), /private catalog detail/)
   assert.equal(downstream.mock.callCount(), 0)
+})
+
+test("persistent turns require fresh member and engine approval, use the existing prompt and never imply live steering", async t => {
+  const id = createGatewayModelAlias({
+    modelGroupId: createDenTypeId("gatewayModelGroup"),
+    credentialSetId: createDenTypeId("gatewayCredentialSet"),
+    gatewayProviderModelId: createDenTypeId("inferenceProviderModel"),
+  })
+  configure(t, { OPENWORK_CHAT_MODEL_ID: id })
+  const pin = "clock:1:" + "a".repeat(64)
+  const variant = "ow_persist_" + "b".repeat(24)
+  const model = { providerId: "openwork", modelId: id, variant }
+  const selection = { id, provider: "openai", name: "Astra", protocol: "openai-responses", gatewayProviderId: createDenTypeId("inferenceProvider") }
+  let authorized = true
+  const deps = chatCellDeps(legacy, async actor => {
+    assert.deepEqual(actor, scope)
+    return { modelId: id, models: [authorized ? { ...selection, persistent: { pin, variant } } : selection] }
+  })
+  const marker = { id: variant, settings: { openworkPersistent: pin } }
+  const offered = { id, providerID: "openwork", enabled: true, variants: [marker] }
+  let engine = [offered]
+  const prompts = []
+  let checks = 0
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    headers(init, "org_fixture:user_one")
+    if (url === env.OPENWORK_CHAT_CELL_URL + "/api/model") {
+      assert.equal(init.method, "GET")
+      checks++
+      return engine ? Response.json({ data: engine }) : Response.json({}, { status: 500 })
+    }
+    assert.equal(url, env.OPENWORK_CHAT_CELL_URL + "/api/session/" + chat.sessionId + "/prompt")
+    prompts.push(JSON.parse(init.body))
+    return Response.json({ data: { id: turn.messageId } })
+  })
+  const send = async overrides => (await deps.sendCloudChatTurn(scope, { ...turn, model, ...overrides })).status
+  assert.equal(await send(), 200)
+  assert.equal(await send({ delivery: "steer" }), 200)
+  assert.deepEqual(prompts, [
+    { ...turnWire, modelId: id, modelVariant: variant },
+    { ...turnWire, modelId: id, modelVariant: variant, delivery: "queue" },
+  ])
+  assert.equal(await send({ model: { ...model, variant: "ow_persist_" + "c".repeat(24) } }), 409)
+  authorized = false
+  assert.equal(await send(), 409)
+  assert.equal(checks, 2)
+  authorized = true
+  for (engine of [
+    null, [], [offered, offered], [{ ...offered, enabled: false }], [{ ...offered, providerID: "other" }],
+    [{ ...offered, variants: [marker, marker] }], [{ ...offered, variants: [{ ...marker, disabled: true }] }],
+    [{ ...offered, variants: [{ id: variant, settings: { openworkPersistent: "stale" } }] }],
+    [{ ...offered, variants: [] }], [{ ...offered, id: "gwm_wrong" }], [{ id: 1 }],
+  ]) assert.equal(await send(), 409)
+  assert.equal(prompts.length, 2)
+  assert.equal(await send({ model: { providerId: "openwork", modelId: id } }), 200)
+  assert.deepEqual(prompts.at(-1), { ...turnWire, modelId: id })
+  process.env.OPENWORK_CHAT_MODEL_ID = "local-test"
+  assert.equal(await send({ model: { ...model, modelId: "local-test" } }), 409)
 })
 
 test("unspecified and local fixture models keep the original prompt wire", async t => {

@@ -59,10 +59,16 @@ export function registerCloudComposerRoutes<T extends { Variables: Partial<Organ
 
       try {
         const catalog = await cloudChatCatalog({ organizationId, userId })
+        let models = catalog.models
+        if (models.some(model => model.persistent)) {
+          const { supportedPersistentModels } = await import("../../remote-sessions/chat-cell.js")
+          const supported = await supportedPersistentModels({ organizationId, userId }, models, c.req.raw.signal)
+          models = models.map(({ persistent, ...model }) => persistent && supported.has(model.id) ? { ...model, persistent } : model)
+        }
         const options = cloudChatComposerSchema.parse({
           modelId: catalog.modelId,
           agents: ["build", "plan"],
-          ...(catalog.modelId.startsWith("gwm_") || catalog.modelId === CLOUD_FREE_MODEL_ID ? { models: catalog.models } : {}),
+          ...(catalog.modelId.startsWith("gwm_") || catalog.modelId === CLOUD_FREE_MODEL_ID ? { models } : {}),
         })
         return c.json(options, 200)
       } catch (error) {

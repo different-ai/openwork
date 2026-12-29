@@ -45,6 +45,7 @@ import { canCreateWorkspaces } from "@/app/lib/workspace-creation-policy";
 import { proxyFailure, sandboxTransitionNote } from "@/react-app/kernel/sandbox-transition";
 import { createClient, isPromptAdmissionUnknown, unwrap } from "@/app/lib/opencode";
 import { assertEngineHasModel, modelNotFoundError } from "./engine-model-check";
+import { getModelBehaviorSummary, nextModelBehaviorValue, persistentUnavailable, previousModelBehaviorValue, sanitizeModelBehaviorValue, turnEffort } from "@/app/lib/model-behavior";
 import { sendWithModelUnavailableRetry } from "@/react-app/domains/session/sync/model-unavailable-retry";
 import { cloudPermissionChildId, useCloudPermissionChildTitle } from "@/react-app/domains/session/sync/cloud-delegation-permission";
 import { createClientV2, isOpencodeV2BaseUrl, isOpencodeV2Client, v2AcknowledgementText } from "@/app/lib/opencode-v2-adapter";
@@ -210,7 +211,6 @@ import { draftToParts } from "@/react-app/domains/session/sync/draft-parts";
 import { resolveMediaAnalysisModel } from "@/react-app/domains/session/sync/media-understanding";
 import { useSessionInteractions } from "@/react-app/domains/session/sync/use-session-interactions";
 import { useModelBehavior } from "@/react-app/domains/session/surface/use-model-behavior";
-import { getModelBehaviorSummary, nextModelBehaviorValue, previousModelBehaviorValue, sanitizeModelBehaviorValue } from "@/app/lib/model-behavior";
 import { computeModelAvailability, createUnavailableConfirmationGate, type ModelAvailability } from "@/react-app/domains/session/surface/model-availability";
 import { useModelRemovalConfirmation } from "@/react-app/domains/session/surface/use-model-removal-confirmation";
 import { closestAvailableModel } from "@/react-app/domains/session/surface/model-removal";
@@ -2118,6 +2118,7 @@ export function SessionRoute() {
         const assertCurrent = () => {
           assertWorkspaceChat(targetSessionId);
           assertQueuedSendCurrent(targetSessionId, generation);
+          if (draft.persistent && !draft.persistent.current()) throw new Error(persistentUnavailable);
           if (sessionWorkHeld(opencodeBaseUrl, targetSessionId)) throw new Error("This conversation is being archived.");
         };
         const text = (draft.resolvedText ?? draft.text).trim();
@@ -2131,7 +2132,8 @@ export function SessionRoute() {
           assertCurrent();
           const sessionModelSelection = getSessionModelSelection(targetSessionId);
           const sendModel = sessionModelSelection?.model ?? local.prefs.defaultModel;
-          const sendVariant = sessionModelSelection ? sessionModelSelection.variant : modelVariantValue;
+          const savedEffort = sessionModelSelection ? sessionModelSelection.variant : modelVariantValue;
+          const sendVariant = turnEffort(sendModel, savedEffort, draft.persistent);
           const sendAgent = agent === undefined ? getSessionAgentSelection(targetSessionId, newTaskAgent) : agent;
           if (sendModel && resolveModelAvailability(sendModel).status === "unavailable") {
             throw modelNotFoundError(sendModel);
@@ -2160,6 +2162,7 @@ export function SessionRoute() {
                 ? opencodeClient
                 : createClient(opencodeBaseUrl, selectedWorkspaceRoot || undefined,
                   { token: selectedWorkspaceServerToken, mode: "openwork" }, { desktopTransport: "main" });
+              if (draft.persistent && (!isOpencodeV2Client(promptClient) || draft.command || draft.mode !== "prompt")) throw new Error(persistentUnavailable);
               if (unwrap(await promptClient.session.get({ sessionID: targetSessionId })).time.archived) {
                 throw new Error("This session is archived. Restore it before sending.");
               }
@@ -2252,6 +2255,7 @@ export function SessionRoute() {
                       model: sendModel ?? undefined,
                       agent: sendAgent ?? undefined,
                       ...(sendVariant ? { variant: sendVariant } : {}),
+                      ...(draft.persistent ? { persistent: draft.persistent } : {}),
                       system,
                     },
                     send: (request) => promptClient.session.promptAsync(cloudEngine && delivery ? { ...request, ...delivery } : request),
@@ -2268,7 +2272,7 @@ export function SessionRoute() {
                     throw new Error(serializeSDKError(result.error));
                   }
                   if (sendModel && getQueuedSendGeneration(targetSessionId) === generation) {
-                    useSessionModelStore.getState().setModel(targetSessionId, sendModel, sendVariant ?? null);
+                    useSessionModelStore.getState().setModel(targetSessionId, sendModel, savedEffort ?? null);
                   }
                 },
                 unrevert: async () => {
@@ -2544,6 +2548,7 @@ export function SessionRoute() {
         const assertCurrent = () => {
           assertWorkspaceChat(targetSessionId);
           assertQueuedSendCurrent(targetSessionId, generation);
+          if (draft.persistent && !draft.persistent.current()) throw new Error(persistentUnavailable);
           if (sessionWorkHeld(endpoint.opencodeBaseUrl, targetSessionId)) throw new Error("This conversation is being archived.");
         };
         const text = (draft.resolvedText ?? draft.text).trim();
@@ -2557,7 +2562,8 @@ export function SessionRoute() {
           assertCurrent();
           const sessionModelSelection = getSessionModelSelection(targetSessionId);
           const sendModel = sessionModelSelection?.model ?? local.prefs.defaultModel;
-          const sendVariant = sessionModelSelection ? sessionModelSelection.variant : modelVariantValue;
+          const savedEffort = sessionModelSelection ? sessionModelSelection.variant : modelVariantValue;
+          const sendVariant = turnEffort(sendModel, savedEffort, draft.persistent);
           const sendAgent = agent === undefined ? getSessionAgentSelection(targetSessionId, newTaskAgent) : agent;
           if (draft.mode === "prompt" && !draft.command && !isCloudEngineBaseUrl(endpoint.opencodeBaseUrl)) {
             await assertEngineHasModel({
@@ -2582,6 +2588,7 @@ export function SessionRoute() {
                 ? workspaceOpencodeClient
                 : createClient(endpoint.opencodeBaseUrl, workspaceRoot || undefined,
                   { token: endpoint.token, mode: "openwork" }, { desktopTransport: "main" });
+              if (draft.persistent && (!isOpencodeV2Client(promptClient) || draft.command || draft.mode !== "prompt")) throw new Error(persistentUnavailable);
               if (unwrap(await promptClient.session.get({ sessionID: targetSessionId })).time.archived) {
                 throw new Error("This session is archived. Restore it before sending.");
               }
@@ -2662,6 +2669,7 @@ export function SessionRoute() {
                       model: sendModel ?? undefined,
                       agent: sendAgent ?? undefined,
                       ...(sendVariant ? { variant: sendVariant } : {}),
+                      ...(draft.persistent ? { persistent: draft.persistent } : {}),
                       system,
                     },
                     send: (request) => promptClient.session.promptAsync(request),
@@ -2678,7 +2686,7 @@ export function SessionRoute() {
                     throw new Error(serializeSDKError(result.error));
                   }
                   if (sendModel && getQueuedSendGeneration(targetSessionId) === generation) {
-                    useSessionModelStore.getState().setModel(targetSessionId, sendModel, sendVariant ?? null);
+                    useSessionModelStore.getState().setModel(targetSessionId, sendModel, savedEffort ?? null);
                   }
                 },
                 unrevert: async () => {
@@ -4346,6 +4354,7 @@ export function SessionRoute() {
 
   const handleChatFirstTask = useCallback(async (prompt: string, attachments?: ComposerAttachment[], handoff?: NewTaskComposerHandoff) => {
     const pending = beginPendingConversation({ scope: sessionDraftScope, destination: { workspaceId: "" },
+      ...(handoff?.persistent ? { persistent: handoff.persistent } : {}),
       submitted: handoff?.submitted ?? { draft: prompt, attachments: attachments ?? [], mentions: {}, pasteParts: [], revertMessageId: null } });
     handoff?.consume?.();
     openPending(pending.id, `/session?pendingConversation=${pending.id}`);
@@ -4793,6 +4802,7 @@ export function SessionRoute() {
           const agent = newTaskAgent;
           const pending = beginPendingConversation({
             scope: sessionDraftScope, destination,
+            ...(handoff?.persistent ? { persistent: handoff.persistent } : {}),
             submitted: handoff?.submitted ?? { draft: prompt, attachments: attachments ?? [], mentions: {}, pasteParts: [], revertMessageId: null },
           }, handoff?.draftKey);
           handoff?.consume?.();

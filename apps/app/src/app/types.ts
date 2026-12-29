@@ -1,3 +1,4 @@
+import type { PersistentModel } from "@openwork/types/den/remote-sessions";
 import type { AgentForm } from "@openwork/types/agent-form";
 import type {
   Message,
@@ -129,7 +130,10 @@ export type SlashCommandOption = {
   source?: "command" | "mcp" | "skill";
 };
 
+export type PersistentTurn = ModelRef & PersistentModel & { current(): boolean };
+
 export type ComposerDraft = {
+  persistent?: PersistentTurn;
   messageId?: string;
   mode: PromptMode;
   parts: ComposerPart[];
@@ -419,6 +423,7 @@ export type ModelBehaviorOption = {
 export type GatewayModelAuthorization = { cloudProviderId: string; credentialSetId: string };
 
 export type ModelOption = {
+  persistent?: PersistentModel;
   providerID: string;
   modelID: string;
   title: string;

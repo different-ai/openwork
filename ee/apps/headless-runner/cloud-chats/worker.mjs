@@ -6,6 +6,7 @@ import { callbackHeaders } from "./den-callback.mjs"
 import { DurableChat, isChatOwner } from "./durable-chat.mjs"
 import { delegatedRoute, delegationPermissions, interruptDelegation, permissionPath, rootPermissionResponse } from "./delegation-routes.mjs"
 import { nativeModel } from "./model.mjs"
+import { persistentVariant, publicVariants, supportedVariant } from "./persistent.mjs"
 import { nativeRouteFor } from "./native-routes.mjs"
 import { publicEventStream } from "./event-stream.mjs"
 import { readSharedFile, sharedFileTarget } from "./shared-file.mjs"
@@ -218,11 +219,31 @@ function isModelId(id) {
 }
 
 function selectedModel(value, env, catalog, creating = false) {
-  if (value !== undefined && (value?.providerID !== "openwork" || !isModelId(value.id) ||
-    Object.keys(value).some(key => key !== "providerID" && key !== "id"))) throw invalidModel()
+  if (value !== undefined) {
+    if (value?.providerID !== "openwork" || !isModelId(value.id)) throw invalidModel()
+    if (Object.keys(value).some(key => !["providerID", "id", "variant"].includes(key))) throw invalidModel()
+    if (value.variant !== undefined && (creating || value.variant !== "default" && !persistentVariant(value.variant))) throw invalidModel()
+  }
   // The existing Den thread client populates create with the deployment default.
   const id = creating && value?.id === env.OPENWORK_CHAT_MODEL_ID?.trim() ? undefined : value?.id
-  return nativeModel(env, catalog, id)
+  const model = nativeModel(env, catalog, id)
+  if (persistentVariant(value?.variant)) model.variant = value.variant
+  return model
+}
+
+function sameSelection(current, next) {
+  return current?.id === next.id && current.providerID === next.providerID &&
+    (persistentVariant(current.variant) ? current.variant : undefined) === next.variant
+}
+
+async function persistentSelection(cell, model) {
+  if (!cell.persistent || !model || !persistentVariant(model.variant)) return
+  await cell.persistent.refresh()
+  const selected = cell.persistent.routes.find(route => route.providerID === model.providerID &&
+    route.modelID === model.id && route.variant === model.variant)
+  if (!selected) return
+  const native = await nativeData(cell.host, "/api/model", "list")
+  if (native.filter(entry => supportedVariant(entry, selected)).length === 1) return selected.pin
 }
 
 async function currentCloudContext(env, owner, agentTools) {
@@ -248,7 +269,7 @@ function publicModel(model) {
   }
 }
 
-async function publicNativeResponse(response, view) {
+async function publicNativeResponse(response, view, routes) {
   if (!response.body || !/^application\/json\b/i.test(response.headers.get("content-type") ?? "")) return response
   // Native views can nest metadata, e.g. the inbox embeds the prompt payload.
   const payload = JSON.parse(await response.text(), (key, value) =>
@@ -257,7 +278,10 @@ async function publicNativeResponse(response, view) {
     const items = Array.isArray(payload?.data) ? payload.data : [payload?.data]
     for (const item of items) {
       if (!item) continue
-      if (view === "model") publicModel(item)
+      if (view === "model") {
+        publicVariants(item, routes)
+        publicModel(item)
+      }
       if (view === "session" || view === "message") publicModel(item.model)
       if (view === "message" && item.type === "model-switched") publicModel(item.previous)
     }
@@ -352,6 +376,12 @@ export class ChatCell {
       reconcile: state => this.#reconcile(cell, sessionId, state),
       publish: event => this.#inboxEvents.publish(event),
       resume: async item => {
+        if (await runs.activePersistent(sessionId, item.id)) {
+          const response = await this.#cancelInbox(cell, sessionId, item.id)
+          await response.body?.cancel()
+          if (response.ok || response.status === 404) await runs.transition(sessionId, item.id, "cancelled")
+          return
+        }
         const response = await host.fetch(nativeRequest(`${path}/prompt`, "POST", "", {
           id: item.id, text: item.payload.text, delivery: item.delivery,
         }))
@@ -389,7 +419,8 @@ export class ChatCell {
     const path = `/api/session/${sessionId}`
     const session = await nativeData(cell.host, path, "record", true)
     if (session?.id !== sessionId || session.parentID != null) return notFound()
-    if (session.model?.id === model.id && session.model.providerID === model.providerID) return new Response(null, { status: 204 })
+    if (model.variant && !await persistentSelection(cell, model)) throw invalidModel()
+    if (sameSelection(session.model, model)) return new Response(null, { status: 204 })
     const state = await this.#nativeState(cell, sessionId)
     await this.#reconcile(cell, sessionId, state)
     if (await this.#busy(cell, sessionId, state)) {
@@ -399,7 +430,7 @@ export class ChatCell {
     return publicNativeResponse(await cell.host.fetch(nativeRequest(`${path}/model`, "POST", "", { model })), cell.catalog !== undefined ? "session" : undefined)
   }
 
-  async #prompt(cell, sessionId, { id, text, expectedBindingRevision, files, agent, documentText, promptContext, modelId, delivery, showReasoning }, attachments) {
+  async #prompt(cell, sessionId, { id, text, expectedBindingRevision, files, agent, documentText, promptContext, modelId, modelVariant, delivery, showReasoning }, attachments) {
     const { bindings, catalog, conversations, host, runs } = cell
     const path = `/api/session/${sessionId}`
     const session = await nativeData(host, path, "record", true)
@@ -410,7 +441,7 @@ export class ChatCell {
     // that race, or the fork handler was interrupted, start with Ask and no target.
     if (session.fork) await this.#initializeForkBinding(bindings, sessionId)
     const conversation = await conversations.ensure(sessionId)
-    const turn = { conversation, messageId: id, prompt: text, files, agent, promptContext, modelId, delivery }
+    const turn = { conversation, messageId: id, prompt: text, files, agent, promptContext, modelId, modelVariant, delivery }
     let steerUnconfirmed = false
     if (existing) {
       const receipt = await runs.admit(turn)
@@ -461,20 +492,30 @@ export class ChatCell {
     const legacyDefault = catalog && storedModel?.providerID === "openwork" &&
       storedModel.id === this.env.OPENWORK_CHAT_MODEL_ID?.trim() && !catalog.models.some(({ id }) => id === storedModel.id)
     const model = catalog ? nativeModel(this.env, catalog, modelId ?? (legacyDefault ? undefined : storedModel?.id)) : undefined
+    let persistentPin
+    if (modelVariant) {
+      if (!model) throw invalidModel()
+      await this.#chat.ensureModels(cell)
+      model.variant = modelVariant
+      persistentPin = await persistentSelection(cell, model)
+      if (!persistentPin) throw invalidModel()
+    }
     const payload = {
-      text, agent: agent ?? (busy ? session.agent ?? "build" : undefined), model,
+      text, agent: agent ?? (busy ? session.agent ?? "build" : undefined), model, persistentPin,
       context: [promptContext, documentText].filter(Boolean).join("\n\n"),
       inline: attachments.inline, manifest: attachments.manifest, showReasoning,
       visibleFiles: attachments.inline?.map(({ name }, index) => ({ name, mime: files[index].mime })) ?? [],
       originalBytes: attachments.originals?.reduce((sum, file) => sum + file.data.length, 0),
     }
     if (busy) {
-      const steerNow = delivery === "steer" && (state.running || state.waiting) &&
+      const queueOnly = !!modelVariant || persistentVariant(session.model?.variant)
+      const steerNow = !queueOnly && delivery === "steer" && (state.running || state.waiting) &&
         payload.agent === (session.agent ?? "build") &&
         (!model || (session.model?.id === model.id && session.model?.providerID === model.providerID))
-      const admitted = await runs.admit({ ...turn, binding, pendingPayload: payload, originals: attachments.originals, deferSteerReceipt: steerNow })
+      const admitted = await runs.admit({ ...turn, binding, pendingPayload: payload, originals: attachments.originals, deferSteerReceipt: steerNow, queueOnly })
       const entry = (await runs.queue(sessionId)).find(({ run }) => run.messageId === id)
       if (entry) this.#inboxEvents.publish(inboxEvent("enqueued", entry.run, inboxItem({ ...entry, text })))
+      if (queueOnly && entry && !admitted.duplicate) cell.persistent?.queued(sessionId, id)
       if (steerNow) {
         const response = await this.#dispatch(cell, session, id, payload, { steer: true })
         await response.body?.cancel()
@@ -540,10 +581,15 @@ export class ChatCell {
         await response.body?.cancel()
         if (!response.ok) return false
       }
-      if (model && (session.model?.id !== model.id || session.model?.providerID !== model.providerID)) {
+      if (model?.variant && !admit && (!payload.persistentPin || await persistentSelection(cell, model) !== payload.persistentPin)) return false
+      if (model && !sameSelection(session.model, model)) {
         const response = await host.fetch(nativeRequest(`${path}/model`, "POST", "", { model }))
         await response.body?.cancel()
         if (!response.ok) return false
+        if (model.variant || persistentVariant(session.model?.variant)) {
+          const selected = await nativeData(host, path, "record")
+          if (!sameSelection(selected.model, model)) return false
+        }
       }
       return true
     }
@@ -767,7 +813,10 @@ export class ChatCell {
         const { status, code, message, retryable } = cell.catalogError
         return error(status, code, message, retryable)
       }
-      if (view === "model") await this.#chat.ensureModels(cell)
+      if (view === "model") {
+        await this.#chat.ensureModels(cell)
+        await cell.persistent?.refresh()
+      }
       if (kind === "computers") return Response.json(await bindings.list())
       if (!memberKinds.has(kind) && request.headers.get("x-openwork-chat-surface") === memberSurface) {
         return await this.#member(cell, route, request, url)
@@ -817,10 +866,11 @@ export class ChatCell {
         })
       }
       if (kind === "prompt") {
-        const body = await jsonBody(request, ["id", "text", "expectedBindingRevision", "files", "imagePreviews", "agent", "documentText", "promptContext", "modelId", "delivery", "showReasoning"], maxPromptBodyBytes)
+        const body = await jsonBody(request, ["id", "text", "expectedBindingRevision", "files", "imagePreviews", "agent", "documentText", "promptContext", "modelId", "modelVariant", "delivery", "showReasoning"], maxPromptBodyBytes)
         if (body.showReasoning !== undefined && typeof body.showReasoning !== "boolean") throw invalidBody()
         if (body.delivery !== undefined && (!body.id || !["queue", "steer"].includes(body.delivery))) throw invalidBody()
         if (body.modelId !== undefined && (!body.id || !isModelId(body.modelId))) throw invalidBody()
+        if (body.modelVariant !== undefined && (!body.modelId || !persistentVariant(body.modelVariant))) throw invalidModel()
         if (body.promptContext !== undefined && (!body.id || typeof body.promptContext !== "string" || body.promptContext.length > 100_000)) throw invalidBody()
         if (body.documentText !== undefined && (!body.files?.length || typeof body.documentText !== "string" || body.documentText.length > 320_000)) throw invalidBody()
         if (typeof body.text !== "string" || !body.text.trim() || body.text.length > 100_000 ||
@@ -887,7 +937,7 @@ export class ChatCell {
       if (kind === "inboxCancel") {
         return await this.#chat.serialize(sessionId, async () => publicNativeResponse(await this.#cancelInbox(cell, sessionId, route.messageId)))
       }
-      return await publicNativeResponse(await forward(), catalog !== undefined ? view : undefined)
+      return await publicNativeResponse(await forward(), catalog !== undefined ? view : undefined, cell.persistent?.routes)
     }).catch(cause => Number.isInteger(cause?.status) && cause.status >= 400 && cause.status < 500
       ? error(cause.status, cause.code ?? "chat_request_refused", cause.message)
       : unavailable())

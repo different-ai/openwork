@@ -137,7 +137,14 @@ export async function createTaskRecovery(
     const aborted = assistant && isRecord(assistant.error) && assistant.error.name === "MessageAbortedError";
     const unfinished = assistant && (!assistant.error && (!completed || assistant.finish === "tool-calls")
       || record.shutdown && aborted) || record.shutdown && info.outcome === "interrupted";
-    const terminal = archived || info.outcome === "succeeded" || info.outcome === "failed"
+    const persistent = v2 && [info, user, assistant].some(item => {
+      const model = isRecord(item?.model) ? item.model : undefined;
+      const metadata = isRecord(item?.metadata) ? item.metadata : undefined;
+      const host = isRecord(metadata?.openwork) ? metadata.openwork : undefined;
+      return [model?.variant, item?.variant, host?.persistentVariant]
+        .some(value => typeof value === "string" && value.startsWith("ow_persist_"));
+    });
+    const terminal = persistent || archived || info.outcome === "succeeded" || info.outcome === "failed"
       || Boolean(assistant?.error && !(record.shutdown && aborted));
     const activeCount = Object.values(statuses).filter((status) => isRecord(status)
       && ["busy", "retry", "running"].includes(String(status.type))).length;

@@ -1,6 +1,6 @@
 import type { CloudImportedProvider } from "@/app/cloud/import-state";
 import type { ModelOption, ModelRef } from "@/app/types";
-import { getModelBehaviorSummary } from "@/app/lib/model-behavior";
+import { getModelBehaviorSummary, persistentCapability } from "@/app/lib/model-behavior";
 import type { DesktopAppRestrictionChecker } from "@/app/cloud/desktop-app-restrictions";
 import { freeAutoSwitchedOff } from "@/app/lib/inference-access";
 import { getConnectedProviderItems } from "@/react-app/infra/provider-list-query";
@@ -16,12 +16,13 @@ function costsNothing(model: { cost?: { input?: number; output?: number } }) {
   return model.cost?.input === 0 && model.cost?.output === 0;
 }
 
-export function runtimeModelOptions(data: ProviderList, isNewProvider: (providerId: string) => boolean = () => false): ModelOption[] {
+export function runtimeModelOptions(data: ProviderList, isNewProvider: (providerId: string) => boolean = () => false, liveEngine = false): ModelOption[] {
   return getConnectedProviderItems(data).flatMap((provider) => Object.entries(provider.models).map(([id, model]): ModelOption => {
     const summary = getModelBehaviorSummary(provider.id, model, null, provider.name);
     const ref = { providerID: provider.id, modelID: id };
+    const persistent = liveEngine ? persistentCapability(model) : undefined;
     return {
-      ...ref, title: model.name || id, description: provider.name,
+      ...ref, ...(persistent ? { persistent } : {}), title: model.name || id, description: provider.name,
       behaviorTitle: summary.title, behaviorLabel: summary.label, behaviorDescription: summary.description,
       behaviorValue: summary.value, behaviorOptions: summary.options,
       isFree: isAutoModel(ref) || costsNothing(model),

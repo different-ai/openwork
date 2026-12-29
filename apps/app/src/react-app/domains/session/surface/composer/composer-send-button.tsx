@@ -8,7 +8,8 @@ export function ComposerSendButton({
   mode,
   label: nativeLabel,
   showLabel,
-  disabled,
+  disabled: blocked,
+  persistentActive,
   ready,
   onClick,
   onPointerDown,
@@ -17,10 +18,12 @@ export function ComposerSendButton({
   label: string;
   showLabel?: boolean;
   disabled: boolean;
+  persistentActive?: boolean;
   ready: boolean;
   onClick?: () => void;
   onPointerDown?: PointerEventHandler<HTMLButtonElement>;
 }) {
+  const disabled = blocked && !(persistentActive && mode === "stop");
   const busy = mode === "stopping" || mode === "preparing";
   const labeled = showLabel && mode === "send";
   const editable = mode === "send" && !disabled;

@@ -180,6 +180,7 @@ export interface EngineV2Preview {
   reloadConfig(timeoutMs: number): Promise<void>;
   refreshProviders(): Promise<void>;
   refreshGatewayInventory(): void;
+  persistentPin?(providerID: string, modelID: string, variant: string): string | undefined;
   syncWorkspaceMcp(workspaceId: string, directory: string, options?: { reconnect?: string[]; servers?: string[]; background?: boolean }): Promise<void>;
   settleWorkspaceMcp(workspaceId: string, directory: string, server: string): Promise<void>;
   warmWorkspace(workspaceId: string, directory: string): void;
@@ -1349,7 +1350,12 @@ export function createEngineV2Preview(options: {
     await applySandboxSettings(config);
     contextBridge = options.hostReadRequest ? await createV2ContextBridge(options.hostReadRequest, connection, options.prepareDriveUpload, options.fileSends, config, options.providerSession) : undefined;
     providerSessionBridge = options.providerSession ? await createV2ProviderSessionBridge(() =>
-      options.providerSession?.() ?? null) : undefined;
+      options.providerSession?.() ?? null, {
+        behaviors: {
+          version: () => version, providers: () => mirroredSpecs,
+          directFile: process.env.OPENWORK_PERSISTENT_DIRECT_FILE,
+        },
+      }) : undefined;
     await privateValuesBridge?.close();
     privateValuesBridge = await createV2PrivateValuesBridge();
     const globalSkills = globalSkillDirectories();
@@ -1691,5 +1697,6 @@ export function createEngineV2Preview(options: {
         && providerSessionIdentity(current) === providerSessionIdentity(session) ? verified : null;
     },
     refreshGatewayInventory: () => { providerSessionBridge?.invalidateInventory(); },
+    persistentPin: (provider, model, variant) => providerSessionBridge?.persistentPin(provider, model, variant),
     automation, syncWorkspaceMcp, settleWorkspaceMcp, warmWorkspace, settleWorkspaceSkills, stop };
 }

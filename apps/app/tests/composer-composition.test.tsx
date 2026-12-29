@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, useState } from "react";
 import { compose, createPartHost, PublicParts, type ClientExports } from "@openwork/ui/modules";
 import { moduleView, type ModuleView } from "@openwork/types/modules";
+import { InstalledBehavior } from "../src/react-app/kernel/modules/installed-behavior";
 import type { ReactSessionComposer } from "../src/react-app/domains/session/surface/composer/composer";
 
 import { composerPolicies, composerControls } from "../src/react-app/kernel/modules/composer-policy";
@@ -73,8 +74,11 @@ async function placeCursor(element: HTMLElement) {
   });
 }
 
-async function mount(initial = "Private draft") {
+async function mount(initial = "Private draft", grant?: React.ContextType<typeof InstalledBehavior>) {
   const { createRoot } = await import("react-dom/client");
+  const { createDefaultPlatform, PlatformProvider } = await import("../src/react-app/kernel/platform");
+  const { TooltipProvider } = await import("../src/components/ui/tooltip");
+  const platform = createDefaultPlatform();
   await import("@lexical/react/LexicalComposer.js");
   const { ReactSessionComposer } = await import("../src/react-app/domains/session/surface/composer/composer");
   const { ModulesContext } = await import("../src/react-app/kernel/modules/runtime");
@@ -112,7 +116,9 @@ async function mount(initial = "Private draft") {
       <QueryClientProvider client={cache}>
         <ModulesContext.Provider value={{ current: () => true, enabled: changes !== null, modules, revision: 1, layout: null, setLayout: noop, run: async () => "" }}>
           <PublicParts environment={changes ? environment : null} plan={parts}>
-            <Session overrides={overrides} />
+            <PlatformProvider value={platform}><TooltipProvider>
+              <InstalledBehavior.Provider value={grant}><Session overrides={overrides} /></InstalledBehavior.Provider>
+            </TooltipProvider></PlatformProvider>
           </PublicParts>
         </ModulesContext.Provider>
       </QueryClientProvider>,
@@ -421,5 +427,63 @@ test("dictation recovery and active capture suspend replacement and record the e
     expect(projected.children[2].children[1]).toMatchObject({
       id: "composer.button.voice", effective: "native", effectiveOwner: "openwork", owners: { icon: "office/main" },
     });
+  }
+});
+
+test("the native composer consumes a Persistent choice once, blocks revoked sends and keeps Stop live during rest", async () => {
+  const { cloudModelOptions } = await import("../src/react-app/domains/session/chat/cloud-model-choice");
+  const pin = "research:1:" + "f".repeat(64);
+  const variant = "ow_persist_" + "e".repeat(24);
+  let active = true;
+  const grant = { pin, variant, current: () => active };
+  const ui = await mount("Review these notes", grant);
+  const onPersistentSend = mock(noop);
+  const options = cloudModelOptions({
+    modelId: "model-a", agents: ["build", "plan"],
+    models: [{ id: "model-a", name: "Astra", protocol: "openai-responses", persistent: { pin, variant } }],
+  });
+  const props = { selectedModel: options[0], modelOptions: options, onPersistentSend };
+  async function select() {
+    await ui.show(null, { ...props, modelPickerOpen: true });
+    await settle();
+    await act(async () => find('[data-testid="model-effort"]').click());
+    const button = [...document.querySelectorAll("button")].find(node => node.textContent.startsWith("Persistent"));
+    if (!button) throw new Error("Effort should offer Persistent");
+    await act(async () => button.click());
+    await ui.show(null, props);
+    await settle();
+    expect(find('[aria-label="Change model"]').textContent).toContain("Persistent");
+  }
+  try {
+    await select();
+    await act(async () => find(send).click());
+    expect(onPersistentSend).toHaveBeenCalledTimes(1);
+    expect(onPersistentSend).toHaveBeenCalledWith({ ...grant, providerID: "openwork", modelID: "model-a" });
+    expect(ui.sent).toEqual([]);
+    expect(find('[aria-label="Change model"]').textContent).not.toContain("Persistent");
+    await act(async () => find(send).click());
+    expect(ui.sent).toEqual(["Review these notes"]);
+    await select();
+    const replacement = { ...options[0], modelID: "model-b" };
+    await ui.show(null, { ...props, selectedModel: replacement, modelOptions: [replacement] });
+    expect(find('[aria-label="Change model"]').textContent).toContain("Choose effort");
+    await act(async () => find(send).click());
+    expect(ui.sent).toHaveLength(1);
+    expect(onPersistentSend).toHaveBeenCalledTimes(1);
+    await ui.show(null, props);
+    active = false;
+    await act(async () => find(send).click());
+    expect(ui.sent).toHaveLength(1);
+    expect(onPersistentSend).toHaveBeenCalledTimes(1);
+    await ui.show(null, { ...props, sessionId: "next" });
+    expect(find('[aria-label="Change model"]').textContent).not.toContain("Persistent");
+    await ui.show(null, { ...props, sessionId: "next", persistentActive: true, busy: true, disabled: true });
+    expect(find(send).title).toBe("Stop");
+    expect(find(send).disabled).toBe(false);
+    await act(async () => find(send).click());
+    expect(ui.stop).toHaveBeenCalledTimes(1);
+    expect(ui.errors).toEqual([]);
+  } finally {
+    await ui.close();
   }
 });

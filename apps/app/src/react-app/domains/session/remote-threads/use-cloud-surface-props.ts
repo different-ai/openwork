@@ -1,3 +1,4 @@
+import { cloudTurnEffort } from "@/app/lib/model-behavior"
 import { useCallback, useMemo, useRef, useState } from "react"
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query"
 import type { SessionStatus } from "@opencode-ai/sdk/v2/client"
@@ -201,7 +202,9 @@ export function useCloudSurfaceProps({ entry, scope, navigation, workspaceId, se
       const model: CloudChatTurn["model"] = selected && settings.modelOptions.some(option => option.providerID === selected.providerID && option.modelID === selected.modelID)
         ? { providerId: "openwork", modelId: selected.modelID }
         : cloud.turn.model
-      const turn = await prepareCloudSurfaceTurn(prepared, cloud.resolvePrompt, { agent: cloudTurnAgent(agent ?? cloud.turn.agent), model })
+      const turn = await prepareCloudSurfaceTurn(prepared, cloud.resolvePrompt, {
+        agent: cloudTurnAgent(agent ?? cloud.turn.agent), model: draft.persistent ? cloudTurnEffort(model, draft.persistent, settings.modelOptions) : model,
+      })
       assertSendCurrent()
       if (latestSelection.current.expectedBindingRevision !== expectedRevision) {
         throw new Error("The computer selection changed. Check it before sending again.")

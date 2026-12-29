@@ -325,3 +325,51 @@ test("Enter on a restored focused row selects only that row once even when anoth
   expect(onChange.mock.calls).toEqual([[{ providerID: local.providerID, modelID: local.modelID }]]);
   expect(onOpenChange.mock.calls).toEqual([[false]]);
 });
+
+test("native Effort requires both an active member grant and an exact route, and discloses the cost before selection", async () => {
+  const { InstalledBehavior } = await import("../src/react-app/kernel/modules/installed-behavior");
+  const metadata = { pin: "research:1:" + "b".repeat(64), variant: "ow_persist_" + "1".repeat(24) };
+  let granted = true;
+  const grant = { ...metadata, current: () => granted };
+  const change = mock(() => {});
+  const standard = mock(() => {});
+  const picker = (model: ModelOption, enabled = true, selected = false) =>
+    <InstalledBehavior.Provider value={enabled ? grant : undefined}>
+      <ModelPickerPanel autoVisible={false} options={[model]} current={model}
+        behaviorValue={null} onBehaviorChange={standard} onSelect={() => {}} catalogState={{ state: "ready" }}
+        persistent={selected ? { ...grant, providerID: model.providerID, modelID: model.modelID } : undefined}
+        onPersistentChange={change} />
+    </InstalledBehavior.Provider>;
+  const route = { ...gateway, persistent: metadata };
+  const { draw } = await mount(picker(route, false));
+  const open = () => act(async () => find('[data-testid="model-effort"]').click());
+  await open();
+  const button = () => Array.from(document.querySelectorAll("button")).find(el => el.textContent.startsWith("Persistent"));
+  expect(button()).toBeUndefined();
+  await draw(picker(gateway));
+  expect(button()).toBeUndefined();
+  await draw(picker({ ...gateway, persistent: { ...metadata, variant: "ow_persist_" + "2".repeat(24) } }));
+  expect(button()).toBeUndefined();
+  await draw(picker(route));
+  expect(button()?.textContent).toContain("24 hours");
+  expect(button()?.textContent).toContain("cost");
+  expect(button()?.getAttribute("aria-pressed")).toBe("false");
+  granted = false;
+  await act(async () => button()?.click());
+  expect(change).not.toHaveBeenCalled();
+  granted = true;
+  await act(async () => button()?.click());
+  expect(change).toHaveBeenCalledWith({ ...grant, providerID: gateway.providerID, modelID: gateway.modelID });
+  expect(standard).not.toHaveBeenCalled();
+  await draw(picker(route, true, true));
+  expect(find('[data-testid="model-effort"]').textContent).toContain("Persistent");
+  expect(document.querySelector('[aria-label="Fast mode"]')).toBeNull();
+  await open();
+  expect(button()?.getAttribute("aria-pressed")).toBe("true");
+  await draw(picker(route, false, true));
+  expect(button()).toBeUndefined();
+  expect(find('[role="status"]').textContent).toContain("Choose another effort");
+  await act(async () => Array.from(document.querySelectorAll("button")).find(el => el.textContent === "High")?.click());
+  expect(standard).toHaveBeenCalledWith("high");
+  expect(change).toHaveBeenCalledTimes(2);
+});

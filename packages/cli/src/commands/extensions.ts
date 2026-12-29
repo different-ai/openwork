@@ -19,11 +19,14 @@ async function inspect(context: Context, mode: "build" | "review") {
   const output = flags.dryRun ? undefined : flags.out
   if (output) saveExtension(output, JSON.stringify(release))
   const review = output
-    ? "Inspect the entire saved release, including client.code and backend.descriptor, before approving."
+    ? release.variants ? "Inspect the model, deadline and behavior in the saved release before approving."
+      : "Inspect the entire saved release, including client.code and backend.descriptor, before approving."
     : "Use --out <new-file> to inspect the full release before approval."
-  const trust = client ? "Native client code runs with full page privileges in signed-in sessions." : "Backend only."
+  const trust = release.variants
+    ? "Persistent can spend up to 24 hours on one turn. Standard model and tool charges apply. Requires operator and account approval."
+    : client ? "Native client code runs with full page privileges in signed-in sessions." : "Backend only."
   const report = {
-    id, name, version, permissions, requiredPermissions, digest, output, review, trust,
+    id, name, version, permissions, requiredPermissions, digest, output, review, trust, variants: release.variants,
     client: client && { abi: client.abi, sha256: client.sha256, bytes: Buffer.byteLength(client.code) },
     backend: backend && { binding: release.backend?.binding, digest: backend.digest, actions: backend.actions, tools: backend.tools },
   }
@@ -31,6 +34,7 @@ async function inspect(context: Context, mode: "build" | "review") {
     name + " (" + id + " " + version + ")", trust,
     "Member permissions required  " + (requiredPermissions.join(", ") || "none"),
     "Backend permissions  " + (permissions.join(", ") || "none"),
+    ...(release.variants ?? []).map(v => "Model behavior  " + v.behavior + " · " + v.model + " · " + v.deadline),
     ...(client ? ["Client SHA-256  " + client.sha256] : []),
     ...(backend ? ["Binding  " + release.backend?.binding, "Descriptor digest  " + backend.digest,
       "Actions  " + backend.actions.join(", "), "Declared tools  " + (backend.tools.join(", ") || "none")] : []),

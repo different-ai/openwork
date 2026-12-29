@@ -15,7 +15,7 @@ type Runtime = {
   declarations(release: ExtensionManifest): string
 }
 type Compiler = {
-  compileClient(read: ReturnType<typeof moduleReader>, manifest: ExtensionManifest, client: string): Promise<string>
+  compileClient(read: ReturnType<typeof moduleReader>, manifest: ExtensionManifest, client: string): Promise<string | { variants: unknown }>
 }
 
 const packaged = import.meta.resolve("#extension-schema") === new URL("./extension-schema.ts", import.meta.url).href
@@ -36,8 +36,8 @@ function parse(text: string) {
 
 async function build(read: ReturnType<typeof moduleReader>, text: string, typesOnly: boolean) {
   const raw = parse(text)
-  if (!isRecord(raw) || Object.hasOwn(raw, "backend") || Object.hasOwn(raw, "format")) {
-    invalid("Use openwork.json for metadata and backend.json for an optional reviewed binding.")
+  if (!isRecord(raw) || Object.hasOwn(raw, "backend") || Object.hasOwn(raw, "format") || Object.hasOwn(raw, "variants")) {
+    invalid("Use openwork.json for metadata, the client export for variants and backend.json for an optional reviewed binding.")
   }
   const { client, ...metadata } = raw
   const backend = read("backend.json", true)
@@ -54,8 +54,16 @@ async function build(read: ReturnType<typeof moduleReader>, text: string, typesO
   const compiler: Compiler = await import(new URL("build.mjs", directory).href)
   try {
     const code = await compiler.compileClient(read, manifest, client)
+    if (typeof code !== "string") {
+      const result = extensionManifest.safeParse({ ...manifest, variants: code.variants })
+      if (!result.success || manifest.backend || manifest.permissions.length || manifest.requiredPermissions.length) {
+        invalid("Use the supported standalone Persistent variant without backend, resource or member permissions.")
+      }
+      return result.data
+    }
     return { ...manifest, client: { abi: EXTENSION_ABI, sha256: await sha256(code), code } }
   } catch (error) {
+    if (error instanceof CliError) throw error
     const reason = error instanceof Error ? error.message.slice(0, 480).replace(/[\p{Cc}\p{Cf}]/gu, " ") : "Check the client entry."
     invalid("Client compilation failed. " + reason)
   }
