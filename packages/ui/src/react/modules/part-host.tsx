@@ -40,7 +40,7 @@ export function usePartRef() {
 const empty: PartPlan = new Map()
 let nextHost = 0
 
-export function createPartHost(initial: PartPlan = empty, current: () => boolean = () => true, holdEditing?: () => () => void, access?: ServiceAccess) {
+export function createPartHost(initial: PartPlan = empty, current: () => boolean = () => true, holdEditing?: () => () => void, access?: ServiceAccess, active?: (source: string) => boolean) {
   let nextMarker = 0
   const subscriptions = new Map<string, Set<() => void>>()
   const observations = new Map<string, Set<Subscription>>()
@@ -62,6 +62,12 @@ export function createPartHost(initial: PartPlan = empty, current: () => boolean
   const leases = new Set<object>()
   let latest = initial
   let frozen = false
+  function authorized(part?: ResolvedPart) {
+    if (!active || !part) return true
+    const owners = [...Object.values(part.node.owners), ...part.before.map(item => item.owner),
+      ...part.after.map(item => item.owner), ...part.wrap.map(item => item.owner)]
+    return owners.every(owner => owner === "openwork" || active(owner.split("/")[0]))
+  }
   function commit(plan: PartPlan, hold = false) {
     latest = plan
     frozen = hold
@@ -71,7 +77,7 @@ export function createPartHost(initial: PartPlan = empty, current: () => boolean
       const previous = parts.get(path)
       const next = plan.get(path)
       if (equal(previous, next)) continue
-      if ((hold || leases.size) && layouts.has(path) && (previous?.render || next?.render || previous?.wrap.length || next?.wrap.length)) {
+      if ((hold || leases.size) && layouts.has(path) && authorized(previous) && (previous?.render || next?.render || previous?.wrap.length || next?.wrap.length)) {
         deferred.add(path)
         continue
       }

@@ -9,7 +9,6 @@ import {
 import { z } from "zod";
 import type { PersistentModel } from "@openwork/types/den/remote-sessions";
 import type { DenClient } from "@/app/lib/den";
-import type { ReviewedApps } from "./reviewed";
 
 const path = "/v1/org/extensions";
 const peers = Object.freeze({ react: React, "react/jsx-runtime": JSX, "react-dom": ReactDOM, "@openwork/ui/modules": modules });
@@ -26,14 +25,12 @@ type Check = () => boolean;
 export type Installations = {
   digest: string;
   pins: ExtensionPin[];
-  persistent?: PersistentModel;
-  behaviors?: PersistentModel[];
-  pendingBehavior?: true;
+  models: ExtensionPin[];
+  staged: boolean;
 };
-type Behavior = { target: ExtensionPin; choices?: PersistentModel[] };
 const unavailable = () => new Error("This extension is unavailable. Reload OpenWork or contact your administrator.");
 const location = (pin: ExtensionPin) => `${path}/${pin.id}/${pin.revision}/${pin.digest}`;
-const matching = (a: ExtensionPin, b: ExtensionPin) => a.id === b.id && a.version === b.version
+export const matching = (a: ExtensionPin, b: ExtensionPin) => a.id === b.id && a.version === b.version
   && a.digest === b.digest && a.revision === b.revision && a.name === b.name && a.client === b.client
   && a.actions.length === b.actions.length && a.actions.every((value, i) => value === b.actions[i]);
 
@@ -60,33 +57,32 @@ async function activateBundle(code: string, call: Call, current: Check, signal: 
 
 export function extensionSession(client: Client, organizationId: string, userId: string) {
   const pins = new Map<string, ExtensionPin[]>();
-  const behaviors = new Map<string, Behavior[]>();
+  const revisions = new Map<string, Map<string, number>>();
   return (memberId: string) => {
+    let generation = 0;
     const sameMember = (value: Member) => value.organizationId === organizationId && value.userId === userId && value.memberId === memberId;
     const active = (pin: ExtensionPin) => pins.get(memberId)?.some(item => matching(item, pin)) === true;
 
-    async function behavior(entry: Behavior, signal: AbortSignal): Promise<Behavior | null> {
-      if (entry.choices) return entry;
-      const { target } = entry;
+    async function behavior(target: ExtensionPin, signal: AbortSignal): Promise<PersistentModel[] | undefined> {
       const release = await read(target, signal);
-      if (!release) return entry;
+      if (!release) return;
       const pin = [target.id, target.revision, target.digest].join(":");
       const identity = [organizationId, memberId, pin];
       if (release.variants?.[0]?.behavior === "openai.responses.persistent") {
         const hash = await sha256(identity.join(":"));
         const label = release.behaviors?.[0]?.label;
-        return { target, choices: [{ pin, variant: "ow_persist_" + hash.slice(0, 24), ...(label ? { label } : {}) }] };
+        return [{ pin, variant: "ow_persist_" + hash.slice(0, 24), ...(label ? { label } : {}) }];
       }
-      if (!release.behaviors?.length) return null;
-      const choices = await Promise.all(release.behaviors.map(async ({ id, label, description }) => {
+      if (!release.behaviors?.length) return [];
+      return Promise.all(release.behaviors.map(async ({ id, label, description }) => {
         const hash = await sha256([...identity, id].join(":"));
         return { pin, variant: "ow_behavior_" + hash.slice(0, 24), behaviorId: id, label, description };
       }));
-      return { target, choices };
     }
 
     async function discover(current: Check, signal: AbortSignal): Promise<Installations> {
       check(current, signal);
+      const attempt = ++generation;
       const response = await client.requestOrganization(organizationId, path, { signal });
       if (!response.ok) throw unavailable();
       const catalog = extensionCatalog.parse(await response.json());
@@ -95,25 +91,15 @@ export function extensionSession(client: Client, organizationId: string, userId:
       const approved = catalog.installations.filter(pin => pin.client && pin.actions.every(action => action.startsWith("rpc-" + pin.id + ".")));
       const selected = (pins.get(memberId) ?? approved).filter(pin => approved.some(item => matching(item, pin)))
         .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-      const candidates = catalog.installations.filter(pin => !pin.client && pin.actions.length === 0);
-      const pinned = behaviors.get(memberId) ?? candidates.map(target => ({ target }));
-      const retained = pinned.filter(({ target }) => candidates.some(pin => matching(target, pin)));
-      const [digest, snapshots] = await Promise.all([
-        sha256(JSON.stringify(selected)),
-        Promise.all(retained.map(entry => behavior(entry, signal).catch(() => null))),
-      ]);
+      const digest = await sha256(JSON.stringify(selected));
       check(current, signal);
+      if (attempt !== generation) throw unavailable();
       pins.set(memberId, selected);
-      const entries = snapshots.filter(entry => entry !== null);
-      behaviors.set(memberId, entries);
-      const result: Installations = { digest, pins: selected };
-      const choices = entries.flatMap(entry => entry.choices ?? []);
-      const persistent = choices.filter(item => !item.behaviorId);
-      if (persistent.length === 1) result.persistent = persistent[0];
-      const generic = choices.filter(item => item.behaviorId);
-      if (generic.length) result.behaviors = generic;
-      if (entries.some(entry => !entry.choices)) result.pendingBehavior = true;
-      return result;
+      const latest = revisions.get(memberId) ?? new Map<string, number>();
+      revisions.set(memberId, latest);
+      for (const pin of catalog.installations) latest.set(pin.id, Math.max(latest.get(pin.id) ?? 0, pin.revision));
+      const models = catalog.installations.filter(pin => !pin.client && !pin.actions.length && pin.revision === latest.get(pin.id));
+      return { digest, pins: selected, models, staged: approved.length !== selected.length };
     }
 
     async function read(pin: ExtensionPin, signal: AbortSignal) {
@@ -129,51 +115,26 @@ export function extensionSession(client: Client, organizationId: string, userId:
       return release;
     }
 
-    async function load(pin: ExtensionPin, call: Call, current: Check, signal: AbortSignal) {
-      check(current, signal);
-      const release = await read(pin, signal);
-      if (!release?.client) throw unavailable();
-      return activateBundle(release.client.code, call, current, signal);
-    }
-
-    function bind({ digest, pins: selected }: Installations, granted: Check, withdraw: () => void) {
-      const current = () => granted() && selected.every(active);
-      const app: modules.ClientApp = {
-        id: "organization", name: "OpenWork", version: "1.0.0",
-        sources: selected.map(pin => ({
-          id: pin.id, name: pin.name, version: pin.version, digest: pin.digest, permissions: [...pin.actions],
-          entry: "client.mjs", files: ["client.mjs"], features: {},
-        })),
-      };
-      const release: modules.Release = { organizationId, digest, apps: [app] };
-      const services = Object.fromEntries(selected.map(pin => [pin.id, [...pin.actions]]));
-      const activate: ReviewedApps = async (id, invoke, signal = new AbortController().signal) => {
-        if (!selected.length || id !== app.id || !invoke) throw unavailable();
-        const sources = await Promise.all(app.sources.map(async (source, index) => {
-          const pin = selected[index];
-          const lifetime = new AbortController();
-          try {
-            const ui = await load(pin, (action, input, options) => {
-              const request = options?.signal ? AbortSignal.any([options.signal, lifetime.signal]) : lifetime.signal;
-              return invoke(pin.id, action, input, request, options?.request);
-            }, current, signal);
-            return { ...source, ...ui };
-          } catch {
-            lifetime.abort();
-            check(current, signal);
-            return { ...source, permissions: [], failed: true };
-          }
-        }));
+    function bind(pin: ExtensionPin, granted: Check, withdraw: () => void) {
+      const lifetime = new AbortController();
+      const current = () => !lifetime.signal.aborted && granted() && active(pin);
+      let started = false;
+      async function activate() {
+        const { signal } = lifetime;
         check(current, signal);
-        if (sources.every(source => source.failed)) throw unavailable();
-        return { organizationId, apps: [{ ...app, sources }] };
-      };
-      activate.rpc = true;
-
-      async function call(source: string, action: string, input: unknown, signal: AbortSignal, request: string) {
+        const release = await read(pin, signal).catch(() => { throw unavailable(); });
         check(current, signal);
-        const pin = selected.find(pin => pin.id === source);
-        if (!pin?.actions.includes(action)) throw unavailable();
+        if (!release) return;
+        if (!release.client || started) throw unavailable();
+        started = true;
+        return activateBundle(release.client.code, call, current, signal);
+      }
+
+      async function call(action: string, input: unknown = {}, options?: { signal?: AbortSignal; request?: string }) {
+        const signal = options?.signal ? AbortSignal.any([lifetime.signal, options.signal]) : lifetime.signal;
+        check(current, signal);
+        if (!pin.actions.includes(action)) throw unavailable();
+        const request = options?.request ?? crypto.randomUUID();
         const body = JSON.stringify(extensionInvocation.parse({ action, input, request }));
         const response = await client.requestOrganization(organizationId, location(pin) + "/call", {
           method: "POST", headers: { "Content-Type": "application/json" }, body, signal,
@@ -187,7 +148,9 @@ export function extensionSession(client: Client, organizationId: string, userId:
           throw new Error("This request may have already made a change. Check the result before trying again.");
         }
         if (response && [401, 403, 404, 409, 410].includes(response.status)) {
-          pins.set(memberId, selected.filter(item => item !== pin));
+          generation++;
+          pins.set(memberId, (pins.get(memberId) ?? []).filter(item => !matching(item, pin)));
+          lifetime.abort();
           withdraw();
           throw unavailable();
         }
@@ -195,10 +158,10 @@ export function extensionSession(client: Client, organizationId: string, userId:
         throw new Error("The service couldn’t confirm the result. Keep this page open and check for changes before trying again.");
       }
 
-      return { release, services, activate, current, call };
+      return { activate, current, call, started: () => started, dispose: () => lifetime.abort() };
     }
 
-    return { discover, bind };
+    return { organizationId, discover, bind, behavior };
   };
 }
 
