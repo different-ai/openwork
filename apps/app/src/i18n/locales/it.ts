@@ -896,6 +896,7 @@ export default {
   "automation_card.earlier_other": "{count} esecuzioni precedenti nello stesso giorno",
   "automation_card.scheduled_link": "Messaggio pianificato",
   "automation_card.review_link": "Controlla la pianificazione",
+  "automation_card.review_and_turn_on": "Controlla e attiva",
   "automation_card.once": "una volta sola",
   "automation_card.not_on_yet": "Non ancora attiva",
   "automation_card.cannot_turn_on": "Non ancora attivabile",
