@@ -1,6 +1,6 @@
 "use client"
 
-import { PublicPart } from "@openwork/ui/modules"
+import { defaultToolResults, PublicPart } from "@openwork/ui/modules"
 import { Fragment, useState } from "react"
 
 import { RAIL_LINE, RAIL_ROW, RailMeta, TextSentenceLine, TrailingChevron } from "@/components/chat/activity-rail"
@@ -172,7 +172,7 @@ function successfulRead(part: AnyToolPart) {
 
 export function TextToolAggregateGroup(props: GroupProps) {
   return (
-    <PublicPart path="tools.group" value={{ results: "all" }}>
+    <PublicPart path="tools.group" value={{ results: defaultToolResults }}>
       {({ results }) => <ActivityRows {...props} hideReads={results === "hideSuccessfulReads"} />}
     </PublicPart>
   )

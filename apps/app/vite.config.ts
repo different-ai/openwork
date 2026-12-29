@@ -9,6 +9,7 @@ import { readRelease } from "../../packages/module-host/source/release.mjs";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { devOpenworkProxy } from "./dev-openwork-proxy";
+import { devUiData } from "./dev-ui-data";
 import { devDenProxy } from "./dev-den-proxy";
 import { MCP_APP_SANDBOX_PROXY_VERSION } from "../server/src/mcp-app-sandbox";
 
@@ -82,6 +83,8 @@ const isElectronPackagedBuild = process.env.OPENWORK_ELECTRON_BUILD === "1";
 export default defineConfig(({ command, isPreview }) => {
   const release = process.env.OPENWORK_UI_RELEASE
     ? readRelease(resolve(process.env.OPENWORK_UI_RELEASE), process.env.OPENWORK_UI_DIGEST) : null;
+  const uiData = command === "serve" && !isPreview && process.env.VITE_OPENWORK_MODULES_DEV === "1"
+    && !process.env.VITE_OPENWORK_MODULES_ACCOUNT && process.env.OPENWORK_UI_DATA;
   const denProxy = devDenProxy(command === "serve" && !isPreview ? process.env : {});
   const openworkProxy = devOpenworkProxy(command === "serve" && !isPreview ? process.env : {});
   const headlessBrowserHostSuffix = Object.keys(openworkProxy).length > 0
@@ -94,6 +97,7 @@ export default defineConfig(({ command, isPreview }) => {
     base: isElectronPackagedBuild ? "./" : "/",
     ...(process.env.OPENWORK_VITE_CACHE_DIR ? { cacheDir: process.env.OPENWORK_VITE_CACHE_DIR } : {}),
     define: {
+      "import.meta.env.OPENWORK_UI_DATA_ENABLED": JSON.stringify(uiData ? "1" : ""),
       "import.meta.env.OPENWORK_UI_ORGANIZATION": JSON.stringify(release?.review.organizationId ?? ""),
       "import.meta.env.OPENWORK_UI_DIGEST": JSON.stringify(release?.digest ?? ""),
       "import.meta.env.VITE_OPENWORK_APP_VERSION": JSON.stringify(buildAppVersion),
@@ -102,6 +106,7 @@ export default defineConfig(({ command, isPreview }) => {
     },
     optimizeDeps: { include: ["react/compiler-runtime", "@openwork/codemode/local"], esbuildOptions: { target: "esnext" } },
     plugins: [
+      uiData && devUiData(resolve(uiData)),
       {
         name: "reviewed-openwork-ui",
         enforce: "pre",

@@ -2,13 +2,14 @@ import { useCallback, useMemo, useRef, useState, useSyncExternalStore, type Reac
 import { useQuery } from "@tanstack/react-query";
 import { Navigate, useLocation, useNavigate } from "react-router";
 import { z } from "zod";
-import { attachParts, compose, createPartHost, diff, propose, PublicParts, type ClientApp, type ComponentServices, type Composition, type Release } from "@openwork/ui/modules";
+import { attachParts, compose, createPartHost, diff, propose, PublicParts, withUiData, type ClientApp, type ComponentServices, type Composition, type Release } from "@openwork/ui/modules";
 import { t } from "@/i18n";
 import { readDenSettings } from "@/app/lib/den";
 import { getVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context";
 import { glyph, SourceButton, SourceContext, SourceProblem, type SourceUI } from "@/react-app/kernel/modules/composition";
 import { loadReviewedClient } from "@/react-app/kernel/modules/activation";
 import { InstalledBehavior, InstalledBehaviors } from "@/react-app/kernel/modules/installed-behavior";
+import { useLocalUiData } from "@/react-app/kernel/modules/local-ui-data";
 import { useInstalledExtensions } from "@/react-app/kernel/modules/use-installed-extensions";
 import { compositionStore, recordingStore } from "@/react-app/kernel/modules/composition-store";
 import { CompositionReview, type Draft } from "@/react-app/kernel/modules/composition-review";
@@ -52,6 +53,8 @@ function staticAllowed(scope: string | null) {
   const [, , organization, principal] = JSON.parse(scope);
   return identity?.organizationId === org && org === organization && identity.principalId === principal;
 }
+const nativeApp: ClientApp = { id: "openwork", name: "OpenWork", version: import.meta.env.VITE_OPENWORK_APP_VERSION || "dev", sources: [] };
+const localDisplay: Release = { organizationId: "local-data", digest: "ui-data/1", apps: [nativeApp] };
 const identityOf = ({ id, version, name }: ClientApp) => ({ id, version, name });
 
 export function CompositionProvider({ scope: registryScope, workspace: selectedWorkspace, reviewing, children }: {
@@ -67,6 +70,8 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
   const organizationSession = !selectedWorkspace && !!registry.extensions && !staticDigest && scope !== "local" && location.pathname === "/session";
   const eligible = (!!selectedWorkspace || organizationSession) && !!scope && granted() && !nativeOnly;
   const session = useMemo(() => eligible ? crypto.randomUUID() : null, [eligible, granted, scope, selectedWorkspace]);
+  const { enabled: localData, data } = useLocalUiData(scope === "local" && registry.enabled && !getVerifiedDenIdentity() && !readDenSettings().authToken
+    ? session : null, granted);
   const { ui: extensions, persistent, behaviors, staged, failed } = useInstalledExtensions(installedGrant?.connection, session, granted);
   const workspace = selectedWorkspace || (organizationSession && extensions ? "" : null);
   const backToChat = workspace ? workspaceSessionRoute(workspace) : "/session";
@@ -93,7 +98,9 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
   });
   const installed = catalog.isSuccess ? catalog.data.provider : null;
   const refreshCatalog = catalog.refetch;
-  const definitions = lifetime?.preferences ?? release;
+  const standalone = localData && !staticDigest && !registry.extensions;
+  const catalogApps = standalone ? localDisplay : release;
+  const definitions = lifetime?.preferences ?? catalogApps;
   const store = useMemo(() => definitions && scope && workspace !== null
     ? compositionStore(definitions, scope, workspace) : null, [definitions, scope, workspace]);
   const raw = useSyncExternalStore(store?.subscribe ?? noop, store?.read ?? empty, empty);
@@ -106,7 +113,7 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
   const activePage = workspace === "" ? organizationModuleRoute(location)
     : location.pathname.includes("/modules/") ? location.pathname : undefined;
   const offered = extensions?.services ?? (catalog.isSuccess ? catalog.data.services : undefined);
-  const revision = useMemo(() => crypto.randomUUID(), [visit, recording, raw, location.key, offered, installed, registryKey]);
+  const revision = useMemo(() => crypto.randomUUID(), [visit, recording, raw, location.key, offered, installed, registryKey, data]);
   const lastInspection = useRef({ key: "", id: "" });
   function publicRevision(policies: ComposerPolicy[]) {
     const key = JSON.stringify([revision, policies]);
@@ -124,7 +131,7 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
   const active = useRef(visit);
   active.current = visit;
   const current = useCallback(() => !!store && active.current === visit && !voice.signal().aborted
-    && store.decode(store.read()).app === app && granted() && allowed(), [allowed, store, visit, app, voice, granted]);
+    && store.decode(store.read()).app === app && granted() && (standalone || allowed()), [allowed, store, visit, app, voice, granted, standalone]);
   const refreshScopedServices = useCallback(async (signal: AbortSignal) => {
     signal.throwIfAborted();
     if (!current() || !release) throw new Error("App changed.");
@@ -163,9 +170,10 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
   const available = useMemo(() => extensions && loadedApp
     ? Object.fromEntries(loadedApp.sources.filter(source => !source.failed).map(source => [source.id, [...source.permissions]]))
     : offered, [extensions, loadedApp, offered]);
-  const resolved = useMemo(() => saved && workspace !== null ? compose(saved.app, {
-    workspaceId: workspace, app: identityOf(saved.app), recording, services: available, activePage, newSessionLabel: t("session.new_task"),
-  }, saved.edits) : null, [saved, recording, workspace, available, activePage]);
+  const displayApp = useMemo(() => withUiData(loadedApp ?? nativeApp, data), [loadedApp, data]);
+  const resolved = useMemo(() => (saved || data) && workspace !== null ? compose(displayApp, {
+    workspaceId: workspace, app: identityOf(displayApp), recording, services: available, activePage, newSessionLabel: t("session.new_task"),
+  }, saved?.edits) : null, [saved, displayApp, data, recording, workspace, available, activePage]);
   const [pending, setPending] = useState<Draft | null>(null);
   const draft = pending?.revision === revision ? pending : null;
   const locked = recording || reviewing;
@@ -211,12 +219,12 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
     };
   }, [loadedApp, services, refreshScopedServices, voice]);
   const access = lifetime?.access ?? reviewedAccess;
-  const provider = saved?.provider;
-  const ui: SourceUI | null = release && saved && resolved && services && workspace !== null ? {
-    instance: visit, resolved, apps: release.apps.map(identityOf), app: saved.app, revision, locked: locked || applying, current, report: voice.report,
-    review: catalog.isLoading ? undefined : () => { if (current() && !locked && !writing.current) setPending({ revision, edits: saved.edits, provider: saved.provider, policies: composerPolicies() }); },
+  const provider = standalone ? null : saved?.provider ?? null;
+  const ui: SourceUI | null = catalogApps && saved && resolved && (standalone || services) && workspace !== null ? {
+    instance: visit, resolved, apps: catalogApps.apps.map(identityOf), app: displayApp, revision, locked: locked || applying, current, report: voice.report,
+    review: catalog.isLoading ? undefined : () => { if (current() && !locked && !writing.current) setPending({ revision, edits: saved.edits, provider, policies: composerPolicies() }); },
     select: id => {
-      const app = release.apps.find(candidate => candidate.id === id);
+      const app = catalogApps.apps.find(candidate => candidate.id === id);
       if (app && app.id !== saved.app.id && !draft && !writing.current) save({ app });
     },
     props(source, id) {
@@ -231,7 +239,7 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
         },
       };
     },
-    speech: provider ? {
+    speech: provider && services ? {
       key: visit + "/" + provider, name: installed?.source === provider ? installed.name : "Selected transcription service",
       transcribe: (signal, audio) => services.transcribe(provider, signal, audio),
     } : undefined,
@@ -255,7 +263,7 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
   const inspect = useRef<(path?: string) => object>(() => ({}));
   inspect.current = path => {
     if (workspace === null || !canInspect || !granted() || voice.signal().aborted || (store && !current())) throw new Error("Inspect the active app again.");
-    const app = saved?.app ?? { id: "openwork", name: "OpenWork", version: import.meta.env.VITE_OPENWORK_APP_VERSION || "dev", sources: [] };
+    const app = displayApp;
     const view = resolved ?? compose(app, {
       workspaceId: workspace, app: identityOf(app), recording, newSessionLabel: t("session.new_task"),
     });
@@ -269,6 +277,7 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
     }, path);
     return {
       ...view.report, ...branch, tree: inspectPresentation(branch.tree, environment?.host, policies.length === 1 ? policies[0] : undefined),
+      ...(data && { uiData: data }),
       revision: publicRevision(policies), composers: policies, release: release?.digest ?? null,
       apps: ui?.apps ?? [identityOf(app)], decisions: saved?.edits ?? null, provider: provider ?? null,
       registry: registry.modules.map(item => ({
@@ -304,8 +313,8 @@ export function CompositionProvider({ scope: registryScope, workspace: selectedW
       const policies = composerPolicies();
       if (writing.current || draft || input.revision !== publicRevision(policies)) throw new Error("The app changed. Inspect it again.");
       const edits = propose(resolved.report, saved.edits, input.edit);
-      const next = compose(saved.app, resolved.report.state, edits);
-      setPending({ revision, edits, provider: saved.provider, policies });
+      const next = compose(displayApp, resolved.report.state, edits);
+      setPending({ revision, edits, provider, policies });
       const { tree, choices, registryChoices } = project(next, policies).report;
       const changes = diff(project(resolved, policies).report.tree, tree);
       return { status: "awaiting_review", changes, choices, registryChoices };

@@ -19,6 +19,33 @@ The rest of this guide covers the existing declarative path. It uses its own sch
 
 See [Extending the composer and launching independent apps](EXTENDING.md) for editable controls, speech bindings, scoped rewrites, layered previews and the [Workbench](../../../examples/modules/workbench/README.md). The independent [Artifact shelf](../../../examples/modules/artifact-shelf/README.md) adds a note store, a create-only agent operation and a guest reader.
 
+## Try Quiet from a local JSON file
+
+Quiet can hide successful text reads from grouped chat activity. The native tool group still shows errors, approvals, unfinished reads and images. This path is for a signed-out local development workspace. It needs neither Den nor a client bundle. It does not change organization installs or permissions.
+
+From a source checkout with the [development dependencies](../../../packages/docs/extensions/overview.mdx) installed, use a fresh browser profile and a new local server. Keep the file outside the app's source and public directories so the dev server will not reload the page when you save.
+
+```sh
+file="$(mktemp -d)/quiet.json"
+cp examples/modules/composition/quiet.json "$file"
+echo "$file"
+OPENWORK_UI_DATA="$file" VITE_OPENWORK_MODULES_DEV=1 \
+  OPENWORK_DEV_HEADLESS_WEB_DEN_PROXY=0 VITE_DEN_API_BASE_URL=/api/den \
+  pnpm world up dev-app-web --detach
+```
+
+Open the printed web URL. In a chat with a completed file read, expand the work and start a draft. Leave the editor focused. In a second terminal, edit the printed file. The active window checks it about once a second.
+
+1. The [example](../../../examples/modules/composition/quiet.json) starts at revision 1 with `hideSuccessfulReads`.
+2. Change `tools.group.results` to `all` and set `revision` to 2. Save both together. The read returns.
+3. Restore `hideSuccessfulReads` at revision 3. To withdraw the contribution entirely, replace the file with `{"format":1,"revision":4,"release":null}`.
+
+Use a higher positive integer for every change, including a rollback. A missing file, invalid data, a repeated revision or a late update leaves the last accepted setting in place. A new server starts from the file on disk. Format 1 accepts only the Quiet ID, a three-part numeric version and the one setting shown in the example. Extra keys, code, permissions and unknown values are rejected.
+
+In **Customize app**, choose **Restore OpenWork** under **Control ownership** and apply the change to pin all reads in this workspace. Choose **Automatic** to follow a sole active offer again. If the separate [TypeScript example](../../../examples/modules/composition/quiet/tools.ts) also offers the setting, Automatic keeps the native value until you select an owner. Only the TypeScript example supplies the retry action.
+
+With the local server URL and token [configured for the CLI](#preview-from-an-agent), run `node packages/cli/bin/openwork.mjs inspect ui --path tools.group --json`. Look for `props.results` and `owners.results` on `tools.group`. The owner is `data:quiet/reads` for the JSON file or `openwork` for the native default. The `uiData` field reports the accepted revision and request even when a saved choice wins. Use `?openwork-ui=native` for a recovery window. Stop the local server with `pnpm world down dev-app-web`.
+
 ## Start with a declarative `openwork.json`
 
 This client-only module adds an **Outline** button to the composer. It inserts editable text. It does not send a message or need a module backend.
