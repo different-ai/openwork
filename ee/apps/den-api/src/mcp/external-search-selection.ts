@@ -19,8 +19,6 @@ export function scoreExternalTool(connection: SearchableConnection, tool: Search
   if (query.exactName === tool.name.toLowerCase() && (!query.connectionId || query.connectionId === connection.id)) {
     return score + exactNameBoost(query.tokens)
   }
-  // A complete phrase such as "Notebook list meetings" beats a longer name
-  // repeated in its description, but a literal tool name still wins.
   if (sameWords(toolTokens, query.tokens) || sameWords(nameTokens, query.tokens)) return exactNameBoost(query.tokens)
   return score
 }
