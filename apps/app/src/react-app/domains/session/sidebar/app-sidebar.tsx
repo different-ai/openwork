@@ -19,6 +19,7 @@ import {
   Folder,
   Clock3,
   ChevronRight,
+  FolderCog,
   FolderPlus,
   LayoutGrid,
   Layers,
@@ -574,6 +575,10 @@ function WorkspaceActionsMenu({ workspace, className }: WorkspaceActionsMenuProp
             {isWindowsPlatform() ? t("workspace_list.reveal_explorer") : t("workspace_list.reveal_finder")}
           </DropdownMenuItem>
         ) : null}
+        {ctx.onOpenProjectSettings ? <DropdownMenuItem onClick={() => ctx.onOpenProjectSettings?.(workspace.id)}>
+          <FolderCog className="size-4" />
+          {t("project_settings.title")}
+        </DropdownMenuItem> : null}
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={() => ctx.onOpenCreateGroupModal?.(workspace.id)}>
           <FolderPlus className="size-4" />
@@ -639,6 +644,7 @@ export type AppSidebarProps = {
   onOpenCreateGroupModal?: (workspaceId: string) => void;
   onOpenRenameWorkspace: (workspaceId: string) => void;
   onRevealWorkspace: (workspaceId: string) => void;
+  onOpenProjectSettings?: (workspaceId: string, groupId?: string) => void;
   onForgetWorkspace: (workspaceId: string) => void;
   onOpenCreateWorkspace: () => void;
   automationsActive?: boolean;
@@ -809,6 +815,7 @@ function AppSidebarContent(props: AppSidebarProps) {
     onOpenCreateGroupModal: props.onOpenCreateGroupModal,
     onOpenRenameWorkspace: props.onOpenRenameWorkspace,
     onRevealWorkspace: props.onRevealWorkspace,
+    onOpenProjectSettings: props.projects?.active ? props.onOpenProjectSettings : undefined,
     onForgetWorkspace: props.onForgetWorkspace,
     expandWorkspace,
     toggleWorkspaceExpanded,
@@ -2130,6 +2137,10 @@ function SessionGroupActions({ group, groups, workspaceId, count, projectName, o
               <Pencil aria-hidden="true" />
               {renameTitle}
             </DropdownMenuItem>
+            {ctx.onOpenProjectSettings && !section ? <DropdownMenuItem onClick={() => ctx.onOpenProjectSettings?.(workspaceId, group.id)}>
+              <FolderCog aria-hidden="true" />
+              {t("project_settings.title")}
+            </DropdownMenuItem> : null}
             <DropdownMenuSeparator />
             <DropdownMenuItem variant="destructive" onClick={() => {
               setDeleteDestination(UNGROUPED_GROUP_ID);

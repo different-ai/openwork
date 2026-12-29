@@ -37,3 +37,10 @@ test("on desktop, Cmd+K offers every settings page the sidebar shows, including 
 test("in a browser, Cmd+K leaves out Computer use like the sidebar does", () => {
   expect(paletteSettingsIds()).not.toContain("settings:computer");
 });
+
+test("in Projects, Cmd+K keeps app settings and leaves out a project's own page and default model", () => {
+  const items = buildCommandPaletteSettingsItems({ developerMode: false, projects: true, capabilities: { autoUpdate: false }, onOpenSettings: () => {}, onOpenExtensions: () => {} });
+  expect(items.map((item) => item.id)).toEqual(expect.arrayContaining(["settings:preferences", "settings:permissions", "settings:extensions", "settings:import"]));
+  expect(items.some((item) => item.id === "settings:project")).toBe(false);
+  expect(items.find((item) => item.id === "settings:preferences")).toMatchObject({ detail: "Reasoning, notifications and other preferences", keywords: expect.not.arrayContaining(["default model"]) });
+});
