@@ -1,5 +1,6 @@
 import { isManagedGatewayTransport } from "./inference-error-transport";
 import { GATEWAY_QUOTA_ADAPTER, PROVIDER_BUDGET_ERROR_CODE } from "@openwork/types/den/inference";
+import { providerKeyErrorCode } from "@/app/lib/provider-key-error";
 import { gatewayModelCredentialSetId } from "@/app/lib/gateway-usable-model";
 import { SYNTHETIC_SESSION_ERROR_MESSAGE_PREFIX, type GatewayModelAuthorization } from "@/app/types";
 import type { DispatchAction } from "@/components/chat/message-list-provider";
@@ -358,7 +359,7 @@ function errorTitle(kind: OpencodeSessionErrorKind, fallback: string) {
   if (kind === "provider-timeout") return "Provider did not respond in time";
   if (kind === "provider-incomplete") return "The model response was interrupted";
   if (kind === "provider-unavailable") return "The model couldn’t respond";
-  if (kind === "provider-access-denied") return "You don’t have access to this model";
+  if (kind === "provider-access-denied") return "The provider denied this request";
   if (kind === "workspace-unavailable") return "Can’t reach this workspace";
   if (kind === "provider-credentials") return "Check your model connection";
   if (kind === "rate-limited") return "This model is receiving too many requests";
@@ -398,7 +399,7 @@ function errorDescription(kind: OpencodeSessionErrorKind, gatewayAuth: GatewayAu
   }
   if (kind === "provider-incomplete") return "Some steps may have finished. Check before continuing.";
   if (kind === "provider-unavailable") return "Try again, or choose another model.";
-  if (kind === "provider-access-denied") return "Choose another model or ask your admin for access.";
+  if (kind === "provider-access-denied") return "Choose another model or check your provider’s access settings.";
   if (kind === "workspace-unavailable") return "Check the connection, then try again.";
   if (kind === "provider-credentials") return "Update your connection in model settings.";
   if (kind === "rate-limited") return "Wait a moment, then try again or choose another model.";
@@ -642,7 +643,8 @@ function sessionErrorFields(error: unknown, fallback: string) {
     message: firstStringValue(records, ["message", "detail", "reason", "error"]),
     status: firstNumberValue(records, ["statusCode", "status"]),
     provider: firstStringValue(records, ["providerID", "providerId", "provider"]),
-    code: firstStringValue(records, ["code", "errorCode"]),
+    code: firstStringValue(records, ["code", "errorCode"])
+      ?? providerKeyErrorCode(recordValue(recordValue(data, "metadata"), "providerKeyErrorCode")),
     retries: firstNumberValue(records, ["retries", "retryCount"]),
     responseBody: firstStringValue(records, ["responseBody", "body", "response"]),
     requestId: firstGatewayRequestId(records),
@@ -651,26 +653,21 @@ function sessionErrorFields(error: unknown, fallback: string) {
 
 function providerCredentialCopy(fields: ReturnType<typeof sessionErrorFields>) {
   const evidence: unknown[] = [fields.message, fields.code];
-  if (fields.responseBody && fields.responseBody.length <= 16_384) {
-    try {
-      const body: unknown = JSON.parse(fields.responseBody);
-      for (const record of [body, recordValue(body, "error")]) {
-        for (const key of ["message", "error_description", "code"]) {
-          evidence.push(recordValue(record, key));
-        }
-      }
-    } catch {
-    }
+  const wrapped = /^Provider request failed with HTTP (?:401|403):\s*\{/i.test(fields.message ?? "");
+  const body = fields.responseBody?.trimStart().startsWith("{") ? errorBody(fields.responseBody)
+    : wrapped ? errorBody(fields.message) : null;
+  for (const record of [body, recordValue(body, "error")]) {
+    for (const key of ["message", "error_description", "code"]) evidence.push(recordValue(record, key));
   }
   const signals = evidence.filter((value): value is string => typeof value === "string" && value.length <= 256)
     .map((value) => value.trim().toLowerCase().replace(/[.!]$/, ""));
   if (signals.some((value) => ["token refresh failed: 401", "oauth token refresh failed", "oauth refresh failed"].includes(value))) {
     return { signIn: true, title: "Your provider sign-in couldn’t be renewed", description: "Sign in to your provider again in model settings." };
   }
-  if (signals.some((value) => ["api key expired", "api key has expired", "api_key_expired", "expired_api_key"].includes(value))) {
+  if (signals.some((value) => ["api key expired", "api key has expired"].includes(value) || providerKeyErrorCode(value) === "api_key_expired")) {
     return { title: "Your API key has expired", description: "Replace your API key in model settings." };
   }
-  if (signals.some((value) => ["invalid api key", "invalid_api_key", "api key is invalid"].includes(value))) {
+  if (signals.some((value) => ["invalid api key", "api key is invalid"].includes(value) || providerKeyErrorCode(value) === "invalid_api_key")) {
     return { title: "Your API key wasn’t accepted", description: "Check or replace your API key in model settings." };
   }
   return null;
@@ -680,7 +677,7 @@ export function isProviderCredentialRejection(error: unknown): boolean {
   const fields = sessionErrorFields(error, "");
   const presentation = presentOpencodeSessionError(error);
   const credentialSignal = providerCredentialCopy(fields) !== null;
-  if (presentation.kind !== "provider-credentials" && presentation.kind !== "generic" && !(presentation.kind === "provider-access-denied" && credentialSignal)) return false;
+  if (presentation.kind !== "provider-credentials" && presentation.kind !== "generic") return false;
   if (presentation.autoAccessWall || presentation.gatewayUsage || presentation.openworkModelsLimit) return false;
   if (/\bOpenWork (?:Gateway|Models) (?:API )?key\b/i.test([fields.message, fields.responseBody].filter(Boolean).join(" "))) return false;
   if (fields.status === 429 || (fields.status !== null && fields.status >= 500)) return false;
@@ -726,8 +723,8 @@ export function presentOpencodeSessionError(
   const providerBudget = fields.status === 429 && hasProviderBudgetMarker(error, fields.responseBody, failedModel?.providerID);
   const gatewayUsageLimit = openworkModelsLimit ? null : gatewayUsage ? { providerLimit: Boolean(gatewayUsage.details.provider) } : detectGatewayUsageLimitFromText(fields);
   const classified = gatewayProviderAuth?.kind ?? (gatewayAuth ? "gateway-auth-required" : gatewaySelection ? "gateway-selection-required" : openworkModelsLimit ? "generic" : providerBudget ? "provider-budget-exceeded" : gatewayUsageLimit ? "gateway-usage-limit" : sessionErrorKind(fields.name, fields.message, fields.code, fields.responseBody, fields.status));
-  const credentialCopy = classified === "provider-credentials"
-    || (classified === "generic" && !openworkModelsLimit && (fields.status === null || fields.status === 401))
+  const credentialCopy = classified === "provider-credentials" || classified === "provider-access-denied"
+    || (classified === "generic" && !openworkModelsLimit && (fields.status === null || fields.status === 401 || fields.status === 403))
     ? providerCredentialCopy(fields) : null;
   const kind = credentialCopy ? "provider-credentials" : classified;
   const tooLarge = kind === "generic" && fields.status === 413;
