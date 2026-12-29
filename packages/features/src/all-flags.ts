@@ -32,6 +32,7 @@ export { default as gatewayModelProfiles } from "@openwork/features/flags/gatewa
 export { default as gmailThreadRead } from "@openwork/features/flags/gmail-thread-read"
 export { default as idleBrowserThrottling } from "@openwork/features/flags/idle-browser-throttling"
 export { default as inlineQuestionFlow } from "@openwork/features/flags/inline-question-flow"
+export { default as localAutomations } from "@openwork/features/flags/local-automations"
 export { default as managedDeployments } from "@openwork/features/flags/managed-deployments"
 export { default as managedOpencodeConfig } from "@openwork/features/flags/managed-opencode-config"
 export { default as mediaUnderstanding } from "@openwork/features/flags/media-understanding"

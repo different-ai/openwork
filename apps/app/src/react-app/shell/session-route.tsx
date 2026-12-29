@@ -1062,6 +1062,7 @@ export function SessionRoute() {
 
   const attentionLocale = currentLocale();
   const onboardingImprovement = useDesktopFeature("onboardingImprovement");
+  const automationsWithoutAccount = useDesktopFeature("localAutomations");
   const starterIdentity = denAuth.isSignedIn && denAuth.verifiedIdentity?.organizationId === agentsDen.organizationId
     ? denAuth.verifiedIdentity : null;
   const starterQueryKey = ["den", "connected-app-starters", denSettings.baseUrl,
@@ -4669,6 +4670,7 @@ export function SessionRoute() {
           workspaceId={selectedWorkspaceId}
           serverClient={selectedWorkspace?.workspaceType === "local" ? selectedWorkspaceEndpoint?.client ?? null : null}
           chatModel={newChatDefault.model}
+          withoutAccount={automationsWithoutAccount}
           headerActionsTarget={automationsHeaderActionsTarget}
           onSignIn={() => handleOpenSettings("/settings/cloud-account")}
         />

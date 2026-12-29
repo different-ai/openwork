@@ -8,6 +8,7 @@ import {
   createLocalAutomations,
   createLocalAutomationSchema,
   LOCAL_AUTOMATION_LATE_WINDOW_MS,
+  type LocalAutomations,
   type LocalAutomationTask,
 } from "../src/local-automations.js";
 import type { ServerConfig } from "../src/types.js";
@@ -31,12 +32,14 @@ async function setup(context: TestContext, runTask: (task: LocalAutomationTask) 
     logFormat: "pretty", logRequests: false, configPath: join(directory, "server.json"),
   };
   const clock = { now: nineOClock - HOUR, signedIn: false };
+  const opened: LocalAutomations[] = [];
   const open = async () => {
     const automations = await createLocalAutomations({ config, runTask, signedIn: () => clock.signedIn, now: () => clock.now });
-    context.after(() => automations.stop());
+    opened.push(automations);
     return automations;
   };
   context.after(async () => {
+    await Promise.all(opened.map((automations) => automations.stop()));
     await closeWorkspaceKvStoreForTests(config);
     await rm(directory, { recursive: true, force: true, maxRetries: 5 });
   });

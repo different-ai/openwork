@@ -190,6 +190,7 @@ export function AutomationsPage(props: {
   workspaceId?: string | null
   serverClient?: OpenworkServerClient | null
   chatModel?: ModelRef | null
+  withoutAccount?: boolean
   headerActionsTarget?: HTMLElement | null
   onSignIn?: () => void
 } = {}) {
@@ -206,6 +207,8 @@ export function AutomationsPage(props: {
   const denContext = useAutomationsDenContext()
   const localContext = useLocalAutomationsContext(props.serverClient ?? null)
   const context = localContext ?? denContext
+  const localAutomationsEnabled = props.withoutAccount === true
+  const canCreate = !localContext || localAutomationsEnabled
   const sharingEnabled = useAutomationSharingEnabled(denContext)
   const onboardingImprovement = props.groupDesktop === true
   const archiveRestoreEnabled = useAutomationArchiveRestoreEnabled(context)
@@ -218,7 +221,7 @@ export function AutomationsPage(props: {
   const selectedId = searchParams.get("automation")?.trim() || null
   const selectedRunId = searchParams.get("run")?.trim() || null
   const selectedThreadId = searchParams.get("thread")?.trim() || null
-  const creating = searchParams.get("create") === "1"
+  const creating = canCreate && searchParams.get("create") === "1"
   const workflowId = searchParams.get("workflow")?.trim() || null
   const workflowVersionId = searchParams.get("version")?.trim() || null
   const prefill = calendarPrefill(searchParams)
@@ -278,8 +281,8 @@ export function AutomationsPage(props: {
   }
 
   if (denAuth.status === "checking") return <LoadingState />
-  if (localContext && listQuery.isLoading) return <LoadingState />
-  if (!denAuth.isSignedIn && (!localContext || listQuery.isError || (!creating && listQuery.data?.items.length === 0))) {
+  if (localContext && localAutomationsEnabled && listQuery.isLoading) return <LoadingState />
+  if (!denAuth.isSignedIn && (!localContext || listQuery.isError || (!creating && !listQuery.data?.items.length))) {
     return (
       <div className="h-full w-full" data-automations-signed-out>
         <CloudSignInEmptyState
@@ -288,7 +291,7 @@ export function AutomationsPage(props: {
           title={t("automations.signed_out_title")}
           onSignIn={props.onSignIn}
         >
-          {localContext && listQuery.isSuccess ? <>
+          {localContext && localAutomationsEnabled && listQuery.isSuccess ? <>
             <Button variant="outline" onClick={() => setSearchParams(new URLSearchParams({ create: "1" }))}>{t("automations.use_without_account")}</Button>
             <p className="text-xs text-muted-foreground">{t("automations.use_without_account_hint")}</p>
           </> : null}
@@ -822,7 +825,7 @@ export function AutomationsPage(props: {
   }
 
   const localNotice = localContext ? null : <LocalAutomationsNotice server={props.serverClient ?? null} />
-  const newAutomation = <Button onClick={() => setSearchParams(new URLSearchParams({ create: "1" }))}><Plus />New Automation</Button>
+  const newAutomation = canCreate ? <Button onClick={() => setSearchParams(new URLSearchParams({ create: "1" }))}><Plus />New Automation</Button> : null
   return (
     <div className={onboardingImprovement ? "mx-auto w-full max-w-[980px] space-y-6 px-4 py-6 sm:px-8" : "mx-auto w-full max-w-5xl space-y-5 px-6 py-8 sm:px-8"}>
       {props.headerActionsTarget
@@ -857,7 +860,7 @@ export function AutomationsPage(props: {
               </EmptyDescription>
             ) : null}
           </EmptyHeader>
-          {!query && !showArchived ? <EmptyContent><Button onClick={() => setSearchParams(new URLSearchParams({ create: "1" }))}><Plus />New Automation</Button></EmptyContent> : null}
+          {!query && !showArchived && canCreate ? <EmptyContent><Button onClick={() => setSearchParams(new URLSearchParams({ create: "1" }))}><Plus />New Automation</Button></EmptyContent> : null}
         </Empty>
       ) : onboardingImprovement ? (
         <AutomationListView
