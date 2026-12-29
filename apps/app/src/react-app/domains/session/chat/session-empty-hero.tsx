@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowRight, FileText, Folder, Layers, NotebookPen, Plug, Table2, X, Zap, type LucideIcon } from "lucide-react";
+import { ArrowRight, FileText, Folder, Layers, NotebookPen, Plug, Settings, Table2, X, Zap, type LucideIcon } from "lucide-react";
 
 import { DEFAULT_MODEL } from "@/app/constants";
 import { getDisplaySessionTitle } from "@/app/lib/session-title";
@@ -81,6 +81,7 @@ export type SessionEmptyHeroProps = {
     folder?: string;
     chats: ReturnType<typeof projectHistory>;
     open: (id: string) => void;
+    openSettings?: () => void;
   };
   providerCount: number;
   busy?: boolean;
@@ -255,6 +256,10 @@ export function SessionEmptyHero(props: SessionEmptyHeroProps) {
           <h2 className="flex min-w-0 items-center gap-3 text-xl font-medium tracking-tight text-foreground">
             {props.project.folder ? <Folder aria-hidden className="size-5 shrink-0 text-muted-foreground" /> : <Layers aria-hidden className="size-5 shrink-0 text-muted-foreground" />}
             <span className="truncate" title={props.project.name}>{props.project.name}</span>
+            {props.project.openSettings ? <Button variant="ghost" size="icon-sm" className="ms-auto shrink-0 text-muted-foreground"
+              aria-label={t("project_settings.title")} title={t("project_settings.title")} onClick={props.project.openSettings}>
+              <Settings aria-hidden />
+            </Button> : null}
           </h2>
           <p className="mt-1 truncate ps-8 text-xs text-muted-foreground" title={props.project.folder}>
             {t(props.project.folder ? "projects.folder_connected" : "projects.chats_only")}

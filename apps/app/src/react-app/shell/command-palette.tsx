@@ -353,6 +353,7 @@ function CommandPaletteDialog(props: CommandPaletteProps) {
         organization.open();
       } : undefined,
       developerMode: props.developerMode,
+      projects: props.projects,
       capabilities: platform.capabilities,
       checkRestriction: checkDesktopRestriction,
       onOpenSettings: (route) => {
@@ -372,6 +373,7 @@ function CommandPaletteDialog(props: CommandPaletteProps) {
       props.onClose,
       props.onOpenExtensions,
       props.onOpenSettings,
+      props.projects,
     ],
   );
 

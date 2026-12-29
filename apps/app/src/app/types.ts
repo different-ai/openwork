@@ -175,6 +175,7 @@ export type OnboardingStep = "welcome" | "local" | "server" | "connecting";
 
 export const SETTINGS_TAB_VALUES = [
   "general",
+  "project",
   "ai",
   "ollama",
   "preferences",

@@ -15,6 +15,10 @@ export function workspaceSettingsRoute(
   return `/workspace/${encodeURIComponent(workspaceId.trim())}/settings/${tab}`;
 }
 
+export function projectSettingsPath(groupId?: string) {
+  return groupId ? `project/${encodeURIComponent(groupId)}` : "project";
+}
+
 export function settingsReturnRoute(
   selectedWorkspaceId: string,
   navigationWorkspaceId: string | null,
@@ -25,6 +29,16 @@ export function settingsReturnRoute(
     ? navigationSessionId
     : null;
   return workspaceSessionRoute(selectedWorkspaceId, returnSessionId);
+}
+
+export function projectSettingsReturnRoute(
+  selectedWorkspaceId: string,
+  navigationWorkspaceId: string | null,
+  navigationSessionId: string | null,
+  draftGroup?: string | null,
+) {
+  const route = settingsReturnRoute(navigationWorkspaceId ?? selectedWorkspaceId, navigationWorkspaceId, navigationSessionId);
+  return draftGroup && !navigationSessionId ? `${route}?draftGroup=${encodeURIComponent(draftGroup)}` : route;
 }
 
 export function settingsNavigationFromPathname(pathname: string, tab: SettingsTab | string) {

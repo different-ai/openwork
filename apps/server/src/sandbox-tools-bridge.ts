@@ -4,6 +4,7 @@ import { serve } from "./serve-node.js";
 import { localSandboxRuntime, type createLocalSandboxRuntime } from "./local-sandbox-runtime.js";
 import type { ServerConfig } from "./types.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
+import { sandboxKeptAccess } from "./sandbox-connectors.js";
 
 import { computerInteractions } from "./computers/interactions.js";
 import { createComputerService } from "./computers/service.js";
@@ -12,7 +13,7 @@ import { computerApprovalUnavailable } from "./computers/messages.js";
 import { computerRunQuery } from "./computers/native-chat.js";
 
 const requestSchema = z.object({
-  operation: z.enum(["status", "prompt", "execute", "host", "office-review-enabled", "computers-status", "computer-binding", "computer-select", "computer-permissions", "computer-execute"]), directory: z.string().min(1).max(4096),
+  operation: z.enum(["status", "prompt", "execute", "host", "kept", "office-review-enabled", "computers-status", "computer-binding", "computer-select", "computer-permissions", "computer-execute"]), directory: z.string().min(1).max(4096),
   name: z.string().min(1).max(80).optional(), input: z.unknown().optional(), bindingId: z.string().min(1).max(256).optional(),
   sessionId: z.string().min(1).max(256).optional(), callId: z.string().min(1).max(256).optional(),
   autoRevision: z.uuid().optional(), accessVersion: z.string().max(128).optional(),
@@ -52,6 +53,7 @@ export async function createSandboxToolsBridge(
         await managedDesktopPolicy(config).assertHostExecution();
         return Response.json({ allowed: true });
       }
+      if (call.operation === "kept") return Response.json(await sandboxKeptAccess(config, call.directory));
       if (call.operation === "computers-status") return Response.json(await computers.status());
       if (call.operation === "computer-binding" || call.operation === "computer-select" || call.operation === "computer-permissions" || call.operation === "computer-execute") {
         if (!call.sessionId) return new Response(null, { status: 400 });
