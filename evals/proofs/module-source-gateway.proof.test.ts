@@ -8,6 +8,12 @@ test("the microphone uses a separately installed server provider through the sig
   const click = (label: string) => user.click({ role: "button", label });
   await step("choose only the Gateway provider and capture a draft in the native composer", async () => {
     await user.navigate(world.home);
+    await user.see("composer", { editable: true, timeoutMs: 45_000 });
+    await user.see({ label: "Change model" }, { text: /Speech/, timeoutMs: 45_000 });
+    await user.click("composer");
+    await probe.eventually(() => probe.dom('[data-testid="composer-model-picker"]'), {
+      label: "the member can use the composer outside the model picker", within: 10_000, until: dom => !dom.elements.length,
+    });
     await user.see({ role: "button", label: "Customize app" }, { timeoutMs: 45_000 });
     await click("Customize app");
     await user.click({ role: "checkbox", label: /Team dictation \(AI Gateway\)/ });

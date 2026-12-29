@@ -97,6 +97,8 @@ pnpm evals:e2e module-source-gateway --local
 
 The local browser proof defaults to a protocol fixture. To run actual Whisper, set `OPENWORK_TEST_WHISPER_PYTHON` and `OPENWORK_TEST_SPEECH_WAV` together. Use a synthetic WAV saying "Send the project notes tomorrow morning". Set `OPENWORK_COMPOSITION_EVIDENCE` to a new directory for captured JSON. The signed-in proof uses the local Den evaluation environment and requires disposable MySQL and Redis services.
 
-With the optional integration running, set `OPENWORK_TEST_COMPOSITION_URL` to its loopback URL, `OPENWORK_TEST_CHROMIUM` to a Chromium executable and `OPENWORK_TEST_SPEECH_WAV` to a synthetic WAV. Run `node --test examples/modules/composition/test/whisper-web.mjs`. This creates a test note and checks all three downloads.
+With the local Whisper launcher running, set `OPENWORK_TEST_COMPOSITION_URL` to its loopback URL and `OPENWORK_TEST_CHROMIUM` to a Chromium executable. Run `node --test examples/modules/composition/test/discovery.mjs`. The test holds the initial catalog request, verifies that the app switcher remains available, then releases it. It repeats with a denied catalog to check that UI changes still work without service access.
+
+With the optional transcript integration running, also set `OPENWORK_TEST_SPEECH_WAV` to a synthetic WAV. Run `node --test examples/modules/composition/test/whisper-web.mjs` to create a test note and check all three downloads.
 
 [Source contract and trust model](../../../docs/features/openwork-modules/SOURCE.md) · [60 cases](../../../docs/features/openwork-modules/EXPERIMENTS.md)

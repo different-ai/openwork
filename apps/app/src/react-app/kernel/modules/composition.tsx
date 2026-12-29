@@ -9,7 +9,7 @@ export type SourceUI = {
   app: ClientApp;
   revision: string;
   instance: string;
-  review(): void;
+  review?(): void;
   select(id: string): void;
   locked: boolean;
   current(): boolean;

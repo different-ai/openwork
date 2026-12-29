@@ -33,7 +33,8 @@ function ReviewedItems({ ui }: { ui: SourceUI }) {
           </DropdownMenuItem>)}
         </DropdownMenuContent>
       </DropdownMenu>
-      <Button size="icon" variant="ghost" disabled={ui.locked} aria-label="Customize app" title="Customize app" onClick={ui.review}>
+      <Button size="icon" variant="ghost" disabled={ui.locked || !ui.review} aria-busy={!ui.review}
+        aria-label={ui.review ? "Customize app" : "Checking app services"} title={ui.review ? "Customize app" : "Checking app services"} onClick={ui.review}>
         <SlidersHorizontal className="size-4" />
       </Button>
     </SidebarMenuItem>

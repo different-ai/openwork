@@ -81,6 +81,8 @@ The idle child can change its icon, accessible label, start behavior or renderer
 
 The [resolver](../../../packages/ui/src/react/modules/resolve.ts) sorts packages and features by id. Ordered rows sort by order and stable id. One eligible contribution to a property wins automatically. With multiple eligible owners the native property stays active until the person chooses. An explicit choice of OpenWork pins that property. Deactivating the chosen feature removes that choice. Other properties can keep their owners.
 
+On first load, OpenWork checks the available services before enabling **Customize app** and agent previews. If that lookup fails, you can still review UI changes. A service call always requires authorization.
+
 Choose **Customize app** to preview labels, standard icons, changes, source permissions and ownership. The preview never mounts proposed custom pages or starts actions. **App defaults** reloads the app's published decisions. **Restore OpenWork UI** turns off all source features for this app. Both leave the transcription selection and the existing module registry intact. **Cancel** leaves the running view unchanged.
 
 With a connected loopback client token in `OPENWORK_SERVER_TOKEN` and the origin in `OPENWORK_SERVER_URL`, run the following from the repository root.

@@ -60,7 +60,7 @@ export function CompositionProvider({ scope, workspace, reviewing, children }: {
     queryKey: ["reviewed-ui-services", digest, scope, workspace], enabled: !!release,
     queryFn: ({ signal }) => {
       if (!release) throw new Error("No approved app is installed.");
-      return availableServices(release.digest, signal);
+      return availableServices(release.digest, AbortSignal.any([signal, AbortSignal.timeout(5_000)]));
     }, retry: false, staleTime: 10_000,
   });
   const installed = catalog.isSuccess ? catalog.data.provider : null;
@@ -101,7 +101,7 @@ export function CompositionProvider({ scope, workspace, reviewing, children }: {
   const provider = saved?.provider;
   const ui: SourceUI | null = release && saved && resolved && services && workspace ? {
     instance: visit, resolved, apps: release.apps.map(identityOf), app: saved.app, revision, locked, current, report: voice.report,
-    review: () => { if (current() && !locked) setPending({ revision, edits: saved.edits, provider: saved.provider }); },
+    review: catalog.isLoading ? undefined : () => { if (current() && !locked) setPending({ revision, edits: saved.edits, provider: saved.provider }); },
     select: id => {
       const app = release.apps.find(candidate => candidate.id === id);
       if (app && app !== saved.app && !draft) save({ app });
@@ -155,13 +155,14 @@ export function CompositionProvider({ scope, workspace, reviewing, children }: {
   if (ui && saved && resolved) actions.push({
     id: "modules.ui.preview", kind: "command", label: "Propose a UI change", sideEffect: "mutation",
     description: "Review one feature, property owner or restoration in the app. Only the person can apply it.",
-    disabled: locked || !!draft, requiresArgs: true, confirmsInApp: true,
+    disabled: locked || catalog.isLoading || !!draft, requiresArgs: true, confirmsInApp: true,
     args: [
       { name: "revision", type: "string", required: true, description: "Revision from modules.ui.inspect." },
       { name: "edit", type: "object", required: true, description: "Pass feature and enabled, target and owner (null for automatic), or restore true for OpenWork UI." },
     ],
     execute: args => {
       ready();
+      if (catalog.isLoading) throw new Error("Wait for app services before previewing changes.");
       const input = change.parse(args);
       if (draft || input.revision !== revision) throw new Error("The app changed. Inspect it again.");
       const edits = propose(resolved.report, saved.edits, input.edit);
