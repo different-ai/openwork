@@ -1,6 +1,6 @@
 import { expect } from "vitest";
 import { spec } from "@openwork/testkit";
-import { productAnalytics } from "../worlds/product-analytics.ts";
+import { feedbackAnalytics, productAnalytics } from "../worlds/product-analytics.ts";
 
 const test = spec.world(productAnalytics, {
   resources: { surfaces: ["appWeb"], services: ["mock"] }, timeout: 300_000,
@@ -55,9 +55,13 @@ test("a new person's first conversation records coarse launch and run quality wi
     const submitted = properties(lifecycle[0]?.data);
     expect(submitted).toMatchObject({ turn_id: expect.any(String), origin: "composer" });
     expect(properties(lifecycle[1]?.data)).toMatchObject({ turn_id: submitted.turn_id, origin: "composer" });
-    expect(events.some(event => event.name === "analytics.onboarding_composer_submitted")).toBe(true);
+    for (const name of ["onboarding_composer_submitted", "onboarding_reply_received", "onboarding_first_text_received"]) {
+      const matches = events.filter(event => event.name === `analytics.${name}`);
+      expect(matches).toHaveLength(1);
+      expect(properties(matches[0]?.data)).toMatchObject({ turn_id: submitted.turn_id, attempt_id: submitted.attempt_id });
+    }
     expect(events.some(event => event.name === "analytics.onboarding_model_resolved")).toBe(true);
-    expect(events.some(event => event.name === "analytics.onboarding_reply_received")).toBe(true);
+    await user.notSee({ role: "button", label: "Task accomplished" });
     const completed = properties(events.find(event => event.name === "analytics.task_run_completed")?.data);
     expect(completed).toMatchObject({ turn_id: submitted.turn_id, origin: "composer", is_first_run_on_install: true,
       tool_call_count: 0, permission_prompt_count: 0, signed_in: false });
@@ -106,8 +110,8 @@ test("a new person’s blocked first send stays correlated through Settings and 
     await user.click({ role: "button", label: "Say hello, Not sent" });
     await user.click({ role: "button", label: "Retry sending" });
     const events = await probe.eventually(world.events, {
-      within: 120_000, label: "the retried first message is accepted",
-      until: events => events.some(({ name }) => name === "analytics.first_submit_recovery"),
+      within: 120_000, label: "the accepted retry produces visible text",
+      until: events => events.some(({ name }) => name === "analytics.first_submit_reply_recovered"),
     });
     const funnel = events.filter(({ at, name }) => at > blockedAt && /^analytics\.(first_task_started|first_submit_(attempted|blocked|recovery)|task_message_sent)$/.test(name));
     expect(funnel.map(({ name }) => name)).toEqual([
@@ -115,8 +119,48 @@ test("a new person’s blocked first send stays correlated through Settings and 
     ]);
     const ids = new Set(funnel.map(({ data }) => properties(data).attempt_id));
     expect([...ids]).toEqual([attemptId]);
+    const recovered = events.filter(({ name }) => name === "analytics.first_submit_reply_recovered");
+    expect(recovered).toHaveLength(1);
+    expect(properties(recovered[0]?.data)).toMatchObject({ attempt_id: attemptId, turn_id: properties(funnel[1]?.data).turn_id });
     expect(JSON.stringify(events)).not.toMatch(/Say hello|private synthetic refusal/);
     evidence.recordAssertionEvidence("One anonymous attempt follows the draft into the accepted send", "One draft, two attempts, one block, one send, one accepted recovery; no prompt or raw refusal", ids.size === 1);
+    await user.screenshot();
+  });
+});
+
+const feedback = spec.world(feedbackAnalytics, {
+  resources: { surfaces: ["appWeb"], services: ["mock"] }, timeout: 300_000,
+});
+
+feedback("a completed reply stays unrated until the person reports whether it accomplished the task", async ({ world, user, probe, step, evidence }) => {
+  let turnId: unknown;
+  await step("before: completing a reply does not record a successful task", async () => {
+    await user.see("composer", { editable: true });
+    await user.type("composer", "Say hello");
+    await user.click("Run task");
+    await user.see({ text: "Hello from the fixture." });
+    const events = await probe.eventually(world.events, {
+      within: 120_000, label: "a completed text reply",
+      until: events => events.some(event => event.name === "analytics.task_run_completed"),
+    });
+    turnId = properties(events.find(event => event.name === "analytics.task_run_completed")?.data).turn_id;
+    expect(turnId).toEqual(expect.any(String));
+    expect(events.some(event => event.name === "analytics.task_outcome_feedback")).toBe(false);
+    await user.hover({ text: "Hello from the fixture." });
+    await user.see({ role: "button", label: "Task accomplished" });
+    await user.see({ role: "button", label: "Task not accomplished" });
+    const offers = (await world.events()).filter(event => event.name === "analytics.task_outcome_offered");
+    expect(offers.map(event => properties(event.data).turn_id)).toEqual([turnId]);
+    await user.screenshot();
+  });
+  await step("after: a repeated rating is ignored and a correction refers to the same reply", async () => {
+    await user.click({ role: "button", label: "Task accomplished" });
+    await user.click({ role: "button", label: "Task accomplished" });
+    await user.click({ role: "button", label: "Task not accomplished" });
+    const ratings = (await world.events()).filter(event => event.name === "analytics.task_outcome_feedback").map(event => properties(event.data));
+    expect(ratings.map(rating => [rating.turn_id, rating.outcome])).toEqual([[turnId, "yes"], [turnId, "no"]]);
+    expect(JSON.stringify(ratings)).not.toMatch(/Say hello|Hello from the fixture/);
+    evidence.recordAssertionEvidence("The person corrected one rating", "One Yes and one No on the completed turn; no prompt or reply content", ratings.length === 2);
     await user.screenshot();
   });
 });

@@ -16,9 +16,9 @@ const SAVE_ERROR = "Couldn't save the computer rule. Try again.";
 
 export const computerRulesQueryKey = (orgId: string) => ["organization-computer-rules", orgId];
 
-type RunCodeChoice = Exclude<OrganizationComputerRulesUpdate["runCode"], undefined>;
+type EditableComputerRules = Pick<OrganizationComputerRulesUpdate, "runCode" | "nativeTerminals">;
 
-async function requestRules(orgId: string, input: { runCode: RunCodeChoice } | undefined, signal?: AbortSignal) {
+async function requestRules(orgId: string, input?: EditableComputerRules, signal?: AbortSignal) {
   const { response, payload } = await requestJson(settingsPath, {
     method: input ? "PATCH" : "GET", headers: { [ORG_SCOPE_HEADER]: orgId }, cache: "no-store", signal,
     ...(input ? { body: JSON.stringify(input) } : {}),
@@ -28,6 +28,7 @@ async function requestRules(orgId: string, input: { runCode: RunCodeChoice } | u
   });
   if (response.status === 401) throw new Error("Your session expired. Sign in again.");
   if (response.status === 403 && input) throw new Error(permissionLockReason("organization.update"));
+  if (response.status === 404 && input?.nativeTerminals !== undefined) throw new Error("Native terminals are unavailable. Refresh to see the current rules.");
   if (!response.ok) throw new Error(input ? SAVE_ERROR : LOAD_ERROR);
   const parsed = organizationComputerRulesResponseSchema.safeParse(payload);
   if (!parsed.success) throw new Error("Couldn't verify the computer rules. Refresh to try again.");
@@ -41,16 +42,16 @@ export function useOrganizationComputerRules(orgId: string) {
   });
 }
 
-export function useSaveComputerRunCodeRule(orgId: string) {
+export function useSaveComputerRules(orgId: string) {
   const client = useQueryClient();
   const { runReauthableAction } = useOrgDashboard();
   const key = computerRulesQueryKey(orgId);
   return useMutation({
     mutationKey: [...key, "save"], retry: false,
-    mutationFn: async (runCode: RunCodeChoice) => {
+    mutationFn: async (input: EditableComputerRules) => {
       const result: { saved?: OrganizationComputerRulesResponse } = {};
       try {
-        await runReauthableAction("save-computer-run-code-rule", async () => { result.saved = await requestRules(orgId, { runCode }); });
+        await runReauthableAction("save-computer-rule", async () => { result.saved = await requestRules(orgId, input); });
       } catch (error) {
         void client.invalidateQueries({ queryKey: key });
         throw error;

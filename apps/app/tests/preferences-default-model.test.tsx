@@ -16,8 +16,6 @@ afterAll(async () => {
 const noop = () => {};
 const props: PreferencesViewProps = {
   busy: false,
-  defaultModelLabel: null,
-  onChangeDefaultModel: noop,
   showThinking: false,
   onToggleShowThinking: noop,
   autoCompactContext: false,
@@ -50,7 +48,7 @@ async function view(changes: Partial<PreferencesViewProps>, check: (container: H
 
 test("Preferences shows the default model and opens the picker to change it", async () => {
   let opened = 0;
-  await view({ defaultModelLabel: "GPT Example · High", onChangeDefaultModel: () => { opened++; } }, async (container) => {
+  await view({ defaultModel: { label: "GPT Example · High", onChange: () => { opened++; } } }, async (container) => {
     const change = container.querySelector<HTMLButtonElement>('button[aria-label="Change default model: GPT Example · High"]');
     expect(change?.textContent).toBe("GPT Example · High");
     await act(async () => change?.click());
@@ -58,8 +56,9 @@ test("Preferences shows the default model and opens the picker to change it", as
   });
 });
 
-test("Preferences asks for a model when none is chosen", async () => {
+test("Preferences leaves the default model to the project page in the Projects layout", async () => {
   await view({}, async (container) => {
-    expect(container.querySelector('button[aria-label^="Change default model"]')?.textContent).toBe("Pick a model");
+    expect(container.textContent).toContain("Show model reasoning");
+    expect(container.querySelector('button[aria-label^="Change default model"]')).toBeNull();
   });
 });

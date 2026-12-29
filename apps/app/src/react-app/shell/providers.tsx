@@ -20,10 +20,9 @@ import { DesktopConfigProvider } from "@/react-app/domains/cloud/desktop-config-
 import { RestrictionNoticeProvider } from "@/react-app/domains/cloud/restriction-notice-provider";
 import { LocalProvider } from "@/react-app/kernel/local-provider";
 import { KeepAwakeBridge } from "@/react-app/domains/session/status/keep-awake-bridge";
-import { useDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
+import { useDesktopFeature, useResolvedDesktopFeature } from "@/react-app/domains/session/status/use-desktop-feature";
 import { FileListPresentation, OfficeVisualReviewEnabled } from "@/lib/target-provider";
 import { presentFileLists } from "@/react-app/domains/session/artifacts/file-list";
-import { ClientlessFileActionsEnabled } from "@/react-app/design-system/clientless-file-action-provider";
 import { ServerProvider } from "@/react-app/kernel/server-provider";
 import { ArchitectureMismatchGate } from "./architecture-mismatch-gate";
 import { BootStateProvider } from "./boot-state";
@@ -72,13 +71,12 @@ function RunnerBridge() {
   return <AutomationRunnerBridge computersEnabled={computersEnabled} />;
 }
 
-function FileActionFeatureProvider({ children }: AppProvidersProps) {
-  const enabled = useDesktopFeature("unifiedFileActions");
+function OfficeVisualReviewProvider({ children }: AppProvidersProps) {
   const officeVisualReview = useDesktopFeature("officeVisualReview");
   return (
     <OfficeVisualReviewEnabled.Provider value={officeVisualReview}>
       <FileListPresentation.Provider value={officeVisualReview ? presentFileLists : null}>
-        <ClientlessFileActionsEnabled.Provider value={enabled}>{children}</ClientlessFileActionsEnabled.Provider>
+        {children}
       </FileListPresentation.Provider>
     </OfficeVisualReviewEnabled.Provider>
   );
@@ -105,6 +103,15 @@ function WorkspaceBridges({ children }: AppProvidersProps) {
     gcTime: 0,
     refetchOnWindowFocus: false,
   });
+  const phonePasskeys = useResolvedDesktopFeature("browserPhonePasskeys");
+  useQuery({
+    queryKey: ["desktop", "browser", "phone-passkeys", phonePasskeys],
+    queryFn: ({ signal }) => (signal.aborted ? false : window.__OPENWORK_ELECTRON__?.browser?.setPhonePasskeysEnabled?.(phonePasskeys === true) ?? false),
+    enabled: isDesktopRuntime() && phonePasskeys !== undefined,
+    networkMode: "always",
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  });
 
   return (
     <>
@@ -113,7 +120,7 @@ function WorkspaceBridges({ children }: AppProvidersProps) {
       <AutoRejectedTurnRecoveryBridge />
       <FreeAutoAnalyticsBridge />
       <KeepAwakeBridge />
-      <ReloadCoordinatorProvider><FileActionFeatureProvider>{children}</FileActionFeatureProvider></ReloadCoordinatorProvider>
+      <ReloadCoordinatorProvider><OfficeVisualReviewProvider>{children}</OfficeVisualReviewProvider></ReloadCoordinatorProvider>
       <LinkOpenDialog />
     </>
   );

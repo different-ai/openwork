@@ -425,6 +425,9 @@ importers:
       undici:
         specifier: 6.29.1
         version: 6.29.1
+      uqr:
+        specifier: ^0.1.3
+        version: 0.1.3
       yaml:
         specifier: ^2.9.0
         version: 2.9.0
@@ -1239,6 +1242,9 @@ importers:
 
   ee/apps/landing:
     dependencies:
+      '@openwork/cli':
+        specifier: workspace:*
+        version: link:../../../packages/cli
       '@openwork/ui':
         specifier: workspace:*
         version: link:../../../packages/ui
@@ -1272,6 +1278,9 @@ importers:
       react-dom:
         specifier: catalog:react18
         version: 18.2.0(react@18.2.0)
+      yaml:
+        specifier: 2.9.0
+        version: 2.9.0
     devDependencies:
       '@types/node':
         specifier: 20.12.12
@@ -1861,6 +1870,10 @@ importers:
       typescript:
         specifier: ^5.9.0
         version: 5.9.3
+    optionalDependencies:
+      node-pty:
+        specifier: npm:@lydell/node-pty@1.2.0-beta.12
+        version: '@lydell/node-pty@1.2.0-beta.12'
 
   packages/codemode:
     dependencies:
@@ -11932,6 +11945,9 @@ packages:
     hasBin: true
     peerDependencies:
       browserslist: 4.28.7
+
+  uqr@0.1.3:
+    resolution: {integrity: sha512-0rjE8iEJe4YmT9TOhwsZtqCMRLc5DXZUI2UEYUUg63ikBkqqE5EYWaI0etFe/5KUcmcYwLih2RND1kq+hrUJXA==}
 
   uri-js@4.4.1:
     resolution: {integrity: sha512-7rKUyy33Q1yc98pQ1DAmLtwX109F7TIfWlW1Ydo8Wl1ii1SeHieeh0HHfPeL2fMXK6z0s8ecKs9frCuLJvndBg==}
@@ -22862,6 +22878,8 @@ snapshots:
       browserslist: 4.28.7
       escalade: 3.2.0
       picocolors: 1.1.1
+
+  uqr@0.1.3: {}
 
   uri-js@4.4.1:
     dependencies:

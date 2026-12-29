@@ -153,15 +153,18 @@ export async function postWorkerActivityHeartbeat(input: {
   return payload;
 }
 
-async function listOpenSessions(config: ServerConfig): Promise<readonly unknown[]> {
-  const workspace = config.workspaces[0];
-  if (!workspace) return [];
+async function listWorkspaceSessions(config: ServerConfig, workspace: ServerConfig["workspaces"][number]) {
   const opencode = createWorkspaceOpencodeClient(config, workspace);
   const result = await opencode.session.list({ limit: 200 });
   if (result.data != null) return result.data;
   if (result.error === undefined) throw new Error("opencode_empty_response");
   const upstreamStatus = result.response?.status;
   throw new Error(upstreamStatus === undefined ? "opencode_request_failed" : `opencode_request_failed:${upstreamStatus}`);
+}
+
+export async function listOpenSessions(config: ServerConfig): Promise<readonly unknown[]> {
+  const lists = await Promise.all(config.workspaces.map((workspace) => listWorkspaceSessions(config, workspace)));
+  return [...new Map(lists.flat().map((session) => [session.id, session])).values()];
 }
 
 function errorMessage(error: unknown): string {

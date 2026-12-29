@@ -1,6 +1,7 @@
 import { AUTO_ROUTER_PROVIDER_ID, autoRouterIdFromModel } from "@openwork/types/den/auto-router";
 import { FAST_DEFAULT_VARIANT } from "@openwork/types/cloud-model-fast";
 import { getModelBehaviorControls, getModelBehaviorSelection } from "@/app/lib/model-behavior";
+import { DEFAULT_MODEL } from "@/app/constants";
 import type { ModelOption, ModelRef } from "@/app/types";
 import type { CloudImportedProvider } from "@/app/cloud/import-state";
 import { modelRefKey, nextFavoriteModel } from "../session/models/model-collections-store";
@@ -61,9 +62,12 @@ export function managesOwnBehavior(model: ModelRef | null | undefined) {
   return isAutoModel(model) || isAutoRouterModel(model);
 }
 export const EXPLICIT_MODEL_CHOICE_KEY = "openwork.modelChoice.explicit";
+export function isRetiredStarterModel(model: ModelRef | null | undefined) {
+  return model?.providerID === DEFAULT_MODEL.providerID && model.modelID === DEFAULT_MODEL.modelID;
+}
 export function shouldSelectInitialAuto(input: { available: readonly ModelRef[]; current: ModelRef | null; empty: boolean; explicit: boolean }) {
   return input.empty && !input.explicit && Boolean(starterModel(input.available))
-    && (!input.current || (input.current.providerID === "opencode" && input.current.modelID === "big-pickle"));
+    && (!input.current || isRetiredStarterModel(input.current));
 }
 export function hasExplicitModelChoice() {
   try { return window.localStorage.getItem(EXPLICIT_MODEL_CHOICE_KEY) !== null; } catch { return false; }

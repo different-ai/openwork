@@ -33,6 +33,13 @@ extraResources:
     to: openwork-sentry.json
   - from: ../app/dist
     to: app-dist
+  # Share the terminal host, PTY, and opt-in chat command runner with the CLI.
+  - from: ../../packages/cli/src/terminal
+    to: computer-terminal
+    filter:
+      - host.mjs
+      - pty.mjs
+      - chat.mjs
   - from: server/dist/opencode-plugins
     to: opencode-plugins
     filter:
@@ -52,8 +59,10 @@ asarUnpack:
   - "**/*.node"
   # External tar cannot read an archive through Electron's virtual ASAR paths.
   - server/dist/opencode-plugin-deps-*.tgz
+  # node-pty also launches a platform helper beside its native binding.
   - node_modules/.pnpm/@lydell+node-pty*/**
   - node_modules/node-pty/**
+  - "**/@lydell/node-pty-*/**"
   # Rust opens/spawns these paths directly, outside Electron's ASAR filesystem.
   # Keep msb beside its matching firmware library and N-API binding.
   - "**/@superradcompany/microsandbox-*/**"
@@ -81,6 +90,7 @@ mac:
     NSMicrophoneUsageDescription: OpenWork uses the microphone when you allow a page to access audio input.
     NSAppleEventsUsageDescription: OpenWork controls this app with a script when you approve a computer use task.
     NSSpeechRecognitionUsageDescription: OpenWork turns your speech into text on this Mac when you dictate a message.
+    NSBluetoothAlwaysUsageDescription: OpenWork uses Bluetooth to check that your phone is nearby when you sign in to a site, or save a passkey, with your phone.
   extraResources:
     - from: resources/sidecars
       to: sidecars

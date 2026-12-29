@@ -24,6 +24,7 @@ import {
   LayoutSectionHeader,
   LayoutSectionItem,
   LayoutSectionItemDescription,
+  LayoutSectionItemFootnote,
   LayoutSectionItemHeader,
   LayoutSectionItemHeaderActions,
   LayoutSectionItemTitle,
@@ -33,9 +34,9 @@ import {
 import { DesktopIntegrationSection } from "../desktop-integration-section";
 
 export type PreferencesViewProps = {
+  scope?: string;
   busy: boolean;
-  defaultModelLabel: string | null;
-  onChangeDefaultModel: () => void;
+  defaultModel?: { label: string; onChange: () => void };
   showThinking: boolean;
   onToggleShowThinking: () => void;
   autoCompactContext: boolean;
@@ -84,27 +85,29 @@ export function PreferencesView(props: PreferencesViewProps) {
       <LayoutSection>
         <LayoutSectionHeader>
           <LayoutSectionTitle>{t("settings.model_title")}</LayoutSectionTitle>
-          <LayoutSectionDescription>{t("settings.model_section_desc")}</LayoutSectionDescription>
+          {props.scope ? null : <LayoutSectionDescription>{t("settings.model_section_desc")}</LayoutSectionDescription>}
         </LayoutSectionHeader>
 
-        <LayoutSectionItem>
-          <LayoutSectionItemHeader>
-            <LayoutSectionItemTitle>{t("settings.default_model")}</LayoutSectionItemTitle>
-            <LayoutSectionItemDescription>{t("settings.default_model_desc")}</LayoutSectionItemDescription>
-            <LayoutSectionItemHeaderActions>
-              <Button
-                variant="outline"
-                size="sm"
-                className="max-w-64"
-                aria-label={t("settings.default_model_change", { model: props.defaultModelLabel ?? t("session.default_model") })}
-                disabled={props.busy}
-                onClick={props.onChangeDefaultModel}
-              >
-                <span className="truncate">{props.defaultModelLabel ?? t("session.default_model")}</span>
-              </Button>
-            </LayoutSectionItemHeaderActions>
-          </LayoutSectionItemHeader>
-        </LayoutSectionItem>
+        {props.defaultModel ? (
+          <LayoutSectionItem>
+            <LayoutSectionItemHeader>
+              <LayoutSectionItemTitle>{t("project_settings.default_model")}</LayoutSectionItemTitle>
+              <LayoutSectionItemDescription>{t("settings.default_model_desc")}</LayoutSectionItemDescription>
+              <LayoutSectionItemHeaderActions>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="max-w-64"
+                  aria-label={t("settings.default_model_change", { model: props.defaultModel.label })}
+                  disabled={props.busy}
+                  onClick={props.defaultModel.onChange}
+                >
+                  <span className="truncate">{props.defaultModel.label}</span>
+                </Button>
+              </LayoutSectionItemHeaderActions>
+            </LayoutSectionItemHeader>
+          </LayoutSectionItem>
+        ) : null}
 
         <LayoutSectionItem>
           <LayoutSectionItemHeader>
@@ -124,7 +127,7 @@ export function PreferencesView(props: PreferencesViewProps) {
         <LayoutSectionItem>
           <LayoutSectionItemHeader>
             <LayoutSectionItemTitle>{t("settings.auto_compact")}</LayoutSectionItemTitle>
-            <LayoutSectionItemDescription>{t("settings.auto_compact_desc")}</LayoutSectionItemDescription>
+            <LayoutSectionItemDescription>{props.scope ? t("project_settings.auto_compact_desc") : t("settings.auto_compact_desc")}</LayoutSectionItemDescription>
             <LayoutSectionItemHeaderActions>
               <Switch
                 aria-label={t("settings.auto_compact")}
@@ -134,6 +137,7 @@ export function PreferencesView(props: PreferencesViewProps) {
               />
             </LayoutSectionItemHeaderActions>
           </LayoutSectionItemHeader>
+          {props.scope ? <LayoutSectionItemFootnote>{props.scope}</LayoutSectionItemFootnote> : null}
         </LayoutSectionItem>
       </LayoutSection>
 

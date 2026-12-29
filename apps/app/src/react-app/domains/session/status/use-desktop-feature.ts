@@ -1,3 +1,4 @@
+import { useMemo } from "react"
 import { useDenAuth } from "@/react-app/domains/cloud/den-auth-provider"
 import { useOrgFeatureState } from "@/react-app/domains/cloud/use-org-feature"
 import { useAutomationsDenContext } from "@/react-app/domains/automations/use-automations"
@@ -8,15 +9,24 @@ export function useCloudChatAccess(scope: string | null) {
   const identity = useDenAuth().verifiedIdentity
   const active = !!scope && context.ready && identity?.organizationId === context.organizationId
   const flag = useOrgFeatureState("cloudChats", { active, memberScope: scope ?? undefined })
-  return { ...context, enabled: active && flag.resolved && flag.enabled, checking: active && flag.isLoading }
+  const enabled = active && flag.resolved && flag.enabled
+  const checking = active && flag.isLoading
+  const { client, organizationId, ready, queryRoot } = context
+  return useMemo(() => ({ client, organizationId, ready, queryRoot, enabled, checking }), [client, organizationId, ready, queryRoot, enabled, checking])
 }
 
-type DesktopFeatureKey = "browserAddressSearch" | "chatAndProjects" | "onboardingImprovement" | "providerAudience" | "compactChatActivity" | "inlineQuestionFlow" | "remoteSessionLiveSync" | "parentSideChats" | "conversationMentions" | "dictationPushToTalk" | "assistantProseClipboard" | "composerPasteLinks" | "unifiedFileActions" | "browserMemorySaver" | "idleBrowserThrottling" | "officeVisualReview" | "computers"
+type DesktopFeatureKey = "browserAddressSearch" | "chatAndProjects" | "onboardingImprovement" | "providerAudience" | "compactChatActivity" | "inlineQuestionFlow" | "remoteSessionLiveSync" | "parentSideChats" | "conversationMentions" | "dictationPushToTalk" | "assistantProseClipboard" | "composerPasteLinks" | "browserMemorySaver" | "idleBrowserThrottling" | "browserPhonePasskeys" | "officeVisualReview" | "preloadRecentChats" | "computers" | "taskOutcomeFeedback"
 
 export function useDesktopFeature(key: DesktopFeatureKey): boolean {
+  return useResolvedDesktopFeature(key) === true
+}
+
+export function useResolvedDesktopFeature(key: DesktopFeatureKey): boolean | undefined {
   const denAuth = useDenAuth()
   const context = useAutomationsDenContext()
   const organization = useOrgFeatureState(key)
   const deployment = useDeploymentFeatures((features) => features[key] === true, !context.ready && denAuth.status === "signed_out")
-  return context.ready ? organization.enabled : denAuth.status === "signed_out" && !deployment.isError && deployment.data === true
+  if (context.ready) return organization.data ?? (organization.isError ? false : undefined)
+  if (denAuth.status !== "signed_out") return undefined
+  return deployment.isError ? false : deployment.data
 }

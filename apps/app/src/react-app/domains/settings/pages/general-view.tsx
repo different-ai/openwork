@@ -7,6 +7,7 @@ import {
   FolderLock,
   Keyboard,
   LifeBuoy,
+  MessagesSquare,
   MessageCircle,
   Paintbrush,
   RefreshCcw,
@@ -21,15 +22,16 @@ import { Button } from "@/components/ui/button";
 
 export type GeneralSettingsViewProps = {
   onNavigateTab: (tab: SettingsTab) => void;
+  projects?: boolean;
+  onOpenChatSettings?: () => void;
   developerMode: boolean;
   onSendFeedback: () => void;
   onReportIssue: () => void;
 };
 
-type SettingsCardDefinition = { tab: SettingsTab; icon: typeof Sparkles } & (
-  | { title: string; desc: string }
-  | { titleKey: string; descKey: string }
-);
+type SettingsCardDefinition = { tab: SettingsTab; icon: typeof Sparkles }
+  & ({ title: string } | { titleKey: string })
+  & ({ desc: string } | { descKey: string });
 
 const workspaceCards: SettingsCardDefinition[] = [
   { tab: "preferences", icon: Cog, title: "Preferences", desc: "Default model, reasoning, and compaction." },
@@ -45,6 +47,9 @@ const globalCards: SettingsCardDefinition[] = [
   { tab: "environment", icon: Terminal, title: "Environment", desc: "Environment variables and paths." },
   { tab: "updates", icon: RefreshCcw, title: "Updates", desc: "App version and update channel." },
 ];
+
+const projectAppCards = [...workspaceCards, ...globalCards].map((card): SettingsCardDefinition =>
+  card.tab === "preferences" ? { tab: card.tab, icon: card.icon, title: "Preferences", descKey: "project_settings.preferences_desc" } : card);
 
 function cardTitle(card: SettingsCardDefinition) {
   return "titleKey" in card ? t(card.titleKey) : card.title;
@@ -81,7 +86,16 @@ function SettingsCard(props: {
 export function GeneralSettingsView(props: GeneralSettingsViewProps) {
   return (
     <div className="w-full max-w-3xl space-y-8">
-      <div className="space-y-3">
+      {props.projects ? props.onOpenChatSettings ? (
+        <div className="grid grid-cols-2 gap-2">
+          <SettingsCard
+            icon={MessagesSquare}
+            title="OpenWork Chat"
+            desc={t("project_settings.chats_desc")}
+            onClick={props.onOpenChatSettings}
+          />
+        </div>
+      ) : null : <div className="space-y-3">
         <div className="text-[11px] font-semibold uppercase tracking-[0.15em] text-dls-secondary">
           Workspace
         </div>
@@ -96,14 +110,14 @@ export function GeneralSettingsView(props: GeneralSettingsViewProps) {
             />
           ))}
         </div>
-      </div>
+      </div>}
 
       <div className="space-y-3">
         <div className="text-[11px] font-semibold uppercase tracking-[0.15em] text-dls-secondary">
-          Global
+          {props.projects ? t("project_settings.app") : "Global"}
         </div>
         <div className="grid grid-cols-2 gap-2">
-          {globalCards.map((card) => (
+          {(props.projects ? projectAppCards : globalCards).map((card) => (
             <SettingsCard
               key={card.tab}
               icon={card.icon}

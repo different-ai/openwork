@@ -109,6 +109,12 @@ type DesktopStreamMessage = DesktopStreamHeaders
   | { type: "error"; message: string };
 
 type DesktopStreamControl = { pull: () => void; cancel: () => void };
+export type ComputerTerminalShare = { code: string; computerId: string; chatSourceId?: string };
+export type ComputerTerminalBridge = {
+  start: (chatSourceId?: string) => Promise<ComputerTerminalShare>;
+  stop: () => Promise<void>;
+  status: () => Promise<ComputerTerminalShare | null>;
+};
 
 declare global {
   interface Window {
@@ -144,6 +150,7 @@ declare global {
         onRequest?: (callback: (payload: { sessionId: string; request: ComputerRequest | null }) => void) => () => void;
         onPrivateValues?: (callback: (payload: { sessionId: string }) => void) => () => void;
       };
+      computerTerminal?: ComputerTerminalBridge;
       dictation?: {
         onEvent?: (callback: (payload: SpeechDictationEvent) => void) => () => void;
       };
@@ -287,6 +294,7 @@ declare global {
         getProxy?: () => Promise<BrowserProxyState>;
         throttleIdle?: (enabled: boolean, saveMemory?: boolean) => Promise<boolean>;
         setControlEnabled?: (enabled: boolean) => Promise<boolean>;
+        setPhonePasskeysEnabled?: (enabled: boolean) => Promise<boolean>;
         setTabPageSize?: (tabId: string, key: AgentViewportKey) => Promise<boolean>;
         startAgentTurn?: (sessionId: string) => Promise<boolean>;
         endAgentTurn?: (sessionId: string) => Promise<boolean>;

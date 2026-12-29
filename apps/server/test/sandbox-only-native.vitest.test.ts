@@ -34,6 +34,7 @@ test.skipIf(process.env.OPENWORK_TEST_SANDBOX_NATIVE !== "1").each(["off", "tool
       guestCalls.push(call.name);
       return Response.json({ content: [{ type: "text", text: `guest fixture ${call.name}` }] });
     }
+    if (record(call) && call.operation === "computer-binding") return Response.json({ binding: null });
     return Response.json({ mode });
   } });
   const previous = process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR;
@@ -59,10 +60,10 @@ test.skipIf(process.env.OPENWORK_TEST_SANDBOX_NATIVE !== "1").each(["off", "tool
     expect(capability).toMatchObject({ tool: expect.arrayContaining(["hook", "transform", "reload"]), mcp: expect.arrayContaining(["transform", "reload"]) });
     console.log("native required-mode extension APIs", capability);
     const nativeTools: { id: string; options?: { codemode?: boolean } }[] = JSON.parse(await readFile(catalog, "utf8"));
+    if (mode !== "off") await assertModelIndependentGuestTools(engine, directory, root, guestCalls, mode);
     if (mode === "only") {
       expect(nativeTools.every(tool => tool.options?.codemode === false)).toBe(true);
-      expect(nativeTools.map(tool => tool.id).sort()).toEqual(["edit", "glob", "grep", "read", "shell", "write"]);
-      await assertModelIndependentGuestTools(engine, directory, root, guestCalls);
+      expect(nativeTools.map(tool => tool.id).sort()).toEqual(["sandbox_edit", "sandbox_glob", "sandbox_grep", "sandbox_read", "sandbox_shell", "sandbox_write"]);
     } else {
       expect(nativeTools.map(tool => tool.id)).toEqual(expect.arrayContaining(["shell", "read", "patch", "subagent"]));
       const guestTools = nativeTools.filter(tool => tool.id.startsWith("sandbox_"));
@@ -113,8 +114,9 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 /** Real native request assembly and execution; only inference and guest IO are
- * loopback fixtures. The gpt-* ID exercises Core 2.2.6's built-in patch hook. */
-async function assertModelIndependentGuestTools(engine: ManagedOpencodeV2Server, directory: string, root: string, guestCalls: string[]) {
+ * loopback fixtures. The engine hides its own edit and write IDs from gpt-*. */
+async function assertModelIndependentGuestTools(engine: ManagedOpencodeV2Server, directory: string, root: string, guestCalls: string[], mode: string) {
+  const prefix = mode === "only" ? "" : "sandbox_";
   const offered: string[][] = [];
   const bodies: Record<string, unknown>[] = [];
   const retainedPolicy = "Fixture safety policy: preserve control-plane authorization and pending queue instructions.";
@@ -129,8 +131,8 @@ async function assertModelIndependentGuestTools(engine: ManagedOpencodeV2Server,
     offered.push(Array.isArray(body.tools) ? body.tools.filter(record).flatMap(tool => record(tool.function) && typeof tool.function.name === "string" ? [tool.function.name] : []).sort() : []);
     const first = requests++ === 0;
     const delta = first ? { role: "assistant", tool_calls: [
-      { index: 0, id: "fixture-write", type: "function", function: { name: "write", arguments: JSON.stringify({ path: target, content: "guest only" }) } },
-      { index: 1, id: "fixture-edit", type: "function", function: { name: "edit", arguments: JSON.stringify({ path: editTarget, oldString: "must remain unchanged", newString: "must never reach host" }) } },
+      { index: 0, id: "fixture-write", type: "function", function: { name: `${prefix}write`, arguments: JSON.stringify({ path: target, content: "guest only" }) } },
+      { index: 1, id: "fixture-edit", type: "function", function: { name: `${prefix}edit`, arguments: JSON.stringify({ path: editTarget, oldString: "must remain unchanged", newString: "must never reach host" }) } },
     ] } : { role: "assistant", content: "done" };
     const chunk = (value: unknown, finish: string | null) => `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1, model: body.model, choices: [{ index: 0, delta: value, finish_reason: finish }] })}\n\n`;
     return new Response(chunk(delta, null) + chunk({}, first ? "tool_calls" : "stop") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
@@ -170,7 +172,12 @@ async function assertModelIndependentGuestTools(engine: ManagedOpencodeV2Server,
       await expect(access(target)).rejects.toThrow();
     }
     expect(offered.length).toBeGreaterThanOrEqual(4);
-    for (const tools of offered) expect(tools).toEqual(["edit", "glob", "grep", "read", "shell", "write"]);
+    const guestTools = ["edit", "glob", "grep", "read", "shell", "write"].map(name => `${prefix}${name}`);
+    if (mode !== "only") {
+      for (const tools of offered) expect(tools).toEqual(expect.arrayContaining(guestTools));
+      return;
+    }
+    for (const tools of offered) expect(tools).toEqual(guestTools);
     for (const body of bodies) {
       const serialized = JSON.stringify(body);
       expect(serialized).toContain(retainedPolicy);

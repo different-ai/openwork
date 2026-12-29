@@ -11,6 +11,8 @@ import electron from "electron";
 test("browser tasks keep working across conversation and panel changes", (t) => run(t, "concurrency"));
 test("browser memory saver releases only idle reference pages and restores them on demand", (t) => run(t, "memory"));
 
+test("a phone passkey code follows its real tab", { skip: process.platform !== "darwin" && "offered only on a Mac" }, (t) => run(t, "phone-passkeys"));
+
 async function run(t, scenario) {
   const profile = await mkdtemp(path.join(tmpdir(), "openwork-browser-concurrency-"));
   t.after(() => rm(profile, { recursive: true, force: true }));
@@ -18,6 +20,6 @@ async function run(t, scenario) {
   delete env.ELECTRON_RUN_AS_NODE;
   const fixture = fileURLToPath(new URL("./fixtures/browser-concurrency.mjs", import.meta.url));
   const { stdout } = await promisify(execFile)(electron, [fixture], { env, timeout: 25000, killSignal: "SIGKILL" });
-  assert.match(stdout, scenario === "memory" ? /Browser memory saver/ : /Browser sessions stayed independent/);
+  assert.match(stdout, { memory: /Browser memory saver/, "phone-passkeys": /Phone passkey code followed its tab/ }[scenario] ?? /Browser sessions stayed independent/);
   t.diagnostic(stdout.trim());
 }
