@@ -1,5 +1,5 @@
 import { responseEvents } from "./persistent-turn-events.js";
-import { completed, invalidResponse, maxBytes, model, nextRequest, record, rememberCalls, type Item } from "./persistent-turn-wire.js";
+import { clientRequestId, completed, invalidResponse, maxBytes, model, nextRequest, record, rememberCalls, type Item } from "./persistent-turn-wire.js";
 
 type Terminal = "complete" | "expired" | "cancelled" | "failed";
 type State = "new" | "active" | "waiting" | Terminal;
@@ -100,12 +100,17 @@ export function createPersistentTurn({ now = Date.now, signal, gatewayModel, onD
     return next.request;
   }
 
-  function accept(response: Item) {
+  function accept(response: Item, clientEvents = false) {
     if (state !== "active" || deadline === undefined) throw cancelled();
     if (response.model !== undefined && response.model !== model && response.model !== gatewayModel) throw invalidResponse();
-    if (overTime(response)) return finish("expired");
-    if (response.status === "cancelled") return finish("cancelled");
-    if (response.status === "failed" || response.status === "incomplete" || response.error) return finish("failed");
+    if (overTime(response) || response.status === "cancelled" || response.status === "failed" ||
+        response.status === "incomplete" || response.error) {
+      finish(overTime(response) ? "expired" : response.status === "cancelled" ? "cancelled" : "failed");
+      if (clientEvents || (Array.isArray(response.output) && response.output.some(entry => record(entry) && clientRequestId(entry)))) {
+        throw invalidResponse();
+      }
+      return;
+    }
     if (response.status !== "completed") throw invalidResponse();
     if (response.id !== undefined) {
       if (typeof response.id !== "string" || !response.id || responses.has(response.id)) throw invalidResponse();
@@ -114,8 +119,14 @@ export function createPersistentTurn({ now = Date.now, signal, gatewayModel, onD
     const step = completed(response, providerDeadline, calls);
     providerDeadline = step.deadline;
     if (providerDeadline !== undefined) deadline = Math.min(deadline, providerDeadline);
-    if (!step.pending.size) return finish("complete");
-    if (now() >= deadline) return finish("expired");
+    if (!step.pending.size) {
+      if (clientEvents) throw invalidResponse();
+      return finish("complete");
+    }
+    if (now() >= deadline) {
+      finish("expired");
+      throw expired();
+    }
     waiting = step.pending;
     history = history.concat(step.output);
     state = "waiting";
@@ -140,6 +151,7 @@ export function createPersistentTurn({ now = Date.now, signal, gatewayModel, onD
     const cancel = () => { void reader.cancel().catch(() => {}); };
     const failure = () => {
       if (state === "cancelled") return cancelled();
+      if (state === "expired") return expired();
       finish("failed");
       cancel();
       return invalidResponse();
@@ -147,6 +159,7 @@ export function createPersistentTurn({ now = Date.now, signal, gatewayModel, onD
     const init = { status: response.status, statusText: response.statusText, headers: response.headers };
     if (response.ok && /^text\/event-stream\s*(?:;|$)/i.test(response.headers.get("content-type") ?? "")) {
       const events = responseEvents(calls, responses, gatewayModel);
+      const encoder = new TextEncoder();
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
           interrupt = () => {
@@ -156,31 +169,21 @@ export function createPersistentTurn({ now = Date.now, signal, gatewayModel, onD
         },
         async pull(controller) {
           try {
-            const chunk = await reader.read();
-            if (state !== "active") return;
-            if (chunk.done) {
-              accept(events.finish());
-              controller.close();
-              return;
-            }
-            if (!events.feed(chunk.value)) {
-              controller.enqueue(chunk.value);
-              return;
-            }
-            const tail = [chunk.value];
-            let bytes = 0;
             for (;;) {
-              const part = await reader.read();
+              const chunk = await reader.read();
               if (state !== "active") return;
-              if (part.done) break;
-              bytes += part.value.byteLength;
-              if (bytes > 65_536) throw invalidResponse();
-              events.feed(part.value);
-              if (part.value.byteLength) tail.push(part.value);
+              const ready = events.feed(chunk.value);
+              if (chunk.done) {
+                accept(events.finish(), events.clientEvents);
+                for (const part of [ready, ...events.tail]) if (part) controller.enqueue(encoder.encode(part));
+                controller.close();
+                return;
+              }
+              if (ready) {
+                controller.enqueue(encoder.encode(ready));
+                return;
+              }
             }
-            accept(events.finish());
-            for (const part of tail) controller.enqueue(part);
-            controller.close();
           } catch {
             controller.error(failure());
           }

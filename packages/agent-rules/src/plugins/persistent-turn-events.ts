@@ -10,7 +10,7 @@ function terminalStatus(type: unknown) {
 }
 
 export function responseEvents(calls: Set<string>, responses: Set<string>, gatewayModel?: string) {
-  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const separator = /(?:\r\n|\r(?!\n)|\n)(?:\r\n|\r(?!\n)|\n)/g;
   const finished = new Map<number, Item>();
   const emitted = new Map<string, { index: number; done: boolean }>();
@@ -21,6 +21,11 @@ export function responseEvents(calls: Set<string>, responses: Set<string>, gatew
   let buffer = "";
   let scan = 0;
   let terminal: Item | undefined;
+  let clientEvents = false;
+  let held = "";
+  let heldBytes = 0;
+  let trailer = "";
+  let trailerBytes = 0;
 
   function identity(value: unknown) {
     if (value === undefined) return;
@@ -34,7 +39,7 @@ export function responseEvents(calls: Set<string>, responses: Set<string>, gatew
   }
 
   function frame(raw: string) {
-    const data = raw.split(/\r\n|\r|\n/).filter(line => line.startsWith("data:"))
+    const data = raw.replace(/^\uFEFF/, "").split(/\r\n|\r|\n/).filter(line => line.startsWith("data:"))
       .map(line => line.slice(5).trimStart()).join("\n");
     if (!data) return;
     if (data === "[DONE]" && terminal) return;
@@ -45,7 +50,10 @@ export function responseEvents(calls: Set<string>, responses: Set<string>, gatew
     if (record(event.response)) {
       identity(event.response.id);
       if (event.response.model !== undefined && event.response.model !== model && event.response.model !== gatewayModel) throw invalidResponse();
+      if (!terminalStatus(event.type) && Array.isArray(event.response.output) &&
+          event.response.output.some(item => record(item) && clientRequestId(item))) throw invalidResponse();
     }
+    if (/^response\.(?:function_call_arguments|custom_tool_call_input)\./.test(event.type)) clientEvents = true;
     if (event.type === "response.function_call_arguments.done") {
       const index = outputIndex(event.output_index);
       if (typeof event.arguments !== "string" || args.has(index)) throw invalidResponse();
@@ -57,6 +65,7 @@ export function responseEvents(calls: Set<string>, responses: Set<string>, gatew
       if (!record(event.item)) throw invalidResponse();
       const call = clientRequestId(event.item);
       if (call) {
+        clientEvents = true;
         const before = emitted.get(call);
         const done = event.type === "response.output_item.done";
         const index = outputIndex(event.output_index ?? finished.size);
@@ -88,22 +97,37 @@ export function responseEvents(calls: Set<string>, responses: Set<string>, gatew
     buffer += decoder.decode(value, { stream: !!value });
     separator.lastIndex = scan;
     let start = 0;
+    let ready = "";
+    function consume(end: number, next: number) {
+      const raw = buffer.slice(start, end);
+      const size = byteLength(raw) + next - end;
+      if (size > maxBytes) throw invalidResponse();
+      const afterTerminal = !!terminal;
+      frame(raw);
+      const whole = buffer.slice(start, next);
+      if (afterTerminal) {
+        trailerBytes += size;
+        if (trailerBytes > 65_536) throw invalidResponse();
+        trailer += whole;
+      } else if (clientEvents || terminal) {
+        heldBytes += size;
+        if (heldBytes > maxBytes) throw invalidResponse();
+        held += whole;
+      } else ready += whole;
+      start = next;
+    }
     for (let match; (match = separator.exec(buffer));) {
       if (value && separator.lastIndex === buffer.length && buffer.endsWith("\r")) break;
-      const raw = buffer.slice(start, match.index);
-      if (byteLength(raw) > maxBytes) throw invalidResponse();
-      frame(raw);
-      start = separator.lastIndex;
+      consume(match.index, separator.lastIndex);
     }
+    if (!value && start < buffer.length) consume(buffer.length, buffer.length);
     buffer = buffer.slice(start);
-    if (buffer.length > maxBytes) throw invalidResponse();
+    if (buffer.length > (terminal ? 65_536 - trailerBytes : maxBytes - heldBytes)) throw invalidResponse();
     scan = Math.max(0, buffer.length - 3);
-    return terminal !== undefined;
+    return ready;
   }
 
   function finish() {
-    feed();
-    if (buffer) frame(buffer);
     if (!terminal) throw new Error("Persistent stream ended before a final response.");
     if (terminal.status !== "completed") return terminal;
     if (terminal.output === undefined) {
@@ -135,5 +159,5 @@ export function responseEvents(calls: Set<string>, responses: Set<string>, gatew
     }
     return { ...terminal, id };
   }
-  return { feed, finish };
+  return { feed, finish, get clientEvents() { return clientEvents }, get tail() { return [held, trailer] } };
 }

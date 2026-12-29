@@ -201,7 +201,9 @@ test("a server cutoff ends tool waiting and blocks new dispatches without discar
       assert.equal(turn.signal.aborted, false);
       const output = scenario === "running" ? { type: "message", role: "assistant", phase: "final_answer", content: [] }
         : { ...call, call_id: "late" };
-      await turn.turn.observe(Response.json({ status: "completed", output: [output] }), turn.signal);
+      const received = turn.turn.observe(Response.json({ status: "completed", output: [output] }), turn.signal);
+      if (scenario === "nextTool") await assert.rejects(received, /deadline exceeded/);
+      else assert.deepEqual(await (await received).json(), { status: "completed", output: [output] });
       assert.equal(turn.turn.status().state, scenario === "running" ? "complete" : "expired");
     }
     assert.throws(() => turn.turn.prepare({ ...body, input: [{ ...result, call_id: "late" }] }, turn.signal));

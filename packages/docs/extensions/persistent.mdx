@@ -145,7 +145,7 @@ A key rotation requires a new fingerprint. The provider bills direct calls. Gate
 
 The engine sends a stateless Responses request with `reasoning.experimental.persistent.deadline` set to `"24h"`, no fixed effort, the hosted clock and the existing tools. It requests encrypted reasoning and appends the ordered response output and tool results to continue the same turn. OpenWork rechecks access before dispatch. An authorization change can cancel a turn. Work already accepted upstream may still incur charges.
 
-The original cutoff includes tool time. An admitted step can finish after that cutoff. The host never extends the deadline automatically or starts a fresh prompt to emulate continuation. Runtime, network and request limits may end the task sooner. This alpha does not recover in-flight turns after a host restart.
+The original cutoff includes tool time. An admitted step can deliver its final answer after that cutoff. OpenWork withholds new client tool calls until the response is complete and the deadline is checked. The host never extends the deadline automatically or starts a fresh prompt to emulate continuation. Runtime, network and request limits may end the task sooner. This alpha does not recover in-flight turns after a host restart.
 
 The separate `openwork_rest` tool waits on the host without model calls. Stop cancels the timer. Queueing a follow-up can wake a running wait once. On Desktop, the host receives an authenticated notification with IDs only. The draft stays on the client until sent. If that signal fails, the draft stays queued. Cloud chat uses its existing inbox. This integration uses HTTP. Messages are queued for a later turn. OpenAI’s [mid-turn steering protocol](https://developers.openai.com/api/docs/guides/steering) uses WebSockets and is outside this alpha.
 
@@ -160,4 +160,4 @@ node "$cli" extensions audience astra-persistent --org "$org" --none
 node "$cli" extensions remove astra-persistent --org "$org" --approve "$approved"
 ```
 
-Active clients revalidate access. If a selection expires before sending, choose another effort. New installations require a refresh or restart.
+Active clients revalidate access. If the first release download times out, OpenWork retries the same approved revision while keeping the option hidden. **Retry with Persistent** checks the original selection again and keeps the draft if access has changed. If a selection expires before sending, choose another effort. New installations require a refresh or restart.

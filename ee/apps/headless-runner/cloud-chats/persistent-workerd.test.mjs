@@ -120,9 +120,10 @@ test("workerd drives one Persistent turn through a native tool, enforces grants 
       OPENWORK_CHAT_CATALOG: "1", OPENWORK_CHAT_CELL_TOKEN: cellToken, OPENWORK_CHAT_DEN_TOKEN: denToken,
       OPENWORK_CHAT_DEN_URL: "http://127.0.0.1:" + server.address().port, OPENWORK_CHAT_MODEL_ID: modelId,
     } })
-    const request = async (route, body, status) => {
+    const request = async (route, body, status, method = body ? "POST" : "GET") => {
       const response = await fetch(host.url + route, {
-        method: body ? "POST" : "GET", headers: { authorization: "Bearer " + cellToken, "x-openwork-chat-owner": owner,
+        method, headers: { authorization: "Bearer " + cellToken, "x-openwork-chat-owner": owner,
+          ...(method === "PATCH" ? { "x-openwork-chat-surface": "member" } : {}),
           "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(12_000),
       })
       const text = await response.text()
@@ -218,8 +219,21 @@ test("workerd drives one Persistent turn through a native tool, enforces grants 
     actions.push("hold")
     await request(path + "/prompt", { ...turn, id: "msg_revokeActive" })
     await waitFor(() => calls.length === 9)
+    await request(path, { title: "New chat" }, 204, "PATCH")
+    const before = (await request(path)).data
+    assert.equal(before.title, "New chat")
+    assert.equal(before.agent ?? "build", "build")
+    const revoked = { ...turn, id: "msg_revokeQueued", agent: "plan", delivery: "queue" }
+    assert.deepEqual(await request(path + "/prompt", revoked), { queued: true, messageId: revoked.id, position: 1 })
     enabled = false
     await waitFor(() => disconnects === 2)
+    await waitFor(async () => (await request("/runs/" + sessionID)).runs.some(run =>
+      run.messageId === revoked.id && run.status === "failed"))
+    const after = (await request(path)).data
+    assert.equal(after.agent, before.agent)
+    assert.equal(after.title, before.title)
+    assert.equal(calls.length, 9)
+    await request(path, { title: "Fixture chat" }, 204, "PATCH")
     assert.equal(await granted(), undefined)
     await request(path + "/prompt", { ...turn, id: "msg_revoked" }, 400)
     enabled = true

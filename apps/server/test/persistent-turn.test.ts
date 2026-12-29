@@ -242,8 +242,26 @@ test("an already active inference can finish late, but the host never extends th
     turn.prepare(first, signal);
     time = deadline + 1;
     const future = { ...cut, deadline: new Date(deadline + day).toISOString() };
-    await turn.observe(Response.json(response([future, output])), signal);
+    const data = response([future, output]);
+    const received = turn.observe(Response.json(data), signal);
+    if (output === call) await assert.rejects(received, /deadline exceeded/);
+    else assert.deepEqual(await (await received).json(), data);
     assert.deepEqual(turn.status(), { state: output === answer ? "complete" : "expired", deadline });
+  }
+});
+
+test("the provider cutoff and unsuccessful responses withhold tool calls from JSON consumers", async () => {
+  const earlier = { ...cut, deadline: new Date(start).toISOString() };
+  for (const data of [
+    response([earlier, call]),
+    { status: "incomplete", output: [call], incomplete_details: { reason: "reasoning_deadline_exceeded" } },
+    { status: "failed", output: [call] },
+    { status: "cancelled", output: [call] },
+  ]) {
+    const turn = active();
+    await assert.rejects(turn.observe(Response.json(data), signal));
+    assert.equal(turn.status().state, data.status === "cancelled" || data.status === "failed" ? data.status : "expired");
+    assert.throws(() => turn.prepare({ model, input: [result] }, signal));
   }
 });
 

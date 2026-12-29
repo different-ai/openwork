@@ -209,3 +209,70 @@ test("a repeated tool call cannot reach the downstream engine as another SSE eve
   await assert.rejects(received.body?.getReader().read() ?? Promise.resolve());
   assert.equal(turn.status().state, "failed");
 });
+
+test("only a verified on-time tool call reaches the engine, even across split frames", async () => {
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const prefix = frame(created) + frame({ type: "response.output_text.delta", delta: "Checking…" });
+  const item = (type: string) => frame({ type, output_index: 2, item: call });
+  const calls = item("response.output_item.added") +
+    frame({ type: "response.function_call_arguments.delta", output_index: 2, delta: "{}" }) +
+    frame({ type: "response.function_call_arguments.done", output_index: 2, arguments: "{}" }) +
+    item("response.output_item.done");
+  for (const outcome of ["valid", "expired", "failed", "cancelled", "inconsistent", "truncated"]) {
+    let time = start;
+    const turn = createPersistentTurn({ now: () => time });
+    turn.prepare(first, signal);
+    let source!: ReadableStreamDefaultController<Uint8Array>;
+    const incoming = new ReadableStream<Uint8Array>({ start(controller) { source = controller } });
+    const received = await turn.observe(new Response(incoming, { headers }), signal);
+    const reader = received.body!.getReader();
+    source.enqueue(encoder.encode(prefix + calls.slice(0, 16)));
+    assert.equal(decoder.decode((await reader.read()).value), prefix);
+    const pending = reader.read();
+    for (const byte of encoder.encode(calls.slice(16))) source.enqueue(Uint8Array.of(byte));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(source.desiredSize, 1, "the proxy consumed every call frame while the terminal frame is withheld");
+    assert.equal(turn.status().state, "active");
+    if (outcome === "expired") time = Date.parse(cut.deadline);
+    if (outcome === "cancelled") turn.dispose();
+    else {
+      if (outcome === "failed") source.enqueue(encoder.encode(frame({ type: "response.failed", response: { status: "failed" } })));
+      else if (outcome === "inconsistent") source.enqueue(encoder.encode(frame({ ...complete, response: { ...response, output: [cut] } })));
+      else if (outcome !== "truncated") source.enqueue(encoder.encode(frame(complete)));
+      source.close();
+    }
+    if (outcome === "valid") {
+      assert.equal(decoder.decode((await pending).value), calls + frame(complete));
+      assert.equal((await reader.read()).done, true);
+      assert.equal(turn.status().state, "waiting");
+      turn.dispose();
+    } else {
+      const reason = outcome === "expired" ? /deadline exceeded/ : outcome === "cancelled" ? /cancelled/ : /Invalid Persistent response/;
+      await assert.rejects(pending, reason);
+      assert.equal(turn.status().state, outcome === "expired" || outcome === "cancelled" ? outcome : "failed");
+    }
+  }
+});
+
+test("a withheld tool call is discarded if the SSE trailer exceeds its byte limit", async () => {
+  const turn = createPersistentTurn({ now });
+  turn.prepare(first, signal);
+  const text = frame({ type: "response.output_item.done", output_index: 2, item: call }) +
+    frame(complete) + ":" + "é".repeat(32_768) + "\n\n";
+  const received = await turn.observe(stream(text, 4096), signal);
+  await assert.rejects(received.body!.getReader().read(), /Invalid Persistent response/);
+  assert.equal(turn.status().state, "failed");
+});
+
+test("an admitted SSE step can still stream a late final answer with no client call", async () => {
+  let time = start;
+  const turn = createPersistentTurn({ now: () => time });
+  turn.prepare(first, signal);
+  time += 86_400_001;
+  const answer = { type: "message", role: "assistant", phase: "final_answer", content: [] };
+  const text = frame(created) + frame({ type: "response.output_text.delta", delta: "Done." }) +
+    frame({ ...complete, response: { ...response, output: [cut, answer] } });
+  assert.equal(await (await turn.observe(stream(text, 2), signal)).text(), text);
+  assert.equal(turn.status().state, "complete");
+});

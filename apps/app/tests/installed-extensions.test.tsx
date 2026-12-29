@@ -121,7 +121,7 @@ async function refresh(key: string) {
 
 function server(reply?: (request: Request) => Promise<Response>) {
   const snapshots = new Map<string, unknown>([[pinned, { ...actor, pin, release }]]);
-  const config = { granted: true, catalog: [pin], status: 200, availability: 200, calls: 0, reads: 0, imports: 0, snapshots };
+  const config = { granted: true, catalog: [pin], status: 200, availability: 200, snapshotStatus: 200, calls: 0, reads: 0, imports: 0, snapshots };
   interceptRequests(async (input, init) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
@@ -138,7 +138,7 @@ function server(reply?: (request: Request) => Promise<Response>) {
       }
       if (snapshots.has(url.pathname)) {
         config.imports++;
-        return Response.json(snapshots.get(url.pathname));
+        return Response.json(snapshots.get(url.pathname), { status: config.snapshotStatus });
       }
       if (url.pathname === pinned + "/call" && request.method === "POST") {
         const body = await request.json();
@@ -583,6 +583,53 @@ test("model-only releases pin one verified behavior to the current member withou
   await show("bad-integrity");
   expect(effort).toBeUndefined();
   expect(ui).toBeNull();
+});
+
+test("a temporary behavior snapshot failure retries only the same pin, without a grant until verified", async () => {
+  const state = server();
+  const release = {
+    format: 1, id: "research", name: "Research", version: "1.0.0", permissions: [], requiredPermissions: [],
+    variants: [{ id: "persistent", behavior: "openai.responses.persistent", model: "gpt-6.3-astra", deadline: "24h" }],
+  } satisfies ExtensionRelease;
+  const digest = await extensionDigest(release);
+  function install(revision: number) {
+    const pin = { id: release.id, name: release.name, version: release.version, revision, digest, client: false, actions: [] };
+    state.snapshots.set([path, pin.id, revision, digest].join("/"), { ...actor, release, pin });
+    state.catalog = [pin];
+  }
+  const pending = () => cache.getQueriesData<{ pendingBehavior?: boolean }>({
+    queryKey: ["den", "installed-extensions"],
+  }).some(([, data]) => data?.pendingBehavior);
+
+  install(1);
+  state.snapshotStatus = 502;
+  await show();
+  expect(effort).toBeUndefined();
+  expect(pending()).toBe(true);
+  state.snapshotStatus = 200;
+  await refresh("installed-extensions");
+  expect(effort?.pin).toBe("research:1:" + digest);
+  expect(effort?.current()).toBe(true);
+  expect(pending()).toBe(false);
+
+  state.snapshotStatus = 504;
+  await show("unavailable");
+  expect(effort).toBeUndefined();
+  expect(pending()).toBe(true);
+  state.snapshotStatus = 200;
+  install(2);
+  await refresh("installed-extensions");
+  expect(effort).toBeUndefined();
+  expect(pending()).toBe(false);
+
+  state.snapshotStatus = 403;
+  await show("forbidden");
+  expect(effort).toBeUndefined();
+  expect(pending()).toBe(false);
+  state.snapshotStatus = 200;
+  await refresh("installed-extensions");
+  expect(effort).toBeUndefined();
+  expect(state.imports).toBe(4);
 });
 
 test("withdrawing one model behavior preserves the independent React extension and its live RPC", async () => {

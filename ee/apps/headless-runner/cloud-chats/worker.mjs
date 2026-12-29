@@ -566,6 +566,7 @@ export class ChatCell {
     }))
     const configure = async () => {
       if (steer) return true
+      if (model?.variant && !admit && (!payload.persistentPin || await persistentSelection(cell, model) !== payload.persistentPin)) return false
       // Older clients persisted the placeholder. Restore the SDK's exact
       // untitled marker so the next turn names the chat from its first message.
       if (session.title === "New chat" && session.time?.created != null) {
@@ -581,7 +582,6 @@ export class ChatCell {
         await response.body?.cancel()
         if (!response.ok) return false
       }
-      if (model?.variant && !admit && (!payload.persistentPin || await persistentSelection(cell, model) !== payload.persistentPin)) return false
       if (model && !sameSelection(session.model, model)) {
         const response = await host.fetch(nativeRequest(`${path}/model`, "POST", "", { model }))
         await response.body?.cancel()
