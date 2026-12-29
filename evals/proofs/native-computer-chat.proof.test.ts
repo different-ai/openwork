@@ -187,7 +187,9 @@ test("a laptop owner runs a native build check on another computer from an exist
     await person.click("Run task");
     await person.see("Allow once", { timeoutMs: 45_000 });
     const card = (await visible("[data-permission-approval]")).map(item => item.text).join(" ");
-    const paused = card.includes("Build box") && card.includes("pwd -L") && !await world.result("pwd -L", target);
+    const header = (await visible('[data-testid="composer-computer-picker"]')).map(row => row.text).join(" ");
+    const paused = card.includes("Build box") && card.includes("pwd -L") && !header.includes("Custom approvals")
+      && !await world.result("pwd -L", target);
     evidence.recordAssertionEvidence("The task grant ended", `pwd -L paused before execution on Build box: ${paused}.`, paused);
     expect(paused).toBe(true);
     await person.screenshot();
@@ -204,7 +206,7 @@ test("a laptop owner runs a native build check on another computer from an exist
     await person.click({ role: "combobox", label: "Command approvals in this chat" });
     await person.click({ role: "option", label: "Full access" });
     await person.click({ role: "combobox", label: "Duration" });
-    await person.click({ role: "option", label: "Until revoked" });
+    await person.click({ role: "option", label: "Until revoked (survives restart)" });
     await person.see({ role: "button", label: "Allow full access" });
     const card = (await visible("[data-permission-approval]")).map(row => row.text).join(" ");
     expect(card).toContain("Until revoked");

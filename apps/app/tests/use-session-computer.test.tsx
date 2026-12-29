@@ -593,6 +593,16 @@ test.each([{ throws: false }, { throws: true }])("returns false and shows one er
   expect(markFeatureUsed).not.toHaveBeenCalled();
 });
 
+test("task approval labels do not return on the next turn, even if the idle read races cleanup", async () => {
+  const client = fakeClient({ ...enabledState, computers: [{ ...studio, native: true, accessMode: "ask", taskMode: "auto" }] });
+  const view = await mount({ client, workspaceId, sessionId, busy: true });
+  expect(view.target.computers[0]?.taskMode).toBe("auto");
+  await view.render({ busy: false });
+  await view.render({ busy: true });
+  expect(view.target.computers[0]?.taskMode).toBeUndefined();
+  expect(view.target.computers[0]?.accessMode).toBe("ask");
+});
+
 test("refreshes after a busy turn without hiding the old list while the read is pending", async () => {
   const client = fakeClient();
   const view = await mount({ client, workspaceId, sessionId });

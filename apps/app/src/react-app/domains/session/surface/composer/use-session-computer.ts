@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import type { NativeAccess } from "@openwork/types/computer-picker";
-import { keepPreviousData, skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LOCAL_SANDBOX_ID, THIS_COMPUTER_ID, type PickerComputer, type PickerLockCode, type PickerSandboxMode, type SessionComputerSelectResponse, type SessionComputerState } from "@openwork/types/computer-picker";
 
 import { markFeatureUsed } from "@/app/lib/den";
@@ -47,6 +47,10 @@ type SessionComputerSession = {
 };
 
 const noComputers: readonly PickerComputer[] = [];
+function betweenTasks(state: SessionComputerState) {
+  if (!state.computers.some(c => c.taskMode)) return state;
+  return { ...state, computers: state.computers.map(c => c.taskMode ? { ...c, taskMode: undefined } : c) };
+}
 const computerQueryKey = (baseUrl: string | null, workspaceId: string | null, sessionId: string | null) =>
   ["session-computer", baseUrl, workspaceId, sessionId ?? null] as const;
 
@@ -86,10 +90,13 @@ export function useSessionComputer({
   currentChat.current = { key: selectionChatKey, queryKey, canRead, busy };
   const query = useQuery({
     queryKey,
-    queryFn: canRead ? () => client.getSessionComputers(workspaceId, sessionId) : skipToken,
+    queryFn: canRead ? async () => {
+      const state = await client.getSessionComputers(workspaceId, sessionId);
+      return busy ? state : betweenTasks(state);
+    } : skipToken,
     placeholderData: (previousData, previousQuery) =>
-      targetKey.every((part, index) => part === previousQuery?.queryKey[index])
-        ? keepPreviousData(previousData)
+      previousData && targetKey.every((part, index) => part === previousQuery?.queryKey[index])
+        ? betweenTasks(previousData)
         : undefined,
     retry: false,
     staleTime: 10_000,
