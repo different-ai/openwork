@@ -1,3 +1,4 @@
+import { once } from "node:events"
 import { randomUUID } from "node:crypto"
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
@@ -27,10 +28,8 @@ export async function serveCliSession(home, current) {
     response.end(JSON.stringify(session))
   })
   server.timeout = 3000
-  await new Promise((resolve, reject) => {
-    server.once("error", reject)
-    server.listen(endpoint, resolve)
-  })
+  server.listen(endpoint)
+  await once(server, "listening")
   const temporary = join(dir, id + ".tmp")
   try {
     writeFileSync(temporary, record, { mode: 0o600, flag: "wx" })

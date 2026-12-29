@@ -49,7 +49,6 @@ export async function desktopSession(io: Io, requestedOrg: string | null): Promi
     if (!baseUrl || !value || !orgId || !URL.canParse(baseUrl)) return null
     const url = new URL(baseUrl)
     if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) return null
-    // Never redirect a Desktop credential to an API selected by the calling shell.
     if (io.env.OPENWORK_API_URL && io.env.OPENWORK_API_URL.replace(/\/+$/, "") !== baseUrl) return null
     return { baseUrl, auth: { kind: "token", value }, orgId, requestedOrg, source: "desktop", profile: null }
   } catch {

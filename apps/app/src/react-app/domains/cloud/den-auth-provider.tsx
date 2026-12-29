@@ -198,15 +198,6 @@ export function DenAuthProvider({ children }: DenAuthProviderProps) {
   const handledGrantsRef = useRef<Set<string>>(new Set());
   const [pendingServerSwitch, setPendingServerSwitch] = useState<PendingServerSwitch | null>(null);
 
-  useEffect(() => window.__OPENWORK_ELECTRON__?.onCliSessionRequest?.(() => {
-    const verified = verifiedCredentialRef.current;
-    if (statusRef.current !== "signed_in" || !verified?.apiBaseUrl || readOrgSelectionPending().pending) return null;
-    const settings = readDenSettings();
-    if (settings.authToken !== verified.token || settings.activeOrgId !== verified.organizationId ||
-        settings.baseUrl !== verified.baseUrl || settings.apiBaseUrl !== verified.apiBaseUrl) return null;
-    return { baseUrl: verified.apiBaseUrl, token: verified.token, orgId: verified.organizationId };
-  }), []);
-
   const diagnosticsRef = useRef<ConnectionDiagnosticSource | null>(null);
 
   const updateVerifiedIdentity = useCallback((next: { principalId: string; organizationId: string } | null) => {
@@ -346,6 +337,15 @@ export function DenAuthProvider({ children }: DenAuthProviderProps) {
 
     if (typeof window === "undefined") return () => diagnosticsRef.current?.dispose();
 
+    const unsubscribeCli = window.__OPENWORK_ELECTRON__?.onCliSessionRequest?.(() => {
+      const verified = verifiedCredentialRef.current;
+      if (statusRef.current !== "signed_in" || !verified?.apiBaseUrl || readOrgSelectionPending().pending) return null;
+      const settings = readDenSettings();
+      if (settings.authToken !== verified.token || settings.activeOrgId !== verified.organizationId ||
+          settings.baseUrl !== verified.baseUrl || settings.apiBaseUrl !== verified.apiBaseUrl) return null;
+      return { baseUrl: verified.apiBaseUrl, token: verified.token, orgId: verified.organizationId };
+    });
+
     let observed = readDenSettings();
     const handleSessionUpdated = () => {
       observed = readDenSettings();
@@ -366,6 +366,7 @@ export function DenAuthProvider({ children }: DenAuthProviderProps) {
     window.addEventListener(denSessionUpdatedEvent, handleSessionUpdated);
     window.addEventListener(denSettingsChangedEvent, handleSessionUpdated);
     return () => {
+      unsubscribeCli?.();
       window.removeEventListener("storage", checkSharedSession, true);
       window.removeEventListener("focus", checkSharedSession);
       window.removeEventListener(denSessionUpdatedEvent, handleSessionUpdated);
