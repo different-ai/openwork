@@ -195,7 +195,7 @@ test("service-only changes show the actual sender and receiver and survive UI re
   expect(element('[aria-label="Composition preview"]').querySelector(".lucide-audio-lines")).not.toBeNull();
   await click(element("button", "App defaults"));
   await click(element("button", "Apply changes"));
-  expect(ui.applied.mock.calls[0]?.[0]).toEqual({ revision: "r1", provider: "speech", edits: { disabled: ["studio/waveform"], choose: {} } });
+  expect(ui.applied.mock.calls[0]?.[0]).toEqual({ revision: "r1", provider: "speech", reset: true, edits: { disabled: ["studio/waveform"], choose: {} } });
 });
 
 test("two identically named replacements show distinct owners and a stale selection falls back without running either", async () => {

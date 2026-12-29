@@ -3,7 +3,7 @@ import { withRegistry } from "../src/react-app/kernel/modules/manifest-ui";
 import { expect, mock, test } from "bun:test";
 import {
   compose, defaultsFor, diff, propose, startOnce, type ClientApp, type ClientSource, type ClientFeatures,
-  type ViewState, type VoiceAction,
+  type ViewState, type VoiceAction, type Decisions,
 } from "@openwork/ui/modules";
 import { compositionStore, recordingStore } from "../src/react-app/kernel/modules/composition-store";
 
@@ -131,7 +131,9 @@ test("one org keeps per-app choices, rejects stale saves and isolates version, w
   const independent = compositionStore({ ...release, digest: "other", apps: [app, { ...field, version: "2.1.0" }] }, "person", "ws", storage);
   expect(independent.decode(independent.read())).toMatchObject({ app, edits, provider: null });
   const changed = compositionStore({ ...release, apps: [{ ...app, sources: [{ ...second, digest: "updated" }, first] }] }, "person", "ws", storage);
-  expect(changed.decode(changed.read()).edits.disabled).toEqual([]);
+  expect(changed.decode(changed.read()).edits).toEqual(edits);
+  const replaced = compositionStore({ ...release, apps: [{ ...app, sources: [second, { ...first, digest: "updated" }] }] }, "person", "ws", storage);
+  expect(replaced.decode(replaced.read()).edits.disabled).toEqual([]);
   const upgraded = compositionStore({ ...release, apps: [{ ...app, version: "1.1.0" }] }, "person", "ws", storage);
   expect(upgraded.decode(upgraded.read()).edits.disabled).toEqual([]);
 });
@@ -179,4 +181,129 @@ test("the indicator reflects concurrent capture owners and releases exactly once
   cancel();
   voice.report("b", true);
   expect(values).toEqual([true, false]);
+});
+
+const icon = "composer.button.voice.icon";
+const start = "composer.button.voice.action";
+const render = "composer.button.voice.render";
+const page = "content/alpha/sound/start";
+
+function preferences(initial: ClientApp, edits: Decisions, legacy: boolean) {
+  const data = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => data.set(key, value),
+  };
+  const open = (current: ClientApp, digest = "release") =>
+    compositionStore({ organizationId: "org", digest, apps: [current] }, "person", "ws", storage);
+  if (legacy) {
+    const version = JSON.stringify([initial.version, defaultsFor(initial), initial.sources.map(s => [s.id, s.digest])]);
+    data.set('openwork.ui.v1:["org","person","ws"]', JSON.stringify({
+      selected: initial.id, revision: "old", provider: { source: "speech", release: "release" },
+      apps: { [initial.id]: { version, ...edits } },
+    }));
+  } else open(initial).save("", { edits, provider: "speech" });
+  return open;
+}
+
+for (const legacy of [true, false]) {
+  const format = legacy ? "legacy" : "current";
+  test(format + " opt-outs and native pins survive changing, removing or reordering another source", () => {
+    const edits = { disabled: ["alpha/timing", page], choose: { [icon]: "openwork" } };
+    const open = preferences(app, edits, legacy);
+    for (const sources of [[{ ...second, digest: "updated" }, first], [first], [first, second]]) {
+      const store = open({ ...app, sources }, "next");
+      const saved = store.decode(store.read());
+      expect(saved.edits).toEqual(edits);
+      expect(saved.provider).toBeNull();
+      const result = compose(saved.app, state, saved.edits);
+      expect(result.microphone.icon).toBeUndefined();
+      expect(result.microphone.action).toBeUndefined();
+      expect(result.pages.find(item => item.source === "alpha")?.node.visible).toBeFalse();
+    }
+    const store = open({ ...app, sources: [first] });
+    const saved = store.decode(store.read());
+    const automatic = propose(compose(saved.app, state, saved.edits).report, saved.edits, { target: icon, owner: null });
+    store.save(store.read(), { edits: automatic });
+    const again = open(app).decode(store.read());
+    expect(again.edits).toEqual({ ...edits, choose: {} });
+    expect(compose(app, state, again.edits).microphone.icon).toBe("waveform");
+  });
+
+  test(format + " preferences follow new defaults only on untouched fields", () => {
+    const initial = { ...app, defaults: { disabled: ["alpha/timing", "beta/record"], choose: { [render]: "openwork", [icon]: "alpha/sound" } } };
+    const open = preferences(initial, { disabled: ["beta/record", page], choose: { [render]: "openwork", [start]: "openwork" } }, legacy);
+    const next = { ...app, defaults: { disabled: ["alpha/timing", "alpha/sound"], choose: { [icon]: "openwork", [start]: "alpha/timing" } } };
+    const store = open(next);
+    expect(store.decode(store.read()).edits).toEqual({ disabled: ["alpha/sound", page], choose: { [start]: "openwork" } });
+    const changed = open({ ...next, sources: [{ ...first, digest: "new" }, second] });
+    expect(changed.decode(changed.read()).edits.disabled).toEqual(["alpha/sound", "alpha/timing"]);
+  });
+
+  test(format + " owner choices cannot pass to another offer after removal or replacement", () => {
+    const rival = source("rival", { sound: { microphone: { icon: "map" } } });
+    const initial = { ...app, sources: [first, second, rival] };
+    const edits = { disabled: [], choose: { [icon]: "alpha/sound", [render]: "beta/record" } };
+    const open = preferences(initial, edits, legacy);
+    for (const sources of [[second, rival], [second, { ...first, digest: "new" }], [second, { ...first, id: "renamed" }]]) {
+      const store = open({ ...app, sources });
+      const saved = store.decode(store.read());
+      expect(saved.edits.choose[render]).toBe("beta/record");
+      const result = compose(saved.app, state, saved.edits);
+      expect(result.microphone.render).toBe(Recorder);
+      expect(result.microphone.icon).toBeUndefined();
+    }
+    const next = open({ ...app, sources: [second, { ...first, digest: "new" }] });
+    const saved = next.decode(next.read());
+    next.save(next.read(), { edits: { ...saved.edits, disabled: ["alpha/timing"] } });
+    expect(compose(saved.app, state, next.decode(next.read()).edits).microphone.icon).toBeUndefined();
+    expect(open(initial).decode(next.read()).edits).toEqual(edits);
+  });
+}
+
+test("explicit automatic and native choices last until App defaults, even when a later default matches them", () => {
+  const open = preferences(app, { disabled: ["alpha/timing"], choose: { [icon]: "openwork", [render]: "openwork" } }, false);
+  const store = open(app);
+  store.save(store.read(), { edits: { disabled: ["alpha/timing"], choose: { [icon]: "openwork" } } });
+  const same = open({ ...app, defaults: { choose: { [icon]: "openwork" }, disabled: ["alpha/timing"] } });
+  same.save(same.read(), { edits: { ...same.decode(same.read()).edits, disabled: ["alpha/timing", page] } });
+  const final = { ...app, defaults: { choose: { [render]: "beta/record" } } };
+  const next = open(final);
+  expect(next.decode(next.read()).edits).toEqual({ disabled: ["alpha/timing", page], choose: { [icon]: "openwork" } });
+  next.save(next.read(), { edits: defaultsFor(final), reset: true });
+  expect(open(app).decode(next.read()).edits).toEqual(defaultsFor(app));
+});
+
+test("a malformed choice falls back to native without erasing valid decisions", () => {
+  const open = preferences(app, {
+    disabled: ["alpha/timing", page], choose: { [icon]: "alpha/sound", [render]: "openwork" },
+  }, false);
+  const store = open(app);
+  const record = JSON.parse(store.read());
+  record.apps.office.choose[icon].digest = null;
+  record.apps.office.enabled[page].value = "yes";
+  record.apps.field = { version: "unknown" };
+  const saved = store.decode(JSON.stringify(record));
+  expect(saved.edits).toEqual({ disabled: ["alpha/timing"], choose: { [icon]: "openwork", [render]: "openwork" } });
+  expect(compose(app, state, saved.edits).microphone).toEqual({});
+  for (const invalid of ["{", JSON.stringify({ ...record, format: 3 }), JSON.stringify({ ...record, provider: { source: "speech" } })]) {
+    expect(store.decode(invalid)).toMatchObject({ edits: defaultsFor(app), provider: null });
+  }
+});
+
+test("a release catalog retains nested item choices before its features load", () => {
+  const path = "settings.providers.heading";
+  const item = path + "/team/badges/before/first";
+  const wrapper = path + "/team/badges/wrap";
+  const catalog = source("team", {});
+  const active = source("team", { badges: { ui: { settings: { providers: { heading: {
+    before: [{ id: "first", render: Page }, { id: "second", render: Page }], wrap: ({ children }) => children,
+  } } } } } });
+  const edits = { disabled: [item, wrapper], choose: {} };
+  const open = preferences({ ...app, sources: [catalog, second] }, edits, true);
+  const store = open({ ...app, sources: [catalog] });
+  const saved = store.decode(store.read());
+  const part = compose({ ...app, sources: [active] }, state, saved.edits).parts.get(path);
+  expect(part?.before.map(row => row.id)).toEqual([path + "/team/badges/before/second"]);
+  expect(part?.wrap).toEqual([]);
 });
