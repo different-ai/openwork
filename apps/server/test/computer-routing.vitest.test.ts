@@ -214,13 +214,17 @@ test("a native binding scopes tools per chat, including child and late-registere
 test.each(["tools", "only"] satisfies SandboxToolMode[])("native selection cannot fall back to host or guest in sandbox mode %s", async mode => {
   const f = await fixture("enabled", true, false, { binding: nativeBinding, mode });
   try {
-    await expect(f.invoke("shell", "child")).rejects.toThrow(/sandbox/i);
-    if (mode === "tools") await expect(f.invoke("sandbox_shell", "child")).rejects.toThrow(/sandbox/i);
+    if (mode === "tools") await expect(f.invoke("shell", "child")).rejects.toThrow(/sandbox/i);
+    await expect(f.invoke("sandbox_shell", "child")).rejects.toThrow(/sandbox/i);
     expect(f.host).not.toHaveBeenCalled();
     expect(f.guest).not.toHaveBeenCalled();
     expect(f.permissions).not.toHaveBeenCalled();
     expect(f.run).not.toHaveBeenCalled();
-    expect(await f.invoke("shell", "unbound")).toEqual(mode === "only" ? { content: [{ type: "text", text: "guest result" }] } : "host result");
+    if (mode === "tools") expect(await f.invoke("shell", "unbound")).toBe("host result");
+    else {
+      expect(f.available.has("shell")).toBe(false);
+      expect(await f.invoke("sandbox_shell", "unbound")).toEqual({ content: [{ type: "text", text: "guest result" }] });
+    }
   } finally { await f.close(); }
 });
 

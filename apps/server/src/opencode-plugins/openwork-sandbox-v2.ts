@@ -67,10 +67,11 @@ function removeHostCatalog(event: SandboxInferenceEvent) {
 }
 export type HostNativeTool = {
   output?: unknown;
-  name: string; description: string; input: Record<string, unknown> | ((...args: never[]) => unknown); options?: { codemode?: boolean };
+  name: string; description: string; input: Record<string, unknown> | ((...args: never[]) => unknown); options?: { codemode?: boolean; permission?: string };
   execute(input: unknown, call: SandboxToolCall): Promise<unknown>;
 };
 type CatalogEntry = Partial<HostNativeTool> & { id: string };
+const guestToolId = (name: SandboxToolName) => `sandbox_${name}`;
 export type SandboxPluginContext = {
   options: unknown;
   location?: { directory?: string };
@@ -180,10 +181,10 @@ export async function setupSandboxTools(context: SandboxPluginContext, dependenc
     for (const definition of definitions) {
       const name = definition.name;
       editor.add({
-        name: catalogMode === "only" ? name : `sandbox_${name}`,
+        name: guestToolId(name),
         description: sandboxToolDescriptions[name],
         input: definition.input,
-        options: { codemode: false },
+        options: { codemode: false, ...(catalogMode === "only" ? { permission: name } : {}) },
         async execute(input, call) {
           call.signal.throwIfAborted();
           if (closed) throw new Error("The sandbox has closed. Reopen OpenWork and try again.");
@@ -253,10 +254,9 @@ export async function setupSandboxTools(context: SandboxPluginContext, dependenc
       }
       assertProjectIsolation();
       removeHostCatalog(event);
-      for (const id of Object.keys(event.tools)) if (native || !SANDBOX_TOOL_NAMES.some(name => id === name)) delete event.tools[id];
-      if (!native) for (const definition of definitions) event.tools[definition.name] = {
-        description: sandboxToolDescriptions[definition.name], input: definition.input,
-      };
+      const guestTools = SANDBOX_TOOL_NAMES.map(name => ({ name, tool: event.tools[guestToolId(name)] }));
+      for (const id of Object.keys(event.tools)) delete event.tools[id];
+      if (!native) for (const { name, tool } of guestTools) if (tool) event.tools[name] = tool;
       if (computerStatus === "enabled" && computers) {
         const control = computers.control(current);
         event.tools[control.name] = { description: control.description, input: control.input };
