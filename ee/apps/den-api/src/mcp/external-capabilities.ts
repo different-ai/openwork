@@ -61,7 +61,9 @@ import type { CapabilityMatch, CapabilityToolAnnotations } from "./search.js"
 import { AGENT_SOURCE_BLOCKED_MESSAGE, agentMayUseExternalTool, agentReadAllowlist, type AgentReadAllowlist } from "./agent-read-sources.js"
 import { AGENT_TOOL_WITHHELD_MESSAGE, connectionsWithheld, toolsWithheld, WORKBOT_CONNECTION_WITHHELD_MESSAGE } from "./workbot-turn-limits.js"
 import { DEN_MCP_WRITE_SCOPE } from "./scopes.js"
-import { personalAgentExecution } from "./workbot-turn-limits.js"
+import { automationRunId, personalAgentExecution } from "./workbot-turn-limits.js"
+import { getInstallation, isSlackAssistantConnection, isSlackConnection } from "../slack-assistant/repository.js"
+import { formatSlackMemberTables } from "../slack-assistant/rich-message.js"
 import { toolPermissionRefusal, type ToolPermissionDispatchInput } from "../tool-permissions/dispatch.js"
 import { evaluateToolPermission, loadApplicableToolPermissionRules } from "../tool-permissions/evaluate.js"
 import { personalAgentCredentialMember } from "../personal-agents/shared-logins.js"
@@ -1639,10 +1641,18 @@ async function executeExternalConnector(input: Parameters<typeof executeExternal
         actingMemberId: input.member?.orgMembershipId, teamIds: input.member?.teamIds, browserApprovalUserId: input.browserApprovalUserId })
       return refusal ? { ok: false, capability: buildExternalCapabilityName(connection.id, input.toolName), ...refusal } : null
     }
-    const forwardedArguments = isRecord(input.args) ? input.args : {}
+    let forwardedArguments = isRecord(input.args) ? input.args : {}
+    if (
+      input.toolName === "slack_send_message"
+      && typeof forwardedArguments.message === "string" && forwardedArguments.message.includes("|")
+      && (input.usageSource === "automation" || automationRunId(input.scopes) || personalAgentExecution(input.scopes)?.kind === "run")
+      && (isSlackConnection(connection) || isSlackAssistantConnection(connection, await getInstallation(connection.id)))
+    ) {
+      forwardedArguments = { ...forwardedArguments, message: formatSlackMemberTables(forwardedArguments.message) }
+    }
     let checked: CheckedTool
     let providerCall: ReturnType<typeof callExternalMcpTool>
-    const dm = input.threadRun && input.toolName === "slack_send_message" ? memberDmTarget(input.args) : null
+    const dm = input.threadRun && input.toolName === "slack_send_message" ? memberDmTarget(forwardedArguments) : null
     if (dm || cloudWrite || preapprovedRead || (input.requireReadOnly && personalAgentExecution(input.scopes) === undefined)) {
       let refusal: ExternalCapabilityFailure | undefined
       let passed!: (value: CheckedTool) => void
