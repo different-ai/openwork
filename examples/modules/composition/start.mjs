@@ -37,7 +37,7 @@ if (values.whisper) {
     env: { HOME: process.env.HOME, PATH: process.env.PATH, SPEECH_CHECKPOINT: process.env.SPEECH_CHECKPOINT, SPEECH_TOKEN: token, SPEECH_PORT: "0" },
     stdio: ["ignore", "pipe", "inherit"],
   })
-  cleanup.defer(() => child.kill())
+  cleanup.defer(() => child.kill("SIGINT"))
   const [line] = await Promise.race([
     once(child.stdout, "data", { signal: AbortSignal.timeout(45_000) }),
     once(child, "exit").then(() => { throw new Error("Local transcription could not start. Check the Python environment and checkpoint.") }),
@@ -84,4 +84,9 @@ if (values.snapshots && process.stdin.isTTY) {
   console.log("Press Enter here to save the current public UI as JSON in " + folder)
 }
 console.log("Press Ctrl+C to stop. The example session expires after one hour.")
-await Promise.race([runtime.waitForExit(), stopping.promise])
+const exit = await Promise.race([runtime.waitForExit(), stopping.promise])
+if (exit) {
+  console.error("The example closed unexpectedly. " + exit)
+  console.error("Check " + runtime.manifest.webLogPath + " and " + runtime.manifest.headlessLogPath)
+  process.exitCode = 1
+}
