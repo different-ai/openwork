@@ -94,7 +94,11 @@ Den stores the approved content in the organization's database. Startup never ex
 
 ## Connect an independently hosted backend
 
-The [Daily brief example](https://github.com/different-ai/openwork/tree/dev/examples/modules/installed) pairs a React page with a read-only service. The source directory contains the following files.
+The [Daily brief example](https://github.com/different-ai/openwork/tree/dev/examples/modules/installed) pairs a React page with a read-only service. Select **Daily brief** to see the signed-in member's example assignments.
+
+![Daily brief in a Web session showing three sample assignments and Back to chat](/images/extensions/daily-brief.png)
+
+The source directory contains the following files.
 
 | File | Purpose |
 | --- | --- |
@@ -155,6 +159,12 @@ For a backend-only installation, omit `client`. Authorized members can discover 
 ## Upgrade or withdraw
 
 Change the version, build a new release, inspect it and approve its new release digest. Clients pin the initial versions for that session. They periodically check their grants and withdraw stale contributions. A new version loads after refresh or restart. A disabled flag, missing permissions, an invalid digest or a failed service check leaves the native UI available.
+
+<Accordion title="What should a member see after access is withdrawn?">
+  The extension link disappears from the sidebar. Members can still start a chat and use native controls.
+
+  ![The native Web session without the Daily brief link after the feature is disabled](/images/extensions/native-session.png)
+</Accordion>
 
 To roll back, reinstall a previously reviewed file with its digest and matching operator configuration. To withdraw, check the current installation first.
 
