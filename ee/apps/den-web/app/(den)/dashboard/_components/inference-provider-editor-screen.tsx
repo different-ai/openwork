@@ -411,7 +411,9 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
       {provider?.catalogWarning ? <DenNotice tone="warning" message={provider.catalogWarning} className="mt-4" /> : null}
 
       <section className={`${CARD} mt-5`} aria-labelledby="gateway-key-heading">
-        <h2 id="gateway-key-heading" className={CARD_TITLE}>Key</h2>
+        <PublicPart path="dashboard.gateway.editor.credentials.heading" value={{ label: "Key" }}>
+          {({ label }) => <h2 id="gateway-key-heading" className={CARD_TITLE}>{label}</h2>}
+        </PublicPart>
         <DenSegmented<"org" | "member" | "federated"> className="mt-3" aria-label="Credential mode" value={usingFederation ? "federated" : credentialMode} options={[
           { value: "org", label: "Shared API key" },
           { value: "member", label: "Each member signs in", disabled: !memberSignInSupported },
@@ -464,7 +466,9 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
                   onChange={(event) => { const value = event.target.value; setAwsSso((current) => ({ ...current, [field.key]: value })); setRotationAcknowledged(false); }} />
               </label>
             ))}
-            <Link href={MEMBER_SIGN_IN_DOC_URLS.aws_sso} target="_blank" rel="noopener noreferrer" className={buttonVariants({ variant: "secondary", size: "sm", className: "mt-3 w-fit" })}>Read setup instructions</Link>
+            <PublicPart path="dashboard.gateway.editor.credentials.instructions" value={{ label: "Read setup instructions" }}>
+              {({ label }) => <Link href={MEMBER_SIGN_IN_DOC_URLS.aws_sso} target="_blank" rel="noopener noreferrer" className={buttonVariants({ variant: "secondary", size: "sm", className: "mt-3 w-fit" })}>{label}</Link>}
+            </PublicPart>
           </>
         ) : credentialMode === "member" ? (
           <>
@@ -482,7 +486,9 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
             {signInMethod === "microsoft" ? <label className={LABEL}>Directory (tenant) ID<DenInput className={`mt-1.5 ${MONO_INPUT}`} data-testid="gateway-oauth-tenant-id" value={oauthTenantId} autoComplete="off" placeholder="00000000-0000-0000-0000-000000000000" onChange={(event) => { setOauthTenantId(event.target.value); setRotationAcknowledged(false); }} /></label> : null}
             <label className={LABEL}>{signInMethod === "microsoft" ? "Application (client) ID" : "OAuth client ID"}<DenInput className={`mt-1.5 ${MONO_INPUT}`} data-testid="gateway-oauth-client-id" value={oauthClientId} autoComplete="off" onChange={(event) => { setOauthClientId(event.target.value); setRotationAcknowledged(false); }} /></label>
             <label className={LABEL}>{signInMethod === "microsoft" ? "Client secret" : "OAuth client secret"} {configuredSet?.hasOauthClientSecret ? "(configured)" : ""}<DenSecretInput className={`mt-1.5 ${MONO_INPUT}`} data-testid="gateway-oauth-client-secret" value={oauthClientSecret} autoComplete="new-password" onChange={(value) => { setOauthClientSecret(value); setRotationAcknowledged(false); }} saved={configuredSet?.hasOauthClientSecret === true} replaceTestId="gateway-oauth-client-secret-replace" /></label>
-            <Link href={MEMBER_SIGN_IN_DOC_URLS[signInMethod ?? "google"]} target="_blank" rel="noopener noreferrer" className={buttonVariants({ variant: "secondary", size: "sm", className: "mt-3 w-fit" })}>Read setup instructions</Link>
+            <PublicPart path="dashboard.gateway.editor.credentials.instructions" value={{ label: "Read setup instructions" }}>
+              {({ label }) => <Link href={MEMBER_SIGN_IN_DOC_URLS[signInMethod ?? "google"]} target="_blank" rel="noopener noreferrer" className={buttonVariants({ variant: "secondary", size: "sm", className: "mt-3 w-fit" })}>{label}</Link>}
+            </PublicPart>
           </>
         ) : usingFederation ? (
           <>
@@ -497,7 +503,9 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
             <label className={LABEL}>{bedrock ? "Role ARN" : "Federated service account email"}
               <DenInput data-testid="gateway-federated-target" className={`mt-1.5 ${MONO_INPUT}`} value={federationTarget} onChange={event => setFederationTarget(event.target.value)} placeholder={provider?.credentials?.some(row => row.credentialSetId === configuredSet?.id && row.kind === formInput.federation?.kind && row.status === "active") ? "Enter a replacement to change the saved target" : bedrock ? "arn:aws:iam::123456789012:role/BedrockInference" : "inference@project.iam.gserviceaccount.com"} />
             </label>
-            <Link href={MEMBER_SIGN_IN_DOC_URLS[bedrock ? "aws_sso" : "google"]} target="_blank" rel="noopener noreferrer" className="mt-2 inline-block text-sm underline">Federation setup instructions</Link>
+            <PublicPart path="dashboard.gateway.editor.credentials.instructions" value={{ label: "Federation setup instructions" }}>
+              {({ label }) => <Link href={MEMBER_SIGN_IN_DOC_URLS[bedrock ? "aws_sso" : "google"]} target="_blank" rel="noopener noreferrer" className="mt-2 inline-block text-sm underline">{label}</Link>}
+            </PublicPart>
           </>
         ) : vertex ? (
           <label className={LABEL}>Service account JSON<DenSecretInput multiline className={`mt-1.5 ${MONO_INPUT}`} data-testid="gateway-service-account" value={serviceAccountJson} onChange={setServiceAccountJson} saved={configuredSet?.configured === true} placeholder="Paste the key file" replaceTestId="gateway-service-account-replace" /></label>
@@ -538,7 +546,9 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
       </section>
 
       <section className={`${CARD} mt-3 scroll-mt-20`} aria-labelledby="gateway-access-heading" ref={accessSection}>
-        <h2 id="gateway-access-heading" className={CARD_TITLE}>{focused ? `Who can use ${displayName}?` : "Who can use it"}</h2>
+        <PublicPart path="dashboard.gateway.editor.access.heading" value={{}}>
+          <h2 id="gateway-access-heading" className={CARD_TITLE}>{focused ? `Who can use ${displayName}?` : "Who can use it"}</h2>
+        </PublicPart>
         <div className="mt-3 flex items-center gap-3">
           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gray-100 text-gray-500"><Globe className="h-4 w-4" aria-hidden="true" /></span>
           <span className="min-w-0 flex-1">
@@ -637,7 +647,11 @@ export function InferenceProviderEditorScreen({ inferenceProviderId, catalogProv
         </div>
       ) : null}
 
-      <DenStickyActionBar summary={<span>{allowAllModels ? `All ${displayName} models` : `${modelIds.length} ${modelIds.length === 1 ? "model" : "models"}`} · {access.allMembers ? "everyone" : `${access.teamIds.length + access.memberIds.length} teams or people`}{provider?.updatedAt ? ` · saved ${formatProviderTimestamp(provider.updatedAt)}` : ""}</span>}>
+      <DenStickyActionBar summary={
+        <PublicPart path="dashboard.gateway.editor.summary" value={{}}>
+          <span>{allowAllModels ? `All ${displayName} models` : `${modelIds.length} ${modelIds.length === 1 ? "model" : "models"}`} · {access.allMembers ? "everyone" : `${access.teamIds.length + access.memberIds.length} teams or people`}{provider?.updatedAt ? ` · saved ${formatProviderTimestamp(provider.updatedAt)}` : ""}</span>
+        </PublicPart>
+      }>
         {provider ? (
           <AlertDialog.Root open={confirmDelete && !reauthDialogOpen} onOpenChange={(open) => { if (saving) return; setConfirmDelete(open); if (open) setSaveError(null); else removalLimits.reset(); }}>
             <AlertDialog.Trigger disabled={saving} className={buttonVariants({ variant: "secondary" })} data-testid="gateway-provider-remove">Remove</AlertDialog.Trigger>

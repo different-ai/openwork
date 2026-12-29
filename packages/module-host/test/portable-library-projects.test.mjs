@@ -56,3 +56,44 @@ test("Library and project children eject the native source and can be reviewed a
   assert.equal(await readFile(join(restored.backup, file), "utf8"), owned)
   assert.equal((await review(spec)).digest, before.digest)
 })
+
+test("own one inline reply duration, edit and render it, then restore its original source", async t => {
+  const { createRequire } = await import("node:module")
+  const { symlink, mkdir } = await import("node:fs/promises")
+  const { dirname } = await import("node:path")
+  const app = createRequire(new URL("../../../apps/app/package.json", import.meta.url))
+  const { createElement } = app("react")
+  const { renderToStaticMarkup } = app("react-dom/server")
+  const root = await mkdtemp(join(tmpdir(), "editable-inline-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(join(root, "node_modules"))
+  await symlink(dirname(app.resolve("react/package.json")), join(root, "node_modules/react"), "junction")
+  const target = "chat.reply.duration"
+  const dir = join(root, "duration")
+  await eject(target, dir)
+  const filename = join(dir, "Renderer.tsx")
+  const source = await readFile(filename, "utf8")
+  assert.match(source, /PartProps<"chat.reply.duration">/)
+  assert.ok(!source.includes("replyWorkedLabel") && !source.includes("message-list"))
+  const spec = join(root, "deployment.json")
+  await writeFile(spec, JSON.stringify({
+    organizationId: "local", apps: [{ id: "one", name: "One", version: "1.0.0", modules: ["duration"] }],
+  }))
+  async function render() {
+    const { client, digest } = await review(spec)
+    const bundle = join(root, digest + ".mjs")
+    await writeFile(bundle, client)
+    const { pathToFileURL } = await import("node:url")
+    const { default: load } = await import(pathToFileURL(bundle).href)
+    const [{ features }] = (await load("one")).apps[0].sources
+    const node = features.appearance.ui.chat.reply.duration
+    return renderToStaticMarkup(createElement(node.render, { label: "Three minutes", native: null }))
+  }
+  assert.equal(await render(), "<span>Three minutes</span>")
+  await writeFile(filename, source.replaceAll("span", "strong"))
+  assert.equal(await render(), "<strong>Three minutes</strong>")
+  assert.deepEqual((await changes(dir)).localChanges, ["Renderer.tsx"])
+  await restore(dir, "Renderer.tsx")
+  assert.equal(await render(), "<span>Three minutes</span>")
+  await assert.rejects(eject("composer.submit", join(root, "protected")), /Unknown eject/)
+})

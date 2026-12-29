@@ -161,7 +161,7 @@ export function nativePath(node) {
   return argument && ts.isLiteralTypeNode(argument) && ts.isStringLiteral(argument.literal) ? argument.literal.text : undefined;
 }
 
-export function scanUIFields(file, text, paths) {
+export function scanUIFields(file, text, paths, observe) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const symbol = bind(source);
   const failures = [];
@@ -173,6 +173,7 @@ export function scanUIFields(file, text, paths) {
     if (!contract || !isHost(opening.tagName, symbol)) return;
     const line = source.getLineAndCharacterOfPosition(host.getStart(source)).line + 1;
 
+    observe?.({ host, symbol, contract, file, line, path });
     const fail = message => failures.push({ file, line, path, message: path + " " + message });
     const fields = editableKeys(contract);
     const keys = new Set();
@@ -201,10 +202,10 @@ export function scanUIFields(file, text, paths) {
   return failures;
 }
 
-export async function checkUIFields(parts, paths, cwd = root) {
+export async function checkUIFields(parts, paths, cwd = root, observe) {
   const failures = [];
   for (const file of new Set(parts.flatMap(site => site.nativeFile ? [site.file, site.nativeFile] : [site.file]))) {
-    failures.push(...scanUIFields(file, await readFile(join(cwd, file), "utf8"), paths));
+    failures.push(...scanUIFields(file, await readFile(join(cwd, file), "utf8"), paths, observe));
   }
   return failures;
 }

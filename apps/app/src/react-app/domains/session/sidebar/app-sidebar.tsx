@@ -1003,23 +1003,27 @@ function AppSidebarContent(props: AppSidebarProps) {
                 </PublicPart>
               ) : null}
             </div>)}
-            {feed ? <SessionFeedList feed={feed} /> : <Reorder.Group
-              as="div"
-              axis="y"
-              values={props.workspaceSessionGroups.map((group) => group.workspace.id)}
-              onReorder={(workspaceIds) => props.onReorderWorkspaces?.(workspaceIds)}
-              className="flex flex-col gap-0.5"
-            >
-              {visibleWorkspaceGroups.map((group, index) => (
-                <WorkspaceReorderItem
-                  key={group.workspace.id}
-                  group={group}
-                  className={cn(index === 0 && "mac:pt-0")}
-                  previewCount={previewCount(group.workspace.id)}
-                  showMoreSessions={showMoreSessions}
-                />
-              ))}
-            </Reorder.Group>}
+            {feed ? <SessionFeedList feed={feed} /> : (
+              <PublicPart path="sidebar.workspaces.list" value={{ count: visibleWorkspaceGroups.length }}>
+                <Reorder.Group
+                  as="div"
+                  axis="y"
+                  values={props.workspaceSessionGroups.map((group) => group.workspace.id)}
+                  onReorder={(workspaceIds) => props.onReorderWorkspaces?.(workspaceIds)}
+                  className="flex flex-col gap-0.5"
+                >
+                  {visibleWorkspaceGroups.map((group, index) => (
+                    <WorkspaceReorderItem
+                      key={group.workspace.id}
+                      group={group}
+                      className={cn(index === 0 && "mac:pt-0")}
+                      previewCount={previewCount(group.workspace.id)}
+                      showMoreSessions={showMoreSessions}
+                    />
+                  ))}
+                </Reorder.Group>
+              </PublicPart>
+            )}
             {!feedView && archivedSessions.length > 0 ? (
               <GlobalArchivedSessions entries={archivedSessions} />
             ) : null}
@@ -1173,7 +1177,9 @@ function ProjectsList({ groups, projects, sideChats, create, connect }: {
       }}>
         {header}
         {list}
-        {!home && <p role="status" className="px-3 py-1 text-xs text-muted-foreground">{t("projects.missing_home")}</p>}
+        {!home && <PublicPart path="sidebar.projects.missingHome" value={{ label: t("projects.missing_home") }}>
+          {({ label }) => <p role="status" className="px-3 py-1 text-xs text-muted-foreground">{label}</p>}
+        </PublicPart>}
         {chatGroups}
         {recent}
       </PublicPart>
@@ -1320,24 +1326,13 @@ const FEED_SECTION_LABEL: Record<Exclude<FeedSection, "all">, () => string> = {
   inactive: () => t("workspace_list.feed_inactive"),
 };
 
-const FEED_GROUP_BY_LABEL: Record<FeedGroupBy, () => string> = {
-  day: () => t("workspace_list.feed_group_day"),
-  activity: () => t("workspace_list.feed_group_activity"),
-  none: () => t("workspace_list.feed_group_none"),
-};
-
-const FEED_SORT_BY_LABEL: Record<FeedSortBy, () => string> = {
-  activity: () => t("workspace_list.feed_sort_activity"),
-  created: () => t("workspace_list.feed_sort_created"),
-};
-
 function RecentChatMenu({ options, create }: { options: NonNullable<ChatProjects["recent"]>; create: () => void }) {
   const trigger = React.useRef<HTMLButtonElement>(null);
-  const choice = <T extends string,>(label: string, value: T, labels: Record<T, string>, change: (next: T) => void) => (
+  const choice = <T extends string,>(label: string, value: T, labels: Record<T, React.ReactNode>, change: (next: T) => void) => (
     <DropdownMenuGroup>
       <DropdownMenuLabel className="px-2 py-1 font-medium">{label}</DropdownMenuLabel>
       <DropdownMenuRadioGroup value={value} onValueChange={change} aria-label={label}>
-        {Object.entries<string>(labels).map(([key, text]) => (
+        {Object.entries<React.ReactNode>(labels).map(([key, text]) => (
           <DropdownMenuRadioItem key={key} value={key} closeOnClick className="min-h-8 rounded-lg py-1 ps-2 text-sm font-normal">
             {text}
           </DropdownMenuRadioItem>
@@ -1361,13 +1356,21 @@ function RecentChatMenu({ options, create }: { options: NonNullable<ChatProjects
         {({ label, Icon, invoke }) => <DropdownMenuItem className="text-foreground!" onClick={invoke}><Icon />{label}</DropdownMenuItem>}
       </PublicPart>
       <DropdownMenuSeparator />
-      {choice(t("workspace_list.feed_sort_by"), options.sortBy, {
-        activity: t("recent.activity"), created: t("recent.created"), name: t("recent.name"),
-      }, sortBy => options.update({ sortBy }))}
+      <PublicPart path="sidebar.projects.recent.options.sortBy" value={{ label: t("workspace_list.feed_sort_by"), selected: options.sortBy }}>
+        {({ label }) => choice(label, options.sortBy, {
+          activity: <PublicPart path="sidebar.projects.recent.options.sortBy.activity" value={{ label: t("recent.activity") }}>{({ label }) => label}</PublicPart>,
+          created: <PublicPart path="sidebar.projects.recent.options.sortBy.created" value={{ label: t("recent.created") }}>{({ label }) => label}</PublicPart>,
+          name: <PublicPart path="sidebar.projects.recent.options.sortBy.name" value={{ label: t("recent.name") }}>{({ label }) => label}</PublicPart>,
+        }, sortBy => options.update({ sortBy }))}
+      </PublicPart>
       <DropdownMenuSeparator />
-      {choice(t("recent.scheduled"), options.scheduled, {
-        shown: t("recent.shown"), grouped: t("recent.grouped"), hidden: t("recent.hidden"),
-      }, scheduled => options.update({ scheduled }))}
+      <PublicPart path="sidebar.projects.recent.options.scheduled" value={{ label: t("recent.scheduled"), selected: options.scheduled }}>
+        {({ label }) => choice(label, options.scheduled, {
+          shown: <PublicPart path="sidebar.projects.recent.options.scheduled.shown" value={{ label: t("recent.shown") }}>{({ label }) => label}</PublicPart>,
+          grouped: <PublicPart path="sidebar.projects.recent.options.scheduled.grouped" value={{ label: t("recent.grouped") }}>{({ label }) => label}</PublicPart>,
+          hidden: <PublicPart path="sidebar.projects.recent.options.scheduled.hidden" value={{ label: t("recent.hidden") }}>{({ label }) => label}</PublicPart>,
+        }, scheduled => options.update({ scheduled }))}
+      </PublicPart>
     </DropdownMenuContent>
   </DropdownMenu>;
 }
@@ -1376,7 +1379,16 @@ function FeedOrderMenu() {
   const groupBy = useSessionManagementStore((state) => state.feedGroupBy);
   const sortBy = useSessionManagementStore((state) => state.feedSortBy);
   const isDefault = groupBy === DEFAULT_FEED_GROUP_BY && sortBy === DEFAULT_FEED_SORT_BY;
-  const choice = (label: string, value: string) => (
+  const grouping = {
+    day: <PublicPart path="sidebar.feed.options.groupBy.day" value={{ label: t("workspace_list.feed_group_day") }}>{({ label }) => label}</PublicPart>,
+    activity: <PublicPart path="sidebar.feed.options.groupBy.activity" value={{ label: t("workspace_list.feed_group_activity") }}>{({ label }) => label}</PublicPart>,
+    none: <PublicPart path="sidebar.feed.options.groupBy.none" value={{ label: t("workspace_list.feed_group_none") }}>{({ label }) => label}</PublicPart>,
+  } satisfies Record<FeedGroupBy, React.ReactNode>;
+  const sorting = {
+    activity: <PublicPart path="sidebar.feed.options.sortBy.activity" value={{ label: t("workspace_list.feed_sort_activity") }}>{({ label }) => label}</PublicPart>,
+    created: <PublicPart path="sidebar.feed.options.sortBy.created" value={{ label: t("workspace_list.feed_sort_created") }}>{({ label }) => label}</PublicPart>,
+  } satisfies Record<FeedSortBy, React.ReactNode>;
+  const choice = (label: string, value: React.ReactNode) => (
     <>
       <span className="flex-1">{label}</span>
       <span className="font-normal text-muted-foreground">{value}</span>
@@ -1399,36 +1411,46 @@ function FeedOrderMenu() {
         )}
       </PublicPart>
       <DropdownMenuContent align="end" side="bottom" sideOffset={4} className="w-56">
-        <DropdownMenuSub>
-          <DropdownMenuSubTrigger>{choice(t("workspace_list.feed_group_by"), FEED_GROUP_BY_LABEL[groupBy]())}</DropdownMenuSubTrigger>
-          <DropdownMenuSubContent>
-            <DropdownMenuRadioGroup
-              value={groupBy}
-              onValueChange={(value: FeedGroupBy) => useSessionManagementStore.getState().setFeedGroupBy(value)}
-            >
-              {FEED_GROUP_BY_OPTIONS.map((option) => (
-                <DropdownMenuRadioItem key={option} value={option} data-feed-group-by={option}>
-                  {FEED_GROUP_BY_LABEL[option]()}
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuSubContent>
-        </DropdownMenuSub>
-        <DropdownMenuSub>
-          <DropdownMenuSubTrigger>{choice(t("workspace_list.feed_sort_by"), FEED_SORT_BY_LABEL[sortBy]())}</DropdownMenuSubTrigger>
-          <DropdownMenuSubContent>
-            <DropdownMenuRadioGroup
-              value={sortBy}
-              onValueChange={(value: FeedSortBy) => useSessionManagementStore.getState().setFeedSortBy(value)}
-            >
-              {FEED_SORT_BY_OPTIONS.map((option) => (
-                <DropdownMenuRadioItem key={option} value={option} data-feed-sort-by={option}>
-                  {FEED_SORT_BY_LABEL[option]()}
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuSubContent>
-        </DropdownMenuSub>
+        <PublicPart path="sidebar.feed.options.groupBy" value={{
+          label: t("workspace_list.feed_group_by"), selected: groupBy, isDefault: groupBy === DEFAULT_FEED_GROUP_BY,
+        }}>
+          {({ label }) => <DropdownMenuSub>
+            <DropdownMenuSubTrigger>{choice(label, grouping[groupBy])}</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
+              <DropdownMenuRadioGroup
+                aria-label={label}
+                value={groupBy}
+                onValueChange={(value: FeedGroupBy) => useSessionManagementStore.getState().setFeedGroupBy(value)}
+              >
+                {FEED_GROUP_BY_OPTIONS.map((option) => (
+                  <DropdownMenuRadioItem key={option} value={option} data-feed-group-by={option}>
+                    {grouping[option]}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>}
+        </PublicPart>
+        <PublicPart path="sidebar.feed.options.sortBy" value={{
+          label: t("workspace_list.feed_sort_by"), selected: sortBy, isDefault: sortBy === DEFAULT_FEED_SORT_BY,
+        }}>
+          {({ label }) => <DropdownMenuSub>
+            <DropdownMenuSubTrigger>{choice(label, sorting[sortBy])}</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
+              <DropdownMenuRadioGroup
+                aria-label={label}
+                value={sortBy}
+                onValueChange={(value: FeedSortBy) => useSessionManagementStore.getState().setFeedSortBy(value)}
+              >
+                {FEED_SORT_BY_OPTIONS.map((option) => (
+                  <DropdownMenuRadioItem key={option} value={option} data-feed-sort-by={option}>
+                    {sorting[option]}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>}
+        </PublicPart>
         <DropdownMenuSeparator />
         <PublicPart path="sidebar.feed.options.reset" value={{
           label: t("workspace_list.feed_order_reset"), disabled: isDefault,
@@ -1562,10 +1584,12 @@ function SessionFeedList({ feed }: { feed: SessionFeed }) {
       <SidebarGroup key={key} data-sidebar-feed-section={key} className="pb-0 pt-2">
         <PublicPart path="sidebar.feed.section" value={state}>
           <Collapsible defaultOpen className="group/scheduled">
-            <CollapsibleTrigger className={cn(SIDEBAR_SECTION_LABEL, "flex h-6 items-center gap-1 ps-3 hover:text-foreground")}>
-              {heading}
-              <ChevronRight className="size-3.5 transition-transform group-data-open/scheduled:rotate-90" />
-            </CollapsibleTrigger>
+            <PublicPart path="sidebar.feed.section.scheduled.disclosure" value={{ Icon: ChevronRight, count: state.count, recent: state.recent }}>
+              {({ Icon }) => <CollapsibleTrigger className={cn(SIDEBAR_SECTION_LABEL, "flex h-6 items-center gap-1 ps-3 hover:text-foreground")}>
+                {heading}
+                <Icon className="size-3.5 transition-transform group-data-open/scheduled:rotate-90" />
+              </CollapsibleTrigger>}
+            </PublicPart>
             <CollapsibleContent><SidebarMenu><SidebarMenuItem>{list}</SidebarMenuItem></SidebarMenu></CollapsibleContent>
           </Collapsible>
         </PublicPart>
@@ -1639,7 +1663,7 @@ function FeedShelfDock({ feed, archived, groups }: {
                 {({ label, Icon }) => (
                   <button
                     type="button"
-                    className="hidden size-5 items-center justify-center rounded text-muted-foreground hover:bg-sidebar-accent hover:text-foreground group-hover/separator:flex"
+                    className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-sidebar-accent hover:text-foreground"
                     aria-label={label}
                     title={label}
                     onClick={(event) => {
@@ -1679,47 +1703,62 @@ function FeedShelf({ shelf, icon, label, detail, attention = null, action, entri
   expanded: boolean;
   onExpandedChange: (open: boolean) => void;
 }) {
+  const archived = shelf === "archived";
+  const count = entries.length;
   return (
     <SidebarGroup data-feed-shelf={shelf} className="py-0">
       <SidebarGroupContent>
         <Collapsible open={expanded} onOpenChange={onExpandedChange} className="group/shelf">
-          <CollapsibleTrigger
-            render={
-              <button
-                type="button"
-                className={cn("group/separator flex h-6 w-full cursor-pointer items-center gap-2 pe-2 rounded-md transition-colors hover:bg-sidebar-accent/50", SIDEBAR_ROW_LANE)}
-              >
-                <SidebarGlyphSlot>{icon}</SidebarGlyphSlot>
-                <PublicPart path="sidebar.feed.shelf.name" value={{ archived: shelf === "archived", expanded, count: entries.length }}>
-                  <span className={cn("min-w-0 truncate", SIDEBAR_SECTION_LABEL)}>{label}</span>
-                </PublicPart>
-                {detail ? <span className="min-w-0 shrink truncate text-[11px] text-muted-foreground/60">{detail}</span> : null}
-                <span className="text-[11px] tabular-nums text-muted-foreground/70">{entries.length}</span>
-                {attention ? (
-                  <span
-                    className="size-1.5 shrink-0 rounded-full"
-                    style={{ backgroundColor: attention === "needs-you" ? OUTCOME_DOT_NEEDS_ACTION : OUTCOME_DOT_UNREAD }}
-                    aria-label={attention === "needs-you" ? t("workspace_list.session_needs_attention") : t("workspace_list.session_unread")}
-                  />
-                ) : null}
-                <span className="ml-auto flex items-center">
-                  {action}
-                  <ChevronRight className="size-3.5 text-muted-foreground transition-transform duration-200 group-data-open/shelf:rotate-90" />
-                </span>
-              </button>
-            }
-          />
+          <PublicPart path="sidebar.feed.shelf.disclosure" value={{ Icon: ChevronRight, archived, expanded, count, showWorkspace: true }}>
+            {({ Icon, showWorkspace }) => (
+              <div className="group/separator relative flex items-center">
+                <CollapsibleTrigger
+                  render={
+                    <button
+                      type="button"
+                      className={cn("flex h-6 w-full min-w-0 cursor-pointer items-center gap-2 pe-2 rounded-md transition-colors hover:bg-sidebar-accent/50", SIDEBAR_ROW_LANE)}
+                    >
+                      <SidebarGlyphSlot>{icon}</SidebarGlyphSlot>
+                      <PublicPart path="sidebar.feed.shelf.name" value={{ archived, expanded, count }}>
+                        <span className={cn("min-w-0 truncate", SIDEBAR_SECTION_LABEL)}>{label}</span>
+                      </PublicPart>
+                      {showWorkspace && detail ? <span className="min-w-0 shrink truncate text-[11px] text-muted-foreground/60">{detail}</span> : null}
+                      <span className="text-[11px] tabular-nums text-muted-foreground/70">{count}</span>
+                      {attention && <PublicPart path="sidebar.feed.shelf.attention" value={{ status: attention }}>
+                        <span
+                          className="size-1.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: attention === "needs-you" ? OUTCOME_DOT_NEEDS_ACTION : OUTCOME_DOT_UNREAD }}
+                          aria-label={attention === "needs-you" ? t("workspace_list.session_needs_attention") : t("workspace_list.session_unread")}
+                        />
+                      </PublicPart>}
+                      <span className={cn("ml-auto flex items-center", action && "group-hover/separator:ps-5 group-focus-within/separator:ps-5 pointer-coarse:ps-5")}>
+                        <Icon className="size-3.5 text-muted-foreground transition-transform duration-200 group-data-open/shelf:rotate-90" />
+                      </span>
+                    </button>
+                  }
+                />
+                {action && <span className={cn(
+                  "pointer-events-none absolute end-6 flex items-center opacity-0",
+                  "group-hover/separator:pointer-events-auto group-hover/separator:opacity-100",
+                  "group-focus-within/separator:pointer-events-auto group-focus-within/separator:opacity-100",
+                  "pointer-coarse:pointer-events-auto pointer-coarse:opacity-100",
+                )}>{action}</span>}
+              </div>
+            )}
+          </PublicPart>
           <CollapsibleContent>
             <div data-feed-shelf-rows className="no-scrollbar max-h-37 overflow-x-hidden overflow-y-auto overscroll-contain">
-              <SidebarMenu>
-                <SidebarMenuItem>
-                  <SidebarMenuSub>
-                    {entries.map((entry) => (
-                      <FeedSessionRow key={`${entry.group.workspace.id}:${entry.session.id}`} entry={entry} subtitleFor={subtitleFor} />
-                    ))}
-                  </SidebarMenuSub>
-                </SidebarMenuItem>
-              </SidebarMenu>
+              <PublicPart path="sidebar.feed.shelf.list" value={{ archived, count }}>
+                <SidebarMenu>
+                  <SidebarMenuItem>
+                    <SidebarMenuSub>
+                      {entries.map((entry) => (
+                        <FeedSessionRow key={`${entry.group.workspace.id}:${entry.session.id}`} entry={entry} subtitleFor={subtitleFor} />
+                      ))}
+                    </SidebarMenuSub>
+                  </SidebarMenuItem>
+                </SidebarMenu>
+              </PublicPart>
             </div>
           </CollapsibleContent>
         </Collapsible>
@@ -1735,27 +1774,29 @@ function GlobalArchivedSessions({ entries }: { entries: GlobalArchivedSessionEnt
     <SidebarGroup data-global-archived-sessions className="mt-4 pb-1 pt-0">
       <SidebarGroupContent>
         <Collapsible open={expanded} onOpenChange={setExpanded} className="group/archived">
-          <CollapsibleTrigger
-            render={
-              <button
-                type="button"
-                className={cn("group/separator flex h-6 w-full cursor-pointer items-center gap-2 pe-2 rounded-md transition-colors hover:bg-sidebar-accent/50", SIDEBAR_ROW_LANE)}
-              >
-                <PublicPart path="sidebar.archived.heading" value={{
-                  label: t("session_management.archived_label"), Icon: Archive, expanded, count: entries.length,
-                }}>
-                  {({ label, Icon, count }) => <>
-                    <SidebarGlyphSlot>
-                      <Icon className="size-3.5 text-muted-foreground" />
-                    </SidebarGlyphSlot>
-                    <span className={SIDEBAR_SECTION_LABEL}>{label}</span>
-                    <span className="text-[11px] tabular-nums text-muted-foreground/70">{count}</span>
-                  </>}
-                </PublicPart>
-                <ChevronRight className="ml-auto size-3.5 text-muted-foreground transition-transform duration-200 group-data-open/archived:rotate-90" />
-              </button>
-            }
-          />
+          <PublicPart path="sidebar.archived.disclosure" value={{ Icon: ChevronRight, expanded, count: entries.length }}>
+            {({ Icon: DisclosureIcon }) => <CollapsibleTrigger
+              render={
+                <button
+                  type="button"
+                  className={cn("group/separator flex h-6 w-full cursor-pointer items-center gap-2 pe-2 rounded-md transition-colors hover:bg-sidebar-accent/50", SIDEBAR_ROW_LANE)}
+                >
+                  <PublicPart path="sidebar.archived.heading" value={{
+                    label: t("session_management.archived_label"), Icon: Archive, expanded, count: entries.length,
+                  }}>
+                    {({ label, Icon, count }) => <>
+                      <SidebarGlyphSlot>
+                        <Icon className="size-3.5 text-muted-foreground" />
+                      </SidebarGlyphSlot>
+                      <span className={SIDEBAR_SECTION_LABEL}>{label}</span>
+                      <span className="text-[11px] tabular-nums text-muted-foreground/70">{count}</span>
+                    </>}
+                  </PublicPart>
+                  <DisclosureIcon className="ml-auto size-3.5 text-muted-foreground transition-transform duration-200 group-data-open/archived:rotate-90" />
+                </button>
+              }
+            />}
+          </PublicPart>
           <CollapsibleContent>
             <PublicPart path="sidebar.archived.list" value={{ count: entries.length }}>
               <SidebarMenu>
@@ -1865,7 +1906,9 @@ function WorkspaceHeader({
     >
       <SidebarGlyphSlot>
         {isLoading ? (
-          <SessionDotMatrixLoader label={t("workspace.loading_tasks")} />
+          <PublicPart path="sidebar.workspaces.item.loading" value={{ label: t("workspace.loading_tasks"), selected }}>
+            {({ label }) => <SessionDotMatrixLoader label={label} />}
+          </PublicPart>
         ) : (
           <PublicPart path="sidebar.workspaces.item.avatar" value={{ selected }}>
             <WorkspaceAvatarPicker workspaceId={workspace.id} label={label} />
@@ -1897,9 +1940,11 @@ function WorkspaceHeader({
               </PublicPart>
             </span>
             {statusLabel ? (
-              <span className={cn("block text-xs", isError ? "text-destructive" : "text-muted-foreground")}>
-                {statusLabel}
-              </span>
+              <PublicPart path="sidebar.workspaces.item.status" value={{ selected, error: isError, loading: isLoading }}>
+                <span className={cn("block text-xs", isError ? "text-destructive" : "text-muted-foreground")}>
+                  {statusLabel}
+                </span>
+              </PublicPart>
             ) : null}
           </button>
         )}

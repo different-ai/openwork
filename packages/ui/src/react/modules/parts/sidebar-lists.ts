@@ -1,0 +1,56 @@
+import type { Glyph } from "../contract"
+import type { EditableField } from "../part-contract"
+
+export type Parts = {
+  /** @preserve */
+  "sidebar.feed.options.groupBy": { label: string; selected: "day" | "activity" | "none"; isDefault: boolean }
+  /** @preserve */
+  "sidebar.feed.options.groupBy.day": { label: string }
+  /** @preserve */
+  "sidebar.feed.options.groupBy.activity": { label: string }
+  /** @preserve */
+  "sidebar.feed.options.groupBy.none": { label: string }
+  /** @preserve */
+  "sidebar.feed.options.sortBy": { label: string; selected: "activity" | "created"; isDefault: boolean }
+  /** @preserve */
+  "sidebar.feed.options.sortBy.activity": { label: string }
+  /** @preserve */
+  "sidebar.feed.options.sortBy.created": { label: string }
+  /** @preserve */
+  "sidebar.projects.recent.options.sortBy": { label: string; selected: "activity" | "created" | "name" }
+  /** @preserve */
+  "sidebar.projects.recent.options.sortBy.activity": { label: string }
+  /** @preserve */
+  "sidebar.projects.recent.options.sortBy.created": { label: string }
+  /** @preserve */
+  "sidebar.projects.recent.options.sortBy.name": { label: string }
+  /** @preserve */
+  "sidebar.projects.recent.options.scheduled": { label: string; selected: "shown" | "grouped" | "hidden" }
+  /** @preserve */
+  "sidebar.projects.recent.options.scheduled.shown": { label: string }
+  /** @preserve */
+  "sidebar.projects.recent.options.scheduled.grouped": { label: string }
+  /** @preserve */
+  "sidebar.projects.recent.options.scheduled.hidden": { label: string }
+  /** @preserve */
+  "sidebar.projects.missingHome": { label: string }
+  /** @preserve */
+  "sidebar.feed.section.scheduled.disclosure": { Icon: Glyph; recent: boolean; count: number }
+  /** @preserve */
+  "sidebar.feed.shelf.disclosure": {
+    Icon: Glyph; archived: boolean; expanded: boolean; count: number
+    showWorkspace: EditableField<boolean>
+  }
+  /** @preserve */
+  "sidebar.feed.shelf.attention": { status: "needs-you" | "unread" }
+  /** @preserve */
+  "sidebar.feed.shelf.list": { archived: boolean; count: number }
+  /** @preserve */
+  "sidebar.archived.disclosure": { Icon: Glyph; expanded: boolean; count: number }
+  /** @preserve */
+  "sidebar.workspaces.list": { count: number }
+  /** @preserve */
+  "sidebar.workspaces.item.loading": { label: string; selected: boolean }
+  /** @preserve */
+  "sidebar.workspaces.item.status": { selected: boolean; error: boolean; loading: boolean }
+}

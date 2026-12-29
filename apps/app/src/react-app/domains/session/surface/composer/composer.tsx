@@ -4,6 +4,7 @@ import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, ty
 import { flushSync } from "react-dom";
 import type { Agent } from "@opencode-ai/sdk/v2/client";
 import type { PickerComputer } from "@openwork/types/computer-picker";
+import type { PartProps } from "@openwork/ui/modules";
 import { Check, ChevronDown, FileText, Paperclip, RefreshCw, Terminal, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SelectionRewrite } from "./selection-rewrite";
@@ -275,6 +276,46 @@ function isPlainModuleMessage(text: string, mentions: ComposerProps["mentions"])
     const mention = decodeComposerMentionValue(token.slice(1));
     return isComputerTarget(mention) || Object.hasOwn(mentions, mention);
   });
+}
+
+type MentionDisplay = {
+  personalAgent: PartProps<"composer.suggestions.mention.personalAgent">;
+  computer: PartProps<"composer.suggestions.mention.computer">;
+  agent: PartProps<"composer.suggestions.mention.agent">;
+  file: PartProps<"composer.suggestions.mention.file">;
+  task: PartProps<"composer.suggestions.task">;
+};
+
+function MentionSuggestionDisplay({ items, active, children }: {
+  items: readonly MentionSuggestion[];
+  active: boolean;
+  children: (display: MentionDisplay) => ReactNode;
+}) {
+  const kinds = new Set(items.map(item => item.kind));
+  return (
+    <PublicPart path="composer.suggestions.mention.personalAgent" active={active && kinds.has("personal-agent")}
+      value={{ label: t("composer.agent_label"), showAvatar: true }}>
+      {personalAgent =>
+        <PublicPart path="composer.suggestions.mention.computer" active={active && kinds.has("computer-target")} value={{ showIcon: true }}>
+          {computer =>
+            <PublicPart path="composer.suggestions.mention.agent" active={active && kinds.has("agent")}
+              value={{ label: t("composer.agent_label"), showIcon: true }}>
+              {agent =>
+                <PublicPart path="composer.suggestions.mention.file" active={active && kinds.has("file")}
+                  value={{ label: t("composer.file_kind"), showIcon: true }}>
+                  {file =>
+                    <PublicPart path="composer.suggestions.task" active={active && kinds.has("task")} value={{ showIcon: true, showUpdated: true }}>
+                      {task => children({ personalAgent, computer, agent, file, task })}
+                    </PublicPart>
+                  }
+                </PublicPart>
+              }
+            </PublicPart>
+          }
+        </PublicPart>
+      }
+    </PublicPart>
+  );
 }
 
 export const ReactSessionComposer = memo(function ReactSessionComposer(props: ComposerProps) {
@@ -1483,6 +1524,8 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
 
   const handleKeyDownCapture: React.KeyboardEventHandler<HTMLDivElement> = (event) => {
     if ((moduleSlots.hasButtons || moduleSlots.toolbar) && isComposerModuleKeyTarget(event.target, rootRef.current)) return;
+    if (activeMenu && event.key !== "Escape" && event.target instanceof Element
+      && event.target.closest("[data-composer-suggestions]") && !event.target.closest('[role="listbox"]')) return;
     const imeActive =
       imeComposingRef.current ||
       (event.nativeEvent as KeyboardEvent).isComposing === true ||
@@ -1628,199 +1671,65 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
     props.onAttachFiles(inputFiles, draftOffset);
   };
 
+  const optionProps = (index: number, select: () => boolean, trigger: "press" | "click") => ({
+    ref: (element: HTMLButtonElement | null) => { menuItemRefs.current[index] = element; },
+    role: "option" as const,
+    "aria-selected": index === menuIndex,
+    tabIndex: -1,
+    className: composerSuggestionRowClass(index === menuIndex),
+    onMouseMove: () => setMenuIndex(index),
+    onMouseDown: trigger === "press" ? (event: React.MouseEvent<HTMLButtonElement>) => {
+      event.preventDefault();
+      event.stopPropagation();
+      select();
+    } : undefined,
+    onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
+      if (trigger === "click" || event.detail === 0) select();
+    },
+  });
+
+  const loadingCommands = (!commandsLoaded && commandsLoading) || skillsLoading;
   const renderSlashMenu = () => (
     <ComposerSuggestionMenu quiet={inlineSuggestions} open={activeMenu === "slash"} anchor={panelRef} onDismiss={dismissSlashMenu}>
       {slashFiltered.length > 0 ? (
-        <div role="listbox" aria-label={t("composer.plus_commands")} className="flex flex-col gap-0.5">
-          {slashFiltered.map((command, index) => (
-            <button
-              key={command.id}
-              ref={(element) => {
-                menuItemRefs.current[index] = element;
-              }}
-              type="button"
-              role="option"
-              aria-selected={index === menuIndex}
-              tabIndex={-1}
-              title={command.description || undefined}
-              className={composerSuggestionRowClass(index === menuIndex)}
-              onMouseMove={() => setMenuIndex(index)}
-              onMouseDown={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                applySlashSelection(command);
-              }}
-              onClick={(event) => {
-                if (event.detail === 0) applySlashSelection(command);
-              }}
-            >
-              <Terminal size={14} className="mt-0.5 shrink-0 text-gray-9" />
-              <span className="min-w-0 flex-1">
-                <span className="flex items-center justify-between gap-3">
-                  <span className="truncate text-xs font-semibold">/{command.name}</span>
-                  {command.source && command.source !== "command" ? (
-                    <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide ${command.source === "skill" ? "bg-violet-3/40 text-violet-11" : "bg-cyan-3/40 text-cyan-11"}`}>
-                      {command.source === "skill" ? t("composer.skill_source") : t("composer.mcps_label")}
+        <PublicPart path="composer.suggestions.slash" active={!moduleDisabled}
+          value={{ label: t("composer.plus_commands"), showIcon: true, showDescription: true }}>
+          {({ label, showIcon, showDescription }) => (
+            <div role="listbox" aria-label={label} className="flex flex-col gap-0.5">
+              {slashFiltered.map((command, index) => (
+                <button type="button" key={command.id} title={command.description || undefined}
+                  {...optionProps(index, () => applySlashSelection(command), "press")}>
+                  {showIcon && <Terminal size={14} className="mt-0.5 shrink-0 text-gray-9" />}
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center justify-between gap-3">
+                      <span className="truncate text-xs font-semibold">/{command.name}</span>
+                      {command.source && command.source !== "command" ? (
+                        <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide ${command.source === "skill" ? "bg-violet-3/40 text-violet-11" : "bg-cyan-3/40 text-cyan-11"}`}>
+                          {command.source === "skill" ? t("composer.skill_source") : t("composer.mcps_label")}
+                        </span>
+                      ) : null}
                     </span>
-                  ) : null}
-                </span>
-                {command.description ? <span className="block truncate text-xs text-gray-10">{command.description}</span> : null}
-              </span>
-            </button>
-          ))}
-        </div>
+                    {command.description ? <span className={showDescription ? "block truncate text-xs text-gray-10" : "sr-only"}>{command.description}</span> : null}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </PublicPart>
       ) : (
-        <div role="status" className="px-3 py-2 text-xs text-gray-10">
-          {(!commandsLoaded && commandsLoading) || skillsLoading ? t("composer.loading_commands") : t("composer.no_commands")}
-        </div>
+        <PublicPart path="composer.suggestions.slash.status" active={!moduleDisabled}
+          value={{ loading: loadingCommands, label: loadingCommands ? t("composer.loading_commands") : t("composer.no_commands") }}>
+          {({ label }) => <div role="status" className="px-3 py-2 text-xs text-gray-10">{label}</div>}
+        </PublicPart>
       )}
     </ComposerSuggestionMenu>
   );
 
-  const renderPersonalAgentOption = (agent: PersonalAgentMentionCandidate, index: number) => (
-    <button
-      key={`personal-agent:${agent.id}`}
-      ref={(element) => {
-        menuItemRefs.current[index] = element;
-      }}
-      type="button"
-      role="option"
-      aria-selected={index === menuIndex}
-      tabIndex={-1}
-      title={agent.name}
-      className={composerSuggestionRowClass(index === menuIndex)}
-      onMouseMove={() => setMenuIndex(index)}
-      onMouseDown={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        applyPersonalAgentSelection(agent);
-      }}
-      onClick={(event) => {
-        if (event.detail === 0) applyPersonalAgentSelection(agent);
-      }}
-    >
-      <AgentFace name={agent.name} size="sm" className="mt-0.5 size-4" />
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-xs font-semibold">{agent.name}</span>
-        <span className="block truncate text-xs text-gray-10">
-          {agent.paused ? t("agents.panel_admin_paused") : t("composer.agent_label")}
-        </span>
-      </span>
-    </button>
-  );
-
-  const renderComputerOption = (item: ComputerMentionSuggestion, index: number) => {
-    const { row } = item;
-    return (
-      <button
-        key={item.id}
-        ref={(element) => {
-          menuItemRefs.current[index] = element;
-        }}
-        type="button"
-        role="option"
-        aria-selected={index === menuIndex}
-        tabIndex={-1}
-        title={t("composer.computer_picker_mention", { computer: row.name })}
-        data-composer-mention-kind="computer"
-        data-computer-id={row.id}
-        className={composerSuggestionRowClass(index === menuIndex)}
-        onMouseMove={() => setMenuIndex(index)}
-        onClick={() => applyMentionSuggestion(item)}
-      >
-        <ComputerKindIcon kind={row.kind} className="mt-0.5 shrink-0 text-gray-9" />
-        <span className="min-w-0 flex-1">
-          <span className="flex items-baseline gap-2">
-            <span className={row.group === "inactive" ? "truncate text-xs font-semibold text-gray-10" : "truncate text-xs font-semibold"}>
-              {row.name}
-            </span>
-            {row.differentiator ? (
-              <span className="max-w-1/2 shrink-0 truncate text-xs text-gray-10" title={row.differentiator}>
-                {row.differentiator}
-              </span>
-            ) : null}
-          </span>
-          <span className="block truncate text-xs text-gray-10">{row.description}</span>
-        </span>
-      </button>
-    );
-  };
-
-  const renderMentionOption = (item: MentionSuggestion, index: number) => {
-    if (item.kind === "task") return renderTaskOption(item.candidate, index);
-    if (item.kind === "personal-agent") return renderPersonalAgentOption(item.agent, index);
-    if (item.kind === "computer-target") return renderComputerOption(item, index);
-    return (
-      <button
-        key={item.id}
-        ref={(element) => {
-          menuItemRefs.current[index] = element;
-        }}
-        type="button"
-        role="option"
-        aria-selected={index === menuIndex}
-        tabIndex={-1}
-        className={composerSuggestionRowClass(index === menuIndex)}
-        onMouseMove={() => setMenuIndex(index)}
-        onClick={() => {
-          applyMentionSuggestion(item);
-        }}
-      >
-        {item.kind === "agent" ? (
-          <Zap size={14} className="mt-0.5 shrink-0 text-gray-9" />
-        ) : (
-          <FileText size={14} className="mt-0.5 shrink-0 text-gray-9" />
-        )}
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-xs font-semibold">@{item.label}</span>
-          <span className="block truncate text-xs text-gray-10">
-            {item.description ? item.description : item.kind === "agent"
-              ? t("composer.agent_label")
-              : t("composer.file_kind")}
-          </span>
-        </span>
-      </button>
-    );
-  };
-
-  const renderMentionMenu = () => (
-    <ComposerSuggestionMenu
-      open={activeMenu === "mention" && mentionFiltered.length > 0}
-      anchor={panelRef}
-      quiet={inlineSuggestions}
-      onDismiss={dismissMentionMenu}
-    >
-      <div role="listbox" aria-label={t("composer.mentions_label")} className="flex flex-col gap-0.5">
-        {mentionFiltered.map(renderMentionOption)}
-      </div>
-    </ComposerSuggestionMenu>
-  );
-
-  const renderTaskOption = (candidate: SessionReferenceCandidate, index: number) => {
+  const taskDetails = (candidate: SessionReferenceCandidate, { showIcon, showUpdated }: MentionDisplay["task"]) => {
     const owner = sessionAgents?.get(candidate.sessionId);
     return (
-      <button
-        key={`${candidate.workspaceId}:${candidate.sessionId}`}
-        ref={(element) => {
-          menuItemRefs.current[index] = element;
-        }}
-        type="button"
-        role="option"
-        aria-selected={index === menuIndex}
-        tabIndex={-1}
-        title={candidate.title}
-        className={composerSuggestionRowClass(index === menuIndex)}
-        onMouseMove={() => setMenuIndex(index)}
-        onMouseDown={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          applySessionReferenceSelection(candidate);
-        }}
-        onClick={(event) => {
-          if (event.detail === 0) applySessionReferenceSelection(candidate);
-        }}
-      >
-        {owner ? (
+      <>
+        {!showIcon ? null : owner ? (
           <AgentFace name={owner.name} size="sm" className="mt-0.5 size-4" />
         ) : (
           <img src={resolveExtensionIconSrc("/openwork-sidebar-mark.svg")} alt="" aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 object-contain opacity-80 dark:invert" />
@@ -1828,7 +1737,7 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
         <span className="min-w-0 flex-1">
           <span className="flex items-center justify-between gap-3">
             <span className="truncate text-xs font-semibold">{candidate.title}</span>
-            {candidate.updatedAt > 0 ? (
+            {showUpdated && candidate.updatedAt > 0 ? (
               <span className="shrink-0 text-[11px] text-gray-10 tabular-nums">{formatRelativeTime(candidate.updatedAt)}</span>
             ) : null}
           </span>
@@ -1839,9 +1748,93 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
             ) : null}
           </span>
         </span>
-      </button>
+      </>
     );
   };
+
+  const mentionDetails = (item: MentionSuggestion, display: MentionDisplay) => {
+    if (item.kind === "task") return taskDetails(item.candidate, display.task);
+    if (item.kind === "personal-agent") {
+      const { agent } = item;
+      return (
+        <>
+          {display.personalAgent.showAvatar && <AgentFace name={agent.name} size="sm" className="mt-0.5 size-4" />}
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-xs font-semibold">{agent.name}</span>
+            <span className="block truncate text-xs text-gray-10">
+              {agent.paused ? t("agents.panel_admin_paused") : display.personalAgent.label}
+            </span>
+          </span>
+        </>
+      );
+    }
+    if (item.kind === "computer-target") {
+      const { row } = item;
+      return (
+        <>
+          {display.computer.showIcon && <ComputerKindIcon kind={row.kind} className="mt-0.5 shrink-0 text-gray-9" />}
+          <span className="min-w-0 flex-1">
+            <span className="flex items-baseline gap-2">
+              <span className={row.group === "inactive" ? "truncate text-xs font-semibold text-gray-10" : "truncate text-xs font-semibold"}>
+                {row.name}
+              </span>
+              {row.differentiator ? (
+                <span className="max-w-1/2 shrink-0 truncate text-xs text-gray-10" title={row.differentiator}>
+                  {row.differentiator}
+                </span>
+              ) : null}
+            </span>
+            <span className="block truncate text-xs text-gray-10">{row.description}</span>
+          </span>
+        </>
+      );
+    }
+    const { label, showIcon } = display[item.kind];
+    const Icon = item.kind === "agent" ? Zap : FileText;
+    return (
+      <>
+        {showIcon && <Icon size={14} className="mt-0.5 shrink-0 text-gray-9" />}
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-xs font-semibold">@{item.label}</span>
+          <span className="block truncate text-xs text-gray-10">{item.description || label}</span>
+        </span>
+      </>
+    );
+  };
+
+  const renderMentionMenu = () => (
+    <ComposerSuggestionMenu
+      open={activeMenu === "mention" && mentionFiltered.length > 0}
+      anchor={panelRef}
+      quiet={inlineSuggestions}
+      onDismiss={dismissMentionMenu}
+    >
+      <PublicPart path="composer.suggestions.mention" active={!moduleDisabled} value={{ label: t("composer.mentions_label") }}>
+        {({ label }) => (
+          <MentionSuggestionDisplay items={mentionFiltered} active={!moduleDisabled}>
+            {display => (
+              <div role="listbox" aria-label={label} className="flex flex-col gap-0.5">
+                {mentionFiltered.map((item, index) => {
+                  const task = item.kind === "task" ? item.candidate : undefined;
+                  const agent = item.kind === "personal-agent" ? item.agent : undefined;
+                  const computer = item.kind === "computer-target" ? item.row : undefined;
+                  return (
+                    <button type="button" key={task ? `${task.workspaceId}:${task.sessionId}` : item.id}
+                      title={computer ? t("composer.computer_picker_mention", { computer: computer.name }) : task?.title ?? agent?.name}
+                      data-composer-mention-kind={computer ? "computer" : undefined}
+                      data-computer-id={computer?.id}
+                      {...optionProps(index, () => applyMentionSuggestion(item), task || agent ? "press" : "click")}>
+                      {mentionDetails(item, display)}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </MentionSuggestionDisplay>
+        )}
+      </PublicPart>
+    </ComposerSuggestionMenu>
+  );
 
   const renderSessionMenu = () => (
     <ComposerSuggestionMenu
@@ -1850,13 +1843,29 @@ export const ReactSessionComposer = memo(function ReactSessionComposer(props: Co
       onDismiss={dismissSessionMenu}
     >
       {sessionFiltered.length > 0 ? (
-        <div role="listbox" aria-label={t("composer.session_references_label")} className="flex flex-col gap-0.5" data-session-reference-menu="">
-          {sessionFiltered.map(renderTaskOption)}
-        </div>
+        <PublicPart path="composer.suggestions.task.list" active={!moduleDisabled} value={{ label: t("composer.session_references_label") }}>
+          {({ label }) => (
+            <PublicPart path="composer.suggestions.task" active={!moduleDisabled} value={{ showIcon: true, showUpdated: true }}>
+              {display => (
+                <div role="listbox" aria-label={label} className="flex flex-col gap-0.5" data-session-reference-menu="">
+                  {sessionFiltered.map((candidate, index) => (
+                    <button type="button" key={`${candidate.workspaceId}:${candidate.sessionId}`} title={candidate.title}
+                      {...optionProps(index, () => applySessionReferenceSelection(candidate), "press")}>
+                      {taskDetails(candidate, display)}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </PublicPart>
+          )}
+        </PublicPart>
       ) : (
-        <div role="status" className="px-3 py-2 text-xs text-gray-10">
-          {sessionQuery.trim() ? t("composer.session_references_no_match") : t("composer.session_references_empty")}
-        </div>
+        <PublicPart path="composer.suggestions.task.empty" active={!moduleDisabled} value={{
+          filtered: Boolean(sessionQuery.trim()),
+          label: sessionQuery.trim() ? t("composer.session_references_no_match") : t("composer.session_references_empty"),
+        }}>
+          {({ label }) => <div role="status" className="px-3 py-2 text-xs text-gray-10">{label}</div>}
+        </PublicPart>
       )}
     </ComposerSuggestionMenu>
   );

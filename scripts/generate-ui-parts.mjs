@@ -141,7 +141,21 @@ export async function checkGenerated(update = false) {
   return paths;
 }
 
+async function main() {
+  const write = process.argv.includes("--write");
+  const paths = await checkGenerated(write);
+  const { inventory } = await import("./check-ui-composition.mjs");
+  const { checkUIFields } = await import("./check-ui-fields.mjs");
+  const { portableCatalog, updatePortable } = await import("./portable-renderers.mjs");
+  const { parts } = await inventory();
+  const catalog = portableCatalog();
+  const failures = await checkUIFields(parts, paths, root, catalog.observe);
+  const entries = catalog.entries();
+  if (!failures.length) failures.push(...await updatePortable(entries, write));
+  if (failures.length) throw new Error(failures.map(e => e.file + ":" + e.line + " " + e.message).join("\n"));
+  console.log(paths.size + " typed public UI paths, " + entries.length + " portable inline renderers.");
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const paths = await checkGenerated(process.argv.includes("--write"));
-  console.log(paths.size + " typed public UI paths.");
+  main().catch(error => { console.error(error); process.exitCode = 1; });
 }

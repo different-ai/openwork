@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { checkGenerated, publicPartModules as modules } from "./generate-ui-parts.mjs";
 import { checkPublishedParts } from "./check-ui-compatibility.mjs";
+import { comparePortable, portableCatalog, portableFile, updatePortable } from "./portable-renderers.mjs";
 import { checkUIFields, nativePath } from "./check-ui-fields.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -285,11 +286,16 @@ async function main(args) {
   const existing = JSON.parse(await readFile(join(root, ledger), "utf8"));
   const exceptions = JSON.parse(await readFile(join(root, reviewFile), "utf8"));
   const { failures, legacy, covered } = ratchet(scan, paths, existing, exceptions);
-  failures.push(...await checkUIFields(scan.parts, paths));
+  const catalog = portableCatalog();
+  failures.push(...await checkUIFields(scan.parts, paths, root, catalog.observe));
+  failures.push(...await updatePortable(catalog.entries()));
   if (args.includes("--base")) {
     const base = args[args.indexOf("--base") + 1];
     const sha = git(root, "rev-parse", "--verify", "--end-of-options", base + "^{commit}").trim();
     failures.push(...await checkPublishedParts(git, sha));
+    if (git(root, "ls-tree", "--name-only", sha, "--", portableFile).trim()) {
+      failures.push(...comparePortable(git(root, "show", sha + ":" + portableFile), catalog.entries()));
+    }
     const previous = git(root, "ls-tree", "--name-only", sha, "--", ledger).trim();
     if (previous) failures.push(...regressions(existing, JSON.parse(git(root, "show", sha + ":" + ledger))));
   }

@@ -36,13 +36,12 @@ import { openTargetFromUrl } from "@/react-app/domains/session/artifacts/open-ta
 import { isSessionInterruption, latestSessionErrorMessage, legacyGatewaySelectionError, presentOpencodeSessionError, sessionErrorAction, sessionErrorPresentationFromUIMessage, sessionErrorRemediationFirst, type OpencodeSessionErrorPresentation } from "@/react-app/domains/session/sync/session-error"
 import { TaskRecovery } from "./task-recovery"
 import { BackgroundTaskNotice, BackgroundTaskNoticeLine, SubagentNoticeLine, SubagentNoticeRow, backgroundShellNoticeFromMessage, subagentNoticeFromMessage } from "./background-tasks"
-import { messageAutoAccessWall } from "@/app/lib/inference-access"
+import { canRetryAutoAccessWall, messageAutoAccessWall, openAlternativeModelPicker } from "@/app/lib/inference-access"
 import { AutoAccessNotice } from "@/react-app/domains/cloud/auto-access-ui"
 import { OpenWorkModelsLimitCard } from "@/react-app/domains/cloud/usage-limit-card"
 import { rejectedRecoveryFromMessage } from "@/react-app/domains/session/sync/rejected-turn"
 import { replyModelLabel, replyModelProvider } from "@/react-app/domains/session/sync/reply-model"
 import { ProviderIcon } from "@/react-app/design-system/provider-icon"
-import { openAlternativeModelPicker } from "@/app/lib/inference-access"
 import { ApplyPatchTool } from "@/components/tools/apply-patch"
 import { BashTool } from "@/components/tools/bash"
 import { EditTool } from "@/components/tools/edit"
@@ -215,6 +214,8 @@ function MessageTimestamp({ message, className }: { message: UIMessage; classNam
   const anchor = React.useRef<HTMLSpanElement>(null)
   const created = getMessageCreated(message)
   if (created === null) return null
+  const date = new Date(created)
+  const title = date.toLocaleString()
 
   return (
     <span
@@ -222,11 +223,15 @@ function MessageTimestamp({ message, className }: { message: UIMessage; classNam
         "select-none whitespace-nowrap text-[11px] tabular-nums text-muted-foreground/70",
         className
       )}
-      title={new Date(created).toLocaleString()}
+      title={title}
       ref={anchor}
     >
       <PublicPart path="chat.message.timestamp" anchor={anchor} value={{ role: message.role }}>
-        {formatMessageTimestamp(created)}
+        <PublicPart path="chat.message.timestamp.display" anchor={anchor} value={{ role: message.role, format: "adaptive" }}>
+          {({ format }) => format === "full" ? title
+            : format === "time" ? date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+            : formatMessageTimestamp(created)}
+        </PublicPart>
       </PublicPart>
     </span>
   )
@@ -1267,7 +1272,13 @@ const UserMessage = React.memo(
               </div>
             }
           />
-          {wall ? <div className="w-full"><AutoAccessNotice wall={wall} sessionId={sessionId} workspaceId={workspaceId} recovery={rejectedRecoveryFromMessage(message)} /></div> : null}
+          {wall ? (
+            <PublicPart path="chat.message.error.access" value={{ readOnly, canRetry: false }}>
+              <div className="w-full">
+                <AutoAccessNotice wall={wall} sessionId={sessionId} workspaceId={workspaceId} recovery={rejectedRecoveryFromMessage(message)} />
+              </div>
+            </PublicPart>
+          ) : null}
       </Message>
     )
   }
@@ -1436,10 +1447,22 @@ function ErrorMessage({ error, presentation, messageId }: {
   const prompt = display.recoveryPrompt
   const onRetry = canRetry && !readOnly && onResumeInterrupted && prompt ? () => onResumeInterrupted(prompt) : undefined
   if (display.autoAccessWall) {
-    return <div className="mx-auto w-full max-w-3xl px-2 md:px-10"><AutoAccessNotice wall={display.autoAccessWall} sessionId={sessionId} workspaceId={workspaceId} onRetry={onRetry} /></div>
+    return (
+      <PublicPart path="chat.message.error.access" value={{ readOnly, canRetry: Boolean(onRetry) && canRetryAutoAccessWall(display.autoAccessWall) }}>
+        <div className="mx-auto w-full max-w-3xl px-2 md:px-10">
+          <AutoAccessNotice wall={display.autoAccessWall} sessionId={sessionId} workspaceId={workspaceId} onRetry={onRetry} />
+        </div>
+      </PublicPart>
+    )
   }
   if (display.openworkModelsLimit) {
-    return <div className="mx-auto w-full max-w-3xl px-2 py-2 md:px-10"><OpenWorkModelsLimitCard limit={display.openworkModelsLimit} sessionId={sessionId} onRetry={onRetry} /></div>
+    return (
+      <PublicPart path="chat.message.error.limit" value={{ readOnly, canRetry: Boolean(onRetry) }}>
+        <div className="mx-auto w-full max-w-3xl px-2 py-2 md:px-10">
+          <OpenWorkModelsLimitCard limit={display.openworkModelsLimit} sessionId={sessionId} onRetry={onRetry} />
+        </div>
+      </PublicPart>
+    )
   }
   const interrupted = isSessionInterruption(display.kind)
   const action = readOnly ? null : sessionErrorAction(display)
@@ -1503,17 +1526,36 @@ const RetryMessage = React.memo(({ status }: RetryMessageProps) => {
   const presentation = presentOpencodeSessionError({ name: "APIError", data: { message: status.message } })
   const reconnecting = !freeModelLimit && !action
     && ["network-unavailable", "provider-unreachable", "provider-connection-dropped"].includes(presentation.kind)
-  const progress = seconds > 0 ? `Attempt ${status.attempt}, next try in ${seconds}s` : `Attempt ${status.attempt}`
+  const mode = freeModelLimit ? "freeModel" : reconnecting ? "reconnecting" : action ? "provider" : "retrying"
+  const description = freeModelLimit ? (
+    <PublicPart path="chat.timeline.retry.guidance" value={{ label: "To keep working now, connect your own model provider." }}>
+      {({ label }) => label}
+    </PublicPart>
+  ) : reconnecting ? (
+    <PublicPart path="chat.timeline.retry.progress" value={{ attempt: status.attempt, seconds }}>
+      {seconds > 0 ? `Attempt ${status.attempt}, next try in ${seconds}s` : `Attempt ${status.attempt}`}
+    </PublicPart>
+  ) : action?.message
+  const actions = freeModelLimit ? (
+    <PublicPart path="chat.timeline.retry.connect" value={{ label: "Connect a model provider" }}>
+      {({ label }) => (
+        <Button type="button" variant="ghost" size="xs"
+          onClick={() => dispatchAction({ target: "settings", action: "open", section: "providers" })}>{label}</Button>
+      )}
+    </PublicPart>
+  ) : action?.link ? (
+    <PublicPart path="chat.timeline.retry.link" value={{}}>
+      <Button type="button" variant="ghost" size="xs" onClick={openDesktopUrl.bind(null, action.link)}>{action.label}</Button>
+    </PublicPart>
+  ) : null
 
   return (
-    <TaskRecovery state="retrying" testId="session-retrying"
-      title={reconnecting ? "Reconnecting to the model"
-        : `${(freeModelLimit ? "The free starter model is busy right now" : action?.title ?? presentation.title).replace(/[.!?…]+$/, "")}. Retrying…`}
-      description={freeModelLimit ? "To keep working now, connect your own model provider." : reconnecting ? progress : action?.message}
-      technicalDetails={[info, presentation.technicalDetails].join("\n")}
-      actions={freeModelLimit ? <Button variant="ghost" size="xs"
-        onClick={() => dispatchAction({ target: "settings", action: "open", section: "providers" })}>Connect a model provider</Button>
-        : action?.link ? <Button variant="ghost" size="xs" onClick={openDesktopUrl.bind(null, action.link)}>{action.label}</Button> : null} />
+    <PublicPart path="chat.timeline.retry" value={{ mode, attempt: status.attempt, waiting: seconds > 0 }}>
+      <TaskRecovery state="retrying" testId="session-retrying"
+        title={reconnecting ? "Reconnecting to the model"
+          : `${(freeModelLimit ? "The free starter model is busy right now" : action?.title ?? presentation.title).replace(/[.!?…]+$/, "")}. Retrying…`}
+        description={description} technicalDetails={[info, presentation.technicalDetails].join("\n")} actions={actions} />
+    </PublicPart>
   )
 })
 
@@ -1618,7 +1660,9 @@ function RoutineHistory({ steps, notices }: { steps: AnyToolPart[]; notices: UIM
       return <HistoryFold key={family} family={family} label={`${parts.length} ${family}`}>{rows}</HistoryFold>
   })
   return <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 px-2 md:px-10">
-    {[...rows([...groups]), notices.length > 0 && <ActivityNotices key="notices" notices={notices} />, ...rows(running)]}
+    <PublicPart path="chat.timeline.steps.history" value={{ count: steps.length, running: running.length, notices: notices.length }}>
+      {[...rows([...groups]), notices.length > 0 && <ActivityNotices key="notices" notices={notices} />, ...rows(running)]}
+    </PublicPart>
   </div>
 }
 
@@ -2162,7 +2206,9 @@ function MessageGroup({
       {!trailingActivity && (completedActivity ?? replyDuration)}
       {!collapseSteps && stepItems.length > 0 && stepRowCount > 0 ? (
         <div data-live-steps="" className="flex flex-col gap-2">
-          {renderItems(stepItems, 0, panelLive)}
+          <PublicPart path="chat.timeline.steps.live" value={{ count: stepRowCount }}>
+            {renderItems(stepItems, 0, panelLive)}
+          </PublicPart>
         </div>
       ) : null}
       {answeredQuestions.map((part) => (

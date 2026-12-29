@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFile } from "node:fs/promises";
+import { comparePortable, portableCatalog, renderSources } from "./portable-renderers.mjs";
 import { scanUI } from "./check-ui-composition.mjs";
 import { checkUIFields, scanUIFields } from "./check-ui-fields.mjs";
 import { contracts, generate } from "./generate-ui-parts.mjs";
@@ -147,4 +148,53 @@ test("the actual provider row accepts host projections, slots and a named native
   const { paths } = await generate();
   assert.ok(paths.has("settings.providers.row"));
   assert.deepEqual(await checkUIFields(parts, paths), []);
+});
+
+function exported(sites) {
+  const catalog = portableCatalog();
+  for (const [body, path = "name"] of sites) {
+    const content = 'import { PublicPart as Part } from "@openwork/ui/modules";\n' +
+      'const confidential = "private"; const View = () => ' + part(body, path);
+    scanUIFields(file, content, paths, catalog.observe);
+  }
+  return catalog.entries();
+}
+
+test("an inline source copy contains only the typed native callback and no host defaults", () => {
+  const sample = ["{({label}) => <span>{label}</span>}"];
+  const entries = exported([sample, sample, ["{({Icon, title}) => <Icon aria-label={title}/>}", "card"]]);
+  assert.deepEqual(entries.map(([path]) => path), ["review.card", "review.name"]);
+  assert.match(entries[1][1], /<span>\{label\}<\/span>/);
+  assert.doesNotMatch(renderSources(entries), /confidential|private|from "@openwork/);
+  assert.match(renderSources(exported([["{({label}) => { /* private */ return label }}"]])), /return label/);
+  assert.doesNotMatch(renderSources(exported([["{({label}) => { /* private */ return label }}"]])), /private/);
+  assert.deepEqual(exported([sample, ["{({label}) => <div>{label}</div>}"]]), []);
+  assert.deepEqual(exported([sample, ["{({label}) => <div>{confidential}</div>}"]]), []);
+});
+
+test("portable copies exclude host closures, protected renderers, private APIs and structural spreads", () => {
+  const rejected = [
+    ["{({results}) => <span>{results}</span>}", "display"],
+    ["{({label}) => <Private>{label}</Private>}"],
+    ["{({label}) => <div><span>{label}</span>{confidential}</div>}"],
+    ["{({label}) => <button onClick={() => confidential}>{label}</button>}"],
+    ["{() => ({confidential})}"],
+    ["{() => <span>{globalThis.location.href}</span>}"],
+    ["{() => <span>{this.secret}</span>}"],
+    ["{() => import('./data')}"],
+    ["{props => <span {...props}/>}"],
+    ["{({label}) => <span ref={label}/>}"],
+    ["{({label}) => <div dangerouslySetInnerHTML={{ __html: label }}/>}"],
+    ["{existingRenderer}"],
+  ];
+  for (const entry of rejected) assert.deepEqual(exported([entry]), [], entry[0]);
+});
+
+test("editable source may change without stranding a previously ejected child", () => {
+  const previous = renderSources([["review.name", "props => props.label"]]);
+  const current = [["review.name", "({label}) => <span>{label}</span>"], ["review.card", "() => null"]];
+  assert.deepEqual(comparePortable(previous, current), []);
+  assert.match(comparePortable(previous, current.slice(1))[0].message, /review.name lost editable source/);
+  assert.match(comparePortable("export const renderers = getParts()", current)[0].message, /Cannot read/);
+  assert.match(comparePortable("export const renderers = { ...others }", current)[0].message, /Cannot read/);
 });

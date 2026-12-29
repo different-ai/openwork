@@ -92,11 +92,16 @@ async function run() {
     for (const [key, amount] of roots) console.log(key, amount);
     return;
   }
-  const result = describe(schema, (await inventory()).parts, prefix);
+  const { catalog } = await import("../packages/module-host/source/eject.mjs");
+  const result = describe(schema, (await inventory()).parts, prefix).map(row => {
+    const target = row.publicId ?? row.path;
+    return { ...row, portable: Object.hasOwn(catalog, target) ? target : null };
+  });
   if (values.json) return console.log(JSON.stringify(result, null, 2));
   for (const row of result) {
     console.log(row.path + (row.publicId ? " (" + row.publicId + ")" : "") + "    " + row.modes.join("  "));
     if (row.path === exact?.path || result.length === 1) {
+      if (row.portable) console.log("  node packages/module-host/source/cli.mjs eject " + row.portable + " ./my-part");
       console.log("  " + location(row.origin));
       console.log("  " + row.origin.shape.replaceAll("\n", "\n  "));
       for (const site of row.sites) console.log("  " + location(site));

@@ -1,6 +1,7 @@
 /** @jsxImportSource react */
 import { Cpu } from "lucide-react";
 
+import { PublicPart } from "@openwork/ui/modules";
 import { t } from "../../../../i18n";
 import { Button } from "@/components/ui/button";
 import { TextInput } from "../../../design-system/text-input";
@@ -56,50 +57,70 @@ export type PluginsViewProps = {
 export function PluginsView(props: PluginsViewProps) {
   const { extensions } = props;
   const scope = extensions.pluginScope;
+  const cannotEdit = props.busy || !props.canEditPlugins;
+  const packageName = extensions.pluginInput();
+  const cannotAdd = cannotEdit || !packageName.trim();
+  const installed = extensions.pluginList();
+  const status = extensions.pluginStatus();
   return (
     <section className="space-y-6 max-w-3xl w-full">
       <div className="bg-gray-2/30 border border-gray-6/50 rounded-2xl p-5 space-y-4">
         <div className="flex items-start justify-between gap-4">
           <div className="space-y-1">
-            <div className="text-sm font-medium text-gray-12">
-              {t("plugins.title")}
-            </div>
+            <PublicPart path="library.plugins.heading" value={{ label: t("plugins.title") }}>
+              {({ label }) => <div className="text-sm font-medium text-gray-12">{label}</div>}
+            </PublicPart>
             <div className="text-xs text-gray-10">{t("plugins.desc")}</div>
           </div>
           <div className="flex items-center gap-2">
-            <Button
-              variant={scope === "project" ? "secondary" : "outline"}
-              size="xs"
-              onClick={() => {
-                extensions.setPluginScope("project");
-                void extensions.refreshPlugins("project");
-              }}
-            >
-              {t("plugins.scope_project")}
-            </Button>
-            <Button
-              variant={scope === "global" ? "secondary" : "outline"}
-              size="xs"
-              disabled={!props.canUseGlobalScope}
-              onClick={() => {
-                if (!props.canUseGlobalScope) return;
-                extensions.setPluginScope("global");
-                void extensions.refreshPlugins("global");
-              }}
-            >
-              {t("plugins.scope_global")}
-            </Button>
-            <Button
-              variant="outline"
-              onClick={() => void extensions.refreshPlugins()}
-            >
-              {t("common.refresh")}
-            </Button>
+            <PublicPart path="library.plugins.scope.project" value={{ label: t("plugins.scope_project"), selected: scope === "project" }}>
+              {({ label, selected }) => (
+                <Button
+                  type="button"
+                  variant={selected ? "secondary" : "outline"}
+                  aria-pressed={selected}
+                  size="xs"
+                  onClick={() => {
+                    extensions.setPluginScope("project");
+                    void extensions.refreshPlugins("project");
+                  }}
+                >
+                  {label}
+                </Button>
+              )}
+            </PublicPart>
+            <PublicPart path="library.plugins.scope.global" value={{
+              label: t("plugins.scope_global"), selected: scope === "global", disabled: !props.canUseGlobalScope,
+            }}>
+              {({ label, selected }) => (
+                <Button
+                  type="button"
+                  variant={selected ? "secondary" : "outline"}
+                  aria-pressed={selected}
+                  size="xs"
+                  disabled={!props.canUseGlobalScope}
+                  onClick={() => {
+                    if (!props.canUseGlobalScope) return;
+                    extensions.setPluginScope("global");
+                    void extensions.refreshPlugins("global");
+                  }}
+                >
+                  {label}
+                </Button>
+              )}
+            </PublicPart>
+            <PublicPart path="library.plugins.refresh" value={{ label: t("common.refresh"), scope }}>
+              {({ label }) => (
+                <Button type="button" variant="outline" onClick={() => void extensions.refreshPlugins()}>{label}</Button>
+              )}
+            </PublicPart>
           </div>
         </div>
 
         <div className="flex flex-col gap-1 text-xs text-gray-10">
-          <div>{t("plugins.config_label")}</div>
+          <PublicPart path="library.plugins.config" value={{ label: t("plugins.config_label"), scope }}>
+            {({ label }) => <div>{label}</div>}
+          </PublicPart>
           <div className="text-gray-7 font-mono truncate">
             {extensions.pluginConfigPath() ??
               extensions.pluginConfig()?.path ??
@@ -111,9 +132,9 @@ export function PluginsView(props: PluginsViewProps) {
         </div>
 
         <div className="space-y-3">
-          <div className="text-xs font-medium text-gray-11 uppercase tracking-wider">
-            {t("plugins.suggested_heading")}
-          </div>
+          <PublicPart path="library.plugins.suggested.heading" value={{ label: t("plugins.suggested_heading") }}>
+            {({ label }) => <div className="text-xs font-medium text-gray-11 uppercase tracking-wider">{label}</div>}
+          </PublicPart>
           <div className="grid gap-3">
             {props.suggestedPlugins.map((plugin) => {
               const isGuided = plugin.installMode === "guided";
@@ -123,6 +144,7 @@ export function PluginsView(props: PluginsViewProps) {
               );
               const isGuideOpen =
                 extensions.activePluginGuide() === plugin.packageName;
+              const disabled = cannotEdit || isInstalled || (scope === "project" && !props.selectedWorkspaceRoot.trim());
 
               return (
                 <div
@@ -145,32 +167,33 @@ export function PluginsView(props: PluginsViewProps) {
                     </div>
                     <div className="flex items-center gap-2">
                       {isGuided ? (
-                        <Button
-                          variant="outline"
-                          onClick={() =>
-                            extensions.setActivePluginGuide(
-                              isGuideOpen ? null : plugin.packageName,
-                            )
-                          }
-                        >
-                          {isGuideOpen
-                            ? t("plugins.hide_setup")
-                            : t("plugins.setup")}
-                        </Button>
+                        <PublicPart path="library.plugins.suggested.guide" value={{
+                          label: isGuideOpen ? t("plugins.hide_setup") : t("plugins.setup"), expanded: isGuideOpen,
+                        }}>
+                          {({ label }) => (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              aria-expanded={isGuideOpen}
+                              onClick={() => extensions.setActivePluginGuide(isGuideOpen ? null : plugin.packageName)}
+                            >
+                              {label}
+                            </Button>
+                          )}
+                        </PublicPart>
                       ) : null}
-                      <Button
-                        variant={isInstalled ? "outline" : "default"}
-                        onClick={() => extensions.addPlugin(plugin.packageName)}
-                        disabled={
-                          props.busy ||
-                          isInstalled ||
-                          !props.canEditPlugins ||
-                          (scope === "project" &&
-                            !props.selectedWorkspaceRoot.trim())
-                        }
-                      >
-                        {isInstalled ? t("plugins.added") : t("plugins.add")}
-                      </Button>
+                      <PublicPart path="library.plugins.suggested.add" value={{ scope, installed: isInstalled, disabled }}>
+                        <Button
+                          type="button"
+                          variant={isInstalled ? "outline" : "default"}
+                          onClick={() => {
+                            if (!disabled) void extensions.addPlugin(plugin.packageName);
+                          }}
+                          disabled={disabled}
+                        >
+                          {isInstalled ? t("plugins.added") : t("plugins.add")}
+                        </Button>
+                      </PublicPart>
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -232,22 +255,28 @@ export function PluginsView(props: PluginsViewProps) {
           </div>
         </div>
 
-        {extensions.pluginList().length === 0 ? (
-          <div className="rounded-xl border border-gray-6/60 bg-gray-1/40 p-4 text-sm text-gray-10">
-            {t("plugins.empty")}
-          </div>
+        {installed.length === 0 ? (
+          <PublicPart path="library.plugins.empty" value={{ label: t("plugins.empty"), scope }}>
+            {({ label }) => (
+              <div className="rounded-xl border border-gray-6/60 bg-gray-1/40 p-4 text-sm text-gray-10">{label}</div>
+            )}
+          </PublicPart>
         ) : (
           <div className="grid gap-2">
-            {extensions.pluginList().map((plugin) => (
+            {installed.map((plugin) => (
               <div
                 key={plugin.name}
                 className="flex items-center justify-between rounded-xl border border-gray-6/60 bg-gray-1/40 px-4 py-2.5"
               >
                 <div>
-                  <div className="text-sm text-gray-12 font-mono flex items-center gap-2">
-                    <Cpu size={14} className="text-gray-10" />
-                    {plugin.name}
-                  </div>
+                  <PublicPart path="library.plugins.installed" value={{ Icon: Cpu, removable: plugin.removable }}>
+                    {({ Icon }) => (
+                      <div className="text-sm text-gray-12 font-mono flex items-center gap-2">
+                        <Icon size={14} className="text-gray-10" />
+                        {plugin.name}
+                      </div>
+                    )}
+                  </PublicPart>
                   {!plugin.removable ? (
                     <div className="mt-1 text-xs text-gray-10">
                       {plugin.source === "dir.global"
@@ -261,14 +290,19 @@ export function PluginsView(props: PluginsViewProps) {
                     {plugin.removable ? t("plugins.enabled") : t("settings.cap_read_only")}
                   </div>
                   {plugin.removable ? (
-                    <Button
-                      variant="destructive"
-                      size="xs"
-                      onClick={() => extensions.removePlugin(plugin.name)}
-                      disabled={props.busy || !props.canEditPlugins}
-                    >
-                      {t("plugins.remove")}
-                    </Button>
+                    <PublicPart path="library.plugins.installed.remove" value={{ scope, disabled: cannotEdit }}>
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        size="xs"
+                        onClick={() => {
+                          if (!cannotEdit) void extensions.removePlugin(plugin.name);
+                        }}
+                        disabled={cannotEdit}
+                      >
+                        {t("plugins.remove")}
+                      </Button>
+                    </PublicPart>
                   ) : null}
                 </div>
               </div>
@@ -279,32 +313,35 @@ export function PluginsView(props: PluginsViewProps) {
         <div className="flex flex-col gap-3">
           <div className="flex flex-col md:flex-row gap-3">
             <div className="flex-1">
-              <TextInput
-                label={t("plugins.add_label")}
-                placeholder="opencode-wakatime"
-                value={extensions.pluginInput()}
-                onChange={(event) =>
-                  extensions.setPluginInput(event.currentTarget.value)
-                }
-                hint={t("plugins.add_hint")}
-              />
+              <PublicPart path="library.plugins.package" value={{ label: t("plugins.add_label"), placeholder: "opencode-wakatime", scope }}>
+                {({ label, placeholder }) => (
+                  <TextInput
+                    label={label}
+                    placeholder={placeholder}
+                    value={packageName}
+                    onChange={(event) => extensions.setPluginInput(event.currentTarget.value)}
+                    hint={t("plugins.add_hint")}
+                  />
+                )}
+              </PublicPart>
             </div>
-            <Button
-              onClick={() => extensions.addPlugin()}
-              disabled={
-                props.busy ||
-                !extensions.pluginInput().trim() ||
-                !props.canEditPlugins
-              }
-              className="md:mt-6"
-            >
-              {t("plugins.add")}
-            </Button>
+            <PublicPart path="library.plugins.add" value={{ scope, disabled: cannotAdd }}>
+              <Button
+                type="button"
+                onClick={() => {
+                  if (!cannotAdd) void extensions.addPlugin();
+                }}
+                disabled={cannotAdd}
+                className="md:mt-6"
+              >
+                {t("plugins.add")}
+              </Button>
+            </PublicPart>
           </div>
-          {extensions.pluginStatus() ? (
-            <div className="text-xs text-gray-10">
-              {extensions.pluginStatus()}
-            </div>
+          {status ? (
+            <PublicPart path="library.plugins.status" value={{ scope }}>
+              <div className="text-xs text-gray-10">{status}</div>
+            </PublicPart>
           ) : null}
         </div>
       </div>

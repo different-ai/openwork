@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path"
 import { promisify } from "node:util"
 import { author } from "./build.mjs"
 import { sha } from "./release.mjs"
+import { renderers } from "./renderers.generated.mjs"
 
 const run = promisify(execFile)
 const json = data => JSON.stringify(data, null, 2) + "\n"
@@ -29,8 +30,24 @@ function layout(path, name, renderer, filename) {
   }
 }
 
+function standalone(path, body) {
+  const file = "Renderer.tsx"
+  const target = path.split(".").reduceRight((child, key) => "{ " + key + ": " + child + " }", "{ render: Renderer }")
+  const id = "my-" + path.replaceAll(".", "-").replace(/[A-Z]/g, letter => "-" + letter.toLowerCase())
+  const source = 'import type { ReactNode } from "react"\nimport type { PartProps } from "@openwork/ui/modules"\n\n' +
+    'export const Renderer: (props: PartProps<' + JSON.stringify(path) + '>) => ReactNode = ' + body + '\n'
+  const client = 'import type { ClientFeatures } from "@openwork/ui/modules"\nimport { Renderer } from "./Renderer"\n\n' +
+    'export default { appearance: { ui: ' + target + ' } } satisfies ClientFeatures\n'
+  return {
+    id: id.length <= 64 ? id : id.slice(0, 47) + "-" + sha(path).slice(0, 16),
+    name: ("My " + path.replaceAll(".", " ")).slice(0, 90), file, version: "1.0.0",
+    peers: { "@openwork/ui": "workspace:*", react: "^18 || ^19" }, client, files: async () => ({ [file]: source }),
+  }
+}
+
 // Only trusted host code registers targets. Neither a manifest nor a baseline selects a source path.
 export const catalog = {
+  ...Object.fromEntries(Object.entries(renderers).map(([path, source]) => [path, standalone(path, source)])),
   "app.layout": layout("app.layout", "AppLayout", "appLayout", "app-layout"),
   "app.layout.navigation": layout("app.layout.navigation", "AppNavigation", "appNavigation", "app-navigation"),
   "session.frame": layout("session.frame", "SessionFrame", "sessionFrame", "session-frame"),
@@ -76,7 +93,7 @@ async function targetFor(target) {
     const [path, mode] = target.split("#")
     return editFor(path, mode)
   }
-  if (typeof target !== "string" || !Object.hasOwn(catalog, target)) throw new Error("Unknown eject target. Choose " + Object.keys(catalog).join(", ") + ".")
+  if (typeof target !== "string" || !Object.hasOwn(catalog, target)) throw new Error("Unknown eject target. Run pnpm ui:path to find an editable source or choose --edit with a supported field.")
   return catalog[target]
 }
 

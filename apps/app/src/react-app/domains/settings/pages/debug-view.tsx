@@ -255,12 +255,17 @@ function formatExecutionCommand(execution: OpencodeExecutionSnapshot) {
   return [execution.command, ...execution.args].map(shellQuote).join(" ");
 }
 
-function ExecutionDetails(props: { execution: OpencodeExecutionSnapshot }) {
+function ExecutionDetails(props: { service: "engine" | "server"; execution: OpencodeExecutionSnapshot }) {
   return (
     <div className="rounded-xl border border-blue-6/30 bg-blue-3/20 p-3">
       <div className="mb-2 flex items-center justify-between gap-3">
         <div>
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-blue-11">OpenCode execution</div>
+          <PublicPart
+            path="settings.diagnostics.debug.service.execution.heading"
+            value={{ service: props.service, label: "OpenCode execution" }}
+          >
+            {({ label }) => <div className="text-[11px] font-semibold uppercase tracking-wider text-blue-11">{label}</div>}
+          </PublicPart>
           <div className="text-[11px] text-dls-secondary">Command, working directory, and OpenWork-injected environment.</div>
         </div>
         <div className="shrink-0 rounded-full border border-blue-7/30 bg-blue-7/10 px-2 py-1 text-[10px] font-medium text-blue-11">
@@ -269,15 +274,33 @@ function ExecutionDetails(props: { execution: OpencodeExecutionSnapshot }) {
       </div>
       <div className="space-y-3">
         <div>
-          <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-dls-secondary">Command</div>
+          <PublicPart path="settings.diagnostics.debug.service.execution.command" value={{ service: props.service, label: "Command" }}>
+            {({ label }) => (
+              <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-dls-secondary">{label}</div>
+            )}
+          </PublicPart>
           <pre className={miniPreClass}>{formatExecutionCommand(props.execution)}</pre>
         </div>
         <div>
-          <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-dls-secondary">Working directory</div>
+          <PublicPart
+            path="settings.diagnostics.debug.service.execution.directory"
+            value={{ service: props.service, label: "Working directory" }}
+          >
+            {({ label }) => (
+              <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-dls-secondary">{label}</div>
+            )}
+          </PublicPart>
           <pre className={miniPreClass}>{props.execution.cwd}</pre>
         </div>
         <div>
-          <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-dls-secondary">Injected environment</div>
+          <PublicPart
+            path="settings.diagnostics.debug.service.execution.environment"
+            value={{ service: props.service, label: "Injected environment" }}
+          >
+            {({ label }) => (
+              <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-dls-secondary">{label}</div>
+            )}
+          </PublicPart>
           <div className="max-h-64 overflow-auto rounded-lg border border-dls-border bg-dls-sidebar/30">
             {props.execution.env.length > 0 ? props.execution.env.map((entry) => (
               <div key={entry.name} className="grid gap-2 border-b border-dls-border/50 p-2 last:border-b-0 md:grid-cols-[180px_minmax(0,1fr)]">
@@ -374,14 +397,16 @@ function ServiceCard(props: ServiceCardProps) {
           </PublicPart>
           <div className="text-[12px] text-dls-secondary">{props.description}</div>
         </div>
-        <div className={`rounded-full border px-2 py-1 text-[11px] font-medium ${props.pill.className}`}>
-          {props.pill.label}
-        </div>
+        <PublicPart path="settings.diagnostics.debug.service.status" value={{ service: props.service }}>
+          <div className={`rounded-full border px-2 py-1 text-[11px] font-medium ${props.pill.className}`}>
+            {props.pill.label}
+          </div>
+        </PublicPart>
       </div>
 
       <div className="space-y-1"><DebugLines lines={props.lines} /></div>
 
-      {props.execution ? <ExecutionDetails execution={props.execution} /> : null}
+      {props.execution ? <ExecutionDetails service={props.service} execution={props.execution} /> : null}
 
       <div className="flex flex-wrap items-center gap-2">
         <PublicPart
@@ -440,15 +465,25 @@ function ServiceCard(props: ServiceCardProps) {
             <summary className="cursor-pointer select-none text-[11px] font-medium uppercase tracking-wider text-dls-secondary">{label}</summary>
             <div className="mt-2 grid gap-2">
               <div>
-                <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-dls-secondary">
-                  {t("settings.last_stdout")}
-                </div>
+                <PublicPart
+                  path="settings.diagnostics.debug.service.output.stdout"
+                  value={{ service: props.service, label: t("settings.last_stdout") }}
+                >
+                  {({ label }) => (
+                    <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-dls-secondary">{label}</div>
+                  )}
+                </PublicPart>
                 <pre className={miniPreClass}>{props.stdout || t("settings.no_logs_captured")}</pre>
               </div>
               <div>
-                <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-dls-secondary">
-                  {t("settings.last_stderr")}
-                </div>
+                <PublicPart
+                  path="settings.diagnostics.debug.service.output.stderr"
+                  value={{ service: props.service, label: t("settings.last_stderr") }}
+                >
+                  {({ label }) => (
+                    <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-dls-secondary">{label}</div>
+                  )}
+                </PublicPart>
                 <pre className={miniPreClass}>{props.stderr || t("settings.no_logs_captured")}</pre>
               </div>
               {props.error ? (
@@ -539,7 +574,9 @@ export function DebugView(props: DebugViewProps) {
         </PublicPart>
         <div className={subCardClass}>
           <div>
-            <div className="text-sm font-semibold tracking-[-0.1px] text-dls-text">Bootstrap config</div>
+            <PublicPart path="settings.diagnostics.debug.bootstrap.heading" value={{ label: "Bootstrap config" }}>
+              {({ label }) => <div className="text-sm font-semibold tracking-[-0.1px] text-dls-text">{label}</div>}
+            </PublicPart>
             <div className="text-[12px] text-dls-secondary">Desktop bootstrap paths, parsed config, and normalized values.</div>
           </div>
           <pre className={monoPreClass}>{props.bootstrapConfigDebugJson}</pre>
@@ -604,14 +641,16 @@ export function DebugView(props: DebugViewProps) {
         <div className={subCardClass}>
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-              <div className="text-sm font-semibold tracking-[-0.1px] text-dls-text">
-                {t("settings.opencode_sdk_title")}
-              </div>
+              <PublicPart path="settings.diagnostics.debug.sdk.heading" value={{ label: t("settings.opencode_sdk_title") }}>
+                {({ label }) => <div className="text-sm font-semibold tracking-[-0.1px] text-dls-text">{label}</div>}
+              </PublicPart>
               <div className="text-[12px] text-dls-secondary">{t("settings.opencode_sdk_desc")}</div>
             </div>
-            <div className={`rounded-full border px-2 py-1 text-[11px] font-medium ${props.opencodeConnectCard.className}`}>
-              {props.opencodeConnectCard.label}
-            </div>
+            <PublicPart path="settings.diagnostics.debug.sdk.status" value={{}}>
+              <div className={`rounded-full border px-2 py-1 text-[11px] font-medium ${props.opencodeConnectCard.className}`}>
+                {props.opencodeConnectCard.label}
+              </div>
+            </PublicPart>
           </div>
           <div className="space-y-1"><DebugLines lines={props.opencodeConnectCard.lines} /></div>
           {props.opencodeConnectCard.metricsLines.length > 0 ? (
@@ -639,7 +678,9 @@ export function DebugView(props: DebugViewProps) {
       {props.agentAccess ? (
         <div className={cardClass}>
           <div className={sectionHeaderClass}>
-            <div className={sectionTitleClass}>Agent access</div>
+            <PublicPart path="settings.diagnostics.debug.agentAccess.heading" value={{}}>
+              <div className={sectionTitleClass}>Agent access</div>
+            </PublicPart>
             <div className={sectionDescClass}>
               Test and repair OpenWork Cloud MCP access for this workspace.
             </div>
@@ -712,9 +753,9 @@ export function DebugView(props: DebugViewProps) {
 
         <div className={subCardClass}>
           <div className="flex items-center justify-between gap-3">
-            <div className="text-sm font-semibold tracking-[-0.1px] text-dls-text">
-              {t("settings.capabilities_title")}
-            </div>
+            <PublicPart path="settings.diagnostics.debug.server.capabilities.heading" value={{ label: t("settings.capabilities_title") }}>
+              {({ label }) => <div className="text-sm font-semibold tracking-[-0.1px] text-dls-text">{label}</div>}
+            </PublicPart>
             <div className="truncate font-mono text-[11px] text-dls-secondary">
               {props.runtimeWorkspaceId
                 ? t("settings.worker_id_label", { id: props.runtimeWorkspaceId })
@@ -773,12 +814,14 @@ export function DebugView(props: DebugViewProps) {
 
         <div className={subCardClass}>
           <div className="flex items-center justify-between gap-3">
-            <div className="text-sm font-semibold tracking-[-0.1px] text-dls-text">
-              {t("settings.audit_log_title")}
-            </div>
-            <div className={`rounded-full border px-2 py-1 text-[11px] font-medium ${props.openworkAuditStatus.className}`}>
-              {props.openworkAuditStatus.label}
-            </div>
+            <PublicPart path="settings.diagnostics.debug.activity.audit.heading" value={{ label: t("settings.audit_log_title") }}>
+              {({ label }) => <div className="text-sm font-semibold tracking-[-0.1px] text-dls-text">{label}</div>}
+            </PublicPart>
+            <PublicPart path="settings.diagnostics.debug.activity.audit.status" value={{}}>
+              <div className={`rounded-full border px-2 py-1 text-[11px] font-medium ${props.openworkAuditStatus.className}`}>
+                {props.openworkAuditStatus.label}
+              </div>
+            </PublicPart>
           </div>
           {props.openworkAuditError ? <StatusBanner tone="error" message={props.openworkAuditError} /> : null}
           {props.openworkAuditEntries.length > 0 ? (
@@ -804,17 +847,24 @@ export function DebugView(props: DebugViewProps) {
 
         <div className="grid gap-3 md:grid-cols-2">
           <div className={subCardClass}>
-            <div className="text-[11px] font-medium uppercase tracking-wider text-dls-secondary">
-              {t("settings.pending_permissions")}
-            </div>
+            <PublicPart
+              path="settings.diagnostics.debug.activity.permissions.heading"
+              value={{ label: t("settings.pending_permissions") }}
+            >
+              {({ label }) => (
+                <div className="text-[11px] font-medium uppercase tracking-wider text-dls-secondary">{label}</div>
+              )}
+            </PublicPart>
             <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words text-[11px] font-mono text-dls-text">
               {props.safeStringify(props.pendingPermissions)}
             </pre>
           </div>
           <div className={subCardClass}>
-            <div className="text-[11px] font-medium uppercase tracking-wider text-dls-secondary">
-              {t("settings.recent_events")}
-            </div>
+            <PublicPart path="settings.diagnostics.debug.activity.events.heading" value={{ label: t("settings.recent_events") }}>
+              {({ label }) => (
+                <div className="text-[11px] font-medium uppercase tracking-wider text-dls-secondary">{label}</div>
+              )}
+            </PublicPart>
             <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words text-[11px] font-mono text-dls-text">
               {props.safeStringify(props.events)}
             </pre>
@@ -823,9 +873,14 @@ export function DebugView(props: DebugViewProps) {
 
         <div className={subCardClass}>
           <div className="flex items-center justify-between gap-3">
-            <div className="text-[11px] font-medium uppercase tracking-wider text-dls-secondary">
-              {t("settings.workspace_debug_events_label")}
-            </div>
+            <PublicPart
+              path="settings.diagnostics.debug.activity.workspace.heading"
+              value={{ label: t("settings.workspace_debug_events_label") }}
+            >
+              {({ label }) => (
+                <div className="text-[11px] font-medium uppercase tracking-wider text-dls-secondary">{label}</div>
+              )}
+            </PublicPart>
             <PublicPart path="settings.diagnostics.debug.activity.clear" value={{ disabled: props.busy }}>
               <Button
                 variant="outline"
@@ -897,7 +952,9 @@ export function DebugView(props: DebugViewProps) {
         {isDesktop && (isLocalPreference || props.developerMode) ? (
           <div className={subCardClass}>
             <div>
-              <div className="text-sm font-semibold tracking-[-0.1px] text-dls-text">{t("settings.engine_title")}</div>
+              <PublicPart path="settings.diagnostics.debug.tools.engine.heading" value={{ label: t("settings.engine_title") }}>
+                {({ label }) => <div className="text-sm font-semibold tracking-[-0.1px] text-dls-text">{label}</div>}
+              </PublicPart>
               <div className="text-[12px] text-dls-secondary">{t("settings.engine_desc")}</div>
             </div>
 
@@ -906,7 +963,9 @@ export function DebugView(props: DebugViewProps) {
             ) : null}
 
             <div className="space-y-3">
-              <div className="text-[12px] text-dls-secondary">{t("settings.engine_source_debug")}</div>
+              <PublicPart path="settings.diagnostics.debug.tools.engine.source" value={{ label: t("settings.engine_source_debug") }}>
+                {({ label }) => <div className="text-[12px] text-dls-secondary">{label}</div>}
+              </PublicPart>
               <div className={props.developerMode ? "grid grid-cols-3 gap-2" : "grid grid-cols-2 gap-2"}>
                 <PublicPart path="settings.diagnostics.debug.tools.engineOption" value={{ option: "sidecar", disabled: props.busy }}>
                   <Button
@@ -943,7 +1002,9 @@ export function DebugView(props: DebugViewProps) {
 
             {props.developerMode && props.engineSource === "custom" ? (
               <div className="space-y-2">
-                <div className="text-[12px] text-dls-secondary">{t("settings.custom_binary_label")}</div>
+                <PublicPart path="settings.diagnostics.debug.tools.engine.binary" value={{ label: t("settings.custom_binary_label") }}>
+                  {({ label }) => <div className="text-[12px] text-dls-secondary">{label}</div>}
+                </PublicPart>
                 <div className="flex items-center gap-2">
                   <div
                     className="min-w-0 flex-1 truncate rounded-xl border border-dls-border bg-dls-surface p-3 font-mono text-[11px] text-dls-secondary"
@@ -983,39 +1044,52 @@ export function DebugView(props: DebugViewProps) {
         ) : null}
 
         <div className={subCardClass}>
-          <div className="text-sm font-semibold tracking-[-0.1px] text-dls-text">
-            {t("settings.startup_title")}
-          </div>
+          <PublicPart path="settings.diagnostics.debug.tools.startup.heading" value={{ label: t("settings.startup_title") }}>
+            {({ label }) => <div className="text-sm font-semibold tracking-[-0.1px] text-dls-text">{label}</div>}
+          </PublicPart>
 
           <div className="flex items-center justify-between rounded-xl border border-dls-border bg-dls-surface p-3">
             <div className="flex items-center gap-3">
-              <div
-                className={`rounded-lg p-2 ${
-                  isLocalPreference ? "bg-indigo-7/10 text-indigo-11" : "bg-green-7/10 text-green-11"
-                }`}
+              <PublicPart
+                path="settings.diagnostics.debug.tools.startup.mode"
+                value={{ Icon: isLocalPreference ? HardDrive : Smartphone }}
               >
-                {isLocalPreference ? <HardDrive size={18} /> : <Smartphone size={18} />}
-              </div>
+                {({ Icon }) => (
+                  <div
+                    className={`rounded-lg p-2 ${
+                      isLocalPreference ? "bg-indigo-7/10 text-indigo-11" : "bg-green-7/10 text-green-11"
+                    }`}
+                  >
+                    <Icon size={18} />
+                  </div>
+                )}
+              </PublicPart>
               <span className="text-sm font-medium text-dls-text">{props.startupLabel}</span>
             </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void props.onStopHost()}
-              disabled={props.busy}
-            >
-              {t("settings.switch")}
-            </Button>
+            <PublicPart path="settings.diagnostics.debug.tools.startup.switchHost" value={{ disabled: props.busy }}>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void props.onStopHost()}
+                disabled={props.busy}
+              >
+                {t("settings.switch")}
+              </Button>
+            </PublicPart>
           </div>
 
-          <Button
-            variant="outline"
-            className="group w-full justify-between"
-            onClick={() => void props.onResetStartupPreference()}
-          >
-            <span>{t("settings.reset_startup_pref")}</span>
-            <RefreshCcw size={14} className="opacity-80 transition-transform group-hover:rotate-180" />
-          </Button>
+          <PublicPart path="settings.diagnostics.debug.tools.startup.reset" value={{ Icon: RefreshCcw }}>
+            {({ Icon }) => (
+              <Button
+                variant="outline"
+                className="group w-full justify-between"
+                onClick={() => void props.onResetStartupPreference()}
+              >
+                <span>{t("settings.reset_startup_pref")}</span>
+                <Icon size={14} className="opacity-80 transition-transform group-hover:rotate-180" />
+              </Button>
+            )}
+          </PublicPart>
 
           <p className="text-[11px] text-dls-secondary">{t("settings.startup_reset_hint")}</p>
           {props.startupStatus ? <StatusBanner tone="info" message={props.startupStatus} /> : null}
@@ -1024,7 +1098,9 @@ export function DebugView(props: DebugViewProps) {
 
       <div className={cardClass}>
         <div className={sectionHeaderClass}>
-          <div className={sectionTitleClass}>{t("settings.recovery_section_title")}</div>
+          <PublicPart path="settings.diagnostics.debug.recovery.heading" value={{ label: t("settings.recovery_section_title") }}>
+            {({ label }) => <div className={sectionTitleClass}>{label}</div>}
+          </PublicPart>
           <div className={sectionDescClass}>{t("settings.recovery_section_desc")}</div>
         </div>
 
@@ -1068,20 +1144,26 @@ export function DebugView(props: DebugViewProps) {
         <div className={cardClass}>
           <div className="flex items-start justify-between gap-3">
             <div>
-              <div className={sectionTitleClass}>Electron alpha migration</div>
+              <PublicPart path="settings.diagnostics.debug.migration.heading" value={{ label: "Electron alpha migration" }}>
+                {({ label }) => <div className={sectionTitleClass}>{label}</div>}
+              </PublicPart>
               <div className={sectionDescClass}>
                 Debug-only Tauri controls. Preparing migration data is non-destructive; installing requires a URL and two
                 confirmations.
               </div>
             </div>
-            <Button
-              variant="outline"
-              size="sm" className="shrink-0"
-              onClick={() => void props.onOpenElectronPreviewRelease()}
-            >
-              <ExternalLink size={13} className="mr-1.5" />
-              Alpha release
-            </Button>
+            <PublicPart path="settings.diagnostics.debug.migration.release" value={{ Icon: ExternalLink }}>
+              {({ Icon }) => (
+                <Button
+                  variant="outline"
+                  size="sm" className="shrink-0"
+                  onClick={() => void props.onOpenElectronPreviewRelease()}
+                >
+                  <Icon size={13} className="mr-1.5" />
+                  Alpha release
+                </Button>
+              )}
+            </PublicPart>
           </div>
 
           <div className="rounded-xl border border-green-7/25 bg-green-3/10 px-3 py-2 text-[12px] leading-relaxed text-green-11">
@@ -1091,13 +1173,15 @@ export function DebugView(props: DebugViewProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              size="sm"
-              onClick={() => void props.onResolveElectronAlphaArtifact()}
-              disabled={props.electronMigrationBusy}
-            >
-              {props.electronMigrationBusy ? "Resolving…" : "Resolve latest Electron alpha"}
-            </Button>
+            <PublicPart path="settings.diagnostics.debug.migration.resolve" value={{ disabled: props.electronMigrationBusy }}>
+              <Button
+                size="sm"
+                onClick={() => void props.onResolveElectronAlphaArtifact()}
+                disabled={props.electronMigrationBusy}
+              >
+                {props.electronMigrationBusy ? "Resolving…" : "Resolve latest Electron alpha"}
+              </Button>
+            </PublicPart>
             {props.electronMigrationArtifactLabel ? (
               <div className="min-w-0 flex-1 truncate text-[11px] text-dls-secondary">
                 {props.electronMigrationArtifactLabel}
@@ -1146,13 +1230,15 @@ export function DebugView(props: DebugViewProps) {
           </details>
 
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              size="sm"
-              onClick={() => void props.onPrepareElectronMigrationSnapshot()}
-              disabled={props.electronMigrationBusy}
-            >
-              {props.electronMigrationBusy ? "Preparing…" : "Prepare migration data"}
-            </Button>
+            <PublicPart path="settings.diagnostics.debug.migration.prepare" value={{ disabled: props.electronMigrationBusy }}>
+              <Button
+                size="sm"
+                onClick={() => void props.onPrepareElectronMigrationSnapshot()}
+                disabled={props.electronMigrationBusy}
+              >
+                {props.electronMigrationBusy ? "Preparing…" : "Prepare migration data"}
+              </Button>
+            </PublicPart>
             <Button
               variant="outline"
               size="sm"
@@ -1162,14 +1248,16 @@ export function DebugView(props: DebugViewProps) {
             >
               Start install handoff…
             </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void props.onRevealElectronMigrationBackup()}
-              disabled={props.electronMigrationBusy}
-            >
-              Open backup in Finder
-            </Button>
+            <PublicPart path="settings.diagnostics.debug.migration.backup" value={{ disabled: props.electronMigrationBusy }}>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void props.onRevealElectronMigrationBackup()}
+                disabled={props.electronMigrationBusy}
+              >
+                Open backup in Finder
+              </Button>
+            </PublicPart>
             <div className="text-[11px] text-dls-secondary">
               Release page: <span className="font-mono">{props.electronPreviewReleaseUrl}</span>
             </div>
@@ -1185,7 +1273,9 @@ export function DebugView(props: DebugViewProps) {
         <div className={cardClass}>
           <div className="flex items-start justify-between gap-3">
             <div>
-              <div className={sectionTitleClass}>Electron alpha channel</div>
+              <PublicPart path="settings.diagnostics.debug.updates.heading" value={{ label: "Electron alpha channel" }}>
+                {({ label }) => <div className={sectionTitleClass}>{label}</div>}
+              </PublicPart>
               <div className={sectionDescClass}>
                 Debug-only controls for migrated Electron users. Stable updates remain the default in Settings → Updates.
               </div>
@@ -1196,30 +1286,42 @@ export function DebugView(props: DebugViewProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant={props.electronAlphaUpdaterChannel === "alpha" ? "secondary" : "outline"}
-              size="sm"
-              onClick={() => void props.onSetElectronAlphaUpdaterChannel("alpha")}
-              disabled={props.electronAlphaUpdaterBusy}
+            <PublicPart
+              path="settings.diagnostics.debug.updates.feed"
+              value={{ option: "alpha", disabled: props.electronAlphaUpdaterBusy }}
             >
-              Use alpha feed
-            </Button>
-            <Button
-              variant={props.electronAlphaUpdaterChannel === "stable" ? "secondary" : "outline"}
-              size="sm"
-              onClick={() => void props.onSetElectronAlphaUpdaterChannel("stable")}
-              disabled={props.electronAlphaUpdaterBusy}
+              <Button
+                variant={props.electronAlphaUpdaterChannel === "alpha" ? "secondary" : "outline"}
+                size="sm"
+                onClick={() => void props.onSetElectronAlphaUpdaterChannel("alpha")}
+                disabled={props.electronAlphaUpdaterBusy}
+              >
+                Use alpha feed
+              </Button>
+            </PublicPart>
+            <PublicPart
+              path="settings.diagnostics.debug.updates.feed"
+              value={{ option: "stable", disabled: props.electronAlphaUpdaterBusy }}
             >
-              Return to stable
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void props.onCheckElectronAlphaUpdates()}
-              disabled={props.electronAlphaUpdaterBusy}
-            >
-              {props.electronAlphaUpdaterBusy ? "Checking…" : "Check selected feed"}
-            </Button>
+              <Button
+                variant={props.electronAlphaUpdaterChannel === "stable" ? "secondary" : "outline"}
+                size="sm"
+                onClick={() => void props.onSetElectronAlphaUpdaterChannel("stable")}
+                disabled={props.electronAlphaUpdaterBusy}
+              >
+                Return to stable
+              </Button>
+            </PublicPart>
+            <PublicPart path="settings.diagnostics.debug.updates.check" value={{ disabled: props.electronAlphaUpdaterBusy }}>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void props.onCheckElectronAlphaUpdates()}
+                disabled={props.electronAlphaUpdaterBusy}
+              >
+                {props.electronAlphaUpdaterBusy ? "Checking…" : "Check selected feed"}
+              </Button>
+            </PublicPart>
           </div>
 
           <div className="text-[11px] text-dls-secondary">

@@ -79,6 +79,14 @@ The default is supplied in the host's `value`. Its native render callback must u
 
 A portable native renderer can live in a separate file under `packages/ui/src/react/modules`. Export a named function taking `PartProps<"your.path">` and pass that function directly as the child of the matching `PublicPart`. Keep hooks in components. The [Library category](../../packages/ui/src/react/modules/library-category.tsx) illustrates an editable button. Do not introduce a nested button, input or link inside a clickable label. Use a sibling of the action instead.
 
+You can also write a self-contained inline `PublicPart` child. The [portable renderer pass](../../scripts/portable-renderers.mjs) extracts eligible render functions from the host during SDK generation. Each reference must resolve within the function or to a supported public dependency. The bodies at all sites for a given path must agree. A closure over user state, a protected control or a private helper stays with the host. A base comparison rejects removal of an existing portable implementation. Check the author experience with the same commands an extension developer uses.
+
+```sh
+pnpm ui:path chat.reply.duration
+node packages/module-host/source/cli.mjs eject chat.reply.duration ./my-duration
+node packages/module-host/source/cli.mjs diff ./my-duration
+```
+
 ## State and recovery
 
 Resolve ordinary TypeScript objects. Keep conditions pure since preview can evaluate them again. Use stable component definitions and item IDs. Changing a label or adding a sibling should leave focused fields mounted. Replacing a renderer or wrapper can remount its subtree. Keep important drafts and running operations above that boundary. Use `useLayoutProtection` for an unsaved editor and `required` for essential layout children. The host can restore native rendering if a committed required slot is missing or duplicated. This check cannot detect a component concealed by CSS or undo work a component has already started.
