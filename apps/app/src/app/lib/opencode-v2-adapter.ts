@@ -66,7 +66,6 @@ import {
   type EngineShell,
 } from "./background-shell-tasks";
 import { SUBAGENT_NOTICE_KEY, readSubagentCompletion, subagentNoticeLabel, type SubagentNotice } from "./subagent-notices";
-import { t } from "@/i18n";
 
 export const FOLLOW_UP_WAITING_EVENT = "session.follow_up.waiting";
 export const FOLLOW_UP_SETTLED_EVENT = "session.follow_up.settled";
