@@ -270,7 +270,7 @@ export type FakeMcpDecision = { reply: true } | { reply: false; status: number; 
 
 export async function startFakeMcpServer(options: {
   tools: FakeMcpTool[]
-  decide?: (entry: { path: string; rpcMethod: string; authorization: string; rpcId: Json }) => FakeMcpDecision
+  decide?: (entry: { path: string; rpcMethod: string; authorization: string; rpcId: Json; params: Json }) => FakeMcpDecision
   toolResult?: (entry: { path: string; authorization: string; tool: string }) => { isError: boolean; text: string }
 }) {
   const wire: WireEntry[] = []
@@ -290,7 +290,7 @@ export async function startFakeMcpServer(options: {
     const sessionId = rpcMethod === "initialize"
       ? randomBytes(16).toString("hex")
       : typeof sessionHeader === "string" ? sessionHeader : undefined
-    const decision = options.decide?.({ path, rpcMethod, authorization, rpcId }) ?? { reply: true }
+    const decision = options.decide?.({ path, rpcMethod, authorization, rpcId, params }) ?? { reply: true }
     if (!decision.reply) {
       wire.push({ path, rpcMethod, authorization, status: decision.status, sessionId })
       response.writeHead(decision.status, decision.headers ?? {}).end(decision.body ?? "")

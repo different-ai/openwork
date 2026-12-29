@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer"
-import type { RequestOptions } from "@modelcontextprotocol/client"
+import type { Client, RequestOptions, StreamableHTTPClientTransport } from "@modelcontextprotocol/client"
 import type { EnterpriseMcpTool } from "./contracts.js"
 import { EnterpriseMcpCatalogError, type EnterpriseMcpCatalogErrorCode } from "./errors.js"
 
@@ -12,11 +12,6 @@ export const ENTERPRISE_MCP_TOOL_SCHEMA_LIMIT_BYTES = 512 * 1024
 export const ENTERPRISE_MCP_TOOL_SCHEMA_DEPTH_LIMIT = 64
 export const ENTERPRISE_MCP_CURSOR_LIMIT_BYTES = 16 * 1024
 export const ENTERPRISE_MCP_CATALOG_LIMIT_BYTES = 8 * 1024 * 1024
-
-type ToolPage = {
-  tools: EnterpriseMcpTool[]
-  nextCursor?: string
-}
 
 function serializedBytes(value: unknown): number {
   const serialized = JSON.stringify(value)
@@ -76,40 +71,45 @@ function assertTool(tool: EnterpriseMcpTool): void {
 }
 
 export async function collectEnterpriseMcpTools(input: {
-  listPage: (cursor: string | undefined, options: RequestOptions) => Promise<ToolPage>
+  client: Client
+  transport: StreamableHTTPClientTransport
   requestOptions: RequestOptions
 }): Promise<EnterpriseMcpTool[]> {
-  const tools: EnterpriseMcpTool[] = []
-  const names = new Set<string>()
+  const { transport, requestOptions } = input
   const cursors = new Set<string>()
-  let cursor: string | undefined
-  let catalogBytes = 0
-
-  for (let page = 0; page < ENTERPRISE_MCP_TOOL_PAGE_LIMIT; page += 1) {
-    const result = await input.listPage(cursor, input.requestOptions)
-    for (const tool of result.tools) {
-      if (tools.length >= ENTERPRISE_MCP_TOOL_ITEM_LIMIT) {
-        throw new EnterpriseMcpCatalogError("MCP_CATALOG_ITEM_LIMIT")
+  const stop = new AbortController()
+  const receive = transport.onmessage
+  transport.onmessage = (message) => {
+    if ("result" in message && Array.isArray(message.result?.tools)) {
+      const cursor = message.result.nextCursor
+      if (typeof cursor === "string") {
+        if (serializedBytes(cursor) > ENTERPRISE_MCP_CURSOR_LIMIT_BYTES) stop.abort(new EnterpriseMcpCatalogError("MCP_CATALOG_CURSOR_SIZE_LIMIT"))
+        else if (cursors.has(cursor)) stop.abort(new EnterpriseMcpCatalogError("MCP_CATALOG_CURSOR_LOOP"))
+        else if (cursors.size + 1 >= ENTERPRISE_MCP_TOOL_PAGE_LIMIT) stop.abort(new EnterpriseMcpCatalogError("MCP_CATALOG_PAGE_LIMIT"))
+        else cursors.add(cursor)
       }
+    }
+    receive?.(message)
+  }
+  const signal = requestOptions.signal ? AbortSignal.any([requestOptions.signal, stop.signal]) : stop.signal
+  try {
+    const { tools } = await input.client.listTools(undefined, { ...requestOptions, signal })
+    stop.signal.throwIfAborted()
+    const names = new Set<string>()
+    let catalogBytes = 0
+    for (const tool of tools) {
+      if (names.size >= ENTERPRISE_MCP_TOOL_ITEM_LIMIT) throw new EnterpriseMcpCatalogError("MCP_CATALOG_ITEM_LIMIT")
       if (names.has(tool.name)) throw new EnterpriseMcpCatalogError("MCP_CATALOG_DUPLICATE_TOOL")
       assertTool(tool)
-      const toolBytes = serializedBytes(tool)
-      if (catalogBytes + toolBytes > ENTERPRISE_MCP_CATALOG_LIMIT_BYTES) {
-        throw new EnterpriseMcpCatalogError("MCP_CATALOG_BYTE_LIMIT")
-      }
-      catalogBytes += toolBytes
+      catalogBytes += serializedBytes(tool)
+      if (catalogBytes > ENTERPRISE_MCP_CATALOG_LIMIT_BYTES) throw new EnterpriseMcpCatalogError("MCP_CATALOG_BYTE_LIMIT")
       names.add(tool.name)
-      tools.push(tool)
     }
-
-    if (!result.nextCursor) return tools
-    if (serializedBytes(result.nextCursor) > ENTERPRISE_MCP_CURSOR_LIMIT_BYTES) {
-      throw new EnterpriseMcpCatalogError("MCP_CATALOG_CURSOR_SIZE_LIMIT")
-    }
-    if (cursors.has(result.nextCursor)) throw new EnterpriseMcpCatalogError("MCP_CATALOG_CURSOR_LOOP")
-    cursors.add(result.nextCursor)
-    cursor = result.nextCursor
+    return tools
+  } catch (error) {
+    stop.signal.throwIfAborted()
+    throw error
+  } finally {
+    transport.onmessage = receive
   }
-
-  throw new EnterpriseMcpCatalogError("MCP_CATALOG_PAGE_LIMIT")
 }
