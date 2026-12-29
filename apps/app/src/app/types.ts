@@ -137,6 +137,7 @@ export type ComposerDraft = {
   text: string;
   resolvedText?: string;
   command?: { name: string; arguments: string } | undefined;
+  unknownCommand?: { name: string; suggestion?: string } | undefined;
   revertMessageId?: string | undefined;
 };
 

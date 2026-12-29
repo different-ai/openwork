@@ -245,8 +245,6 @@ export default {
   "composer.connections_mcps_label": "Connections (MCPs)",
   "composer.source_local": "Local",
   "composer.no_commands": "No commands found.",
-  "composer.unknown_command": "/{name} isn’t a command or skill here. Your message wasn’t sent.",
-  "composer.use_command": "Use /{name}",
   "composer.no_mcps": "No MCP servers in this workspace.",
   "composer.no_connections": "No connections available.",
   "composer.no_connections_mcps": "No connections or MCP servers yet.",

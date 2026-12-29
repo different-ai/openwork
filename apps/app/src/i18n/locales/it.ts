@@ -109,8 +109,6 @@ export default {
   "composer.connections_mcps_label": "Connessioni (MCP)",
   "composer.source_local": "Locale",
   "composer.no_commands": "Nessun comando trovato.",
-  "composer.unknown_command": "/{name} non corrisponde a nessun comando o skill qui. Il messaggio non è stato inviato.",
-  "composer.use_command": "Usa /{name}",
   "composer.no_mcps": "Nessun server MCP in questo workspace.",
   "composer.no_connections": "Nessuna connessione disponibile.",
   "composer.no_connections_mcps": "Ancora nessuna connessione o server MCP.",
