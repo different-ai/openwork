@@ -11,8 +11,10 @@ import { organizationModuleRoute, workspaceSessionRoute } from "./workspace-rout
 export function CompositionSidebar() {
   const ui = useSourceUI();
   const problem = useSourceProblem();
-  if (problem) return <SidebarMenuItem><p role="alert" className="px-2 py-1 text-xs text-muted-foreground">{problem}</p></SidebarMenuItem>;
-  return ui && <ReviewedItems ui={ui} />;
+  return <>
+    {problem && <SidebarMenuItem><p role="alert" className="px-2 py-1 text-xs text-muted-foreground">{problem}</p></SidebarMenuItem>}
+    {ui && <ReviewedItems ui={ui} />}
+  </>;
 }
 
 function ReviewedItems({ ui }: { ui: SourceUI }) {

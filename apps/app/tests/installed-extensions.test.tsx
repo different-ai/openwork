@@ -67,12 +67,14 @@ beforeEach(() => {
   window.localStorage.clear();
   cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   host = document.createElement("div");
+  document.body.append(host);
   root = createRoot(host);
   writeDenSettings({ baseUrl: "https://den.example.test", authToken: "test-only", activeOrgId: actor.organizationId }, { persistBootstrap: false });
   publishVerifiedDenIdentity(auth.verifiedIdentity);
 });
 afterEach(async () => {
   await act(async () => root.unmount());
+  host.remove();
   cache.clear();
   publishVerifiedDenIdentity(null);
   window.localStorage.clear();
@@ -88,12 +90,12 @@ function Native() {
   effort = useContext(InstalledBehavior);
   choices = useContext(InstalledBehaviors);
   const message = useSourceProblem();
-  const page = ui?.resolved.pages[0];
-  const Page = page?.item.render;
+  const active = ui;
   return <>
     <input aria-label="Native" />
     {message && <div role="alert">{message}</div>}
-    {ui && page && Page && <Page {...ui.props(page.source, page.node.id)} />}
+    {active?.resolved.pages.map(({ item: { render: Page }, node, source }) =>
+      <Page key={active.instance + node.id} {...active.props(source, node.id)} />)}
   </>;
 }
 
@@ -123,11 +125,11 @@ async function refresh(key: string) {
 
 function server(reply?: (request: Request) => Promise<Response>) {
   const snapshots = new Map<string, unknown>([[pinned, { ...actor, pin, release }]]);
-  const config = { granted: true, catalog: [pin], status: 200, availability: 200, snapshotStatus: 200, calls: 0, reads: 0, imports: 0, snapshots };
+  const config = { revision: 1, registry: 200, granted: true, catalog: [pin], status: 200, availability: 200, snapshotStatus: 200, calls: 0, reads: 0, imports: 0, snapshots };
   interceptRequests(async (input, init) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
-    if (url.pathname === "/api/den/v1/org/modules") return Response.json({ revision: 1, modules: [] });
+    if (url.pathname === "/api/den/v1/org/modules") return Response.json({ revision: config.revision, modules: [] }, { status: config.registry });
     if (url.pathname === "/api/den/v1/billing/web") return Response.json({ billing: { stripe: { web: {
       hasAccess: true, memberHasAccess: true, accessSource: "complimentary", complimentaryAccess: true,
     } } } });
@@ -159,6 +161,142 @@ function server(reply?: (request: Request) => Promise<Response>) {
   });
   return config;
 }
+
+async function addNotes(state: ReturnType<typeof server>) {
+  const code = `export default ({ react }) => {
+    function Notes() {
+      react.useEffect(() => {
+        window.dispatchEvent(new Event("notes-open"))
+        return () => window.dispatchEvent(new Event("notes-close"))
+      }, [])
+      return react.createElement("textarea", { "aria-label": "Notes" })
+    }
+    return {features:{main:{content:{notes:{label:"Notes", render: Notes}}}}}
+  }`;
+  const release = {
+    id: "notes", name: "Notes", version: "1.0.0", format: 1, permissions: [], requiredPermissions: [],
+    client: { abi: 1, code, sha256: await sha256(code) },
+  } satisfies ExtensionRelease;
+  const target = { ...pin, id: release.id, name: release.name, actions: [], digest: await extensionDigest(release) };
+  state.snapshots.set([path, target.id, 1, target.digest].join("/"), { ...actor, pin: target, release });
+  state.catalog.push(target);
+  return target;
+}
+
+function edit(label: string) {
+  const node = host.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`);
+  if (!node) throw new Error("Missing " + label);
+  node.focus();
+  node.value = "Unsent note";
+  return () => {
+    expect(host.querySelector(`textarea[aria-label="${label}"]`) === node).toBe(true);
+    expect(document.activeElement === node).toBe(true);
+    expect(node.value).toBe("Unsent note");
+  };
+}
+
+test("withdrawing a sibling preserves the focused page, its original RPC and recording", async () => {
+  const state = server();
+  await addNotes(state);
+  const imports = spyOn(URL, "createObjectURL");
+  const closed = mock(() => {});
+  window.addEventListener("notes-close", closed, { once: true });
+  await show();
+  const check = edit("Draft");
+  const original = ui?.props(pin.id, "demo");
+  await act(async () => original?.reportRecording(true));
+  state.catalog = [pin];
+  await refresh("installed-extensions");
+  check();
+  expect(closed).toHaveBeenCalledTimes(1);
+  expect(ui?.resolved.report.state.recording).toBe(true);
+  expect(await original?.discover()).toEqual(pin.actions);
+  await act(async () => original?.reportRecording(false));
+  expect(ui?.resolved.report.state.recording).toBe(false);
+  await act(async () => host.querySelector("button")?.click());
+  await settle();
+  expect(host.textContent).toBe("Welcome!");
+  expect(state.imports).toBe(2);
+  expect(imports).toHaveBeenCalledTimes(2);
+});
+
+test("withdrawing a client aborts its calls, rejects late replies and leaves the other page mounted", async () => {
+  const started = Promise.withResolvers<Request>();
+  const response = Promise.withResolvers<Response>();
+  const state = server(async request => { started.resolve(request); return response.promise; });
+  const notes = await addNotes(state);
+  const opens = mock(() => {});
+  window.addEventListener("notes-open", opens);
+  try {
+    await show();
+    const check = edit("Notes");
+    const stale = ui?.props(pin.id, "demo");
+    if (!stale) throw new Error("Missing page");
+    const call = () => stale.call(pin.actions[0], { name: "Demo" }, undefined, "demo:1");
+    const result = call().catch(() => "denied");
+    const request = await started.promise;
+    state.catalog = [notes];
+    await refresh("installed-extensions");
+    expect(request.signal.aborted).toBe(true);
+    response.resolve(Response.json({ result: "Late" }));
+    expect(await result).toBe("denied");
+    await expect(call()).rejects.toThrow();
+    await expect(stale.discover()).rejects.toThrow();
+    expect(state.calls).toBe(1);
+    expect(host.querySelector("button")).toBeNull();
+    check();
+    expect(opens).toHaveBeenCalledTimes(1);
+    expect(state.imports).toBe(2);
+  } finally { window.removeEventListener("notes-open", opens); }
+});
+
+test("an empty registry revision, a registry outage and recovery leave the installed session intact", async () => {
+  const state = server();
+  await show();
+  const check = edit("Draft");
+  state.revision++;
+  for (const status of [200, 503, 200]) {
+    state.registry = status;
+    await refresh("modules");
+    check();
+    expect(state.imports).toBe(1);
+    expect(state.reads).toBe(1);
+  }
+  await act(async () => host.querySelector("button")?.click());
+  await settle();
+  expect(host.textContent).toBe("Welcome!");
+});
+
+test("a transient UI snapshot retries on a fresh catalog, never replaying activation", async () => {
+  const state = server();
+  state.snapshotStatus = 503;
+  const imports = spyOn(URL, "createObjectURL");
+  await show();
+  expect(imports).not.toHaveBeenCalled();
+  expect(ui).toBeNull();
+  state.snapshotStatus = 200;
+  await refresh("installed-extensions");
+  expect(host.textContent).toBe("Read brief");
+  await refresh("installed-extensions");
+  expect(state.imports).toBe(2);
+  expect(imports).toHaveBeenCalledTimes(1);
+});
+
+test.each([true, false])("new React assignments are staged until restart (initially empty: %s)", async empty => {
+  const state = server();
+  if (empty) state.catalog = [];
+  await show();
+  const check = empty ? undefined : edit("Draft");
+  await addNotes(state);
+  await refresh("installed-extensions");
+  expect(host.textContent).toContain("restart");
+  expect(host.querySelector('[aria-label="Notes"]')).toBeNull();
+  expect(state.imports).toBe(empty ? 0 : 1);
+  check?.();
+  await show("restart");
+  expect(host.querySelector('[aria-label="Notes"]')).toBeTruthy();
+  expect(host.textContent).not.toContain("restart");
+});
 
 test("the signed-in composition mounts a separately built React bundle, scopes RPC and withdraws a revoked member", async () => {
   const state = server();
@@ -232,8 +370,8 @@ test("an uncertain write requires user action, while a conflicting installation 
   const current = () => true;
   const selected = await session.discover(current, signal);
   const withdraw = mock(() => {});
-  const binding = session.bind(selected, current, withdraw);
-  const invoke = () => binding.call(pin.id, pin.actions[0], {}, signal, "write:1");
+  const binding = session.bind(selected.pins[0], current, withdraw);
+  const invoke = () => binding.call(pin.actions[0], {}, { signal, request: "write:1" });
   await expect(invoke()).rejects.toThrow("check for changes");
   expect(attempts).toBe(1);
   await expect(invoke()).rejects.toThrow("Check the result");
@@ -358,8 +496,8 @@ test("the host never imports stale, unauthorized, incompatible or corrupted byte
   ]) {
     const connection = connect(async () => Response.json({ ...actor, pin, release, ...invalid }));
     const listed = await connection.discover(() => true, signal);
-    const selected = connection.bind(listed, () => true, () => {});
-    await expect(selected.activate(selected.release.apps[0].id, async () => {}, signal)).rejects.toThrow("unavailable");
+    const selected = connection.bind(listed.pins[0], () => true, () => {});
+    await expect(selected.activate()).rejects.toThrow("unavailable");
   }
   expect(imports).not.toHaveBeenCalled();
 });
@@ -373,14 +511,14 @@ test("sign-out or cancellation during a snapshot read prevents execution and sta
     const connection = connect(async () => { started.resolve(); return pending.promise; });
     let current = true;
     const listed = await connection.discover(() => true, controller.signal);
-    const selected = connection.bind(listed, () => current, () => {});
-    const activation = selected.activate(selected.release.apps[0].id, async () => {}, controller.signal);
+    const selected = connection.bind(listed.pins[0], () => current, () => {});
+    const activation = selected.activate();
     await started.promise;
-    if (cancel) controller.abort();
+    if (cancel) selected.dispose();
     else current = false;
     pending.resolve(Response.json({ ...actor, pin, release }));
     await expect(activation).rejects.toThrow();
-    await expect(selected.call(pin.id, pin.actions[0], {}, controller.signal, "request")).rejects.toThrow();
+    await expect(selected.call(pin.actions[0], {}, { signal: controller.signal, request: "request" })).rejects.toThrow();
   }
   expect(imports).not.toHaveBeenCalled();
 });
@@ -572,7 +710,8 @@ test("model-only releases pin one verified behavior to the current member withou
   install(2);
   await refresh("installed-extensions");
   expect(approved?.current()).toBe(false);
-  expect(effort).toBeUndefined();
+  expect(effort?.pin).toBe("research:2:" + digest);
+  expect(effort?.current()).toBe(true);
   await show("restart");
   expect(effort?.pin).toBe("research:2:" + digest);
   const updated = effort;
@@ -599,39 +738,36 @@ test("a temporary behavior snapshot failure retries only the same pin, without a
     state.snapshots.set([path, pin.id, revision, digest].join("/"), { ...actor, release, pin });
     state.catalog = [pin];
   }
-  const pending = () => cache.getQueriesData<{ pendingBehavior?: boolean }>({
-    queryKey: ["den", "installed-extensions"],
-  }).some(([, data]) => data?.pendingBehavior);
 
   install(1);
   state.snapshotStatus = 502;
   await show();
   expect(effort).toBeUndefined();
-  expect(pending()).toBe(true);
+  expect(state.imports).toBe(1);
   state.snapshotStatus = 200;
   await refresh("installed-extensions");
   expect(effort?.pin).toBe("research:1:" + digest);
   expect(effort?.current()).toBe(true);
-  expect(pending()).toBe(false);
+  expect(state.imports).toBe(2);
 
   state.snapshotStatus = 504;
   await show("unavailable");
   expect(effort).toBeUndefined();
-  expect(pending()).toBe(true);
+  expect(state.imports).toBe(3);
   state.snapshotStatus = 200;
   install(2);
   await refresh("installed-extensions");
-  expect(effort).toBeUndefined();
-  expect(pending()).toBe(false);
+  expect(effort?.pin).toBe("research:2:" + digest);
+  expect(state.imports).toBe(4);
 
   state.snapshotStatus = 403;
   await show("forbidden");
   expect(effort).toBeUndefined();
-  expect(pending()).toBe(false);
+  expect(state.imports).toBe(5);
   state.snapshotStatus = 200;
   await refresh("installed-extensions");
   expect(effort).toBeUndefined();
-  expect(state.imports).toBe(4);
+  expect(state.imports).toBe(5);
 });
 
 test("withdrawing one model behavior preserves the independent React extension and its live RPC", async () => {
@@ -697,9 +833,11 @@ test("independent behavior releases stay scoped to the reviewed pins and active 
   expect(first.current()).toBe(false);
   expect(second.current()).toBe(false);
   expect(third.current()).toBe(true);
-  expect(choices.map(item => item.label)).toEqual(["Audit"]);
+  expect(choices.map(item => item.label)).toEqual(["Audit", "Economical"]);
+  expect(choices[1].pin).toStartWith("cost:2:");
+  expect(choices[1].variant).not.toBe(first.variant);
   expect(effort?.current()).toBe(true);
-  expect(state.imports).toBe(3);
+  expect(state.imports).toBe(4);
   state.granted = false;
   await refresh("module-member-access");
   expect(third.current()).toBe(false);
