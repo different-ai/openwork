@@ -46,6 +46,7 @@ const FIRST_SUBMIT_DETAILS = [
   "gateway_provider_permission_denied",
   "provider_credentials",
   "provider_access_denied",
+  "provider_payment_required",
   "sandbox_trial_ended",
   "gateway_selection_required",
   "free_model_limit",

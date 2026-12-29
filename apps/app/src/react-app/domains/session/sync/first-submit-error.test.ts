@@ -34,3 +34,9 @@ test("first-submit coarse reasons still classify known failures and honor the ca
   assert.equal(firstSubmitErrorReason(unknown), "runtime");
   assert.equal(firstSubmitErrorReason(unknown, "attachment"), "attachment");
 });
+
+test("provider payment blocks keep the billing detail without raw account text", () => {
+  const error = { name: "APIError", data: { statusCode: 402, message: "Private account details" } };
+  assert.equal(firstSubmitErrorReason(error), "policy");
+  assert.equal(firstSubmitErrorDetail(error), "provider_payment_required");
+});

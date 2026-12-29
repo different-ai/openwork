@@ -42,6 +42,7 @@ export function firstSubmitErrorReason(error: unknown, fallback: FirstSubmitBloc
     case "gateway-provider-authentication-failed":
     case "provider-credentials": return "auth";
     case "gateway-provider-permission-denied":
+    case "provider-payment-required":
     case "provider-access-denied":
     case "sandbox-trial-ended": return "policy";
     case "model-unavailable":
