@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { lookup } from "node:dns"
 import { isIP } from "node:net"
+import { setTimeout as delay } from "node:timers/promises"
 import { AwsClient } from "aws4fetch"
 import { Agent } from "undici"
 import { isPrivateAddress } from "../capability-sources/url-guard.js"
@@ -11,6 +12,8 @@ export type StorageTarget = {
   accessKeyId: string; secretAccessKey: string
 }
 
+const RETRYABLE_GET_STATUS = new Set([408, 429, 500, 502, 503, 504])
+const GET_ATTEMPTS = 3
 const unavailable = () => new DriveError(503, "Drive couldn't reach storage. Check the connection and try again.")
 
 const publicOnly = new Agent({
@@ -71,12 +74,15 @@ export function storage(target: StorageTarget, privateNetwork: boolean) {
   const urlOf = (key: string) => base + "/" + encodeKey(key)
   async function request(method: string, key: string, headers?: Record<string, string>, body?: Uint8Array<ArrayBuffer>) {
     try {
-      const signed = await client.sign(urlOf(key), { method, headers, body })
       const options = { redirect: "error" as const, signal: AbortSignal.timeout(60_000), ...(!privateNetwork && { dispatcher: publicOnly }) }
-      const response = await fetch(signed, options)
-      if (response.ok || (method === "DELETE" && response.status === 404)) return response
-      await response.body?.cancel()
-      throw unavailable()
+      for (let attempt = 1; ; attempt++) {
+        const signed = await client.sign(urlOf(key), { method, headers, body })
+        const response = await fetch(signed, options)
+        if (response.ok || (method === "DELETE" && response.status === 404)) return response
+        await response.body?.cancel()
+        if (method !== "GET" || attempt >= GET_ATTEMPTS || !RETRYABLE_GET_STATUS.has(response.status)) throw unavailable()
+        await delay(50 * 2 ** (attempt - 1) * (1 + Math.random()), undefined, { signal: options.signal })
+      }
     } catch {
       throw unavailable()
     }

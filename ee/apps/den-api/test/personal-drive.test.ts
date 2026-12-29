@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert"
 import test from "node:test"
+import { storage } from "../src/drives/s3.js"
 import { checkChange, drivePath, inFolder, normalizePrefix, publicItem } from "../src/drives/model.js"
 
 test("personal paths cannot address a package, relative path or sibling folder", () => {
@@ -31,4 +32,30 @@ test("managed folders show a preview, never storage keys or dot paths", () => {
   assert.equal(item.title, "Budget")
   assert.equal(item.preview, "Orders")
   assert.ok(!JSON.stringify(item).includes("sensitive"))
+})
+
+test("Drive retries only transient object reads with a single deadline, never denied reads or writes", async t => {
+  const s3 = storage({
+    endpoint: "https://store.example.test", region: "auto", bucket: "files", prefix: "", pathStyle: true,
+    accessKeyId: "example-key", secretAccessKey: "example-secret",
+  }, false)
+  const responses = [503, 429, 200, 503, 503, 503, 403, 503]
+  const calls: string[] = []
+  const deadlines = new Set<AbortSignal>()
+  t.mock.method(globalThis, "fetch", async (request: Request, options: RequestInit) => {
+    calls.push(request.method)
+    assert.ok(options.signal)
+    deadlines.add(options.signal)
+    return new Response("body", { status: responses.shift() })
+  })
+  assert.equal(await (await s3.get("database.sqlite")).text(), "body")
+  assert.equal(deadlines.size, 1)
+  assert.deepEqual(calls.splice(0), ["GET", "GET", "GET"])
+  await assert.rejects(s3.get("app.json"), { status: 503 })
+  assert.deepEqual(calls.splice(0), ["GET", "GET", "GET"])
+  await assert.rejects(s3.get("denied"), { status: 503 })
+  assert.deepEqual(calls.splice(0), ["GET"])
+  await assert.rejects(s3.put("app.json", new Uint8Array([1])), { status: 503 })
+  assert.deepEqual(calls, ["PUT"])
+  assert.equal(responses.length, 0)
 })
