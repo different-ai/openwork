@@ -128,6 +128,7 @@ import { closeLocalSandboxRuntime, localSandboxRuntime } from "./local-sandbox-r
 import { closeComputerSharing, computerSharing } from "./computers/sharing.js";
 import { registerComputerSharingRoutes } from "./routes/computer-sharing.js";
 import { registerSessionComputerRoutes } from "./routes/session-computer.js";
+import { registerSandboxConnectorRoutes } from "./routes/sandbox-connectors.js";
 import { registerSandboxStatusRoutes } from "./routes/sandbox-status.js";
 import { runtimeDbPath } from "./runtime-db.js";
 import { registerFileRoutes } from "./routes/files.js";
@@ -3001,6 +3002,22 @@ function createRoutes(
   });
 
   registerSandboxStatusRoutes({ routes, config, requireClientScope, resolveWorkspaceWithoutBootstrap });
+  registerSandboxConnectorRoutes({
+    routes, config, readJsonBody, ensureWritable, requireClientScope, resolveWorkspaceWithoutBootstrap,
+    approveAndAudit: async (ctx, workspace, summary, write) => {
+      const action = "config.sandbox_connectors.write";
+      await requireApproval(ctx, { workspaceId: workspace.id, action, summary, paths: [runtimeDbPath(config)] });
+      await write();
+      await recordAudit(workspace.path, {
+        id: shortId(), workspaceId: workspace.id, actor: ctx.actor ?? { type: "remote" },
+        action, summary, target: runtimeDbPath(config), timestamp: Date.now(),
+      });
+    },
+    applyConnectors: (workspace) => {
+      void engineV2Preview.syncWorkspaceMcp(workspace.id, workspace.path)
+        .catch((error) => console.warn("[openwork:sandbox] Couldn't apply the connector choice", error));
+    },
+  });
   registerComputerSharingRoutes(routes, config);
   registerSessionComputerRoutes(routes, config, undefined, { engineV2Preview, resolveWorkspaceWithoutBootstrap, ensureWritable, requireClientScope });
 

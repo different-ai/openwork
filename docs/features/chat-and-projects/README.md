@@ -60,6 +60,29 @@ The [main chat and its side chat](recent-selected.png) share the same full-width
 | Working | ![Crowded indicators](working-before.png) | ![Main and side chat indicators](working.png) |
 | Shortcuts | ![Bare numbers beside titles](shortcuts-before.png) | ![Aligned shortcuts with activity visible](shortcuts.png) |
 
+## Settings
+
+In Projects, Settings has no workspace picker. **App** settings are the same wherever you open them. Authorized folders, the sandbox and auto context compaction say **Applies to all projects**. The other preferences, such as reasoning, follow-up messages, notifications and links, belong to this device.
+
+Each project has one page for its own settings. Open **Project settings** from the project's menu in the sidebar, or use the gear on the project's page.
+
+- **Name** renames the project. **Folder** shows where it lives.
+- **Instructions** edits `AGENTS.md` in the project's folder. If the file changed after you opened it, saving keeps the newer copy and your edits, and offers to load the latest. If the folder has only a `CLAUDE.md`, the page says that agents may read `AGENTS.md` instead once you save.
+- **Default model** is used for new chats in the project.
+- **Skills** and **Connections** list what this project adds. **Manage** opens them in Library. Items available everywhere are not repeated here.
+
+A project without a folder shares its settings with OpenWork Chat. Its page says so, and a change there applies to every project without a folder. Only the name is its own. You can also open these shared settings from the **OpenWork Chat** card in Settings.
+
+Classic keeps the workspace picker and its **Workspace** and **Global** groups.
+
+[Project settings](project-settings.png) · [Project without a folder](project-settings-shared.png) · [Project menu](project-settings-menu.png)
+
+| Permissions in Projects | Before | After |
+| --- | --- | --- |
+| Settings for everything | ![Workspace picker above the settings](settings-before.png) | ![App settings with no picker](settings.png) |
+
+To verify, open the settings of a connected project and of one without a folder. Edit the instructions, change the file outside OpenWork and save again. Then check that Settings has no picker in Projects and still has one in Classic.
+
 ## Verification
 
 Check the same profile with the flag off and on. Try a fresh launch, a restored Classic profile and a saved Projects profile. Verify that the existing folders appear immediately in Projects and that similarly named projects remain distinct. Open Sales across two projects, drag a chat in and back out, restore one from Archived chats, rename just one source and check both histories. Check a linked side chat, a saved draft and rollback to Classic. Verify that restricted profiles cannot connect another directory.

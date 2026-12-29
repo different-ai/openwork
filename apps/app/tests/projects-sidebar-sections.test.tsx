@@ -2,7 +2,7 @@
 import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, useState } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import type { SidebarSessionItem, WorkspaceSessionGroup } from "../src/app/types";
 import type { RecentChatOptions } from "../src/react-app/domains/session/sidebar/chat-projects";
@@ -24,6 +24,7 @@ mock.module("../src/react-app/domains/session/sidebar/account-status-menu", () =
 const activation = await import("../src/react-app/domains/cloud/activation/activation-card");
 mock.module("../src/react-app/domains/cloud/activation/activation-card", () => ({ ...activation, ActivationCard: () => null }));
 
+const { createRoot } = await import("react-dom/client");
 const { AppSidebar } = await import("../src/react-app/domains/session/sidebar/app-sidebar");
 const { SidebarProvider } = await import("../src/components/ui/sidebar");
 const { Toaster, toast } = await import("../src/components/ui/sonner");

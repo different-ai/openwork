@@ -212,6 +212,7 @@ export type SessionPageSidebarProps = {
   ) => Promise<void>;
   onOpenRenameWorkspace: (workspaceId: string) => void;
   onRevealWorkspace: (workspaceId: string) => void;
+  onOpenProjectSettings?: (workspaceId: string, groupId?: string) => void;
   onRetryWorkspace: (workspaceId: string) => Promise<unknown> | void;
   onForgetWorkspace: (workspaceId: string) => void;
   onOpenCreateWorkspace: () => void;
@@ -496,8 +497,9 @@ export function SessionPage(pageProps: SessionPageProps) {
       chats: projectHistory(projectWorkspace.sessions, parents, projectState, groupId),
       archived: projectArchive(projectWorkspace.sessions, projectState, groupId),
       open: (id: string) => props.sidebar.onOpenSession(props.selectedWorkspaceId, id),
+      openSettings: props.sidebar.onOpenProjectSettings && (() => props.sidebar.onOpenProjectSettings?.(props.selectedWorkspaceId, groupId)),
     };
-  }, [inProject, props.selectedSessionId, props.selectedWorkspaceId, props.sidebar.onOpenSession, projectWorkspace, isChatHome, groupId, projectState, parents, workspaceName]);
+  }, [inProject, props.selectedSessionId, props.selectedWorkspaceId, props.sidebar.onOpenSession, props.sidebar.onOpenProjectSettings, projectWorkspace, isChatHome, groupId, projectState, parents, workspaceName]);
   const workbenchInput = useMemo(() => {
     const workspaceGroup = props.sidebar.workspaceSessionGroups.find(
       (group) => group.workspace.id === props.selectedWorkspaceId,
@@ -2025,6 +2027,7 @@ export function SessionPage(pageProps: SessionPageProps) {
           onOpenCreateGroupModal={openCreateGroupModal}
           onOpenRenameWorkspace={props.sidebar.onOpenRenameWorkspace}
           onRevealWorkspace={props.sidebar.onRevealWorkspace}
+          onOpenProjectSettings={props.sidebar.onOpenProjectSettings}
           onForgetWorkspace={props.sidebar.onForgetWorkspace}
           onOpenCreateWorkspace={props.sidebar.onOpenCreateWorkspace}
           onOpenSessionSearch={props.sidebar.onOpenSessionSearch}

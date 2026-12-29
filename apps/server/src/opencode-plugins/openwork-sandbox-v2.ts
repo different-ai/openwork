@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import {
   SANDBOX_TOOL_NAMES,
@@ -6,6 +7,7 @@ import {
   type SandboxToolCall,
   type SandboxToolName,
 } from "../sandbox-tool-host.js";
+import { mcpNamespace } from "../opencode-v2-mcp-readiness.js";
 import { providerSchemaProblems } from "./provider-safe-tool-schema.js";
 import { reviewHostResult } from "./presentation-review-v2.js";
 
@@ -19,6 +21,14 @@ import { computerPermissionsSchema, nativeChatSandboxConflict } from "../compute
 
 const modeSchema = z.enum(["off", "tools", "only"]);
 export type SandboxToolMode = z.infer<typeof modeSchema>;
+const keptSchema = z.object({
+  connectors: z.array(z.object({ name: z.string(), url: z.string() }).strict()),
+  skills: z.boolean(),
+}).strict();
+export type SandboxKept = z.infer<typeof keptSchema>;
+const nothingKept: SandboxKept = { connectors: [], skills: false };
+const SKILL_TOOL = "skill";
+const CONNECTOR_WAIT_MS = 5_000;
 const resultSchema = z.object({
   content: z.array(z.object({ type: z.literal("text"), text: z.string().max(32_000) })).max(8),
   metadata: z.record(z.string(), z.unknown()).optional(),
@@ -67,7 +77,7 @@ function removeHostCatalog(event: SandboxInferenceEvent) {
 }
 export type HostNativeTool = {
   output?: unknown;
-  name: string; description: string; input: Record<string, unknown> | ((...args: never[]) => unknown); options?: { codemode?: boolean };
+  name: string; description: string; input: Record<string, unknown> | ((...args: never[]) => unknown); options?: { codemode?: boolean; namespace?: string };
   execute(input: unknown, call: SandboxToolCall): Promise<unknown>;
 };
 type CatalogEntry = Partial<HostNativeTool> & { id: string };
@@ -102,6 +112,7 @@ export type SandboxPluginContext = {
 };
 export type SandboxPluginDependencies = {
   status(): Promise<SandboxToolMode>;
+  kept?(): Promise<SandboxKept>;
   computers?: ComputerRouting;
   prewarm?(): Promise<void>;
   assertHostExecution?(): Promise<void>;
@@ -129,9 +140,17 @@ export async function setupSandboxTools(context: SandboxPluginContext, dependenc
   const hooksAvailable = !!context.tool.hook && !!context.mcp;
   if (mode === "only" && !hooksAvailable) throw new Error("OpenWork couldn’t enforce your sandbox setting. Restart OpenWork and try again.");
   let mcpMode = mode;
+  const readKept = async (): Promise<SandboxKept> => keptSchema.parse(await dependencies.kept?.() ?? nothingKept);
+  const offeredKept = (current: SandboxToolMode): Promise<SandboxKept> => current === "only" ? readKept().catch(() => nothingKept) : Promise.resolve(nothingKept);
+  let kept = await offeredKept(mode);
+  const keptTools = new Map<string, string | undefined>();
+  const keepsTool = (access: SandboxKept, id: string, namespace: string | undefined) => namespace === undefined
+    ? id === SKILL_TOOL && access.skills
+    : access.connectors.some(connector => mcpNamespace(connector.name) === namespace);
   const guard = await context.tool.hook?.("execute.before", async event => {
     if (event.sessionID && nativeBlocksTool(event.tool)) await computers?.assertNotNative(event.sessionID);
     if (SANDBOX_TOOL_NAMES.some(name => event.tool === name) || (event.tool === "runs_on" && computerStatus === "enabled")) return;
+    if (keptTools.has(event.tool) && keepsTool(await readKept(), event.tool, keptTools.get(event.tool))) return;
     if (dependencies.assertHostExecution) return dependencies.assertHostExecution();
     if (modeSchema.parse(await dependencies.status()) === "only") {
       throw new Error("This tool can’t run with your sandbox setting. Use the sandbox tools instead.");
@@ -140,6 +159,8 @@ export async function setupSandboxTools(context: SandboxPluginContext, dependenc
   const servers = await context.mcp?.transform(editor => {
     if (mode !== "only") return;
     for (const [name, value] of editor.list()) {
+      const remote = z.object({ type: z.literal("remote"), url: z.string() }).safeParse(value);
+      if (remote.success && kept.connectors.some(connector => connector.name === name && connector.url === remote.data.url)) continue;
       if (typeof value === "object" && value !== null && !Array.isArray(value)) editor.set(name, { ...value, disabled: true });
       else editor.set(name, { disabled: true });
     }
@@ -152,8 +173,16 @@ export async function setupSandboxTools(context: SandboxPluginContext, dependenc
   const reviewDecks = mode !== "only" && await dependencies.officeVisualReviewEnabled?.().catch(() => false);
   const registration = await context.tool.transform(editor => {
     const catalogMode = mode;
+    keptTools.clear();
     if (catalogMode === "only") {
-      for (const tool of editor.list()) editor.remove(tool.id);
+      for (const { id, ...tool } of editor.list()) {
+        editor.remove(id);
+        const namespace = tool.options?.namespace;
+        const { name, description, input, execute } = tool;
+        if (!keepsTool(kept, id, namespace) || !name || description === undefined || !input || !execute) continue;
+        keptTools.set(id, namespace);
+        editor.add({ ...tool, name, description, input, execute, options: { ...tool.options, codemode: false } });
+      }
     } else {
       for (const original of editor.list()) {
         const execute = original.execute;
@@ -207,10 +236,15 @@ export async function setupSandboxTools(context: SandboxPluginContext, dependenc
       if (next !== "off") void dependencies.prewarm?.().catch(() => undefined);
       if (next === "only") assertProjectIsolation();
       if (next === "only" && !hooksAvailable) throw new Error("Restart OpenWork to apply your sandbox setting, then send your message again.");
-      if (next !== mcpMode && (next === "only" || mcpMode === "only")) {
+      const nextKept = await offeredKept(next);
+      const keptChanged = JSON.stringify(nextKept) !== JSON.stringify(kept);
+      if (keptChanged || (next !== mcpMode && (next === "only" || mcpMode === "only"))) {
         if (!context.mcp?.reload) throw new Error("Restart OpenWork to apply your sandbox setting to connected tools, then try again.");
         mode = next;
-        await context.mcp.reload();
+        kept = nextKept;
+        const reload = context.mcp.reload();
+        if (next === mcpMode) await Promise.race([reload, delay(CONNECTOR_WAIT_MS, undefined, { ref: false })]);
+        else await reload;
         mcpMode = next;
         await context.tool.reload();
       }
@@ -253,7 +287,7 @@ export async function setupSandboxTools(context: SandboxPluginContext, dependenc
       }
       assertProjectIsolation();
       removeHostCatalog(event);
-      for (const id of Object.keys(event.tools)) if (native || !SANDBOX_TOOL_NAMES.some(name => id === name)) delete event.tools[id];
+      for (const id of Object.keys(event.tools)) if (native || !(keptTools.has(id) || SANDBOX_TOOL_NAMES.some(name => id === name))) delete event.tools[id];
       if (!native) for (const definition of definitions) event.tools[definition.name] = {
         description: sandboxToolDescriptions[definition.name], input: definition.input,
       };
@@ -314,6 +348,7 @@ export default {
         },
       } } : {}),
       async status() { return z.object({ mode: modeSchema }).strict().parse(await request({ operation: "status" })).mode; },
+      async kept() { return keptSchema.parse(await request({ operation: "kept" })); },
       async prewarm() { await request({ operation: "prompt" }); },
       async officeVisualReviewEnabled() {
         const response = await request({ operation: "office-review-enabled" }, AbortSignal.timeout(2_000));
