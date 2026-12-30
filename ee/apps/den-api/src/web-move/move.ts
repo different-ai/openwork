@@ -4,14 +4,14 @@ import { parseArgs } from "node:util"
 type Actor = { organizationId: string; userId: string }
 type Mode = "inspect" | "copy" | "verify"
 type Request = { owner: string; mode: Mode; expectedDigest?: string; awaitSwitch?: boolean }
-type Source = Actor & { databases: readonly string[]; check(): Promise<void>; backup(): Promise<void> }
+type Source = Actor & { stoppedAtMs: number; databases: readonly string[]; check(): Promise<void>; backup(): Promise<void> }
 type Counts = { sessions: number; messages: number; attachments: number; digest: string }
 type Receipt = Counts & { imported: number; verified: number }
 
 export type MoveDependencies = {
   withSource<T>(owner: string, visit: (source: Source) => Promise<T>): Promise<T>
   awaitSwitch?(actor: Actor, receipt: Receipt): Promise<void>
-  transfer(input: Actor & { databases: readonly string[]; mode: Mode; expectedDigest?: string }): Promise<Receipt>
+  transfer(input: Actor & { stoppedAtMs: number; databases: readonly string[]; mode: Mode; expectedDigest?: string }): Promise<Receipt>
 }
 
 export class MoveFailure extends Error {}
@@ -45,8 +45,8 @@ export async function moveWebHistory(request: Request, deps: MoveDependencies) {
   return deps.withSource(request.owner, async source => {
     if (ownerFingerprint(source) !== request.owner) throw new MoveFailure("owner_mismatch")
     if (!source.databases.length) throw new MoveFailure("missing_database")
-    const { userId, organizationId, databases } = source
-    const input = { userId, organizationId, databases }
+    const { userId, organizationId, databases, stoppedAtMs } = source
+    const input = { userId, organizationId, databases, stoppedAtMs }
     const initial = await deps.transfer({ ...input, mode: "inspect" })
     if (!hash.test(initial.digest) || (request.expectedDigest && request.expectedDigest !== initial.digest)) {
       throw new MoveFailure("source_changed")

@@ -10,7 +10,7 @@ import { cloudRuntimeOrchestratorConfig, cloudRuntimeStore, cloudToolProvider } 
 import { withStoppedComputer } from "./computer.js"
 import { withMoveLease, type Transition } from "./lease.js"
 import { MoveFailure, ownerFingerprint, type MoveDependencies } from "./move.js"
-import { captureSource } from "./snapshot.js"
+import { withCapturedSource } from "./snapshot.js"
 
 // An operator selects one previously reviewed owner. Recency is an additional
 // bound on that selection. Never discover or process a whole organization.
@@ -77,8 +77,8 @@ export const withWebComputer: MoveDependencies["withSource"] = (owner, visit) =>
       }
     }
     await eligible()
-    return withStoppedComputer(provider, sandbox, check, async handle => {
-      await using copy = await captureSource({
+    return withStoppedComputer(provider, sandbox, check, (handle, stoppedAtMs) =>
+      withCapturedSource({
         runtime: config.runtimeDataPath, volume: config.dataMountPath,
         async run(command) {
           const result = await run(handle, { command, activity: "maintenance", timeoutMs: 90_000 })
@@ -86,15 +86,14 @@ export const withWebComputer: MoveDependencies["withSource"] = (owner, visit) =>
           return result.stdout
         },
         read: path => files.read(handle, path, { timeoutMs: 120_000 }),
-      })
-      return visit({
-        organizationId, userId, databases: copy.databases, backup: copy.backup,
+      }, copy => visit({
+        organizationId, userId, stoppedAtMs, databases: copy.databases, backup: copy.backup,
         async check() {
           await check()
           await eligible()
           await copy.check()
         },
-      })
-    })
+      }))
+    )
   })
 })

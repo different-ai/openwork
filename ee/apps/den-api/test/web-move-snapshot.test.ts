@@ -6,7 +6,7 @@ import { mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } f
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { DatabaseSync } from "node:sqlite"
-import { captureSource } from "../src/web-move/snapshot.js"
+import { captureSource, withCapturedSource } from "../src/web-move/snapshot.js"
 
 const execute = promisify(execFile)
 async function fixture() {
@@ -62,4 +62,18 @@ test("refuses an empty computer, a linked database, or a corrupt transfer", asyn
   await rm(file)
   await writeFile(file, "sample")
   await assert.rejects(captureSource({ ...env.source, read: async () => Buffer.from("change") }), /download_mismatch/)
+})
+
+test("the private snapshot stays open across async work and is cleaned up after a rejected import", async () => {
+  await using env = await fixture()
+  await writeFile(join(env.primary, "opencode.db"), "fixture")
+  let local: string | undefined
+  await assert.rejects(withCapturedSource(env.source, async copy => {
+    local = copy.databases[0]
+    await new Promise(resolve => setTimeout(resolve, 40))
+    assert.equal((await readFile(local, "utf8")), "fixture")
+    throw new Error("interrupted_import")
+  }), /interrupted_import/)
+  assert.ok(local)
+  await assert.rejects(readFile(local), { code: "ENOENT" })
 })

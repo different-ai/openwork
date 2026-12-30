@@ -12,11 +12,12 @@ function checkIdentity(handle: SandboxHandle | null, ref: SandboxRef): asserts h
 // Use the exact provider record. The usual workspace boot path may replace
 // an older image or restore a checkpoint over the last local state.
 export async function withStoppedComputer<T>(
-  provider: Computer, ref: SandboxRef, checkLease: () => Promise<void>, visit: (handle: SandboxHandle) => Promise<T>,
+  provider: Computer, ref: SandboxRef, checkLease: () => Promise<void>, visit: (handle: SandboxHandle, stoppedAtMs: number) => Promise<T>,
 ) {
   const handle = await provider.get(ref)
   checkIdentity(handle, ref)
   if (handle.state !== "stopped" && handle.state !== "archived") throw new MoveFailure("computer_not_stopped")
+  const stoppedAtMs = Date.now()
   await checkLease()
   try {
     await provider.start(handle, { timeoutMs: 180_000 })
@@ -24,7 +25,7 @@ export async function withStoppedComputer<T>(
     checkIdentity(current, ref)
     if (current.state !== "running") throw new MoveFailure("computer_not_ready")
     await checkLease()
-    return await visit(current)
+    return await visit(current, stoppedAtMs)
   } finally {
     await checkLease()
     const current = await provider.inspect(handle)

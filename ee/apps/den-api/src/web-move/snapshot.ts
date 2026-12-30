@@ -96,3 +96,9 @@ export async function captureSource(source: HistorySource) {
     throw error
   }
 }
+
+export async function withCapturedSource<T>(source: HistorySource, visit: (copy: Awaited<ReturnType<typeof captureSource>>) => Promise<T>) {
+  await using copy = await captureSource(source)
+  // Keep the async disposal scope around the entire transfer, including rejected reads.
+  return await visit(copy)
+}

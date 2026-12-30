@@ -16,7 +16,7 @@ function fixture(changes: Partial<MoveDependencies> = {}) {
       events.push("reserve")
       try {
         return await visit({
-          ...actor, databases: ["/tmp/fixture.db"],
+          ...actor, stoppedAtMs: 100, databases: ["/tmp/fixture.db"],
           check: async () => { events.push("check") },
           backup: async () => { events.push("backup") },
         })
@@ -24,6 +24,7 @@ function fixture(changes: Partial<MoveDependencies> = {}) {
     },
     transfer: async input => {
       events.push(input.mode)
+      assert.equal(input.stoppedAtMs, 100)
       assert.deepEqual(input.databases, ["/tmp/fixture.db"])
       assert.equal(input.userId, actor.userId)
       assert.equal(input.organizationId, actor.organizationId)
@@ -62,7 +63,7 @@ test("a changed source or mismatched ownership fails before any destination writ
   const moved = fixture()
   await assert.rejects(moved.run(copy.map(value => value === digest ? "b".repeat(64) : value)), /source_changed/)
   assert.equal(moved.events.includes("copy"), false)
-  const wrong = fixture({ withSource: async (_id, visit) => visit({ ...actor, userId: "usr_other", databases: [],
+  const wrong = fixture({ withSource: async (_id, visit) => visit({ ...actor, userId: "usr_other", stoppedAtMs: 100, databases: [],
     check: async () => {}, backup: async () => {} }) })
   await assert.rejects(wrong.run(), /owner_mismatch/)
   assert.deepEqual(wrong.events, [])
