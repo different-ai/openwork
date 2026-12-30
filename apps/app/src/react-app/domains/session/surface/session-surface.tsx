@@ -2206,6 +2206,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     if (!item || !target || (item.steer && (item.steer.owner !== sessionOwner || item.steer.generation !== generation))) return;
     const drain = getQueuedDrainState(props.sessionId);
     if (drain.phase.kind !== "ready" && drain.phase.kind !== "halted" && drain.phase.itemId === id) return;
+    if (item.steer && (drain.phase.kind === "sending" || drain.phase.kind === "admission_unknown")) return;
+    if (item.steer && drain.phase.kind === "ready") cloudQueueBlockedRef.current = false;
     const steer = item.steer ?? { owner: sessionOwner, generation, agent: getSessionAgentSelection(props.sessionId, props.selectedAgent) };
     clearPrivateInput(props.sessionId);
     useComposerStateStore.getState().requestQueuedDraftSend(props.sessionId, id, steer);
@@ -3721,6 +3723,13 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
                     onEdit={editQueuedDraft}
                     sending={sendingQueued}
                     sendingId={sendingQueuedId}
+                    requestState={inboxClient ? undefined
+                      : stopping ? "stopping"
+                      : queuedDrainState.phase.kind === "admission_unknown" ? "checking"
+                      : sendingQueued || sending || autoSending ? "waiting"
+                      : sessionModelPending ? "model"
+                      : queuedDrainState.phase.kind === "halted" && queuedDrainState.phase.reason === "needs_input" ? "input"
+                      : "paused"}
                   />
                 ) : null}
                 {subagentTrackerShown && !archived ? (
