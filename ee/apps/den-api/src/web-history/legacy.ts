@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import type { DatabaseSync } from "node:sqlite"
 import { decode, fail, object } from "./error.js"
+import { partUpdate, settleInterrupted, updatedColumn } from "./interrupted.js"
 
 type Fields = Record<string, unknown>
 
@@ -26,11 +27,12 @@ function assistantPart(part: Fields) {
   }
   if (part.type !== "tool") fail("unsupported_part")
   const state = object(part.state)
-  const time = object(state.time)
+  const time = object(state.time ?? {})
   const tool = {
     type: "tool", id: text(part.callID), name: text(part.tool), native: part.metadata,
     time: { created: time.start, completed: time.end },
   }
+  if (state.status === "running" || state.status === "pending" || state.status === "streaming") return { ...tool, state }
   const result = { input: object(state.input), metadata: state.metadata }
   if (state.status === "error") {
     return { ...tool, state: { ...result, status: "error", error: { type: "tool.execution", message: text(state.error) } } }
@@ -49,8 +51,6 @@ function assistantPart(part: Fields) {
 }
 
 function assistant(data: Fields, parts: Fields[]) {
-  const completed = object(data.time).completed
-  if (completed === undefined) fail("busy")
   const tokens = data.tokens ? object(data.tokens) : undefined
   const error = data.error ? object(data.error) : undefined
   const diagnostic = error ? object(error.data) : undefined
@@ -90,17 +90,19 @@ function user(id: string, created: number, parts: Fields[]) {
   return messages
 }
 
-export function legacyMessages(db: DatabaseSync, session: string) {
+export function legacyMessages(db: DatabaseSync, session: string, stoppedAtMs?: number) {
+  const updated = new Map<string, number>()
   const parts = new Map<string, Fields[]>()
-  for (const row of db.prepare("SELECT message_id, data FROM part WHERE session_id=? ORDER BY id").iterate(session)) {
+  for (const row of db.prepare(`SELECT message_id, data, ${updatedColumn(db, "part")} FROM part WHERE session_id=? ORDER BY id`).iterate(session)) {
     const id = text(row.message_id)
+    partUpdate(updated, id, row.time_updated)
     const entries = parts.get(id) ?? []
     entries.push(decode(row.data))
     parts.set(id, entries)
   }
   const messages: Fields[] = []
   const compactions = new Map<string, Fields>()
-  for (const row of db.prepare("SELECT id, time_created, data FROM message WHERE session_id=? ORDER BY time_created, id").iterate(session)) {
+  for (const row of db.prepare("SELECT id, time_created, time_updated, data FROM message WHERE session_id=? ORDER BY time_created, id").iterate(session)) {
     const id = text(row.id)
     if (typeof row.time_created !== "number") fail("invalid_record")
     const created = row.time_created
@@ -116,17 +118,19 @@ export function legacyMessages(db: DatabaseSync, session: string) {
         compactions.set(id, summary)
       } else messages.push(...user(id, created, blocks))
     } else if (data.role === "assistant") {
-      const reply = assistant(data, blocks)
+      const timing = object(data.time)
+      const reply = { ...assistant(data, blocks), id, time: { created, completed: timing.completed } }
+      settleInterrupted(reply, row.time_updated, updated.get(id), stoppedAtMs)
       const summary = data.summary && typeof data.parentID === "string" ? compactions.get(data.parentID) : undefined
       if (summary) {
-        if (data.error || blocks.some(part => !["text", "step-start", "step-finish"].includes(text(part.type)))) fail("unsupported_part")
+        if (reply.error || blocks.some(part => !["text", "step-start", "step-finish"].includes(text(part.type)))) fail("unsupported_part")
         summary.summary = blocks.filter(p => p.type === "text").map(p => text(p.text)).join("\n\n")
         summary.model = reply.model
         summary.cost = reply.cost
         summary.tokens = reply.tokens
         compactions.delete(text(data.parentID))
       } else {
-        messages.push({ ...reply, id, time: { created, completed: object(data.time).completed } })
+        messages.push(reply)
       }
     } else fail("unsupported_message")
   }

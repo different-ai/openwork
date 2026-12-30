@@ -15,6 +15,7 @@ export type WebHistoryTransfer = {
   databases: readonly string[]
   mode: "inspect" | "copy" | "verify"
   expectedDigest?: string
+  stoppedAtMs?: number
 }
 export type WebHistoryReceipt = {
   sessions: number
@@ -76,6 +77,8 @@ export async function transferWebHistory(input: WebHistoryTransfer): Promise<Web
     if (!validID.test(input.organizationId) || !validID.test(input.userId)) fail("invalid_owner")
     if (!["inspect", "copy", "verify"].includes(input.mode)) fail("invalid_mode")
     if (!input.databases.length) fail("missing_database")
+    if (input.stoppedAtMs !== undefined && (!Number.isSafeInteger(input.stoppedAtMs)
+      || input.stoppedAtMs <= 0 || input.stoppedAtMs > Date.now())) fail("invalid_stop_time")
     const owner = `${input.organizationId}:${input.userId}`
     const entries = new Map<string, Entry>()
     const messageIds = new Set<string>()
@@ -84,7 +87,7 @@ export async function transferWebHistory(input: WebHistoryTransfer): Promise<Web
     for (const path of new Set(input.databases)) {
       const db = new DatabaseSync(path, { readOnly: true, allowExtension: false, enableDoubleQuotedStringLiterals: false })
       databases.push(db)
-      for (const read of sourceChats(db)) {
+      for (const read of sourceChats(db, input.stoppedAtMs)) {
         const { chat, attachments: count } = read()
         const digest = await webHistoryDigest(owner, chat)
         const existing = entries.get(chat.id)

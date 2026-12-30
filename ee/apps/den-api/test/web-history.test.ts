@@ -392,3 +392,75 @@ test("reject malformed current user messages, assistant blocks and absent reply 
   }
   assert.equal(requests, 0)
 })
+
+test("a confirmed stopped source preserves historical partial replies and marks unfinished tools interrupted", async t => {
+  const stoppedAtMs = 1_700_000_000_000
+  const written = stoppedAtMs - 3_700_000
+  const historical = fixture(t, db => {
+    v1(db)
+    db.prepare("UPDATE message SET time_updated=?, data=json_remove(data, '$.time.completed', '$.finish') WHERE id='msg_oldResponse'").run(written)
+    db.exec("ALTER TABLE part ADD COLUMN time_updated INTEGER")
+    db.prepare("INSERT INTO part VALUES (?,?,?,?,?)").run("prt_4", "msg_oldResponse", root, JSON.stringify({
+      type: "tool", tool: "read", callID: "call_1", state: { status: "running", input: { path: "example" }, time: { start: written - 20 } },
+    }), written + 20)
+    db.prepare("INSERT INTO part VALUES (?,?,?,?,?)").run("prt_5", "msg_oldResponse", root, JSON.stringify({
+      type: "tool", tool: "write", callID: "call_2", state: { status: "pending", raw: "{", input: {} },
+    }), written + 30)
+  })
+  const current = fixture(t, db => {
+    v2(db)
+    db.exec("ALTER TABLE session_message ADD COLUMN time_updated INTEGER")
+    db.prepare("UPDATE session_message SET time_updated=?, data=json_remove(data, '$.time.completed') WHERE type='assistant'").run(written)
+    db.exec("ALTER TABLE session_v2 ADD COLUMN time_busy INTEGER DEFAULT 3200")
+  })
+  const databases = [historical, current]
+  const inspect = { ...owner, databases, mode: "inspect" } as const
+  await assert.rejects(transferWebHistory(inspect), { code: "web_history_busy" })
+  await assert.rejects(transferWebHistory({ ...inspect, stoppedAtMs: written + 3_600_000 }), { code: "web_history_busy" })
+  const receipt = await transferWebHistory({ ...inspect, stoppedAtMs })
+  assert.equal(receipt.messages, 4)
+  configure(t)
+  const sent = []
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const { digest, chat } = JSON.parse(init.body)
+    sent.push(chat)
+    return Response.json({ digest, imported: true })
+  })
+  await transferWebHistory({ ...owner, databases, stoppedAtMs: stoppedAtMs + 10, mode: "copy", expectedDigest: receipt.digest })
+  const [legacy, modern] = sent
+  const reply = legacy.messages[1]
+  assert.equal(reply.time.completed, written + 30)
+  assert.equal(reply.content[0].text, "I read this.")
+  assert.deepEqual(reply.content[1].state.input, { path: "example" })
+  for (const item of reply.content.slice(1)) {
+    assert.equal(item.state.status, "error")
+    assert.equal(item.state.error.type, "tool.interrupted")
+  }
+  for (const chat of sent) {
+    assert.equal(chat.outcome, "interrupted")
+    assert.equal(chat.messages[1].error.type, "aborted")
+    assert.equal(chat.messages[1].finish, "error")
+  }
+  assert.equal(modern.time.idle, written)
+  assert.equal(modern.messages[1].content[1].text, "second")
+})
+
+test("no last-write evidence or a recent part keeps an unfinished turn busy even on a stopped source", async t => {
+  const stoppedAtMs = 1_700_000_000_000
+  const missing = fixture(t, db => {
+    v1(db)
+    db.exec("UPDATE message SET time_updated=NULL, data=json_remove(data,'$.time.completed') WHERE id='msg_oldResponse'")
+  })
+  const recent = fixture(t, db => {
+    v1(db)
+    db.exec("UPDATE message SET data=json_remove(data,'$.time.completed') WHERE id='msg_oldResponse'; ALTER TABLE part ADD COLUMN time_updated INTEGER")
+    db.prepare("UPDATE part SET time_updated=? WHERE id='prt_3'").run(stoppedAtMs - 500)
+  })
+  const active = fixture(t, db => {
+    v1(db)
+    db.prepare("UPDATE message SET time_updated=?, data=json_remove(data,'$.time.completed') WHERE id='msg_oldResponse'").run(stoppedAtMs - 500)
+  })
+  for (const path of [missing, recent, active]) {
+    await assert.rejects(transferWebHistory({ ...owner, mode: "inspect", databases: [path], stoppedAtMs }), { code: "web_history_busy" })
+  }
+})
