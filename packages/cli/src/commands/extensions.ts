@@ -3,7 +3,7 @@ import { api, ApiError } from "../api.ts"
 import type { Session } from "../config.ts"
 import { noArgs, oneArg, openSession, withRecentSignIn, type Context } from "../context.ts"
 import { audienceEdit, audienceLabel, audiencePreview, editAudience, memberDirectory, sameAudience } from "../extension-audience.ts"
-import { clientTypes, loadExtension, modelBehaviorTypes, saveExtension } from "../extension-source.ts"
+import { clientTypes, loadExtension, extensionTypes, saveExtension } from "../extension-source.ts"
 import { CliError } from "../io.ts"
 import { field } from "../json.ts"
 import { parseModelProviders } from "../den.ts"
@@ -40,6 +40,28 @@ async function bindModelRoute(context: Context, release: ExtensionRelease) {
   return verifyExtensionRelease({ ...release, modelRoute: [...matches.values()][0] })
 }
 
+function services(release: ExtensionSourcePin | ExtensionRelease) {
+  const provides = "format" in release ? release.backend?.provides : release.provides
+  return { servicePermissions: release.servicePermissions, provides }
+}
+
+function workspaceDetails(release: ExtensionSourcePin | ExtensionRelease) {
+  const keys = release.workspacePermissions
+  const { provides, servicePermissions } = services(release)
+  return [
+    ...(servicePermissions?.map(key => "Uses  " + key) ?? []),
+    ...(servicePermissions?.some(key => key.startsWith("channel.") && key.endsWith(".control"))
+      ? ["Control allows the extension to send live input as the signed-in member."] : []),
+    ...(provides?.functions?.map(name => "Shares  " + name) ?? []),
+    ...(provides?.channels?.map(item => "Channel  " + item.id + (item.control ? " (watch and control)" : " (watch only)")) ?? []),
+    ...(provides?.machines?.map(item => "Cloud chat computer  " + item.label + " (" + item.id + ") · agent tools " + item.tools.join(", ")) ?? []),
+    ...(keys ? ["Shared workspace permissions  " + keys.join(", ")] : []),
+    ...(keys?.includes("workspace.agent") ? ["Agent turns send shared data to the caller’s granted Gateway model. Model charges apply."] : []),
+    ...(keys?.includes("workspace.app") ? ["A guest can run the reviewed guest page and change explicitly granted records without joining your organization."] : []),
+    ...(keys?.includes("workspace.guests") ? ["Admins can share a collection with an external verified account for seven days."] : []),
+  ]
+}
+
 function behaviorDetails(release: ExtensionRelease) {
   return [
     ...(release.behaviorPermissions ? ["Behavior permissions  " + release.behaviorPermissions.join(", ")] : []),
@@ -62,7 +84,7 @@ async function inspect(context: Context, mode: "build" | "review") {
   if (output) saveExtension(output, JSON.stringify(release))
   const review = output
     ? release.variants || release.behaviors ? "Inspect the model, deadline and behavior in the saved release before approving."
-      : "Inspect the entire saved release, including client.code and backend.descriptor, before approving."
+      : "Inspect the entire saved release, including client.code, client.guest.code if present, and backend.descriptor, before approving."
     : "Use --out <new-file> to inspect the full release before approval."
   const trust = release.variants
     ? "Persistent can spend up to 24 hours on one turn. Standard model and tool charges apply." +
@@ -71,7 +93,9 @@ async function inspect(context: Context, mode: "build" | "review") {
     : client ? "Native client code runs with full page privileges in signed-in sessions." : "Backend only."
   const report = {
     id, name, version, permissions, requiredPermissions, digest, output, review, trust, variants: release.variants,
+    workspacePermissions: release.workspacePermissions, ...services(release),
     behaviors: release.behaviors, behaviorPermissions: release.behaviorPermissions, modelRoute: release.modelRoute,
+    guest: client?.guest && { abi: client.guest.abi, sha256: client.guest.sha256, bytes: Buffer.byteLength(client.guest.code) },
     client: client && { abi: client.abi, sha256: client.sha256, bytes: Buffer.byteLength(client.code) },
     backend: backend && { binding: release.backend?.binding, digest: backend.digest, actions: backend.actions, tools: backend.tools },
   }
@@ -79,9 +103,11 @@ async function inspect(context: Context, mode: "build" | "review") {
     name + " (" + id + " " + version + ")", trust,
     "Member permissions required  " + (requiredPermissions.join(", ") || "none"),
     "Backend permissions  " + (permissions.join(", ") || "none"),
+    ...workspaceDetails(release),
     ...(release.variants ?? []).map(v => "Model behavior  " + v.behavior + " · " + v.model + " · " + v.deadline),
     ...behaviorDetails(release),
     ...(client ? ["Client SHA-256  " + client.sha256] : []),
+    ...(client?.guest ? ["Guest page SHA-256  " + client.guest.sha256] : []),
     ...(backend ? ["Binding  " + release.backend?.binding, "Descriptor digest  " + backend.digest,
       "Actions  " + backend.actions.join(", "), "Declared tools  " + (backend.tools.join(", ") || "none")] : []),
     "Release digest  " + digest, review,
@@ -94,19 +120,19 @@ export const review = (context: Context) => inspect(context, "review")
 export async function sdk(context: Context) {
   noArgs(context)
   const { out, dryRun } = context.flags
-  if (!out?.endsWith(".d.ts")) throw new CliError("usage", "Use --out <new-file.d.ts> to generate model behavior declarations.")
-  if (!dryRun) saveExtension(out, modelBehaviorTypes())
-  emit(context.io, context.json, { output: out, dryRun }, (dryRun ? "Would generate" : "Generated") + " @openwork/sdk model behavior declarations.")
+  if (!out?.endsWith(".d.ts")) throw new CliError("usage", "Use --out <new-file.d.ts> to generate extension declarations.")
+  if (!dryRun) saveExtension(out, extensionTypes())
+  emit(context.io, context.json, { output: out, dryRun }, (dryRun ? "Would generate" : "Generated") + " model behavior, channel and shared workspace declarations.")
 }
 
-export async function client(context: Context) {
+export async function client(context: Context & { flags: { shared?: boolean } }) {
   const { io, flags, json } = context
   if (!flags.out) throw new CliError("usage", "Specify a new .d.ts file with --out.")
   const { release } = await loadExtension(oneArg(context, "source"), "types")
-  const declarations = clientTypes(release)
+  const declarations = clientTypes(release, flags.shared)
   if (!flags.dryRun) saveExtension(flags.out, declarations)
   emit(io, json, { id: release.id, output: flags.out, dryRun: flags.dryRun },
-    flags.dryRun ? "Would generate client declarations." : "Generated declarations for openwork:backend.")
+    flags.dryRun ? "Would generate client declarations." : flags.shared ? "Generated shared service declarations." : "Generated declarations for openwork:backend.")
 }
 
 async function organizationSession(context: Context) {
@@ -217,9 +243,10 @@ const activation = "Members also need the openworkModules feature grant and requ
 function privileges(release: ExtensionSourcePin | ExtensionRelease) {
   const { permissions, requiredPermissions } = release
   return {
-    details: { permissions, requiredPermissions, client: Boolean(release.client), activation },
+    details: { permissions, requiredPermissions, workspacePermissions: release.workspacePermissions, ...services(release), client: Boolean(release.client), activation },
     lines: [
       ...(release.client ? ["Trusted native client with full page privileges."] : []),
+      ...workspaceDetails(release),
       "Member permissions required  " + (requiredPermissions.join(", ") || "none"),
       "Backend permissions  " + (permissions.join(", ") || "none"),
     ],

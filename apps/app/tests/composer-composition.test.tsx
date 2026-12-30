@@ -426,13 +426,16 @@ test("registered parent views and placement eligibility agree with the real comp
       editor: "composer.draft", layout: "row", placeholder: "Write notes", voice, submit: "composer.send",
     } } },
   });
-  const oneButton = moduleView.parse({ ...registry, id: "one-button", modifications: { "composer.button.voice": voice } });
+  const oneButton = moduleView.parse({
+    ...registry, id: "one-button", surfaces: { composer: { placeholder: "Write a draft" } },
+    modifications: { "composer.button.voice": voice, "composer.button.plus": "hidden" },
+  });
   const replacement = moduleView.parse({
     ...registry, id: "replacement", modifications: {}, permissions: ["composer.insert", "composer.replace"],
     placements: [{ target: "composer.button.voice", position: "replace", action: "outline" }],
     actions: [{ kind: "insert", id: "outline", title: "Outline", text: "Private text" }],
   });
-  const modules = [parent, oneButton, replacement];
+  const modules = [parent, oneButton, replacement, registry];
   const changes: ClientExports = { composer: { microphone: { icon: "notebook" } } };
   for (const text of ["", "A note"]) {
     const ui = await mount(text);
@@ -443,13 +446,18 @@ test("registered parent views and placement eligibility agree with the real comp
         expect(policies).toHaveLength(1);
         const policy = policies[0];
         expect(policy.surface).toBe(view ? "view" : "session");
-        const root = withRegistry(report.tree, modules, null, policy);
+        const registryChoices: RegistryChoice[] = [];
+        const root = withRegistry(report.tree, modules, null, policy, { registryChoices });
         const composer = inspectPresentation(root, ui.host, policy).children.find(entry => entry.id === "composer");
         const microphone = composer?.children.find(entry => entry.id === "composer.button.voice");
         const submit = composer?.children.find(entry => entry.id === "composer.button.send");
         const insert = microphone?.children.find(entry => entry.id === "registry/replacement/placement/0");
         expect(microphone?.owners.icon).toBe("office/main");
         expect(composer?.owner).toBe(view ? "registry/notes" : "openwork");
+        expect(find(prompt).getAttribute("aria-placeholder")).toBe(view ? "Write notes" : "Write a draft");
+        expect(composer?.owners.placeholder).toBe(view ? "registry/notes" : "registry/one-button");
+        if (view) expect(registryChoices.map(choice => choice.target)).toEqual(["composer.render"]);
+        else expect(registryChoices.find(choice => choice.target === "composer.placeholder")?.selected).toBe("registry/one-button");
         for (const [control, expected] of [[microphone, mic], [submit, send], [insert, placed]] as const) {
           if (!control) throw new Error("Public control missing");
           expect(control.configured).toBe(expected);

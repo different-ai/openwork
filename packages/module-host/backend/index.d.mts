@@ -58,9 +58,37 @@ export interface Backend {
   /** The adapter unwraps the matching response. The installer validates its schema. */
   invoke(call: Call, options?: Options): Promise<unknown>
 }
+export type ProviderTransport = Backend & {
+  channel(call: { operation: { op: "next" | "open" | "send" | "close" }; [key: string]: unknown }, options?: Options): Promise<unknown>
+  machine(call: { operation: { op: "execute" | "file" }; [key: string]: unknown }, options?: Options): Promise<unknown>
+}
+type ProviderRef = Readonly<{ id: string; revision: number; digest: string }>
+type ProviderMember = Readonly<{ organizationId: string; memberId: string }>
+type Awaitable<T> = T | Promise<T>
+export type ChannelHandler = (scope: {
+  actor: ProviderMember & { kind: "person" }; provider: ProviderRef; consumer: ProviderRef
+  mode: "watch" | "control"; signal: AbortSignal
+}) => Awaitable<{
+  next(signal: AbortSignal): Awaitable<Uint8Array>
+  send?(input: Record<string, unknown>, signal: AbortSignal): Awaitable<void>
+}>
+export type MachineHandler = (request: {
+  provider: ProviderRef; actor: ProviderMember & { kind: "agent" }
+  machine: string; requestId: string; signal: AbortSignal
+  operation: { op: "file"; path: string } |
+    { op: "execute"; call: { tool: "shell" | "read" | "write" | "edit" | "glob" | "grep"; input: Record<string, unknown> } }
+}) => Awaitable<Uint8Array | { output: string; truncated: boolean; exitCode?: number }>
+export function createProvider(options: {
+  organizationId: string; token: string; descriptor: unknown; maxLeases?: number
+  channels?: Record<string, ChannelHandler>
+  machines?: Record<string, MachineHandler>
+  functions?: Record<string, (input: Record<string, Value>, context: {
+    actor: Actor; signal: AbortSignal; requestId: string
+  }) => Awaitable<Value>>
+}): { fetch(request: Request): Promise<Response>; close(): void }
 type Fetch = (request: Request) => Promise<Response>
-export function remoteBackend(options: { origin: string, token: string, fetch?: Fetch, timeoutMs?: number }): Backend
-export function workerdBackend(options: { service: { fetch: Fetch }, token: string, timeoutMs?: number }): Backend
+export function remoteBackend(options: { origin: string, token: string, fetch?: Fetch, timeoutMs?: number }): ProviderTransport
+export function workerdBackend(options: { service: { fetch: Fetch }, token: string, timeoutMs?: number }): ProviderTransport
 export function descriptorFromTypeScript(service: unknown, revision: string): Descriptor
 export function typescriptBackend(
   service: unknown, revision: string,

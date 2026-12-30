@@ -114,6 +114,22 @@
       "development": "./src/model-behavior.ts",
       "default": "./src/model-behavior.ts"
     },
+    "./extension-workspace": {
+      "types": {
+        "openwork-build": "./dist/types/src/extension-workspace.d.ts",
+        "default": "./src/extension-workspace.ts"
+      },
+      "development": "./src/extension-workspace.ts",
+      "default": "./src/extension-workspace.ts"
+    },
+    "./resource-access": {
+      "types": {
+        "openwork-build": "./dist/types/src/resource-access.d.ts",
+        "default": "./src/resource-access.ts"
+      },
+      "development": "./src/resource-access.ts",
+      "default": "./src/resource-access.ts"
+    },
     "./extensions": {
       "types": {
         "openwork-build": "./dist/types/src/extensions.d.ts",

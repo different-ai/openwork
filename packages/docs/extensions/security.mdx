@@ -35,6 +35,18 @@ For an [installed release](/extensions/install), Den checks the current member, 
 
 An approved digest identifies a particular build. A reviewer still needs to read the source and its dependencies. Treat exported names, descriptions and inferred types as public. Keep secrets out of source, manifests and browser bundles.
 
+## Decide who can see shared records
+
+An assigned extension can request [workspace access](/extensions/workspaces). Each workspace starts private. Its owner can share it with a member or team. Broad roles include every record. Choose specific resources to narrow that access. Den checks the live grant and the stored path before returning or changing a row. A local filter such as **My items** only changes the view.
+
+Review these permissions closely.
+
+- `workspace.guests` allows an eligible administrator to share an entire collection with a verified external account. That reader uses host code only.
+- `workspace.app` adds a separate guest entry. Review `client.guest.code` and any local files it imports. Assume someone you invite can keep a copy of this code and all the fields they receive. Keep secrets and private logic out of the guest entry. The browser runs it in a sandboxed frame on an opaque origin. The host owns sign-in and sends only authorized records over a private channel. The guest program never gets the host token, organization membership, the member entry, Gateway credentials or a backend RPC client.
+- `workspace.agent` allows a permitted member to send eligible records, member details and recent messages to their Gateway model. Review the source of each invocation and restrict the assistant's own input when needed.
+
+Guest access requires an active organization feature grant and an eligible sponsor, and expires when the installed release changes. A forwarded link alone grants nothing. A read-only link cannot open the app. Revocation prevents further authorized use. It cannot withdraw copies, recall requests already sent to providers or make a malicious guest interface trustworthy.
+
 ## Limit what chat can do
 
 For a meeting notebook, a person might save, edit, export and summarize notes. Give chat just a reader if it only needs to answer questions.

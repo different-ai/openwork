@@ -1953,6 +1953,18 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
         `/workspace/${encodeURIComponent(workspaceId)}/session-groups/${encodeURIComponent(groupId)}${destinationGroupId ? `?destinationGroupId=${encodeURIComponent(destinationGroupId)}` : ""}`,
         { token, hostToken, method: "DELETE", timeoutMs: timeouts.config },
       ),
+    getProjectInstructions: (workspaceId: string, groupId: string) =>
+      requestJson<{ content: string; updatedAt: number | null }>(
+        baseUrl,
+        `/workspace/${encodeURIComponent(workspaceId)}/session-groups/${encodeURIComponent(groupId)}/instructions`,
+        { token, hostToken, timeoutMs: timeouts.config },
+      ),
+    saveProjectInstructions: (workspaceId: string, groupId: string, input: { content: string; baseUpdatedAt: number | null }) =>
+      requestJson<{ content: string; updatedAt: number | null }>(
+        baseUrl,
+        `/workspace/${encodeURIComponent(workspaceId)}/session-groups/${encodeURIComponent(groupId)}/instructions`,
+        { token, hostToken, method: "PUT", body: input, timeoutMs: timeouts.config },
+      ),
     listSessionGroupEvents: (workspaceId: string, options?: { since?: number }) => {
       const query = typeof options?.since === "number" ? `?since=${options.since}` : "";
       return requestJson<{ items: OpenworkSessionGroupEvent[]; cursor?: number }>(

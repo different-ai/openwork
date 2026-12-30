@@ -1,5 +1,59 @@
 [
   {
+    "file": "packages/module-host/runtime/guest-page.mjs",
+    "owner": "renderGuestPage",
+    "reviewer": "Extensions platform",
+    "reason": "This isolated React root mounts the reviewed guest entry before it can render any of its own components. Loading the privileged host composition here would expose member code."
+  },
+  {
+    "file": "ee/apps/den-web/app/(den)/shared-app/page.tsx",
+    "owner": "SharedAppPage",
+    "reviewer": "Dashboard platform",
+    "reason": "This entry validates the app invitation before identifying a guest. Organization code cannot supply the entry page."
+  },
+  {
+    "file": "ee/apps/den-web/app/(den)/shared-app/guest-app.tsx",
+    "owner": "GuestApp",
+    "reviewer": "Dashboard platform",
+    "reason": "The account boundary runs before guest code. Only Den can authenticate the external viewer."
+  },
+  {
+    "file": "ee/apps/den-web/app/(den)/shared-app/guest-app.tsx",
+    "owner": "Invitation",
+    "reviewer": "Dashboard platform",
+    "reason": "Only Den verifies the approved guest entry against its digest before any rendering."
+  },
+  {
+    "file": "ee/apps/den-web/app/(den)/shared-app/guest-app.tsx",
+    "owner": "InvitedPage",
+    "reviewer": "Dashboard platform",
+    "reason": "The host owns the sandbox and validates the channel for each app. The app owns its UI inside that frame."
+  },
+  {
+    "file": "ee/apps/den-web/app/(den)/shared-app/guest-app.tsx",
+    "owner": "Ended",
+    "reviewer": "Dashboard platform",
+    "reason": "The revocation and sign-out state must remain available after removing the guest frame."
+  },
+  {
+    "file": "ee/apps/den-web/app/(den)/shared-workspace/page.tsx",
+    "owner": "SharedWorkspacePage",
+    "reviewer": "Dashboard platform",
+    "reason": "The public entry validates the link before login. Loading an organization bundle here would run privileged code on a guest origin."
+  },
+  {
+    "file": "ee/apps/den-web/app/(den)/shared-workspace/guest-workspace.tsx",
+    "owner": "GuestWorkspace",
+    "reviewer": "Dashboard platform",
+    "reason": "The host must authenticate the external account before rendering records and remove the reader on an account change."
+  },
+  {
+    "file": "ee/apps/den-web/app/(den)/shared-workspace/guest-workspace.tsx",
+    "owner": "SharedRecords",
+    "reviewer": "Dashboard platform",
+    "reason": "Only the host can render this restricted projection. An organization extension could capture a guest session or retain records after withdrawal."
+  },
+  {
     "file": "packages/ui/src/react/modules/part-host.tsx",
     "owner": "PublicParts",
     "reviewer": "UI platform",

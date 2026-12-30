@@ -34,7 +34,7 @@ import { CliError, processIo, type Io } from "./io.ts"
 
 export const VERSION = "0.1.0"
 
-type CommandFlags = Flags & sandboxLink.SandboxLinkFlags & ModuleFlags & { strict: boolean; inherit: boolean; allowBlocked: boolean; none: boolean }
+type CommandFlags = Flags & sandboxLink.SandboxLinkFlags & ModuleFlags & { strict: boolean; inherit: boolean; allowBlocked: boolean; none: boolean; shared: boolean }
 type Command = { usage: string; summary: string; run(context: Context & { flags: CommandFlags }): Promise<void | number> }
 
 const NOTIFY_OPTIONS = "[--title <text>] [--link <https-url>] [--urgent] [--via auto|desktop,slack,email] [--key <name>]"
@@ -249,9 +249,9 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     ui: { usage: `preview ui --revision <revision> --edit <json> ${UI_SURFACE} [--dry-run]`, summary: "Propose one UI change for a person to review in the local app", run: async (context) => (await import("./commands/modules.ts")).previewUI(context) },
   },
   extensions: {
-    sdk: { usage: "extensions sdk --out <openwork.d.ts>", summary: "Generate standalone TypeScript definitions for model behavior extensions", run: async (context) => (await import("./commands/extensions.ts")).sdk(context) },
+    sdk: { usage: "extensions sdk --out <openwork.d.ts>", summary: "Generate types for model behaviors, workspaces and live channels", run: async (context) => (await import("./commands/extensions.ts")).sdk(context) },
     build: { usage: "extensions build <dir> --out <release.json>", summary: "Build an alpha extension from local source without running it", run: async (context) => (await import("./commands/extensions.ts")).build(context) },
-    client: { usage: "extensions client <source> --out <backend.d.ts>", summary: "Generate TypeScript declarations for openwork:backend", run: async (context) => (await import("./commands/extensions.ts")).client(context) },
+    client: { usage: "extensions client <source> [--shared] --out <backend.d.ts>", summary: "Generate types for openwork:backend and published services", run: async (context) => (await import("./commands/extensions.ts")).client(context) },
     review: { usage: "extensions review <source> [--out <release.json>] [--org <id> --provider <id-or-openai>]", summary: "Review a local, HTTPS or commit-pinned Git release before approval", run: async (context) => (await import("./commands/extensions.ts")).review(context) },
     list: { usage: "extensions list --org <id>", summary: "List organization extension installations and digests as an administrator", run: async (context) => (await import("./commands/extensions.ts")).list(context) },
     install: { usage: "extensions install <source> --org <id> --approve <digest> [--members <ids-emails-or-names> | --everyone | --none] [--dry-run]", summary: "Choose an audience on first install. Upgrades and rollbacks keep the current audience.", run: async (context) => (await import("./commands/extensions.ts")).install(context) },
@@ -355,6 +355,7 @@ function parse(argv: string[]) {
       version: { type: "boolean", short: "v" },
       everyone: { type: "boolean" },
       none: { type: "boolean" },
+      shared: { type: "boolean" },
       strict: { type: "boolean" },
       inherit: { type: "boolean" },
       "allow-blocked": { type: "boolean" },
@@ -462,6 +463,7 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       format: textOption(values, "format"),
       everyone: values.everyone === true,
       none: values.none === true,
+      shared: values.shared === true,
       strict: values.strict === true,
       inherit: values.inherit === true,
       allowBlocked: values["allow-blocked"] === true,

@@ -1,0 +1,99 @@
+---
+title: "Share a live browser between extensions"
+sidebarTitle: "Live services and computers"
+description: "Publish a typed function, a live view and a Cloud chat computer from one backend. Connect a separately installed React page."
+---
+
+<Warning>
+  **Alpha.** Use a disposable organization, synthetic data and trusted code. The `openworkModules` flag is off by default. Native React runs in the signed-in page. Everyone with access to that page must be able to trust all installed native code. Read [Security](/extensions/security).
+</Warning>
+
+The [Review browser example](https://github.com/different-ai/openwork/tree/dev/examples/modules/workbench/browser) opens a real Chromium tab on a provider host. One extension owns the browser. A second extension provides the sidebar link, address bar and live view. Cloud chat can read the same tab through an explicitly selected computer.
+
+The browser starts on an offline travel guide. Click **Take control**, follow a link and save an itinerary. **Release control** returns to watch mode. **Stop** closes the view. The service has its own browser profile for each member. It has no access to the user's local tabs or screen.
+
+## Choose what to publish
+
+Put a `provides` section in the provider's [portable backend](/extensions/backend) file, `backend.json`. Keep the existing `binding` and `descriptor`. Publish only functions in the reviewed descriptor.
+
+```json
+{
+  "provides": {
+    "functions": ["describeTab"],
+    "channels": [{"id": "viewport", "control": true}],
+    "machines": [{"id": "tab", "label": "Review browser", "tools": ["read"]}]
+  }
+}
+```
+
+On the provider host, the [Node helper](https://github.com/different-ai/openwork/blob/dev/packages/module-host/backend/index.d.mts) exports `createProvider` from `@openwork/module-host/backend` in the source checkout. Pass the backend descriptor, organization ID and a dedicated server token. Implement the handlers you published.
+
+| Handler | Contract |
+| --- | --- |
+| `functions.describeTab(input, context)` | Read the authorized member's tab. Return the title, URL and allowed site using the descriptor's output schema. |
+| `channels.viewport({ actor, mode, signal })` | Open a view scoped to that actor. Return `next(signal)` for binary frames and, for control, `send(input, signal)` for validated input. Release the view when the outer signal aborts. |
+| `machines.tab({ actor, operation, signal })` | Handle an agent's allowed computer calls and file reads. The example exposes only visible page text at `/shared/page.txt`. |
+
+Use the verified actor's organization and membership IDs for data isolation. Check each input and path on the provider. A custom computer can declare a subset of `read`, `write`, `edit`, `glob`, `grep` and `shell`. The host checks the requested tool and shared root. The operator supplies the actual execution environment and isolation. A working directory check alone cannot confine a shell.
+
+## Connect a separate React page
+
+In the viewer's `openwork.json`, request exactly the grants you use.
+
+```json
+{
+  "id": "review-browser",
+  "name": "Review browser",
+  "version": "1.0.0",
+  "client": "client.tsx",
+  "permissions": [
+    "service.browser-lab.describeTab",
+    "channel.browser-lab.viewport.watch",
+    "channel.browser-lab.viewport.control"
+  ],
+  "requiredPermissions": []
+}
+```
+
+For a read-only viewer, omit the control permission and the input controls. Generate declarations from the provider source and the matching checkout's CLI.
+
+```sh
+cli=packages/cli/bin/openwork.mjs
+node "$cli" extensions client ./provider --shared --out ./client/provider.d.ts
+node "$cli" extensions sdk --out ./client/openwork.d.ts
+```
+
+The viewer can import published functions by name and open a channel. The default mode is `watch`. Connect the abort signal to the page lifetime.
+
+```ts
+import { describeTab } from "openwork:service/browser-lab"
+import { openChannel } from "openwork:channels"
+
+export async function watch(signal: AbortSignal, showTitle: (title: string) => void, draw: (bytes: Uint8Array) => Promise<void>) {
+  const view = await openChannel("browser-lab.viewport", { signal })
+  try {
+    const tab = await describeTab({}, { signal })
+    showTitle(tab.title)
+    while (!signal.aborted) await draw(await view.next())
+  } finally {
+    view.close()
+  }
+}
+```
+
+To take control, close the watch view and open a new view with `{ mode: "control", signal }`. Call `await view.send({ type: "reload" })` for the browser example. Each provider defines its own input and binary format. The [complete viewer](https://github.com/different-ai/openwork/blob/dev/examples/modules/workbench/browser/client/client.tsx) decodes JPEG frames, scales clicks and clears the screen on disconnect.
+
+## Approve and run a pilot
+
+1. Build and review the provider and viewer separately. Follow the [runnable setup](https://github.com/different-ai/openwork/tree/dev/examples/modules/workbench/browser#operator-setup) to generate a private operator binding. Compare both release digests with the reviewed files.
+2. The operator runs the service and configures `DEN_EXTENSION_BINDINGS_FILE` on each Den instance. The binding pins the origin, token, descriptor and function permissions. Its `publication` section pins the provider release digest, each consumer ID, digest and permission list, and the permitted computer IDs. The token stays on the server. On managed Cloud this step needs the operator.
+3. An administrator [installs both releases](/extensions/install) for the pilot. A viewer needs current access to both releases. Guest pages cannot import these services. Refresh Web or restart Desktop to pick up the approved versions.
+4. For chat, select **Review browser (browser-lab)** in the Cloud computer picker. Give the agent a specific request such as "Read /shared/page.txt and summarize my itinerary." The agent needs the provider assignment and computer grant independently of the viewer. Existing Cloud chat, seat and computer policies apply. Model charges can apply.
+5. Remove a tester from the provider audience. Their live view should disconnect and their old selection should fail. Removing only the viewer leaves the independently approved computer available. Approve new release digests before an upgrade or rollback.
+
+## Runtime limits
+
+- Use matching Den, app and runner builds. The standalone development preview cannot install a second release or register a Cloud computer.
+- Den proxies bounded binary frames over authenticated HTTP. A frame may contain up to 1 MiB. Read one at a time. Active streams recheck access every second and renew automatically on a clean boundary. A failure closes the view. Do not automatically replay input or writes.
+- The Node helper keeps leases in memory. Use a single provider process or route a lease consistently to one owner. A lost connection can hold a lease for up to 30 seconds.
+- The browser is an operator-hosted service. The example supplies no general desktop capture, audio, WebRTC signaling or managed compute provisioning.

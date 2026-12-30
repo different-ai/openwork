@@ -12,15 +12,28 @@ import { moduleReader } from "./module-source.ts"
 type Runtime = {
   parseJSON(text: string): unknown
   checkBackend(release: ExtensionManifest): { digest: string, actions: string[], tools: string[] } | undefined
-  declarations(release: ExtensionManifest): string
+  declarations(release: ExtensionManifest, sharedOnly?: boolean): string
 }
 type Compiler = {
+  compileGuest(read: ReturnType<typeof moduleReader>, entry: string): Promise<string>
   compileClient(read: ReturnType<typeof moduleReader>, manifest: ExtensionManifest, client: string): Promise<string | { variants: unknown }>
 }
 
 const packaged = import.meta.resolve("#extension-schema") === new URL("./extension-schema.ts", import.meta.url).href
 const directory = new URL(packaged ? "../module-host/runtime/" : "../../module-host/runtime/", import.meta.url)
 const runtime: Runtime = await import(new URL("release.mjs", directory).href)
+
+export function extensionTypes() {
+  const file = new URL(packaged ? "./workspace-api.ts" : "../../types/src/workspace-api.ts", import.meta.url)
+  const declarations = readFileSync(file, "utf8").trimEnd().split("\n")
+  const hooks = ["useWorkspace", "useCollection", "usePresence", "useAgent"]
+  const channels = new URL(packaged ? "./channel-api.ts" : "../../types/src/channel-api.ts", import.meta.url)
+  return modelBehaviorTypes() + '\ndeclare module "openwork:channels" {\n' +
+    readFileSync(channels, "utf8").trimEnd().split("\n").map(line => "  " + line).join("\n") +
+    "\n  export const openChannel: OpenChannel\n}\n" + '\ndeclare module "openwork:workspace" {\n' +
+    [...declarations, ...hooks.map(name => 'export const ' + name + ': WorkspaceHooks["' + name + '"]')]
+      .map(line => line ? "  " + line : "").join("\n") + "\n}\n"
+}
 
 export function modelBehaviorTypes() {
   const file = new URL(packaged ? "./model-behavior-api.ts" : "../../types/src/model-behavior-api.ts", import.meta.url)
@@ -42,10 +55,14 @@ function parse(text: string) {
 
 async function build(read: ReturnType<typeof moduleReader>, text: string, typesOnly: boolean) {
   const raw = parse(text)
-  if (!isRecord(raw) || Object.hasOwn(raw, "backend") || Object.hasOwn(raw, "format") || ["variants", "behaviors", "modelRoute", "behaviorPermissions"].some(key => Object.hasOwn(raw, key))) {
+  if (!isRecord(raw) || Object.hasOwn(raw, "backend") || Object.hasOwn(raw, "format") || ["variants", "behaviors", "modelRoute", "behaviorPermissions", "workspacePermissions", "servicePermissions"].some(key => Object.hasOwn(raw, key))) {
     invalid("Use openwork.json for metadata, the client export for variants and backend.json for an optional reviewed binding.")
   }
-  const { client, server, ...metadata } = raw
+  const { client, server, guest, ...metadata } = raw
+  const app = Array.isArray(metadata.permissions) && metadata.permissions.includes("workspace.app")
+  if (app !== (guest !== undefined) || (app && (typeof guest !== "string" || !guest || !client || guest === client))) {
+    invalid("Use workspace.app with a separate guest entry and a member client in openwork.json.")
+  }
   const backend = read("backend.json", true)
   if (server !== undefined) {
     if (typeof server !== "string" || !server.endsWith(".ts") || client !== undefined || backend !== undefined || typesOnly) {
@@ -71,7 +88,17 @@ async function build(read: ReturnType<typeof moduleReader>, text: string, typesO
       invalid("Behavior compilation failed. " + reason)
     }
   }
-  const result = extensionManifest.safeParse({ ...metadata, format: 1, ...(backend && { backend: parse(backend) }) })
+  const workspace = (key: unknown) => typeof key === "string" && key.startsWith("workspace.")
+  const service = (key: unknown) => typeof key === "string" && /^(service|channel)\./.test(key)
+  const keys = Array.isArray(metadata.permissions) ? metadata.permissions : []
+  const shared = keys.filter(workspace)
+  const services = keys.filter(service)
+  const result = extensionManifest.safeParse({
+    ...metadata, format: 1, ...(backend && { backend: parse(backend) }),
+    ...((shared.length || services.length) && { permissions: keys.filter(key => !workspace(key) && !service(key)) }),
+    ...(shared.length && { workspacePermissions: shared }),
+    ...(services.length && { servicePermissions: services }),
+  })
   if (!result.success || backend === "" || (client !== undefined && (typeof client !== "string" || !client))) {
     invalid("Check the id, name, version, client, permissions and requiredPermissions in openwork.json and any backend.json.")
   }
@@ -91,7 +118,9 @@ async function build(read: ReturnType<typeof moduleReader>, text: string, typesO
       }
       return result.data
     }
-    return { ...manifest, client: { abi: EXTENSION_ABI, sha256: await sha256(code), code } }
+    const page = typeof guest === "string" ? await compiler.compileGuest(read, guest) : undefined
+    return { ...manifest, client: { abi: EXTENSION_ABI, sha256: await sha256(code), code,
+      ...(page && { guest: { abi: 1, sha256: await sha256(page), code: page } }) } }
   } catch (error) {
     if (error instanceof CliError) throw error
     const reason = error instanceof Error ? error.message.slice(0, 480).replace(/[\p{Cc}\p{Cf}]/gu, " ") : "Check the client entry."
@@ -128,9 +157,10 @@ export async function loadExtension(source: string, mode: "build" | "review" | "
   }
 }
 
-export function clientTypes(release: ExtensionRelease) {
+export function clientTypes(release: ExtensionRelease, sharedOnly = false) {
   if (!release.backend) invalid("A backend descriptor is required to generate a client.")
-  return runtime.declarations(release)
+  if (sharedOnly && !release.backend.provides?.functions?.length) invalid("This provider publishes no shared functions.")
+  return runtime.declarations(release, sharedOnly)
 }
 
 export function saveExtension(path: string, contents: string) {

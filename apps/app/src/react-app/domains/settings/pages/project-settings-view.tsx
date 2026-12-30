@@ -25,10 +25,18 @@ import {
 const INSTRUCTIONS_FILE = "AGENTS.md";
 
 type ProjectConnection = { client: OpenworkServerClient; workspaceId: string };
+type SavedInstructions = { content: string; updatedAt: number | null; claude: boolean };
+type InstructionsSource = {
+  part: string;
+  file?: string;
+  load: () => Promise<SavedInstructions>;
+  save: (text: string, updatedAt: number | null) => Promise<SavedInstructions>;
+};
 
 export type ProjectSettingsViewProps = {
   name: string;
   folder?: string;
+  groupId?: string;
   sharing: "project" | "chats" | null;
   client: OpenworkServerClient | null;
   workspaceId: string | null;
@@ -107,14 +115,11 @@ function ProjectName({ name, onRename }: { name: string; onRename: (name: string
   );
 }
 
-function ProjectInstructions({ connection }: { connection: ProjectConnection }) {
-  const { client, workspaceId } = connection;
-  const queryClient = useQueryClient();
-  const queryKey = projectQueryKey(connection, "instructions");
-  const [draft, setDraft] = useState<{ text: string; updatedAt: number | null } | null>(null);
-  const file = useQuery({
-    queryKey,
-    queryFn: async () => {
+function folderInstructions({ client, workspaceId }: ProjectConnection): InstructionsSource {
+  return {
+    part: "instructions",
+    file: INSTRUCTIONS_FILE,
+    load: async () => {
       try {
         const { content, updatedAt } = await client.readWorkspaceFile(workspaceId, INSTRUCTIONS_FILE, { fileScope: "workspace" });
         return { content, updatedAt, claude: false };
@@ -124,31 +129,51 @@ function ProjectInstructions({ connection }: { connection: ProjectConnection }) 
         return { content: "", updatedAt: null, claude: claude.exists };
       }
     },
+    save: async (content, baseUpdatedAt) => {
+      if (baseUpdatedAt === null && (await client.statWorkspaceFile(workspaceId, INSTRUCTIONS_FILE)).exists) {
+        throw new OpenworkServerError(409, "conflict", t("project_settings.instructions_conflict"));
+      }
+      const { updatedAt } = await client.writeWorkspaceFile(workspaceId, { path: INSTRUCTIONS_FILE, content, baseUpdatedAt, fileScope: "workspace" });
+      return { content, updatedAt, claude: false };
+    },
+  };
+}
+
+function savedInstructions({ client, workspaceId }: ProjectConnection, groupId: string): InstructionsSource {
+  return {
+    part: `instructions:${groupId}`,
+    load: async () => ({ ...await client.getProjectInstructions(workspaceId, groupId), claude: false }),
+    save: async (content, baseUpdatedAt) => ({ ...await client.saveProjectInstructions(workspaceId, groupId, { content, baseUpdatedAt }), claude: false }),
+  };
+}
+
+function ProjectInstructions({ connection, source }: { connection: ProjectConnection; source: InstructionsSource }) {
+  const queryClient = useQueryClient();
+  const queryKey = projectQueryKey(connection, source.part);
+  const [draft, setDraft] = useState<{ text: string; updatedAt: number | null } | null>(null);
+  const saved = useQuery({
+    queryKey,
+    queryFn: source.load,
     retry: false,
     staleTime: 0,
     refetchOnMount: "always",
   });
   const save = useMutation({
-    mutationFn: async ({ text, updatedAt }: { text: string; updatedAt: number | null }) => {
-      if (updatedAt === null && (await client.statWorkspaceFile(workspaceId, INSTRUCTIONS_FILE)).exists) {
-        throw new OpenworkServerError(409, "conflict", t("project_settings.instructions_conflict"));
-      }
-      return client.writeWorkspaceFile(workspaceId, { path: INSTRUCTIONS_FILE, content: text, baseUpdatedAt: updatedAt, fileScope: "workspace" });
-    },
-    onSuccess: ({ updatedAt }, { text }) => {
-      queryClient.setQueryData(queryKey, { content: text, updatedAt, claude: false });
-      setDraft((current) => current && current.text !== text ? { ...current, updatedAt } : null);
+    mutationFn: ({ text, updatedAt }: { text: string; updatedAt: number | null }) => source.save(text, updatedAt),
+    onSuccess: (next, { text }) => {
+      queryClient.setQueryData(queryKey, next);
+      setDraft((current) => current && current.text !== text ? { ...current, updatedAt: next.updatedAt } : null);
     },
   });
   const loadLatest = async () => {
     setDraft(null);
     save.reset();
-    await file.refetch();
+    await saved.refetch();
   };
   const conflict = save.error instanceof OpenworkServerError && save.error.code === "conflict";
-  const changed = draft !== null && draft.text !== file.data?.content;
+  const changed = draft !== null && draft.text !== saved.data?.content;
   const saveDisabled = !changed || save.isPending;
-  const currentFile = file.data;
+  const current = saved.data;
 
   return (
     <LayoutSection>
@@ -157,7 +182,7 @@ function ProjectInstructions({ connection }: { connection: ProjectConnection }) 
           <PublicPart path="settings.project.instructions.heading" value={{ label: t("project_settings.instructions") }}>
             {({ label }) => <LayoutSectionItemTitle>{label}</LayoutSectionItemTitle>}
           </PublicPart>
-          <LayoutSectionItemDescription className="font-mono text-xs">{INSTRUCTIONS_FILE}</LayoutSectionItemDescription>
+          {source.file ? <LayoutSectionItemDescription className="font-mono text-xs">{source.file}</LayoutSectionItemDescription> : null}
           <LayoutSectionItemHeaderActions className="self-center">
             <PublicPart path="settings.project.instructions.save" value={{ disabled: saveDisabled }}>
               <Button size="sm" disabled={saveDisabled} onClick={() => { if (draft) save.mutate(draft); }}>
@@ -166,29 +191,29 @@ function ProjectInstructions({ connection }: { connection: ProjectConnection }) 
             </PublicPart>
           </LayoutSectionItemHeaderActions>
         </LayoutSectionItemHeader>
-        {currentFile ? (
+        {current ? (
           <PublicPart path="settings.project.instructions.editor" value={{ placeholder: t("project_settings.instructions_placeholder") }}>
             {({ placeholder }) => (
               <Textarea
                 className="max-h-96 min-h-40 overflow-y-auto"
                 aria-label={t("project_settings.instructions")}
                 placeholder={placeholder}
-                value={draft?.text ?? currentFile.content}
+                value={draft?.text ?? current.content}
                 onChange={(event) => {
                   const text = event.currentTarget.value;
-                  const { updatedAt } = currentFile;
-                  setDraft((current) => ({ text, updatedAt: current ? current.updatedAt : updatedAt }));
+                  const { updatedAt } = current;
+                  setDraft((edited) => ({ text, updatedAt: edited ? edited.updatedAt : updatedAt }));
                 }}
               />
             )}
           </PublicPart>
-        ) : file.isError ? <SettingsNotice tone="error">
+        ) : saved.isError ? <SettingsNotice tone="error">
           {t("project_settings.instructions_failed")}{" "}
           <PublicPart path="settings.project.instructions.retry" value={{ label: t("common.retry") }}>
-            {({ label }) => <Button variant="link" size="sm" className="h-auto px-1" onClick={() => void file.refetch()}>{label}</Button>}
+            {({ label }) => <Button variant="link" size="sm" className="h-auto px-1" onClick={() => void saved.refetch()}>{label}</Button>}
           </PublicPart>
         </SettingsNotice> : <Skeleton className="h-40 w-full" />}
-        {file.data?.claude ? <PublicPart path="settings.project.instructions.warning" value={{}}>
+        {saved.data?.claude ? <PublicPart path="settings.project.instructions.warning" value={{}}>
           <SettingsNotice>{t("project_settings.claude_md")}</SettingsNotice>
         </PublicPart> : null}
         {save.isError ? <PublicPart path="settings.project.instructions.error" value={{ conflict }}>
@@ -225,6 +250,11 @@ function ProjectItems({ title, connection, part, load, onOpen }: {
 export function ProjectSettingsView(props: ProjectSettingsViewProps) {
   const { client, workspaceId } = props;
   const connection = client && workspaceId ? { client, workspaceId } : null;
+  const sharingNotice = props.sharing ? <PublicPart path="settings.project.sharing" value={{ scope: props.sharing }}>
+    <SettingsNotice>
+      {props.sharing === "project" ? t("project_settings.shared_project") : t("project_settings.shared_chats")}
+    </SettingsNotice>
+  </PublicPart> : null;
   return (
     <LayoutStack>
       {props.onRename || props.folder ? <LayoutSection>
@@ -237,13 +267,10 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
           </PublicPart> : null}
         </Row> : null}
       </LayoutSection> : null}
-      {props.sharing ? <PublicPart path="settings.project.sharing" value={{ scope: props.sharing }}>
-        <SettingsNotice>
-          {props.sharing === "project" ? t("project_settings.shared_project") : t("project_settings.shared_chats")}
-        </SettingsNotice>
-      </PublicPart> : null}
+      {props.groupId ? null : sharingNotice}
       {connection ? <>
-        <ProjectInstructions key={`${connection.client.baseUrl}:${connection.workspaceId}`} connection={connection} />
+        <ProjectInstructions key={`${connection.client.baseUrl}:${connection.workspaceId}:${props.groupId ?? ""}`} connection={connection}
+          source={props.groupId ? savedInstructions(connection, props.groupId) : folderInstructions(connection)} />
         <LayoutSection>
           <Row section="model" title={t("project_settings.default_model")}>
             <PublicPart path="settings.project.model" value={{}}>
@@ -252,6 +279,9 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
               </Button>
             </PublicPart>
           </Row>
+        </LayoutSection>
+        {props.groupId ? sharingNotice : null}
+        <LayoutSection>
           <ProjectItems title={t("settings.tab_skills")} connection={connection} part="skills" onOpen={props.onOpenSkills}
             load={async () => (await connection.client.listSkills(connection.workspaceId)).items.filter((item) => item.scope === "project").map((item) => item.name)} />
           <ProjectItems title={t("project_settings.connections")} connection={connection} part="connections" onOpen={props.onOpenConnections}
