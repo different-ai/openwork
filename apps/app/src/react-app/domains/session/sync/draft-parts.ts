@@ -76,6 +76,20 @@ export async function draftToParts(
 
   const attachmentFileById = new Map<string, FilePartInput>();
   const inline = endpoint && "inline" in endpoint ? endpoint : null;
+  const mentionFile = (path: string) => {
+    if (inline) {
+      parts.push({ type: "text", text: `@${path}` });
+      parts.push({
+        type: "text", synthetic: true,
+        text: `The user refers to an earlier attachment named ${JSON.stringify(path)} in this chat. Use the chat copy. If it is unavailable or ambiguous, ask them to attach it again. Do not open a same-named file on the computer.`,
+      });
+      return;
+    }
+    const absolute = toAbsolutePath(path);
+    if (!absolute) return;
+    if (!isReadInlineablePath(absolute)) parts.push({ type: "text", text: absolute });
+    else parts.push(fileMentionPart(absolute, path));
+  };
   const workspace = endpoint && !("inline" in endpoint) ? endpoint : null;
   if (draft.attachments.length > 0 && inline) {
     const files = await inline.inline(draft.attachments);
@@ -155,13 +169,7 @@ export async function draftToParts(
           continue;
         }
         if (mentionPart?.type === "file") {
-          const absolute = toAbsolutePath(mentionPart.path);
-          if (!absolute) continue;
-          if (!isReadInlineablePath(absolute)) {
-            parts.push({ type: "text", text: absolute });
-            continue;
-          }
-          parts.push(fileMentionPart(absolute, mentionPart.path));
+          mentionFile(mentionPart.path);
           continue;
         }
       }
@@ -189,13 +197,7 @@ export async function draftToParts(
         continue;
       }
       if (part.type === "file") {
-        const absolute = toAbsolutePath(part.path);
-        if (!absolute) continue;
-        if (!isReadInlineablePath(absolute)) {
-          parts.push({ type: "text", text: absolute });
-          continue;
-        }
-        parts.push(fileMentionPart(absolute, part.path));
+        mentionFile(part.path);
       }
     }
   }

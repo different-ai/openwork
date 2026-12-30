@@ -16,6 +16,8 @@ import { isTaskToolPart, taskChildSessionId } from "@/lib/build-in-tools";
 import { Collapsible, CollapsibleTrigger, CollapsibleContent } from "@/components/ui/collapsible";
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import type { DynamicToolUIPart, UIMessage } from "ai";
+import { cloudAttachmentNames } from "../chat/cloud-file-mentions";
+import { isCloudEngineScope } from "@/react-app/kernel/cloud-engine";
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { SessionStatus } from "@opencode-ai/sdk/v2/client";
 import { Check, CircleAlert, LoaderCircle, Minimize2 } from "lucide-react";
@@ -1344,6 +1346,12 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     setEvalThreadStatus,
     setError,
   });
+  const chatFiles = useMemo(() => isCloudEngineScope(props.workspaceId)
+    ? cloudAttachmentNames(props.sessionId, baseRenderedMessages) : null, [props.workspaceId, props.sessionId, baseRenderedMessages]);
+  const searchChatFiles = useCallback(async (query: string) => {
+    const needle = query.trim().toLowerCase();
+    return needle ? (chatFiles ?? []).filter(name => name.toLowerCase().includes(needle)).slice(0, 50) : [];
+  }, [chatFiles]);
   const openTargets = useMemo(() => deriveOpenTargets(renderedMessages), [renderedMessages]);
   const openTargetsFingerprint = useMemo(
     () => openTargets.map((target) => `${target.kind}:${target.value}:${target.confidence}`).join("|"),
@@ -3706,8 +3714,8 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         listImportedPlugins={listImportedPlugins}
         importedPlugins={toolImportedPlugins}
         onOpenSettingsSection={props.onOpenSettingsSection}
-        recentFiles={props.recentFiles}
-        searchFiles={props.searchFiles}
+        recentFiles={chatFiles ?? props.recentFiles}
+        searchFiles={chatFiles ? searchChatFiles : props.searchFiles}
         onInsertMention={handleInsertMention}
         inputHistory={inputHistory}
         followUpSuggestion={followUpSuggestion}

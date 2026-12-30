@@ -1145,6 +1145,7 @@ const UserMessage = React.memo(
     const { onRevertToUserMessage, onEditUserMessage, highlightQuery, readOnly, waitingFollowUpIds } = useMessageList()
     const { userLinkParser } = useMessageList()
     const CloudFileChip = React.useContext(CloudFileRenderer)
+    const revertLabel = CloudFileChip ? "Revert chat only (files stay unchanged)" : "Revert"
     const references = useSessionReferencesMaybe()
     const wall = messageAutoAccessWall(message.metadata)
     const { sessionId, workspaceId } = useMessageList()
@@ -1174,7 +1175,7 @@ const UserMessage = React.memo(
       { type: "item", id: "edit", label: "Edit message", icon: <Pencil className="size-4" />, disabled: readOnly || Boolean(wall), onSelect: editMessage },
     )
     if (!wall) menuActions.push(
-      { type: "item", id: "revert", label: "Revert", icon: <Undo2 className="size-4" />, disabled: readOnly, onSelect: () => onRevertToUserMessage(message.id) },
+      { type: "item", id: "revert", label: revertLabel, icon: <Undo2 className="size-4" />, disabled: readOnly, onSelect: () => onRevertToUserMessage(message.id) },
     )
 
     return (
@@ -1252,7 +1253,7 @@ const UserMessage = React.memo(
                         </PublicPart>
                       ) : null}
                       {!readOnly ? (
-                        <PublicPart path="chat.message.actions.revert" value={{ label: "Revert", Icon: Undo2 }}>
+                        <PublicPart path="chat.message.actions.revert" value={{ label: revertLabel, Icon: Undo2 }}>
                           {({ label, Icon }) => (
                             <MessageAction tooltip={label}>
                               <Button variant="ghost" size="icon" aria-label={label} onClick={() => onRevertToUserMessage(message.id)}>
