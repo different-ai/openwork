@@ -8,6 +8,10 @@ The app compares the languages set on the computer, in order, with the ones it s
 
 The language is saved on the device the first time, so it does not change later if the computer's settings change. A language chosen in Settings › Appearance always wins.
 
+![The first screen in Spanish on a computer set to Latin American Spanish](first-launch.png)
+
+![The same computer after choosing French in Settings and restarting](saved-language.png)
+
 **Who notices it.** New installs, and people who have used OpenWork without ever choosing a language: they see their computer's language after the next start. Translations are not complete in every language, so some screens can still show English.
 
 **Before sign-in.** The language is needed before the first screen, so the app reads the deployment's public list of features. Organization and member settings do not apply here. Computers set to English skip the request. The others wait for the answer for at most 1.5 seconds, and start in English if it does not arrive.
