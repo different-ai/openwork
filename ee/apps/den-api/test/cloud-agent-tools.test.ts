@@ -9,7 +9,7 @@ import { registerAppBuilderTools } from "../src/mcp/app-builder-tools.js"
 import { buildMarketplaceCapabilityName } from "../src/mcp/marketplace-capability-name.js"
 import { DEN_MCP_READ_SCOPE, DEN_MCP_WRITE_SCOPE } from "../src/mcp/scopes.js"
 import { cloudAgentToolCallSchema, createCloudAgentMcpDispatcher, createCloudAgentTools } from "../src/remote-sessions/cloud-agent-tools.js"
-import type { CloudAgentToolPolicy } from "../src/remote-sessions/cloud-agent-policy.js"
+import { classifyCloudAgentTool, type CloudAgentToolPolicy } from "../src/remote-sessions/cloud-agent-policy.js"
 
 const actor = {
   organizationId: createDenTypeId("organization"), userId: createDenTypeId("user"), memberId: createDenTypeId("member"),
@@ -29,7 +29,7 @@ const allowed: Record<string, CloudAgentToolPolicy> = {
   create_app: { exposure: "shared", effect: "write", reason: "fixture" },
   update_app: { exposure: "shared", effect: "write", reason: "fixture" },
   get_skill: { exposure: "covered", reason: "fixture" },
-  create_skill: { exposure: "excluded", reason: "fixture" },
+  execute_capability_script: { exposure: "excluded", reason: "fixture" },
   no_effect: { exposure: "shared", reason: "fixture" },
 }
 const classify = (name: string): CloudAgentToolPolicy => Object.hasOwn(allowed, name) ? allowed[name]! : { exposure: "excluded", reason: "fixture" }
@@ -60,7 +60,7 @@ function call(name: string, args: Record<string, unknown> = {}, agent: "build" |
 }
 
 test("manifest is default-deny, deployment-gated, capped and carries the real JSON schema", async () => {
-  const tools = ["search_capabilities", "get_skill", "prepare_app", "create_app", "update_app", "read_app", "execute_capability", "no_effect", "create_skill", "unknown", "Bad-Name"].map(name => fixtureTool(name))
+  const tools = ["search_capabilities", "get_skill", "prepare_app", "create_app", "update_app", "read_app", "execute_capability", "no_effect", "execute_capability_script", "unknown", "Bad-Name"].map(name => fixtureTool(name))
   const bridge = fixture({ appMcpServersEnabled: false })
   bridge.dispatch.mock.mockImplementation(async () => ({ tools }))
   const manifest = await bridge.manifest(actor)
@@ -122,12 +122,43 @@ test("call arguments are a strict object with explicit agent and an optional low
 
 test("call refuses unknown, covered, excluded, effectless, disabled and plan-write tools before MCP", async () => {
   const bridge = fixture()
-  for (const name of ["unknown", "get_skill", "create_skill", "no_effect"]) assert.deepEqual(await bridge.call(actor, call(name)), unsupported)
+  for (const name of ["unknown", "get_skill", "execute_capability_script", "no_effect"]) assert.deepEqual(await bridge.call(actor, call(name)), unsupported)
   assert.deepEqual(await bridge.call(actor, call("create_app", {}, "plan")), { status: 403, body: { error: "plan_read_only" } })
   assert.equal(bridge.dispatch.mock.callCount(), 0)
   const disabled = fixture({ appMcpServersEnabled: false })
   for (const name of ["prepare_app", "create_app", "update_app", "read_app"]) assert.deepEqual(await disabled.call(actor, call(name)), unsupported)
   assert.equal(disabled.dispatch.mock.callCount(), 0)
+})
+
+test("skill saves need current membership and one approval even with artifact servers disabled", async () => {
+  const bridge = fixture({ classify: classifyCloudAgentTool, appMcpServersEnabled: false })
+  const names = ["create_skill", "update_skill"]
+  bridge.dispatch.mock.mockImplementationOnce(async () => ({ tools: names.map(name => fixtureTool(name)) }))
+  const { tools } = await bridge.manifest(actor)
+  assert.deepEqual(tools.map(t => [t.name, t.effect, t.approval]), names.map(name => [name, "write", "always"]))
+  assert.match(tools[1]!.description, /cloud_skill_list.*cloud_skill_get/)
+  for (const name of names) {
+    const input = { ...call(name), approval, idempotencyKey }
+    assert.equal((await bridge.call(actor, { ...input, agent: "plan" })).status, 403)
+    assert.equal((await bridge.call(actor, { ...input, approval: undefined })).status, 403)
+    bridge.memberIsCurrent.mock.mockImplementationOnce(async () => false)
+    assert.deepEqual(await bridge.call(actor, input), unsupported)
+    const saved = {
+      schemaVersion: "1", mode: name === "create_skill" ? "created" : "updated",
+      name: "Weekly summary", description: "Summarize notes.", skillId: connectionId, pluginId: createDenTypeId("plugin"), libraryUrl: null,
+    }
+    bridge.dispatch.mock.mockImplementationOnce(async () => ({
+      content: [textPart("Fallback")], structuredContent: { ...saved, unexpected: "private" }, _meta: { unexpected: "private" },
+    }))
+    const result = await bridge.call(actor, input)
+    assert.equal(result.status, 200)
+    assert.ok("text" in result.body)
+    assert.deepEqual(JSON.parse(result.body.text), saved)
+    assert.deepEqual(Object.keys(result.body), ["text"])
+  }
+  assert.deepEqual(bridge.dispatch.mock.calls.slice(1).map(c => c.arguments.slice(0, 3)), names.map(name => [
+    actor, { method: "tools/call", params: { name, arguments: {} } }, [DEN_MCP_READ_SCOPE, DEN_MCP_WRITE_SCOPE],
+  ]))
 })
 
 test("create and update cannot make artifacts public or sites or set any public name", async () => {

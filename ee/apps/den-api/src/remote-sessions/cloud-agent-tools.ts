@@ -3,6 +3,7 @@ import { isDenTypeId } from "@openwork-ee/utils/typeid"
 import { anthropicSafeToolSchema } from "@openwork/agent-rules/models/anthropic-tool-schema"
 import { providerSafeToolSchema, providerSchemaProblems } from "@openwork/agent-rules/models/provider-safe-tool-schema"
 import { mcpAppIdSchema, mcpAppRevisionIdSchema } from "@openwork/types/mcp-app"
+import { skillCreatedPayloadSchema } from "@openwork/types/skill-created-app"
 import { isDraining } from "../drain-state.js"
 import { z } from "zod"
 import { MARKETPLACE_CAPABILITY_PREFIX } from "../mcp/marketplace-capability-name.js"
@@ -89,6 +90,8 @@ const staleArtifact = { status: 200, body: { isError: true, text: JSON.stringify
 const descriptionOverrides = new Map([
   ["search_capabilities", "Find existing artifacts and saved Workflows only. Find connected-account tools with cloud_connector_search."],
   ["execute_capability", "Open an existing artifact by the exact name returned by search_capabilities, with an optional launch input object."],
+  ["create_skill", "Save one private Library skill in a new plugin in Build, after one-time approval. Use complete SKILL.md with name and description frontmatter, instructions and optional supporting files. Keep the whole request under 256 KiB. Returns the skill ID for future edits. Never retry a denied or unconfirmed save."],
+  ["update_skill", "Publish a new version immediately for everyone with access. Requires editor access, Build and one-time approval. Find the skill with cloud_skill_list and read it with cloud_skill_get. Use the cob_… suffix of the exact plugin capability as skillId. Supply the complete replacement SKILL.md. Omit files to keep them, provide the complete list to replace them, or [] to remove all. Keep the whole request under 256 KiB. Never retry a denied or unconfirmed save."],
 ])
 
 type Effect = "read" | "write"
@@ -238,14 +241,17 @@ export function createCloudAgentTools(deps: Dependencies) {
       const response = await deps.dispatch(actor, { method: "tools/call", params: { name, arguments: wireArgs } }, scopes, artifactCapability, signal)
       if (response === launchUnavailable) return capabilityNotAvailable
       const result = readMcpCall(response)
-      const text = result.content.flatMap(part => part.type === "text" && typeof part.text === "string" ? [part.text] : []).join("\n")
+      const skillSave = name === "create_skill" || name === "update_skill"
+      const text = skillSave && !result.isError
+        ? JSON.stringify(skillCreatedPayloadSchema.parse(result.structuredContent))
+        : result.content.flatMap(part => part.type === "text" && typeof part.text === "string" ? [part.text] : []).join("\n")
       if (name === "search_capabilities") return searchResponse(result, text)
       const meta = appLaunchMetaSchema.safeParse(result._meta)
       return { status: 200, body: {
         text: text.slice(0, maxText),
         ...(text.length > maxText ? { truncated: true } : {}),
         ...(result.isError !== undefined ? { isError: result.isError } : {}),
-        ...(meta.success ? { meta: meta.data } : {}),
+        ...(!skillSave && meta.success ? { meta: meta.data } : {}),
       } } as const
     },
   }
