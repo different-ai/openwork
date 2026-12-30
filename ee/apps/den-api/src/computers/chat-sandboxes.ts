@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
+import { isDeepStrictEqual } from "node:util"
 import { insideSharedFolder, ownerWholeVmScope } from "@openwork/computers"
 import type { SandboxHandle, SandboxProvider } from "@openwork/sandbox"
 import { createSandboxToolHost, SandboxToolError } from "@openwork/sandbox/tool-host"
@@ -128,6 +129,7 @@ async function ownedRuntime(actor: CloudActor, selectedId?: string): Promise<Cha
         if (current?.id !== worker.id || current.status === "failed") throw unavailable()
         const access = await resolveCloudRuntimeAccess({ organizationId: actor.organizationId, userId: actor.userId }, {
           loadWorker: async () => current,
+          existingInstance: { sandbox: record.sandbox, storage: record.storage },
         })
         if (access.status === "ready") break
         if (access.status !== "waking" && access.status !== "provisioning") throw unavailable()
@@ -135,9 +137,9 @@ async function ownedRuntime(actor: CloudActor, selectedId?: string): Promise<Cha
       }
       const latest = await cloudRuntimeStore().get(worker.id)
       const provider = cloudToolProvider(providerId)
-      if (!provider || latest?.sandbox.providerId !== providerId || latest.storage.workspaceVolumeId !== record.storage.workspaceVolumeId) throw unavailable()
+      if (!provider || !latest || !isDeepStrictEqual(latest.sandbox, record.sandbox) || !isDeepStrictEqual(latest.storage, record.storage)) throw unavailable()
       const handle = await provider.get(latest.sandbox)
-      if (!handle || handle.ref.ref.sandboxId !== latest.sandbox.ref.sandboxId) throw unavailable()
+      if (!handle || !isDeepStrictEqual(handle.ref, record.sandbox)) throw unavailable()
       return { provider, handle }
     },
   }]

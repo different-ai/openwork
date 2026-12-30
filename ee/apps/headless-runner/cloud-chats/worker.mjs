@@ -1,3 +1,6 @@
+import { WEB_HISTORY_REQUEST_BYTES, webHistoryRequestSchema } from "@openwork/types/den/web-history"
+import { transferHistory } from "./history.mjs"
+import { admitsOwner } from "./fleet/admission.mjs"
 import { cloudChatInterruptRequestSchema } from "@openwork/types/den/remote-sessions"
 import { createQueueAlarm } from "./queue-alarm.mjs"
 import { createQueueEvents, drainQueuedTurns, inboxEvent, inboxItem, reconcileQueuedTurns } from "./turn-queue.mjs"
@@ -39,7 +42,7 @@ async function authorizedOwner(request, env) {
   const owner = request.headers.get("x-openwork-chat-owner")
   if (!value?.startsWith("Bearer ") || !isChatOwner(owner)) return null
   const digest = env.OPENWORK_CHAT_CELL_DIGEST
-  if (digest && (token || !/^[0-9a-f]{64}$/.test(digest) || !env.OPENWORK_CHAT_ORG_ID || owner.split(":")[0] !== env.OPENWORK_CHAT_ORG_ID)) return null
+  if (digest && (token || !/^[0-9a-f]{64}$/.test(digest) || !env.OPENWORK_CHAT_ORG_ID || !await admitsOwner(owner, env.OPENWORK_CHAT_ORG_ID, env.OPENWORK_CHAT_MEMBER_HASHES))) return null
   if (!digest && !token) return null
   const received = await crypto.subtle.digest("SHA-256", encoder.encode(value.slice(7)))
   const expected = digest ? Uint8Array.from(digest.match(/../g), byte => parseInt(byte, 16))
@@ -99,6 +102,9 @@ function routeFor(path, method) {
 }
 
 function requestRoute(request, path, method) {
+  if (path === "/internal/history" && method === "POST") {
+    return request.headers.has("x-openwork-chat-surface") ? null : { kind: "history" }
+  }
   const route = routeFor(path, method)
   if (request.headers.get("x-openwork-chat-surface") !== memberSurface) return route
   if (route) return memberKinds.has(route.kind) ? route : null
@@ -269,11 +275,14 @@ function publicModel(model) {
   }
 }
 
+const privateMetadata = new Set([
+  "openworkPromptContext", "openworkServerContext", "openworkHistoryFileNames", "openworkHistorySummary", "openworkHistoryDiagnostics",
+])
+
 async function publicNativeResponse(response, view, routes) {
   if (!response.body || !/^application\/json\b/i.test(response.headers.get("content-type") ?? "")) return response
   // Native views can nest metadata, e.g. the inbox embeds the prompt payload.
-  const payload = JSON.parse(await response.text(), (key, value) =>
-    key === "openworkPromptContext" || key === "openworkServerContext" ? undefined : value)
+  const payload = JSON.parse(await response.text(), (key, value) => privateMetadata.has(key) ? undefined : value)
   if (response.ok && view) {
     const items = Array.isArray(payload?.data) ? payload.data : [payload?.data]
     for (const item of items) {
@@ -805,6 +814,12 @@ export class ChatCell {
       if (!cell) return unauthorized()
       const { host, bindings, catalog, conversations, runs } = cell
       const { kind, sessionId, view } = route
+      if (kind === "history") {
+        const body = await jsonBody(request, ["mode", "sessionId", "digest", "chat"], WEB_HISTORY_REQUEST_BYTES)
+        const parsed = webHistoryRequestSchema.safeParse(body)
+        if (!parsed.success) throw invalidBody()
+        return await this.#chat.serialize(parsed.data.sessionId, () => transferHistory(cell, this.ctx.storage, parsed.data))
+      }
       const member = request.headers.get("x-openwork-chat-surface") === memberSurface
       const access = await delegatedRoute(cell, nativeData, url, method, member, memberKinds.has(kind))
       if (!access) return notFound()

@@ -1,3 +1,4 @@
+import { memberHashes } from "./admission.mjs"
 import { createHash } from "node:crypto"
 import { copyFileSync, mkdirSync, writeFileSync, statSync } from "node:fs"
 import { readFile } from "node:fs/promises"
@@ -6,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { relayOrigin } from "../den-callback.mjs"
 
 export const script = "openwork-cloud-chats"
-export function fleetConfig({ OPENWORK_CHAT_ORG_ID: org, OPENWORK_CHAT_MODEL_ID: model, OPENWORK_CHAT_CELL_TOKEN: token }) {
+export function fleetConfig({ OPENWORK_CHAT_ORG_ID: org, OPENWORK_CHAT_MODEL_ID: model, OPENWORK_CHAT_CELL_TOKEN: token, OPENWORK_CHAT_MEMBER_HASHES: members }) {
   if (!/^org_[0-9a-z]{26}$/.test(org ?? "") || !/^gwm_[0-9a-z_]{20,180}$/.test(model ?? "") || !/^[a-f0-9]{64}$/.test(token ?? "")) {
     throw new Error("Expected a pilot organization, a gateway model and a dedicated chat service credential.")
   }
@@ -17,6 +18,7 @@ export function fleetConfig({ OPENWORK_CHAT_ORG_ID: org, OPENWORK_CHAT_MODEL_ID:
     migrations: [{ tag: "v1", new_sqlite_classes: ["ChatCell"] }],
     vars: {
       OPENWORK_CHAT_ORG_ID: org,
+      OPENWORK_CHAT_MEMBER_HASHES: memberHashes(members),
       OPENWORK_CHAT_CATALOG: "1",
       OPENWORK_CHAT_MODEL_ID: model,
       OPENWORK_CHAT_CELL_DIGEST: createHash("sha256").update(token).digest("hex"),
