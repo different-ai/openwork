@@ -102,7 +102,9 @@ export function legacyMessages(db: DatabaseSync, session: string, stoppedAtMs?: 
   }
   const messages: Fields[] = []
   const compactions = new Map<string, Fields>()
+  let interrupted: number | undefined
   for (const row of db.prepare("SELECT id, time_created, time_updated, data FROM message WHERE session_id=? ORDER BY time_created, id").iterate(session)) {
+    interrupted = undefined
     const id = text(row.id)
     if (typeof row.time_created !== "number") fail("invalid_record")
     const created = row.time_created
@@ -120,7 +122,7 @@ export function legacyMessages(db: DatabaseSync, session: string, stoppedAtMs?: 
     } else if (data.role === "assistant") {
       const timing = object(data.time)
       const reply = { ...assistant(data, blocks), id, time: { created, completed: timing.completed } }
-      settleInterrupted(reply, row.time_updated, updated.get(id), stoppedAtMs)
+      interrupted = settleInterrupted(reply, row.time_updated, updated.get(id), stoppedAtMs)
       const summary = data.summary && typeof data.parentID === "string" ? compactions.get(data.parentID) : undefined
       if (summary) {
         if (reply.error || blocks.some(part => !["text", "step-start", "step-finish"].includes(text(part.type)))) fail("unsupported_part")
@@ -136,7 +138,7 @@ export function legacyMessages(db: DatabaseSync, session: string, stoppedAtMs?: 
   }
   if (parts.size) fail("orphan_part")
   if (compactions.size) fail("busy")
-  return messages
+  return { messages, interrupted }
 }
 
 export function legacyUsage(messages: Fields[]) {
