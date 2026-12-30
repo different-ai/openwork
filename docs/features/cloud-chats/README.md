@@ -210,7 +210,7 @@ A folder counts toward the same limits as other attachments: 20 files and 20 MiB
 
 Attachments stay in the private chat. Sending a message does not copy them to a Computer.
 
-To use an attachment on a Web computer, select that computer in this chat and choose **Copy to computer** beside the attachment. Check the computer name before copying. The computer may wake up. OpenWork places a copy of the original file in a new folder inside the computer inbox. Select the path shown under the attachment to use it in the chat, or find the copy in **Working folder**. Every copy has its own path, even when two files have the same name. Changes on disk leave the chat attachment intact.
+If you can use a computer in Workbot, select an available Web computer in this chat and choose **Copy to computer** beside the attachment. Check the computer name before copying. The computer may wake up. OpenWork places a copy of the original file in a new folder inside the computer inbox. Select the path shown under the attachment to use it in the chat, or find the copy in **Working folder**. Every copy has its own path, even when two files have the same name. Changes on disk leave the chat attachment intact.
 
 If the computer disables inbox uploads, you can still download the attachment. After changing computers, check the original inbox before trying a copy again.
 

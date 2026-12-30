@@ -76,6 +76,7 @@ test("Workbot computer policy overrides a directory claim and blocks every works
   assert.deepEqual(await directory(), [web, { ...web, id: "managed" }])
   for (const input of [
     { action: "list" }, { action: "read", path: "a.txt" },
+    { action: "copy", messageId: "msg_plan", index: 0 },
     { action: "save", path: "a.txt", baseUpdatedAt: 1, dataBase64: "YQ==" },
   ]) assert.equal((await request(input)).status, 403)
   assert.equal(workspace.mock.callCount(), 0)

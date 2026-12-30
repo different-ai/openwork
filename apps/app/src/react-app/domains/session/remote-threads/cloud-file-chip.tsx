@@ -16,9 +16,9 @@ import { ImageLightbox } from "@/components/chat/image-lightbox"
 export type CloudCopyTarget = { sessionId: string; org: string; revision: string; label: string }
 export const CloudCopyDestination = createContext<CloudCopyTarget | null>(null)
 
-export function cloudCopyTarget({ target, binding, expectedBindingRevision }: ReturnType<typeof useCloudChatComputerSelection>): CloudCopyTarget | null {
+export function cloudCopyTarget({ target, binding, expectedBindingRevision, workspaceRevision }: ReturnType<typeof useCloudChatComputerSelection>): CloudCopyTarget | null {
   const current = binding.data
-  if (!target || !expectedBindingRevision || current?.revision !== expectedBindingRevision ||
+  if (!target || !expectedBindingRevision || workspaceRevision !== expectedBindingRevision || current?.revision !== expectedBindingRevision ||
     !isWebChatComputer(current.computerId) || current.folder !== "/shared") return null
   return { sessionId: target.sessionId, org: target.org, revision: expectedBindingRevision, label: current.label || "selected computer" }
 }
