@@ -31,6 +31,7 @@ export type OpenTarget = {
   pathHints?: string[];
   resolvedPath?: string;
   fileScope?: "workspace" | "conversation";
+  computerRevision?: string;
   size?: number;
   updatedAt?: number;
 };
@@ -63,6 +64,7 @@ export function sameOpenTargets(left: OpenTarget[], right: OpenTarget[]): boolea
       && target.verification === other.verification
       && target.resolvedPath === other.resolvedPath
       && target.fileScope === other.fileScope
+      && target.computerRevision === other.computerRevision
       && target.size === other.size
       && target.updatedAt === other.updatedAt;
   });

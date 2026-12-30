@@ -341,3 +341,34 @@ test("a file opened right after the chat defaulted to the Cloud sandbox uses the
   expect(studio.byteCalls).toEqual([])
   await studio.unmount()
 })
+
+test("an existing Web computer lists files and saves the exact revision and bytes opened", async () => {
+  const requests: unknown[] = []
+  const service = cloudFileService({
+    target: { org: "org", sessionId: "ses_example", client: {
+      readCloudChatFile: async () => { throw new Error("unexpected fallback") },
+      readCloudChatFileBytes: async () => { throw new Error("unexpected fallback") },
+      cloudWorkspaceFile: async (org, session, input) => {
+        expect([org, session, input.revision]).toEqual(["org", "ses_example", "selected"])
+        requests.push(input)
+        if (input.action === "list") return { action: "list", items: [], total: 0, truncated: false }
+        if (input.action === "read") return { action: "read", dataBase64: btoa("Hello"), path: input.path, updatedAt: 40 }
+        return { action: "save", ok: true, path: input.path, updatedAt: 41, bytes: 5 }
+      },
+    } },
+    binding: { data: { computerId: "sandbox_" + "b".repeat(64), revision: "selected" } },
+  })
+  expect(service.editable).toBe(true)
+  await service.listWorkspaceFiles!("member")
+  const file = await service.readWorkspaceFile("member", "notes.md")
+  expect(file.content).toBe("Hello")
+  await service.writeWorkspaceFile("member", { path: "notes.md", content: "Café", baseUpdatedAt: file.updatedAt })
+  await service.writeWorkspaceBinaryFile("member", { path: "book.xlsx", data: new Uint8Array([0, 255]).buffer, baseUpdatedAt: 50 })
+  await expect(service.writeWorkspaceFile("member", { path: "notes.md", content: "changed" })).rejects.toThrow("Reopen")
+  expect(requests).toEqual([
+    { action: "list", revision: "selected" },
+    { action: "read", revision: "selected", path: "notes.md" },
+    { action: "save", revision: "selected", path: "notes.md", dataBase64: "Q2Fmw6k=", baseUpdatedAt: 40 },
+    { action: "save", revision: "selected", path: "book.xlsx", dataBase64: "AP8=", baseUpdatedAt: 50 },
+  ])
+})

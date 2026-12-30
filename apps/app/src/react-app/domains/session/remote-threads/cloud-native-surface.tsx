@@ -124,10 +124,11 @@ export function CloudFilePanel({ files, target, workspaceId, sessionId, onClose 
   onClose: () => void
 }) {
   const preview = target.preview === "external" ? "code" : target.preview
+  const service = cloudFileService(files)
   return (
     <section aria-label={`Preview of ${target.name}`} data-cloud-file-pane={target.value} className="h-full min-h-0 w-full min-w-0 border-border md:w-1/2 md:max-w-[760px] md:border-s">
       <TooltipProvider>
-        <ArtifactPanel key={target.id} readOnly runPages client={cloudFileService(files)} workspaceId={workspaceId} workspaceRoot="" sessionId={sessionId}
+        <ArtifactPanel key={JSON.stringify([target.id, service.revision])} readOnly={!service.editable} runPages client={service} workspaceId={workspaceId} workspaceRoot="" sessionId={sessionId}
           tab={{ id: target.id, type: "artifact", label: target.name, preview, target: { ...target, preview } }} onClose={onClose} />
       </TooltipProvider>
     </section>

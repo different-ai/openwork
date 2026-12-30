@@ -1,0 +1,86 @@
+import { z } from "zod"
+import { COMPUTER_FILE_MAX_BYTES } from "@openwork/types/den/computers"
+import { chatWorkspaceCatalogSchema, chatWorkspaceSavedSchema, type ChatWorkspaceFileRequest, type ChatWorkspaceFileResponse } from "@openwork/types/den/remote-sessions"
+import { fetchPreviewNoRedirect, previewFetch, type FetchLike } from "../workers/preview-fetch.js"
+import { readBytes } from "../drives/s3.js"
+
+export type WorkspaceConnection = { root: string; url: string; clientToken: string; hostToken: string }
+type Access = { target: WorkspaceConnection; signal: AbortSignal; check: () => Promise<void>; send?: FetchLike }
+const id = z.string().regex(/^[a-zA-Z0-9_-]{1,160}$/)
+const folders = z.object({ items: z.array(z.object({ id, path: z.string(), chatHome: z.boolean().optional() })) })
+const lease = z.object({ session: z.object({ id }) })
+const stat = z.object({ exists: z.literal(true), kind: z.literal("file"), updatedAt: z.number(), size: z.number() })
+
+export class WorkspaceFileError extends Error {
+  constructor(readonly status: number, message: string) { super(message) }
+}
+
+function changed(): never {
+  throw new WorkspaceFileError(409, "The file or working folder changed. Reopen it before saving.")
+}
+
+function relative(input: string) {
+  const path = input.startsWith("/shared/") ? input.slice(8) : input
+  if (/[\\\u0000-\u001f]/.test(path) || path.split("/").some(part => !part || part === "." || part === "..")) {
+    throw new WorkspaceFileError(400, "Choose a file in the selected working folder.")
+  }
+  return path
+}
+
+export async function webComputerFiles({ target, check, signal, send = previewFetch() }: Access, input: ChatWorkspaceFileRequest): Promise<ChatWorkspaceFileResponse> {
+  const headers = { Authorization: "Bearer " + target.clientToken, "X-OpenWork-Host-Token": target.hostToken, "Content-Type": "application/json" }
+  async function request(path: string, method = "GET", body?: object) {
+    const deadline = AbortSignal.timeout(30_000)
+    const response = await fetchPreviewNoRedirect(send, target.url + path, {
+      headers, method, signal: method === "DELETE" ? deadline : AbortSignal.any([deadline, signal]),
+      body: body && JSON.stringify(body),
+    })
+    if (!response.ok) {
+      await response.body?.cancel()
+      if (response.status === 404 || response.status === 409) changed()
+      if (response.status === 403) throw new WorkspaceFileError(403, "This file cannot be changed with your current access.")
+      if (response.status === 413) throw new WorkspaceFileError(413, "This file is too large to edit.")
+      throw new WorkspaceFileError(503, "The selected computer is unavailable.")
+    }
+    return response
+  }
+  async function json(path: string, method?: string, body?: object): Promise<unknown> {
+    const response = await request(path, method, body)
+    return JSON.parse(new TextDecoder().decode(await readBytes(response.body, 8 * 1024 ** 2)))
+  }
+
+  const path = input.action === "list" ? null : relative(input.path)
+  const registry = folders.parse(await json("/workspaces"))
+  const matches = registry.items.filter(item => !item.chatHome && item.path === target.root)
+  if (matches.length !== 1) changed()
+  const files = "/workspace/" + matches[0].id + "/files"
+  if (input.action === "list") {
+    const opened = lease.parse(await json(files + "/sessions", "POST", { write: false }))
+    const session = "/files/sessions/" + opened.session.id
+    try {
+      const result = chatWorkspaceCatalogSchema.parse(await json(session + "/catalog/snapshot?includeDirs=true&limit=10000&excludeHeavyDirectories=true"))
+      await check()
+      return { action: "list", ...result }
+    } finally {
+      await request(session, "DELETE").then(response => response.body?.cancel()).catch(() => undefined)
+    }
+  }
+  if (!path) changed()
+  const query = "?fileScope=workspace&path=" + encodeURIComponent(path)
+  const inspect = async () => stat.parse(await json(files + "/stat" + query))
+  const before = await inspect()
+  if (input.action === "save") {
+    if (before.updatedAt !== input.baseUpdatedAt) changed()
+    await check()
+    const result = chatWorkspaceSavedSchema.parse(await json(files + "/raw", "POST", {
+      path, dataBase64: input.dataBase64, baseUpdatedAt: before.updatedAt, fileScope: "workspace",
+    }))
+    return { action: "save", ...result }
+  }
+  if (before.size > COMPUTER_FILE_MAX_BYTES) throw new WorkspaceFileError(413, "This file is too large to preview.")
+  const data = await readBytes((await request(files + "/raw" + query)).body, COMPUTER_FILE_MAX_BYTES)
+  const after = await inspect()
+  if (before.updatedAt !== after.updatedAt || before.size !== data.byteLength || before.size !== after.size) changed()
+  await check()
+  return { action: "read", path, updatedAt: before.updatedAt, dataBase64: Buffer.from(data).toString("base64") }
+}

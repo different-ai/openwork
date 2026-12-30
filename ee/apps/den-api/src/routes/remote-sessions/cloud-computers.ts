@@ -1,4 +1,6 @@
 import {
+  chatWorkspaceFileRequestSchema,
+  isWebChatComputer,
   cloudChatBindingSchema,
   cloudChatSandboxIdSchema,
   cloudChatComputersSchema,
@@ -12,6 +14,7 @@ import { isDenTypeId } from "@openwork-ee/utils/typeid"
 import { describeRoute, type DescribeRouteOptions } from "hono-openapi"
 import { z } from "zod"
 import { ChatComputerFailure, listChatComputers, managedWorkspace, readDesktopFile } from "../../computers/cloud-chat-dispatch.js"
+import { webComputerFiles, WorkspaceFileError } from "../../computers/chat-workspace-files.js"
 import { chatSandboxes } from "../../computers/chat-sandboxes.js"
 import { MANAGED_COMPUTER_ID, MANAGED_FILE_OPEN_LIMIT, ManagedSandboxFailure, configuredManagedSandbox } from "../../computers/managed-sandbox.js"
 import { requireFeature } from "../../features.js"
@@ -176,6 +179,11 @@ async function fileBytes(context: OrganizationContext | undefined, sessionId: st
     } else {
       bytes = managed ? await managed.readFile({ workspace: managedWorkspace(actor), path })
         : await chatSandboxes.readFile(actor, computerId, path, signal)
+      const latest = await ask(context, `/binding/${encodeURIComponent(sessionId)}`, cloudChatBindingSchema, { signal })
+      if ("refused" in latest) return latest.refused
+      if (latest.data.computerId !== computerId || latest.data.revision !== body.revision) {
+        return json({ error: "binding_changed", message: "The selected computer changed. Reopen the file and try again." }, 409)
+      }
     }
     return new Response(bytes, { status: 200, headers: {
       "Cache-Control": "no-store",
@@ -189,6 +197,33 @@ async function fileBytes(context: OrganizationContext | undefined, sessionId: st
     if ((error instanceof ManagedSandboxFailure || error instanceof ChatComputerFailure) && (error.status === 403 || error.status === 409)) {
       return json({ error: error.code, message: error.message }, error.status)
     }
+    return unavailable()
+  }
+}
+
+async function workspaceFiles(context: OrganizationContext | undefined, sessionId: string, input: z.infer<typeof chatWorkspaceFileRequestSchema>, signal: AbortSignal) {
+  if (!context) return json({ error: "organization_not_found" }, 404)
+  const binding = () => ask(context, `/binding/${encodeURIComponent(sessionId)}`, cloudChatBindingSchema, { signal })
+  const initial = await binding()
+  if ("refused" in initial) return initial.refused
+  const { computerId, folder } = initial.data
+  const changed = () => new WorkspaceFileError(409, "The selected computer changed. Reopen the file and try again.")
+  try {
+    if (!computerId || !isWebChatComputer(computerId) || folder !== "/shared" || initial.data.revision !== input.revision) throw changed()
+    const { organization, currentMember } = context
+    const actor = { organizationId: organization.id, userId: currentMember.userId, memberId: currentMember.id }
+    const target = await chatSandboxes.workspace(actor, computerId, signal)
+    const check = async () => {
+      const latest = await binding()
+      if ("refused" in latest || latest.data.computerId !== computerId || latest.data.revision !== input.revision || latest.data.folder !== folder) throw changed()
+    }
+    await check()
+    const result = await webComputerFiles({ target, check, signal }, input)
+    return json(result, 200)
+  } catch (error) {
+    if (signal.aborted) return clientClosed()
+    if (error instanceof WorkspaceFileError) return json({ error: "workspace_file_refused", message: error.message }, error.status)
+    if (error instanceof ManagedSandboxFailure) return json({ error: error.code, message: error.message }, error.status)
     return unavailable()
   }
 }
@@ -230,6 +265,13 @@ export function registerCloudComputerRoutes<T extends { Variables: Partial<Organ
       body: JSON.stringify(c.req.valid("json")),
       signal: c.req.raw.signal,
     }),
+  )
+
+  app.post(
+    "/v1/cloud/chats/:sessionId/computer/workspace",
+    describeMemberRoute({ hide: true, "x-mcp": false }),
+    orgMemberRoute(), requireFeature("cloudChats"), requireFeature("computers"), paramValidator(paramsSchema), jsonValidator(chatWorkspaceFileRequestSchema),
+    (c) => workspaceFiles(c.get("organizationContext"), c.req.valid("param").sessionId, c.req.valid("json"), c.req.raw.signal),
   )
 
   app.post(
