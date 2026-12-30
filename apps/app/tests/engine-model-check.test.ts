@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { ProviderListResponse } from "@opencode-ai/sdk/v2/client";
 import { checkDesktopAppRestriction, type DesktopAppRestrictionChecker } from "../src/app/cloud/desktop-app-restrictions";
 import { DEFAULT_MODEL } from "../src/app/constants";
@@ -6,6 +6,7 @@ import { AUTO_MODEL_ID, AUTO_PROVIDER_ID } from "../src/react-app/domains/models
 import { computeModelAvailability } from "../src/react-app/domains/session/surface/model-availability";
 import { buildModelCatalog, resolveRetainedSelection, runtimeModelOptions } from "../src/react-app/domains/models/catalog";
 import { assertEngineHasModel } from "../src/react-app/shell/engine-model-check";
+import { sendWithModelUnavailableRetry } from "../src/react-app/domains/session/sync/model-unavailable-retry";
 import { providerListFromConnected } from "../src/react-app/infra/provider-list-query";
 
 const checkRestriction: DesktopAppRestrictionChecker = ({ restriction }) => checkDesktopAppRestriction({ config: null, restriction });
@@ -130,4 +131,65 @@ test("a stored Groq classifier cannot start an engine request even while the cat
   for (const model of [{ ...guard, providerID: "custom" }, { ...guard, modelID: "openai/gpt-oss-20b" }]) {
     await check(model, [], listing(model)).result;
   }
+});
+
+describe("send-time model catalog changes", () => {
+  const model = { providerID: "google", modelID: "gemini-fixture" };
+  const request = { sessionID: "ses_test", messageID: "msg_test", model };
+  const rejection = { name: "ProviderModelNotFoundError", data: model };
+
+  for (const [reason, refreshed] of [
+    ["removed model", listing({ ...model, modelID: "different" })],
+    ["disconnected provider", { ...listing(model), connected: [] }],
+    ["same name on a different provider", listing({ ...model, providerID: "other" })],
+  ] as const) {
+    test.each(["sdk", "thrown"])(`skip replay after catalog refresh for ${reason} (%s)`, async (shape) => {
+      let sends = 0;
+      let refreshes = 0;
+      const result = { error: rejection };
+      const operation = sendWithModelUnavailableRetry({
+        request,
+        send: async () => { sends++; if (shape === "thrown") throw rejection; return result; },
+        refreshModels: async () => { refreshes++; return refreshed; },
+      });
+      if (shape === "thrown") await expect(operation).rejects.toBe(rejection);
+      else expect(await operation).toBe(result);
+      expect([sends, refreshes]).toEqual([1, 1]);
+    });
+  }
+
+  test("a restored selection gets one retry with the original admission ID", async () => {
+    const sent: typeof request[] = [];
+    const result = await sendWithModelUnavailableRetry({
+      request,
+      send: async (value) => { sent.push(value); return { error: sent.length === 1 ? rejection : undefined }; },
+      refreshModels: async () => listing(model),
+    });
+    expect(result.error).toBeUndefined();
+    expect(sent).toEqual([request, request]);
+  });
+
+  test("the local catalog cannot rule out an automatic or managed selection", async () => {
+    for (const selected of [{ providerID: AUTO_PROVIDER_ID, modelID: AUTO_MODEL_ID }, { providerID: "ipr_gateway", modelID: "gwm_opus" }]) {
+      let sends = 0;
+      await sendWithModelUnavailableRetry({
+        request: { ...request, model: selected },
+        send: async () => ({ error: ++sends === 1 ? rejection : undefined }),
+        refreshModels: async () => none,
+      });
+      expect(sends).toBe(2);
+    }
+  });
+
+  test("an HTTP 404 from the provider does not authorize another send", async () => {
+    let sends = 0;
+    const error = { name: "APIError", data: { statusCode: 404, message: "Unknown route" } };
+    const result = await sendWithModelUnavailableRetry({
+      request,
+      send: async () => { sends++; return { error }; },
+      refreshModels: async () => listing(model),
+    });
+    expect(result.error).toBe(error);
+    expect(sends).toBe(1);
+  });
 });
