@@ -44,12 +44,19 @@ type Bytes = (path: string) => Promise<{ data: ArrayBuffer; contentType: string 
 const noBytes: Bytes = async () => { throw new DenApiError(409, "file_bytes_unsupported", "This file type can’t be opened from this computer yet.") }
 
 async function mount(path: string, read: (path: string) => Promise<{ path: string; content: string }>, bound = true, surface = true,
-  sandbox: { bytes: Bytes; computerId?: string; refreshed?: { computerId: string; revision: string } } | null = null) {
+  sandbox: { bytes: Bytes; workspace?: boolean; computerId?: string; refreshed?: { computerId: string; revision: string } } | null = null) {
   const host = document.body.appendChild(document.createElement("div"))
   const root = createRoot(host)
   const calls: { path: string; revision: string }[] = []
   const byteCalls: { path: string; revision: string }[] = []
   const client = {
+    ...(sandbox?.workspace ? {
+      async cloudWorkspaceFile(_org: string, _session: string, input: import("@openwork/types/den/remote-sessions").ChatWorkspaceFileRequest) {
+        if (input.action !== "read") throw new Error("unexpected action")
+        calls.push({ path: input.path, revision: input.revision })
+        return { action: "read" as const, dataBase64: btoa((await read(input.path)).content), path: input.path, updatedAt: 10 }
+      },
+    } : {}),
     async readCloudChatFile(org: string, sessionId: string, input: { path: string; revision: string }) {
       expect([org, sessionId]).toEqual(["org", "ses_planning"])
       calls.push(input)
@@ -69,6 +76,7 @@ async function mount(path: string, read: (path: string) => Promise<{ path: strin
   const service = cloudFileService(sourceFor(bound ? "rev_one" : null))
   const target = openTargetFromLocalPath(path)
   if (!target) throw new Error("no target")
+  if (service.editable) target.computerRevision = "rev_one"
   let closed = 0
   const queries = new QueryClient()
   const show = (revision: string | null) => act(async () => {
@@ -382,4 +390,18 @@ test("catalog file names and tab identities are literal and selection-specific",
   expect(tabs.map(tab => tab?.value)).toEqual(paths)
   expect(new Set(tabs.map(tab => tab?.id)).size).toBe(paths.length)
   expect(openTargetFromWorkspaceFile("a.md", { computerRevision: "next" })?.id).not.toBe(tabs[0]?.id)
+})
+
+test("Web files offer the working folder and editing, and do not reopen on another selection", async () => {
+  const view = await mount("notes.md", shared, true, true, { bytes: noBytes, workspace: true, computerId: "sandbox_" + "a".repeat(64) })
+  try {
+    await view.eventually(() => expect(view.host.querySelector(".markdown-content")?.textContent).toContain("Plan"))
+    expect(view.buttons()).toContain("Edit")
+    expect(view.buttons()).toContain("Show workspace files")
+    await view.choose("rev_two")
+    expect(view.host.querySelector('[role="alert"]')?.textContent).toContain("computer changed")
+    expect(view.calls).toEqual([{ path: "notes.md", revision: "rev_one" }])
+  } finally {
+    await view.unmount()
+  }
 })

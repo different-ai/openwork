@@ -80,7 +80,7 @@ export function cloudFileService({ target, binding, refreshBinding }: CloudFileS
   }
   async function save(path: string, data: ArrayBuffer, baseUpdatedAt?: number | null, scope?: string) {
     if (scope === "conversation") throw new Error(viewOnly)
-    if (!editable || !workspace || !target || !revision) throw new Error(viewOnly)
+    if (!editable) throw new Error(viewOnly)
     if (baseUpdatedAt == null) throw new Error("Reopen this file before saving changes.")
     if (data.byteLength > 5_000_000) throw new Error("This file is too large to save.")
     const result = await workspace(target.org, target.sessionId, { action: "save", revision, path, baseUpdatedAt,
@@ -90,7 +90,7 @@ export function cloudFileService({ target, binding, refreshBinding }: CloudFileS
   }
   return {
     revision,
-    ...(editable && target && workspace && revision ? {
+    ...(editable ? {
       editable: true,
       listWorkspaceFiles: async () => {
         const result = await workspace(target.org, target.sessionId, { action: "list", revision }).catch(explain)
