@@ -243,8 +243,9 @@ export const useComposerStateStore = create<ComposerStateStore>((set) => ({
   requestQueuedDraftSend: (sessionId, id, steer) => set((state) => {
     const current = state.queuedDrafts[sessionId];
     const item = current?.find((item) => item.id === id);
-    if (!current || !item || item.steer) return state;
-    const requested = { ...item, steer: { ...steer, order: ++queuedSteerOrder } };
+    if (!current || !item) return state;
+    if (item.steer && (item.steer.owner !== steer.owner || item.steer.generation !== steer.generation)) return state;
+    const requested = item.steer ? item : { ...item, steer: { ...steer, order: ++queuedSteerOrder } };
     return { queuedDrafts: { ...state.queuedDrafts, [sessionId]: current.map((item) => item.id === id ? requested : item) } };
   }),
   removeQueuedDraft: (sessionId, id) => set((state) => {
