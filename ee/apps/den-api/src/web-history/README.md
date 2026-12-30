@@ -1,0 +1,13 @@
+# Moving Web chat history into Cloud chats
+
+The Den transfer job calls `transferWebHistory` for one verified organization and member at a time. Give it isolated SQLite snapshots from that member's computer, including the matching WAL when present. The caller establishes ownership before it takes the snapshots. Keep the source available until the member has confirmed the move.
+
+1. Use `mode: "inspect"` on all snapshots together. This opens read-only transactions, checks the parent graph and file bytes, and returns counts and a digest. It makes no service request.
+2. Use `mode: "copy"` with that digest as `expectedDigest`. Den sends each session to the private chat service, parents first. The service imports settled messages without running a prompt. It registers a private conversation and reads back the native transcript and saved files. Each successful receipt counts the sessions created and the sessions verified.
+3. Use `mode: "verify"` with the same digest to check the stored history without resending content. Check that the verified count matches the inspection count before changing routes.
+
+The digest covers the owner, titles, dates, parent links, usage, ordered messages and original attachment contents. An interrupted copy can resume from the same snapshot. A changed, deleted or conflicting chat stops the transfer. No history is overwritten. The receipt excludes titles, IDs, message bodies and file names.
+
+A completed native v1 upgrade leaves obsolete tables behind. In that case the transfer reads the current v2 tables only. Partial upgrades, pending turns, unreadable files and conflicting source sessions stop inspection. The transfer never follows external file links. Each converted session must fit the 30 MiB request limit. Runtime settings, computer bindings, permissions and provider credentials stay on the source computer.
+
+The test in `test/web-history.test.ts` includes a local workerd round trip. Set `WORKERD_BIN` and `NODE_PATH` using the Cloud chat host setup, then run `node --conditions=development --import tsx --test test/web-history.test.ts` from the Den API directory.

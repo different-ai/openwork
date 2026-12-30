@@ -1,3 +1,5 @@
+import { WEB_HISTORY_REQUEST_BYTES, webHistoryRequestSchema } from "@openwork/types/den/web-history"
+import { transferHistory } from "./history.mjs"
 import { cloudChatInterruptRequestSchema } from "@openwork/types/den/remote-sessions"
 import { createQueueAlarm } from "./queue-alarm.mjs"
 import { createQueueEvents, drainQueuedTurns, inboxEvent, inboxItem, reconcileQueuedTurns } from "./turn-queue.mjs"
@@ -99,6 +101,9 @@ function routeFor(path, method) {
 }
 
 function requestRoute(request, path, method) {
+  if (path === "/internal/history" && method === "POST") {
+    return request.headers.has("x-openwork-chat-surface") ? null : { kind: "history" }
+  }
   const route = routeFor(path, method)
   if (request.headers.get("x-openwork-chat-surface") !== memberSurface) return route
   if (route) return memberKinds.has(route.kind) ? route : null
@@ -805,6 +810,12 @@ export class ChatCell {
       if (!cell) return unauthorized()
       const { host, bindings, catalog, conversations, runs } = cell
       const { kind, sessionId, view } = route
+      if (kind === "history") {
+        const body = await jsonBody(request, ["mode", "sessionId", "digest", "chat"], WEB_HISTORY_REQUEST_BYTES)
+        const parsed = webHistoryRequestSchema.safeParse(body)
+        if (!parsed.success) throw invalidBody()
+        return await this.#chat.serialize(parsed.data.sessionId, () => transferHistory(cell, this.ctx.storage, parsed.data))
+      }
       const member = request.headers.get("x-openwork-chat-surface") === memberSurface
       const access = await delegatedRoute(cell, nativeData, url, method, member, memberKinds.has(kind))
       if (!access) return notFound()
