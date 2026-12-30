@@ -85,7 +85,8 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister();
 });
 
-async function openSidebar({ statuses = {}, inventory = folders, history, targets = null, showContextMenu }: {
+async function openSidebar({ statuses = {}, inventory = folders, history, preview, workspaceView = false, targets = null, showContextMenu }: {
+  preview?: Parameters<typeof AppSidebar>[0]["chatHistoryPreview"]; workspaceView?: boolean;
   statuses?: Record<string, string>; inventory?: WorkspaceSessionGroup[]; history?: ChatHistoryStatus;
   targets?: { workspaceId: string; sessionId: string }[] | null; showContextMenu?: Platform["showContextMenu"];
 } = {}) {
@@ -96,13 +97,13 @@ async function openSidebar({ statuses = {}, inventory = folders, history, target
     const [recent, setRecent] = useState<RecentChatOptions>({ scheduled: "shown", sortBy: "activity" });
     const noop = () => {};
     return <AppSidebar
-      projects={{ active: true, available: true, homeId: "home", busy: false, offer: false, switchLayout: async () => {},
+      projects={{ active: !workspaceView, available: true, homeId: "home", busy: false, offer: false, switchLayout: async () => {},
         chatGroups: { scope, homeId: "home", targets, select: noop },
         recent: { ...recent, update: patch => setRecent({ ...recent, ...patch }) } }}
       sessionNumberShortcuts={{ modifierHeld: false, os: "macos", targets: [] }}
       parentSideChatIndex={buildParentSideChatIndex(inventory, { groups })}
       openSideChatPanes={new Map()} onOpenSideChat={calls.pane} onOpenSideChatAsMain={noop}
-      chatHistoryStatus={history} onRetryChatHistory={calls.retry}
+      chatHistoryPreview={preview} chatHistoryStatus={history} onRetryChatHistory={calls.retry}
       workspaceSessionGroups={inventory} selectedWorkspaceId="home" selectedSessionId={null} developerMode={false}
       sessionStatusById={statuses} connectingWorkspaceId={null} workspaceConnectionStateById={{}} newTaskDisabled={false}
       onSelectWorkspace={noop} onOpenSession={calls.open} draftScope={scope} onCreateTaskInWorkspace={calls.draft} onCreateSplitTaskInWorkspace={noop}
@@ -402,6 +403,35 @@ test("Recent chats and Archived chats say when chats are loading or failed inste
   await click(button("Retry", archive()));
   expect(calls.retry).toHaveBeenCalledTimes(1);
 });
+
+test("Workspaces shows chat placeholders when there is no saved preview", async () => {
+  await openSidebar({ inventory: [{ ...folder("home", [], true), status: "loading" }], history: "loading", workspaceView: true });
+  expect(container.querySelector("[data-chat-history-loading]")?.getAttribute("aria-label")).toBe("Loading chats");
+  expect(container.textContent).not.toContain("Your first chat will appear here");
+});
+
+for (const workspaceView of [false, true]) {
+  test(`saved titles stay read-only during startup and retry in ${workspaceView ? "Workspaces" : "Recent chats"}`, async () => {
+    const preview = [{ workspaceId: "home", path: "/home", id: "saved", title: "Budget notes", activity: 1, savedAt: Date.now() }];
+    for (const history of ["loading", "failed"] as const) {
+      const inventory = [{ ...folder("home", [], true), status: history === "loading" ? "loading" as const : "error" as const },
+        folder("North", [chat("Live chat", 3)])];
+      await openSidebar({ inventory, history, preview, workspaceView });
+      const saved = container.querySelector<HTMLElement>("[data-chat-history-preview]");
+      expect(saved?.textContent).toContain("Budget notes");
+      expect(saved?.querySelector("button,a,[role=button]")).toBeNull();
+      expect(container.textContent).not.toContain("Your first chat will appear here");
+      expect(container.querySelector("[data-chat-history-loading]")).toBeNull();
+      if (!workspaceView) expect(chats(recents())).toEqual(["Live chat"]);
+      if (history === "failed") await click(button("Retry"));
+      await act(async () => root?.unmount());
+      root = undefined;
+      container.remove();
+    }
+    expect(calls.retry).toHaveBeenCalledTimes(1);
+    expect(calls.open).not.toHaveBeenCalled();
+  });
+}
 
 test("Recent chats does not promise a first chat when every chat is in a section", async () => {
   await openSidebar({ inventory: [folder("home", [], true), folder("North", [chat("North quote", 2)])], history: "ready" });
