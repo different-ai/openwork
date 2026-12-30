@@ -29,9 +29,15 @@ function fixture(decisions: boolean[], placement = "local") {
       if (command === "computerSetup") return { setupId: "guide-1" };
     },
   });
-  const access = systemAccess("Demo", { accessibility: "Check app navigation" }, () => true, controller.signal,
-    async p => { if (p.source === "system") prompts.push(p.title); return decisions.shift() ?? false; });
-  return { commands, prompts, access, controller, gesture };
+  const stages: string[] = [];
+  const access = systemAccess("Demo", { accessibility: "Check app navigation" }, () => true, controller.signal, (guide, signal) => {
+    prompts.push(`${guide.permission} for ${guide.name} via ${guide.helper}`);
+    const closed = new AbortController();
+    signal.addEventListener("abort", () => closed.abort(), { once: true });
+    return { started: Promise.resolve(decisions.shift() ?? false), closed: closed.signal, close: () => closed.abort(),
+      show: stage => { stages.push(stage); if (stage === "waiting" && decisions.shift() === false) closed.abort(); } };
+  }, async () => {});
+  return { stages, commands, prompts, access, controller, gesture };
 }
 
 test("only declared permissions, current users, user gestures and this Mac are eligible", async () => {
@@ -47,11 +53,14 @@ test("only declared permissions, current users, user gestures and this Mac are e
   expect(await f.access.request("accessibility")).toMatchObject({ reason: "revoked" });
 });
 
-test("single permission guide verifies fresh status rather than treating open or retry as success", async () => {
-  const f = fixture([true, true, true]);
+test("the guide notices the grant by itself and never treats opening Settings as success", async () => {
+  const f = fixture([true]);
   expect(await f.access.request("accessibility")).toEqual({ ok: true });
-  expect(f.prompts).toEqual(["Demo requests Accessibility setup", "Check Accessibility for Demo", "Check Accessibility for Demo"]);
+  expect(f.prompts).toEqual(["accessibility for Demo via OpenWork Computer Use"]);
+  expect(f.stages).toEqual(["waiting", "on"]);
   expect(f.commands).toEqual([["computerStatus"], ["computerSetup", "accessibility", "single"], ["computerStatus"], ["computerStatus"], ["computerDismissSetup", "guide-1"]]);
+  expect(await f.access.request("accessibility")).toEqual({ ok: true });
+  expect(f.prompts).toHaveLength(1);
 });
 
 test("cancellation never opens the guide or dismisses a different setup", async () => {

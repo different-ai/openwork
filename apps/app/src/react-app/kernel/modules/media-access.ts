@@ -1,6 +1,7 @@
 import type { ExtensionManifest, MediaAccess, MediaFailure, MediaResult, MediaSourceKind } from "@openwork/types/extensions";
 import { CaptureError, openDevice, supports } from "./media-devices";
 import { beginPermissionPrompt, confirmMedia } from "./media-consent";
+import { sessionConsent } from "./media-memory";
 
 const failure = (reason: MediaFailure, message: string) => ({ ok: false as const, reason, message });
 const revoked = failure("revoked", "This request is no longer active.");
@@ -18,7 +19,7 @@ function explain(source: MediaSourceKind, error: unknown) {
 }
 
 export function mediaAccess(name: string, media: NonNullable<ExtensionManifest["media"]>, current: () => boolean,
-  lifetime: AbortSignal, devices = { supports, openDevice, confirmMedia }): MediaAccess {
+  lifetime: AbortSignal, devices = { supports, openDevice, confirmMedia }, memory = sessionConsent()): MediaAccess {
   const declared = (source: MediaSourceKind) => typeof source === "string" && Object.hasOwn(media, source);
   const live = () => current() && !lifetime.aborted;
   const active = new Set<MediaSourceKind>();
@@ -52,9 +53,11 @@ export function mediaAccess(name: string, media: NonNullable<ExtensionManifest["
         const openSettings = window.__OPENWORK_ELECTRON__?.shell?.openExternal;
         const settings = problem?.reason === "denied" && source === "microphone" && /Mac/.test(navigator.platform) && openSettings
           ? () => { void openSettings("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone").catch(() => {}); } : undefined;
-        const allowed = await devices.confirmMedia({ name, purpose, source, problem: problem?.message, settings }, signal);
+        const remembered = !problem && source !== "camera" && memory.has(source);
+        const allowed = remembered || await devices.confirmMedia({ name, purpose, source, problem: problem?.message, settings }, signal);
         if (!live() || signal.aborted) return revoked;
         if (!allowed) return problem ?? failure("cancelled", "Nothing was shared.");
+        memory.add(source);
         if (!navigator.userActivation.isActive || document.hidden) return failure("gesture", "Choose the source from OpenWork.");
         const attempt = new AbortController();
         const pending = AbortSignal.any([signal, attempt.signal]);

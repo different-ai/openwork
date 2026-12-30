@@ -13,6 +13,7 @@ import { createExtensionHolds } from "./extension-holds";
 import { servicePeers } from "./extension-services";
 import { workspaceHooks } from "./workspace-hooks";
 import { mediaAccess } from "./media-access";
+import { savedConsent } from "./media-memory";
 import { systemAccess } from "./system-access";
 
 const path = "/v1/org/extensions";
@@ -151,7 +152,7 @@ export function extensionSession(client: Client, organizationId: string, userId:
         };
         const host = Object.freeze({
           ...peers,
-          ...(release.media && { "openwork:media": mediaAccess(pin.name, release.media, current, signal) }),
+          ...(release.media && { "openwork:media": mediaAccess(pin.name, release.media, current, signal, undefined, savedConsent(organizationId, memberId, pin.id, pin.digest)) }),
           ...(release.systemPermissions && { "openwork:permissions": systemAccess(pin.name, release.systemPermissions, current, signal) }),
           ...(release.workspacePermissions && { "openwork:workspace": workspaceHooks({
             memberId, permissions: release.workspacePermissions, current, send,

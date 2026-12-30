@@ -42,6 +42,35 @@ type Registry = ReturnType<typeof artifactWindowStore>;
 type Host = { registry: Registry; workspaceId: string; server: string; enabled: boolean; resolved: boolean };
 const Windows = createContext<Host | null>(null);
 
+const WindowActionsSlot = createContext<HTMLElement | null>(null);
+export const useWindowActions = () => use(WindowActionsSlot);
+
+export function WindowActions({ children }: { children: ReactNode }) {
+  const slot = useWindowActions();
+  return slot ? createPortal(children, slot) : null;
+}
+
+function WindowFrame({ title, onReturn, children }: { title: string; onReturn: () => void; children: ReactNode }) {
+  const [actions, setActions] = useState<HTMLElement | null>(null);
+  return <section data-testid="artifact-window" aria-label={title} className="flex h-dvh w-dvw flex-col overflow-hidden bg-background text-foreground">
+    <header className="window-titlebar flex shrink-0 items-center gap-1 border-b border-border px-3 electron:titlebar-drag mac:mac-window-controls-inset">
+      <span className="min-w-0 flex-1 truncate text-sm font-medium">{title}</span>
+      <div ref={setActions} className="flex shrink-0 items-center gap-1 titlebar-no-drag" />
+      <PublicPart path="artifacts.window.return" value={{ Icon: PanelRight, label: "Return to OpenWork" }}>
+        {({ Icon, label }) => <Tooltip>
+          <TooltipTrigger render={<Button variant="ghost" size="icon-sm" className="shrink-0 titlebar-no-drag" aria-label={label} onClick={onReturn}>
+            <Icon className="size-4" />
+          </Button>} />
+          <TooltipContent>{label}</TooltipContent>
+        </Tooltip>}
+      </PublicPart>
+    </header>
+    <WindowActionsSlot.Provider value={actions}>
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto">{children}</div>
+    </WindowActionsSlot.Provider>
+  </section>;
+}
+
 function OpenWindows({ registry }: { registry: Registry }) {
   const entries = useSyncExternalStore(registry.subscribe, registry.read);
   const lifecycle = useCallback((node: HTMLElement | null) => node ? registry.dispose : undefined, [registry]);
@@ -60,17 +89,7 @@ function OpenWindows({ registry }: { registry: Registry }) {
       return createPortal(
         <PortalContainerContext.Provider value={slot}>
           <PublicPart path="artifacts.window.frame" value={{}}>
-            <section data-testid="artifact-window" aria-label={title} className="flex h-dvh w-dvw flex-col overflow-hidden bg-background text-foreground">
-              <header className="window-titlebar flex shrink-0 items-center justify-between gap-3 border-b border-border px-3 electron:titlebar-drag mac:mac-window-controls-inset">
-                <span className="truncate text-sm font-medium">{title}</span>
-                <PublicPart path="artifacts.window.return" value={{ Icon: PanelRight, label: "Return to OpenWork" }}>
-                  {({ Icon, label }) => <Button variant="ghost" size="sm" className="shrink-0 titlebar-no-drag" onClick={returnToOpenWork}>
-                    <Icon className="size-4" />{label}
-                  </Button>}
-                </PublicPart>
-              </header>
-              <div className="flex min-h-0 flex-1 flex-col overflow-auto">{entry.content(close)}</div>
-            </section>
+            <WindowFrame title={title} onReturn={returnToOpenWork}>{entry.content(close)}</WindowFrame>
           </PublicPart>
         </PortalContainerContext.Provider>, slot, entry.key);
     })}

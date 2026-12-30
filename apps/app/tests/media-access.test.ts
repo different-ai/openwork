@@ -87,3 +87,22 @@ test("user ending a screen share releases only its own lease; caller abort relea
   cancel.abort();
   expect(mic.track.stops).toBe(1);
 });
+
+test("consent is asked once per approved source, except the camera", async () => {
+  const { access, asked, devices } = fixture();
+  devices.openDevice = async kind => source(kind === "microphone" ? "audio" : "video").stream;
+  const first = await access.request("microphone");
+  if (first.ok) first.release();
+  expect(await access.request("microphone")).toMatchObject({ ok: true });
+  await access.request("screen");
+  expect(asked).toEqual(["Meeting Notes:microphone:Take notes", "Meeting Notes:screen:Read a diagram"]);
+});
+
+test("saved consent belongs to one member and one approved release", async () => {
+  const { savedConsent } = await import("../src/react-app/kernel/modules/media-memory");
+  savedConsent("org", "member", "notes", "digest-1").add("microphone");
+  expect(savedConsent("org", "member", "notes", "digest-1").has("microphone")).toBe(true);
+  expect(savedConsent("org", "member", "notes", "digest-1").has("appAudio")).toBe(false);
+  expect(savedConsent("org", "member", "notes", "digest-2").has("microphone")).toBe(false);
+  expect(savedConsent("org", "other", "notes", "digest-1").has("microphone")).toBe(false);
+});

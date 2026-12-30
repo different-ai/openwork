@@ -15,6 +15,12 @@
   },
   {
     "file": "apps/app/src/react-app/shell/artifact-window.tsx",
+    "owner": "WindowActions",
+    "reviewer": "Desktop platform",
+    "reason": "Moves the artifact's own public action parts into the window title bar. It renders no control of its own."
+  },
+  {
+    "file": "apps/app/src/react-app/shell/artifact-window.tsx",
     "owner": "ArtifactWindowHost",
     "reviewer": "Desktop platform",
     "reason": "Only the signed-in workspace can retain and withdraw windows when the account, server, workspace or feature grant changes."
@@ -30,6 +36,18 @@
     "owner": "MediaConsent",
     "reviewer": "Extensions platform",
     "reason": "The host must identify the requesting extension and media scope, and own approval, denial and system settings recovery. A requesting extension cannot replace these controls."
+  },
+  {
+    "file": "apps/app/src/react-app/kernel/modules/media-consent.tsx",
+    "owner": "ConsentFrame",
+    "reviewer": "Extensions platform",
+    "reason": "Shared frame for host permission prompts. A requesting extension cannot restyle or replace the surface that asks for its own access."
+  },
+  {
+    "file": "apps/app/src/react-app/kernel/modules/media-consent.tsx",
+    "owner": "PermissionGuide",
+    "reviewer": "Extensions platform",
+    "reason": "The host must name the signed helper and report the verified macOS state. A requesting extension cannot claim or hide that state."
   },
   {
     "file": "packages/module-host/runtime/guest-page.mjs",

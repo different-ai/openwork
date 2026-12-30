@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { mcpAppToolRepairPrompt } from "@/components/chat/mcp-app-tool-change";
 import { BuiltAppShareDialog } from "../apps/built-app-share-button";
-import { ArtifactWindow } from "@/react-app/shell/artifact-window";
+import { ArtifactWindow, useWindowActions } from "@/react-app/shell/artifact-window";
 import { useSavedApps } from "../apps/use-apps";
 import { useCloudArtifactHost } from "@/react-app/kernel/cloud-artifact-host";
 import { artifactDeclarations } from "@/react-app/kernel/modules/manifest-ui";
@@ -268,6 +268,7 @@ function DetachedGalleryArtifact({ id, kind, onCreateApp, fallbackEndpoints, clo
   const built = useBuiltDashboardApps();
   const saved = useSavedApps();
   const cloudHost = useCloudArtifactHost(built);
+  const windowActions = useWindowActions();
   const placement = useArtifactPlacement(saved);
   const query = kind === "built" ? built.query : saved.query;
   const row = selectedArtifact(artifactRows(built.apps, built.ids, saved.available ? saved.query.data?.items ?? [] : []), id);
@@ -275,7 +276,7 @@ function DetachedGalleryArtifact({ id, kind, onCreateApp, fallbackEndpoints, clo
   if (query.isError || !row || row.kind !== kind) return <span hidden ref={node => { if (node) close(); }} />;
   if (row.kind === "saved") return <SavedDashboardApp app={row.app} onCreateApp={onCreateApp} fallbackEndpoints={fallbackEndpoints}
     removing={placement.isPending} onRemove={() => placement.mutate({ appId: row.app.view.id, added: false })} />;
-  return <GalleryTile selected={row} cacheScopeKey={built.cacheScopeKey} onCreateApp={onCreateApp} fallbackEndpoints={cloudHost ? [cloudHost] : fallbackEndpoints} />;
+  return <GalleryTile selected={row} chromeTarget={windowActions} cacheScopeKey={built.cacheScopeKey} onCreateApp={onCreateApp} fallbackEndpoints={cloudHost ? [cloudHost] : fallbackEndpoints} />;
 }
 
 function GalleryTile({ selected, cacheScopeKey, fallbackEndpoints, onCreateApp, chromeTarget }: {
