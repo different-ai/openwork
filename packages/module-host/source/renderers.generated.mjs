@@ -183,6 +183,7 @@ export const renderers = {
   "sidebar.projects.noMatches": "({ label }) => <p role=\"status\" className=\"px-3 py-1 text-xs text-muted-foreground\">{label}</p>",
   "sidebar.projects.offer": "({ label }) => <p className=\"font-medium\">{label}</p>",
   "sidebar.projects.offer.description": "({ label }) => <p className=\"mt-1 leading-4 text-muted-foreground\">{label}</p>",
+  "sidebar.projects.recent": "({ label }) => <span>{label}</span>",
   "sidebar.switcher.name": "({ label }) => <span className=\"truncate\">{label}</span>",
   "sidebar.switcher.version": "({ label }) => <span className=\"text-xs text-muted-foreground\">{label}</span>",
   "sidebar.viewSwitch": "({ label, slots }) => (<div role=\"tablist\" aria-label={label} className=\"-ms-1.5 flex items-center gap-0.5\">\n          {slots.workspaces}\n          {slots.feed}\n        </div>)",

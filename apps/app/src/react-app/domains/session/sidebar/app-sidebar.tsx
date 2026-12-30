@@ -1214,13 +1214,15 @@ function ProjectsList({ groups, projects, feed, history, sections, filedKeys, ar
     : <RecentChatsDropZone index={sections} filed={filedKeys}>
         <SidebarGroup className="pb-0 pt-4">
           <div className="flex h-6 items-center justify-between pe-2 ps-3">
-            <ActionContextMenu actions={projects.chatGroups ? [{ type: "item", id: "new-section", label: t("chat_groups.new"),
-              icon: <Plus className="size-4" />, onSelect: () => setEditor(newChatGroup()) }] : []}
-              render={<h2 className={cn(SIDEBAR_SECTION_LABEL, "flex-1")} />}>
-              <PublicPart path="sidebar.projects.recent" value={{ label: t("projects.recent") }}>
-                {({ label }) => <span>{label}</span>}
-              </PublicPart>
-            </ActionContextMenu>
+            <PublicPart path="sidebar.projects.recent.create" value={{ label: t("chat_groups.new"), Icon: Plus, invoke: () => setEditor(newChatGroup()) }}>
+              {({ label, Icon, invoke }) => <ActionContextMenu actions={projects.chatGroups ? [{ type: "item", id: "new-section", label,
+                icon: <Icon className="size-4" />, onSelect: invoke }] : []}
+                render={<h2 className={cn(SIDEBAR_SECTION_LABEL, "flex-1")} />}>
+                <PublicPart path="sidebar.projects.recent" value={{ label: t("projects.recent") }}>
+                  {({ label }) => <span>{label}</span>}
+                </PublicPart>
+              </ActionContextMenu>}
+            </PublicPart>
             {projects.recent && projects.chatGroups && <RecentChatMenu options={projects.recent}
               openArchived={() => setShowArchived(true)} />}
           </div>
