@@ -28,35 +28,36 @@ import type { Parts as P24 } from "./parts/environment"
 import type { Parts as P25 } from "./parts/file-menu"
 import type { Parts as P26 } from "./parts/frame"
 import type { Parts as P27 } from "./parts/gateway-usage"
-import type { Parts as P28 } from "./parts/library-actions"
-import type { Parts as P29 } from "./parts/library-edit"
-import type { Parts as P30 } from "./parts/library"
-import type { Parts as P31 } from "./parts/local-providers"
-import type { Parts as P32 } from "./parts/message-history"
-import type { Parts as P33 } from "./parts/models"
-import type { Parts as P34 } from "./parts/palette"
-import type { Parts as P35 } from "./parts/panel"
-import type { Parts as P36 } from "./parts/preferences"
-import type { Parts as P37 } from "./parts/projects"
-import type { Parts as P38 } from "./parts/providers"
-import type { Parts as P39 } from "./parts/session-navigation"
-import type { Parts as P40 } from "./parts/session-sidebar"
-import type { Parts as P41 } from "./parts/session"
-import type { Parts as P42 } from "./parts/settings-accounts"
-import type { Parts as P43 } from "./parts/settings-diagnostics"
-import type { Parts as P44 } from "./parts/settings-nav"
-import type { Parts as P45 } from "./parts/settings-project"
-import type { Parts as P46 } from "./parts/settings-support"
-import type { Parts as P47 } from "./parts/shortcuts"
-import type { Parts as P48 } from "./parts/sidebar-actions"
-import type { Parts as P49 } from "./parts/sidebar-lists"
-import type { Parts as P50 } from "./parts/sidebar"
-import type { Parts as P51 } from "./parts/switcher"
-import type { Parts as P52 } from "./parts/task-starters"
-import type { Parts as P53 } from "./parts/tools"
-import type { Parts as P54 } from "./parts/usage"
+import type { Parts as P28 } from "./parts/intro"
+import type { Parts as P29 } from "./parts/library-actions"
+import type { Parts as P30 } from "./parts/library-edit"
+import type { Parts as P31 } from "./parts/library"
+import type { Parts as P32 } from "./parts/local-providers"
+import type { Parts as P33 } from "./parts/message-history"
+import type { Parts as P34 } from "./parts/models"
+import type { Parts as P35 } from "./parts/palette"
+import type { Parts as P36 } from "./parts/panel"
+import type { Parts as P37 } from "./parts/preferences"
+import type { Parts as P38 } from "./parts/projects"
+import type { Parts as P39 } from "./parts/providers"
+import type { Parts as P40 } from "./parts/session-navigation"
+import type { Parts as P41 } from "./parts/session-sidebar"
+import type { Parts as P42 } from "./parts/session"
+import type { Parts as P43 } from "./parts/settings-accounts"
+import type { Parts as P44 } from "./parts/settings-diagnostics"
+import type { Parts as P45 } from "./parts/settings-nav"
+import type { Parts as P46 } from "./parts/settings-project"
+import type { Parts as P47 } from "./parts/settings-support"
+import type { Parts as P48 } from "./parts/shortcuts"
+import type { Parts as P49 } from "./parts/sidebar-actions"
+import type { Parts as P50 } from "./parts/sidebar-lists"
+import type { Parts as P51 } from "./parts/sidebar"
+import type { Parts as P52 } from "./parts/switcher"
+import type { Parts as P53 } from "./parts/task-starters"
+import type { Parts as P54 } from "./parts/tools"
+import type { Parts as P55 } from "./parts/usage"
 
-export type Parts = P0 & P1 & P2 & P3 & P4 & P5 & P6 & P7 & P8 & P9 & P10 & P11 & P12 & P13 & P14 & P15 & P16 & P17 & P18 & P19 & P20 & P21 & P22 & P23 & P24 & P25 & P26 & P27 & P28 & P29 & P30 & P31 & P32 & P33 & P34 & P35 & P36 & P37 & P38 & P39 & P40 & P41 & P42 & P43 & P44 & P45 & P46 & P47 & P48 & P49 & P50 & P51 & P52 & P53 & P54
+export type Parts = P0 & P1 & P2 & P3 & P4 & P5 & P6 & P7 & P8 & P9 & P10 & P11 & P12 & P13 & P14 & P15 & P16 & P17 & P18 & P19 & P20 & P21 & P22 & P23 & P24 & P25 & P26 & P27 & P28 & P29 & P30 & P31 & P32 & P33 & P34 & P35 & P36 & P37 & P38 & P39 & P40 & P41 & P42 & P43 & P44 & P45 & P46 & P47 & P48 & P49 & P50 & P51 & P52 & P53 & P54 & P55
 export type UI = {
   activity?: {
     when?: PartCondition
@@ -1291,6 +1292,10 @@ export type UI = {
         chart?: PartChange<Parts["dashboard.usage.workbot.chart"], true>
       }
     }
+  }
+  intro?: PartChange<Parts["intro"], false> & {
+    caption?: PartChange<Parts["intro.caption"], false>
+    skip?: PartChange<Parts["intro.skip"], false>
   }
   library?: {
     when?: PartCondition
@@ -4051,6 +4056,9 @@ export const partDefinitions = {
   "sidebar.account.manual.panel": { fields: [], data: [], preserve: true },
   "sidebar.account.manual.code": { fields: [], data: [], preserve: true },
   "sidebar.account.manual.submit": { fields: [], data: [], preserve: true },
+  "intro": { fields: ["visible"], data: ["scene"], preserve: false },
+  "intro.caption": { fields: ["visible"], data: ["scene"], preserve: false },
+  "intro.skip": { fields: ["action","label","visible"], data: ["invoke","label"], preserve: false },
   "library.add.direct": { fields: ["icon","label"], data: ["Icon","disabled","kind","label","pending"], preserve: true },
   "library.add.picker.trigger": { fields: ["icon"], data: ["Icon","disabled","pending"], preserve: true },
   "library.inventory.entry.menu.trigger": { fields: ["icon"], data: ["Icon"], preserve: true },

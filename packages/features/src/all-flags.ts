@@ -26,6 +26,7 @@ export { default as enterpriseSeatSync } from "@openwork/features/flags/enterpri
 export { default as eventListeners } from "@openwork/features/flags/event-listeners"
 export { default as experienceModelPreferences } from "@openwork/features/flags/experience-model-preferences"
 export { default as featureRecapEmails } from "@openwork/features/flags/feature-recap-emails"
+export { default as firstLaunchIntro } from "@openwork/features/flags/first-launch-intro"
 export { default as gatewayCloudFederation } from "@openwork/features/flags/gateway-cloud-federation"
 export { default as gatewayModelProfiles } from "@openwork/features/flags/gateway-model-profiles"
 export { default as gmailThreadRead } from "@openwork/features/flags/gmail-thread-read"
