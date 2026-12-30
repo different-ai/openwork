@@ -29,7 +29,7 @@ export function shouldAllowMainWindowPermission(input) {
   return mediaType === "audio" || (mediaTypes.includes("audio") && !mediaTypes.includes("video"));
 }
 
-export function installMediaPermissionHandlers(session, getMainWindow, cameraRequested = () => false) {
+export function installMediaPermissionHandlers(session, getMainWindow, cameraRequested = (_contents) => false) {
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
     callback(shouldAllowMainWindowPermission({
       webContents,
