@@ -2,7 +2,6 @@ import { GATEWAY_QUOTA_ADAPTER, inferenceErrorTransportMetadata, PROVIDER_BUDGET
 import { CLOUD_CHAT_MAX_FILES, CLOUD_CHAT_MAX_PATH_LENGTH, cloudChatSessionIdSchema, cloudChatStoredFileInfoSchema, cloudChatStoredFileName, cloudRunSchema } from "@openwork/types/den/remote-sessions";
 import { z } from "zod";
 import { personalProviderFailure, type PersonalProviderTestInput, type PersonalProviderTestResult } from "@openwork/types/personal-provider-test";
-import { cloudChatCommands } from "./cloud-chat-commands";
 import { providerKeyErrorCode } from "./inference-access";
 import { readGatewayUsageScope } from "./gateway-usage-scope";
 import { DenApiError, resolveDenBaseUrls } from "./den";
@@ -2541,6 +2540,7 @@ export type V2ExternalEngineOperations = {
   archivedSessions?: "separate";
   create?: (input: V2ExternalCreateInput) => Promise<V2ExternalSession>;
   prompt?: (input: V2ExternalPromptInput) => Promise<void | { status: 202 }>;
+  commands?: V2CommandListItem[];
   librarySkillContext?: (names: readonly string[]) => string;
   remove?: (sessionID: string, signal?: AbortSignal) => Promise<void>;
 };
@@ -3656,9 +3656,7 @@ export function createClientV2(
   };
 
   const listCommands = async (options?: RequestOptions): Promise<FieldsResult<V2CommandListItem[]>> => {
-    if (cloudEngine && externalOperations?.prompt) {
-      return localResult(baseUrl, "/api/command", cloudChatCommands.map(({ name, description }) => ({ name, description, source: "command" as const })));
-    }
+    if (externalOperations?.commands) return localResult(baseUrl, "/api/command", [...externalOperations.commands]);
     let commands = await request("GET", "/api/command", undefined, options?.signal);
     for (const delay of [250, 750, 1_500]) {
       if (!commands.response.ok || responseItems(commands.payload).length > 0) break;

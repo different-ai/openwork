@@ -1,6 +1,6 @@
 import type { TextPartInput } from "@opencode-ai/sdk/v2/client";
 import fuzzysort from "fuzzysort";
-import { cloudChatCommands } from "@/app/lib/cloud-chat-commands";
+import { cloudChatCommands } from "@/react-app/kernel/cloud-chat-commands";
 import { isCloudEngineBaseUrl } from "@/app/lib/opencode-v2-adapter";
 import type { ComposerDraft } from "@/app/types";
 
