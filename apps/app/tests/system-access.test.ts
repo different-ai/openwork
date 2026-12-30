@@ -3,7 +3,12 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 
 GlobalRegistrator.register();
 const { systemAccess } = await import("../src/react-app/kernel/modules/system-access");
-afterAll(() => GlobalRegistrator.unregister());
+afterAll(() => {
+  Reflect.deleteProperty(window, "__OPENWORK_ELECTRON__");
+  Reflect.deleteProperty(navigator, "userActivation");
+  Reflect.deleteProperty(document, "hidden");
+  return GlobalRegistrator.unregister();
+});
 
 function fixture(decisions: boolean[], placement = "local") {
   const controller = new AbortController();

@@ -1,9 +1,13 @@
 import { afterAll, afterEach, expect, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
 
 GlobalRegistrator.register({ url: "https://app.example/" });
+const { createRoot } = await import("react-dom/client");
+const floating = { ...await import("@/react-app/infra/floating-window") };
+const apps = { ...await import("../src/react-app/domains/apps/use-apps") };
+const features = { ...await import("../src/react-app/domains/cloud/use-org-feature") };
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 let enabled = true;
 let identityVerified = true;
@@ -11,6 +15,7 @@ let opened: { onReady: (slot: HTMLElement) => void; onClosed: () => void } | nul
 let disposed = 0;
 
 mock.module("@/react-app/infra/floating-window", () => ({
+  ...floating,
   canFloat: () => true,
   openFloatingWindow: (options: NonNullable<typeof opened>) => {
     opened = options;
@@ -18,9 +23,11 @@ mock.module("@/react-app/infra/floating-window", () => ({
   },
 }));
 mock.module("../src/react-app/domains/apps/use-apps", () => ({
+  ...apps,
   useAppsIdentity: () => ({ identityVerified, principalId: "member", scope: ["den", "org"] }),
 }));
 mock.module("../src/react-app/domains/cloud/use-org-feature", () => ({
+  ...features,
   useOrgFeatureState: () => ({ enabled, resolved: true }),
 }));
 
@@ -58,7 +65,14 @@ afterEach(async () => {
   enabled = true;
   identityVerified = true;
 });
-afterAll(() => { mock.restore(); return GlobalRegistrator.unregister(); });
+afterAll(() => {
+  Reflect.deleteProperty(window, "__OPENWORK_ELECTRON__");
+  mock.module("@/react-app/infra/floating-window", () => floating);
+  mock.module("../src/react-app/domains/apps/use-apps", () => apps);
+  mock.module("../src/react-app/domains/cloud/use-org-feature", () => features);
+  mock.restore();
+  return GlobalRegistrator.unregister();
+});
 
 test("keeps the preview docked without eligibility or when the flag is off", async () => {
   const { container, render, trigger } = fixture("linux");
