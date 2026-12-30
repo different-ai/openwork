@@ -1,6 +1,6 @@
 # Chat and Projects
 
-`chatAndProjects` is off by default. Enable it for a test organization or deployment through the feature registry. It works on desktop and in OpenWork on the web. Web chats that run without a workspace server (`cloudChats`) keep their existing navigation.
+`chatAndProjects` is off by default. Enable it for a test organization or deployment through the feature registry. It works on desktop and in OpenWork on the web. On hosted Web with `cloudChats`, the existing Cloud chat home supports the same Projects switch. Creating a project never provisions a computer.
 
 Existing profiles keep Classic until they opt in. **Preview switch** shows the connected folders and their groups. Choose **Keep classic** to dismiss the offer or **Switch to Projects** to try it. You can change this later in **Settings → Appearance**. A new desktop install with a newly created, app-managed chat folder starts in Projects when eligible. A folder name alone never identifies that folder.
 
@@ -12,7 +12,9 @@ When you switch from Classic, every workspace appears once in **Projects** with 
 
 ## On the web
 
-Switching creates OpenWork Chat inside your web workspace's saved storage. It stays connected when the workspace restarts, and a chat running there keeps the workspace awake. Automations and remote tasks still run in your main workspace. If the web workspace is on a version that can't keep the chat location across restarts, switching asks you to try again after it updates.
+In Cloud, choose **Switch to Projects** or enable Projects in Appearance. Create a project and move an existing chat into it or start a new chat there. Project names, ordering, filing and instructions are private to your account in the organization. The current instructions apply to new turns, including turns in owned side chats. Removing a project keeps the conversations. Switching to Classic or turning off the sidebar feature leaves chats and assignments intact. Existing Web history is unfiled unless it has been assigned in Cloud. Project membership never selects a computer or grants folder access.
+
+In a workspace-backed Web session, switching creates OpenWork Chat inside your web workspace's saved storage. It stays connected when the workspace restarts, and a chat running there keeps the workspace awake. Automations and remote tasks still run in your main workspace. If the web workspace is on a version that can't keep the chat location across restarts, switching asks you to try again after it updates.
 
 ## Sections across projects
 

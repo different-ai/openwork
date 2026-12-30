@@ -20,6 +20,7 @@ const desktopConfig = await import("../src/react-app/domains/cloud/desktop-confi
 mock.module("../src/react-app/domains/cloud/desktop-config-provider", () => ({
   ...desktopConfig, useOrgRestrictions: () => ({}), useCheckDesktopRestriction: () => () => false, useDesktopRestriction: () => false,
 }));
+mock.module("../src/react-app/domains/session/sidebar/my-drive-destination", () => ({ MyDriveDestination: () => null }));
 const account = await import("../src/react-app/domains/session/sidebar/account-status-menu");
 mock.module("../src/react-app/domains/session/sidebar/account-status-menu", () => ({ ...account, AccountStatusMenu: () => null }));
 const activation = await import("../src/react-app/domains/cloud/activation/activation-card");

@@ -152,6 +152,27 @@ test("catalog with an unknown default uses its first model", options, async t =>
   assert.deepEqual(await modelIds(request), [model.id, secondModel.id])
 })
 
+test("member projects and instructions survive a restart without a model or Computer", options, async t => {
+  const { boot } = await fixture(t, () => [503, { error: "fixture_unavailable" }])
+  const seed = await boot("0")
+  ok(await seed("/api/session", session))
+  const path = "/api/chat-projects"
+  const id = "grp_example"
+  assert.equal((await seed(path)).status, 404)
+  ok(await seed(path, { action: "create", id, label: "Example" }, true))
+  assert.equal((await seed(path, { action: "assign", id, sessionId: "ses_missing" }, true)).status, 404)
+  ok(await seed(path, { action: "assign", id, sessionId: session.id }, true))
+  const instructions = { action: "save", id, content: "Use a short summary", baseUpdatedAt: null }
+  const saved = ok(await seed(path, instructions, true))
+  const request = await boot()
+  const result = ok(await request(path, undefined, true))
+  assert.deepEqual(result.state.assignments, { [session.id]: id })
+  assert.deepEqual(ok(await request(path + "?instructions=" + id, undefined, true)), saved)
+  assert.equal((await request(path, instructions, true)).status, 409)
+  ok(await request(path, { action: "remove", id, destination: null }, true))
+  assert.equal(ok(await request("/api/session/" + session.id, undefined, true)).data.id, session.id)
+})
+
 test("catalog recovers after the retry window without losing existing sessions", options, async t => {
   let reply = [503, { error: "fixture_unavailable" }]
   const { boot, requests } = await fixture(t, () => reply)

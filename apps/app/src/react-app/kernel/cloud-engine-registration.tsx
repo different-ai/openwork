@@ -1,3 +1,4 @@
+import { useSessionManagementStore } from "@/react-app/domains/session/sidebar/session-management-store";
 import { useSyncExternalStore } from "react";
 import { cloudEngineBaseUrl, cloudEngineFetchFor, cloudEngineScope, registerCloudEngine } from "./cloud-engine";
 import { createDenClient, isDenSessionSnapshotCurrent, readDenSettings } from "@/app/lib/den";
@@ -23,7 +24,10 @@ function subscribeCloudEngine(listener: () => void) {
 
 function setActiveEngine(next: ActiveEngine | null) {
   if (active === next) return;
-  active?.dispose();
+  if (active) {
+    active.dispose();
+    useSessionManagementStore.getState().replaceWorkspaceGroups(active.engine.scope, { groups: [], assignments: {} });
+  }
   active = next;
   for (const listener of listeners) listener();
 }
