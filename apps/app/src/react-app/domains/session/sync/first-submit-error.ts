@@ -45,6 +45,8 @@ export function firstSubmitErrorReason(error: unknown, fallback: FirstSubmitBloc
     case "provider-payment-required":
     case "provider-access-denied":
     case "sandbox-trial-ended": return "policy";
+    case "provider-request-rejected":
+    case "provider-request-too-large":
     case "model-unavailable":
     case "gateway-selection-required":
     case "free-model-limit": return "model";
