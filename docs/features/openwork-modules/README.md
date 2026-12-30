@@ -20,6 +20,32 @@ The rest of this guide covers the existing declarative path. It uses its own sch
 
 See [Extending the composer and launching independent apps](EXTENDING.md) for editable controls, speech bindings, scoped rewrites, layered previews and the [Workbench](../../../examples/modules/workbench/README.md). The independent [Artifact shelf](../../../examples/modules/artifact-shelf/README.md) adds a note store, a create-only agent operation and a guest reader.
 
+## Offer a floating view
+
+A trusted extension can ask the host to display a component outside the main window. The host chooses whether the surface is available, limits its size and owns the native window. Keep an inline fallback. A surface is a presentation choice, not a background task or a new permission.
+
+```tsx
+import { createPortal } from "react-dom"
+import { useFloatingSurface } from "@openwork/ui/modules"
+
+function Progress({ percent }: { percent: number }) {
+  const panel = useFloatingSurface()
+  const content = <div>
+    <progress max={100} value={percent} />
+    {panel.container && <button onClick={panel.close}>Dock</button>}
+  </div>
+  if (panel.container) return createPortal(content, panel.container)
+  return <>{content}{panel.supported && <button onClick={() =>
+    panel.open({ title: "Progress", width: 360, height: 140 })}>Float</button>}</>
+}
+```
+
+Call `open` from a user action. It returns false if unavailable or blocked. Closing the panel returns the component to its inline view; unmounting the owner closes the panel. Keep the owner mounted for as long as the surface should be available. Provide a drag region around noninteractive content and keep buttons outside it. Never display private information by default.
+
+On macOS Desktop, up to three local panels can float at once. The host bounds each to 200–640 points wide and 48–480 points tall. The panel has no preload, Node access, navigation or nested pop-ups. Only a local React portal is accepted. Other hosts can omit the capability.
+
+![A floating export progress view with a Dock button](activity-panel.png)
+
 ## Try Quiet from a local JSON file
 
 Quiet can hide successful text reads from grouped chat activity. The native tool group still shows errors, approvals, unfinished reads and images. This path is for a signed-out local development workspace. It needs neither Den nor a client bundle. It does not change organization installs or permissions.

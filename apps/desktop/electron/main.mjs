@@ -134,6 +134,7 @@ import {
 import { createQuitSequencer } from "./quit-sequence.mjs";
 import { createKeepAwake } from "./keep-awake.mjs";
 import {
+  SURFACE_POPOUT_NAME,
   attachComputerPopoutWindow,
   attachFloatingViewWindow,
   BROWSER_POPOUT_NAME,
@@ -3293,12 +3294,14 @@ async function createMainWindowInner() {
     recoverRendererCrash(details);
   });
 
-  mainWindow.webContents.setWindowOpenHandler(({ url, frameName }) => {
+  const surfaces = new Set();
+  mainWindow.webContents.setWindowOpenHandler(({ url, frameName, features }) => {
+    if (SURFACE_POPOUT_NAME.test(frameName) && (url !== "about:blank" || surfaces.size >= 3)) return { action: "deny" };
     // The computer use watch view, popped out of the chat (see computer-popout.ts).
     // The chat renders into it, so it never loads anything else.
     const computerPopout = computerPopoutWindowOptions({ url, frameName });
     if (computerPopout) return { action: "allow", overrideBrowserWindowOptions: computerPopout };
-    const floatingView = floatingViewWindowOptions({ url, frameName, dark: nativeTheme.shouldUseDarkColors });
+    const floatingView = floatingViewWindowOptions({ url, frameName, features, dark: nativeTheme.shouldUseDarkColors });
     if (floatingView) return { action: "allow", overrideBrowserWindowOptions: floatingView };
 
     if (url.startsWith("file://")) {
@@ -3324,7 +3327,11 @@ async function createMainWindowInner() {
 
   mainWindow.webContents.on("did-create-window", (child, { frameName }) => {
     if (!floatingViewWindowOptions({ url: "about:blank", frameName })) return;
-    const kind = frameName === BROWSER_POPOUT_NAME ? "browser" : "artifact";
+    const kind = frameName === BROWSER_POPOUT_NAME ? "browser" : SURFACE_POPOUT_NAME.test(frameName) ? "surface" : "artifact";
+    if (kind === "surface") {
+      surfaces.add(child);
+      child.once("closed", () => surfaces.delete(child));
+    }
     attachFloatingViewWindow(child, kind);
     applicationMenu.applyVisibility(child);
     if (kind === "browser") browserPanel.adoptPopOutWindow(child);

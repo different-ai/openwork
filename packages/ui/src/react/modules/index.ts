@@ -1,4 +1,5 @@
 export * from "./contract"
+export { useFloatingSurface, type SurfaceHost, type SurfaceOptions } from "./floating-surface"
 export * from "./decisions"
 export * from "./ui-data"
 export type { ClientExports, UIState, UI } from "./exports"
