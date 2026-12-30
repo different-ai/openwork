@@ -228,7 +228,7 @@ test.each([false, true])("split view and parent-owned side chats (parentSideChat
   const initial = sessionPageProps(main.sessionId);
   const surface = { draftScope: "fixture", workspaceRoot: workspace.path } as NonNullable<SessionPageProps["surface"]>;
 
-  function Chat({ linked }: { linked: boolean }) {
+  function Chat() {
     const [selected, setSelected] = useState(main.sessionId);
     const promoted = useSessionManagementStore(state => state.promotedSideChatIdsByWorkspace);
     const index = buildParentSideChatIndex(inventory, { promoted });
@@ -246,7 +246,7 @@ test.each([false, true])("split view and parent-owned side chats (parentSideChat
       onStartSideChatWithQuote={noop}
       onArchiveSession={archive} onDeleteSession={remove} onRenameSession={rename} onPromoteSideChat={promote} onReturnSideChatToParent={returnToParent}
       resolvePaneRuntime={pane => ({ status: "unavailable", workspaceId: pane.workspaceId, workspaceTitle: workspace.name, message: "Fixture pane" })}
-      sidebar={{ ...initial.sidebar, selectedSessionId: selected, workspaceSessionGroups: inventory, onCreateSplitTaskInWorkspace: linked ? createSide : undefined, onOpenSession: (_workspace, id) => setSelected(id) }} />
+      sidebar={{ ...initial.sidebar, selectedSessionId: selected, workspaceSessionGroups: inventory, onCreateSplitTaskInWorkspace: createSide, onOpenSession: (_workspace, id) => setSelected(id) }} />
       <CommandPalette open={commandPaletteOpen} onClose={() => setCommandPaletteOpen(false)}
         currentSession={currentSession} newSplitDisabledReason={newSplitDisabledReason} onCreateNewSplitSession={createSide}
         developerMode={false} sessions={[]} onOpenSession={noop} onCreateNewSession={noop} onOpenSettings={noop} onOpenExtensions={noop} />
@@ -273,14 +273,11 @@ test.each([false, true])("split view and parent-owned side chats (parentSideChat
     const selectionSideChat = await import("../src/react-app/domains/session/links/selection-side-chat");
     const selectionSpy = spyOn(selectionSideChat, "SelectionSideChat").mockImplementation(() => <div data-fixture-selection-side-chat />);
     try {
-      const renderChat = (linked: boolean) => act(async () => root.render(<QueryClientProvider client={cache}><BootStateProvider><ShellConfigProvider>
+      await act(async () => root.render(<QueryClientProvider client={cache}><BootStateProvider><ShellConfigProvider>
         <PlatformProvider value={platform}><DenAuthContext.Provider value={{ status: "checking", isSignedIn: false, user: null, verifiedIdentity: null, error: null, refresh: async () => {} }}>
-          <DesktopConfigProvider><MemoryRouter><Chat linked={linked} /></MemoryRouter></DesktopConfigProvider>
+          <DesktopConfigProvider><MemoryRouter><Chat /></MemoryRouter></DesktopConfigProvider>
         </DenAuthContext.Provider></PlatformProvider>
       </ShellConfigProvider></BootStateProvider></QueryClientProvider>));
-      await renderChat(false);
-      expect(Boolean(document.querySelector("[data-start-side-chat-button]"))).toBe(false);
-      await renderChat(true);
       const sideButtons = '[data-workbench-pane-header="secondary"] button';
       const sideMenu = '[aria-label="Side research: Session menu"]';
       expect(Boolean(document.querySelector(sideMenu))).toBe(parentSideChats);

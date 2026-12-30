@@ -59,6 +59,7 @@ export function createCloudEngineOperations(input: {
   }
 
   return {
+    sideChats: true,
     durableInbox: true,
     archivedSessions: "separate",
     async remove(sessionId, signal) {

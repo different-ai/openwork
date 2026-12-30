@@ -3649,7 +3649,7 @@ export function SessionRoute() {
     navigateToSessionRoot: navigateToSessionRootForControl,
     createTaskInWorkspace: (workspaceId) => {
       const { focusedPane, secondary } = useWorkbenchStore.getState();
-      return handleCreateTaskInWorkspaceWithOpenMode(workspaceId, !cloudEngine && focusedPane === "secondary" && secondary ? "split" : "primary");
+      return handleCreateTaskInWorkspaceWithOpenMode(workspaceId, focusedPane === "secondary" && secondary ? "split" : "primary");
     },
     openModelPicker: openModelPickerForControl,
     refreshRouteState,
@@ -4650,7 +4650,7 @@ export function SessionRoute() {
       primarySlotIsConversation={!activityRouteActive && Boolean(standingChatSlot || pendingConversation || remoteTaskRouteActive)}
       primaryHeader={remoteTaskRouteActive && remoteThreadKey ? <RemoteSessionHeader key={remoteThreadKey} threadKey={remoteThreadKey} navigation={remoteHelperNavigation} /> : undefined}
       onOpenRemoteTask={openRemoteTask}
-      onStartSideChatWithQuote={cloudEngine ? undefined : handleStartSideChatWithQuote}
+      onStartSideChatWithQuote={handleStartSideChatWithQuote}
       retainedArtifactSlot={retainedArtifactsScope ? {
         scope: retainedArtifactsScope,
         active: dashboardRouteActive && !appsRouteActive,
@@ -4808,7 +4808,7 @@ export function SessionRoute() {
           openNewSessionDraft({ workspaceId, groupId }, navigate);
           focusPromptSoon();
         },
-        onCreateSplitTaskInWorkspace: cloudEngine ? undefined : handleCreateSplitTaskInWorkspace,
+        onCreateSplitTaskInWorkspace: handleCreateSplitTaskInWorkspace,
         onCreateTaskWithPrompt: async (
           workspaceId,
           prompt,
@@ -4991,7 +4991,7 @@ export function SessionRoute() {
       projects={projects.active}
       onCreateNewSession={createNewChat}
       newSplitDisabledReason={parentSideChatsEnabled ? sideChatCreateDisabledReason : undefined}
-      onCreateNewSplitSession={cloudEngine ? undefined : () => {
+      onCreateNewSplitSession={() => {
         if (selectedWorkspaceId) {
           void handleCreateSplitTaskInWorkspace(selectedWorkspaceId);
         }

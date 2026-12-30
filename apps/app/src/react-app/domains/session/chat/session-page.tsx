@@ -198,7 +198,7 @@ export type SessionPageSidebarProps = {
   onOpenSession: (workspaceId: string, sessionId: string) => void;
   onPrefetchSession?: (workspaceId: string, sessionId: string) => void | (() => void);
   onCreateTaskInWorkspace: (workspaceId: string, groupId?: string) => void;
-  onCreateSplitTaskInWorkspace?: (workspaceId: string) => void;
+  onCreateSplitTaskInWorkspace: (workspaceId: string) => void;
   onCreateTaskWithPrompt?: (
     workspaceId: string,
     prompt: string,
@@ -1602,7 +1602,7 @@ export function SessionPage(pageProps: SessionPageProps) {
     }
   };
 
-  const showStartSideChat = parentSideChatsEnabled && Boolean(props.sidebar.onCreateSplitTaskInWorkspace && workbenchPrimary && props.selectedSessionId && !props.primarySlot
+  const showStartSideChat = parentSideChatsEnabled && Boolean(workbenchPrimary && props.selectedSessionId && !props.primarySlot
     && !hasMainContentTakeover && !archivedInWorkspace(props.selectedWorkspaceId, props.selectedSessionId));
   const openSideChatPanes = useMemo(() => parentSideChatsEnabled ? new Map(
     (canRenderSplitSurface && !props.primarySlot && !hasMainContentTakeover ? visibleSidePanes : [])
@@ -1625,7 +1625,7 @@ export function SessionPage(pageProps: SessionPageProps) {
     ?? (props.sidebar.newTaskDisabled ? t("session_management.side_chat_parent_unavailable") : undefined);
   const startSideChat = () => {
     if (workbenchPrimary) {
-      props.sidebar.onCreateSplitTaskInWorkspace?.(workbenchPrimary.workspaceId);
+      props.sidebar.onCreateSplitTaskInWorkspace(workbenchPrimary.workspaceId);
     }
   };
   const startSideChatButton = showStartSideChat && workbenchPrimary ? (

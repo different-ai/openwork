@@ -389,8 +389,8 @@ function useSessionMenuActions({
       store.getState().togglePin(sessionId);
     },
     startSideChatDisabledReason: ctx.sideChatCreateDisabledReason,
-    onStartSideChat: ctx.onCreateSplitTaskInWorkspace && ctx.parentSideChats && isPrimary && !isArchived
-      ? () => ctx.onCreateSplitTaskInWorkspace?.(workspaceId) : undefined,
+    onStartSideChat: ctx.parentSideChats && isPrimary && !isArchived
+      ? () => ctx.onCreateSplitTaskInWorkspace(workspaceId) : undefined,
     onAssignGroup: (groupId) => {
       if (groupId) ctx.onPromoteSideChat?.(workspaceId, sessionId, { showUndo: false });
       store.getState().assignGroup(workspaceId, sessionId, groupId);
@@ -679,7 +679,7 @@ export type AppSidebarProps = {
   onOpenSession: (workspaceId: string, sessionId: string) => void;
   onPrefetchSession?: (workspaceId: string, sessionId: string) => void | (() => void);
   onCreateTaskInWorkspace: (workspaceId: string, groupId?: string) => void;
-  onCreateSplitTaskInWorkspace?: (workspaceId: string) => void;
+  onCreateSplitTaskInWorkspace: (workspaceId: string) => void;
   onOpenRenameSession?: (sessionId: string, workspaceId: string) => void;
   onOpenDeleteSession?: (sessionId: string, workspaceId: string) => void;
   onArchiveSession?: (sessionId: string, archived: boolean, workspaceId: string) => void;

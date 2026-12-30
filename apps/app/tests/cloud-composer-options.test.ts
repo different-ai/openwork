@@ -5,7 +5,7 @@ import { cloudCatalogStatus, cloudEngineCatalogStatus } from "../src/react-app/k
 import { cloudComposerConnectorAvailable, resolveCloudComposerPrompt } from "../src/react-app/domains/session/chat/cloud-composer-options";
 import { cloudModelChoice, cloudModelOptions, latestCloudRunModel } from "../src/react-app/domains/session/chat/cloud-model-choice";
 import type { ComposerSessionState } from "../src/react-app/domains/session/surface/composer-state-store";
-import { connectPluginsForComposer, type ConnectPluginCard, type ConnectSkillCard } from "../src/react-app/domains/session/surface/connect-capability-inventory";
+import type { ConnectSkillCard } from "../src/react-app/domains/session/surface/connect-capability-inventory";
 import { connectSkillDraft } from "../src/react-app/kernel/capability-draft";
 
 const skill: ConnectSkillCard = {
@@ -22,21 +22,6 @@ const draft = (text: string): ComposerSessionState => ({
   draft: text, attachments: [], mentions: {}, pasteParts: [], revertMessageId: null,
 });
 const noLookup = async () => { throw new Error("No inventory request expected"); };
-
-test("Cloud plugin menus keep Connect skills without offering native commands or workspace skills", () => {
-  const file = { configObjectId: "file", path: "file", title: "Review", updatedAt: null, versionId: null };
-  const plugin: ConnectPluginCard = {
-    pluginId: "plugin", marketplaceId: "market", marketplaceName: "Library", name: "Review", description: null,
-    files: [
-      { ...file, objectType: "command" },
-      { ...file, objectType: "skill" },
-      { ...file, objectType: "skill", skillOrigin: "openwork-connect", connectCapabilityName: "review" },
-    ],
-  };
-  const plugins = [plugin, { ...plugin, pluginId: "native", files: plugin.files.slice(0, 2) }];
-  expect(connectPluginsForComposer(plugins, true).map(item => item.files)).toEqual([plugin.files.slice(2)]);
-  expect(connectPluginsForComposer(plugins).map(item => item.files)).toEqual(plugins.map(item => item.files));
-});
 
 describe("Cloud composer catalog status", () => {
   const emptyMessage = "No models are available to you for Cloud chats. Ask an admin for model access.";

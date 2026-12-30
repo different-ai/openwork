@@ -399,15 +399,14 @@ function NewTaskComposerBody(props: NewTaskComposerProps) {
 
   const listImportedPlugins = async (): Promise<CloudImportedPlugin[]> => {
     const pushId = ++pluginConnectPushRef.current;
-    const cloudEngine = isCloudEngineScope(workspaceId);
     const scope = readCloudInventoryScope();
     const cachedConnect = (scope ? readCachedConnectCapabilities(scope) : null) ?? EMPTY_CONNECT_CAPABILITY_INVENTORY;
     const connectPromise = loadSessionConnectCapabilities();
     void connectPromise.then((connect) => {
       if (pluginConnectPushRef.current !== pushId) return;
-      setImportedPlugins(connectPluginsForComposer(connect.plugins, cloudEngine));
+      setImportedPlugins(connectPluginsForComposer(connect.plugins));
     });
-    const plugins = connectPluginsForComposer(cachedConnect.plugins, cloudEngine);
+    const plugins = connectPluginsForComposer(cachedConnect.plugins);
     setImportedPlugins(plugins);
     return plugins;
   };
