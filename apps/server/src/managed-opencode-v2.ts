@@ -198,6 +198,13 @@ export function modelCompatibility(config: Record<string, unknown>, modelId: str
   return sharedModelCompatibility(config, modelId, providerPackage);
 }
 
+function modelVariants(config: Record<string, unknown>, modelId: string, providerPackage: string) {
+  if (isRecord(config.variants) || config.reasoning === false) return nativeModelVariants(config.variants, providerPackage);
+  const upstream = typeof config.id === "string" ? config.id : modelId;
+  if (providerPackage !== "@opencode/ai/providers/openai-compatible" || !/(?:^|\/)qwen4(?:$|[-:@])/i.test(upstream)) return undefined;
+  return ["low", "high"].map(id => ({ id, settings: { reasoningEffort: id } }));
+}
+
 function isEngineV2PermissionRule(value: unknown): value is EngineV2PermissionRule {
   return isRecord(value) && typeof value.action === "string" && typeof value.resource === "string"
     && (value.effect === "allow" || value.effect === "ask" || value.effect === "deny");
@@ -247,6 +254,7 @@ export function renderOpencodeV2Config(input: {
       const config = model.config ?? {};
       const modalities = isRecord(config.modalities) ? config.modalities : {};
       const compatibility = modelCompatibility(config, model.id, providerPackage);
+      const variants = modelVariants(config, model.id, providerPackage);
       models[model.id] = {
         name: model.name,
         ...(typeof config.id === "string" ? { modelID: config.id } : {}),
@@ -260,9 +268,7 @@ export function renderOpencodeV2Config(input: {
         limit: config.limit ?? { context: 128_000, output: 8_192 },
         ...(typeof config.family === "string" ? { family: config.family } : {}),
         ...(isRecord(config.options) ? { settings: config.options } : {}),
-        ...(isRecord(config.variants) || config.reasoning === false ? {
-          variants: nativeModelVariants(config.variants, providerPackage),
-        } : {}),
+        ...(variants ? { variants } : {}),
         ...(isRecord(config.headers) ? { headers: config.headers } : {}),
         ...(compatibility ? { compatibility } : {}),
         ...(isDeprecatedModel(model) ? { disabled: true } : {}),

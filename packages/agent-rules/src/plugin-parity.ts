@@ -115,6 +115,7 @@ export const PLUGIN_PARITY: Record<string, PluginParity> = {
   },
   "private-values-filter": { cloud: "desktop-only", reason: "The filter asks the local Desktop relay to redact private values held on the computer where they were entered." },
   "private-values-tool": { cloud: "desktop-only", reason: "This tool asks the Desktop app to collect or use a private value on the computer where the person entered it." },
+  "project-instructions": { cloud: "desktop-only", reason: "These instructions belong to projects in the sidebar, and Cloud chats deliberately have no projects." },
   "provider-safe-tool-schema": { cloud: "shared-logic", reason: "Cloud uses the shared provider schema validation and normalization rules before exposing agent tools." },
   "request-tool-scope": { cloud: "shared-logic", reason: "Cloud uses its allowlisted tool registry and does not yet apply the shared per-request tool grouping rules." },
   "session-activity": { cloud: "shared-logic", reason: "Cloud uses its durable run and session routes rather than the shared activity summary helper." },
