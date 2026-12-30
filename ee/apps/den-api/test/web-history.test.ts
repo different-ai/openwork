@@ -208,10 +208,16 @@ test("real workerd imports v1 and v2 into private Cloud history and can continue
   const large = Buffer.alloc(530_000, 65)
   const database = fixture(t, db => {
     v1(db)
+    db.exec("UPDATE message SET data=json_remove(data, '$.time.completed', '$.finish') WHERE id='msg_oldResponse'")
+    const partialTool = {
+      type: "tool", tool: "read", callID: "call_interrupted",
+      state: { status: "running", input: { path: "example.txt" }, time: { start: 1500 } },
+    }
+    db.prepare("INSERT INTO part VALUES (?,?,?,?)").run("prt_5", "msg_oldResponse", root, JSON.stringify(partialTool))
     const file = { type: "file", filename: "another.txt", mime: "text/plain", url: "data:text/plain;base64," + large.toString("base64") }
     db.prepare("INSERT INTO part VALUES (?,?,?,?)").run("prt_4", "msg_oldPrompt", root, JSON.stringify(file))
   })
-  const input = { ...owner, databases: [database, fixture(t, v2)] }
+  const input = { ...owner, databases: [database, fixture(t, v2)], stoppedAtMs: 1_700_000_000_000 }
   const inspect = await transferWebHistory({ ...input, mode: "inspect" })
   const headers = { authorization: "Bearer example-only", "x-openwork-chat-owner": "org_example:usr_one", "content-type": "application/json" }
   const member = { ...headers, "x-openwork-chat-surface": "member" }
@@ -269,6 +275,11 @@ test("real workerd imports v1 and v2 into private Cloud history and can continue
   const { data: info } = await get(path)
   assert.equal(info.title, sensitive)
   assert.equal(info.time.updated, 2100)
+  assert.equal(info.outcome, "interrupted")
+  const historical = (await get(path + "/message?order=asc")).data[1]
+  assert.equal(historical.error.type, "aborted")
+  assert.equal(historical.content[0].text, "I read this.")
+  assert.equal(historical.content[1].state.error.type, "tool.interrupted")
   assert.equal(info.time.created, 1000)
   assert.equal(info.permissions, undefined)
   assert.equal(info.location.directory, "/")
@@ -463,4 +474,16 @@ test("no last-write evidence or a recent part keeps an unfinished turn busy even
   for (const path of [missing, recent, active]) {
     await assert.rejects(transferWebHistory({ ...owner, mode: "inspect", databases: [path], stoppedAtMs }), { code: "web_history_busy" })
   }
+})
+
+test("a previously aborted reply cannot clear an active session claim on an unstopped source", async t => {
+  const current = fixture(t, db => {
+    v2(db)
+    db.exec(`
+      UPDATE session_v2 SET parent_id = NULL;
+      ALTER TABLE session_v2 ADD COLUMN time_busy INTEGER DEFAULT 3100;
+      UPDATE session_message SET data=json_set(data, '$.error', json('{"type":"aborted","message":"Already stopped"}')) WHERE type='assistant';
+    `)
+  })
+  await assert.rejects(transferWebHistory({ ...owner, mode: "inspect", databases: [current] }), { code: "web_history_busy" })
 })

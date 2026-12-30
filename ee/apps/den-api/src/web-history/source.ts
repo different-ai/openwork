@@ -5,7 +5,7 @@ import { webHistoryChatSchema } from "@openwork/types/den/web-history"
 import { decode, fail, object } from "./error.js"
 import { legacyMessages, legacyUsage } from "./legacy.js"
 import { materialize } from "./media.js"
-import { interruptionTime, partUpdate, settleInterrupted, updatedColumn } from "./interrupted.js"
+import { partUpdate, settleInterrupted, updatedColumn } from "./interrupted.js"
 
 type Fields = Record<string, unknown>
 
@@ -47,7 +47,9 @@ function messagesV2(db: DatabaseSync, session: string, split: boolean, stoppedAt
   const messages: Fields[] = []
   const query = db.prepare(`SELECT id, type, seq, data, ${updatedColumn(db, "session_message")} FROM session_message WHERE session_id=? ORDER BY seq`)
   let previous = -1
+  let interrupted: number | undefined
   for (const row of query.iterate(session)) {
+    interrupted = undefined
     if (typeof row.id !== "string" || typeof row.seq !== "number" || row.seq <= previous) fail("invalid_record")
     previous = row.seq
     const data = decode(row.data)
@@ -55,7 +57,7 @@ function messagesV2(db: DatabaseSync, session: string, split: boolean, stoppedAt
       if (data.content === undefined && parts.has(row.id)) data.content = []
       if (!Array.isArray(data.content)) fail("invalid_record")
       data.content = [...parts.get(row.id) ?? [], ...data.content].map(upgradePart)
-      settleInterrupted(data, row.time_updated, updated.get(row.id), stoppedAtMs)
+      interrupted = settleInterrupted(data, row.time_updated, updated.get(row.id), stoppedAtMs)
       parts.delete(row.id)
     }
     if ((row.type === "compaction" || row.type === "shell") && data.status === "running") fail("busy")
@@ -72,14 +74,13 @@ function messagesV2(db: DatabaseSync, session: string, split: boolean, stoppedAt
     messages.push({ ...data, id: row.id, type: row.type })
   }
   if (parts.size) fail("orphan_part")
-  return messages
+  return { messages, interrupted }
 }
 
 function read(db: DatabaseSync, row: Fields, v2: boolean, split: boolean, stoppedAtMs?: number) {
   if (typeof row.id !== "string") fail("invalid_record")
   if (row.time_suspended || row.time_compacting) fail("busy")
-  const messages = v2 ? messagesV2(db, row.id, split, stoppedAtMs) : legacyMessages(db, row.id, stoppedAtMs)
-  const interrupted = interruptionTime(messages)
+  const { messages, interrupted } = v2 ? messagesV2(db, row.id, split, stoppedAtMs) : legacyMessages(db, row.id, stoppedAtMs)
   const idle = interrupted ?? row.time_idle ?? undefined
   if (typeof row.time_busy === "number" && (typeof idle !== "number" || row.time_busy > idle)) fail("busy")
   const attachments = materialize(db, messages)

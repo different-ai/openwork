@@ -46,11 +46,5 @@ export function settleInterrupted(message: Fields, written: unknown, partUpdated
   message.finish = "error"
   const prior = message.error ? object(message.error).message : undefined
   message.error = { type: "aborted", message: typeof prior === "string" ? prior : "This reply was interrupted on the original computer." }
-}
-
-export function interruptionTime(messages: Fields[]) {
-  const last = messages.at(-1)
-  if (last?.type !== "assistant" || !last.error || object(last.error).type !== "aborted") return
-  const completed = object(last.time).completed
-  if (typeof completed === "number") return completed
+  return completed
 }
