@@ -198,6 +198,13 @@ export function modelCompatibility(config: Record<string, unknown>, modelId: str
   return sharedModelCompatibility(config, modelId, providerPackage);
 }
 
+function modelVariants(config: Record<string, unknown>, modelId: string, providerPackage: string) {
+  if (isRecord(config.variants) || config.reasoning === false) return nativeModelVariants(config.variants, providerPackage);
+  const upstream = typeof config.id === "string" ? config.id : modelId;
+  if (providerPackage !== "@opencode/ai/providers/openai-compatible" || !/(?:^|\/)qwen4(?:$|[-:@])/i.test(upstream)) return undefined;
+  return ["low", "high"].map(id => ({ id, settings: { reasoningEffort: id } }));
+}
+
 function isEngineV2PermissionRule(value: unknown): value is EngineV2PermissionRule {
   return isRecord(value) && typeof value.action === "string" && typeof value.resource === "string"
     && (value.effect === "allow" || value.effect === "ask" || value.effect === "deny");
@@ -235,6 +242,7 @@ export function renderOpencodeV2Config(input: {
   const enabledProviders = input.providers.filter((provider) => !disabled.has(provider.id)
     && (!input.desktopSession || !/^ipr_/i.test(provider.id)));
   const providerConfig: Record<string, unknown> = {};
+  const modelsWithoutTools: { providerID: string; id: string }[] = [];
   for (const provider of enabledProviders) {
     if (provider.native) {
       providerConfig[provider.id] = { settings: { apiKey: provider.apiKey } };
@@ -245,8 +253,12 @@ export function renderOpencodeV2Config(input: {
     for (const model of provider.models) {
       if (!passesModelFilters(provider, model)) continue;
       const config = model.config ?? {};
+      if (providerPackage === "@opencode/ai/providers/openai-compatible" && config.tool_call === false) {
+        modelsWithoutTools.push({ providerID: provider.id, id: model.id });
+      }
       const modalities = isRecord(config.modalities) ? config.modalities : {};
       const compatibility = modelCompatibility(config, model.id, providerPackage);
+      const variants = modelVariants(config, model.id, providerPackage);
       models[model.id] = {
         name: model.name,
         ...(typeof config.id === "string" ? { modelID: config.id } : {}),
@@ -260,9 +272,7 @@ export function renderOpencodeV2Config(input: {
         limit: config.limit ?? { context: 128_000, output: 8_192 },
         ...(typeof config.family === "string" ? { family: config.family } : {}),
         ...(isRecord(config.options) ? { settings: config.options } : {}),
-        ...(isRecord(config.variants) || config.reasoning === false ? {
-          variants: nativeModelVariants(config.variants, providerPackage),
-        } : {}),
+        ...(variants ? { variants } : {}),
         ...(isRecord(config.headers) ? { headers: config.headers } : {}),
         ...(compatibility ? { compatibility } : {}),
         ...(isDeprecatedModel(model) ? { disabled: true } : {}),
@@ -302,10 +312,6 @@ export function renderOpencodeV2Config(input: {
       package: pathToFileURL(input.gatewayQuotaPluginDirectory).href,
       options: { providers: gatewayProviders, ...(input.desktopSession ? { liveProviders: true } : {}) },
     }] : []),
-    ...(Object.keys(filters).length && input.providerFiltersPluginDirectory ? [{
-      package: pathToFileURL(input.providerFiltersPluginDirectory).href,
-      options: { providers: filters },
-    }] : []),
     ...(keyedProviders.length && input.providerKeysPluginDirectory ? [{
       package: pathToFileURL(input.providerKeysPluginDirectory).href,
       options: { providers: keyedProviders },
@@ -325,6 +331,10 @@ export function renderOpencodeV2Config(input: {
     ...(input.contextTools?.sandbox && input.sandboxPluginDirectory ? [{
       package: pathToFileURL(input.sandboxPluginDirectory).href,
       options: { ...input.contextTools.sandbox, computers: true },
+    }] : []),
+    ...((Object.keys(filters).length || modelsWithoutTools.length) && input.providerFiltersPluginDirectory ? [{
+      package: pathToFileURL(input.providerFiltersPluginDirectory).href,
+      options: { providers: filters, ...(modelsWithoutTools.length ? { modelsWithoutTools } : {}) },
     }] : []),
     ...(input.privateValuesPluginDirectory ? [{
       package: pathToFileURL(input.privateValuesPluginDirectory).href,

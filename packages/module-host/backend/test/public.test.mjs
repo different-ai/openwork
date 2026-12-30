@@ -9,7 +9,7 @@ test("the public subpath builds in a strict TS project and rejects unsafe call s
   assert.equal(backend.protocol, "openwork.backend.v1")
   for (const name of [
     "describeBackend", "reviewDescriptor", "reviewInstallation", "installBackend", "generateClient",
-    "typescriptBackend", "workerdBackend", "remoteBackend", "descriptorFromTypeScript",
+    "createProvider", "typescriptBackend", "workerdBackend", "remoteBackend", "descriptorFromTypeScript",
   ]) assert.equal(typeof backend[name], "function")
   const file = fileURLToPath(new URL("public-types.mts", import.meta.url))
   const fixture = readFileSync(file, "utf8").trimEnd().split("\n")

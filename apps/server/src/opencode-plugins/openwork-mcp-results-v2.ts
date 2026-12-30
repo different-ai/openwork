@@ -104,7 +104,7 @@ export function preservedEntry(rawEvent: ExecuteAfter): PreservedMcpResult | nul
   const result = event.status === "completed" ? event.result.metadata?.openworkMcpResult : undefined;
   if (isRecord(result) && Array.isArray(result.content)) {
     const entry = { tool: event.tool.replace(/\./g, "_"), input: event.input, status: "completed" as const, output: result };
-    return byteLength(entry) <= MAX_ENTRY_BYTES ? entry : null;
+    return byteLength(entry) <= MAX_EXECUTION_BYTES ? entry : null;
   }
   if (!OPENWORK_CLOUD_TOOL.test(event.tool)) return null;
   const appBuilder = /_(?:search_capabilities|prepare_app|create_app|update_app)$/.test(event.tool);
