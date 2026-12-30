@@ -46,15 +46,21 @@ describe("floatingViewWindowOptions", () => {
     });
   });
 
-  it("keeps the Mac activity panel small, local and without an app bridge", () => {
-    const frameName = "openwork-floating-activity";
-    const request = { url: "about:blank", frameName, platform: "darwin" };
+  it("bounds Mac surface sizes and keeps their documents local without an app bridge", () => {
+    const frameName = "openwork-floating-surface-1";
+    const request = { url: "about:blank", frameName, platform: "darwin", features: "popup,width=360,height=140,left=42,top=30" };
     const options = floatingViewWindowOptions(request);
     assert.ok(options);
     assert.equal(options.frame, false);
     assert.equal(options.resizable, false);
-    assert.equal(options.width, 284);
-    assert.equal(options.height, 64);
+    assert.equal(options.width, 360);
+    assert.equal(options.height, 140);
+    const bounded = floatingViewWindowOptions({ ...request, features: "width=9999,height=1" });
+    assert.equal(bounded.width, 640);
+    assert.equal(bounded.height, 48);
+    assert.equal(floatingViewWindowOptions({ ...request, frameName: "openwork-floating-surface-4" }), null);
+    assert.equal(floatingViewWindowOptions({ ...request, frameName: "openwork-floating-surface-2" }).width, 360);
+    assert.equal(floatingViewWindowOptions({ ...request, frameName: "openwork-floating-surface-3" }).height, 140);
     assert.equal(options.webPreferences.nodeIntegration, false);
     assert.equal(options.webPreferences.preload, undefined);
     assert.equal(options.webPreferences.contextIsolation, true);
@@ -62,7 +68,7 @@ describe("floatingViewWindowOptions", () => {
     assert.equal(floatingViewWindowOptions({ ...request, frameName: frameName + "-extra" }), null);
     assert.equal(floatingViewWindowOptions({ ...request, platform: "linux" }), null);
     const child = fakeChildWindow();
-    attachFloatingViewWindow(child, "activity");
+    attachFloatingViewWindow(child, "surface");
     assert.deepEqual(child.calls[0], ["setAlwaysOnTop", true, "floating"]);
     assert.deepEqual(child.getWindowOpenHandler()({}), { action: "deny" });
     let denied = false;

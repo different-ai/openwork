@@ -19,6 +19,7 @@ import { moduleInstance, useModules } from "@/react-app/kernel/modules/runtime";
 import { inspectionBranch } from "@/react-app/kernel/modules/inspection";
 import { inspectPresentation } from "@/react-app/kernel/modules/presentation";
 import { availableServices, bindServices } from "@/react-app/kernel/modules/services";
+import { extensionSurfaceHost } from "@/react-app/infra/extension-surface";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -28,7 +29,7 @@ import { organizationModuleRoute, workspaceSessionRoute } from "../workspace-rou
 import { useControlActions, type OpenworkControlAction } from "./control-provider";
 import { useModuleUiControlSurface } from "./use-ui-control-mailbox";
 
-const primitives = { Button: SourceButton, Badge };
+const primitives = { Button: SourceButton, Badge, openSurface: extensionSurfaceHost() };
 const observedElements = new Set<unknown>([Button, Input, Textarea]);
 const inspectArgs = z.strictObject({ path: z.string().trim().min(1).max(256).optional() }).optional();
 const change = z.strictObject({

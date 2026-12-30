@@ -20,13 +20,31 @@ The rest of this guide covers the existing declarative path. It uses its own sch
 
 See [Extending the composer and launching independent apps](EXTENDING.md) for editable controls, speech bindings, scoped rewrites, layered previews and the [Workbench](../../../examples/modules/workbench/README.md). The independent [Artifact shelf](../../../examples/modules/artifact-shelf/README.md) adds a note store, a create-only agent operation and a guest reader.
 
-## Keep controls visible on macOS
+## Offer a floating view
 
-A trusted extension can offer a compact activity panel on supported Desktop builds. Open it from a user action when `window.__OPENWORK_ELECTRON__?.activityWindow` is true. Use `window.open("about:blank", "openwork-floating-activity", "popup,width=284,height=64")` and render into the returned document with a React portal. If the window is unavailable, keep the controls in the app. Never load a remote URL into the panel.
+A trusted extension can ask the host to display a component outside the main window. The host chooses whether the surface is available, limits its size and owns the native window. Keep an inline fallback. A surface is a presentation choice, not a background task or a new permission.
 
-![An example activity panel with elapsed time, pause, stop and dock controls](activity-panel.png)
+```tsx
+import { createPortal } from "react-dom"
+import { useFloatingSurface } from "@openwork/ui/modules"
 
-The panel stays above other windows without taking focus when it opens. Provide a drag region and keep controls outside that region. Keep sensitive content out of the panel. The opener owns the activity: closing the panel should restore in-app controls, and ending the activity should close the panel. A separate window does not by itself keep an unmounted page or a recording alive.
+function Progress({ percent }: { percent: number }) {
+  const panel = useFloatingSurface()
+  const content = <div>
+    <progress max={100} value={percent} />
+    {panel.container && <button onClick={panel.close}>Dock</button>}
+  </div>
+  if (panel.container) return createPortal(content, panel.container)
+  return <>{content}{panel.supported && <button onClick={() =>
+    panel.open({ title: "Progress", width: 360, height: 140 })}>Float</button>}</>
+}
+```
+
+Call `open` from a user action. It returns false if unavailable or blocked. Closing the panel returns the component to its inline view; unmounting the owner closes the panel. Keep the owner mounted for as long as the surface should be available. Provide a drag region around noninteractive content and keep buttons outside it. Never display private information by default.
+
+On macOS Desktop, up to three local panels can float at once. The host bounds each to 200–640 points wide and 48–480 points tall. The panel has no preload, Node access, navigation or nested pop-ups. Only a local React portal is accepted. Other hosts can omit the capability.
+
+![A floating export progress view with a Dock button](activity-panel.png)
 
 ## Try Quiet from a local JSON file
 
