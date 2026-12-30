@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import type { DatabaseSync } from "node:sqlite"
 import { cloudChatSessionIdSchema } from "@openwork/types/den/remote-sessions"
+import { readSessionLink, SESSION_LINK_METADATA_KEY } from "@openwork/types/session-link"
 import { webHistoryChatSchema } from "@openwork/types/den/web-history"
 import { decode, fail, object } from "./error.js"
 import { legacyMessages, legacyUsage } from "./legacy.js"
@@ -88,7 +89,12 @@ function read(db: DatabaseSync, row: Fields, v2: boolean, split: boolean, stoppe
   const revert = row.revert && !supplemental ? decode(row.revert) : undefined
   if (revert && (revert.partID || !messages.some(message => message.id === revert.messageID))) fail("unsupported_revert")
   const viewed = typeof row.time_viewed === "number" && typeof idle === "number" ? Math.min(idle, row.time_viewed) : undefined
+  // Native forks and delegated tasks inherit the source session's metadata.
+  // Only a root chat can carry its own side link across the move.
+  const link = row.parent_id == null && row.fork_session_id == null && row.metadata
+    ? readSessionLink(decode(row.metadata)[SESSION_LINK_METADATA_KEY]) : null
   const chat = webHistoryChatSchema.parse({
+    metadata: link?.kind === "side" ? { [SESSION_LINK_METADATA_KEY]: link } : undefined,
     id: sessionId(row.id),
     parentID: row.parent_id == null ? undefined : sessionId(row.parent_id),
     title: row.title ?? undefined,
@@ -117,7 +123,7 @@ function sessions(db: DatabaseSync, table: "session" | "session_v2") {
   const required = ["id", "title", "parent_id", "time_created", "time_updated"]
   if (!required.every(name => columns.has(name))) fail("unsupported_database")
   const allowed = [
-    ...required, "cost", "tokens_input", "tokens_output", "tokens_reasoning", "tokens_cache_read", "tokens_cache_write",
+    ...required, "metadata", "fork_session_id", "cost", "tokens_input", "tokens_output", "tokens_reasoning", "tokens_cache_read", "tokens_cache_write",
     "time_archived", "time_idle", "time_viewed", "time_busy", "time_suspended", "time_compacting", "idle_outcome", "revert",
   ]
   const fields = allowed.filter(name => columns.has(name))

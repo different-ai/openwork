@@ -108,6 +108,31 @@ function ok({ status, body }) {
   return body
 }
 
+test("migrated side chat keeps its link in the live session list and a fresh verified export", options, async t => {
+  const { webHistoryDigest } = await import("@openwork/types/den/web-history")
+  const { boot } = await fixture(t, () => [200, { modelId: model.id, models: [model] }])
+  const request = await boot()
+  const main = {
+    id: "ses_webMain", time: { created: 1000, updated: 2000 }, title: "Main", cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }, messages: [],
+  }
+  const metadata = { openworkSessionLink: { kind: "side", parentID: main.id, owned: true } }
+  const side = { ...main, id: "ses_webSide", title: "Side", metadata }
+  for (const chat of [main, side]) {
+    const digest = await webHistoryDigest(owner, chat)
+    const copy = await request("/internal/history", { mode: "copy", sessionId: chat.id, digest, chat })
+    assert.deepEqual(ok(copy), { digest, imported: true })
+  }
+  const reopened = await boot()
+  const result = ok(await reopened("/internal/history", {
+    mode: "verify", sessionId: side.id, digest: await webHistoryDigest(owner, side),
+  }))
+  assert.equal(result.imported, false)
+  const saved = ok(await reopened("/api/session", undefined, true)).data.find(chat => chat.id === side.id)
+  assert.deepEqual(saved.metadata, metadata)
+  assert.equal(saved.parentID, undefined)
+})
+
 async function assertDegraded(t, denReply, status, error) {
   const { boot, requests } = await fixture(t, () => denReply)
   const request = await boot()

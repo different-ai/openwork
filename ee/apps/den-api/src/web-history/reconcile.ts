@@ -195,5 +195,13 @@ export function reconcile(readers: ReadChat[], owner: string, preserve: boolean)
       selected.push(sessions.size ? branch(selectedLegacy, sessions, messages) : selectedLegacy)
     }
   }
-  return { selected, reconciled, legacyBranches: sessions.size }
+  // A deleted main chat leaves a usable standalone chat. Do not attach
+  // that chat to a similarly named or pre-existing destination session.
+  const available = selected.map(read => () => {
+    const result = read()
+    const link = result.chat.metadata?.openworkSessionLink
+    if (link && !groups.has(link.parentID)) delete result.chat.metadata
+    return result
+  })
+  return { selected: available, reconciled, legacyBranches: sessions.size }
 }
