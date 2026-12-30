@@ -42,9 +42,10 @@ data. MCP tools that return only standard text content can still attach a view.
 
 ## Interactive app permissions
 
-`mcpAppPermissions` is off by default on cloud and self-hosted deployments.
-Owner: reachjalil. Turning it off returns live views to the restricted sandbox
-and releases their capture tracks. The original tool result is unchanged.
+Live MCP Apps can request an isolated origin and device access by default
+on cloud and self-hosted deployments. OpenWork asks before sharing a
+microphone or camera unless you saved a choice for that device and connection.
+Closing the view stops capture.
 
 - A remote resource can request a stable origin with a DNS name in
   `_meta.ui.domain`. Desktop derives a separate `mcp-<id>.localhost` host
@@ -62,7 +63,7 @@ and releases their capture tracks. The original tool result is unchanged.
 - Choose Allow once or remember a decision on this device. Stop sharing
   ends capture. Reset permissions on the view or under Library for a
   connected account. Disconnecting that account clears its decisions.
-- To check rollout, try each device separately, deny one request, then stop
+- To verify consent, try each device separately, deny one request, then stop
   an allowed stream. Check browser and OS privacy settings when capture
   fails. Watch for view startup errors and delayed capture teardown.
 
