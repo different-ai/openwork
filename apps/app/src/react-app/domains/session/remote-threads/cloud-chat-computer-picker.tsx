@@ -1,4 +1,5 @@
-import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { skipToken, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { availableWebWorkspace, isWebChatComputer, type CloudChatBinding, type CloudChatComputers } from "@openwork/types/den/remote-sessions"
 import { DenApiError, type DenClient } from "@/app/lib/den"
 import { PublicPart } from "@/react-app/kernel/modules/public-part"
 import { useCloudChatAccess, useDesktopFeature } from "../status/use-desktop-feature"
@@ -31,6 +32,12 @@ export function useCloudChatBinding(target: BindingTarget | null) {
   })
 }
 
+export function cloudWorkspaceRevision(binding: CloudChatBinding | undefined, revision: string | null | undefined, computers: CloudChatComputers["computers"] | undefined) {
+  if (!revision || binding?.revision !== revision || binding.folder !== "/shared") return null
+  const selected = computers?.find(computer => computer.id === binding.computerId)
+  return selected?.workspaceFiles === true && availableWebWorkspace(selected) ? revision : null
+}
+
 export function useCloudChatComputerSelection(sessionId: string | null, organizationId: string) {
   const scope = useRemoteHelperScope()
   const access = useCloudChatAccess(sessionId ? scope : null)
@@ -44,7 +51,14 @@ export function useCloudChatComputerSelection(sessionId: string | null, organiza
     : !computersEnabled ? null
     : binding.isError ? undefined : binding.data?.revision
   const loadingInitialBinding = !!target && !changing && binding.isLoading
-  return { target, binding, expectedBindingRevision, loadingInitialBinding, refreshBinding: target ? binding.refetch : undefined }
+  const directory = useQuery({
+    ...(target && expectedBindingRevision && isWebChatComputer(binding.data?.computerId)
+      ? cloudComputerDirectory(target.client, target.org, target.scope)
+      : { queryKey: ["den", "cloud-chat-computers", null, null], queryFn: skipToken }),
+    refetchInterval: 30_000,
+  })
+  const workspaceRevision = cloudWorkspaceRevision(binding.data, expectedBindingRevision, directory.isError ? undefined : directory.data?.computers)
+  return { target, binding, expectedBindingRevision, workspaceRevision, loadingInitialBinding, refreshBinding: target ? binding.refetch : undefined }
 }
 
 export function CloudChatComputerPicker({ selection, busy, unreachable }: {

@@ -68,8 +68,9 @@ async function mount(path: string, read: (path: string) => Promise<{ path: strin
       return (sandbox?.bytes ?? noBytes)(input.path)
     },
   }
-  const sourceFor = (revision: string | null) => ({
+  const sourceFor = (revision: string | null, access = sandbox?.workspace) => ({
     target: { client, org: "org", sessionId: "ses_planning" },
+    workspaceRevision: access ? revision : null,
     binding: { data: revision ? { computerId: sandbox ? sandbox.computerId ?? "managed" : "studio", revision } : { computerId: null, revision: null } },
     ...(sandbox?.refreshed ? { refreshBinding: async () => ({ data: sandbox.refreshed }) } : {}),
   })
@@ -79,9 +80,9 @@ async function mount(path: string, read: (path: string) => Promise<{ path: strin
   if (service.editable) target.computerRevision = "rev_one"
   let closed = 0
   const queries = new QueryClient()
-  const show = (revision: string | null) => act(async () => {
+  const show = (revision: string | null, access = sandbox?.workspace) => act(async () => {
     root.render(<QueryClientProvider client={queries}><PlatformProvider value={createDefaultPlatform()}><TooltipProvider>
-      {surface ? <CloudFilePanel files={sourceFor(revision)} target={target} workspaceId="member" sessionId="ses_planning" onClose={() => { closed++ }} />
+      {surface ? <CloudFilePanel files={sourceFor(revision, access)} target={target} workspaceId="member" sessionId="ses_planning" onClose={() => { closed++ }} />
         : <ArtifactPanel readOnly client={cloudFileService(sourceFor(revision))} workspaceId="member" workspaceRoot="" sessionId="ses_planning" onClose={() => { closed++ }}
           tab={{ id: target.id, type: "artifact", label: target.name, preview: target.preview, target }} />}
     </TooltipProvider></PlatformProvider></QueryClientProvider>)
@@ -351,6 +352,25 @@ test("a file opened right after the chat defaulted to the Cloud sandbox uses the
   await studio.unmount()
 })
 
+test("a saved Web selection alone cannot browse, search or edit the working folder", async () => {
+  const computerId = "sandbox_" + "a".repeat(64)
+  const client = {
+    readCloudChatFile: async () => { throw new Error("unexpected read") },
+    readCloudChatFileBytes: async () => ({ data: new TextEncoder().encode("shared").buffer, contentType: "text/plain" }),
+    cloudWorkspaceFile: async () => { throw new Error("unexpected workspace access") },
+  }
+  for (const workspaceRevision of [undefined, null, "old"]) {
+    const service = cloudFileService({
+      target: { org: "org", sessionId: "ses_example", client },
+      binding: { data: { computerId, revision: "current" } }, workspaceRevision,
+    })
+    expect(service.editable).toBeFalsy()
+    expect(service.listWorkspaceFiles).toBeUndefined()
+    await expect(service.writeWorkspaceFile("member", { path: "notes.md", content: "changed", baseUpdatedAt: 10 })).rejects.toThrow("can’t be changed")
+    expect((await service.readWorkspaceFile("member", "notes.md")).content).toBe("shared")
+  }
+})
+
 test("an existing Web computer lists files and saves the exact revision and bytes opened", async () => {
   const requests: unknown[] = []
   const service = cloudFileService({
@@ -367,6 +387,7 @@ test("an existing Web computer lists files and saves the exact revision and byte
       },
     } },
     binding: { data: { computerId: "sandbox_" + "b".repeat(64), revision: "selected" } },
+    workspaceRevision: "selected",
   })
   expect(service.editable).toBe(true)
   expect(service.listWorkspaceFiles).toBeFunction()
@@ -391,6 +412,21 @@ test("catalog file names and tab identities are literal and selection-specific",
   expect(tabs.map(tab => tab?.value)).toEqual(paths)
   expect(new Set(tabs.map(tab => tab?.id)).size).toBe(paths.length)
   expect(openTargetFromWorkspaceFile("a.md", { computerRevision: "next" })?.id).not.toBe(tabs[0]?.id)
+})
+
+test("losing Workbot computer access hides the working folder and editing without a selection change", async () => {
+  const view = await mount("notes.md", shared, true, true, { bytes: noBytes, workspace: true, computerId: "sandbox_" + "a".repeat(64) })
+  try {
+    await view.eventually(() => expect(view.buttons()).toContain("Edit"))
+    expect(view.buttons()).toContain("Show workspace files")
+    await view.choose("rev_one", false)
+    await view.eventually(() => expect(view.buttons()).not.toContain("Edit"))
+    expect(view.buttons()).not.toContain("Show workspace files")
+    expect(view.host.textContent).toContain("View only")
+    expect(view.calls).toHaveLength(1)
+  } finally {
+    await view.unmount()
+  }
 })
 
 test("Web files offer the working folder and editing, and do not reopen on another selection", async () => {
