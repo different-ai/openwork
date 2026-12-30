@@ -63,6 +63,51 @@ function Draft({ draft, onDraftChange, label }: TextComposerProps) {
   return <button data-draft={label} onClick={() => onDraftChange(label + " note")}>{draft}</button>;
 }
 
+test("opening a saved skill card shows only the matching Library instructions", async () => {
+  const { show } = await mount();
+  const { McpView } = await import("../src/react-app/domains/settings/pages/mcp-view");
+  const { ModulesContext } = await import("../src/react-app/kernel/modules/runtime");
+  const { createdSkillLibraryDetailId } = await import("../src/lib/created-skill");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  const card = { pluginId: "plg_weekly", skillId: "cob_weekly" };
+  const path = `openwork-connect://me-library/${card.pluginId}/${card.skillId}`;
+  const name = "weekly-summary";
+  const skill = { name, path, origin: "openwork-connect" as const, description: "Prepare weekly notes.", content: "Summarize the week." };
+  const other = { ...skill, path: "openwork-connect://me-library/plg_other/cob_other", content: "Other Library instructions" };
+  const render = (available: boolean) => show(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <DenAuthContext.Provider value={{ status: "signed_out", isSignedIn: false, verifiedIdentity: null, user: null, error: null, refresh: async () => {} }}>
+          <CloudSessionProvider>
+            <ModulesContext.Provider value={{ current: () => true, enabled: true, modules: [], revision: 1, layout: null, setLayout: () => {}, run: async () => "" }}>
+              <McpView busy={false} selectedWorkspaceRoot="" quickConnect={[]} mcpServers={[]} mcpStatus={null}
+                mcpLastUpdatedAt={null} mcpStatuses={{}} mcpConnectingName={null} allowManageExtensions={false}
+                detailId={createdSkillLibraryDetailId(card)} onDetailIdChange={() => {}}
+                installedCommands={[]} installedAgents={[]} availableConnectMcpServers={[]} orgMcpItems={[]}
+                installedSkills={[{ name, path: "/private/skill", content: "Other instructions" }, other, ...(available ? [skill] : [])]}
+                installedPlugins={[{
+                  pluginId: card.pluginId, marketplaceId: "me-library", name: "Weekly summary", description: null, updatedAt: null, importedAt: null,
+                  files: [{ configObjectId: card.skillId, versionId: null, objectType: "skill", title: name, path, updatedAt: null, skillName: name, skillOrigin: "openwork-connect" }],
+                }]}
+                connectMcp={async () => ({ ok: true })} authorizeMcp={() => {}} logoutMcpAuth={() => {}} removeMcp={() => {}} />
+            </ModulesContext.Provider>
+          </CloudSessionProvider>
+        </DenAuthContext.Provider>
+      </QueryClientProvider>
+    </MemoryRouter>,
+  );
+  await render(true);
+  expect(container.textContent).toContain(skill.content);
+  expect(container.textContent).toContain(skill.description);
+  expect(container.textContent).not.toContain("Other instructions");
+  expect(container.textContent).not.toContain(other.content);
+  await render(false);
+  expect(container.textContent).not.toContain(skill.content);
+  expect(container.textContent).not.toContain(skill.description);
+  expect(container.textContent).not.toContain(other.content);
+  expect(container.textContent).not.toContain("Other instructions");
+});
+
 test("the real Library keeps registry links, independent drafts and local search across composition changes", async () => {
   const { show, apply } = await mount();
   const { McpView } = await import("../src/react-app/domains/settings/pages/mcp-view");
