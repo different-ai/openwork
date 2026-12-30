@@ -24,7 +24,7 @@ function mockCell(t, fetch, modelId = "local-test") {
 
 test("engine path and method guards reject malformed requests before contacting the cell", async t => {
   const downstream = mockCell(t, () => assert.fail("unexpected cell request"))
-  for (const path of ["/api", "/computers", "/api//event", "/api/../live", "/api/v1..2", "/api/%2e./live", "/api/./event", "/api/%2Fsession", "/api/%5csession", "/api/\\event", "/api/session?other=1", "/api/session#fragment"]) {
+  for (const path of ["/api", "/computers", "/internal/history", "/api//event", "/api/../live", "/api/v1..2", "/api/%2e./live", "/api/./event", "/api/%2Fsession", "/api/%5csession", "/api/\\event", "/api/session?other=1", "/api/session#fragment"]) {
     const result = await chatCellEngineRequest(scope, { method: "GET", path })
     assert.equal(result.status, 400, path)
   }

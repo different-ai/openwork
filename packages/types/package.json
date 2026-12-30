@@ -374,6 +374,14 @@
       "development": "./src/den/remote-sessions.ts",
       "default": "./src/den/remote-sessions.ts"
     },
+    "./den/web-history": {
+      "types": {
+        "openwork-build": "./dist/types/src/den/web-history.d.ts",
+        "default": "./src/den/web-history.ts"
+      },
+      "development": "./src/den/web-history.ts",
+      "default": "./src/den/web-history.ts"
+    },
     "./den/managed-models-policy": {
       "types": {
         "openwork-build": "./dist/types/src/den/managed-models-policy.d.ts",
