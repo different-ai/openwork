@@ -20,7 +20,7 @@ The chat reads history, status, questions and approvals through Desktop's OpenCo
 | Live updates | `GET /api/event`. Only `session.*`, `permission.*`, `form.*` and `server.connected` events pass. Private prompt context is removed. At most eight streams per member, each closed after four minutes |
 | Change | rename and archive (`PATCH` title or archived only), delete an idle root chat, fork, chat-only revert and restore, stop, question and one-time approval replies, model |
 
-**Side chats** use the same private chat directory as independent chats. Starting a side chat sends `POST /api/session/:parentID/side-chat` with an optional title and ownership flag. The member’s engine checks the parent and the nesting limit, then creates an independent session with an `openworkSessionLink`. A side chat has its own transcript and approvals. It can continue while its parent runs. The native `parentID` field remains reserved for delegated sessions.
+**Side chats** use the same private chat directory as independent chats. Starting a side chat sends `POST /api/session/:parentID/side-chat` with an optional title and ownership flag. The member's engine checks the parent and the nesting limit, then creates an independent session with an `openworkSessionLink`. A side chat has its own transcript and approvals. It can continue while its parent runs. The native `parentID` field remains reserved for delegated sessions.
 
 Moving a side chat to the top level or returning it uses `PATCH /api/session/:id/side-chat` with the existing parent ID and an ownership flag. The client rereads the result. A caller cannot choose a new parent or set arbitrary metadata. Deploy the chat worker before rolling out a client that uses these routes.
 
