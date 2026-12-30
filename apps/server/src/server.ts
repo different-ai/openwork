@@ -3,6 +3,10 @@ import { invalidateOpenWorkConnectSkillCatalogCache } from "./connect-skill-cata
 import { createV2SessionHomes, nativeSession, nativeSessionDirectory, readPendingSession } from "./opencode-v2-session-home.js";
 import { createNativeCloudMcpResolver, createRoutedCloudMcpRegistrar } from "./cloud-mcp-v2.js";
 import { managedDesktopPolicy } from "./managed-desktop-policy.js";
+import { resolveModuleDestination } from "./module-destinations.js";
+import { createServiceBroker } from "./module-services.js";
+import { createSpeechBroker, type CorrectionScope } from "./module-speech.js";
+import { modulePreviewMode } from "./module-preview.js";
 import { privateValueEventReportSchema, privateValueFillReportSchema } from "@openwork/types/den/private-value-fills";
 import { openworkCloudV1RegistrationConfig } from "./cloud-coding-worker-proof.js";
 import { createFileSendApprovals, markFileSendApproved, type FileSendApprovals } from "./file-send-approval.js";
@@ -128,6 +132,7 @@ import { closeLocalSandboxRuntime, localSandboxRuntime } from "./local-sandbox-r
 import { closeComputerSharing, computerSharing } from "./computers/sharing.js";
 import { registerComputerSharingRoutes } from "./routes/computer-sharing.js";
 import { registerSessionComputerRoutes } from "./routes/session-computer.js";
+import { registerSandboxConnectorRoutes } from "./routes/sandbox-connectors.js";
 import { registerSandboxStatusRoutes } from "./routes/sandbox-status.js";
 import { runtimeDbPath } from "./runtime-db.js";
 import { registerFileRoutes } from "./routes/files.js";
@@ -195,6 +200,7 @@ import { startThreadApprovalReplayer, type ThreadApprovalReplayer } from "./thre
 import { CloudProviderSync, parseCloudProviderDenSession } from "./cloud-provider-sync.js";
 import { shareDeviceProvider } from "./device-provider-share.js";
 import { changeProviderAccount } from "./provider-account.js";
+import { assertProviderKeyAccepted } from "./provider-key-check.js";
 import { readLocalProviderApiKeys, removeSkippedLocalKey } from "./opencode-v2-local-auth.js";
 import { createEngineV2Preview, shouldSyncLiveProviderOwnerTransition, type EngineV2Preview } from "./engine-v2-preview.js";
 import { AUTOMATION_ENGINE_HEADER, automationEngineRequest } from "./automation-engines.js";
@@ -1014,7 +1020,10 @@ export async function startServer(
           }
           await managedDesktopPolicy(config).assertRequest(request, mount.restPath, true);
           await anonymousInference.assertTaskAccess(request, mount.restPath);
-          if (!currentTaskAccess) await engineV2Preview.ensureProjectIsolation();
+          if (!currentTaskAccess) {
+            if (request.method === "GET" || request.method === "HEAD") await engineV2Preview.ensureReadIsolation();
+            else await engineV2Preview.ensureProjectIsolation();
+          }
           if (request.method === "POST" && /\/(?:prompt|generate|compact)\/?$/.test(mount.restPath)) {
             await engineV2Preview.assertSandboxReady(workspace.path);
           }
@@ -1418,7 +1427,7 @@ async function forwardOpencodeV2Request(input: {
   workspace: WorkspaceInfo;
   proxyPath: string;
   connection: { url: string; username: string; password: string };
-  providerMirror?: Pick<EngineV2Preview, "status" | "refreshProviders">;
+  providerMirror?: Pick<EngineV2Preview, "status" | "refreshProviders" | "persistentPin" | "behaviorChoice">;
   resolveConnection?: () => { url: string; username: string; password: string } | undefined;
   currentTaskAccess?: boolean;
   assertAdmission?: () => Promise<void>;
@@ -1515,12 +1524,26 @@ async function forwardOpencodeV2Request(input: {
       throw new ApiError(504, "engine_read_timeout", "The engine took too long to respond. Try again.");
     }
   };
+  const checkKey = async (provider: string) => {
+    const body: unknown = await input.request.clone().json().catch(() => null);
+    await assertProviderKeyAccepted({
+      provider, key: isRecord(body) ? body.key : undefined,
+      readBaseUrl: async () => {
+        const result = await readNative(`/api/provider/${encodeURIComponent(provider)}`);
+        const settings = isRecord(result) && isRecord(result.data) && isRecord(result.data.settings) ? result.data.settings : {};
+        return settings.baseURL;
+      },
+    });
+  };
+  const connectingKey = method === "POST" ? /^\/api\/integration\/([^/]+)\/connect\/key$/.exec(decodedPath)?.[1] : undefined;
+  if (connectingKey) await checkKey(connectingKey);
   if (accountAction) {
     const [, provider, account, operation] = accountAction;
     const action = operation ?? (method === "PATCH" ? "rename" : "remove");
     if (input.providerMirror?.status().skippedProviders?.some(entry => entry.id === provider && entry.reason === "policy")) {
       throw new ApiError(403, "provider_account_private", "This provider is managed by your organization.");
     }
+    if (action === "replace" && method === "POST") await checkKey(provider);
     return changeProviderAccount({
       provider, account, action, request: input.request, read: readNative,
       send: (path, verb, body) => {
@@ -1691,8 +1714,17 @@ async function forwardOpencodeV2Request(input: {
         "id", "modelID", "providerID", "canonical", "family", "name", "package",
         "capabilities", "time", "cost", "status", "enabled", "limit",
       ].includes(key)));
-      const variants = (Array.isArray(value.variants) ? value.variants : []).flatMap((variant) =>
-        isRecord(variant) && typeof variant.id === "string" ? [{ id: variant.id }] : []);
+      const { providerID, id } = value;
+      const variants = (Array.isArray(value.variants) ? value.variants : []).flatMap<{ id: string; settings?: Record<string, unknown> }>((variant) => {
+        if (!isRecord(variant) || typeof variant.id !== "string") return [];
+        if (variant.id.startsWith("ow_behavior_")) {
+          const grant = input.providerMirror?.behaviorChoice?.(providerID, id, variant.id);
+          return grant ? [{ id: variant.id, settings: { openworkBehavior: grant } }] : [];
+        }
+        if (!variant.id.startsWith("ow_persist_")) return [{ id: variant.id }];
+        const pin = input.providerMirror?.persistentPin?.(providerID, id, variant.id);
+        return pin ? [{ id: variant.id, settings: { openworkPersistent: pin } }] : [];
+      });
       return { ...metadata, variants };
     };
     return jsonResponse({ data: Array.isArray(raw) ? raw.map(publicModel) : publicModel(raw) });
@@ -2032,6 +2064,20 @@ export async function proxyOpencodeRequest(input: Parameters<typeof forwardOpenc
   await assertSendReady();
   await managedDesktopPolicy(input.config).assertLegacyExecutionRequest(input.request, path);
   if (["GET", "HEAD"].includes(input.request.method.toUpperCase())) return forwardOpencodeRequest(input);
+  const savingKey = input.request.method === "PUT" ? /^\/auth\/([^/]+)$/.exec(normalizeOpencodeProxyPath(path))?.[1] : undefined;
+  if (savingKey && input.workspace && isRecord(input.requestBody) && input.requestBody.type === "api") {
+    ensureWritable(input.config);
+    const { workspace } = input;
+    await assertProviderKeyAccepted({
+      provider: savingKey, key: input.requestBody.key,
+      readBaseUrl: async () => {
+        const client = createWorkspaceOpencodeClient(input.config, workspace);
+        const config = unwrapOpencodeResult(await client.config.get({}, { signal: AbortSignal.timeout(3_000) }), "/config");
+        const provider = config.provider?.[savingKey];
+        return provider?.options?.baseURL ?? provider?.api;
+      },
+    });
+  }
   const release = await enterEngineMutation(input.config, "v1", input.request.signal);
   try {
     await assertSendReady();
@@ -2588,6 +2634,7 @@ function buildCapabilities(config: ServerConfig): Capabilities {
     serverVersion: SERVER_VERSION,
     opencodeVersion: OPENCODE_VERSION,
     providerSync: true,
+    savedChatHome: true,
     skills: { read: true, write: writeEnabled, source: "openwork" },
     plugins: { read: true, write: writeEnabled },
     mcp: { read: true, write: writeEnabled },
@@ -2872,6 +2919,46 @@ function createRoutes(
     response.headers.set("Cache-Control", "no-store");
     return response;
   };
+  const modulePolicy = managedDesktopPolicy(config);
+  const accountPreview = modulePreviewMode(process.env, config.host) === "current";
+  const previewDigest = process.env.OPENWORK_UI_DIGEST;
+  const services = createServiceBroker(process.env.OPENWORK_UI_SERVICES, {
+    accountPreview,
+    allowed: scope => modulePolicy.allowsModuleServices(scope),
+    voice: () => modulePolicy.authorizeLocalTranscription(),
+  });
+  const allowsModules = async (scope?: CorrectionScope) => {
+    if (!accountPreview) return modulePolicy.allowsModuleServices(scope);
+    if ((scope && scope !== "local") || !previewDigest) return false;
+    try {
+      await services(previewDigest, new Request("http://127.0.0.1/modules/services/" + previewDigest));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  addRoute(routes, "GET", "/modules/views/:binding", "host-token", async ctx => {
+    if (!await allowsModules()) throw new ApiError(403, "module_view_denied", "This view is unavailable for your account.");
+    return privateProviderResponse(resolveModuleDestination(process.env.OPENWORK_MODULE_VIEWS, ctx.params.binding));
+  });
+  for (const method of ["GET", "POST"] as const) {
+    addRoute(routes, method, "/modules/services/:digest", "host-token", async ctx =>
+      privateProviderResponse(await services(ctx.params.digest, ctx.request)));
+  }
+  const speech = createSpeechBroker(process.env.OPENWORK_LOCAL_TRANSCRIBERS,
+    async () => {
+      if (accountPreview && !await allowsModules()) throw new ApiError(403, "speech_unavailable", "Your preview access changed.");
+      return modulePolicy.authorizeLocalTranscription();
+    }, {
+      settings: process.env.OPENWORK_TRANSCRIPT_CORRECTORS,
+      allowed: allowsModules,
+    });
+  addRoute(routes, "GET", "/modules/speech/:name", "host-token", async ctx =>
+    privateProviderResponse(await speech.check(ctx.params.name)));
+  addRoute(routes, "POST", "/modules/speech/:name", "host-token", async ctx =>
+    privateProviderResponse(await speech.transcribe(ctx.params.name, ctx.request)));
+  addRoute(routes, "POST", "/modules/speech/:name/correction/:corrector", "host-token", async ctx =>
+    privateProviderResponse(await speech.transcribe(ctx.params.name, ctx.request, ctx.params.corrector)));
   addRoute(routes, "GET", "/anonymous-inference/preferences", "host-token", async () =>
     privateProviderResponse(await anonymousInference.preferences()));
   addRoute(routes, "PUT", "/anonymous-inference/preferences", "host-token", async (ctx) => {
@@ -2968,6 +3055,22 @@ function createRoutes(
   });
 
   registerSandboxStatusRoutes({ routes, config, requireClientScope, resolveWorkspaceWithoutBootstrap });
+  registerSandboxConnectorRoutes({
+    routes, config, readJsonBody, ensureWritable, requireClientScope, resolveWorkspaceWithoutBootstrap,
+    approveAndAudit: async (ctx, workspace, summary, write) => {
+      const action = "config.sandbox_connectors.write";
+      await requireApproval(ctx, { workspaceId: workspace.id, action, summary, paths: [runtimeDbPath(config)] });
+      await write();
+      await recordAudit(workspace.path, {
+        id: shortId(), workspaceId: workspace.id, actor: ctx.actor ?? { type: "remote" },
+        action, summary, target: runtimeDbPath(config), timestamp: Date.now(),
+      });
+    },
+    applyConnectors: (workspace) => {
+      void engineV2Preview.syncWorkspaceMcp(workspace.id, workspace.path)
+        .catch((error) => console.warn("[openwork:sandbox] Couldn't apply the connector choice", error));
+    },
+  });
   registerComputerSharingRoutes(routes, config);
   registerSessionComputerRoutes(routes, config, undefined, { engineV2Preview, resolveWorkspaceWithoutBootstrap, ensureWritable, requireClientScope });
 
@@ -4105,6 +4208,8 @@ function createRoutes(
   registerUiControlRoutes({
     routes, jsonResponse, readJsonBody, requireClientScope,
     cachedPersonalAgentsEnabled: () => managedDesktopPolicy(config).cachedPersonalAgentsEnabled(),
+    sessionGeneration: () => managedDesktopPolicy(config).uiSessionGeneration(),
+    allowsModules,
   });
 
   const activeRecordings = new Set<string>();

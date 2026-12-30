@@ -3,6 +3,31 @@ title: "Changelog"
 description: "OpenWork release notes: new features, improvements, and bug fixes."
 "og:description": "OpenWork release notes: new features, improvements, and bug fixes."
 ---
+<Update label="December 23rd" tags={["🚀 New Features", "🐛 Bug Fixes"]}>
+
+  ## [v0.18.83](https://github.com/different-ai/openwork/compare/v0.18.82...v0.18.83): Clearer Slack messages, with charts and files in the thread
+
+  - **See trends as charts in Slack.** Messages from OpenWork can include a chart. When some of the data is missing, you get a readable table instead.
+  - **Share a generated file where you asked for it.** When OpenWork makes a PNG or CSV during a Slack conversation, you can confirm sharing it in that same thread.
+  - **Send a separate message from a thread.** Ask OpenWork to DM an earlier draft to a teammate, and it sends the draft without the surrounding conversation. If a send is blocked, it explains your options.
+  - **No more duplicate posts.** OpenWork prevents overlapping posts from its Slack bot, and tells you when only part of a message was confirmed.
+  - **For admins: easier organization settings.** Settings are readable in dark mode, and AI providers open when you click their name. The Slack guides explain how to turn on file uploads for a new or existing connection.
+
+</Update>
+
+<Update label="December 22nd" tags={["🚀 New Features", "🐛 Bug Fixes"]}>
+
+  ## [v0.18.82](https://github.com/different-ai/openwork/compare/v0.18.81...v0.18.82): Pick up where you left off when you reopen the app
+
+  - **The desktop app reopens your last conversation.** Before, it started on an empty task. You can also start typing a new task while your workspace connects, and send it once the workspace is ready. Long conversations reopen faster, at the message you were reading.
+  - **Browser tasks keep running when you look away.** Switch to another chat or tab, or close the browser panel, and the work continues. Before, a task could stall until you brought its page back.
+  - **Sign-in problems are easier to get past.** After you sign in with ChatGPT, your models appear without a restart, and local MCP servers sign in correctly on the current chat engine. Chat also suggests a shorter request or another model when a request is too large or you reach a daily limit.
+  - **For admins: more control over routing, updates and billing.** Drag models into order in a Smart Router to decide which one wins a tie. If your organization revokes a desktop update that was already downloaded, quitting the app no longer installs it. Retrying a Team or Enterprise checkout reopens the same payment page instead of starting a second purchase.
+  - **For self-hosters: password resets and SSO without the dashboard.** If your installation can't send email, administrators can copy a one-time password reset link from Members. The deployment job can set up SSO on a new installation, rotate its credentials without turning sign-in off, and preview or apply a configuration file.
+  - **For self-hosters: security updates that need action.** Update to the new images for the Next.js and MySQL client fixes. Standalone installations now need Node 24.24.0 or later within Node 24. `openwork config diff` and `openwork config deploy` now exit with code 2 when they find or apply changes, so check any scripts that use them.
+
+</Update>
+
 <Update label="December 15th" tags={["🐛 Bug Fixes", "🚀 New Features"]}>
 
   ## [v0.18.81](https://github.com/different-ai/openwork/compare/v0.18.80...v0.18.81): Keep your tools up to date after a connection drops

@@ -58,6 +58,8 @@ export interface ChromeSurfaceOptions {
    * (Tailwind v4 `hover:` and `group-hover:` are gated on `(hover: hover)`) never appear.
    */
   mouse?: boolean;
+  /** Use a synthetic device in local headless Chrome. Optionally supply a test WAV. */
+  fakeMicrophone?: true | string;
   /**
    * Chrome --host-resolver-rules, e.g. "MAP office.acmerobotics.internal:80 127.0.0.1:52664": the browser shows and links to a
    * real-looking address while reaching a local service. Local Chrome only.

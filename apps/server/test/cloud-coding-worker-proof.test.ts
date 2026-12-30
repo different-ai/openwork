@@ -58,7 +58,7 @@ test.each([[undefined, token], [worker, undefined], [undefined, undefined]] as c
     const [v1, v2, probe] = registrationPaths("mcp-bearer");
     expect(v1).toBeInstanceOf(Object);
     expect(v1).toEqual(desired);
-    expect(v2).toEqual({ type: "remote", url: desired.url, headers: { ...desired.headers, "x-openwork-mcp-client-capabilities": "native-skills-v1" }, protocol: "auto", oauth: false });
+    expect(v2).toEqual({ type: "remote", url: desired.url, headers: { ...desired.headers, "x-openwork-mcp-client-capabilities": "native-skills-v1,native-mcp-app-v1" }, protocol: "auto", oauth: false });
     expect(probe?.headers).toEqual({ accept: "application/json, text/event-stream", authorization: desired.headers.Authorization, "content-type": "application/json" });
   });
 });

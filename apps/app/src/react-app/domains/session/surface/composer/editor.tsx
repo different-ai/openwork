@@ -129,6 +129,7 @@ export type LexicalPromptEditorHandle = {
   replaceInlineMentionWithText: (replacement: string) => string | null;
   insertFileMentionAtSelection: (path: string) => string;
   draftOffsetAtSelection: () => number | null;
+  selectionEdit: () => { text: string; apply: (value: string) => boolean } | null;
   draftSelectionRange: () => { start: number; end: number } | null;
 };
 
@@ -1901,6 +1902,36 @@ function ImperativeHandlePlugin(props: { editorRef: ForwardedRef<LexicalPromptEd
     },
     draftOffsetAtSelection() {
       return editor.getEditorState().read(() => $draftOffsetAtSelection());
+    },
+    selectionEdit() {
+      if (!editor.isEditable() || editor.isComposing()) return null;
+      return editor.getEditorState().read(() => {
+        const range = $getSelection();
+        if (!$isRangeSelection(range) || range.isCollapsed() || range.anchor.key !== range.focus.key
+          || range.anchor.type !== "text" || range.focus.type !== "text") return null;
+        const node = range.anchor.getNode();
+        if (!$isTextNode(node) || !node.isSimpleText()) return null;
+        const revision = $getRoot();
+        const key = node.getKey();
+        const start = Math.min(range.anchor.offset, range.focus.offset);
+        const end = Math.max(range.anchor.offset, range.focus.offset);
+        const text = node.getTextContent().slice(start, end);
+        if (!text.trim() || text.length > 16_384 || range.getTextContent() !== text) return null;
+        return { text, apply(value: string) {
+          if (!editor.isEditable() || editor.isComposing() || !editor.getRootElement()?.isConnected
+            || !value.trim() || value.length > 16_384 || /[\r\n\u0000]/.test(value)) return false;
+          let applied = false;
+          editor.update(() => {
+            const live = $getNodeByKey(key);
+            if ($getRoot() !== revision || live !== node || !$isTextNode(live) || !live.isAttached()
+              || live.getTextContent().slice(start, end) !== text) return;
+            live.select(start, end).insertText(value);
+            applied = true;
+          }, { discrete: true, tag: HISTORY_PUSH_TAG });
+          if (applied) editor.focus();
+          return applied;
+        } };
+      });
     },
     draftSelectionRange() {
       return editor.getEditorState().read(() => {

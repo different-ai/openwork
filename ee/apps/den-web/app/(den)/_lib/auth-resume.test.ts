@@ -21,6 +21,20 @@ test("tool approval links preserve the workspace and request through sign-in", (
   assert.equal(signsInInPlace(`${pathname}/nested`), false);
 });
 
+test("a guest returns to the exact shared collection after signing in", () => {
+  const pathname = "/shared-workspace";
+  const search = "?id=e6b3c455-e4d8-4173-aec0-6e3a495bb6e7";
+  assert.equal(getAuthResumeUrl({ pathname, search }, origin), origin + pathname + search);
+  assert.equal(signsInInPlace(pathname + "/settings"), false);
+});
+
+test("guest app sign-in returns only to the app invitation", () => {
+  const pathname = "/shared-app";
+  const search = "?id=e6b3c455-e4d8-4173-aec0-6e3a495bb6e7";
+  assert.equal(getAuthResumeUrl({ pathname, search }, origin), origin + pathname + search);
+  assert.equal(signsInInPlace(pathname + "/settings"), false);
+});
+
 test("only the exact artifact route signs in in place", () => {
   for (const pathname of ["/artifacts", "/artifact/nested", "/dashboard"]) {
     assert.equal(signsInInPlace(pathname), false);

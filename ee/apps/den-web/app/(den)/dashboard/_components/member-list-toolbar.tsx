@@ -1,5 +1,6 @@
 "use client";
 
+import { PublicPart } from "@openwork/ui/modules";
 import type { ReactNode } from "react";
 import { FilterInput } from "./item-list";
 
@@ -12,7 +13,9 @@ export function MemberListToolbar({ collection, value, onChange, action, seconda
 }) {
   return (
     <div className="mb-4 flex items-center justify-between gap-3" data-testid={`${collection}-toolbar`}>
-      <FilterInput className="w-64 max-w-[60%]" placeholder={`Filter ${collection}`} value={value} onChange={onChange} />
+      <PublicPart path="dashboard.members.filter" value={{ collection, filtered: !!value.trim(), placeholder: `Filter ${collection}` }}>
+        {({ placeholder }) => <FilterInput className="w-64 max-w-[60%]" placeholder={placeholder} value={value} onChange={onChange} />}
+      </PublicPart>
       <div className="flex shrink-0 items-center gap-2">{secondary}{action}</div>
     </div>
   );

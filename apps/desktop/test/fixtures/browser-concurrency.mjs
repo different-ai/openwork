@@ -3,7 +3,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import path from "node:path";
-import { app, BrowserWindow, ipcMain } from "electron";
+import { app, BrowserWindow, ipcMain, session } from "electron";
+import { DRAFT_OWNER_KEY } from "@openwork/browser-tabs";
 import { createBrowserPanel } from "../../electron/browser-panel.mjs";
 
 app.setPath("userData", process.env.OPENWORK_BROWSER_TEST_PROFILE);
@@ -14,6 +15,7 @@ async function run() {
   const loading = Promise.withResolvers();
   const finish = Promise.withResolvers();
   let referenceLoads = 0;
+  let offline = false;
   const server = createServer(async (request, response) => {
     if (request.url === "/slow") {
       loading.resolve();
@@ -22,6 +24,7 @@ async function run() {
     response.setHeader("Content-Type", "text/html");
     if (request.url.startsWith("/read/")) {
       referenceLoads++;
+      if (offline) return response.destroy();
       response.end('<!doctype html><title>Reference</title><p>Reference page</p>');
       return;
     }
@@ -68,7 +71,80 @@ async function run() {
     ],
   });
 
-  if (process.env.OPENWORK_BROWSER_SCENARIO === "memory") {
+  if (process.env.OPENWORK_BROWSER_SCENARIO === "phone-passkeys") {
+    websiteRules = [];
+    assert.equal(await ui("refreshWebsiteRules()"), true);
+    // Nothing goes on screen: the sheet is made and drawn, never shown, and the
+    // host says it is visible unless a step says otherwise.
+    BrowserWindow.prototype.show = () => {};
+    let minimized = false;
+    panel.registerWindowShortcuts(host);
+    host.isVisible = () => true;
+    host.isMinimized = () => minimized;
+    const browserSession = session.fromPartition("persist:openwork-browser");
+    const qrCode = `FIDO:/${"0123456789".repeat(17)}`;
+    const contents = () => host.contentView.children[0].webContents;
+    const frame = () => contents().mainFrame;
+    const ask = (from = frame()) => browserSession.emit("webauthn-hybrid-request", {}, { relyingPartyId: "localhost", requestType: "get", qrCode, frame: from });
+    const codes = async (expected, label) => {
+      await delay(150);
+      assert.equal(BrowserWindow.getAllWindows().filter((item) => item !== host && item.getParentWindow() === host).length, expected, label);
+    };
+    await ui(`selectSession(${JSON.stringify(DRAFT_OWNER_KEY)})`);
+    await ui(`show(${JSON.stringify(DRAFT_OWNER_KEY)})`);
+    await ui(`createTab(${JSON.stringify(url)}, ${JSON.stringify(DRAFT_OWNER_KEY)})`);
+    await delay(300);
+
+    ask();
+    await codes(0, "off: no code");
+    assert.equal(await ui("phonePasskeys(true)"), true);
+    ask();
+    await codes(1, "on: one code");
+    await ui('claimDraft("chat")');
+    await codes(1, "a draft that becomes a conversation keeps its code");
+    await ui("hide()");
+    await codes(0, "hidden panel: no code");
+    await ui('show("chat")');
+    await codes(1, "shown panel: the code is back");
+    minimized = true;
+    host.emit("minimize");
+    await codes(0, "minimized window: no code");
+    minimized = false;
+    host.emit("restore");
+    await codes(1, "restored window: the code is back");
+    await ui('selectSession("other")');
+    await codes(0, "another conversation: no code");
+    await ui('selectSession("chat")');
+    await ui('show("chat")');
+    await codes(1, "back in the conversation: the code is back");
+    browserSession.emit("webauthn-hybrid-request-completed", {}, { relyingPartyId: "localhost", frame: frame() });
+    await codes(0, "completed: no code");
+
+    ask();
+    await codes(1, "asked again");
+    await contents().loadURL(`${url}next`);
+    await codes(0, "navigated: no code");
+    ask();
+    await codes(1, "the new page can ask");
+    contents().forcefullyCrashRenderer();
+    await codes(0, "crashed: no code");
+    await contents().loadURL(url);
+
+    const page = await task("chat", "observe", {});
+    ask();
+    await codes(1, "the person sees the code while an agent works");
+    const stopped = await panel.browserTask({ sessionId: "chat", operation: "observe", args: { tabId: page.tabId } });
+    assert.equal(stopped.code, "paused", "the agent waits for the person");
+    assert.doesNotMatch(JSON.stringify([stopped, await ui("state()")]), /FIDO/);
+    assert.equal(await ui("phonePasskeys(false)"), false);
+    await codes(0, "turned off: no code");
+    console.log("Phone passkey code followed its tab.");
+    server.close();
+    app.exit(0);
+    return;
+  }
+
+  if (["memory", "recovery"].includes(process.env.OPENWORK_BROWSER_SCENARIO)) {
     const denyRules = websiteRules;
     websiteRules = [];
     assert.equal(await ui("refreshWebsiteRules()"), true);
@@ -80,12 +156,55 @@ async function run() {
     await ui('selectSession("lookup")');
     await ui('show("lookup")');
     const reference = await task("lookup", "open", { url: url + "read/one" });
+    if (process.env.OPENWORK_BROWSER_SCENARIO === "recovery") {
+      const tabId = reference.tabId;
+      await ui('endTurn("lookup")');
+      await ui("hide()");
+      await waitForLiveCount(0);
+      offline = true;
+      const failed = await panel.browserTask({ sessionId: "lookup", operation: "observe", args: { tabId } });
+      assert.equal(failed.ok, false);
+      assert.equal(panel.liveTabCount(), 0);
+      const tabs = (await task("lookup", "tabs")).tabs;
+      assert.deepEqual(tabs.map(tab => [tab.tabId, tab.status]), [[tabId, "suspended"]]);
+      offline = false;
+      const retried = await task("lookup", "open", { url: url + "read/one" });
+      assert.equal(retried.tabId, tabId);
+      await ui('endTurn("lookup")');
+      await waitForLiveCount(0);
+      const before = referenceLoads;
+      websiteRules = denyRules;
+      assert.equal(await ui("refreshWebsiteRules()"), true);
+      const args = { tabId, url: url + "next" };
+      const denied = await panel.browserTask({ sessionId: "lookup", operation: "navigate", args });
+      assert.equal(denied.code, "website_blocked");
+      assert.equal(panel.liveTabCount(), 0);
+      websiteRules = [];
+      assert.equal(await ui("refreshWebsiteRules()"), true);
+      const moved = await task("lookup", "navigate", args);
+      assert.equal(moved.tabId, tabId);
+      assert.equal(moved.url, args.url);
+      assert.equal(referenceLoads, before, "navigation must not reload the previous site");
+      await ui('closeSession("lookup")');
+      const other = await task("handoff", "open", { url: url + "read/two" });
+      await ui('endTurn("handoff")');
+      await waitForLiveCount(0);
+      const handed = await task("handoff", "handoff", { tabId: other.tabId });
+      assert.equal(handed.status, "paused");
+      assert.deepEqual((await task("handoff", "tabs")).tabs, [{ tabId: other.tabId, status: "paused" }]);
+      await delay(450);
+      assert.equal(panel.liveTabCount(), 1);
+      await ui('closeSession("handoff")');
+      panel.destroy();
+      server.close();
+      process.stdout.write("Sleeping tabs recovered\n");
+      return;
+    }
     const original = host.contentView.children[0].webContents;
     await ui('endTurn("lookup")');
-    await ui("hide()");
     await delay(450);
-    assert.equal(original.isDestroyed(), false);
-    await ui("throttleIdle(false, true)");
+    assert.equal(original.isDestroyed(), false, "visible reference pages stay live");
+    await ui("hide()");
     await waitForLiveCount(0);
     assert.equal(original.isDestroyed(), true, "completed idle lookup must release its native page");
     assert.equal(panel.liveTabCount(), 0);
@@ -129,21 +248,24 @@ async function run() {
     const form = await task("guarded", "open", { url: url + "form" });
     await ui('endTurn("guarded")');
     await ui(`createTab("${url}read/manual", "guarded")`);
-    await task("guarded", "open", { url: url + "read/task" });
+    const manual = host.contentView.children[0].webContents;
+    while (manual.getURL() !== url + "read/manual") await once(manual, "did-navigate");
+    const guarded = await task("guarded", "open", { url: url + "read/task" });
     await ui("hide()");
     await delay(650);
     assert.equal(panel.liveTabCount(), 3, "forms, personal tabs and unfinished tasks stay live");
     await ui('endTurn("guarded")');
-    await ui("throttleIdle(false, false)");
+    await ui('show("guarded")');
     await delay(450);
-    assert.equal(panel.liveTabCount(), 3, "turning off the flag cancels pending timers");
-    await ui("throttleIdle(true, true)");
+    assert.equal((await ui("state()")).activeTabId, guarded.tabId);
+    assert.equal(panel.liveTabCount(), 3, "showing the tab cancels pending suspension");
+    await ui("hide()");
     await waitForLiveCount(2);
+    assert.equal(manual.isDestroyed(), false);
     await ui(`selectTab("${form.tabId}")`);
     await ui('show("guarded")');
     assert.equal(host.contentView.children[0].webContents.getURL(), url + "form");
     await ui('closeSession("guarded")');
-    await ui("throttleIdle(false, false)");
     panel.destroy();
     server.close();
     process.stdout.write("Browser memory saver released and restored idle tabs\n");
@@ -187,8 +309,7 @@ async function run() {
 
   await ui('show("alpha")');
   // Park an idle page while a different conversation has a capture in flight.
-  assert.equal(secondPage.getBackgroundThrottling(), false);
-  await ui("throttleIdle(true)");
+  assert.equal(firstPage.getBackgroundThrottling(), false);
   const read = firstPage.executeJavaScriptInIsolatedWorld;
   firstPage.executeJavaScriptInIsolatedWorld = async (...args) => {
     firstPage.executeJavaScriptInIsolatedWorld = read;
@@ -216,7 +337,7 @@ async function run() {
   await ui(`release(${JSON.stringify(b.tabId)}, "beta")`);
   await delay(350);
   assert.equal(secondPage.getBackgroundThrottling(), true);
-  await ui("throttleIdle(false)");
+  await capture("beta", b.tabId, "wake after releasing direct browser control");
   assert.equal(secondPage.getBackgroundThrottling(), false);
 
   const extra = await task("alpha", "open", { url: url + "other", disposition: "new" });

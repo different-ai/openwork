@@ -27,9 +27,10 @@ export function useSetWorkspaceDefaultModel() {
   const profile = scope?.profileId;
   const runtime = scope?.runtime;
   const workspaceId = scope?.workspaceId;
+  const projectId = workspace?.projectId;
   const setDefault = useCallback((model: ModelRef, variant: string | null = null) => {
     if (!profile || !runtime || !workspaceId) return false;
-    return setWorkspaceDefaultModel({ profileId: profile, runtime, workspaceId }, model, variant);
-  }, [profile, runtime, workspaceId]);
+    return setWorkspaceDefaultModel({ profileId: profile, runtime, workspaceId, ...(projectId ? { projectId } : {}) }, model, variant);
+  }, [profile, runtime, workspaceId, projectId]);
   return scope ? setDefault : undefined;
 }

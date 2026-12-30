@@ -1,9 +1,9 @@
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
-import { machine } from "node:os";
-import { join } from "node:path";
+import { cpus, machine } from "node:os";
 import { sandboxErrorCode } from "@openwork/sandbox";
 import { SandboxFolderError } from "./sandbox-mounts.js";
+import { windowsSandboxSetup, type WindowsSandboxReadiness, type WindowsSandboxSetupFailure } from "./windows-sandbox-setup.js";
 import { createWorkspaceKvStore, isRecord } from "./workspace-kv-store.js";
 
 export type SandboxStepId = "download" | "start" | "folders";
@@ -47,13 +47,36 @@ function virtualizationUnavailable() {
   return new SandboxPreparationError({ code: "virtualization_unavailable", message: "This computer can't start the sandbox.", action: process.platform === "linux" ? "Ask your administrator to enable virtualization and give OpenWork access to it." : "Install the latest version of OpenWork and check that virtualization is available.", retryable: false });
 }
 
+export function windowsSetupStep(state: WindowsSandboxReadiness, failure: WindowsSandboxSetupFailure | null): { message: string; action: string } | null {
+  switch (state) {
+    case "turn_on":
+      if (failure === "declined") return { message: "Windows didn't get permission to turn on the sandbox.", action: "Try again with an administrator's approval." };
+      if (failure === "failed") return { message: "Windows couldn't turn on the sandbox.", action: "Ask your IT administrator to turn on Windows Hypervisor Platform in Windows Features." };
+      return { message: "Windows needs one change before the sandbox can run.", action: "Turn on Windows Hypervisor Platform. An administrator has to approve it." };
+    case "turning_on": return { message: "Windows is turning on the sandbox.", action: "This can take a few minutes." };
+    case "restart": return { message: "Restart your computer to finish turning on the sandbox.", action: "If you already restarted, ask your IT administrator for help." };
+    case "firmware": return { message: "Virtualization is turned off on this computer.", action: "Ask your IT administrator to turn it on in the computer's startup settings (BIOS or UEFI), then restart." };
+    default: return null;
+  }
+}
+
+async function checkWindowsSandbox() {
+  const { state, failure } = await windowsSandboxSetup.readiness();
+  if (state === "ready") return;
+  const step = windowsSetupStep(state, failure);
+  if (!step) throw virtualizationUnavailable();
+  const action = state === "turn_on" ? "Open Settings, then Permissions, and choose Turn on." : step.action;
+  throw new SandboxPreparationError({ code: "virtualization_unavailable", message: step.message, action, retryable: false });
+}
+
 export async function checkSandboxPlatform(surface: "local" | "sharing" = "sharing") {
   if (surface === "local" && process.platform === "win32" && process.arch === "x64" && machine() === "x86_64") {
-    await access(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WinHvPlatform.dll")).catch(() => { throw virtualizationUnavailable(); });
+    await checkWindowsSandbox();
     return;
   }
   if (process.platform === "darwin" && process.arch !== "arm64") {
-    throw new SandboxPreparationError({ code: "unsupported_platform", message: "This Mac can't run the sandbox.", action: "Use a version of OpenWork made for a Mac with Apple silicon.", retryable: false });
+    const appleSilicon = cpus()[0]?.model.includes("Apple");
+    throw new SandboxPreparationError({ code: "unsupported_platform", message: "This Mac can't run the sandbox.", action: appleSilicon ? "Use a version of OpenWork made for a Mac with Apple silicon." : "It needs a Mac with Apple silicon.", retryable: false });
   }
   if (!(["darwin", "linux"].includes(process.platform) && ["arm64", "x64"].includes(process.arch))) {
     throw new SandboxPreparationError({ code: "unsupported_platform", message: "The sandbox isn't available on this computer.", action: "Use a Mac with Apple silicon or a Linux computer with virtualization enabled.", retryable: false });

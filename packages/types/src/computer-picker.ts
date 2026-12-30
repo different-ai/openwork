@@ -22,12 +22,27 @@ export const PICKER_SANDBOX_MODES = ["tools", "only"] as const
 export type PickerSandboxMode = (typeof PICKER_SANDBOX_MODES)[number]
 
 const timestampSchema = z.iso.datetime({ offset: true })
+export const nativeApprovalSchema = z.enum(["ask", "auto", "full"])
+export type NativeApproval = z.infer<typeof nativeApprovalSchema>
+export const nativeAccessSchema = z.strictObject({
+  mode: nativeApprovalSchema,
+  duration: z.enum(["15m", "hour", "chat", "persistent"]),
+  version: z.string().min(1).max(128),
+  afterApproval: z.uuid().optional(),
+})
+export type NativeAccess = z.infer<typeof nativeAccessSchema>
 
 /** One row of the list a person picks a computer from, whatever kind of computer it is. */
 export const pickerComputerSchema = z.object({
   id: z.string().min(1).max(256),
   name: z.string(),
   kind: z.enum(PICKER_COMPUTER_KINDS),
+  native: z.literal(true).optional(),
+  accessMode: z.preprocess(mode => mode === "reads" ? "ask" : mode, nativeApprovalSchema.optional()),
+  accessVersion: z.string().optional(),
+  accessPersistent: z.boolean().optional(),
+  accessExpires: z.number().optional(),
+  requiresReselection: z.literal(true).optional(),
   provider: z.enum([...REMOTE_DEVICE_PROVIDERS, LOCAL_SANDBOX_PROVIDER]),
   host: z.string().nullable(),
   platform: z.enum(REMOTE_DEVICE_PLATFORMS).nullable(),
@@ -51,7 +66,7 @@ export const sessionComputerStateSchema = z.object({
 })
 export type SessionComputerState = z.infer<typeof sessionComputerStateSchema>
 
-export const sessionComputerSelectRequestSchema = z.strictObject({ computerId: z.string().min(1).max(256) })
+export const sessionComputerSelectRequestSchema = z.strictObject({ computerId: z.string().min(1).max(256), access: nativeAccessSchema.optional() })
 export type SessionComputerSelectRequest = z.infer<typeof sessionComputerSelectRequestSchema>
 
 export const sessionComputerSelectResponseSchema = sessionComputerStateSchema.extend({

@@ -1,0 +1,106 @@
+---
+title: "Add a choice to the Effort picker"
+sidebarTitle: "Model behaviors"
+description: "Build a standalone TypeScript extension that modifies one authorized Responses turn on Desktop and Web."
+---
+
+<Warning>
+  **Alpha.** Extensions default off. Use matching builds of the CLI, Den, Gateway, runner and client. An administrator reviews releases and controls who can use them. The host checks the effective `openworkModules` grant and the signed-in member’s access.
+</Warning>
+
+![Three assigned choices in the regular Effort picker](/images/extensions/model-behaviors.png)
+
+## Author a behavior
+
+Create a directory called `request-behaviors` and save the two files below. Economical sets low reasoning effort and caps output at 2,000 tokens. Financial review appends instructions. Each option applies to one message and its tool continuations.
+
+<CodeGroup>
+```json openwork.json
+{
+  "name": "request-behaviors",
+  "version": "1.0.0",
+  "server": "server.ts",
+  "permissions": [
+    "models.request.modify"
+  ]
+}
+```
+
+```ts server.ts
+import type { ModelBehavior } from "@openwork/sdk"
+
+export const economical = {
+  label: "Economical",
+  description: "Use low effort and at most 2,000 output tokens.",
+  configure({ request }) {
+    return {
+      ...request,
+      max_output_tokens: 2000,
+      reasoning: { effort: "low" },
+    }
+  },
+} satisfies ModelBehavior
+
+export const financialReview = {
+  label: "Financial review",
+  description: "Check calculations, sources and assumptions.",
+  available({ route }) {
+    return route.protocol === "openai.responses"
+  },
+  configure({ request }) {
+    return {
+      ...request,
+      instructions: [
+        request.instructions,
+        "Verify every financial calculation.",
+        "Identify assumptions and cite source documents.",
+        "Flag discrepancies before concluding.",
+      ].join("\n"),
+    }
+  },
+} satisfies ModelBehavior
+```
+</CodeGroup>
+
+The CLI provides [type declarations](#build-offline) for your editor. The import is type-only. You can build outside the OpenWork repository. The repository example is in `examples/modules/request-behaviors`.
+
+## Build offline
+
+Run these commands in the directory containing `openwork.json`. Choose new paths for generated files. The alpha CLI refuses to overwrite existing files.
+
+```sh
+openwork extensions sdk --out openwork.d.ts
+openwork extensions build . --out release.json
+openwork extensions review release.json --json
+```
+
+If you have TypeScript installed, run `tsc --noEmit --strict --target es2022 openwork.d.ts server.ts`. The CLI checks the supported syntax and validates the resulting operations independently of TypeScript. It never imports the server file. Inspect `behaviors`, `behaviorPermissions` and the release digest before installation.
+
+## Assign a pilot
+
+Follow the [organization prerequisites](/extensions/install). Use the immutable organization ID, a tester’s exact email or membership ID and the reviewed digest. Neither sign-in nor approval grants access to a new model.
+
+```sh
+openwork extensions install release.json --org "$org" --approve "$digest" --members "$tester" --dry-run
+openwork extensions install release.json --org "$org" --approve "$digest" --members "$tester"
+```
+
+Refresh Web or restart Desktop. Select an authorized OpenAI Responses model in an eligible Gateway connection and open **Effort**. Choose **Economical**, send one message, then try **Financial review**. The normal selection returns after each send. Gateway limits and metering continue to apply.
+
+To pause both choices while keeping the release installed, run `openwork extensions audience request-behaviors --org "$org" --none`. For separate audiences, install the behaviors as separate releases with distinct IDs. A later installation can keep the same audience across upgrades. Clients recheck access and reject stale selections.
+
+## What the compiler accepts
+
+This alpha compiles a small subset of typed TypeScript to reviewable data. Use the parameter names and expression forms in these examples. Unsupported code fails at build time. The host executes validated operations. A customer can combine the supported operations without shipping a new host binary.
+
+| Author API | Supported behavior |
+| --- | --- |
+| Named exports | Up to eight distinct ordinary behaviors in a single TypeScript entry of at most 64 KiB. Use a standalone manifest with a lowercase slug as the name or an explicit slug in `id`. |
+| `available` | Optional Responses protocol check. [Persistent](/extensions/persistent) also requires the persistent reasoning capability. The host checks model compatibility and permissions. |
+| `configure` | Return a spread of `request`. Set `reasoning.effort` to low, medium or high, apply an integer cap from 1 to 32,768 or append literal instruction lines with `.join("\n")`. Stricter existing caps win. |
+| `onEvent` | A Persistent entry can request a wait until the host's validated wake time. Stop, revocation and the original deadline take priority. |
+| Permissions | Use `models.request.modify` for any behavior. Add `sessions.schedule` only for Persistent. |
+
+The examples cover OpenAI Responses via Gateway. Ordinary behaviors currently exclude direct providers, model profiles and other protocols. Reserved effort labels are rejected. Conflicting ordinary labels across releases are hidden until resolved. Assignment never enables arbitrary provider endpoints, credential access or a new transport.
+
+The server entry has no general JavaScript runtime. Arbitrary callbacks, network access, custom timers, `onComplete`, `onCancel` and direct access to session storage are outside this version. For a service that needs a backend, see [portable backends](/extensions/backend).

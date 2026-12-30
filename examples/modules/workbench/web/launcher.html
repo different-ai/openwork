@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Workbench · OpenWork</title><link rel="stylesheet" href="/base.css"><link rel="stylesheet" href="/launcher.css">
+<script type="module" src="/launcher.mjs"></script>
+</head>
+<body>
+<header><a class="brand" href="/apps">OpenWork</a><span class="crumb">Workbench</span>
+  <span id="actor" class="status" hidden></span><button id="logout" hidden>Sign out</button>
+</header>
+<main class="wrap">
+  <p role="alert" hidden></p>
+  <form class="panel" id="login" hidden>
+    <span class="eyebrow">Local workspace</span><h1>Open your tools</h1>
+    <p class="subtle">Paste a temporary access key from the Workbench terminal. This tab keeps it until you sign out or close the tab.</p>
+    <label>Access key<input type="password" autocomplete="off" maxlength="43" required></label>
+    <button class="primary">Continue</button>
+  </form>
+  <div id="workspace" hidden>
+    <div class="title">
+      <div><span class="eyebrow">Your workspace</span><h1>Team apps</h1></div>
+      <div class="row"><button id="layout">List view</button><button class="primary" id="tools">Customize</button></div>
+    </div>
+    <div class="panel" id="settings" hidden>
+      <div class="row"><label>Open on startup<select id="start"></select></label><button id="restore">Restore defaults</button></div>
+      <div class="row"><div><h2>Workspace recipe</h2><p class="subtle">Share the layout and required tools. Everyone signs in with their own account.</p></div>
+        <div class="row"><button id="save">Export recipe</button><label id="upload">Import recipe<input type="file" accept=".json,application/json"></label></div>
+      </div>
+      <div id="preview" hidden><p></p><ul></ul><div class="row"><button id="discard">Cancel</button><button id="install" class="primary">Install for my account</button></div></div>
+    </div>
+    <div id="apps"></div>
+  </div>
+</main>
+</body>
+</html>

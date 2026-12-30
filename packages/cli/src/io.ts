@@ -10,6 +10,8 @@ export type Io = {
   out(text: string): void
   err(text: string): void
   confirm(question: string): Promise<boolean>
+  approveReload?(digest: string, signal: AbortSignal): Promise<boolean>
+  prompt?(question: string): Promise<string>
   piped(): Promise<string | null>
   hidden(question: string): Promise<string>
   fetch: typeof fetch
@@ -41,6 +43,10 @@ export function processIo(): Io {
     interactive,
     out: (text) => process.stdout.write(`${text}\n`),
     err: (text) => process.stderr.write(`${text}\n`),
+    prompt: async question => {
+      const reader = createInterface({ input: process.stdin, output: process.stderr })
+      try { return (await reader.question(question)).trim() } finally { reader.close() }
+    },
     confirm: async (question) => {
       const prompt = createInterface({ input: process.stdin, output: process.stderr })
       try {
@@ -48,6 +54,21 @@ export function processIo(): Io {
         return /^y(es)?$/i.test(answer.trim())
       } finally {
         prompt.close()
+      }
+    },
+    approveReload: async (digest, signal) => {
+      const input = process.stdin
+      if (signal.aborted || input.readableEnded || input.destroyed) return false
+      const lines = createInterface({ input, terminal: false })
+      const end = () => lines.close()
+      signal.addEventListener("abort", end, { once: true })
+      try {
+        for await (const line of lines) return !signal.aborted && line.trim() === "approve " + digest
+        return false
+      } finally {
+        signal.removeEventListener("abort", end)
+        lines.close()
+        input.pause()
       }
     },
     piped: async () => {

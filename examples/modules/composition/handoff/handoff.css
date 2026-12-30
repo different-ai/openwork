@@ -1,0 +1,22 @@
+.ow-handoff {
+  width: min(100%, 46rem);
+  margin: 0 auto;
+  padding: clamp(1rem, 4vw, 3rem);
+  color: var(--foreground);
+  font-size: 0.9375rem;
+  overflow-wrap: anywhere;
+}
+.ow-handoff :is(header, div) { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; }
+.ow-handoff header { justify-content: space-between; }
+.ow-handoff header span { color: var(--muted-foreground); font-size: 0.8125rem; }
+.ow-handoff h1 { font-weight: 600; font-size: 1.625rem; margin-top: 1.75rem; letter-spacing: -0.032em; }
+.ow-handoff h2 { font-weight: 600; font-size: 1rem; }
+.ow-handoff p { color: var(--muted-foreground); line-height: 1.55; margin: 0.3rem 0 1.35rem; }
+.ow-handoff label { font-weight: 500; font-size: 0.875rem; }
+.ow-handoff textarea {
+  display: block; width: 100%; min-height: 10rem; resize: vertical; line-height: 1.6;
+  border: 1px solid var(--border); border-radius: 0.75rem; padding: 1rem; margin: 0.5rem 0 0.8rem;
+}
+.ow-handoff section { border-top: 1px solid var(--border); margin-top: 1.75rem; padding: 1.5rem 0; }
+.ow-handoff [role="alert"] { color: var(--destructive); margin-top: 1rem; }
+.ow-handoff blockquote { background: var(--muted); padding: 0.9rem; margin: 1rem 0; border-radius: 0.6rem; }

@@ -3,7 +3,7 @@ import Redis from "ioredis"
 import { appLogger } from "../observability/logger.js"
 
 type Listener = () => void
-type ChannelName = "work" | "request_done" | "command_updated" | "cloud_chat_changed" | "user_update" | "computer_command_updated" | "computer_command_available" | "automation_notification"
+type ChannelName = "work" | "request_done" | "command_updated" | "cloud_chat_changed" | "user_update" | "computer_command_updated" | "computer_command_available" | "automation_notification" | "extension_workspace"
 
 const REDIS_CHANNEL = "openwork:remote-session-signal:v1"
 const INSTANCE_ID = randomUUID()
@@ -45,6 +45,7 @@ const hubs: Record<ChannelName, ReturnType<typeof createSignalHub>> = {
   computer_command_updated: createSignalHub("computer_command_updated"),
   computer_command_available: createSignalHub("computer_command_available"),
   automation_notification: createSignalHub("automation_notification"),
+  extension_workspace: createSignalHub("extension_workspace"),
 }
 
 type PubSubState = {
@@ -91,7 +92,7 @@ function parseSignalPayload(raw: string): { channel: ChannelName; key: string; o
     const key = parsed.key
     const origin = parsed.origin
     if (
-      (channel === "work" || channel === "request_done" || channel === "command_updated" || channel === "cloud_chat_changed" || channel === "user_update" || channel === "computer_command_updated" || channel === "computer_command_available" || channel === "automation_notification")
+      (channel === "work" || channel === "request_done" || channel === "command_updated" || channel === "cloud_chat_changed" || channel === "user_update" || channel === "computer_command_updated" || channel === "computer_command_available" || channel === "automation_notification" || channel === "extension_workspace")
       && typeof key === "string"
       && typeof origin === "string"
     ) {
@@ -166,6 +167,20 @@ function emit(channel: ChannelName, key: string): void {
 
 function pairKey(left: string, right: string): string {
   return `${left}\0${right}`
+}
+
+type SharedResource = { organizationId: string; extensionId: string; workspaceId: string }
+
+function resourceKey(scope: SharedResource) {
+  return JSON.stringify([scope.organizationId, scope.extensionId, scope.workspaceId])
+}
+
+export function onWorkspaceChange(scope: SharedResource, listener: Listener) {
+  return hubs.extension_workspace.on(resourceKey(scope), listener)
+}
+
+export function signalWorkspaceChange(scope: SharedResource) {
+  emit("extension_workspace", resourceKey(scope))
 }
 
 export function onRemoteSessionWork(organizationId: string, ownerMemberId: string, listener: Listener): () => void {

@@ -173,7 +173,7 @@ test("a local sandbox is not selectable without an executor or for an invalid pr
   expect(await withSandbox.binding("relative/path", "chat")).toBeNull();
 });
 
-test("the real local runtime keeps tool admission and accepts computer-only arguments", async () => {
+test("the real local runtime enforces admission for both routed and direct searches", async () => {
   const workspace = join(temp, "workspace");
   await mkdir(workspace);
   const config = { ...computersFixture(workspace, temp), workspaces: [{ id: "fixture-workspace", path: workspace, name: "Workspace", preset: "starter", workspaceType: "local" }] };
@@ -189,6 +189,7 @@ test("the real local runtime keeps tool admission and accepts computer-only argu
   const options = { sessionID: "chat", signal: new AbortController().signal };
   try {
     await expect(runtime.executeComputerCall(workspace, call, options)).rejects.toThrow("disabled");
+    await expect(runtime.execute(workspace, call.tool, call.input, options)).rejects.toThrow("disabled");
     expect(construct).not.toHaveBeenCalled();
     enabled = true;
     expect(await runtime.status(workspace)).toEqual({ mode: "off" });
@@ -207,8 +208,10 @@ test("the real local runtime keeps tool admission and accepts computer-only argu
       expect(execution.status).toBe(200);
       expect(await execution.json()).toMatchObject({ result: { content: [{ text: "notes.md" }] } });
     } finally { await bridge.close(); }
-    expect(onRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ command: expect.stringContaining("head -n 3") }));
-    await expect(runtime.execute(workspace, call.tool, call.input, options)).rejects.toThrow();
+    // Search reads one extra row to detect truncation at the requested limit.
+    expect(onRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ command: expect.stringContaining("head -n '4'") }));
+    enabled = false;
+    await expect(runtime.execute(workspace, call.tool, call.input, options)).rejects.toThrow("disabled");
     expect(onRun).toHaveBeenCalledTimes(1);
   } finally { await runtime.close(); }
 });

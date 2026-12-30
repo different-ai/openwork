@@ -1,7 +1,9 @@
 "use client"
 
+import { PublicPart } from "@openwork/ui/modules"
 import { Tool } from "@/components/ui/tool"
 import type { LspInput, LspToolPart } from "@/lib/build-in-tools"
+import { isToolPartInFlight } from "@/lib/tool-activity"
 import { parseFilename, toolDisplayTitle } from "@/components/tools/path"
 
 interface LspToolProps {
@@ -50,9 +52,11 @@ function getLspToolDetail(part: LspToolPart): string | undefined {
 
 export function LspTool({ part }: LspToolProps) {
   return (
-    <Tool
-      toolPart={part}
-      title={toolDisplayTitle(getLspToolTitle(part), getLspToolDetail(part))}
-    />
+    <PublicPart path="tools.lsp.result" value={{ failed: part.state === "output-error", running: isToolPartInFlight(part) }}>
+      <Tool
+        toolPart={part}
+        title={toolDisplayTitle(getLspToolTitle(part), getLspToolDetail(part))}
+      />
+    </PublicPart>
   )
 }

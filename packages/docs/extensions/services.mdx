@@ -1,0 +1,128 @@
+---
+title: "How do I deploy an extension?"
+sidebarTitle: "Deployment"
+description: "Preview trusted source locally, build a release for your own infrastructure, or publish a declarative module to an organization."
+---
+
+<Warning>
+  **Alpha.** An [organization installation](/extensions/install) serves approved React bundles to signed-in members. A connected preview stays on your computer. Operators deploy their own backend services.
+</Warning>
+
+Choose the command that matches your project. Preview and installation have separate build formats. Keep any server credentials outside the project.
+
+| What you have | What you want | Use |
+| --- | --- | --- |
+| A versioned client or a portable `backend.json` | Share an approved release with members on Desktop and Web | [Organization installation](/extensions/install) |
+| A client or server entry file and a deployment file | Try it with your account | [Connected preview](#preview-source-locally) |
+| The same source project | Run it on infrastructure you control | [Reviewed source release](#build-a-release-for-your-own-infrastructure) |
+| A declarative manifest with `actions` and supported UI changes | Distribute it to an organization | [Organization publishing](#publish-a-declarative-module) |
+
+## Preview source locally
+
+Use the [checkout and account prerequisites](/extensions/overview#run-a-connected-preview). This example uses the [full-stack notebook](/extensions/build). Substitute `./my-dashboard` for the [UI-only example](/extensions/ui).
+
+```sh
+node packages/cli/bin/openwork.mjs dev ./my-app --account current --once --json
+node packages/cli/bin/openwork.mjs dev ./my-app --account current
+```
+
+1. Read the first command's review. Check the app, source files, dependencies, permissions and eligible chat tools. This step works offline.
+2. The second command asks you to approve the digest. Check that it matches the build you reviewed. Open the printed local URL in a fresh browser profile.
+3. Save an edit to the source. Enter `approve <digest>` for the new build after reviewing it. Declining the change or a compile error keeps the last approved version.
+4. Press Ctrl+C to stop. Restart to renew the one-hour grant, switch accounts, change tool grants or refresh the model list.
+
+For a [backend-only project](/extensions/backend), select exactly which tools chat may use.
+
+```sh
+node packages/cli/bin/openwork.mjs dev ./my-reader --account current \
+  --grant-tools notes.getNote
+```
+
+The preview uses a local Node worker and SQLite. The hosted account supplies the verified membership and model grants. Use `--model provider/model` to select the server's text model. Chat uses its own picker. [Run the local example without a login](/extensions/overview#run-without-an-account) if you want to avoid account or model traffic.
+
+## Build a release for your own infrastructure
+
+For the **build-time source path**, an operator can build trusted source and supply a service separately. A host built with a fixed source release uses that release in place of organization discovery. The example below uses the local project. For a signed-in installation, set the deployment's `organizationId` to the intended organization **before review**. Keep `"local"` for local development.
+
+```sh
+source_cli=packages/module-host/source/cli.mjs
+node "$source_cli" review ./my-app/deployment.json
+```
+
+Inspect the source, review and permissions. In the same shell, enter the approved digest and choose a new output directory.
+
+```sh
+printf 'Approved digest > '
+read -r digest
+release="$(mktemp -d)/release"
+node "$source_cli" build ./my-app/deployment.json \
+  --approve "$digest" --out "$release"
+```
+
+The build writes `client.mjs`, `server.mjs` and `review.json`. It stops before installing or starting any services.
+
+1. Keep the release in an operator-controlled location. Pin its directory and digest with `OPENWORK_UI_RELEASE` and `OPENWORK_UI_DIGEST` when building the OpenWork client or starting Vite.
+2. For server functions, run an authorized operation service and configure `OPENWORK_UI_SERVICES` privately on the OpenWork server. The [binding guide](https://github.com/different-ai/openwork/blob/dev/docs/features/openwork-modules/REMOTE.md) covers the approved origin, bearer token, member, scope, release digest and allowed operations. A signed-in installation still requires the feature grant.
+3. Check the release with an authorized member and a denied member. Verify that changing apps cannot expand access. Keep the previous approved release and its matching service configuration for rollback.
+
+The operator owns authentication, storage, isolation, network access and usage limits. Review [Security](/extensions/security) before using real records.
+
+## Publish a declarative module
+
+**Does `openwork publish` deploy a workerd endpoint?** No. It updates the organization's registry. It does not provision a worker, assign a URL or let you register an arbitrary HTTP route.
+
+For a simple UI change that fits the supported slots, you can publish a [declarative module](https://github.com/different-ai/openwork/blob/dev/docs/features/openwork-modules/README.md#start-with-a-declarative-openworkjson). The [Writing Desk example](https://github.com/different-ai/openwork/blob/dev/examples/modules/writing-desk/openwork.json) changes the composer hint and adds an **Insert writing brief** button. The button inserts editable text without sending it.
+
+Replace `my-test-org` with your test organization's slug or ID. Preview the manifest locally first.
+
+```sh
+node packages/cli/bin/openwork.mjs publish ./examples/modules/writing-desk \
+  --org my-test-org --dry-run
+```
+
+<Warning>
+  The next command writes to the organization's module registry. It requires an authorized owner or administrator with `agent_permissions.manage`. Verify the organization, extension ID and existing version before publishing. The `dev --sync` command also writes to the organization.
+</Warning>
+
+```sh
+node packages/cli/bin/openwork.mjs publish ./examples/modules/writing-desk --org my-test-org
+node packages/cli/bin/openwork.mjs modules show writing-desk --org my-test-org
+```
+
+After confirmation, the CLI sends the manifest and expected registry revision to `PUT /v1/org/modules`. A successful change returns a new revision. Confirm that members with feature access can review it. To withdraw the example, an authorized administrator can run `node packages/cli/bin/openwork.mjs modules remove writing-desk --org my-test-org`.
+
+### Where does a published action run?
+
+| Module | What happens when a member invokes it |
+| --- | --- |
+| [Writing Desk](https://github.com/different-ai/openwork/tree/dev/examples/modules/writing-desk) | The client inserts an editable draft. There is no server action. |
+| [Studio](https://github.com/different-ai/openwork/tree/dev/examples/modules/studio) | Den runs the declared JavaScript function body in its CodeMode sandbox with access to approved tools. |
+| [Remote worker](https://github.com/different-ai/openwork/tree/dev/examples/modules/remote-worker) | Den calls a configured tool through an approved connection. You host and operate that service separately. |
+
+Both kinds of server action use the existing authenticated `POST /v1/org/modules/run` route. Den checks the signed-in member, installed revision and requested action before dispatch. The [dispatch code](https://github.com/different-ai/openwork/blob/dev/ee/apps/den-api/src/modules/dispatch.ts) shows how it chooses the runner.
+
+If you need a public webhook such as `POST /meetings/import`, deploy that endpoint on infrastructure you control and authenticate incoming requests there. Publishing an extension alone gives external callers no access to it.
+
+## Can I use another backend language?
+
+The alpha generates a client from a reviewed TypeScript entry. An operator can also connect a separately hosted service that implements the [existing operation protocol](https://github.com/different-ai/openwork/blob/dev/docs/features/openwork-modules/REMOTE.md). The service can use any language that can implement the required authentication, discovery and calls.
+
+<Accordion title="Trace a call to an authorized service">
+  A click in the [Handoff client](https://github.com/different-ai/openwork/tree/dev/examples/modules/composition/handoff) calls `countWords("Ready for review")`. The generated client supplies the operation name and schema.
+
+  1. OpenWork checks the release and membership at `/modules/services/:digest`.
+  2. The broker uses the configured bearer grant to call `GET /v1/actions`. It intersects the allowed operations with the reviewed release.
+  3. The broker calls `POST /v1/call` with a request ID and validated input. The service resolves the principal from the grant and checks access.
+
+  ```json
+  {
+    "action": "rpc-handoff.count-words@1",
+    "input": { "text": "Ready for review" },
+    "request": "sample-lookup-01"
+  }
+  ```
+
+  The service returns `{"words":3}`. The browser never needs the service's bearer grant.
+</Accordion>
+
+For [organization installations](/extensions/install), the [portable backend contract](https://github.com/different-ai/openwork/blob/dev/packages/module-host/backend/CONTRACT.md) uses `GET /v1/describe` and `POST /v1/invoke`. See the [Python and Blood examples](https://github.com/different-ai/openwork/tree/dev/packages/module-host/backend/examples) for implementing a service. Deploy it separately. The installer does not provision a worker.

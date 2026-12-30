@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta charset="utf-8">
+<title>Ceramics · OpenWork</title>
+<link rel="stylesheet" href="/base.css"><link rel="stylesheet" href="/render.css">
+<script type="module" src="/render.mjs"></script>
+</head>
+<body>
+<header><a class="brand" href="/apps">OpenWork</a><span class="crumb">Ceramics</span><span class="status" id="status" aria-live="polite">Connecting</span></header>
+<main class="wrap">
+  <div class="title">
+    <div><span class="eyebrow">Design study</span><h1></h1></div>
+    <a id="other"></a>
+  </div>
+  <p role="alert" hidden></p>
+  <div id="tools" class="panel" hidden>
+    <label>Object<select id="object"><option>Flute</option><option>Pebble</option></select></label>
+    <div id="dimensions"></div>
+    <button id="produce" class="primary" disabled></button>
+  </div>
+  <div class="row caption"><h2 id="subtitle"></h2><p id="context" class="subtle"></p></div>
+  <section id="views" aria-label="Rendered designs"></section>
+</main>
+</body>
+</html>

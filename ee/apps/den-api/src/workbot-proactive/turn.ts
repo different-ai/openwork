@@ -5,6 +5,7 @@ import {
   defaultHeadlessRunnerDeps,
   type HeadlessRunnerActor,
   type HeadlessRunnerClient,
+  type RunnerMessage,
 } from "../headless-runner/client.js"
 
 export type AgentTurnUsage = { inputTokens: number; cachedInputTokens: number; outputTokens: number } | null
@@ -39,6 +40,28 @@ export function agentSessionId(organizationId: string, memberId: string) {
 
 export function agentMessageId(memberId: string, wakeAt: number) {
   return `wa_${createHash("sha256").update(`agent:${memberId}:${wakeAt}`).digest("hex").slice(0, 32)}`
+}
+
+function progressSaveFailed(messages: RunnerMessage[]) {
+  const paths = new Map<string, string>()
+  const failed = new Set<string>()
+  for (const message of messages) {
+    if (message.role === "assistant") {
+      paths.clear()
+      for (const call of message.toolCalls) {
+        if (call.name !== "write_file" && call.name !== "edit_file") continue
+        if (typeof call.input.path !== "string") continue
+        const path = call.input.path.split(/[\\/]/).filter(part => part && part !== ".").join("/")
+        if (path.startsWith("memory/")) paths.set(call.id, path)
+      }
+    } else if (message.role === "tool") {
+      const path = paths.get(message.callId)
+      if (!path) continue
+      if (message.isError) failed.add(path)
+      else failed.delete(path)
+    }
+  }
+  return failed.size > 0
 }
 
 export async function runAgentSessionTurn(
@@ -84,6 +107,7 @@ export async function runAgentSessionTurn(
       continue
     }
     if (turn.status !== "completed") return { kind: "unavailable", code: turn.error ?? `turn_${turn.status}` }
+    if (progressSaveFailed(read.value.messages)) return { kind: "unavailable", code: "agent_progress_save_failed" }
     const answer = read.value.messages.filter((message) => message.role === "assistant" && message.toolCalls.length === 0).at(-1)
     return { kind: "answered", text: answer?.role === "assistant" ? answer.text : read.value.finalAssistantText, usage: turn.usage ?? null }
   }

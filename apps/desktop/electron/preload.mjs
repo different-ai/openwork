@@ -92,6 +92,22 @@ function openLink(url, sessionId) {
 }
 
 if (process.isMainFrame) {
+  // Only signal a change in session scope. The native host already holds the
+  // runner credential; nothing from these events is forwarded to it.
+  let denScope;
+  const revokeTerminalSharing = () => ipcRenderer.send("openwork:computer-terminal:session-changed");
+  window.addEventListener("openwork-den-settings-changed", (event) => {
+    const { baseUrl, apiBaseUrl, activeOrgId } = /** @type {CustomEvent} */ (event).detail?.settings ?? {};
+    const nextScope = JSON.stringify([baseUrl, apiBaseUrl, activeOrgId]);
+    if (nextScope === denScope) return;
+    denScope = nextScope;
+    revokeTerminalSharing();
+  });
+  window.addEventListener("openwork-den-session-updated", (event) => {
+    const status = /** @type {CustomEvent} */ (event).detail?.status;
+    if (status === "signed_out" || status === "success") revokeTerminalSharing();
+  });
+
   installBrowserShortcutFocusTracking(window, (tabId) => {
     ipcRenderer.send("openwork:browser:shortcut-focus", tabId);
   });
@@ -257,6 +273,14 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
       return ipcRenderer.invoke("openwork:remote-session-access:set", mode);
     },
   },
+  ...(process.isMainFrame ? {
+    computerTerminal: {
+      /** @param {string} [chatSourceId] */
+      start(chatSourceId) { return ipcRenderer.invoke("openwork:computer-terminal:start", chatSourceId); },
+      stop() { return ipcRenderer.invoke("openwork:computer-terminal:stop"); },
+      status() { return ipcRenderer.invoke("openwork:computer-terminal:status"); },
+    },
+  } : {}),
   fileSystem: {
     getPathForFile(file) {
       return webUtils.getPathForFile(file);
@@ -372,8 +396,8 @@ contextBridge.exposeInMainWorld("__OPENWORK_ELECTRON__", {
     selectTab(tabId) { return ipcRenderer.invoke("openwork:browser:selectTab", tabId); },
     reorderTabs(tabIds) { return ipcRenderer.invoke("openwork:browser:reorderTabs", tabIds); },
     setProxy(proxy) { return ipcRenderer.invoke("openwork:browser:setProxy", proxy); },
-    throttleIdle(enabled, saveMemory) { return ipcRenderer.invoke("openwork:browser:throttleIdle", enabled, saveMemory); },
     setControlEnabled(enabled) { return ipcRenderer.invoke("openwork:browser:setControlEnabled", enabled); },
+    setPhonePasskeysEnabled(enabled) { return ipcRenderer.invoke("openwork:browser:setPhonePasskeysEnabled", enabled); },
     setTabPageSize(tabId, key) { return ipcRenderer.invoke("openwork:browser:setTabPageSize", tabId, key); },
     startAgentTurn(sessionId) { return ipcRenderer.invoke("openwork:browser:startAgentTurn", sessionId); },
     endAgentTurn(sessionId) { return ipcRenderer.invoke("openwork:browser:endAgentTurn", sessionId); },

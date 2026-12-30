@@ -1,4 +1,13 @@
+import { z } from "zod";
+
 import { ApiError } from "../errors.js";
+import {
+  deleteProjectInstructions,
+  PROJECT_INSTRUCTIONS_MAX_LENGTH,
+  projectInstructionsForChat,
+  readProjectInstructions,
+  writeProjectInstructions,
+} from "../project-instructions.js";
 import {
   createSessionGroupId,
   normalizeSessionGroupState,
@@ -10,6 +19,9 @@ import {
 } from "../session-groups.js";
 import type { ServerConfig, TokenScope, WorkspaceInfo } from "../types.js";
 import { addRoute, type RequestContext, type Route } from "./registry.js";
+
+const instructionsBodySchema = z.object({ content: z.string(), baseUpdatedAt: z.number().int().nonnegative().nullable() });
+const chatInstructionsBodySchema = z.object({ sessionIds: z.array(z.string().min(1).max(256)).min(1).max(2) });
 
 type JsonResponse = (data: unknown, status?: number) => Response;
 type ReadJsonBody = (request: Request) => Promise<Record<string, unknown>>;
@@ -175,8 +187,33 @@ export function registerSessionGroupRoutes(options: RegisterSessionGroupRoutesOp
         assignments,
       };
     });
+    await deleteProjectInstructions(config, workspace.id, groupId);
     sessionGroupEvents.record(workspace.id, "deleted", { groupId });
     return jsonResponse({ state: result.state, updatedAt: result.updatedAt });
+  });
+
+  addRoute(routes, "GET", "/workspace/:id/session-groups/:groupId/instructions", "client", async (ctx) => {
+    const workspace = await resolveWorkspaceWithoutBootstrap(config, ctx.params.id);
+    return jsonResponse(await readProjectInstructions(config, workspace.id, ctx.params.groupId ?? ""));
+  });
+
+  addRoute(routes, "PUT", "/workspace/:id/session-groups/:groupId/instructions", "client", async (ctx) => {
+    ensureWritable(config);
+    requireClientScope(ctx, "collaborator");
+    const workspace = await resolveWorkspace(config, ctx.params.id);
+    const body = instructionsBodySchema.safeParse(await readJsonBody(ctx.request));
+    if (!body.success) throw new ApiError(400, "invalid_payload", "content and baseUpdatedAt are required");
+    if (body.data.content.length > PROJECT_INSTRUCTIONS_MAX_LENGTH) {
+      throw new ApiError(413, "instructions_too_long",
+        `Instructions can be up to ${PROJECT_INSTRUCTIONS_MAX_LENGTH.toLocaleString("en-US")} characters. These have ${body.data.content.length.toLocaleString("en-US")}.`);
+    }
+    return jsonResponse(await writeProjectInstructions(config, workspace.id, ctx.params.groupId ?? "", body.data));
+  });
+
+  addRoute(routes, "POST", "/experimental/project-instructions", "client", async (ctx) => {
+    const body = chatInstructionsBodySchema.safeParse(await readJsonBody(ctx.request));
+    if (!body.success) throw new ApiError(400, "invalid_payload", "sessionIds is required");
+    return jsonResponse({ instructions: await projectInstructionsForChat(config, body.data.sessionIds) });
   });
 
   addRoute(routes, "GET", "/workspace/:id/session-groups/events", "client", async (ctx) => {

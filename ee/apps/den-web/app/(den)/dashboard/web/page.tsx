@@ -22,9 +22,9 @@ import {
 } from "../_lib/stripe-web-billing";
 import { useOrgDashboard } from "../_providers/org-dashboard-provider";
 
-export type WebPageAccessState = "loading" | "not-found" | "error" | "unsubscribed" | "confirming" | "eligible";
+type WebPageAccessState = "loading" | "not-found" | "error" | "unsubscribed" | "confirming" | "eligible";
 
-export function hasOngoingWebSubscription(billing: StripeWebBilling): boolean {
+function hasOngoingWebSubscription(billing: StripeWebBilling): boolean {
   return Boolean(
     billing.subscription &&
     billing.subscription.status !== "canceled" &&
@@ -33,7 +33,7 @@ export function hasOngoingWebSubscription(billing: StripeWebBilling): boolean {
   );
 }
 
-export function isExistingWebAccessResponse(response: Response, payload: unknown): boolean {
+function isExistingWebAccessResponse(response: Response, payload: unknown): boolean {
   return response.status === 409
     && Boolean(
       payload
@@ -43,7 +43,7 @@ export function isExistingWebAccessResponse(response: Response, payload: unknown
     );
 }
 
-export function getWebPageAccessState({
+function getWebPageAccessState({
   orgBusy,
   hasOrgContext,
   activeOrgId,
@@ -90,7 +90,7 @@ function CheckingWorkspaceAccess({ message = "Checking workspace access" }: { me
   );
 }
 
-export function WebOpenButton({ openworkWebUrl }: { openworkWebUrl: string }) {
+function WebOpenButton({ openworkWebUrl }: { openworkWebUrl: string }) {
   return (
     <DenButton href={openworkWebUrl} target="_blank" rel="noopener noreferrer" icon={ExternalLink}>
       Open OpenWork Web
@@ -98,7 +98,7 @@ export function WebOpenButton({ openworkWebUrl }: { openworkWebUrl: string }) {
   );
 }
 
-export function WebPurchaseButton({ disabled, loading, onClick }: { disabled: boolean; loading: boolean; onClick: () => void }) {
+function WebPurchaseButton({ disabled, loading, onClick }: { disabled: boolean; loading: boolean; onClick: () => void }) {
   return (
     <DenButton disabled={disabled} loading={loading} onClick={onClick}>
       Purchase OpenWork Web — $50 per member/month

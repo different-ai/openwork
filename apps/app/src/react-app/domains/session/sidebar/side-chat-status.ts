@@ -9,6 +9,7 @@ export function withSideChatActivity(
   sideChats: Readonly<Record<string, readonly WorkbenchSessionTab[]>>,
   groups: readonly SessionGroupLike[],
 ): Readonly<Record<string, string>> {
+  if (!Object.values(sideChats).some((chats) => chats.some((chat) => isActiveWorkSessionStatus(statusById[chat.sessionId])))) return statusById;
   const activeIds = new Set(groups.flatMap((group) => group.sessions
     .filter((session) => !isSessionArchived(session))
     .map((session) => workbenchSessionKey({ workspaceId: group.workspace.id, sessionId: session.id }))));

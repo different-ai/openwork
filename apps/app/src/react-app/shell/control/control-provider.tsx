@@ -35,6 +35,8 @@ export type OpenworkControlActionArg = {
 
 export type OpenworkControlActionMetadata = {
   id: string;
+  provider?: OpenworkAffordanceDescriptor["provider"];
+  confirmsInApp?: boolean;
   label: string;
   description?: string;
   kind: "query" | "command";
@@ -75,6 +77,8 @@ export type OpenworkControlTargetRef = {
 
 export type OpenworkControlAction = {
   id: string;
+  provider?: OpenworkAffordanceDescriptor["provider"];
+  confirmsInApp?: boolean;
   label: string;
   description?: string;
   kind?: "query" | "command";
@@ -190,6 +194,8 @@ function metadataForAction(registered: RegisteredAction, busyActionId: string | 
   const sideEffect = action?.sideEffect ?? "none";
   return {
     id: registered.id,
+    ...(action?.provider ? { provider: action.provider } : {}),
+    ...(action?.confirmsInApp ? { confirmsInApp: true } : {}),
     label: action?.label ?? registered.id,
     description: action?.description,
     kind: action?.kind ?? "command",
@@ -211,7 +217,7 @@ function affordanceForAction(action: OpenworkControlActionMetadata): OpenworkAff
     kind: action.kind,
     title: action.label,
     description: action.description ?? action.label,
-    provider: { id: "openwork-ui", kind: "builtin" },
+    provider: action.provider ?? { id: "openwork-ui", kind: "builtin" },
     arguments: (action.args ?? []).map((argument) => ({
       name: argument.name,
       type: argument.type ?? "unknown",
@@ -219,7 +225,7 @@ function affordanceForAction(action: OpenworkControlActionMetadata): OpenworkAff
       ...(argument.description ? { description: argument.description } : {}),
     })),
     effects: action.effects,
-    confirmation: action.requiresConfirmation ? "destructive" : "never",
+    confirmation: action.confirmsInApp ? "always" : action.requiresConfirmation ? "destructive" : "never",
     availability: {
       enabled: !action.disabled && !action.busy,
       ...(action.disabled ? { reason: "This action is not available in the current app state." } : {}),

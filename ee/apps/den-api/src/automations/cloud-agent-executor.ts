@@ -21,6 +21,7 @@ import {
 import { materializeCloudWorkerProviders } from "../llm/cloud-provider-materialization.js"
 import { appLogger } from "../observability/logger.js"
 import { resolveCloudRuntimeAccess, type CloudWorkerAccess } from "../workers/worker-access.js"
+import { workerWorkspaceId } from "../workers/worker-workspace.js"
 import { cloudHostingAvailable } from "../capability-sources/cloud-hosting.js"
 import { CLOUD_INSTANCE_BACKEND } from "../workers/cloud-constants.js"
 import { cloudRuntimeAvailable } from "../workers/cloud-runtime.js"
@@ -212,10 +213,8 @@ export async function resolveCloudAgentWorkspace(
       signal: AbortSignal.any([signal, AbortSignal.timeout(WORKER_REQUEST_TIMEOUT_MS)]),
     })
     if (!response.ok) return null
-    const payload: unknown = await response.json()
-    if (isRecord(payload) && typeof payload.activeId === "string" && payload.activeId) {
-      return { baseUrl: access.url, workspaceId: payload.activeId }
-    }
+    const workspaceId = workerWorkspaceId(await response.json())
+    if (workspaceId) return { baseUrl: access.url, workspaceId }
   } catch (error) {
     if (signal.aborted) throw error
     return null

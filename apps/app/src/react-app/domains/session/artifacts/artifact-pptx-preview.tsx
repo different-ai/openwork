@@ -18,6 +18,7 @@ import {
 } from "@openwork/workbook";
 
 import { t } from "@/i18n";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 
 import { OfficePreviewLoading, PreviewError } from "./preview";
 
@@ -1279,7 +1280,11 @@ export function ArtifactPptxPreview({ bytes }: { bytes: ArrayBuffer }) {
     );
   }
   if (deck.slides.length === 0) {
-    return <PreviewError message={t("artifact.office_empty")} role="status" />;
+    return (
+      <PublicPart path="artifacts.editor.office.empty" value={{ format: "pptx", label: t("artifact.office_empty") }}>
+        {({ label }) => <PreviewError message={label} role="status" />}
+      </PublicPart>
+    );
   }
 
   const scale = containerWidth > 0 ? containerWidth / deck.width : 1;
@@ -1290,8 +1295,14 @@ export function ArtifactPptxPreview({ bytes }: { bytes: ArrayBuffer }) {
         {deck.slides.map((slide) => (
           <li key={slide.index} className="flex flex-col gap-1.5">
             <div className="flex items-center justify-between px-0.5 text-xs tabular-nums text-muted-foreground">
-              <span>{t("artifact.office_slide", { number: slide.index + 1 })}</span>
-              {slide.hidden ? <span>Hidden</span> : null}
+              <PublicPart path="artifacts.editor.office.slideNumber" value={{ number: slide.index + 1, count: deck.slides.length, hidden: Boolean(slide.hidden) }}>
+                <span>{t("artifact.office_slide", { number: slide.index + 1 })}</span>
+              </PublicPart>
+              {slide.hidden ? (
+                <PublicPart path="artifacts.editor.office.hiddenSlide" value={{ number: slide.index + 1, label: "Hidden" }}>
+                  {({ label }) => <span>{label}</span>}
+                </PublicPart>
+              ) : null}
             </div>
             <SlideCanvas
               deck={deck}
@@ -1301,15 +1312,17 @@ export function ArtifactPptxPreview({ bytes }: { bytes: ArrayBuffer }) {
               idPrefix={idPrefix}
             />
             {slide.notes ? (
-              <details className="group rounded-md px-1 py-0.5 text-xs text-muted-foreground">
-                <summary className="flex cursor-pointer list-none items-center gap-1 select-none hover:text-foreground">
-                  <ChevronRight className="size-3.5 transition-transform duration-150 group-open:rotate-90" />
-                  <span>Speaker notes</span>
-                </summary>
-                <p className="mt-1.5 whitespace-pre-wrap ps-4 text-xs leading-5 text-foreground">
-                  {slide.notes}
-                </p>
-              </details>
+              <PublicPart path="artifacts.editor.office.speakerNotes" value={{ number: slide.index + 1, label: "Speaker notes", Icon: ChevronRight }}>
+                {({ Icon, label }) => <details className="group rounded-md px-1 py-0.5 text-xs text-muted-foreground">
+                  <summary className="flex cursor-pointer list-none items-center gap-1 select-none hover:text-foreground">
+                    <Icon className="size-3.5 transition-transform duration-150 group-open:rotate-90" />
+                    <span>{label}</span>
+                  </summary>
+                  <p className="mt-1.5 whitespace-pre-wrap ps-4 text-xs leading-5 text-foreground">
+                    {slide.notes}
+                  </p>
+                </details>}
+              </PublicPart>
             ) : null}
           </li>
         ))}

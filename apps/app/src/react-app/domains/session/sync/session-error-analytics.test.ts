@@ -66,7 +66,7 @@ test("names provider HTTP failures without a code, and says the status is the ev
   ] as const;
   for (const [status, provider, reason, responsible] of cases) {
     const result = analytics(apiError(status), provider);
-    assert.equal(result.error_kind, "generic");
+    assert.equal(result.error_kind, status === 402 ? "provider-payment-required" : "generic");
     assert.equal(result.http_status, status);
     assert.equal(result.reason, reason);
     assert.equal(result.reason_source, "http_status");
@@ -140,4 +140,54 @@ test("HTTP 200 alone does not diagnose a stream failure", () => {
   assert.equal(analytics(error, "lmstudio").reason, "provider_incomplete");
   error.data.message = "JSON parsing failed: malformed event";
   assert.equal(analytics(error, "lmstudio").reason, "output_invalid");
+});
+
+test("structured provider error types diagnose failures carried over HTTP 200", () => {
+  const cases = [
+    ["authentication_error", "provider_credentials"],
+    ["rate_limit_error", "rate_limited"],
+    ["overloaded_error", "provider_unavailable"],
+  ] as const;
+  for (const [type, reason] of cases) {
+    const result = analytics(providerError(200, { type }), "direct-provider");
+    assert.equal(result.reason, reason, type);
+    assert.equal(result.provider_error_type, type);
+    assert.equal(result.http_status, 200);
+  }
+});
+
+test("transport cause codes distinguish dropped connections, timeouts, and DNS failures", () => {
+  const cases = [
+    ["ECONNRESET", "provider_connection_dropped"],
+    ["ETIMEDOUT", "provider_timeout"],
+    ["ENOTFOUND", "provider_unreachable"],
+  ] as const;
+  for (const [code, reason] of cases) {
+    const error = new Error("Provider request failed", { cause: { code } });
+    assert.equal(analytics(error, "direct-provider").reason, reason, code);
+  }
+});
+
+test("unknown provider types and cause codes stay out of analytics", () => {
+  const error = {
+    ...providerError(200, { type: "authentication_error /private/type" }),
+    cause: { code: "unrecognized /private/cause" },
+  };
+  const result = analytics(error, "direct-provider");
+  assert.equal(result.reason, "unknown");
+  assert.equal(result.reason_source, "none");
+  assert.equal(result.provider_error_type, "other");
+  assert.equal(result.error_code, null);
+  assert.doesNotMatch(JSON.stringify(result), /private\/(?:type|cause)/);
+});
+
+test("a recognized provider code wins over the error type and transport cause", () => {
+  const error = {
+    ...providerError(200, { code: "model_not_found", type: "rate_limit_error" }),
+    cause: { code: "ECONNRESET" },
+  };
+  const result = analytics(error, "direct-provider");
+  assert.equal(result.reason, "model_unavailable");
+  assert.equal(result.reason_source, "error_code");
+  assert.equal(result.error_code, "model_not_found");
 });

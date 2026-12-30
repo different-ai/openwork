@@ -272,6 +272,6 @@ test("Cloud credentials retain TLS verification and share the DATABASE_URL fallb
   assert.deepEqual(resolveDrizzleDbCredentials({ DATABASE_HOST: " example.com ", DATABASE_USERNAME: " cloud ", DATABASE_PASSWORD: " password ", DATABASE_NAME: " den " }),
     { host: "example.com", user: "cloud", password: " password ", database: "den", ssl: { rejectUnauthorized: true } })
   assert.deepEqual(resolveDrizzleDbCredentials({ DATABASE_URL: "mysql://root@127.0.0.1:33189/exp_runner?sslmode=verify-full" }),
-    { host: "127.0.0.1", port: 33189, user: "root", password: "", database: "exp_runner", ssl: { rejectUnauthorized: true } })
+    { host: "127.0.0.1", port: 33189, user: "root", password: "", database: "exp_runner", ssl: { rejectUnauthorized: true, verifyIdentity: true } })
   assert.equal(resolveDrizzleDbCredentials({ DATABASE_HOST: "example.com" }), undefined)
 })

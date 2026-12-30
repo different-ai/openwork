@@ -2,7 +2,7 @@ import type { FilePartInput, TextPartInput } from "@opencode-ai/sdk/v2/client";
 
 import type { ComposerAttachment } from "../../../../app/types";
 import { markFeatureUsed } from "@/app/lib/den";
-import type { OpenworkServerClient } from "@/app/lib/openwork-server";
+import { OpenworkServerError, type OpenworkServerClient } from "@/app/lib/openwork-server";
 import { canAnalyzeRecording, recordingFindings, type MediaAnalysisModel } from "./media-understanding";
 import { attachmentNoteText } from "../../../../app/lib/v2-prompt-context";
 import { AttachmentUploadError } from "./attachment-upload-error";
@@ -408,6 +408,14 @@ export async function composerAttachmentsToWorkspaceFileParts(input: {
         }
         findings.push({ filename: metadata.filename, analysis: response.analysis });
       } catch (cause) {
+        media.assertCurrent?.();
+        if (cause instanceof OpenworkServerError && cause.status === 502 && cause.code === "recording_analysis_failed") {
+          findings.push({
+            filename: metadata.filename,
+            analysis: "Automatic analysis failed. The original recording is available in the workspace but has not been reviewed.",
+          });
+          continue;
+        }
         throw new Error(`Could not analyze the recording "${metadata.filename}". Your message was not sent.`, { cause });
       }
       media.assertCurrent?.();

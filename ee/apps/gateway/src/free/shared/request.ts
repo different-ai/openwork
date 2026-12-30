@@ -2,6 +2,7 @@ import { INFERENCE_FREE_MODEL_ID } from "@openwork/types/den/inference"
 import { sha256Hex } from "@openwork/free-auto/node"
 import type { AutoConfig } from "./config.js"
 import { FreeRequestError } from "./errors.js"
+import { hasPersistentRequest, persistentHeader } from "../../persistent-responses.js"
 
 const ROUTING_FIELDS = ["provider", "models", "route", "transforms", "usage", "plugins", "reasoning"]
 const RESPONSES_ROUTING_FIELDS = ROUTING_FIELDS.filter((field) => field !== "reasoning")
@@ -11,7 +12,7 @@ function record(value: unknown): value is Record<string, unknown> { return typeo
 export type FreeProtocol = "chat" | "responses"
 
 export function prepareFreeRequest(value: unknown, config: Pick<AutoConfig, "upstreamModel">, safetyIdentifier: string, protocol: FreeProtocol = "chat") {
-  if (!record(value) || value.model !== INFERENCE_FREE_MODEL_ID) {
+  if (!record(value) || value.model !== INFERENCE_FREE_MODEL_ID || hasPersistentRequest(value)) {
     throw new FreeRequestError(400, "unsupported_free_inference_input", "Auto needs a request for the Auto model. This input was not sent.")
   }
   if (protocol === "responses") {
@@ -42,7 +43,7 @@ export function prepareFreeRequest(value: unknown, config: Pick<AutoConfig, "ups
 }
 
 export async function readFreeRequest(request: Request, maxBytes: number, signal: AbortSignal) {
-  if (request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json" || request.headers.has("content-encoding")) {
+  if (request.headers.has(persistentHeader) || request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json" || request.headers.has("content-encoding")) {
     throw new FreeRequestError(400, "invalid_request", "Auto requires uncompressed JSON.")
   }
   if (!request.body) throw new FreeRequestError(400, "invalid_request", "A JSON body is required.")

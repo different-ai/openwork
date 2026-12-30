@@ -3,6 +3,7 @@ import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-quer
 import { z } from "zod";
 
 import type { Client, ModelRef, ProviderListItem } from "../../app/types";
+import { reservedEffort } from "../../app/lib/model-behavior";
 import { unwrap } from "../../app/lib/opencode";
 import { dispatchNewProviders, subscribeProviderCatalogChanges, type ProviderCatalogScope } from "../../app/lib/provider-events";
 import { liveProviderSyncStatusQueryKey, usesLiveProviderSync, type LiveProviderSyncStatus } from "../domains/connections/provider-auth/live-provider-sync";
@@ -162,7 +163,7 @@ function saveProviderList(directory: string | null | undefined, value: ProviderL
     },
   };
   try {
-    storage.setItem(savedProviderListKey(directory), JSON.stringify(saved));
+    storage.setItem(savedProviderListKey(directory), JSON.stringify(saved, (key, item: unknown) => reservedEffort(key) ? undefined : item));
   } catch {
   }
 }

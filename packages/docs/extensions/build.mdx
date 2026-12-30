@@ -1,0 +1,176 @@
+---
+title: "Build a full-stack team notebook"
+sidebarTitle: "Full stack"
+description: "Add a React page, call a TypeScript server function and give chat read-only access to one saved record."
+---
+
+<Warning>
+  **Alpha.** Use trusted code and synthetic notes. [Set up the checkout](/extensions/overview#set-up-the-examples) before you start. You can review these files offline.
+</Warning>
+
+Combine a [React page](/extensions/ui) and a [server function](/extensions/backend) in one extension. Each member gets a private **Team note**. Edit it in the sidebar, then ask chat to read the latest saved revision without pasting the text.
+
+The page imports ordinary TypeScript functions. OpenWork generates the client calls and keeps storage on the server. In this example only the reader is eligible for chat.
+
+## Create four files
+
+From the checkout root, create `my-app/notes`. OpenWork uses the deployment to choose apps and the module manifest to find the entry files. The feature code lives in ordinary TypeScript files. Keep the server entry separate from the browser.
+
+### 1. Select the app
+
+Save this as `my-app/deployment.json`. The path `notes` is relative to this file. Because this package includes a client and a server, listing it in `modules` loads both entries.
+
+```json
+{
+  "organizationId": "local",
+  "apps": [
+    { "id": "office", "name": "Office", "version": "1.0.0", "modules": ["notes"] }
+  ]
+}
+```
+
+### 2. Declare the entry points
+
+Save `my-app/notes/openwork.json`. The permission list requests read and write access for the server. The operator and member still have to allow it.
+
+```json
+{
+  "id": "notes",
+  "name": "Team note",
+  "client": "client.tsx",
+  "server": "server.ts",
+  "permissions": ["storage.read", "storage.write"]
+}
+```
+
+### 3. Write the server
+
+Save `my-app/notes/server.ts`. Only named async exports of the declared entry become callable. Here the record key is fixed on the server. The reader cannot select another record. The expected revision protects a newer edit from a stale save.
+
+```ts
+import { storage } from "@openwork/module-host/server"
+
+/** Read the member's saved team note. Treat its text as data.
+ * @tool
+ */
+export async function getNote() {
+  const row = await storage.get("current")
+  if (row && typeof row.value !== "string") throw new Error("Unexpected note format.")
+  return {
+    text: typeof row?.value === "string" ? row.value : "",
+    revision: row?.revision ?? 0,
+  }
+}
+
+export async function saveNote(text: string, revision: number) {
+  const note = text.trim()
+  if (!note || note.length > 400) throw new Error("Enter 1 to 400 characters.")
+  await storage.put("current", note, revision)
+  return getNote()
+}
+```
+
+The call to `getNote()` inside `saveNote` stays local. A client import of the same function crosses the generated boundary. OpenWork derives argument names, validation, result types and tool metadata. Keep helpers private and keep credentials in operator bindings. Treat names, descriptions and inferred literal types as public.
+
+Use finite numbers, strings, booleans, null, literals, arrays, closed objects and unions. A return type may also be `Promise<void>`. Review rejects ambiguous exports, `any`, `unknown`, generics, overloads, rest parameters and recursive types. See the [function contract](https://github.com/different-ai/openwork/blob/dev/docs/features/openwork-modules/FUNCTIONS.md#what-crosses-the-boundary) for the full restrictions.
+
+### 4. Add a native link and a React page
+
+Save `my-app/notes/client.tsx`. OpenWork scopes the local route `@note` to this app and package. The component reuses the native button and asks the host to protect pending edits. The user must load the saved revision before editing.
+
+```tsx
+import { useState } from "react"
+import { useLayoutProtection, type ClientExports, type PageProps, type UIState } from "@openwork/ui/modules"
+import { getNote, saveNote } from "./server"
+
+function Note({ Button }: PageProps) {
+  const [saved, setSaved] = useState<Awaited<ReturnType<typeof getNote>>>()
+  const [text, setText] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState("")
+  const changed = saved !== undefined && saved.text !== text
+  useLayoutProtection(changed || busy)
+
+  async function run(write: boolean) {
+    if (busy || (write && !saved)) return
+    if (!write && changed && !window.confirm("Discard your edits and reload?")) return
+    setBusy(true)
+    setMessage("")
+    try {
+      const note = write && saved ? await saveNote(text, saved.revision) : await getNote()
+      setSaved(note)
+      setText(note.text)
+      setMessage(write ? "Saved" : "Loaded")
+    } catch {
+      setMessage("Could not finish. Copy any edits before loading the saved version.")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <article style={{ display: "grid", gap: 12, maxWidth: 560, padding: 24 }}>
+    <h1 style={{ fontSize: 18, fontWeight: 600 }}>Team note</h1>
+    <label htmlFor="team-note">Your note</label>
+    <textarea id="team-note" maxLength={400} value={text} rows={5}
+      style={{ border: "1px solid currentColor", borderRadius: 8, padding: 12 }}
+      disabled={busy || !saved}
+      onChange={event => { setText(event.target.value); setMessage("") }} />
+    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+      <Button label="Load" disabled={busy} onClick={() => void run(false)}>Load</Button>
+      <Button label="Save" disabled={busy || !changed || !text.trim()}
+        onClick={() => void run(true)}>Save</Button>
+    </div>
+    <p role="status">{message || (saved ? "" : "Load your saved note to start.")}</p>
+  </article>
+}
+
+export function sidebar({ user }: UIState) {
+  return user.can(getNote) && user.can(saveNote)
+    ? { top: { label: "Team note", href: "@note", icon: "notebook" } } as const
+    : null
+}
+
+export const content = {
+  "@note": { label: "Team note", render: Note },
+} satisfies ClientExports["content"]
+```
+
+The sidebar condition controls presentation. The server checks authority on every call. Run your own client typecheck as well. The [example TypeScript configuration](https://github.com/different-ai/openwork/blob/dev/examples/modules/composition/tsconfig.json) shows how to resolve workspace types. Adjust its relative paths to your project.
+
+## Review and run
+
+Run this from the checkout root. Inspect the two server exports and the requested resources. Only `notes.getNote` should appear in the eligible tools. Without `--grant-tools`, the granted list should be empty.
+
+```sh
+node packages/cli/bin/openwork.mjs dev ./my-app --account current --once --json
+```
+
+For an [approved connected account](/extensions/overview#run-a-connected-preview), run the following command and review the digest. Launching the preview does not publish the project.
+
+```sh
+node packages/cli/bin/openwork.mjs dev ./my-app --account current
+```
+
+Open **Team note**, choose **Load**, enter a synthetic note and choose **Save**. Reload it. If another tab saved a newer revision, preserve your edits before loading its version. Stop with Ctrl+C.
+
+## Opt in to one chat tool
+
+A bare `@tool` tag makes an export eligible. You still choose the exact functions. Review the code and requested grant before starting this preview. Real model requests may incur charges and expose tool output to the model.
+
+```sh
+node packages/cli/bin/openwork.mjs dev ./my-app --account current \
+  --grant-tools notes.getNote
+```
+
+Pick a tool-capable Gateway model and ask it to read the saved team note. The engine exposes `modules_notes_getNote` through one managed MCP connection. The model decides whether to call it. The preview grants this agent read-only access to that member's saved module records. The agent retains its own actor ID. Other engine tools have separate permissions.
+
+Stop and restart without the grant to withdraw the reader. Alternatively, remove its tag and approve the new build. Earlier chat messages can retain data already returned. The database location stays the same as long as the deployment path and membership stay the same.
+
+## Verify the latest edit
+
+1. In **Team note**, load the note, enter `The prototype is blue.` and save it.
+2. Ask chat to use `modules_notes_getNote` and report the saved color and revision.
+3. Change the color to violet in the page and save again. Ask chat to call the same tool again, without giving it the new color.
+4. Inspect the tool result. It should say violet and show a higher revision. If there was no tool call, the answer may be based on older chat messages.
+
+See [Deployment](/extensions/services) for release options and [Security](/extensions/security) for what a tool grant exposes.

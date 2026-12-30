@@ -64,6 +64,8 @@ export type BrowserStatePayload = {
   /** The conversation whose tabs may take the screen. */
   visibleSessionId?: string | null;
   tabs?: BrowserPanelTab[];
+  /** The person was just shown a phone passkey code. Set on that one state event only. */
+  phonePasskeyShown?: true;
   /** Actual native hierarchy and bounds, included by getState (not state events). */
   nativeViews?: Array<{ tabId: string; attached: boolean; aboveApp: boolean; poppedOut?: boolean; focused?: boolean; bounds: Bounds }>;
 };

@@ -9,7 +9,7 @@ import { invalidRequestSchema, jsonResponse, notFoundSchema, unauthorizedSchema 
 import { openWorkWebAccessRequiredPayload } from "../../openwork-web-access-error.js"
 import type { OpenWorkWebRuntimeAccessResolver } from "../../openwork-web-runtime-access.js"
 import { chatCellRequest } from "../../remote-sessions/chat-cell.js"
-import { cloudChatCatalog } from "../../remote-sessions/cloud-catalog.js"
+import { cloudChatCatalog, publicCatalogModel } from "../../remote-sessions/cloud-catalog.js"
 import { CLOUD_FREE_MODEL_ID } from "../../remote-sessions/cloud-free-id.js"
 
 const describeMemberRoute = (options: DescribeRouteOptions & { "x-mcp": false }) => describeRoute(options)
@@ -59,10 +59,20 @@ export function registerCloudComposerRoutes<T extends { Variables: Partial<Organ
 
       try {
         const catalog = await cloudChatCatalog({ organizationId, userId })
+        let models = catalog.models
+        if (models.some(model => model.persistent || model.behaviors?.length)) {
+          const { supportedPersistentModels } = await import("../../remote-sessions/chat-cell.js")
+          const supported = await supportedPersistentModels({ organizationId, userId }, models, c.req.raw.signal)
+          models = models.map(({ persistent, behaviors, ...model }) => {
+            const available = behaviors?.filter(choice => supported.has(model.id + ":" + choice.variant))
+            return { ...model, ...(persistent && supported.has(model.id) ? { persistent } : {}),
+              ...(available?.length ? { behaviors: available } : {}) }
+          })
+        }
         const options = cloudChatComposerSchema.parse({
           modelId: catalog.modelId,
           agents: ["build", "plan"],
-          ...(catalog.modelId.startsWith("gwm_") || catalog.modelId === CLOUD_FREE_MODEL_ID ? { models: catalog.models } : {}),
+          ...(catalog.modelId.startsWith("gwm_") || catalog.modelId === CLOUD_FREE_MODEL_ID ? { models: models.map(publicCatalogModel) } : {}),
         })
         return c.json(options, 200)
       } catch (error) {

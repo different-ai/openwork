@@ -54,6 +54,7 @@ import {
   type SkillShortcut,
 } from "@/react-app/kernel/app-actions";
 import { getConnectedProviderItems, useProviderListQuery } from "@/react-app/infra/provider-list-query";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { usePlatform } from "@/react-app/kernel/platform";
 import { favoriteModelShortcutLabel } from "@/react-app/shell/favorite-model-shortcut";
 import { fastModeShortcutLabel } from "@/react-app/shell/fast-mode-shortcut";
@@ -76,16 +77,18 @@ export type KeyboardShortcutsViewProps = {
   onOpenProviders: () => void;
 };
 
-function Kbd({ children, muted }: { children: React.ReactNode; muted?: boolean }) {
+function Kbd({ children, muted = false, scope }: { children: React.ReactNode; muted?: boolean; scope: "model" | "chat" }) {
   return (
-    <kbd
-      className={cn(
-        "inline-flex h-6 items-center rounded-md border border-dls-border bg-dls-hover px-1.5 font-mono text-xs leading-none",
-        muted ? "text-dls-secondary" : "text-dls-text",
-      )}
-    >
-      {children}
-    </kbd>
+    <PublicPart path="settings.shortcuts.keycap" value={{ scope, muted }}>
+      <kbd
+        className={cn(
+          "inline-flex h-6 items-center rounded-md border border-dls-border bg-dls-hover px-1.5 font-mono text-xs leading-none",
+          muted ? "text-dls-secondary" : "text-dls-text",
+        )}
+      >
+        {children}
+      </kbd>
+    </PublicPart>
   );
 }
 
@@ -104,18 +107,22 @@ function effortLabel(model: CatalogModel | null, effort: string | null) {
 
 function FastTag({ offered }: { offered: boolean }) {
   return (
-    <span
-      data-testid="fast-tag"
-      data-offered={offered ? "true" : "false"}
-      title={offered ? "Fast when switching" : "Fast isn't offered for this model right now"}
-      className={cn(
-        "inline-flex h-5 shrink-0 items-center gap-0.5 rounded-full border px-1.5 text-[11px] font-medium",
-        offered ? "border-dls-border text-dls-text" : "border-dls-border text-dls-secondary line-through",
+    <PublicPart path="settings.shortcuts.models.row.fast" value={{ offered, label: "Fast", Icon: Zap }}>
+      {({ label, Icon }) => (
+        <span
+          data-testid="fast-tag"
+          data-offered={offered ? "true" : "false"}
+          title={offered ? "Fast when switching" : "Fast isn't offered for this model right now"}
+          className={cn(
+            "inline-flex h-5 shrink-0 items-center gap-0.5 rounded-full border px-1.5 text-[11px] font-medium",
+            offered ? "border-dls-border text-dls-text" : "border-dls-border text-dls-secondary line-through",
+          )}
+        >
+          {Icon === Zap ? <Zap className="size-3" fill="currentColor" aria-hidden /> : <Icon className="size-3" aria-hidden />}
+          {label}
+        </span>
       )}
-    >
-      <Zap className="size-3" fill="currentColor" aria-hidden />
-      Fast
-    </span>
+    </PublicPart>
   );
 }
 
@@ -133,9 +140,13 @@ function RowState({ state, onOpenProviders }: { state: ShortcutRowState; onOpenP
         <span className="flex items-center gap-1.5 text-xs text-dls-secondary">
           <span aria-hidden className="size-1.5 rounded-full bg-amber-9" />
           {state.providerName ?? "Provider"} disconnected
-          <button type="button" className="font-medium text-dls-text underline underline-offset-2" onClick={onOpenProviders}>
-            Reconnect
-          </button>
+          <PublicPart path="settings.shortcuts.models.row.reconnect" value={{ label: "Reconnect", invoke: onOpenProviders }}>
+            {({ label, invoke }) => (
+              <button type="button" className="font-medium text-dls-text underline underline-offset-2" onClick={invoke}>
+                {label}
+              </button>
+            )}
+          </PublicPart>
         </span>
       );
     case "model_missing":
@@ -251,99 +262,136 @@ function ShortcutEditor(props: {
   };
 
   return (
-    <div
-      data-testid="model-shortcut-editor"
-      className="flex flex-col gap-1 rounded-xl border border-dls-border bg-dls-surface p-3"
-      onKeyDown={(event) => {
-        if (event.key === "Enter" && !recording && canSave && event.target === event.currentTarget) save();
-      }}
-    >
-      <div className="flex min-h-10 items-center gap-3">
-        <span className="w-24 shrink-0 text-sm text-dls-secondary">Model</span>
-        <Popover open={pickerOpen} onOpenChange={(open) => { setPickerOpen(open); if (!open) setPickerQuery(""); }}>
-          <PopoverTrigger render={<Button variant="outline" className="min-w-0 flex-1 justify-between font-normal" aria-label="Model" />}>
-            <span className="flex min-w-0 items-center gap-2">
-              {modelRef ? <ProviderIcon providerId={modelRef.providerID} providerName={model?.providerName} size={16} /> : null}
-              <span className={cn("truncate", !modelLabel && "text-dls-secondary")}>{modelLabel ?? "Choose a model"}</span>
-            </span>
-            <ChevronDown className="size-4 shrink-0 text-dls-secondary" />
-          </PopoverTrigger>
-          <PopoverContent align="start" data-testid="shortcut-model-picker"
-            className="flex max-h-[min(var(--available-height),28rem)] w-90 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl p-0">
-            <ModelPickerList options={props.pickerOptions} current={modelRef ?? { providerID: "", modelID: "" }}
-              query={pickerQuery} onQueryChange={setPickerQuery}
-              onSelect={(option) => { selectModel(modelRefKey(option)); setPickerOpen(false); setPickerQuery(""); }} />
-          </PopoverContent>
-        </Popover>
-      </div>
-
-      <div className="flex min-h-10 items-center gap-3">
-        <span className="w-24 shrink-0 text-sm text-dls-secondary">Reasoning</span>
-        {efforts.length > 1 ? (
-          <div role="group" aria-label="Reasoning" className="flex flex-wrap gap-0.5 rounded-lg bg-dls-hover p-0.5">
-            {efforts.map((option) => (
-              <button
-                key={option.value ?? "default"}
-                type="button"
-                aria-pressed={option.value === effort}
-                className={cn(
-                  "rounded-md px-2.5 py-1 text-xs transition-colors",
-                  option.value === effort ? "bg-dls-surface font-medium text-dls-text shadow-sm" : "text-dls-secondary hover:text-dls-text",
-                )}
-                onClick={() => setEffort(option.value)}
-              >
-                {option.label}
-              </button>
-            ))}
-          </div>
-        ) : (
-          <span className="text-xs text-dls-secondary">Default</span>
-        )}
-      </div>
-
-      <div className="flex min-h-10 items-center gap-3">
-        <label htmlFor="model-shortcut-fast" className="w-24 shrink-0 text-sm text-dls-secondary">Fast</label>
-        <span className="flex-1 text-xs text-dls-secondary">
-          {fastOffered ? "Higher pricing" : "Not offered for this model"}
-        </span>
-        <Switch
-          id="model-shortcut-fast"
-          aria-label="Fast"
-          size="sm"
-          checked={fastOffered && fast}
-          disabled={!fastOffered}
-          onCheckedChange={(checked) => setFast(checked)}
-        />
-      </div>
-
-      <div className="flex min-h-10 items-center gap-3">
-        <span className="w-24 shrink-0 text-sm text-dls-secondary">Key</span>
-        <button
-          type="button"
-          {...{ [SHORTCUT_RECORDER_ATTRIBUTE]: recording ? "recording" : "idle" }}
-          aria-label={recording ? "Press the new key" : keys ? `Key ${formatChord(keys, os)}. Change key` : "Record a key"}
-          className={cn(
-            "inline-flex h-8 min-w-24 items-center justify-center gap-1 rounded-lg border px-2 font-mono text-xs transition-colors",
-            recording ? "border-dls-accent ring-2 ring-dls-accent/15 text-dls-secondary" : "border-dls-border text-dls-text hover:bg-dls-hover",
+    <PublicPart path="settings.shortcuts.editor" value={{ os, editing: Boolean(target.shortcut), recording, canSave }}>
+      <div
+        data-testid="model-shortcut-editor"
+        className="flex flex-col gap-1 rounded-xl border border-dls-border bg-dls-surface p-3"
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !recording && canSave && event.target === event.currentTarget) save();
+        }}
+      >
+        <PublicPart path="settings.shortcuts.editor.model" value={{ label: "Model", open: pickerOpen, selected: Boolean(modelRef) }}>
+          {({ label }) => (
+            <div className="flex min-h-10 items-center gap-3">
+              <span className="w-24 shrink-0 text-sm text-dls-secondary">{label}</span>
+              <Popover open={pickerOpen} onOpenChange={(open) => { setPickerOpen(open); if (!open) setPickerQuery(""); }}>
+                <PopoverTrigger render={<Button variant="outline" className="min-w-0 flex-1 justify-between font-normal" aria-label={label} />}>
+                  <span className="flex min-w-0 items-center gap-2">
+                    {modelRef ? <ProviderIcon providerId={modelRef.providerID} providerName={model?.providerName} size={16} /> : null}
+                    <span className={cn("truncate", !modelLabel && "text-dls-secondary")}>{modelLabel ?? "Choose a model"}</span>
+                  </span>
+                  <ChevronDown className="size-4 shrink-0 text-dls-secondary" />
+                </PopoverTrigger>
+                <PopoverContent align="start" data-testid="shortcut-model-picker"
+                  className="flex max-h-[min(var(--available-height),28rem)] w-90 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl p-0">
+                  <PublicPart path="settings.shortcuts.editor.model.picker" value={{ searching: Boolean(pickerQuery.trim()) }}>
+                    <ModelPickerList options={props.pickerOptions} current={modelRef ?? { providerID: "", modelID: "" }}
+                      query={pickerQuery} onQueryChange={setPickerQuery}
+                      onSelect={(option) => { selectModel(modelRefKey(option)); setPickerOpen(false); setPickerQuery(""); }} />
+                  </PublicPart>
+                </PopoverContent>
+              </Popover>
+            </div>
           )}
-          onClick={() => { setRecording(true); setRecordError(null); }}
-          onKeyDown={handleRecordKey}
-          onBlur={() => setRecording(false)}
-        >
-          {recording ? "Press keys…" : keys ? formatChord(keys, os) : "Record key"}
-        </button>
-        <span role="status" className="min-w-0 flex-1 truncate text-xs text-dls-secondary">
-          {recordError ?? (conflictTitle && keys ? `${formatChord(keys, os)} opens ${conflictTitle}` : "")}
-        </span>
-      </div>
+        </PublicPart>
 
-      <div className="flex items-center justify-end gap-2 pt-1">
-        <Button variant="ghost" size="sm" onClick={props.onCancel}>Cancel</Button>
-        <Button size="sm" disabled={!canSave} onClick={save}>
-          {conflict ? "Reassign" : "Save shortcut"}
-        </Button>
+        <PublicPart path="settings.shortcuts.editor.reasoning" value={{ label: "Reasoning", count: efforts.length }}>
+          {({ label }) => (
+            <div className="flex min-h-10 items-center gap-3">
+              <span className="w-24 shrink-0 text-sm text-dls-secondary">{label}</span>
+              {efforts.length > 1 ? (
+                <div role="group" aria-label={label} className="flex flex-wrap gap-0.5 rounded-lg bg-dls-hover p-0.5">
+                  {efforts.map((option) => (
+                    <PublicPart key={option.value ?? "default"} path="settings.shortcuts.editor.reasoning.option" value={{ selected: option.value === effort, isDefault: option.value === null }}>
+                      <button
+                        type="button"
+                        aria-pressed={option.value === effort}
+                        className={cn(
+                          "rounded-md px-2.5 py-1 text-xs transition-colors",
+                          option.value === effort ? "bg-dls-surface font-medium text-dls-text shadow-sm" : "text-dls-secondary hover:text-dls-text",
+                        )}
+                        onClick={() => setEffort(option.value)}
+                      >
+                        {option.label}
+                      </button>
+                    </PublicPart>
+                  ))}
+                </div>
+              ) : (
+                <span className="text-xs text-dls-secondary">Default</span>
+              )}
+            </div>
+          )}
+        </PublicPart>
+
+        <PublicPart path="settings.shortcuts.editor.fast" value={{ label: "Fast", disabled: !fastOffered, checked: fastOffered && fast }}>
+          {({ label }) => (
+            <div className="flex min-h-10 items-center gap-3">
+              <label htmlFor="model-shortcut-fast" className="w-24 shrink-0 text-sm text-dls-secondary">{label}</label>
+              <PublicPart path="settings.shortcuts.editor.fast.notice" value={{ offered: fastOffered }}>
+                <span className="flex-1 text-xs text-dls-secondary">
+                  {fastOffered ? "Higher pricing" : "Not offered for this model"}
+                </span>
+              </PublicPart>
+              <Switch
+                id="model-shortcut-fast"
+                aria-label={label}
+                size="sm"
+                checked={fastOffered && fast}
+                disabled={!fastOffered}
+                onCheckedChange={(checked) => setFast(checked)}
+              />
+            </div>
+          )}
+        </PublicPart>
+
+        <div className="flex min-h-10 items-center gap-3">
+          <PublicPart path="settings.shortcuts.editor.keyName" value={{ label: "Key" }}>
+            {({ label }) => (
+              <span className="w-24 shrink-0 text-sm text-dls-secondary">{label}</span>
+            )}
+          </PublicPart>
+          <PublicPart path="settings.shortcuts.editor.recorder" value={{ os, recording, assigned: Boolean(keys) }}>
+            <button
+              type="button"
+              {...{ [SHORTCUT_RECORDER_ATTRIBUTE]: recording ? "recording" : "idle" }}
+              aria-label={recording ? "Press the new key" : keys ? `Key ${formatChord(keys, os)}. Change key` : "Record a key"}
+              className={cn(
+                "inline-flex h-8 min-w-24 items-center justify-center gap-1 rounded-lg border px-2 font-mono text-xs transition-colors",
+                recording ? "border-dls-accent ring-2 ring-dls-accent/15 text-dls-secondary" : "border-dls-border text-dls-text hover:bg-dls-hover",
+              )}
+              onClick={() => { setRecording(true); setRecordError(null); }}
+              onKeyDown={handleRecordKey}
+              onBlur={() => setRecording(false)}
+            >
+              {recording ? "Press keys…" : keys ? formatChord(keys, os) : "Record key"}
+            </button>
+          </PublicPart>
+          <PublicPart path="settings.shortcuts.editor.validation" value={{ invalid: Boolean(recordError), conflict: Boolean(conflict) }}>
+            <span role="status" className="min-w-0 flex-1 truncate text-xs text-dls-secondary">
+              {recordError ?? (conflictTitle && keys ? `${formatChord(keys, os)} opens ${conflictTitle}` : "")}
+            </span>
+          </PublicPart>
+        </div>
+
+        <div className="flex items-center justify-end gap-2 pt-1">
+          <PublicPart path="settings.shortcuts.editor.cancel" value={{ label: "Cancel" }}>
+            {({ label }) => (
+              <Button variant="ghost" size="sm" onClick={props.onCancel}>{label}</Button>
+            )}
+          </PublicPart>
+          {conflict ? (
+            <PublicPart path="settings.shortcuts.editor.reassign" value={{ disabled: !canSave }}>
+              <Button size="sm" disabled={!canSave} onClick={save}>Reassign</Button>
+            </PublicPart>
+          ) : (
+            <PublicPart path="settings.shortcuts.editor.save" value={{ label: "Save shortcut", disabled: !canSave }}>
+              {({ label }) => <Button size="sm" disabled={!canSave} onClick={save}>{label}</Button>}
+            </PublicPart>
+          )}
+        </div>
       </div>
-    </div>
+    </PublicPart>
   );
 }
 
@@ -353,6 +401,8 @@ function KeyRecorder(props: {
   keys: string | null;
   os: ShortcutOs;
   label: string;
+  actionId?: AppActionId;
+  shortcutId?: string;
   autoRecord?: boolean;
   allowModifierHold?: boolean;
   recordingHint?: string;
@@ -447,39 +497,44 @@ function KeyRecorder(props: {
   const statusText = recording
     ? error ?? (pendingModifier ? `Release ${formatChord(pendingModifier, props.os)} to use, or press another key…` : props.recordingHint ?? "")
     : "";
+  const identity = { actionId: props.actionId ?? null, shortcutId: props.shortcutId ?? null };
 
   return (
     <span className="flex min-w-0 flex-1 items-center justify-end gap-2">
-      <span role="status" className="min-w-0 truncate text-xs text-dls-secondary">{statusText}</span>
-      <button
-        type="button"
-        autoFocus={props.autoRecord}
-        {...{ [SHORTCUT_RECORDER_ATTRIBUTE]: recording ? "recording" : "idle" }}
-        aria-label={recording ? `Press the new key for ${props.label}` : props.keys ? `${props.label}: ${formatChord(props.keys, props.os)}. Change key` : `Set a key for ${props.label}`}
-        className={cn(
-          "inline-flex h-7 min-w-20 shrink-0 items-center justify-center rounded-md border px-2 font-mono text-xs transition-colors",
-          recording
-            ? "border-dls-accent text-dls-secondary ring-2 ring-dls-accent/15"
-            : props.keys
-              ? "border-dls-border bg-dls-hover text-dls-text hover:bg-dls-surface"
-              : "border-dashed border-dls-border text-dls-secondary hover:bg-dls-hover",
-        )}
-        onClick={() => {
-          pendingModifierRef.current = null;
-          sawUnsupportedModifierRef.current = false;
-          setPendingModifier(null);
-          setRecording(true);
-          setError(null);
-        }}
-        onKeyDown={handleKeyDown}
-        onKeyUp={handleKeyUp}
-        onBlur={() => {
-          if (recording) props.onCancel?.();
-          stop();
-        }}
-      >
-        {recording ? "Press keys…" : props.keys ? formatChord(props.keys, props.os) : "Set key"}
-      </button>
+      <PublicPart path="settings.shortcuts.recorder.validation" value={{ ...identity, invalid: Boolean(error), awaitingRelease: Boolean(pendingModifier) }}>
+        <span role="status" className="min-w-0 truncate text-xs text-dls-secondary">{statusText}</span>
+      </PublicPart>
+      <PublicPart path="settings.shortcuts.recorder" value={{ ...identity, os: props.os, hold: Boolean(props.allowModifierHold), recording, assigned: Boolean(props.keys) }}>
+        <button
+          type="button"
+          autoFocus={props.autoRecord}
+          {...{ [SHORTCUT_RECORDER_ATTRIBUTE]: recording ? "recording" : "idle" }}
+          aria-label={recording ? `Press the new key for ${props.label}` : props.keys ? `${props.label}: ${formatChord(props.keys, props.os)}. Change key` : `Set a key for ${props.label}`}
+          className={cn(
+            "inline-flex h-7 min-w-20 shrink-0 items-center justify-center rounded-md border px-2 font-mono text-xs transition-colors",
+            recording
+              ? "border-dls-accent text-dls-secondary ring-2 ring-dls-accent/15"
+              : props.keys
+                ? "border-dls-border bg-dls-hover text-dls-text hover:bg-dls-surface"
+                : "border-dashed border-dls-border text-dls-secondary hover:bg-dls-hover",
+          )}
+          onClick={() => {
+            pendingModifierRef.current = null;
+            sawUnsupportedModifierRef.current = false;
+            setPendingModifier(null);
+            setRecording(true);
+            setError(null);
+          }}
+          onKeyDown={handleKeyDown}
+          onKeyUp={handleKeyUp}
+          onBlur={() => {
+            if (recording) props.onCancel?.();
+            stop();
+          }}
+        >
+          {recording ? "Press keys…" : props.keys ? formatChord(props.keys, props.os) : "Set key"}
+        </button>
+      </PublicPart>
     </span>
   );
 }
@@ -499,33 +554,53 @@ function SkillPicker(props: { client: Client | null; directory: string; taken: S
     .sort((a, b) => Number(b.source === "skill") - Number(a.source === "skill") || a.name.localeCompare(b.name));
 
   return (
-    <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setQuery(""); }}>
-      <PopoverTrigger render={<Button size="sm" disabled={!props.client} />}>
-        <Plus data-icon="inline-start" />
-        Add skill shortcut
-      </PopoverTrigger>
-      <PopoverContent align="end" className="flex max-h-[min(var(--available-height),24rem)] w-80 flex-col gap-1 overflow-hidden rounded-xl p-1.5">
-        <Input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search skills" aria-label="Search skills" className="h-8" />
-        <ul aria-label="Skills" className="flex min-h-0 flex-col overflow-y-auto">
-          {commandsQuery.isPending ? <li className="px-2 py-3 text-sm text-dls-secondary">Loading skills…</li> : null}
-          {!commandsQuery.isPending && options.length === 0 ? (
-            <li className="px-2 py-3 text-sm text-dls-secondary">{needle ? "No matching skills." : "No skills in this workspace yet."}</li>
-          ) : null}
-          {options.map((command) => (
-            <li key={command.id}>
-              <button
-                type="button"
-                className="flex w-full flex-col items-start rounded-md px-2 py-1.5 text-left hover:bg-dls-hover"
-                onClick={() => { setOpen(false); setQuery(""); props.onPick(command.name); }}
-              >
-                <span className="text-sm text-dls-text">/{command.name}</span>
-                {command.description ? <span className="line-clamp-1 text-xs text-dls-secondary">{command.description}</span> : null}
-              </button>
-            </li>
-          ))}
-        </ul>
-      </PopoverContent>
-    </Popover>
+    <PublicPart path="settings.shortcuts.skills.picker" value={{ label: "Add skill shortcut", Icon: Plus, disabled: !props.client, open }}>
+      {({ label, Icon }) => (
+        <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setQuery(""); }}>
+          <PopoverTrigger render={<Button size="sm" disabled={!props.client} />}>
+            <Icon data-icon="inline-start" />
+            {label}
+          </PopoverTrigger>
+          <PopoverContent align="end" className="flex max-h-[min(var(--available-height),24rem)] w-80 flex-col gap-1 overflow-hidden rounded-xl p-1.5">
+            <PublicPart path="settings.shortcuts.skills.picker.search" value={{ placeholder: "Search skills" }}>
+              {({ placeholder }) => (
+                <Input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder={placeholder} aria-label={placeholder} className="h-8" />
+              )}
+            </PublicPart>
+            <ul aria-label="Skills" className="flex min-h-0 flex-col overflow-y-auto">
+              {commandsQuery.isPending ? (
+                <li className="px-2 py-3 text-sm text-dls-secondary">
+                  <PublicPart path="settings.shortcuts.skills.picker.loading" value={{ label: "Loading skills…" }}>
+                    {({ label }) => label}
+                  </PublicPart>
+                </li>
+              ) : null}
+              {!commandsQuery.isPending && options.length === 0 ? (
+                <li className="px-2 py-3 text-sm text-dls-secondary">
+                  <PublicPart path="settings.shortcuts.skills.picker.empty" value={{ searching: Boolean(needle) }}>
+                    {needle ? "No matching skills." : "No skills in this workspace yet."}
+                  </PublicPart>
+                </li>
+              ) : null}
+              {options.map((command) => (
+                <li key={command.id}>
+                  <PublicPart path="settings.shortcuts.skills.picker.option" value={{ skill: command.source === "skill" }}>
+                    <button
+                      type="button"
+                      className="flex w-full flex-col items-start rounded-md px-2 py-1.5 text-left hover:bg-dls-hover"
+                      onClick={() => { setOpen(false); setQuery(""); props.onPick(command.name); }}
+                    >
+                      <span className="text-sm text-dls-text">/{command.name}</span>
+                      {command.description ? <span className="line-clamp-1 text-xs text-dls-secondary">{command.description}</span> : null}
+                    </button>
+                  </PublicPart>
+                </li>
+              ))}
+            </ul>
+          </PopoverContent>
+        </Popover>
+      )}
+    </PublicPart>
   );
 }
 
@@ -572,139 +647,194 @@ function ActionShortcutsSection(props: {
 
   return (
     <>
-      <LayoutSection>
-        <div className="flex flex-col">
-          <h2 className="pb-1.5 text-sm font-semibold text-dls-text">Actions</h2>
-          <ul aria-label="Action shortcuts" className="flex flex-col border-t border-dls-border">
-            {props.actions.map((definition) => {
-              const keys = actionKeys(state, definition.id);
-              const overridden = definition.id in overrides;
-              const unsupportedOsBinding = Boolean(
-                keys && isModifierHoldBinding(keys) && !isModifierHoldSupportedOnOs(keys, os),
-              );
-              return (
-                <li key={definition.id} data-testid="action-shortcut-row" data-action={definition.id} className="flex min-h-11 items-center gap-3 border-b border-dls-border px-1">
-                  <span className="flex min-w-0 flex-col">
-                    <span className="truncate text-sm text-dls-text">{definition.label}</span>
-                    {unsupportedOsBinding ? (
-                      <span className="text-xs text-dls-secondary">
-                        Available on macOS — choose a key for this device
+      <PublicPart path="settings.shortcuts.actions" value={{ os, count: props.actions.length }}>
+        <LayoutSection>
+          <div className="flex flex-col">
+            <PublicPart path="settings.shortcuts.actions.heading" value={{ label: "Actions" }}>
+              {({ label }) => (
+                <h2 className="pb-1.5 text-sm font-semibold text-dls-text">{label}</h2>
+              )}
+            </PublicPart>
+            <ul aria-label="Action shortcuts" className="flex flex-col border-t border-dls-border">
+              {props.actions.map((definition) => {
+                const keys = actionKeys(state, definition.id);
+                const defaultKeys = definition.defaultKeys;
+                const overridden = definition.id in overrides;
+                const unsupportedOsBinding = Boolean(
+                  keys && isModifierHoldBinding(keys) && !isModifierHoldSupportedOnOs(keys, os),
+                );
+                return (
+                  <li key={definition.id} data-testid="action-shortcut-row" data-action={definition.id} className="flex min-h-11 items-center gap-3 border-b border-dls-border px-1">
+                    <PublicPart path="settings.shortcuts.actions.row" value={{ actionId: definition.id, os, overridden, unsupported: unsupportedOsBinding }}>
+                      <span className="flex min-w-0 flex-col">
+                        <PublicPart path="settings.shortcuts.actions.row.name" value={{ actionId: definition.id }}>
+                          <span className="truncate text-sm text-dls-text">{definition.label}</span>
+                        </PublicPart>
+                        <PublicPart path="settings.shortcuts.actions.row.hint" value={{ actionId: definition.id, os, unsupported: unsupportedOsBinding, hold: definition.mode === "hold" }}>
+                          {unsupportedOsBinding ? (
+                            <span className="text-xs text-dls-secondary">
+                              Available on macOS — choose a key for this device
+                            </span>
+                          ) : definition.mode === "hold" ? (
+                            <span className="text-xs text-dls-secondary">
+                              {os === "macos"
+                                ? "Hold Right ⌥, Left ⌥, Right ⌘, ⌃, or a key combo"
+                                : "Hold Right Ctrl or a key combo"}
+                            </span>
+                          ) : overridden && defaultKeys ? (
+                            <span className="text-xs text-dls-secondary">Default {formatChord(defaultKeys, os)}</span>
+                          ) : null}
+                        </PublicPart>
                       </span>
-                    ) : definition.mode === "hold" ? (
-                      <span className="text-xs text-dls-secondary">
-                        {os === "macos"
-                          ? "Hold Right ⌥, Left ⌥, Right ⌘, ⌃, or a key combo"
-                          : "Hold Right Ctrl or a key combo"}
+                      {definition.fixedKeys ? (
+                        <PublicPart path="settings.shortcuts.actions.row.fixed" value={{ actionId: definition.id, os }}>
+                          <span className="shrink-0 text-xs text-dls-secondary" title={`${definition.fixedKeys.source} key, always on`}>
+                            {formatChord(definition.fixedKeys.chord, os)} · {definition.fixedKeys.source}
+                          </span>
+                        </PublicPart>
+                      ) : null}
+                      <KeyRecorder
+                        actionId={definition.id}
+                        keys={keys}
+                        os={os}
+                        label={definition.label}
+                        allowModifierHold={definition.mode === "hold"}
+                        recordingHint={definition.mode === "hold"
+                          ? (os === "macos"
+                            ? "Press Right ⌥, Left ⌥, Right ⌘, ⌃, or a key combo"
+                            : "Press Right Ctrl or a key combo")
+                          : undefined}
+                        onRecord={(chord) => {
+                          const problem = problemFor(chord, { actionId: definition.id });
+                          if (!problem) setActionKeys(definition.id, chord);
+                          return problem;
+                        }}
+                      />
+                      <span className="flex w-16 shrink-0 justify-end gap-1">
+                        {overridden && defaultKeys ? (
+                          <PublicPart path="settings.shortcuts.actions.row.reset" value={{ actionId: definition.id, title: "Reset to default", Icon: RotateCcw }}>
+                            {({ title, Icon }) => (
+                              <Button variant="ghost" size="icon-xs" aria-label={`Reset ${definition.label} to ${formatChord(defaultKeys, os)}`} title={title} onClick={() => resetAction(definition.id)}>
+                                <Icon />
+                              </Button>
+                            )}
+                          </PublicPart>
+                        ) : null}
+                        {keys ? (
+                          <PublicPart path="settings.shortcuts.actions.row.clear" value={{ actionId: definition.id, title: "Clear key", Icon: X }}>
+                            {({ title, Icon }) => (
+                              <Button variant="ghost" size="icon-xs" aria-label={`Clear key for ${definition.label}`} title={title} onClick={() => clearAction(definition, keys)}>
+                                <Icon />
+                              </Button>
+                            )}
+                          </PublicPart>
+                        ) : null}
                       </span>
-                    ) : overridden && definition.defaultKeys ? (
-                      <span className="text-xs text-dls-secondary">Default {formatChord(definition.defaultKeys, os)}</span>
-                    ) : null}
-                  </span>
-                  {definition.fixedKeys ? (
-                    <span className="shrink-0 text-xs text-dls-secondary" title={`${definition.fixedKeys.source} key, always on`}>
-                      {formatChord(definition.fixedKeys.chord, os)} · {definition.fixedKeys.source}
-                    </span>
-                  ) : null}
-                  <KeyRecorder
-                    keys={keys}
-                    os={os}
-                    label={definition.label}
-                    allowModifierHold={definition.mode === "hold"}
-                    recordingHint={definition.mode === "hold"
-                      ? (os === "macos"
-                        ? "Press Right ⌥, Left ⌥, Right ⌘, ⌃, or a key combo"
-                        : "Press Right Ctrl or a key combo")
-                      : undefined}
-                    onRecord={(chord) => {
-                      const problem = problemFor(chord, { actionId: definition.id });
-                      if (!problem) setActionKeys(definition.id, chord);
-                      return problem;
-                    }}
-                  />
-                  <span className="flex w-16 shrink-0 justify-end gap-1">
-                    {overridden && definition.defaultKeys ? (
-                      <Button variant="ghost" size="icon-xs" aria-label={`Reset ${definition.label} to ${formatChord(definition.defaultKeys, os)}`} title="Reset to default" onClick={() => resetAction(definition.id)}>
-                        <RotateCcw />
-                      </Button>
-                    ) : null}
-                    {keys ? (
-                      <Button variant="ghost" size="icon-xs" aria-label={`Clear key for ${definition.label}`} title="Clear key" onClick={() => clearAction(definition, keys)}>
-                        <X />
-                      </Button>
-                    ) : null}
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      </LayoutSection>
-
-      <LayoutSection>
-        <div className="flex flex-col">
-          <div className="flex min-h-9 items-center justify-between gap-3 pb-1.5">
-            <div className="flex items-baseline gap-2">
-              <h2 className="text-sm font-semibold text-dls-text">Skills</h2>
-              <span className="text-xs text-dls-secondary">Puts the skill in the message box</span>
-            </div>
-            <SkillPicker
-              client={props.client}
-              directory={props.directory}
-              taken={new Set(skills.map((skill) => skill.name))}
-              onPick={setPendingSkill}
-            />
+                    </PublicPart>
+                  </li>
+                );
+              })}
+            </ul>
           </div>
-          <ul aria-label="Skill shortcuts" className="flex flex-col border-t border-dls-border">
-            {skills.length === 0 && !pendingSkill ? (
-              <li className="py-4 text-sm text-dls-secondary">No skill shortcuts yet. Add one to start a skill with a key.</li>
-            ) : null}
-            {skills.map((skill) => (
-              <li key={skill.id} data-testid="skill-shortcut-row" className="flex min-h-11 items-center gap-3 border-b border-dls-border px-1">
-                <span className="min-w-0 truncate text-sm text-dls-text">/{skill.name}</span>
-                <KeyRecorder
-                  keys={skill.keys}
-                  os={os}
-                  label={`/${skill.name}`}
-                  onRecord={(chord) => {
-                    const problem = problemFor(chord, { skillId: skill.id });
-                    if (!problem) saveSkill({ ...skill, keys: chord });
-                    return problem;
-                  }}
-                />
-                <span className="flex w-16 shrink-0 justify-end">
-                  <Button variant="ghost" size="icon-xs" aria-label={`Remove shortcut for /${skill.name}`} onClick={() => removeSkillShortcut(skill)}>
-                    <Trash2 />
-                  </Button>
-                </span>
-              </li>
-            ))}
-            {pendingSkill ? (
-              <li data-testid="skill-shortcut-row" data-state="pending" className="flex min-h-11 items-center gap-3 border-b border-dls-border px-1">
-                <span className="min-w-0 truncate text-sm text-dls-text">/{pendingSkill}</span>
-                <KeyRecorder
-                  keys={null}
-                  os={os}
-                  label={`/${pendingSkill}`}
-                  autoRecord
-                  onCancel={() => setPendingSkill(null)}
-                  onRecord={(chord) => {
-                    const problem = problemFor(chord, {});
-                    if (problem) return problem;
-                    saveSkill({ id: createSkillShortcutId(), name: pendingSkill, keys: chord });
-                    setPendingSkill(null);
-                    return null;
-                  }}
-                />
-                <span className="flex w-16 shrink-0 justify-end">
-                  <Button variant="ghost" size="icon-xs" aria-label="Cancel" onClick={() => setPendingSkill(null)}>
-                    <X />
-                  </Button>
-                </span>
-              </li>
-            ) : null}
-          </ul>
-        </div>
-      </LayoutSection>
+        </LayoutSection>
+      </PublicPart>
+
+      <PublicPart path="settings.shortcuts.skills" value={{ count: skills.length, pending: Boolean(pendingSkill) }}>
+        <LayoutSection>
+          <div className="flex flex-col">
+            <div className="flex min-h-9 items-center justify-between gap-3 pb-1.5">
+              <div className="flex items-baseline gap-2">
+                <PublicPart path="settings.shortcuts.skills.heading" value={{ label: "Skills" }}>
+                  {({ label }) => (
+                    <h2 className="text-sm font-semibold text-dls-text">{label}</h2>
+                  )}
+                </PublicPart>
+                <PublicPart path="settings.shortcuts.skills.description" value={{ label: "Puts the skill in the message box" }}>
+                  {({ label }) => (
+                    <span className="text-xs text-dls-secondary">{label}</span>
+                  )}
+                </PublicPart>
+              </div>
+              <SkillPicker
+                client={props.client}
+                directory={props.directory}
+                taken={new Set(skills.map((skill) => skill.name))}
+                onPick={setPendingSkill}
+              />
+            </div>
+            <ul aria-label="Skill shortcuts" className="flex flex-col border-t border-dls-border">
+              {skills.length === 0 && !pendingSkill ? (
+                <li className="py-4 text-sm text-dls-secondary">
+                  <PublicPart path="settings.shortcuts.skills.empty" value={{ label: "No skill shortcuts yet. Add one to start a skill with a key." }}>
+                    {({ label }) => label}
+                  </PublicPart>
+                </li>
+              ) : null}
+              {skills.map((skill) => (
+                <li key={skill.id} data-testid="skill-shortcut-row" className="flex min-h-11 items-center gap-3 border-b border-dls-border px-1">
+                  <PublicPart path="settings.shortcuts.skills.row" value={{ shortcutId: skill.id, pending: false }}>
+                    <PublicPart path="settings.shortcuts.skills.row.name" value={{ shortcutId: skill.id, pending: false }}>
+                      <span className="min-w-0 truncate text-sm text-dls-text">/{skill.name}</span>
+                    </PublicPart>
+                    <KeyRecorder
+                      shortcutId={skill.id}
+                      keys={skill.keys}
+                      os={os}
+                      label={`/${skill.name}`}
+                      onRecord={(chord) => {
+                        const problem = problemFor(chord, { skillId: skill.id });
+                        if (!problem) saveSkill({ ...skill, keys: chord });
+                        return problem;
+                      }}
+                    />
+                    <span className="flex w-16 shrink-0 justify-end">
+                      <PublicPart path="settings.shortcuts.skills.row.remove" value={{ shortcutId: skill.id, Icon: Trash2 }}>
+                        {({ Icon }) => (
+                          <Button variant="ghost" size="icon-xs" aria-label={`Remove shortcut for /${skill.name}`} onClick={() => removeSkillShortcut(skill)}>
+                            <Icon />
+                          </Button>
+                        )}
+                      </PublicPart>
+                    </span>
+                  </PublicPart>
+                </li>
+              ))}
+              {pendingSkill ? (
+                <li data-testid="skill-shortcut-row" data-state="pending" className="flex min-h-11 items-center gap-3 border-b border-dls-border px-1">
+                  <PublicPart path="settings.shortcuts.skills.row" value={{ shortcutId: null, pending: true }}>
+                    <PublicPart path="settings.shortcuts.skills.row.name" value={{ shortcutId: null, pending: true }}>
+                      <span className="min-w-0 truncate text-sm text-dls-text">/{pendingSkill}</span>
+                    </PublicPart>
+                    <KeyRecorder
+                      keys={null}
+                      os={os}
+                      label={`/${pendingSkill}`}
+                      autoRecord
+                      onCancel={() => setPendingSkill(null)}
+                      onRecord={(chord) => {
+                        const problem = problemFor(chord, {});
+                        if (problem) return problem;
+                        saveSkill({ id: createSkillShortcutId(), name: pendingSkill, keys: chord });
+                        setPendingSkill(null);
+                        return null;
+                      }}
+                    />
+                    <span className="flex w-16 shrink-0 justify-end">
+                      <PublicPart path="settings.shortcuts.skills.row.cancel" value={{ label: "Cancel", Icon: X }}>
+                        {({ label, Icon }) => (
+                          <Button variant="ghost" size="icon-xs" aria-label={label} onClick={() => setPendingSkill(null)}>
+                            <Icon />
+                          </Button>
+                        )}
+                      </PublicPart>
+                    </span>
+                  </PublicPart>
+                </li>
+              ) : null}
+            </ul>
+          </div>
+        </LayoutSection>
+      </PublicPart>
     </>
   );
 }
@@ -778,140 +908,201 @@ export function KeyboardShortcutsView(props: KeyboardShortcutsViewProps) {
     });
   };
 
+  const addingModel = editor !== null && editor.shortcut === null && editor.model === null;
   const chatShortcuts = [
-    { label: "Next saved model", keys: os === "macos" ? "⌃⇧M" : favoriteModelShortcutLabel },
-    { label: "Cycle reasoning", keys: thinkingModeShortcutLabel(thinkingOs) },
-    { label: "Toggle Fast", keys: fastModeShortcutLabel(thinkingOs) },
-  ];
+    { id: "nextModel", label: "Next saved model", keys: os === "macos" ? "⌃⇧M" : favoriteModelShortcutLabel },
+    { id: "cycleReasoning", label: "Cycle reasoning", keys: thinkingModeShortcutLabel(thinkingOs) },
+    { id: "toggleFast", label: "Toggle Fast", keys: fastModeShortcutLabel(thinkingOs) },
+  ] as const;
 
   return (
-    <LayoutStack>
-      <LayoutSection>
-        <div className="flex flex-col">
-          <div className="flex min-h-9 items-center justify-between gap-3 pb-1.5">
-            <div className="flex items-baseline gap-2">
-              <h2 className="text-sm font-semibold text-dls-text">Model shortcuts</h2>
-              <span className="text-xs text-dls-secondary">{shortcuts.length} of 9 keys set</span>
-            </div>
-            <Button size="sm" onClick={() => setEditor({ shortcut: null, model: null })} disabled={editor !== null && editor.shortcut === null && editor.model === null}>
-              <Plus data-icon="inline-start" />
-              Add model shortcut
-            </Button>
-          </div>
+    <PublicPart path="settings.shortcuts" value={{ os, editing: Boolean(editor) }}>
+      <LayoutStack>
+        <PublicPart path="settings.shortcuts.models" value={{ count: shortcuts.length, editing: Boolean(editor) }}>
+          <LayoutSection>
+            <div className="flex flex-col">
+              <div className="flex min-h-9 items-center justify-between gap-3 pb-1.5">
+                <div className="flex items-baseline gap-2">
+                  <PublicPart path="settings.shortcuts.models.heading" value={{ label: "Model shortcuts" }}>
+                    {({ label }) => (
+                      <h2 className="text-sm font-semibold text-dls-text">{label}</h2>
+                    )}
+                  </PublicPart>
+                  <PublicPart path="settings.shortcuts.models.summary" value={{ count: shortcuts.length, capacity: 9 }}>
+                    <span className="text-xs text-dls-secondary">{shortcuts.length} of 9 keys set</span>
+                  </PublicPart>
+                </div>
+                <PublicPart path="settings.shortcuts.models.add" value={{ label: "Add model shortcut", Icon: Plus, disabled: addingModel }}>
+                  {({ label, Icon }) => (
+                    <Button size="sm" onClick={() => setEditor({ shortcut: null, model: null })} disabled={addingModel}>
+                      <Icon data-icon="inline-start" />
+                      {label}
+                    </Button>
+                  )}
+                </PublicPart>
+              </div>
 
-          {editor && editor.shortcut === null && editor.model === null ? (
-            <div className="pb-3">
-              <ShortcutEditor target={editor} os={os} models={models} pickerOptions={pickerOptions} savedKeys={savedKeys} shortcuts={shortcuts} actionChords={actionChords} onCancel={() => setEditor(null)} onSave={handleSave} />
-            </div>
-          ) : null}
+              {addingModel ? (
+                <div className="pb-3">
+                  <ShortcutEditor target={editor} os={os} models={models} pickerOptions={pickerOptions} savedKeys={savedKeys} shortcuts={shortcuts} actionChords={actionChords} onCancel={() => setEditor(null)} onSave={handleSave} />
+                </div>
+              ) : null}
 
-          <ul aria-label="Model shortcuts" className="flex flex-col border-t border-dls-border">
-            {shortcuts.length === 0 && unassigned.length === 0 ? (
-              <li className="py-4 text-sm text-dls-secondary">
-                No model shortcuts yet. Add one to switch models with a key.
-              </li>
-            ) : null}
-            {shortcuts.map((shortcut) => {
-              const ref = { providerID: shortcut.action.providerID, modelID: shortcut.action.modelID };
-              const model = modelsByKey.get(modelRefKey(ref)) ?? null;
-              const title = model?.title ?? shortcut.action.modelTitle ?? shortcut.action.modelID;
-              const state = shortcutRowState({
-                ...ref,
-                providerName: shortcut.action.providerName,
-                blocked: isDesktopProviderBlocked({ providerId: ref.providerID, checkRestriction }),
-                catalog: rowCatalog,
-              });
-              const available = state.kind === "available" || state.kind === "pending";
-              const effort = effortLabel(model, shortcut.action.effort);
-              if (editor?.shortcut?.id === shortcut.id) {
-                return (
-                  <li key={shortcut.id} className="border-b border-dls-border py-2">
-                    <ShortcutEditor target={editor} os={os} models={models} pickerOptions={pickerOptions} savedKeys={savedKeys} shortcuts={shortcuts} actionChords={actionChords} onCancel={() => setEditor(null)} onSave={handleSave} />
+              <ul aria-label="Model shortcuts" className="flex flex-col border-t border-dls-border">
+                {shortcuts.length === 0 && unassigned.length === 0 ? (
+                  <li className="py-4 text-sm text-dls-secondary">
+                    <PublicPart path="settings.shortcuts.models.empty" value={{ label: "No model shortcuts yet. Add one to switch models with a key." }}>
+                      {({ label }) => label}
+                    </PublicPart>
                   </li>
-                );
-              }
-              return (
-                <li
-                  key={shortcut.id}
-                  data-testid="model-shortcut-row"
-                  data-state={state.kind}
-                  className="flex min-h-[52px] items-center gap-3 border-b border-dls-border px-1"
-                >
-                  <span className={cn("flex w-6 shrink-0 justify-center", !available && "opacity-50")}>
-                    <ProviderIcon providerId={ref.providerID} providerName={model?.providerName ?? shortcut.action.providerName} size={16} />
-                  </span>
-                  <span className="flex min-w-0 flex-1 items-center gap-2">
-                    <span className={cn("truncate text-sm font-medium", available ? "text-dls-text" : "text-dls-secondary")}>{title}</span>
-                    <span className="shrink-0 text-xs text-dls-secondary">{effort ? `${effort} reasoning` : "Default"}</span>
-                    {shortcut.action.fast ? <FastTag offered={!model || offersFast(model)} /> : null}
-                  </span>
-                  <RowState state={state} onOpenProviders={props.onOpenProviders} />
-                  <span className="flex w-24 shrink-0 justify-start">
-                    <Kbd muted={!available}>{formatChord(shortcut.keys, os)}</Kbd>
-                  </span>
-                  <span className="flex w-16 shrink-0 justify-end gap-1">
-                    <Button variant="ghost" size="icon-xs" aria-label={`Edit shortcut for ${title}`} onClick={() => setEditor({ shortcut, model: ref })}>
-                      <Pencil />
-                    </Button>
-                    <Button variant="ghost" size="icon-xs" aria-label={`Remove shortcut for ${title}`} onClick={() => handleRemove(shortcut)}>
-                      <Trash2 />
-                    </Button>
-                  </span>
-                </li>
-              );
-            })}
-            {unassigned.map((favorite) => {
-              const model = modelsByKey.get(modelRefKey(favorite)) ?? null;
-              const title = model?.title ?? favorite.modelID;
-              if (editor && !editor.shortcut && editor.model && modelRefKey(editor.model) === modelRefKey(favorite)) {
-                return (
-                  <li key={modelRefKey(favorite)} className="border-b border-dls-border py-2">
-                    <ShortcutEditor target={editor} os={os} models={models} pickerOptions={pickerOptions} savedKeys={savedKeys} shortcuts={shortcuts} actionChords={actionChords} onCancel={() => setEditor(null)} onSave={handleSave} />
-                  </li>
-                );
-              }
-              return (
-                <li key={modelRefKey(favorite)} data-testid="model-shortcut-row" data-state="unassigned" className="flex min-h-[52px] items-center gap-3 border-b border-dls-border px-1">
-                  <span className="flex w-6 shrink-0 justify-center">
-                    <ProviderIcon providerId={favorite.providerID} providerName={model?.providerName} size={16} />
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-sm font-medium text-dls-text">{title}</span>
-                  <span className="flex w-24 shrink-0 text-xs text-dls-secondary">Unassigned</span>
-                  <span className="flex w-16 shrink-0 justify-end">
-                    <Button variant="ghost" size="icon-xs" aria-label={`Set a key for ${title}`} onClick={() => setEditor({ shortcut: null, model: favorite })}>
-                      <Pencil />
-                    </Button>
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      </LayoutSection>
+                ) : null}
+                {shortcuts.map((shortcut) => {
+                  const ref = { providerID: shortcut.action.providerID, modelID: shortcut.action.modelID };
+                  const model = modelsByKey.get(modelRefKey(ref)) ?? null;
+                  const title = model?.title ?? shortcut.action.modelTitle ?? shortcut.action.modelID;
+                  const state = shortcutRowState({
+                    ...ref,
+                    providerName: shortcut.action.providerName,
+                    blocked: isDesktopProviderBlocked({ providerId: ref.providerID, checkRestriction }),
+                    catalog: rowCatalog,
+                  });
+                  const available = state.kind === "available" || state.kind === "pending";
+                  const effort = effortLabel(model, shortcut.action.effort);
+                  if (editor?.shortcut?.id === shortcut.id) {
+                    return (
+                      <li key={shortcut.id} className="border-b border-dls-border py-2">
+                        <ShortcutEditor target={editor} os={os} models={models} pickerOptions={pickerOptions} savedKeys={savedKeys} shortcuts={shortcuts} actionChords={actionChords} onCancel={() => setEditor(null)} onSave={handleSave} />
+                      </li>
+                    );
+                  }
+                  return (
+                    <li
+                      key={shortcut.id}
+                      data-testid="model-shortcut-row"
+                      data-state={state.kind}
+                      className="flex min-h-[52px] items-center gap-3 border-b border-dls-border px-1"
+                    >
+                      <PublicPart path="settings.shortcuts.models.row" value={{ shortcutId: shortcut.id, status: state.kind }}>
+                        <span className={cn("flex w-6 shrink-0 justify-center", !available && "opacity-50")}>
+                          <ProviderIcon providerId={ref.providerID} providerName={model?.providerName ?? shortcut.action.providerName} size={16} />
+                        </span>
+                        <span className="flex min-w-0 flex-1 items-center gap-2">
+                          <PublicPart path="settings.shortcuts.models.row.name" value={{ shortcutId: shortcut.id, status: state.kind }}>
+                            <span className={cn("truncate text-sm font-medium", available ? "text-dls-text" : "text-dls-secondary")}>{title}</span>
+                          </PublicPart>
+                          <PublicPart path="settings.shortcuts.models.row.reasoning" value={{ shortcutId: shortcut.id, isDefault: !effort }}>
+                            <span className="shrink-0 text-xs text-dls-secondary">{effort ? `${effort} reasoning` : "Default"}</span>
+                          </PublicPart>
+                          {shortcut.action.fast ? <FastTag offered={!model || offersFast(model)} /> : null}
+                        </span>
+                        <PublicPart path="settings.shortcuts.models.row.status" value={{ status: state.kind }}>
+                          <RowState state={state} onOpenProviders={props.onOpenProviders} />
+                        </PublicPart>
+                        <span className="flex w-24 shrink-0 justify-start">
+                          <Kbd scope="model" muted={!available}>{formatChord(shortcut.keys, os)}</Kbd>
+                        </span>
+                        <span className="flex w-16 shrink-0 justify-end gap-1">
+                          <PublicPart path="settings.shortcuts.models.row.edit" value={{ shortcutId: shortcut.id, status: state.kind, Icon: Pencil }}>
+                            {({ Icon }) => (
+                              <Button variant="ghost" size="icon-xs" aria-label={`Edit shortcut for ${title}`} onClick={() => setEditor({ shortcut, model: ref })}>
+                                <Icon />
+                              </Button>
+                            )}
+                          </PublicPart>
+                          <PublicPart path="settings.shortcuts.models.row.remove" value={{ shortcutId: shortcut.id, Icon: Trash2 }}>
+                            {({ Icon }) => (
+                              <Button variant="ghost" size="icon-xs" aria-label={`Remove shortcut for ${title}`} onClick={() => handleRemove(shortcut)}>
+                                <Icon />
+                              </Button>
+                            )}
+                          </PublicPart>
+                        </span>
+                      </PublicPart>
+                    </li>
+                  );
+                })}
+                {unassigned.map((favorite) => {
+                  const model = modelsByKey.get(modelRefKey(favorite)) ?? null;
+                  const title = model?.title ?? favorite.modelID;
+                  if (editor && !editor.shortcut && editor.model && modelRefKey(editor.model) === modelRefKey(favorite)) {
+                    return (
+                      <li key={modelRefKey(favorite)} className="border-b border-dls-border py-2">
+                        <ShortcutEditor target={editor} os={os} models={models} pickerOptions={pickerOptions} savedKeys={savedKeys} shortcuts={shortcuts} actionChords={actionChords} onCancel={() => setEditor(null)} onSave={handleSave} />
+                      </li>
+                    );
+                  }
+                  return (
+                    <li key={modelRefKey(favorite)} data-testid="model-shortcut-row" data-state="unassigned" className="flex min-h-[52px] items-center gap-3 border-b border-dls-border px-1">
+                      <PublicPart path="settings.shortcuts.models.row" value={{ shortcutId: null, status: "unassigned" }}>
+                        <span className="flex w-6 shrink-0 justify-center">
+                          <ProviderIcon providerId={favorite.providerID} providerName={model?.providerName} size={16} />
+                        </span>
+                        <PublicPart path="settings.shortcuts.models.row.name" value={{ shortcutId: null, status: "unassigned" }}>
+                          <span className="min-w-0 flex-1 truncate text-sm font-medium text-dls-text">{title}</span>
+                        </PublicPart>
+                        <PublicPart path="settings.shortcuts.models.row.status" value={{ status: "unassigned" }}>
+                          <span className="flex w-24 shrink-0 text-xs text-dls-secondary">Unassigned</span>
+                        </PublicPart>
+                        <span className="flex w-16 shrink-0 justify-end">
+                          <PublicPart path="settings.shortcuts.models.row.edit" value={{ shortcutId: null, status: "unassigned", Icon: Pencil }}>
+                            {({ Icon }) => (
+                              <Button variant="ghost" size="icon-xs" aria-label={`Set a key for ${title}`} onClick={() => setEditor({ shortcut: null, model: favorite })}>
+                                <Icon />
+                              </Button>
+                            )}
+                          </PublicPart>
+                        </span>
+                      </PublicPart>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          </LayoutSection>
+        </PublicPart>
 
-      <ActionShortcutsSection
-        os={os}
-        client={props.client}
-        directory={props.directory}
-        takenElsewhere={takenByOthers}
-        actions={visibleActions}
-        pushToTalkEnabled={pushToTalkEnabled}
-      />
+        <ActionShortcutsSection
+          os={os}
+          client={props.client}
+          directory={props.directory}
+          takenElsewhere={takenByOthers}
+          actions={visibleActions}
+          pushToTalkEnabled={pushToTalkEnabled}
+        />
 
-      <LayoutSection>
-        <div className="flex flex-col">
-          <h2 className="pb-1.5 text-sm font-semibold text-dls-text">Chat</h2>
-          <ul aria-label="Chat shortcuts" className="flex flex-col border-t border-dls-border">
-            {chatShortcuts.map((entry) => (
-              <li key={entry.label} className="flex min-h-11 items-center gap-3 border-b border-dls-border px-1">
-                <span className="flex-1 text-sm text-dls-text">{entry.label}</span>
-                <span className="flex w-24 shrink-0"><Kbd>{entry.keys}</Kbd></span>
-                <span className="w-16 shrink-0" />
-              </li>
-            ))}
-          </ul>
-        </div>
-      </LayoutSection>
-    </LayoutStack>
+        <PublicPart path="settings.shortcuts.chat" value={{ os }}>
+          <LayoutSection>
+            <div className="flex flex-col">
+              <PublicPart path="settings.shortcuts.chat.heading" value={{ label: "Chat" }}>
+                {({ label }) => (
+                  <h2 className="pb-1.5 text-sm font-semibold text-dls-text">{label}</h2>
+                )}
+              </PublicPart>
+              <ul aria-label="Chat shortcuts" className="flex flex-col border-t border-dls-border">
+                {chatShortcuts.map((entry) => {
+                  const slots = {
+                    name: (
+                      <PublicPart path="settings.shortcuts.chat.row.name" value={{ actionId: entry.id }}>
+                        <span className="flex-1 text-sm text-dls-text">{entry.label}</span>
+                      </PublicPart>
+                    ),
+                    keycap: <span className="flex w-24 shrink-0"><Kbd scope="chat">{entry.keys}</Kbd></span>,
+                  };
+                  return (
+                    <li key={entry.id} className="flex min-h-11 items-center gap-3 border-b border-dls-border px-1">
+                      <PublicPart path="settings.shortcuts.chat.row" value={{ actionId: entry.id, os, slots }}>
+                        {slots.name}
+                        {slots.keycap}
+                        <span className="w-16 shrink-0" />
+                      </PublicPart>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          </LayoutSection>
+        </PublicPart>
+      </LayoutStack>
+    </PublicPart>
   );
 }

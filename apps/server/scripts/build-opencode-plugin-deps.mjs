@@ -53,7 +53,18 @@ export async function assertPortablePluginDeps(directory) {
   }
 }
 
-export async function buildOpencodePluginDeps(packageRoot, { runCommand = run } = {}) {
+// Electron's file filters cannot see inside this tarball. Every entry is
+// extracted once per fresh config directory before the primary engine starts.
+// Keep declarations for plugin authors and TypeScript exports (e.g. @zod/source).
+const desktopExcludes = [
+  "*.js.map", "*.mjs.map", "*.cjs.map", "*.ts.map", "*.mts.map", "*.cts.map",
+  "node_modules/effect/src",
+  "node_modules/@ai-sdk/provider/src",
+  "node_modules/zod/src/*/tests",
+  "node_modules/zod/src/*/benchmarks",
+].map(pattern => `--exclude=${pattern}`);
+
+export async function buildOpencodePluginDeps(packageRoot, { runCommand = run, desktop = false } = {}) {
   const constants = JSON.parse(await readFile(resolve(packageRoot, "..", "..", "constants.json"), "utf8"));
   const version = String(constants.opencodeVersion).replace(/^v/, "");
   const staging = await mkdtemp(join(tmpdir(), "openwork-opencode-plugin-deps-"));
@@ -75,7 +86,10 @@ export async function buildOpencodePluginDeps(packageRoot, { runCommand = run } 
     await rm(archive, { force: true });
     // Git Bash puts GNU tar first on Windows. Its archive operand must not
     // contain a drive letter: C:\... is parsed as a remote host, not a file.
-    runCommand("tar", ["-czf", basename(archive), "-C", staging, "package.json", "package-lock.json", "node_modules"], outDir);
+    runCommand("tar", [
+      "-czf", basename(archive), ...(desktop ? desktopExcludes : []),
+      "-C", staging, "package.json", "package-lock.json", "node_modules",
+    ], outDir);
     return archive;
   } finally {
     await rm(staging, { recursive: true, force: true });
@@ -84,7 +98,7 @@ export async function buildOpencodePluginDeps(packageRoot, { runCommand = run } 
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-  buildOpencodePluginDeps(packageRoot)
+  buildOpencodePluginDeps(packageRoot, { desktop: process.argv.includes("--desktop") })
     .then((archive) => console.log(`Wrote ${archive}`))
     .catch((error) => {
       console.error(error);

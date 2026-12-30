@@ -48,6 +48,7 @@ export interface HeadlessWebLaunchOptions {
   env?: NodeJS.ProcessEnv;
   browserHostSuffix?: string;
   v2Only?: boolean;
+  preview?: { gateway: string; services?: string; mcp?: string };
 }
 
 export interface HeadlessWebHandle {
@@ -855,6 +856,10 @@ export async function launchHeadlessWeb(options: HeadlessWebLaunchOptions): Prom
     openworkPort,
     token: resolvedTokens.token,
   });
+  if (options.preview && (remoteAccessEnabled || options.state !== "isolated" || !options.v2Only ||
+    host !== "127.0.0.1" || viteHost !== host || publicHost || options.browserHostSuffix || denTarget)) {
+    throw new Error("Reviewed account previews require an isolated loopback-only runtime.");
+  }
   const viteEnv: NodeJS.ProcessEnv = {
     ...env,
     OPENWORK_DEV_MODE: "1",
@@ -874,6 +879,11 @@ export async function launchHeadlessWeb(options: HeadlessWebLaunchOptions): Prom
   };
   const headlessEnv: NodeJS.ProcessEnv = {
     ...env,
+    ...(options.preview ? {
+      OPENWORK_DEV_MODULE_GATEWAY: options.preview.gateway,
+      OPENWORK_DEV_MODULE_MCP: options.preview.mcp,
+      OPENWORK_UI_SERVICES: options.preview.services,
+    } : {}),
     OPENWORK_DEV_MODE: "1",
     ...(productionState ? installedProductionHeadlessEnv(productionState) : isolatedHeadlessEngineEnv(runtimePaths, env)),
     ...(productionState ? {} : { OPENWORK_WORKSPACE: workspace }),

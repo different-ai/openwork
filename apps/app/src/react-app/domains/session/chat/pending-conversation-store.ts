@@ -1,3 +1,4 @@
+import type { PersistentTurn } from "@/app/types";
 import { sandboxSendDisposition } from "@/react-app/kernel/sandbox-transition";
 import type { Session } from "@opencode-ai/sdk/v2/client";
 import { create } from "zustand";
@@ -9,13 +10,14 @@ import { useWorkbenchStore, workbenchSideChatsOf } from "./workbench-store";
 import type { ResolvedWorkspaceEndpoint } from "@/app/lib/workspace-endpoint";
 import { composerAutoSendScopeKey, type ComposerAutoSendPayload } from "../surface/composer-auto-send";
 import { attemptFirstSubmit, blockFirstSubmit } from "@/app/lib/analytics";
-import { firstSubmitErrorReason } from "../sync/first-submit-error";
+import { firstSubmitErrorDetail, firstSubmitErrorReason } from "../sync/first-submit-error";
 
 export type PendingConversation = {
   id: string;
   scope: string | null;
   destination: NewSessionDestination;
   submitted: ComposerSessionState;
+  persistent?: PersistentTurn;
   computerDraftKey: string;
   bindingRevision?: string;
   phase: "creating" | "creation-failed" | "sandbox-deferred" | "persisted";
@@ -35,6 +37,7 @@ export function pendingConversationAutoSendPayload(entry: PendingConversation, e
   return {
     scopeKey: composerAutoSendScopeKey({ draftScope: entry.scope, workspaceId: endpoint.workspaceId, opencodeBaseUrl: endpoint.opencodeBaseUrl, sessionId }),
     composer: entry.submitted,
+    ...(entry.persistent ? { persistent: entry.persistent } : {}),
     ...(entry.bindingRevision ? { bindingRevision: entry.bindingRevision } : {}),
   };
 }
@@ -91,7 +94,7 @@ function update(id: string, patch: Partial<PendingConversation>) {
   });
 }
 
-export function beginPendingConversation(input: Pick<PendingConversation, "scope" | "destination" | "submitted">, draftKey?: string | null) {
+export function beginPendingConversation(input: Pick<PendingConversation, "scope" | "destination" | "submitted" | "persistent">, draftKey?: string | null) {
   if (!input.scope) throw new Error("Wait for your account to finish loading before sending.");
   const id = crypto.randomUUID();
   const computerDraftKey = `pending-conversation:${id}`;
@@ -135,7 +138,7 @@ export function createPendingConversation<T extends { session: Session }>(
         update(id, { error });
         return;
       }
-      blockFirstSubmit(firstSubmitErrorReason(error));
+      blockFirstSubmit(firstSubmitErrorReason(error), firstSubmitErrorDetail(error));
       if (!(error instanceof FirstSendComputerError)) {
         const disposition = sandboxSendDisposition(error);
         if (disposition.kind === "deferred") {
@@ -164,9 +167,9 @@ export function discardPendingSideChat(id: string) {
   return true;
 }
 
-export function retryPendingConversation(id: string, submitted?: ComposerSessionState) {
+export function retryPendingConversation(id: string, submitted?: ComposerSessionState, persistent?: PersistentTurn) {
   if (!submitted && retries.has(id)) attemptFirstSubmit();
-  if (submitted) update(id, { submitted: snapshotComposerSessionState(submitted) });
+  if (submitted) update(id, { submitted: snapshotComposerSessionState(submitted), persistent });
   return retries.get(id)?.() ?? Promise.resolve();
 }
 

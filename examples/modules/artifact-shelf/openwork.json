@@ -1,0 +1,23 @@
+{
+  "id": "artifact-shelf",
+  "name": "Artifact shelf",
+  "version": "1.0.0",
+  "reason": "Write notes and share a single version with a guest. This app signs you in separately.",
+  "permissions": [
+    "library.add",
+    "library.launch"
+  ],
+  "actions": [],
+  "surfaces": {
+    "library": {
+      "title": "Shared work",
+      "buttons": [],
+      "views": [
+        {
+          "binding": "shelf",
+          "label": "Artifact shelf"
+        }
+      ]
+    }
+  }
+}

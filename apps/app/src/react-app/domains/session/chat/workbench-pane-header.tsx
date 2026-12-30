@@ -3,12 +3,14 @@ import { Button } from "@/components/ui/button";
 import type { MenuAction } from "@/components/ui/action-menu-model";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { SessionHeaderComputerSlot } from "../surface/composer/session-computer-header";
 import { SessionTitleMenu } from "./session-title-menu";
 import { WorkbenchPaneStatus } from "./workbench-pane-status";
 
 export function WorkbenchPaneHeader(props: {
   pane: "primary" | "secondary";
+  layoutActive?: boolean;
   computerSlot?: string;
   session: { sessionId: string; title?: string };
   workspaceTitle: string;
@@ -35,28 +37,37 @@ export function WorkbenchPaneHeader(props: {
       data-workbench-pane-header={props.pane}
       data-workbench-pane-workspace-name={props.workspaceTitle}
     >
-      {props.actions ? <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
-        <SessionTitleMenu title={title} sessionId={props.canFind ? props.session.sessionId : null} actions={props.actions}
-          leading={<WorkbenchPaneStatus status={props.status} attentionLabel={props.attentionLabel} showError />}
-          focused={props.focused} onFocus={props.onFocus} onOpen={props.onOpenMenu} />
-        {props.showWorkspace ? <span className="shrink-0 max-w-[35%] truncate text-xs text-muted-foreground">{props.workspaceTitle}</span> : null}
-      </div> : <button type="button" className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden text-left text-xs" onClick={props.onFocus}>
-        {props.pane === "secondary" ? <WorkbenchPaneStatus status={props.status} attentionLabel={props.attentionLabel} /> : null}
-        <span className={cn("min-w-0 truncate", props.parentSideChats && (props.focused ? "font-medium text-foreground" : "font-normal text-muted-foreground"))} title={title}>{title}</span>
-        {props.showWorkspace ? <span className="shrink-0 max-w-[35%] truncate text-muted-foreground">{props.workspaceTitle}</span> : null}
-      </button>}
+      <PublicPart path="session.pane.heading" active={props.layoutActive} value={{ pane: props.pane, focused: props.focused }}>
+        {props.actions ? <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
+          <SessionTitleMenu title={title} sessionId={props.canFind ? props.session.sessionId : null} actions={props.actions}
+            leading={<WorkbenchPaneStatus status={props.status} attentionLabel={props.attentionLabel} showError />}
+            focused={props.focused} onFocus={props.onFocus} onOpen={props.onOpenMenu} layoutActive={props.layoutActive} />
+          {props.showWorkspace ? <span className="shrink-0 max-w-[35%] truncate text-xs text-muted-foreground">{props.workspaceTitle}</span> : null}
+        </div> : <button type="button" className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden text-left text-xs" onClick={props.onFocus}>
+          {props.pane === "secondary" ? <WorkbenchPaneStatus status={props.status} attentionLabel={props.attentionLabel} /> : null}
+          <span className={cn("min-w-0 truncate", props.parentSideChats && (props.focused ? "font-medium text-foreground" : "font-normal text-muted-foreground"))} title={title}>{title}</span>
+          {props.showWorkspace ? <span className="shrink-0 max-w-[35%] truncate text-muted-foreground">{props.workspaceTitle}</span> : null}
+        </button>}
+      </PublicPart>
       {props.computerSlot ? <SessionHeaderComputerSlot slot={props.computerSlot} /> : null}
       {props.pane === "secondary" ? <div className="flex shrink-0 items-center gap-0.5">
-        {props.onArchive ? <Button variant="ghost" size="icon-xs" aria-label={t("session_management.archive_session")} title={t("session_management.archive_session")} onClick={props.onArchive}>
-          <Archive className={props.parentSideChats ? "size-3.5" : undefined} strokeWidth={props.parentSideChats ? 1.5 : undefined} />
-        </Button> : null}
-        <Button variant="ghost" size="icon-xs" disabled={!props.onExpand} aria-label={expandLabel} title={expandLabel} onClick={props.onExpand}>
-          <Maximize2 className={props.parentSideChats ? "size-3.5" : undefined} strokeWidth={props.parentSideChats ? 1.5 : undefined} />
-        </Button>
-        <Button variant="ghost" size="icon-xs" disabled={props.closeDisabled}
-          aria-label={closeLabel} title={closeLabel} onClick={props.onClose}>
-          <X className={props.parentSideChats ? "size-3.5" : undefined} strokeWidth={props.parentSideChats ? 1.5 : undefined} />
-        </Button>
+        {props.onArchive ? (
+          <PublicPart path="session.pane.archive" active={props.layoutActive} value={{ label: t("session_management.archive_session"), Icon: Archive }}>
+            {({ Icon, label }) => <Button variant="ghost" size="icon-xs" aria-label={label} title={label} onClick={props.onArchive}>
+              <Icon className={props.parentSideChats ? "size-3.5" : undefined} strokeWidth={props.parentSideChats ? 1.5 : undefined} />
+            </Button>}
+          </PublicPart>
+        ) : null}
+        <PublicPart path="session.pane.expand" active={props.layoutActive} value={{ label: expandLabel, Icon: Maximize2, disabled: !props.onExpand }}>
+          {({ Icon, label, disabled }) => <Button variant="ghost" size="icon-xs" disabled={disabled} aria-label={label} title={label} onClick={props.onExpand}>
+            <Icon className={props.parentSideChats ? "size-3.5" : undefined} strokeWidth={props.parentSideChats ? 1.5 : undefined} />
+          </Button>}
+        </PublicPart>
+        <PublicPart path="session.pane.close" active={props.layoutActive} value={{ label: closeLabel, Icon: X, disabled: Boolean(props.closeDisabled) }}>
+          {({ Icon, label }) => <Button variant="ghost" size="icon-xs" disabled={props.closeDisabled} aria-label={label} title={label} onClick={props.onClose}>
+            <Icon className={props.parentSideChats ? "size-3.5" : undefined} strokeWidth={props.parentSideChats ? 1.5 : undefined} />
+          </Button>}
+        </PublicPart>
       </div> : null}
     </div>
   );

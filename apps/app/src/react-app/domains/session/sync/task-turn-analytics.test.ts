@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
+import type { UIMessage } from "ai";
 import type { ComposerDraft } from "@/app/types";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 
 const ownedDom = typeof window === "undefined";
 if (ownedDom) GlobalRegistrator.register({ url: "http://localhost/" });
-const { __applySessionSyncEventForTest, __createWorkspaceSessionSyncForTest } = await import("./session-sync");
+const { getReactQueryClient } = await import("../../../infra/query-client");
+const { __applySessionSyncEventForTest, __createWorkspaceSessionSyncForTest, trackWorkspaceSessionSync, transcriptKey } = await import("./session-sync");
 const { taskTurns, taskTurnScope, trackTaskTurn, withTaskTurnInterruption } = await import("./task-turn-analytics");
 const { createClient, PromptAdmissionUnknownError } = await import("@/app/lib/opencode");
 const { createClientV2 } = await import("@/app/lib/opencode-v2-adapter");
@@ -71,7 +73,7 @@ test("uncertain acceptance is observed without reissuing the prompt", async () =
   const sent = events.findLast(({ name }) => name === "analytics.task_message_sent")?.data;
   assert.ok(sent && typeof sent === "object" && "turn_id" in sent);
   assert.deepEqual(events.filter(({ data }) => data && typeof data === "object" && "turn_id" in data && data.turn_id === sent.turn_id)
-    .map(({ name }) => name), ["analytics.task_message_sent", "analytics.task_message_accepted"]);
+    .map(({ name }) => name), ["analytics.task_message_sent", "analytics.onboarding_composer_submitted", "analytics.task_message_accepted"]);
   taskTurns.complete(scope, messageId);
 });
 
@@ -102,6 +104,15 @@ for (const native of [false, true]) test(`${native ? "v2" : "v1"} confirms submi
     if (native) apply("session.execution.started", {});
     else apply("session.status", { status: { type: "busy" } });
     apply("message.updated", { info: { sessionID, id: "reply", parentID: "synthetic-id", role: "assistant", providerID: "direct-provider", modelID: "served-model" } });
+    const retryCount = () => events().filter(({ name }) => name === "analytics.task_turn_retry").length;
+    const beforeRetry = retryCount();
+    const retry = { status: { type: "retry", attempt: 1, message: "private provider text", next: Date.now() + 1_000 } };
+    apply("session.status", retry);
+    apply("session.status", retry);
+    assert.equal(retryCount(), beforeRetry + 1);
+    const observed = events().findLast(({ name }) => name === "analytics.task_turn_retry");
+    assert.partialDeepStrictEqual(observed?.data, { turn_id: sent.turn_id, retry_kind: "automatic" });
+    assert.doesNotMatch(JSON.stringify(observed?.data), /private provider text|synthetic-id|analytics-session/);
     apply("message.part.delta", { messageID: "reply", partID: "text", field: "text", delta: "private text" });
     const terminal = native ? "session.execution.succeeded" : "session.idle";
     const beforeCompleted = events().filter(({ name }) => name === "analytics.task_run_completed").length;
@@ -158,4 +169,52 @@ test("inbox upload failures retain only the attachment stage and safe status", a
   const failure = globalThis.__openwork?.events(200).findLast(({ name }) => name === "analytics.task_send_failed");
   assert.partialDeepStrictEqual(failure?.data, { failure_stage: "preparation", reason: "attachment_upload_failed", http_status: 507 });
   assert.doesNotMatch(JSON.stringify(failure?.data), /private/);
+});
+
+test("a slow first part reaches the desktop transcript after the assistant message", async () => {
+  const sync = { workspaceId: "timing", baseUrl: "http://127.0.0.1:9/opencode2", openworkToken: "test-token" };
+  const sessionID = "slow-turn";
+  const dispose = __createWorkspaceSessionSyncForTest(sync);
+  const untrack = trackWorkspaceSessionSync(sync, sessionID);
+  const key = transcriptKey(sync.workspaceId, sessionID);
+  const query = getReactQueryClient();
+  const apply = (type: string, properties: Record<string, unknown>) =>
+    __applySessionSyncEventForTest(sync, { type, properties: { sessionID, ...properties } });
+  const now = Date.now;
+  const fetch = globalThis.fetch;
+  let clock = now();
+  Date.now = () => clock;
+  globalThis.fetch = async () => Response.json({ data: [] });
+  try {
+    const turn = trackTaskTurn({ baseUrl: sync.baseUrl, sessionId: sessionID, origin: "composer", model, textLength: 3,
+      draft: { messageId: "question", mode: "prompt", text: "abc", parts: [], attachments: [] } });
+    clock += 20;
+    await turn.send(async () => { clock += 80; });
+    apply("session.execution.started", {});
+    clock += 150;
+    apply("message.updated", { info: { sessionID, id: "answer", parentID: "question", role: "assistant" } });
+    clock += 10000;
+    apply("message.part.updated", { part: { sessionID, id: "part", messageID: "answer", type: "text", text: "private reply" } });
+    const transcript = query.getQueryData<UIMessage[]>(key);
+    assert.ok(transcript);
+    assert.equal(transcript.length, 1);
+    assert.equal(transcript[0].id, "answer");
+    assert.equal(transcript[0].role, "assistant");
+    assert.equal(transcript[0].parts.length, 1);
+    assert.partialDeepStrictEqual(transcript[0].parts[0], { type: "text", text: "private reply" });
+    apply("session.execution.succeeded", {});
+    const result = globalThis.__openwork?.events(200).findLast(({ name }) => name === "analytics.task_run_completed");
+    assert.partialDeepStrictEqual(result?.data, {
+      time_to_dispatch_ms: 20, time_to_acceptance_ms: 100, time_to_first_assistant_ms: 250,
+      time_to_first_output_ms: 10250, time_to_first_visible_part_ms: 10250, time_to_first_text_ms: 10250,
+      time_to_first_tool_ms: null, time_to_first_tool_result_ms: null,
+    });
+    assert.doesNotMatch(JSON.stringify(result?.data), /private reply/);
+  } finally {
+    Date.now = now;
+    globalThis.fetch = fetch;
+    untrack();
+    dispose();
+    query.removeQueries({ queryKey: key, exact: true });
+  }
 });

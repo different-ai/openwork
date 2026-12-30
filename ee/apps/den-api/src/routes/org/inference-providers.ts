@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto"
 import { and, desc, eq, gt, inArray, isNull } from "@openwork-ee/den-db/drizzle"
 import { AuthSessionTable, GatewayCredentialSetTable, GatewayModelGroupModelTable, GatewayModelGroupTable, GatewayProviderAccessTable, GatewayProviderCredentialTable, GatewayProviderModelTable, GatewayProviderOauthStateTable, GatewayProviderTable, LlmProviderAccessTable, LlmProviderMemberCredentialTable, LlmProviderModelTable, LlmProviderTable, MemberTable } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
-import { gatewayModelProfileSchema, gatewayTrueFoundryOpenWorkLimitsSchema, gatewayTrueFoundryModelPricingSchema, trueFoundryBudgetPresenceSchema, GATEWAY_LITELLM_SIGN_IN_OUTCOMES, GATEWAY_LITELLM_SIGN_IN_STEPS, gatewayLiteLlmSignInFailure, type GatewayLiteLlmSignInOutcome, type GatewayLiteLlmSignInStep, GATEWAY_PROVIDER_CREDENTIAL_KINDS, GATEWAY_PROVIDER_CREDENTIAL_MODES, GATEWAY_PROVIDER_CREDENTIAL_STATUSES, GATEWAY_PROVIDER_STATUSES, type GatewayAccessGrantWrite, type GatewayProviderConnectResponse, type GatewayProviderSummary } from "@openwork/types/den/gateway"
+import { gatewayModelProfileSchema, gatewayTrueFoundryOpenWorkLimitsSchema, gatewayTrueFoundryModelPricingSchema, trueFoundryBudgetPresenceSchema, GATEWAY_LITELLM_SIGN_IN_OUTCOMES, GATEWAY_LITELLM_SIGN_IN_STEPS, gatewayLiteLlmSignInFailure, type GatewayLiteLlmSignInOutcome, type GatewayLiteLlmSignInStep, GATEWAY_PROVIDER_CREDENTIAL_KINDS, GATEWAY_PROVIDER_CREDENTIAL_MODES, GATEWAY_PROVIDER_CREDENTIAL_STATUSES, GATEWAY_PROVIDER_STATUSES, type GatewayAccessGrantWrite, type GatewayProviderConnectResponse } from "@openwork/types/den/gateway"
 import { BUDGET_AUTHORITIES, vertexOAuthScope, GATEWAY_MEMBER_SIGN_IN_METHODS, gatewayAwsSsoSettingsSchema, gatewayMemberConnectionsResponseSchema, microsoftApiScopeError, microsoftTenantIdSchema, oidcApiScopeError, oidcIssuerSchema } from "@openwork/types/den/inference"
 import type { Context, Hono, MiddlewareHandler } from "hono"
 import { attributeAuditRequest, auditSessionUserAttribution } from "../../audit/request-capture.js"
@@ -22,6 +22,7 @@ import { markFeaturesUsed } from "../../feature-usage.js"
 import { gatewayManagementUnavailable, gatewayManagementUnavailableSchema } from "../../gateway-deployment.js"
 import { ensureMemberGatewayKey } from "../../gateway-keys.js"
 import { gatewayMemberConnections } from "../../llm/gateway-member-connections.js"
+import { awsRoleRefusal, issueAwsExternalId } from "../../llm/gateway-aws-roles.js"
 import { requestGatewayProviderTest } from "../../llm/gateway-provider-test.js"
 import { checkRateLimit } from "../../utils/rate-limit.js"
 import { GatewayWriteError, providerVertexAiScope, normalizeCredential, reusableAwsCredential, enableGatewayGroupModels, gatewayCatalog, effectiveGatewaySummaryGrants, gatewayGrantSummary, gatewaySummary, readGatewaySummaries, refreshGatewayCatalog, resolveGatewayCatalog, trustedProviderCatalog, validateGatewaySettings, writeGatewayGrant, writeGatewayGroup, writeGatewayModels, writeGatewaySet, type GatewayMemberId, type GatewayProvider, type GatewaySet, type GatewayTx } from "../../llm/gateway-matrix.js"
@@ -38,12 +39,12 @@ import { isMigrationSourceLockConflict } from "../../llm/inference-provider-migr
 import { getModelsDevCatalogProviders, getModelsDevProvider } from "../../llm/models-dev.js"
 import { LiteLlmError, createLiteLlmClient, liteLlmStaticModels, normalizeLiteLlmBaseUrl, verifyLiteLlmEntraToken } from "../../llm/litellm.js"
 import { isLiteLlmEntraSignIn, isLiteLlmOidcSignIn, liteLlmCatalogProvider } from "../../llm/litellm-settings.js"
-import { liteLlmMemberIssueStatus, provisionLiteLlmMember, pruneLiteLlmIssuedKeys, reconcileLiteLlmIssuedKeys, scheduleLiteLlmProvisioning } from "../../llm/litellm-issued.js"
+import { liteLlmMemberIssueStatus, provisionLiteLlmMember, pruneLiteLlmIssuedKeys, reconcileLiteLlmIssuedKeys } from "../../llm/litellm-issued.js"
 import { applyLiteLlmSync, connectLiteLlmMemberKey, createLiteLlmEntraProvider, createLiteLlmOidcProvider, createLiteLlmProvider, liteLlmAdminKey, updateLiteLlmEntraProvider, updateLiteLlmOidcProvider, updateLiteLlmIssueSettings, disconnectLiteLlmMember, emptyEntraSettings, emptyOidcSettings, emptySettings, liteLlmEndpoints, liteLlmErrorResponse, liteLlmMemberSet, planLiteLlmCatalog, planLiteLlmSync, pruneLiteLlmAssignments, readLiteLlmSettings, recordLiteLlmSignInCheck, recordLiteLlmSyncError, replaceLiteLlmSyncKey, verifyLiteLlmKey } from "../../llm/litellm-sync.js"
 import { appLogger } from "../../observability/logger.js"
 import { isSupportedGatewayNpm, LITELLM_PROVIDER_ID, isLiteLlmProviderId, TRUEFOUNDRY_PROVIDER_ID, isTrueFoundryProviderId, publicTrueFoundryModelConfig } from "@openwork-ee/gateway-catalog"
 import { TrueFoundryError, createTrueFoundryClient, normalizeTrueFoundryEndpoints } from "../../llm/truefoundry.js"
-import { applyTrueFoundryCatalog, createTrueFoundryProvider, resetTrueFoundryMemberTokens, emptyTrueFoundrySettings, planTrueFoundryCatalog, planTrueFoundrySync, provisionTrueFoundryMember, pruneTrueFoundryMembers, readTrueFoundrySettings, reconcileTrueFoundryMembers, recordTrueFoundrySyncError, scheduleTrueFoundryProvisioning, trueFoundryCall, trueFoundryCatalogProvider, trueFoundryEndpoints, trueFoundryErrorResponse, trueFoundryMemberStatus, updateTrueFoundryBudgetAuthority, updateTrueFoundryCostTracking, updateTrueFoundryProvider } from "../../llm/truefoundry-sync.js"
+import { applyTrueFoundryCatalog, createTrueFoundryProvider, resetTrueFoundryMemberTokens, emptyTrueFoundrySettings, planTrueFoundryCatalog, planTrueFoundrySync, provisionTrueFoundryMember, pruneTrueFoundryMembers, readTrueFoundrySettings, reconcileTrueFoundryMembers, recordTrueFoundrySyncError, trueFoundryCall, trueFoundryCatalogProvider, trueFoundryEndpoints, trueFoundryErrorResponse, trueFoundryMemberStatus, updateTrueFoundryBudgetAuthority, updateTrueFoundryCostTracking, updateTrueFoundryProvider } from "../../llm/truefoundry-sync.js"
 import { decodeProviderCredential, readProviderEnvNames, runtimeProviderEnvNames } from "../../llm/provider-credentials.js"
 import { jsonValidator, orgMemberRoute, paramValidator, publicRoute, queryValidator, userSessionRoute } from "../../middleware/index.js"
 import { denTypeIdSchema, emptyResponse, forbiddenSchema, htmlResponse, invalidRequestSchema, jsonResponse, notFoundSchema, unauthorizedSchema } from "../../openapi.js"
@@ -54,6 +55,7 @@ import type { OrgRouteVariables } from "./shared.js"
 import { registerOrgGatewayUsageRoutes } from "./gateway-usage.js"
 import { registerOrgGatewayUsageLimitRoutes } from "./gateway-usage-limits.js"
 import { registerOrgProviderInventoryRoutes } from "./provider-inventory.js"
+import { inventoryQuery, listInventory } from "../../llm/provider-inventory-list.js"
 import { registerOrgDeviceProviderShareRoutes } from "./device-provider-share.js"
 import { credentialPromptSchema } from "@openwork/types/den/credential-prompt"
 import { GatewayProviderUsageLimitsError, GatewayUsageError, lockUsageOrganization } from "@openwork-ee/den-db/gateway-usage-limits"
@@ -125,6 +127,7 @@ const patchSchema = z.object({ name: nameSchema.optional(), providerId: nameSche
   }
 })
 const testConnectionSchema = z.object({ providerId: nameSchema, model: nameSchema, settings: settingsSchema.optional(), credential: credentialSchema.optional(), apiKeys: apiKeysSchema.optional(), reuseCredentialFrom: reuseCredentialFromSchema.optional() }).strict().superRefine(singleCredential)
+const awsExternalIdSchema = z.object({ externalId: z.string() }).meta({ ref: "GatewayAwsExternalId" })
 const testConnectionResultSchema = z.object({ ok: z.boolean(), model: z.string(), status: z.number().int().nullable(), code: z.string().nullable(), message: z.string().nullable() }).meta({ ref: "GatewayProviderTestResult" })
 const TEST_CONNECTION_WINDOW_MS = 10 * 60_000
 const oauthQuery = z.object({ credentialSetId: denTypeIdSchema("gatewayCredentialSet").optional(), redirectTo: z.string().trim().min(1).max(2048).optional() }).strict()
@@ -267,6 +270,13 @@ const managementWrite: MiddlewareHandler<{ Variables: OrgRouteVariables }> = asy
     providerAuditRequests.delete(c.req.raw)
     await recordProviderAttempt(db, capture, status)
   }
+}
+const awsExternalIdAccess: MiddlewareHandler<{ Variables: OrgRouteVariables }> = async (c, next) => {
+  const permission = await requirePermission(c, MANAGE)
+  if (!permission.ok) return c.json(permission.response, orgAccessFailureStatus(permission.response), permissionFailureHeaders(permission.response))
+  const unavailable = gatewayManagementUnavailable()
+  if (unavailable) return c.json(unavailable, 403)
+  await next()
 }
 const testConnectionAccess: MiddlewareHandler<{ Variables: OrgRouteVariables }> = async (c, next) => {
   const permission = await requirePermission(c, MANAGE)
@@ -570,31 +580,28 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
       return c.json(await gatewayMemberConnections({ organizationId: actor.organization.id, memberId: actor.currentMember.id, userId }))
     } catch (error) { return respond(c, error) }
   })
-  app.get("/v1/inference-providers", route("List organization inference gateway providers", "Defaults to scope=usable: returns active providers granted to the caller through active model groups and credential sets, with usable model aliases and any member authorization requests. A granted provider can remain discoverable with no usable models. scope=manageable requires the View Gateway providers permission and enabled Gateway management, and returns provider details including disabled providers; credential secrets are never returned, and people's names and emails only to callers who also hold Manage Gateway providers.", z.object({ inferenceProviders: z.array(z.union([detailsSchema, summarySchema])) }), 200, false, { "x-mcp": true, "x-mcp-search-aliases": ["list AI Gateway providers"] }), orgMemberRoute(), queryValidator(z.object({ scope: z.enum(["usable", "manageable"]).default("usable") })), async (c) => {
+  app.get("/v1/inference-providers", route("List organization inference gateway providers", "Defaults to scope=usable: returns active providers granted to the caller through active model groups and credential sets, with usable model aliases and any member authorization requests. A granted provider can remain discoverable with no usable models. scope=manageable requires the View Gateway providers permission and enabled Gateway management, and returns provider details including disabled providers; credential secrets are never returned, and people's names and emails only to callers who also hold Manage Gateway providers.", z.object({ inferenceProviders: z.array(z.union([detailsSchema, summarySchema])) }), 200, false, { "x-mcp": true, "x-mcp-search-aliases": ["list AI Gateway providers"] }), orgMemberRoute(), queryValidator(inventoryQuery), async (c) => {
     try {
-    const actor = c.get("organizationContext")
-    const manage = c.req.valid("query").scope === "manageable"
-    if (manage) {
-      const permission = await requirePermission(c, VIEW)
-      if (!permission.ok) return c.json(permission.response, orgAccessFailureStatus(permission.response), permissionFailureHeaders(permission.response))
-      const unavailable = gatewayManagementUnavailable()
-      if (unavailable) return c.json(unavailable, 403)
-    }
-    await liveMember(db, actor, false)
-    const managerDetails = manage && await hasPermission(c, MANAGE)
-    const providers = (await db.select().from(GatewayProviderTable).where(eq(GatewayProviderTable.organization_id, actor.organization.id)).orderBy(desc(GatewayProviderTable.updated_at)))
-      .filter((provider) => manage || provider.status === "active")
-    const reads = await readGatewaySummaries({ identities: managerDetails, manage, memberId: actor.currentMember.id, organizationId: actor.organization.id, providers })
-    const summaries: GatewayProviderSummary[] = []
-    for (const provider of providers) {
-      if (!manage) {
-        if (!effectiveGatewaySummaryGrants(provider, actor.currentMember.id, reads).length) continue
-        if (isLiteLlmProviderId(provider.provider_id)) scheduleLiteLlmProvisioning(provider, actor.currentMember.id)
-        if (isTrueFoundryProviderId(provider.provider_id)) scheduleTrueFoundryProvisioning(provider, actor.currentMember.id)
+      const actor = c.get("organizationContext")
+      const query = c.req.valid("query")
+      const manage = query.scope === "manageable"
+      if (manage) {
+        const permission = await requirePermission(c, VIEW)
+        if (!permission.ok) return c.json(permission.response, orgAccessFailureStatus(permission.response), permissionFailureHeaders(permission.response))
+        const unavailable = gatewayManagementUnavailable()
+        if (unavailable) return c.json(unavailable, 403)
       }
-      summaries.push(await gatewaySummary(provider, actor.currentMember.id, publicBase(c.req.raw), manage, { managerDetails }, reads))
-    }
-    return c.json({ inferenceProviders: summaries })
+      const passive = !manage && query.provision === "false"
+      const reader = passive ? db.$primary : db
+      const member = await liveMember(reader, actor, false)
+      if (member.userId !== actor.currentMember.userId) throw new GatewayWriteError(403, "forbidden")
+      const managerDetails = manage && await hasPermission(c, MANAGE)
+      const providers = await reader.select().from(GatewayProviderTable)
+        .where(eq(GatewayProviderTable.organization_id, actor.organization.id)).orderBy(desc(GatewayProviderTable.updated_at))
+      const inferenceProviders = await listInventory({
+        query, providers, managerDetails, memberId: actor.currentMember.id, organizationId: actor.organization.id, baseUrl: publicBase(c.req.raw),
+      })
+      return c.json({ inferenceProviders })
     } catch (error) { return respond(c, error) }
   })
 
@@ -629,6 +636,15 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
     } catch (error) { return respond(c, error) }
   })
 
+  app.post("/v1/inference-providers/aws-external-id", route("Create an external ID for a cross-account AWS role", "Returns a new external ID for one Amazon Bedrock cross-account role. Put it in the role's trust policy, then send it with the role ARN when testing or saving the provider. Only this organization can save it; external IDs OpenWork did not create are rejected. Nothing is stored until the provider is saved. Requires the Manage Gateway providers permission.", awsExternalIdSchema, 201), orgMemberRoute(), awsExternalIdAccess, async (c) => {
+    try {
+      c.header("Cache-Control", "no-store")
+      const organizationId = c.get("organizationContext").organization.id
+      if (!await organizationFeatureEnabled(organizationId, "gatewayCloudFederation")) throw new GatewayWriteError(403, "federation_disabled", "Federated inference credentials are disabled.")
+      return c.json({ externalId: issueAwsExternalId(organizationId) }, 201)
+    } catch (error) { return respond(c, error) }
+  })
+
   app.post("/v1/inference-providers/test-connection", route("Test an inference gateway provider before adding it", "Sends one short test prompt through AI Gateway to the trusted catalog provider with an unsaved organization credential (credential, apiKeys, or reuseCredentialFrom for Amazon Bedrock), the destination settings and one catalog model. Nothing is stored and no usage is recorded. ok=false carries a message for the admin that never contains the key. May consume a few tokens on the provider account. Requires the Manage Gateway providers permission and enabled Gateway management; a person must send it, never the agent or an API key. Limited to 20 tests per member and 60 per organization every ten minutes.", testConnectionResultSchema, 200, true, { responses: { 429: jsonResponse("Too many tests. Try again later.", z.object({ error: z.literal("rate_limited"), retryAfterSeconds: z.number() })) } }), orgMemberRoute(), testConnectionAccess, jsonValidator(testConnectionSchema), async (c) => {
     try {
       c.header("Cache-Control", "no-store")
@@ -653,6 +669,8 @@ export function registerOrgInferenceProviderRoutes<T extends { Variables: OrgRou
         ? normalizeCredential({ credential: input.credential, apiKeys: input.apiKeys }, draft)
         : await db.transaction((tx) => reusableAwsCredential(tx, draft, reuseFrom))
       if (!credential) throw new GatewayWriteError(400, "credential_required", "Paste a key to test.")
+      const refusal = credential.kind === "aws_assume_role" ? await awsRoleRefusal(db.$primary, actor.organization.id, credential.secret) : null
+      if (refusal) throw new GatewayWriteError(refusal.status, refusal.code, refusal.message)
       const signingSecret = env.dbEncryptionKey
       if (!signingSecret) throw new GatewayWriteError(409, "provider_test_unavailable", "Provider tests need DEN_DB_ENCRYPTION_KEY, shared with AI Gateway.")
       const gatewayKey = await ensureMemberGatewayKey({ organizationId: actor.organization.id, memberId: actor.currentMember.id })

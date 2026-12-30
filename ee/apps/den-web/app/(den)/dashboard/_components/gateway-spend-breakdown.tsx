@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
+import { PublicPart } from "@openwork/ui/modules";
 import type { GatewayUsageGroupBy } from "@openwork/types/den/gateway-usage";
 import { DenBrandMark } from "../../_components/ui/brand-mark";
 import { DenButton } from "../../_components/ui/button";
@@ -98,23 +99,27 @@ function BreakdownCard({ title, groupBy, orgId, testId, renderLead, href }: {
 export function GatewaySpendBreakdown({ orgId, orgSlug }: { orgId: string; orgSlug: string | null | undefined }) {
   return (
     <div className="mb-10 grid gap-4 lg:grid-cols-2" data-testid="gateway-spend-breakdown">
-      <BreakdownCard
-        title="Who spends it"
-        groupBy="person"
-        orgId={orgId}
-        testId="gateway-spend-people"
-        href={(row) => getAiGatewayPersonRoute(orgSlug, row.id)}
-        renderLead={(row) => (
-          <InitialsTile>{initials(row.label)}</InitialsTile>
-        )}
-      />
-      <BreakdownCard
-        title="Models people use"
-        groupBy="model"
-        orgId={orgId}
-        testId="gateway-spend-models"
-        renderLead={(row) => <ModelMark seriesId={row.id} label={row.label} tile />}
-      />
+      <PublicPart path="dashboard.usage.gateway.people" value={{ title: "Who spends it" }}>
+        {({ title }) => <BreakdownCard
+          title={title}
+          groupBy="person"
+          orgId={orgId}
+          testId="gateway-spend-people"
+          href={(row) => getAiGatewayPersonRoute(orgSlug, row.id)}
+          renderLead={(row) => (
+            <InitialsTile>{initials(row.label)}</InitialsTile>
+          )}
+        />}
+      </PublicPart>
+      <PublicPart path="dashboard.usage.gateway.models" value={{ title: "Models people use" }}>
+        {({ title }) => <BreakdownCard
+          title={title}
+          groupBy="model"
+          orgId={orgId}
+          testId="gateway-spend-models"
+          renderLead={(row) => <ModelMark seriesId={row.id} label={row.label} tile />}
+        />}
+      </PublicPart>
     </div>
   );
 }

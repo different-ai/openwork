@@ -1,0 +1,5 @@
+{
+  "name": "Whisper Web",
+  "client": "./openwork.tsx",
+  "permissions": ["daybook.list@1", "daybook.open@1"]
+}

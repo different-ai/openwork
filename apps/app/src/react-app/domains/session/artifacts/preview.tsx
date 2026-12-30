@@ -11,6 +11,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { t } from "@/i18n";
 import { useOfficeVisualReview } from "@/lib/target-provider";
 import { cn } from "@/lib/utils";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { MarkdownBlock } from "../surface/markdown";
 import "./markdown-preview.css";
 
@@ -19,18 +20,22 @@ interface PreviewLoadingProps extends React.ComponentProps<"div"> {}
 export function PreviewLoading({ className, ...props }: PreviewLoadingProps) {
   return (
     <div className={cn("flex h-full items-center justify-center text-muted-foreground", className)} {...props}>
-      <Loader2 className="size-4 animate-spin" />
+      <PublicPart path="artifacts.editor.preview.loading" value={{ Icon: Loader2 }}>
+        {({ Icon }) => <Icon className="size-4 animate-spin" />}
+      </PublicPart>
     </div>
   );
 }
 
 export function OfficePreviewLoading({ visual = false }: { visual?: boolean } = {}) {
   return (
-    <div role="status" aria-label={visual ? "Opening preview" : t("artifact.office_loading")} className="space-y-3 p-4">
-      <Skeleton className="h-4 w-1/2" />
-      <Skeleton className="h-16 w-full" />
-      <Skeleton className="h-16 w-full" />
-    </div>
+    <PublicPart path="artifacts.editor.office.loading" value={{ label: visual ? "Opening preview" : t("artifact.office_loading"), visual }}>
+      {({ label }) => <div role="status" aria-label={label} className="space-y-3 p-4">
+        <Skeleton className="h-4 w-1/2" />
+        <Skeleton className="h-16 w-full" />
+        <Skeleton className="h-16 w-full" />
+      </div>}
+    </PublicPart>
   );
 }
 
@@ -39,7 +44,11 @@ interface PreviewErrorProps extends React.ComponentProps<"div"> {
 }
 
 export function PreviewError({ message, className, ...props }: PreviewErrorProps) {
-  return <div className={cn("p-4 text-sm text-muted-foreground", className)} {...props}>{message}</div>;
+  return (
+    <PublicPart path="artifacts.editor.preview.error" value={{}}>
+      <div className={cn("p-4 text-sm text-muted-foreground", className)} {...props}>{message}</div>
+    </PublicPart>
+  );
 }
 
 interface PlainTextProps extends React.ComponentProps<"pre"> {
@@ -47,7 +56,11 @@ interface PlainTextProps extends React.ComponentProps<"pre"> {
 }
 
 export function PlainText({ content, className, ...props }: PlainTextProps) {
-  return <pre className={cn("h-full overflow-auto p-4 text-xs leading-5 text-foreground whitespace-pre-wrap", className)} {...props}>{content}</pre>;
+  return (
+    <PublicPart path="artifacts.editor.preview.plainText" value={{}}>
+      <pre className={cn("h-full overflow-auto p-4 text-xs leading-5 text-foreground whitespace-pre-wrap", className)} {...props}>{content}</pre>
+    </PublicPart>
+  );
 }
 
 interface MarkdownPreviewProps extends React.ComponentProps<"div"> {
@@ -110,16 +123,18 @@ export function MarkdownPreview({ content, mermaidSource = false, className, ...
   const report = useOfficeVisualReview() && !mermaidSource;
   const mayEmbedResources = content.includes("![") || content.includes("<");
   return (
-    <div
-      data-openwork-markdown-preview=""
-      data-openwork-mermaid-artifact={mermaidSource ? "" : undefined}
-      className={cn("h-full overflow-auto", report ? "artifact-markdown-reader" : "p-4", className)}
-      {...props}
-    >
-      {report && mayEmbedResources
-        ? <OfflineMarkdownReport content={content} />
-        : <MarkdownBlock text={mermaidSource ? mermaidSourceMarkdown(content) : content} />}
-    </div>
+    <PublicPart path="artifacts.editor.preview.markdown" value={{ diagram: mermaidSource, report }}>
+      <div
+        data-openwork-markdown-preview=""
+        data-openwork-mermaid-artifact={mermaidSource ? "" : undefined}
+        className={cn("h-full overflow-auto", report ? "artifact-markdown-reader" : "p-4", className)}
+        {...props}
+      >
+        {report && mayEmbedResources
+          ? <OfflineMarkdownReport content={content} />
+          : <MarkdownBlock text={mermaidSource ? mermaidSourceMarkdown(content) : content} />}
+      </div>
+    </PublicPart>
   );
 }
 
@@ -140,11 +155,13 @@ type HTMLPreviewProps = { className?: string } & (TextHTMLPreviewProps | BinaryH
 export const HTML_PREVIEW_SANDBOX = "allow-scripts";
 
 export function HTMLPreview({ className, ...props }: HTMLPreviewProps) {
-  if (props.type === "text") {
-    return <iframe srcDoc={props.content} title={props.title} className={cn("h-full w-full border-0", className)} sandbox={HTML_PREVIEW_SANDBOX} />;
-  }
-
-  return <iframe src={props.url} title={props.title} className={cn("h-full w-full border-0", className)} sandbox={HTML_PREVIEW_SANDBOX} />;
+  return (
+    <PublicPart path="artifacts.editor.preview.html" value={{ kind: props.type }}>
+      {props.type === "text"
+        ? <iframe srcDoc={props.content} title={props.title} className={cn("h-full w-full border-0", className)} sandbox={HTML_PREVIEW_SANDBOX} />
+        : <iframe src={props.url} title={props.title} className={cn("h-full w-full border-0", className)} sandbox={HTML_PREVIEW_SANDBOX} />}
+    </PublicPart>
+  );
 }
 
 interface PdfPreviewProps {
@@ -154,7 +171,11 @@ interface PdfPreviewProps {
 }
 
 export function PdfPreview({ url, title, className }: PdfPreviewProps) {
-  return <embed src={url} type="application/pdf" title={title} data-testid="artifact-pdf-preview" className={cn("h-full w-full border-0", className)} />;
+  return (
+    <PublicPart path="artifacts.editor.preview.pdf" value={{}}>
+      <embed src={url} type="application/pdf" title={title} data-testid="artifact-pdf-preview" className={cn("h-full w-full border-0", className)} />
+    </PublicPart>
+  );
 }
 
 interface ImagePreviewProps extends React.ComponentProps<"div"> {
@@ -164,14 +185,22 @@ interface ImagePreviewProps extends React.ComponentProps<"div"> {
 
 export function ImagePreview({ src, alt, className, ...props }: ImagePreviewProps) {
   return (
-    <div className={cn("flex h-full items-center justify-center overflow-auto bg-muted/30 p-3", className)} {...props}>
-      <img src={src} alt={alt} className="max-h-full max-w-full object-contain" />
-    </div>
+    <PublicPart path="artifacts.editor.preview.image" value={{}}>
+      <div className={cn("flex h-full items-center justify-center overflow-auto bg-muted/30 p-3", className)} {...props}>
+        <img src={src} alt={alt} className="max-h-full max-w-full object-contain" />
+      </div>
+    </PublicPart>
   );
 }
 
 interface PreviewUnavailableProps extends React.ComponentProps<"div"> {}
 
 export function PreviewUnavailable({ className, ...props }: PreviewUnavailableProps) {
-  return <div className={cn("p-4 text-sm text-muted-foreground", className)} {...props}>Preview unavailable. Open externally to view this file.</div>;
+  return (
+    <div className={cn("p-4 text-sm text-muted-foreground", className)} {...props}>
+      <PublicPart path="artifacts.editor.preview.unavailable" value={{ label: "Preview unavailable. Open externally to view this file." }}>
+        {({ label }) => label}
+      </PublicPart>
+    </div>
+  );
 }

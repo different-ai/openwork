@@ -33,6 +33,40 @@ export async function artifactsListFirstWorld(seed: Seed) {
   });
   const author = den.members.author;
   if (!author) throw new Error("The artifact author was not provisioned");
+  const { checklist, notes, team } = await seedReviewArtifacts(seed, den, orgId, author);
+  const { app, workspace } = await signedInAppWeb(seed, {
+    den, webPort, as: "author", engine, name: "artifacts-list-first",
+    workspacePath: seed.tmpPath("artifacts-list-first"),
+    env: process.env.OPENWORK_OPENCODE2_BIN ? { OPENWORK_OPENCODE2_BIN: process.env.OPENWORK_OPENCODE2_BIN } : {},
+    mocks: { agent: mock },
+  });
+  const witness = app.mocks.agent;
+  if (!witness) throw new Error("The artifact review model fixture did not start");
+  await configureProvider(seed, app, workspace.workspaceId, providerId, modelId, {
+    provider: { [providerId]: {
+      npm: "@ai-sdk/openai-compatible", name: "Artifact review model",
+      options: { baseURL: `${witness.url}/v1`, apiKey: "sk-artifact-review-proof" },
+      models: { [modelId]: { name: "Artifact review model" } },
+    } },
+  }, engine);
+  const session = await seed.session(app, { title: "Artifact review conversation" });
+  return {
+    app, workspace, session, checklist, notes, team,
+    async frames() {
+      const document = await app.client.send("DOM.getDocument", { depth: 0 });
+      if (!isRecord(document) || !isRecord(document.root)) throw new Error("The app document is unavailable");
+      const matches = await app.client.send("DOM.querySelectorAll", { nodeId: document.root.nodeId, selector: "[data-mcp-app-resource] > iframe" });
+      if (!isRecord(matches) || !Array.isArray(matches.nodeIds)) throw new Error("The frame witness is unavailable");
+      return Promise.all(matches.nodeIds.map(async nodeId => {
+        const described = await app.client.send("DOM.describeNode", { nodeId });
+        if (!isRecord(described) || !isRecord(described.node)) throw new Error("The App iframe disappeared while reading it");
+        return { node: described.node.backendNodeId, frame: described.node.frameId };
+      }));
+    },
+  };
+}
+
+export async function seedReviewArtifacts(seed: Seed, den: Awaited<ReturnType<typeof denForAppWeb>>["den"], orgId: string, author: Parameters<Seed["api"]>[0]) {
   const mint = async (person: Parameters<Seed["api"]>[0]) => {
     const response = await seed.api(person, "/v1/mcp/token", {
       method: "POST", headers: { "x-openwork-org-id": orgId },
@@ -74,36 +108,5 @@ export async function artifactsListFirstWorld(seed: Seed) {
     method: "POST", headers: { "x-openwork-org-id": orgId }, body: JSON.stringify({ orgWide: true, role: "viewer" }),
   });
   if (!shared.response.ok) throw new Error(`Sharing the team artifact failed: HTTP ${shared.response.status}`);
-  const { app, workspace } = await signedInAppWeb(seed, {
-    den, webPort, as: "author", engine, name: "artifacts-list-first",
-    workspacePath: seed.tmpPath("artifacts-list-first"),
-    env: process.env.OPENWORK_OPENCODE2_BIN ? { OPENWORK_OPENCODE2_BIN: process.env.OPENWORK_OPENCODE2_BIN } : {},
-    mocks: { agent: mock },
-  });
-  const witness = app.mocks.agent;
-  if (!witness) throw new Error("The artifact review model fixture did not start");
-  await configureProvider(seed, app, workspace.workspaceId, providerId, modelId, {
-    provider: { [providerId]: {
-      npm: "@ai-sdk/openai-compatible", name: "Artifact review model",
-      options: { baseURL: `${witness.url}/v1`, apiKey: "sk-artifact-review-proof" },
-      models: { [modelId]: { name: "Artifact review model" } },
-    } },
-  }, engine);
-  const session = await seed.session(app, { title: "Artifact review conversation" });
-  return {
-    app, workspace, session, checklist, notes, team,
-    // Read-only CDP DOM identity witness: unchanged backend node + iframe frame id,
-    // together with the App's unsaved React state, proves it was not remounted.
-    async frames() {
-      const document = await app.client.send("DOM.getDocument", { depth: 0 });
-      if (!isRecord(document) || !isRecord(document.root)) throw new Error("The app document is unavailable");
-      const matches = await app.client.send("DOM.querySelectorAll", { nodeId: document.root.nodeId, selector: "[data-mcp-app-resource] > iframe" });
-      if (!isRecord(matches) || !Array.isArray(matches.nodeIds)) throw new Error("The frame witness is unavailable");
-      return Promise.all(matches.nodeIds.map(async nodeId => {
-        const described = await app.client.send("DOM.describeNode", { nodeId });
-        if (!isRecord(described) || !isRecord(described.node)) throw new Error("The App iframe disappeared while reading it");
-        return { node: described.node.backendNodeId, frame: described.node.frameId };
-      }));
-    },
-  };
+  return { checklist, notes, team };
 }

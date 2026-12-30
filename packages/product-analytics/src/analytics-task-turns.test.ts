@@ -4,7 +4,9 @@ import { createRunQualityTracker } from "./analytics-run-quality.js";
 import { toolCallOutcomes } from "./analytics-feature-tools.js";
 import { createTaskTurnTracker, type TaskTurnProperties } from "./analytics-task-turns.js";
 
-function fixture() {
+type TurnCallbacks = Pick<Parameters<typeof createTaskTurnTracker>[0], "onOutput" | "onCompleted">;
+
+function fixture(callbacks?: TurnCallbacks) {
   const values = new Map<string, string>();
   const storage = { getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => { values.set(key, value); },
@@ -19,12 +21,167 @@ function fixture() {
     persistEnabled: () => enabled, now,
     uuid: () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, "0")}`,
     capture: (event, properties) => events.push({ event, properties }),
+    ...callbacks,
   });
   return { tracker: newTracker(), newTracker, events, values,
     set time(value: number) { time = value; }, set enabled(value: boolean) { enabled = value; } };
 }
 
 const model = { providerId: "direct", modelId: "test-model" };
+
+test("automatic retries belong to the active turn once and never create another send", () => {
+  const { tracker, events } = fixture();
+  const first = tracker.start("scope", "prompt", "composer", model, {});
+  tracker.accept(first);
+  tracker.automaticRetry("unrelated");
+  tracker.running("scope", model, "prompt");
+  tracker.automaticRetry("scope");
+  tracker.automaticRetry("scope");
+  const result = tracker.fail("scope", () => ({ reason: "rate_limited" }), { messageId: "prompt", aborted: false });
+  assert.equal(result?.turnId, first);
+  tracker.automaticRetry("scope");
+  const next = tracker.start("scope", "new", "composer", model, {});
+  assert.notEqual(next, first);
+  assert.deepEqual(events.filter(e => e.event === "task_turn_retry"), [
+    { event: "task_turn_retry", properties: { turn_id: first, retry_kind: "automatic" } },
+  ]);
+  assert.equal(events.filter(e => e.event === "task_message_sent").length, 2);
+});
+
+test("output callbacks distinguish first visible output from first text across parallel scopes", () => {
+  const output: Parameters<NonNullable<TurnCallbacks["onOutput"]>>[] = [];
+  const completed: Parameters<NonNullable<TurnCallbacks["onCompleted"]>>[] = [];
+  const { tracker, events, values } = fixture({
+    onOutput: (...args) => output.push(args),
+    onCompleted: (...args) => completed.push(args),
+  });
+  const left = "raw-scope-left";
+  const right = "raw-scope-right";
+  const parent = "raw-parent";
+  const reply = "raw-reply";
+  const finalReply = "raw-final-reply";
+  const first = tracker.start(left, parent, "composer", model, {});
+  const second = tracker.start(right, parent, "composer", model, {});
+  tracker.assistant(left, reply, parent);
+  tracker.assistant(right, reply, parent);
+  tracker.tool(left, reply, "raw-tool-call");
+  assert.equal(tracker.output(left, reply, false), true);
+  assert.equal(tracker.output(right, reply, true), true);
+  tracker.assistant(left, finalReply, parent);
+  assert.equal(tracker.output(left, finalReply, true), false);
+
+  // Replaying a snapshot must not report either milestone again.
+  tracker.assistant(left, reply, parent);
+  tracker.output(left, reply, false);
+  tracker.assistant(left, finalReply, parent);
+  tracker.output(left, finalReply, true);
+  tracker.output(right, reply, true);
+  assert.deepEqual(output, [[first, true, false], [second, true, true], [first, false, true]]);
+  assert.deepEqual(completed, []);
+  assert.doesNotMatch(JSON.stringify([...values]), /raw-/);
+
+  tracker.completeTurn(second);
+  tracker.complete(left, finalReply);
+  tracker.complete(left, finalReply);
+  assert.deepEqual(completed, [[right, [reply], second], [left, [reply, finalReply], first]]);
+  assert.doesNotMatch(JSON.stringify(events), /raw-/);
+});
+
+test("a slow tool-first turn separates dispatch, acceptance, assistant activity and confirmed text", () => {
+  const f = fixture();
+  const id = f.tracker.start("session", "prompt", "composer", model, {});
+  f.time = 120;
+  f.tracker.dispatch(id);
+  f.time = 200;
+  f.tracker.accept(id);
+  f.time = 350;
+  f.tracker.assistant("session", "reply", "prompt");
+  f.time = 10300;
+  f.tracker.tool("session", "reply", "call");
+  f.tracker.output("session", "reply", false);
+  f.time = 10800;
+  f.tracker.tool("session", "reply", "call");
+  f.tracker.toolResult("session", "reply", { id: "call", tool: "read", failed: false, errorCode: null });
+  f.tracker.assistant("session", "next", "prompt");
+  f.time = 11200;
+  f.tracker.output("session", "next", true, false);
+  f.time = 11300;
+  f.tracker.output("session", "next", true);
+  f.time = 11600;
+  f.tracker.output("session", "next", true);
+  assert.doesNotMatch(JSON.stringify([...f.values]), /time_to_|firstTool|firstText|dispatch/);
+  f.tracker.complete("session", "next");
+  assert.partialDeepStrictEqual(f.events.at(-1), { event: "task_run_completed", properties: {
+    time_to_dispatch_ms: 20, time_to_acceptance_ms: 100, time_to_first_assistant_ms: 250,
+    time_to_first_output_ms: 10200, time_to_first_visible_part_ms: 10200, time_to_first_tool_ms: 10200,
+    time_to_first_tool_result_ms: 10700, time_to_first_text_ms: 11200, tool_call_count: 1,
+  } });
+});
+
+test("an untyped delta and completion alone do not manufacture milestones", () => {
+  const f = fixture();
+  const id = f.tracker.start("session", "prompt", "composer", model, {});
+  f.tracker.running("session", model, "prompt");
+  f.tracker.assistant("session", "reply");
+  f.time = 250;
+  f.tracker.output("session", "reply", true, false);
+  f.time = 500;
+  f.tracker.completeTurn(id);
+  assert.partialDeepStrictEqual(f.events.at(-1)?.properties, {
+    time_to_dispatch_ms: null, time_to_acceptance_ms: null, time_to_first_assistant_ms: 0,
+    time_to_first_output_ms: 150, time_to_first_visible_part_ms: null, time_to_first_tool_ms: null,
+    time_to_first_tool_result_ms: null, time_to_first_text_ms: null,
+  });
+});
+
+test("completion callbacks exclude tool-only completions, errors with text, and stopped turns", () => {
+  const completed: Parameters<NonNullable<TurnCallbacks["onCompleted"]>>[] = [];
+  const { tracker, events } = fixture({ onCompleted: (...args) => completed.push(args) });
+  const scope = "session";
+  for (const [id, text] of [["tool-only", false], ["errored", true], ["stopped", true]] as const) {
+    tracker.start(scope, id, "composer", model, {});
+    tracker.assistant(scope, `${id}-reply`, id);
+    tracker.output(scope, `${id}-reply`, text);
+    if (id === "errored") tracker.fail(scope, () => ({ reason: "rate_limited" }), { messageId: id, aborted: false });
+    if (id === "stopped") tracker.interrupted(scope, id);
+    tracker.complete(scope, id);
+  }
+  assert.deepEqual(events.filter(({ event }) => event.startsWith("task_run_")).map(({ event }) => event), [
+    "task_run_completed", "task_run_errored", "task_run_stopped",
+  ]);
+  assert.deepEqual(completed, []);
+});
+
+test("an unclassified early error still has a reason when the turn is accepted", () => {
+  const { tracker, events } = fixture();
+  const id = tracker.start("session", "prompt", "composer", model, {});
+  tracker.fail("session", () => ({}), { messageId: "prompt", aborted: false });
+  tracker.accept(id);
+  const failure = events.find(({ event }) => event === "task_run_errored");
+  assert.equal(failure?.properties.reason, "unknown");
+  assert.equal(failure?.properties.reason_source, "none");
+});
+
+test("untyped streaming deltas do not prove a reply or make a completed task rateable", () => {
+  const output: string[] = [];
+  const rated: string[] = [];
+  const { tracker } = fixture({
+    onOutput: id => output.push(id),
+    onCompleted: (_scope, _messages, id) => rated.push(id),
+  });
+  const hidden = tracker.start("a", "prompt", "composer", model, {});
+  const visible = tracker.start("b", "prompt", "composer", model, {});
+  for (const scope of ["a", "b"]) {
+    tracker.assistant(scope, "reply", "prompt");
+    tracker.output(scope, "reply", true, false);
+  }
+  tracker.completeTurn(hidden);
+  assert.deepEqual(output, []);
+  tracker.output("b", "reply", true);
+  tracker.completeTurn(visible);
+  assert.deepEqual(output, [visible]);
+  assert.deepEqual(rated, [visible]);
+});
 
 test("overlapping admissions in one session retain distinct outcomes and reply evidence", () => {
   const { tracker, events } = fixture();

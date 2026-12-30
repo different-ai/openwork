@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { PublicPart, useLayoutProtection } from "@openwork/ui/modules";
 import { Ellipsis, Play, Sparkles, Trash2, Minus, ExternalLink, RefreshCw } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -51,22 +52,41 @@ export function AppActionsMenu({ appId, title, canManage: appCanManage, canDelet
   });
   const hasActions = Boolean(onOpen || onRefresh || onRun || (canManage && (onEdit || onUpdate || onRemove)));
   const showDelete = canManage && canDelete;
+  useLayoutProtection(showDelete && open);
   if (!hasActions && !showDelete) return null;
   return <>
     <DropdownMenu>
-      <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" className={cn("shrink-0 text-muted-foreground", onOpen && "bg-background/90")} aria-label={`Artifact options for ${title}`} disabled={busy}><Ellipsis className="size-4" /></Button>} />
+      <PublicPart path="catalog.options" value={{ Icon: Ellipsis, disabled: Boolean(busy) }}>
+        {({ Icon }) => <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" className={cn("shrink-0 text-muted-foreground", onOpen && "bg-background/90")} aria-label={`Artifact options for ${title}`} disabled={busy}><Icon className="size-4" /></Button>} />}
+      </PublicPart>
       <DropdownMenuContent align="end" className="w-64 min-w-0 max-w-[calc(100vw-2rem)]">
         {hasActions ? <DropdownMenuGroup>
           {badge ? <DropdownMenuLabel><span className="block">{title}</span>{badge}</DropdownMenuLabel> : null}
-          {onOpen ? <DropdownMenuItem onClick={onOpen} aria-label={`Open ${title}`}><ExternalLink />Open artifact</DropdownMenuItem> : null}
-          {onRefresh ? <DropdownMenuItem onClick={onRefresh} disabled={refreshing} aria-label={`Refresh ${title}`}><RefreshCw />Refresh</DropdownMenuItem> : null}
-          {onRun ? <DropdownMenuItem onClick={onRun}><Play />Run again</DropdownMenuItem> : null}
-          {canManage && onEdit ? <DropdownMenuItem onClick={onEdit}><Sparkles />Ask for changes</DropdownMenuItem> : null}
-          {canManage && onUpdate ? <DropdownMenuItem onClick={onUpdate} disabled={busy}><Sparkles />Update artifact</DropdownMenuItem> : null}
-          {canManage && onRemove ? <DropdownMenuItem onClick={onRemove} aria-label={`Remove ${title} from dashboard`}><Minus />Remove from dashboard</DropdownMenuItem> : null}
+          {onOpen ? <PublicPart path="catalog.options.open" value={{ Icon: ExternalLink, label: "Open artifact" }}>
+            {({ Icon, label }) => <DropdownMenuItem onClick={onOpen} aria-label={`Open ${title}`}><Icon />{label}</DropdownMenuItem>}
+          </PublicPart> : null}
+          {onRefresh ? <PublicPart path="catalog.options.refresh" value={{ Icon: RefreshCw, label: "Refresh", disabled: Boolean(refreshing) }}>
+            {({ Icon, label }) => <DropdownMenuItem onClick={onRefresh} disabled={refreshing} aria-label={`Refresh ${title}`}><Icon />{label}</DropdownMenuItem>}
+          </PublicPart> : null}
+          {onRun ? <PublicPart path="catalog.options.run" value={{ Icon: Play }}>
+            {({ Icon }) => <DropdownMenuItem onClick={onRun}><Icon />Run again</DropdownMenuItem>}
+          </PublicPart> : null}
+          {canManage && onEdit ? <PublicPart path="catalog.options.edit" value={{ Icon: Sparkles, label: "Ask for changes" }}>
+            {({ Icon, label }) => <DropdownMenuItem onClick={onEdit}><Icon />{label}</DropdownMenuItem>}
+          </PublicPart> : null}
+          {canManage && onUpdate ? <PublicPart path="catalog.options.update" value={{ Icon: Sparkles, label: "Update artifact", disabled: Boolean(busy) }}>
+            {({ Icon, label }) => <DropdownMenuItem onClick={onUpdate} disabled={busy}><Icon />{label}</DropdownMenuItem>}
+          </PublicPart> : null}
+          {canManage && onRemove ? <PublicPart path="catalog.options.remove" value={{ Icon: Minus, label: "Remove from dashboard" }}>
+            {({ Icon, label }) => <DropdownMenuItem onClick={onRemove} aria-label={`Remove ${title} from dashboard`}><Icon />{label}</DropdownMenuItem>}
+          </PublicPart> : null}
         </DropdownMenuGroup> : null}
         {hasActions && showDelete ? <DropdownMenuSeparator /> : null}
-        {showDelete ? <DropdownMenuGroup><DropdownMenuItem variant="destructive" aria-label={`Delete ${title}`} onClick={() => { deletion.reset(); setOpen(true); }}><Trash2 />Delete artifact</DropdownMenuItem></DropdownMenuGroup> : null}
+        {showDelete ? <DropdownMenuGroup>
+          <PublicPart path="catalog.options.delete" value={{ Icon: Trash2 }}>
+            {({ Icon }) => <DropdownMenuItem variant="destructive" aria-label={`Delete ${title}`} onClick={() => { deletion.reset(); setOpen(true); }}><Icon />Delete artifact</DropdownMenuItem>}
+          </PublicPart>
+        </DropdownMenuGroup> : null}
       </DropdownMenuContent>
     </DropdownMenu>
     <Dialog open={showDelete && open} onOpenChange={(next) => { if (!deletion.isPending) setOpen(next); }}>
@@ -77,8 +97,12 @@ export function AppActionsMenu({ appId, title, canManage: appCanManage, canDelet
         </DialogHeader>
         {deletion.error ? <p role="alert" className="text-sm text-destructive">{deletion.error.message}</p> : null}
         <DialogFooter>
-          <Button variant="outline" disabled={deletion.isPending} onClick={() => setOpen(false)}>Cancel</Button>
-          <Button variant="destructive" disabled={deletion.isPending} onClick={() => deletion.mutate()}>{deletion.isPending ? "Deleting…" : "Delete artifact"}</Button>
+          <PublicPart path="catalog.options.delete.cancel" value={{ label: "Cancel", disabled: deletion.isPending }}>
+            {({ label }) => <Button variant="outline" disabled={deletion.isPending} onClick={() => setOpen(false)}>{label}</Button>}
+          </PublicPart>
+          <PublicPart path="catalog.options.delete.confirm" value={{ disabled: deletion.isPending }}>
+            <Button variant="destructive" disabled={deletion.isPending} onClick={() => deletion.mutate()}>{deletion.isPending ? "Deleting…" : "Delete artifact"}</Button>
+          </PublicPart>
         </DialogFooter>
       </DialogContent>
     </Dialog>
