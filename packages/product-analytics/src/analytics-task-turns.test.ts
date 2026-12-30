@@ -29,6 +29,45 @@ function fixture(callbacks?: TurnCallbacks) {
 
 const model = { providerId: "direct", modelId: "test-model" };
 
+test("output callbacks distinguish first visible output from first text across parallel scopes", () => {
+  const output: Parameters<NonNullable<TurnCallbacks["onOutput"]>>[] = [];
+  const completed: Parameters<NonNullable<TurnCallbacks["onCompleted"]>>[] = [];
+  const { tracker, events, values } = fixture({
+    onOutput: (...args) => output.push(args),
+    onCompleted: (...args) => completed.push(args),
+  });
+  const left = "raw-scope-left";
+  const right = "raw-scope-right";
+  const parent = "raw-parent";
+  const reply = "raw-reply";
+  const finalReply = "raw-final-reply";
+  const first = tracker.start(left, parent, "composer", model, {});
+  const second = tracker.start(right, parent, "composer", model, {});
+  tracker.assistant(left, reply, parent);
+  tracker.assistant(right, reply, parent);
+  tracker.tool(left, reply, "raw-tool-call");
+  assert.equal(tracker.output(left, reply, false), true);
+  assert.equal(tracker.output(right, reply, true), true);
+  tracker.assistant(left, finalReply, parent);
+  assert.equal(tracker.output(left, finalReply, true), false);
+
+  // Replaying a snapshot must not report either milestone again.
+  tracker.assistant(left, reply, parent);
+  tracker.output(left, reply, false);
+  tracker.assistant(left, finalReply, parent);
+  tracker.output(left, finalReply, true);
+  tracker.output(right, reply, true);
+  assert.deepEqual(output, [[first, true, false], [second, true, true], [first, false, true]]);
+  assert.deepEqual(completed, []);
+  assert.doesNotMatch(JSON.stringify([...values]), /raw-/);
+
+  tracker.completeTurn(second);
+  tracker.complete(left, finalReply);
+  tracker.complete(left, finalReply);
+  assert.deepEqual(completed, [[right, [reply], second], [left, [reply, finalReply], first]]);
+  assert.doesNotMatch(JSON.stringify(events), /raw-/);
+});
+
 test("a slow tool-first turn separates dispatch, acceptance, assistant activity and confirmed text", () => {
   const f = fixture();
   const id = f.tracker.start("session", "prompt", "composer", model, {});
@@ -74,45 +113,6 @@ test("an untyped delta and completion alone do not manufacture milestones", () =
     time_to_first_output_ms: 150, time_to_first_visible_part_ms: null, time_to_first_tool_ms: null,
     time_to_first_tool_result_ms: null, time_to_first_text_ms: null,
   });
-});
-
-test("output callbacks distinguish first visible output from first text across parallel scopes", () => {
-  const output: Parameters<NonNullable<TurnCallbacks["onOutput"]>>[] = [];
-  const completed: Parameters<NonNullable<TurnCallbacks["onCompleted"]>>[] = [];
-  const { tracker, events, values } = fixture({
-    onOutput: (...args) => output.push(args),
-    onCompleted: (...args) => completed.push(args),
-  });
-  const left = "raw-scope-left";
-  const right = "raw-scope-right";
-  const parent = "raw-parent";
-  const reply = "raw-reply";
-  const finalReply = "raw-final-reply";
-  const first = tracker.start(left, parent, "composer", model, {});
-  const second = tracker.start(right, parent, "composer", model, {});
-  tracker.assistant(left, reply, parent);
-  tracker.assistant(right, reply, parent);
-  tracker.tool(left, reply, "raw-tool-call");
-  assert.equal(tracker.output(left, reply, false), true);
-  assert.equal(tracker.output(right, reply, true), true);
-  tracker.assistant(left, finalReply, parent);
-  assert.equal(tracker.output(left, finalReply, true), false);
-
-  // Replaying a snapshot must not report either milestone again.
-  tracker.assistant(left, reply, parent);
-  tracker.output(left, reply, false);
-  tracker.assistant(left, finalReply, parent);
-  tracker.output(left, finalReply, true);
-  tracker.output(right, reply, true);
-  assert.deepEqual(output, [[first, true, false], [second, true, true], [first, false, true]]);
-  assert.deepEqual(completed, []);
-  assert.doesNotMatch(JSON.stringify([...values]), /raw-/);
-
-  tracker.completeTurn(second);
-  tracker.complete(left, finalReply);
-  tracker.complete(left, finalReply);
-  assert.deepEqual(completed, [[right, [reply], second], [left, [reply, finalReply], first]]);
-  assert.doesNotMatch(JSON.stringify(events), /raw-/);
 });
 
 test("completion callbacks exclude tool-only completions, errors with text, and stopped turns", () => {
