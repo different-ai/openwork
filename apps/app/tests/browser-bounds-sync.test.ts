@@ -261,3 +261,40 @@ test("createBrowserBoundsSync triggers onShowSettled when bounds change while sh
   // Normal completion without changes does not trigger another resync.
   expect(settledCount).toBe(1);
 });
+
+test("ordinary resize bursts reuse unchanged geometry and leave native invalidation explicit", () => {
+  const raf = createFakeAnimationFrames();
+  const originalRaf = window.requestAnimationFrame;
+  const originalCancel = window.cancelAnimationFrame;
+  window.requestAnimationFrame = raf.requestAnimationFrame;
+  window.cancelAnimationFrame = raf.cancelAnimationFrame;
+  const originalObserver = window.ResizeObserver;
+  let deliverResize = () => {};
+  Reflect.set(window, "ResizeObserver", class {
+    constructor(callback: () => void) { deliverResize = callback; }
+    observe() {}
+    disconnect() {}
+  });
+  let invalidations = 0;
+  let syncs = 0;
+  const watcher = boundsSyncMod.observeBrowserBounds({
+    content: document.body, view: window, extendedOccluders: false,
+    onSync: () => { syncs++; }, onInvalidate: () => { invalidations++; },
+  });
+  try {
+    for (let i = 0; i < 10; i++) window.dispatchEvent(new Event("resize"));
+    raf.flush();
+    expect(syncs).toBe(1);
+    expect(invalidations).toBe(0);
+    window.dispatchEvent(new Event("resize"));
+    deliverResize();
+    expect(syncs).toBe(2);
+    raf.flush();
+    expect(syncs).toBe(2);
+  } finally {
+    Reflect.set(window, "ResizeObserver", originalObserver);
+    watcher.dispose();
+    window.requestAnimationFrame = originalRaf;
+    window.cancelAnimationFrame = originalCancel;
+  }
+});
