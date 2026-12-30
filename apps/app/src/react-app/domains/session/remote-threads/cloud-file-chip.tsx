@@ -1,14 +1,27 @@
-import { use, useCallback, useRef, useState } from "react"
-import { Download, Expand, LoaderCircle, Lock } from "lucide-react"
+import { createContext, use, useCallback, useRef, useState } from "react"
+import { MonitorUp, Download, Expand, LoaderCircle, Lock } from "lucide-react"
 import type { FileUIPart } from "ai"
-import { CLOUD_CHAT_MAX_FILES, cloudChatSessionIdSchema, cloudRunSchema } from "@openwork/types/den/remote-sessions"
+import { isWebChatComputer, CLOUD_CHAT_MAX_FILES, cloudChatSessionIdSchema, cloudRunSchema } from "@openwork/types/den/remote-sessions"
 
-import { createDenClient, isDenSessionSnapshotCurrent, readDenSettings } from "@/app/lib/den"
+import { QueryClientContext } from "@tanstack/react-query"
+import { PublicPart } from "@/react-app/kernel/modules/public-part"
+import type { useCloudChatComputerSelection } from "./cloud-chat-computer-picker"
+import { createDenClient, DenApiError, isDenSessionSnapshotCurrent, readDenSettings } from "@/app/lib/den"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/sonner"
 import { DenAuthContext, getVerifiedDenIdentity, subscribeVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context"
 import { AttachmentFileChip } from "@/components/chat/composer-pill"
 import { ImageLightbox } from "@/components/chat/image-lightbox"
+
+export type CloudCopyTarget = { sessionId: string; org: string; revision: string; label: string }
+export const CloudCopyDestination = createContext<CloudCopyTarget | null>(null)
+
+export function cloudCopyTarget({ target, binding, expectedBindingRevision }: ReturnType<typeof useCloudChatComputerSelection>): CloudCopyTarget | null {
+  const current = binding.data
+  if (!target || !expectedBindingRevision || current?.revision !== expectedBindingRevision ||
+    !isWebChatComputer(current.computerId) || current.folder !== "/shared") return null
+  return { sessionId: target.sessionId, org: target.org, revision: expectedBindingRevision, label: current.label || "selected computer" }
+}
 
 export const CLOUD_FILE_PREFIX = "openwork-cloud-file:"
 
@@ -42,11 +55,15 @@ export function CloudFileChip({ part }: { part: FileUIPart }) {
   const auth = use(DenAuthContext)
   const identity = auth?.isSignedIn ? auth.verifiedIdentity : null
   const settings = readDenSettings()
-  const key = JSON.stringify([identity?.principalId, identity?.organizationId, settings.baseUrl, settings.apiBaseUrl, settings.activeOrgId, part.url])
-  return <ScopedCloudFileChip key={key} part={part} identity={identity} settings={settings} />
+  const selected = use(CloudCopyDestination)
+  const destination = selected && selected.org === identity?.organizationId && selected.sessionId === cloudFileReference(part.url)?.sessionId
+    ? selected : null
+  const key = JSON.stringify([identity?.principalId, identity?.organizationId, settings.baseUrl, settings.apiBaseUrl, settings.activeOrgId, part.url, destination?.revision])
+  return <ScopedCloudFileChip key={key} part={part} identity={identity} settings={settings} destination={destination} />
 }
 
-function ScopedCloudFileChip({ part, identity, settings }: {
+function ScopedCloudFileChip({ part, identity, settings, destination }: {
+  destination: CloudCopyTarget | null
   part: FileUIPart
   identity: ReturnType<typeof getVerifiedDenIdentity>
   settings: ReturnType<typeof readDenSettings>
@@ -59,7 +76,9 @@ function ScopedCloudFileChip({ part, identity, settings }: {
     : !identity || !token ? "Sign in to download"
     : identity.organizationId !== settings.activeOrgId?.trim() ? "Switch to the original organization to download" : null
   const request = useRef<AbortController | null>(null)
-  const [pending, setPending] = useState<"download" | "preview" | null>(null)
+  const queries = use(QueryClientContext)
+  const [copied, setCopied] = useState<string | null>(null)
+  const [pending, setPending] = useState<"download" | "preview" | "copy" | null>(null)
 
   const image = ["image/png", "image/jpeg", "image/webp", "image/gif"].includes(part.mediaType)
   const [preview, setPreview] = useState<{ src: string; reference: string; isCurrent: () => boolean } | null>(null)
@@ -74,7 +93,7 @@ function ScopedCloudFileChip({ part, identity, settings }: {
     })
   }, [preview])
 
-  async function loadFile(button: HTMLButtonElement, action: "download" | "preview") {
+  async function loadFile(button: HTMLButtonElement, action: "download" | "preview" | "copy") {
     if (unavailable || !identity || !reference || !token || request.current) return
     const isCurrent = () => {
       const current = getVerifiedDenIdentity()
@@ -92,6 +111,17 @@ function ScopedCloudFileChip({ part, identity, settings }: {
     const canUseBytes = () => button.isConnected && !controller.signal.aborted && isCurrent()
     try {
       const client = createDenClient({ ...settings, token })
+      if (action === "copy") {
+        if (!destination) return
+        const result = await client.cloudWorkspaceFile(destination.org, reference.sessionId, {
+          action: "copy", messageId: reference.messageId, index: reference.index, revision: destination.revision,
+        }, controller.signal)
+        if (result.action !== "copy") throw new Error("Missing copy receipt")
+        if (!canUseBytes()) return
+        setCopied(result.path)
+        void queries?.invalidateQueries({ predicate: query => query.queryKey[0] === "workspace-file-tree" && query.queryKey[2] === destination.revision })
+        return
+      }
       const blob = await client.downloadCloudChatFile(identity.organizationId, reference.sessionId, reference.messageId, reference.index, controller.signal)
       if (!canUseBytes()) return
       if (action === "download") return saveAttachment(blob, basename)
@@ -102,7 +132,12 @@ function ScopedCloudFileChip({ part, identity, settings }: {
         reader.readAsDataURL(blob.slice(0, blob.size, part.mediaType))
       })
       if (canUseBytes()) setPreview({ src, reference: part.url, isCurrent })
-    } catch {
+    } catch (error) {
+      if (action === "copy") {
+        if (canUseBytes()) toast.error(error instanceof DenApiError && error.code === "workspace_file_refused" ? error.message
+          : "Couldn’t confirm the copy. Check the computer inbox before trying again.")
+        return
+      }
       if (canUseBytes()) toast.error(action === "download" ? "Couldn’t download this file. Try again." : "Couldn’t preview this image. Try again.")
     } finally {
       unsubscribe()
@@ -138,6 +173,18 @@ function ScopedCloudFileChip({ part, identity, settings }: {
             actions={<DownloadIcon aria-hidden="true" className={`size-4 text-muted-foreground ${pending === "download" ? "motion-safe:animate-spin" : ""}`} />}
           />
         </Button>
+        {destination && !unavailable ? (
+          <PublicPart path="session.panel.files.copyAttachment" value={{
+            label: pending === "copy" ? "Copying…" : "Copy to computer", Icon: pending === "copy" ? LoaderCircle : MonitorUp,
+          }}>
+            {({ label, Icon }) => <Button type="button" size="icon" variant="ghost" className="rounded-xl text-muted-foreground pointer-coarse:size-11"
+              disabled={Boolean(pending)} aria-busy={pending === "copy" || undefined}
+              aria-label={`${label} (${destination.label}) — ${basename}`} title={`${label} (${destination.label})`}
+              onClick={event => void loadFile(event.currentTarget, "copy")}>
+              <Icon aria-hidden="true" className={pending === "copy" ? "motion-safe:animate-spin" : undefined} />
+            </Button>}
+          </PublicPart>
+        ) : null}
         {image && !unavailable ? (
           <Button
             type="button"
@@ -155,6 +202,9 @@ function ScopedCloudFileChip({ part, identity, settings }: {
           </Button>
         ) : null}
       </span>
+      {copied && destination && !unavailable ? <span role="status" className="mt-1 break-all text-xs text-muted-foreground">
+        Copied to {destination.label} <code className="select-all">{copied}</code>
+      </span> : null}
       {unavailable ? <span className="mt-1 text-xs text-muted-foreground">{unavailable}</span> : null}
       {preview && !unavailable && preview.reference === part.url && preview.isCurrent() ? (
         <ImageLightbox src={preview.src} alt={filename} open onOpenChange={open => { if (!open) setPreview(null) }} />

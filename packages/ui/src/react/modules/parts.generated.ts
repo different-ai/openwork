@@ -1988,6 +1988,7 @@ export type UI = {
       }
       files?: PartChange<Parts["session.panel.files"], true> & {
         back?: PartChange<Parts["session.panel.files.back"], false>
+        copyAttachment?: PartChange<Parts["session.panel.files.copyAttachment"], true>
         empty?: PartChange<Parts["session.panel.files.empty"], false>
         entry?: PartChange<Parts["session.panel.files.entry"], true> & {
           menu?: PartChange<Parts["session.panel.files.entry.menu"], true>
@@ -4608,6 +4609,7 @@ export const partDefinitions = {
   "session.panel.files.entry.open": { fields: ["label"], data: ["label","preview"], preserve: true },
   "session.panel.files.entry.menu": { fields: [], data: ["scope"], preserve: true },
   "session.panel.files.workingFolder": { fields: ["label","title"], data: ["label","title"], preserve: true },
+  "session.panel.files.copyAttachment": { fields: ["icon","label"], data: ["Icon","label"], preserve: true },
   "session.panel.browser": { fields: [], data: ["available","busy","mode","suspended"], preserve: true },
   "session.panel.browser.toolbar": { fields: [], data: ["available"], preserve: true },
   "session.panel.browser.back": { fields: ["icon","label","title"], data: ["Icon","disabled","label","title"], preserve: true },

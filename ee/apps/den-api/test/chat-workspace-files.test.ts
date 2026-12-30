@@ -85,3 +85,46 @@ test("reads and saves a nested workspace name literally", async () => {
   assert.equal(file.action, "read")
   assert.equal((await webComputerFiles(f, { ...write, path })).action, "save")
 })
+
+const copy = { action: "copy" as const, revision, messageId: "msg_fixture", index: 0 }
+function source(changeAt = 0, name = "Caf%C3%A9.png") {
+  const f = setup(changeAt)
+  const paths: string[] = []
+  const send = async (url: string, init: RequestInit) => {
+    const target = new URL(url)
+    if (!target.pathname.endsWith("/inbox")) return f.send(url, init)
+    assert.equal(target.pathname, "/workspace/work/inbox")
+    assert.equal(init.method, "POST")
+    assert.equal(init.redirect, "error")
+    const path = target.searchParams.get("path") ?? ""
+    paths.push(path)
+    assert.deepEqual(new Uint8Array(await new Response(init.body).arrayBuffer()), new Uint8Array([0, 255, 31]))
+    return Response.json({ ok: true, path, bytes: 3 })
+  }
+  const attachment = async (message: string, index: number) => {
+    assert.deepEqual([message, index], ["msg_fixture", 0])
+    return new Response(new Uint8Array([0, 255, 31]), { headers: {
+      "content-disposition": "attachment; filename*=UTF-8''" + name,
+    } })
+  }
+  return { ...f, paths, send, attachment }
+}
+
+test("copies the private original into a fresh inbox path on the selected computer only", async () => {
+  const f = source()
+  const value = await webComputerFiles(f, copy)
+  assert.match(f.paths[0], /^chat-[0-9a-f-]+\/Café\.png$/)
+  assert.deepEqual(value, { action: "copy", path: "/shared/.opencode/openwork/inbox/" + f.paths[0], bytes: 3 })
+  await webComputerFiles(f, copy)
+  assert.notEqual(f.paths[0], f.paths[1])
+})
+
+test("a missing attachment, an invalid filename or a selection change prevents a copy", async () => {
+  for (const f of [source(1), source(0, "..%2Fevil"), { ...source(), attachment: async () => new Response(null, { status: 404 }) }]) {
+    await assert.rejects(webComputerFiles(f, copy))
+    assert.equal(f.paths.length, 0)
+  }
+  const f = source(2)
+  await assert.rejects(webComputerFiles(f, copy), /original computer/)
+  assert.equal(f.paths.length, 1)
+})

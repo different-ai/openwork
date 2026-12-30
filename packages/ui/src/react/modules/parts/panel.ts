@@ -43,6 +43,8 @@ export type Parts = {
   /** @preserve */
   "session.panel.files.workingFolder": { title: string; label: string }
   /** @preserve */
+  "session.panel.files.copyAttachment": { label: string; Icon: Glyph }
+  /** @preserve */
   "session.panel.browser": { mode: "side" | "fullscreen" | "window"; available: boolean; suspended: boolean; busy: boolean }
   /** @preserve */
   "session.panel.browser.toolbar": { available: boolean }

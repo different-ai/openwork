@@ -164,7 +164,7 @@ import { CloudWorkspaceRunControls } from "@/react-app/domains/session/remote-th
 import { RemoteSessionHeader, RemoteSessionSurface } from "@/react-app/domains/session/remote-threads/remote-session-surface";
 import { remoteHelperOrigin } from "@/react-app/domains/session/remote-threads/remote-helper-navigation";
 import { useRemoteHelperScope } from "@/react-app/domains/session/remote-threads/use-remote-helper-scope";
-import { CloudFileChip } from "@/react-app/domains/session/remote-threads/cloud-file-chip";
+import { cloudCopyTarget, CloudCopyDestination, CloudFileChip } from "@/react-app/domains/session/remote-threads/cloud-file-chip";
 import { useCloudFileService } from "@/react-app/domains/session/remote-threads/cloud-file-service";
 import { cloudChatBindingKey, useCloudChatComputerSelection } from "@/react-app/domains/session/remote-threads/cloud-chat-computer-picker";
 import { resolveNewChatComputer } from "@/react-app/domains/session/chat/cloud-computer-preference";
@@ -4577,6 +4577,7 @@ export function SessionRoute() {
     <SessionExtensionsProvider value={sessionExtensions}>
     <ComputerAccessBridge>
     {cloudEngine || projects.active ? cloudFolder.dialog : null}
+    <CloudCopyDestination.Provider value={cloudCopyTarget(selection)}>
     <CloudFileRenderer.Provider value={cloudEngine ? CloudFileChip : null}>
     <CloudEngineCatalogContext.Provider value={engineCatalog}>
     <ArtifactWindowHost>
@@ -5001,6 +5002,7 @@ export function SessionRoute() {
     </ArtifactWindowHost>
     </CloudEngineCatalogContext.Provider>
     </CloudFileRenderer.Provider>
+    </CloudCopyDestination.Provider>
     </ComputerAccessBridge>
     </SessionExtensionsProvider>
     </ConnectionCardResolverProvider>

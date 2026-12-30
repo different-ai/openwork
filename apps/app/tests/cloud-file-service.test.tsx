@@ -359,6 +359,7 @@ test("an existing Web computer lists files and saves the exact revision and byte
       readCloudChatFileBytes: async () => { throw new Error("unexpected fallback") },
       cloudWorkspaceFile: async (org, session, input) => {
         expect([org, session, input.revision]).toEqual(["org", "ses_example", "selected"])
+        if (input.action === "copy") throw new Error("unexpected copy")
         requests.push(input)
         if (input.action === "list") return { action: "list", items: [], total: 0, truncated: false }
         if (input.action === "read") return { action: "read", dataBase64: btoa("Hello"), path: input.path, updatedAt: 40 }

@@ -21,7 +21,7 @@ import { ReactSessionRuntime } from "../sync/runtime-sync"
 import { useSessionInteractions } from "../sync/use-session-interactions"
 import { CloudChatApprovalMenu } from "./cloud-chat-approval-menu"
 import { CloudChatComputerPicker } from "./cloud-chat-computer-picker"
-import { CloudFileChip } from "./cloud-file-chip"
+import { cloudCopyTarget, CloudCopyDestination, CloudFileChip } from "./cloud-file-chip"
 import { cloudFileService, useSelectedComputerFiles, type CloudFileSource } from "./cloud-file-service"
 import { useRemoteHelperScope } from "./use-remote-helper-scope"
 import { useCloudSurfaceProps } from "./use-cloud-surface-props"
@@ -92,7 +92,8 @@ function ConnectedCloudSurface({ engine, sessionId, ...props }: CloudNativeSurfa
   return (
     <div className="flex h-full min-h-0 min-w-0">
     <div ref={mount} className={openFile || artifactOpen ? "hidden h-full min-h-0 min-w-0 flex-1 flex-col md:flex" : "flex h-full min-h-0 min-w-0 flex-1 flex-col"} data-cloud-native-surface={sessionId}>
-      <CloudFileRenderer.Provider value={CloudFileChip}>
+      <CloudCopyDestination.Provider value={cloudCopyTarget(selection)}>
+        <CloudFileRenderer.Provider value={CloudFileChip}>
         <SessionHeaderComputerContent>
           <CloudChatComputerPicker selection={selection} busy={busy} unreachable={unavailable} />
         </SessionHeaderComputerContent>
@@ -103,7 +104,8 @@ function ConnectedCloudSurface({ engine, sessionId, ...props }: CloudNativeSurfa
           <SessionSurface client={null} permissionScope="once" cloudRunModeControl={<CloudChatApprovalMenu selection={selection} />} workspaceId={workspaceId} workspaceRoot="" sessionId={sessionId}
             opencodeBaseUrl={baseUrl} openworkToken={token} {...surface} {...interactions} computerFiles={files} onOpenTarget={openTarget} />
         </PanelSessionProvider>
-      </CloudFileRenderer.Provider>
+          </CloudFileRenderer.Provider>
+      </CloudCopyDestination.Provider>
     </div>
     {artifactOpen ? (
       <aside className="h-full min-h-0 w-full min-w-0 border-border md:w-1/2 md:max-w-[760px] md:border-s" aria-label="Artifact preview">
