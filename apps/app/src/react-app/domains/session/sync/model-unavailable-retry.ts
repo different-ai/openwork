@@ -1,3 +1,8 @@
+import type { ProviderListResponse } from "@opencode-ai/sdk/v2/client";
+import type { ModelRef } from "../../../../app/types";
+import { isCloudManagedProviderKey } from "../../connections/provider-auth/cloud-provider-config";
+import { isAutoModel } from "../../models/model-catalog";
+import { isModelAvailableInConnectedProviders } from "../../../infra/provider-list-query";
 import { isPromptAdmissionUnknown } from "../../../../app/lib/opencode";
 
 const modelUnavailableNames = new Set([
@@ -22,10 +27,10 @@ export function isModelUnavailableRejection(error: unknown): boolean {
   return error instanceof Error && isModelUnavailableRejection(error.message);
 }
 
-export async function sendWithModelUnavailableRetry<Request, Result extends { error?: unknown }>(input: {
+export async function sendWithModelUnavailableRetry<Request extends { sessionID: string; model?: ModelRef }, Result extends { error?: unknown }>(input: {
   request: Request;
   send: (request: Request) => Promise<Result>;
-  refreshModels: () => Promise<unknown>;
+  refreshModels: () => Promise<ProviderListResponse | void>;
   assertCurrent?: () => void;
 }): Promise<Result> {
   input.assertCurrent?.();
@@ -42,13 +47,21 @@ export async function sendWithModelUnavailableRetry<Request, Result extends { er
   }
 
   input.assertCurrent?.();
-  try {
-    await input.refreshModels();
-  } catch {
-    input.assertCurrent?.();
+  const originalFailure = () => {
     if (rejectedResult) return rejectedResult;
     throw rejection;
+  };
+  let refreshed: ProviderListResponse | void;
+  try {
+    refreshed = await input.refreshModels();
+  } catch {
+    input.assertCurrent?.();
+    return originalFailure();
   }
   input.assertCurrent?.();
+  const model = input.request.model;
+  // Only direct providers are authoritative in this catalog. Keep server-routed selections intact.
+  if (refreshed && model && !isAutoModel(model) && !isCloudManagedProviderKey(model.providerID)
+    && !isModelAvailableInConnectedProviders(refreshed, model)) return originalFailure();
   return input.send(input.request);
 }
