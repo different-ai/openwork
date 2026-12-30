@@ -4,11 +4,11 @@
 - Deployments: Included on Cloud, opt-in on self-hosted deployments
 - Owner: [benjaminshafii](https://github.com/benjaminshafii)
 
-Signed-in members using the Mac desktop app can choose **Open in new window** in the Artifacts library, a built artifact's side panel, or the saved artifact view. The artifact moves to a resizable floating window while its place stays marked in OpenWork. Choose **Focus window** to bring it forward or **Return to OpenWork** to dock it. Closing the Mac window also returns the preview to OpenWork. Browser, Windows and Linux behavior is unchanged.
+Signed-in members using the Mac desktop app can choose **Open in new window** in the Artifacts library, a built artifact's side panel, or the saved artifact view. The artifact moves to a resizable floating window while its place stays marked in OpenWork. Choose **Focus window** to bring it forward or the **Return to OpenWork** icon in the title bar to dock it. Closing the Mac window also returns the preview to OpenWork. Browser, Windows and Linux behavior is unchanged.
 
-![The Weekly launch plan artifact in a native Mac window after marking the release notes ready. The title bar includes Return to OpenWork.](./artifact-windows.png)
+![A Weekly review artifact in a Mac window with one title bar and an icon that returns it to OpenWork.](./artifact-windows.png)
 
-Captured from the OpenWork saved artifact view on macOS with Electron 45.5.0, using an isolated local fixture for the member, feature setting, and sample artifact.
+Captured on macOS from the real window component in Electron, using a local sample artifact. The Mac window buttons are not visible in the capture.
 
 ## Try it
 
