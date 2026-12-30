@@ -1,5 +1,5 @@
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm"
-import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
+import { normalizeDenTypeId, type DenTypeId } from "@openwork-ee/utils/typeid"
 import type { FeatureEnvironment } from "@openwork/features"
 import { readOrganizationMetadata } from "@openwork/types/den/managed-models-policy"
 import { behaviorLabelKey, extensionAssigned, MAX_EXTENSIONS, sha256, verifyExtensionRelease, type ExtensionManifest } from "@openwork/types/extensions"
@@ -43,6 +43,14 @@ export type RequestBehavior = {
   plan: NonNullable<ExtensionManifest["behaviors"]>[number]
 }
 
+export const MAX_REQUEST_BEHAVIORS = 32
+
+export function requestBehaviorInstallations(organizationId: DenTypeId<"organization">) {
+  return and(eq(installs.organizationId, organizationId), isNotNull(installs.digest),
+    isNull(installs.client), sql`JSON_EXTRACT(${installs.manifest}, '$.behaviors') IS NOT NULL`,
+    sql`JSON_EXTRACT(${installs.manifest}, '$.variants') IS NULL`)
+}
+
 export async function requestBehaviorApprovals(...args: GrantInput): Promise<RequestBehavior[]> {
   try {
     const scope = await behaviorMember(...args)
@@ -51,9 +59,7 @@ export async function requestBehaviorApprovals(...args: GrantInput): Promise<Req
     const rows = await primary.select({
       id: installs.extensionId, revision: installs.revision, digest: installs.digest,
       manifest: installs.manifest, audience: installs.audience,
-    }).from(installs).where(and(eq(installs.organizationId, organizationId), isNotNull(installs.digest),
-      isNull(installs.client), sql`JSON_EXTRACT(${installs.manifest}, '$.behaviors') IS NOT NULL`,
-      sql`JSON_EXTRACT(${installs.manifest}, '$.variants') IS NULL`)).limit(MAX_EXTENSIONS + 1)
+    }).from(installs).where(requestBehaviorInstallations(organizationId)).limit(MAX_EXTENSIONS + 1)
     if (rows.length > MAX_EXTENSIONS) return []
     const grants: RequestBehavior[] = []
     for (const row of rows) {
@@ -68,7 +74,7 @@ export async function requestBehaviorApprovals(...args: GrantInput): Promise<Req
           behaviorId: plan.id, label: plan.label, ...(plan.description && { description: plan.description }), plan })
       }
     }
-    if (grants.length > 32) return []
+    if (grants.length > MAX_REQUEST_BEHAVIORS) return []
     const keys = grants.map(grant => behaviorLabelKey(grant.label))
     return grants.filter((_, index) => keys.indexOf(keys[index]) === keys.lastIndexOf(keys[index]))
       .sort((a, b) => a.variant.localeCompare(b.variant))

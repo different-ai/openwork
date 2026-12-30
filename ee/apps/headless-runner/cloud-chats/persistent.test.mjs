@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { loadModelCatalog, modelOptions } from "./model.mjs"
-import { persistentGrant, publicVariants } from "./persistent.mjs"
+import { behaviorGrants, persistentGrant, publicVariants } from "./persistent.mjs"
 
 const env = { OPENWORK_CHAT_CATALOG: "1", OPENWORK_CHAT_DEN_URL: "http://127.0.0.1:8789", OPENWORK_CHAT_CELL_DIGEST: "fixture" }
 const callback = env.OPENWORK_CHAT_DEN_URL + "/v1/internal/cloud-chats"
@@ -14,6 +14,18 @@ const variant = "ow_persist_" + "b".repeat(24)
 const grant = { pin, variant }
 const model = { id, name: "Fixture", provider: "openai", protocol: "openai-responses", gatewayProviderId, persistent: grant }
 const catalog = { modelId: id, models: [model] }
+
+test("custom model behaviors match native effort values and cap-only choices need no reasoning support", () => {
+  const plan = { id: "brief", label: "Brief", protocol: "openai.responses", maxOutputTokens: 128 }
+  const capped = { pin, variant: "ow_behavior_" + "c".repeat(24), behaviorId: plan.id, label: plan.label, plan }
+  const low = { ...capped, variant: "ow_behavior_" + "d".repeat(24), plan: { ...plan, effort: "low" } }
+  const selected = { ...model, behaviors: [capped, low] }
+  assert.deepEqual(behaviorGrants({ ...selected, variants: [{ id: "low", effort: "high" }] }), [capped])
+  assert.deepEqual(behaviorGrants({ ...selected, variants: [{ id: "quick", effort: "low" }] }), [capped, low])
+  const plain = { ...selected, capabilities: { reasoning: false } }
+  assert.deepEqual(behaviorGrants(plain), [capped])
+  assert.equal(persistentGrant(plain), undefined)
+})
 
 test("an explicit catalog grant must identify a compatible Gateway alias and approved release", async t => {
   let data = model

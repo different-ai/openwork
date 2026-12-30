@@ -24,6 +24,16 @@ export async function checkOrdinary(request: Request) {
       reserved(await request.clone().json().catch(() => null))) throw denied();
 }
 
+function resolvedEffort(body: Item) {
+  let effort = record(body.reasoning) ? body.reasoning.effort : undefined;
+  if (Array.isArray(body.input)) for (const item of body.input) {
+    if (record(item) && item.type === "configuration_update" && record(item.reasoning) && "effort" in item.reasoning) {
+      effort = item.reasoning.effort;
+    }
+  }
+  return effort;
+}
+
 export async function prepareHttp(request: Request, active: ActiveTurn, sessionID: string, verify?: PersistentOptions["verifyRequest"]) {
   const { route, signal, turn } = active;
   const headers = new Headers(request.headers);
@@ -46,7 +56,9 @@ export async function prepareHttp(request: Request, active: ActiveTurn, sessionI
   if (route.plan) {
     if (!route.gateway || route.plan.persistent || body.model !== route.modelID || reserved(body) ||
       headers.has(marker)) throw denied();
-    const next = applyModelBehavior(route.plan, body);
+    const { effort, ...edits } = route.plan;
+    if (effort && resolvedEffort(body) !== effort) throw denied();
+    const next = applyModelBehavior(edits, body);
     headers.delete("content-length");
     active.monitor();
     return new Request(request, { body: JSON.stringify(next), headers, signal: cancel, redirect: "manual" });

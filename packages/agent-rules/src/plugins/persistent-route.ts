@@ -1,7 +1,7 @@
 import type { RestDecision, RestEditor, WakeSignal } from "./persistent-rest.js";
 import { model } from "./persistent-turn-wire.js";
 
-import { isBehaviorAvailable, modelBehaviorPlan, type ModelBehaviorPlan } from "@openwork/types/model-behavior";
+import { modelBehaviorPlan, type ModelBehaviorPlan } from "@openwork/types/model-behavior";
 
 export type PersistentRoute = {
   plan?: ModelBehaviorPlan;
@@ -31,7 +31,7 @@ type Model = { readonly providerID: string; readonly id: string; readonly varian
 type Session = { readonly parentID?: string; readonly model?: Model };
 type Inference = { readonly sessionID: string; readonly model: Model; readonly kind: string };
 type Registration = { dispose(): Promise<void> };
-type Variant = { id: string; settings?: Record<string, unknown> };
+type Variant = { id: string; disabled?: boolean; settings?: Record<string, unknown> };
 type Editor = {
   update(providerID: string, modelID: string, edit: (model: { variants: Variant[] }) => void): void;
 };
@@ -75,9 +75,7 @@ function valid(route: PersistentRoute) {
   const plan = route.scheduled ?? route.plan;
   if (ordinary ? (!route.gateway || !route.plan || route.scheduled || plan?.persistent) :
       (route.plan || (route.scheduled && !route.scheduled.persistent))) return false;
-  if (plan && (!modelBehaviorPlan.safeParse(plan).success ||
-    !isBehaviorAvailable(plan, { route: { protocol: "openai.responses" },
-      model: { capabilities: ordinary ? [] : ["persistent-reasoning"] } }))) return false;
+  if (plan && !modelBehaviorPlan.safeParse(plan).success) return false;
   if (!pin || Number(pin[2]) > 0xffffffff || (!ordinary && !/^ow_persist_[a-f0-9]{24}$/.test(route.variant)) ||
       !route.providerID || !route.modelID || typeof route.gateway !== "boolean" ||
       (!route.gateway && route.modelID !== model)) return false;
@@ -120,7 +118,11 @@ export function addVariants(editor: Editor, options: PersistentOptions) {
     if (!findRoute(options, { providerID, id: modelID, variant })) continue;
     editor.update(providerID, modelID, item => {
       item.variants = item.variants.filter(entry => entry.id !== variant);
-      item.variants.push({ id: variant, settings: {} });
+      const effort = route.plan?.effort;
+      if (effort && !item.variants.some(entry => !entry.disabled &&
+        !/^(?:ow_(?:persist|behavior)_|__openwork_fast_v1\/)/.test(entry.id) &&
+        entry.settings?.reasoningEffort === effort)) return;
+      item.variants.push({ id: variant, settings: effort ? { reasoningEffort: effort } : {} });
     });
   }
 }
