@@ -120,6 +120,7 @@ import {
   selectConnectMcpServerIndexConnections,
   supportsConnectMcpAppHost,
   supportsConnectNativeSkills,
+  supportsNativeMcpAppResults,
 } from "./connect-mcp-server-index.js"
 import { registerAgentSkillTools } from "./skill-created-app.js"
 import { ensurePersonalAgentMember, listSponsoredAgentSkills, SKILLS_CONNECTION_ID, upsertAgentConfigObjectSkillGrant } from "../personal-agents/agent-member.js"
@@ -780,6 +781,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       || !(await loadOpenableApps()).some(app => app.appId === cloudArtifact.app.appId))) {
       return c.json({ error: "tool_not_available" }, 403)
     }
+    const nativeMcpAppResults = supportsNativeMcpAppResults(c.req.header(CONNECT_MCP_APP_HOST_CAPABILITY_HEADER))
     const executeCapabilityTool = async ({ name, arguments: args, schemaDigest, path, query, body }: CapabilityCall & { schemaDigest?: string }) => {
       if (cloudRequest && (!cloudArtifact || name !== cloudArtifactName)) {
         throw new ProtocolError(ProtocolErrorCode.InvalidRequest, "Only an openable artifact can be launched from a Cloud chat.")
@@ -792,7 +794,7 @@ export function registerAgentMcpRoutes<T extends { Variables: RequestIdVariables
       const result = await executeCapabilityWithBudget({
         capability: name,
         invoke: async (): Promise<ExecuteCapabilityToolResult> => (
-          executeCapability(capabilityContext, { name, schemaDigest, path, query, body, ...(args === undefined ? {} : { arguments: args }) })
+          executeCapability(capabilityContext, { name, schemaDigest, path, query, body, nativeMcpAppResults, ...(args === undefined ? {} : { arguments: args }) })
         ),
       })
       const native = parseNativeCapabilityName(name)

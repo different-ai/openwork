@@ -144,6 +144,7 @@ export type ExecuteCapabilityToolResult = {
 
 export type CapabilityExecuteInput = {
   name: string
+  nativeMcpAppResults?: boolean
   schemaDigest?: string
   requireSchemaMatch?: boolean
   requireReadOnly?: boolean
@@ -437,12 +438,17 @@ export function externalCapabilityErrorToolResult(
 
 export function externalCapabilitySuccessToolResult(
   result: Extract<ExternalCapabilityExecuteResult, { ok: true }>,
+  nativeMcpAppResults = false,
 ): ExecuteCapabilityToolResult {
   const content = externalToolContent(result.result)
   const providerStructuredContent = isRecord(result.result)
     && isRecord(result.result.structuredContent)
     ? result.result.structuredContent
     : undefined
+  const failed = isRecord(result.result) && result.result.isError === true
+  const structuredContent = nativeMcpAppResults && !failed && (result.mcpApp || providerStructuredContent?.["openwork/nativeMcpAppV1"] !== undefined)
+    ? { "openwork/nativeMcpAppV1": result.mcpApp ?? null, structuredContent: providerStructuredContent }
+    : providerStructuredContent
   const providerMeta = isRecord(result.result) && isRecord(result.result._meta)
     ? result.result._meta
     : {}
@@ -463,7 +469,7 @@ export function externalCapabilitySuccessToolResult(
       ...content,
       ...(result.schemaGuidance ? textContent(JSON.stringify({ "openwork/schemaGuidance": result.schemaGuidance })) : []),
     ],
-    ...(providerStructuredContent ? { structuredContent: providerStructuredContent } : {}),
+    ...(structuredContent ? { structuredContent } : {}),
     ...(Object.keys(meta).length > 0 ? { _meta: meta } : {}),
   }
 }
@@ -746,7 +752,7 @@ const externalMcpSource: CapabilitySource = {
       usageSource: ctx.usageSource,
     })
     return result.ok
-      ? externalCapabilitySuccessToolResult(result)
+      ? externalCapabilitySuccessToolResult(result, input.nativeMcpAppResults)
       : externalCapabilityErrorToolResult(result)
   },
 }

@@ -236,7 +236,7 @@ test("a personal agent with OpenWork permissions still needs consent and can con
     })
     const reply = await den.callMcpTool(run.token, "execute_capability", {
       name: "usePersonalDrive", body: { action: "list", path: "", requestId },
-    }, "/mcp/agent-chat")
+    }, {}, "/mcp/agent-chat")
     const { eq } = await import("@openwork-ee/den-db/drizzle")
     await db.update(PersonalAgentChatTurnTable).set({ status: "succeeded", finished_at: new Date() }).where(eq(PersonalAgentChatTurnTable.id, turnId))
     return reply
