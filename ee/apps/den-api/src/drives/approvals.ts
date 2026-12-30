@@ -125,7 +125,6 @@ export async function useApprovedCloudDrive(
   const sizeBytes = action === "upload" ? bytes.length : file?.sizeBytes ?? 0
   if (sizeBytes > CLOUD_FILE_BYTES) throw new DriveError(413, "Use My Drive for files larger than 32 KiB.")
 
-  // Claim both the one-time permission and the runner call atomically, before any file access.
   const receipts = [["permission", proof.requestId], ["call", proof.idempotencyKey]].map(key => ({
     id: hash(JSON.stringify(["cloud", caller.organizationId, caller.memberId, ...key])).slice(0, 36),
     organizationId: caller.organizationId, memberId: caller.memberId, callerHash: hash(proof.idempotencyKey),
