@@ -1,7 +1,6 @@
 import type { ProviderListResponse } from "@opencode-ai/sdk/v2/client";
 import type { ModelRef } from "../../../../app/types";
-import { isCloudManagedProviderKey } from "../../connections/provider-auth/cloud-provider-config";
-import { isAutoModel } from "../../models/model-catalog";
+import { isCloudManagedProviderKey, isFreeAutoModel } from "../../../kernel/model-routing";
 import { isModelAvailableInConnectedProviders } from "../../../infra/provider-list-query";
 import { isPromptAdmissionUnknown } from "../../../../app/lib/opencode";
 
@@ -60,8 +59,7 @@ export async function sendWithModelUnavailableRetry<Request extends { sessionID:
   }
   input.assertCurrent?.();
   const model = input.request.model;
-  // Only direct providers are authoritative in this catalog. Keep server-routed selections intact.
-  if (refreshed && model && !isAutoModel(model) && !isCloudManagedProviderKey(model.providerID)
+  if (refreshed && model && !isFreeAutoModel(model) && !isCloudManagedProviderKey(model.providerID)
     && !isModelAvailableInConnectedProviders(refreshed, model)) return originalFailure();
   return input.send(input.request);
 }

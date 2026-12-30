@@ -1,3 +1,4 @@
+import { AUTO_MODEL_ID, AUTO_PROVIDER_ID, isFreeAutoModel } from "@/react-app/kernel/model-routing";
 import { AUTO_ROUTER_PROVIDER_ID, autoRouterIdFromModel } from "@openwork/types/den/auto-router";
 import { FAST_DEFAULT_VARIANT } from "@openwork/types/cloud-model-fast";
 import { getModelBehaviorControls, getModelBehaviorSelection } from "@/app/lib/model-behavior";
@@ -47,8 +48,7 @@ export function modelTriggerSettings(input: {
   return { fast: false, summary: listed || input.verified ? nonDefaultModelSummary(input.model, input.value, selection.label) : null };
 }
 
-export const AUTO_MODEL_ID = "openai/gpt-6-luna";
-export const AUTO_PROVIDER_ID = "openwork-free";
+export { AUTO_MODEL_ID, AUTO_PROVIDER_ID, isFreeAutoModel };
 export const FREE_MODEL_NAME = "OpenWork Free";
 export const FREE_MODEL_ENGINE_TITLE = "GPT-6 Luna";
 export const AUTO_ROUTER_GROUP = "Smart";
@@ -76,10 +76,6 @@ export type ModelSource = "gateway" | "local" | "organization";
 export const MODEL_SOURCE_LABELS: Record<ModelSource, string> = {
   gateway: "OpenWork Gateway", local: "Local", organization: "Organization",
 };
-
-export function isFreeAutoModel(model: ModelRef | null | undefined) {
-  return model?.providerID === AUTO_PROVIDER_ID && model.modelID === AUTO_MODEL_ID;
-}
 
 export function freeAutoCoveredByOpenWorkModels(options: readonly (ModelRef & { disabled?: boolean })[]) {
   return options.some((option) => option.providerID === "openwork" && !option.disabled);

@@ -2,7 +2,7 @@ import { buildManagedProviderConfig, readProviderEnvNames, selectPrimaryCredenti
 import { applyEdits, modify } from "jsonc-parser";
 import type { ProviderConfig } from "@opencode-ai/sdk/v2/client";
 import type { GatewayUsableModel } from "@openwork/types/den/gateway";
-import { AUTO_ROUTER_PROVIDER_ID } from "@openwork/types/den/auto-router";
+export { isCloudManagedProviderKey } from "@/react-app/kernel/model-routing";
 import type { ModelOption, ModelRef } from "@/app/types";
 import { catalogModelVariants, CLOUD_MODEL_CONFIG_VERSION } from "@openwork/types/cloud-model-fast";
 
@@ -67,9 +67,6 @@ export const resolveCloudProviderCredentials = (
 export const getCloudManagedProviderId = (
   provider: Pick<DenOrgLlmProvider, "id" | "providerId" | "source">,
 ) => (provider.source === "openwork" ? "openwork" : provider.id.trim());
-
-export const isCloudManagedProviderKey = (providerId: string) =>
-  /^(lpr|ipr)_/i.test(providerId) || providerId.trim() === "openwork" || providerId.trim() === AUTO_ROUTER_PROVIDER_ID;
 
 export const OPENWORK_GATEWAY_PROVIDER_SOURCE = "openwork_gateway";
 export const OPENWORK_GATEWAY_BADGE_LABEL = "via OpenWork Gateway";
