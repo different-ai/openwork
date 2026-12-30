@@ -44,7 +44,6 @@ type Turn = {
   observedRetry?: boolean;
 };
 
-// Tool results can include failures. A result is evidence of activity, never proof of success.
 function workState(turn: Turn) {
   if (turn.firstToolResultMs !== undefined) return "tool_result";
   if (turn.firstToolMs !== undefined) return "tool_started";
@@ -58,7 +57,9 @@ function runFailure(turn: Turn, details?: TaskTurnProperties) {
   const work = workState(turn);
   const transport = details?.transport_failure;
   const status = details?.http_status;
-  const response = typeof status === "number" && status >= 100 && status <= 599 && details?.http_status_source !== "message";
+  const source = details?.http_status_source;
+  const response = typeof status === "number" && status >= 100 && status <= 599
+    && (source === "error" || source === "cause" || source === "response");
   const stage = transport === "headers_timeout" ? "response_headers"
     : transport === "body_timeout" ? "response_body"
     : transport === "dns" || transport === "refused" || transport === "tls" || transport === "connect_timeout" ? "connection"
