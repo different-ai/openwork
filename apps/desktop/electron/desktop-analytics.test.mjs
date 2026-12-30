@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createResourceMonitor } from "./resource-monitor.mjs";
-import { createDesktopAnalytics, postAnalyticsBatch } from "./desktop-analytics.mjs";
+import { createDesktopAnalytics, postAnalyticsBatch, registerDesktopAnalyticsIpc } from "./desktop-analytics.mjs";
+import { createStartupLog, startupPhase } from "./startup-log.mjs";
 
 function fixture(t) {
   const directory = mkdtempSync(join(tmpdir(), "openwork-analytics-"));
@@ -28,6 +29,75 @@ function fixture(t) {
     },
   };
 }
+
+function analyticsIpc(desktopAnalytics) {
+  const handlers = new Map();
+  const register = (name, callback) => handlers.set(name, callback);
+  const sender = { mainFrame: {} };
+  const frame = { sender, senderFrame: sender.mainFrame };
+  registerDesktopAnalyticsIpc({
+    ipcMain: { on: register, handle: register }, desktopAnalytics, getMainWindow: () => ({ webContents: sender }),
+  });
+  const invoke = (name, event, ...args) => handlers.get(`openwork:analytics:${name}`)(event, ...args);
+  return {
+    frame,
+    sync(name, config, source = frame) {
+      const replies = [];
+      invoke(name, { ...source, set returnValue(value) { replies.push(value); } }, config);
+      assert.equal(replies.length, 1, `one synchronous reply for ${name}`);
+      return replies[0];
+    },
+    enqueue: (name, source = frame) => invoke("enqueue", source, name, {}),
+  };
+}
+
+for (const outcome of ["ready", "failed"]) {
+  test(`consented startup_${outcome} delivers the native phase summary for the same launch`, async (t) => {
+    const f = fixture(t);
+    let now = 0;
+    const log = createStartupLog({ directory: f.directory, now: () => now });
+    t.after(() => log.close());
+    const delivered = [];
+    const analytics = f.launch({
+      summarizeStartup: log.summarize,
+      fetchBatch: async (_destination, batch) => { delivered.push(...batch); return true; },
+    });
+    const ipc = analyticsIpc(analytics);
+    const launchId = ipc.sync("launch-id");
+    const finish = startupPhase("engine.v2.serve");
+    now += 16_000;
+    finish(outcome === "failed");
+    const enabled = ipc.sync("configure", { ...f.config, host: "https://us.i.posthog.com" });
+    assert.equal(enabled, true);
+    assert.equal(ipc.enqueue(`startup_${outcome}`), true);
+    await analytics.flush();
+    assert.deepEqual(delivered.map(entry => entry.event), ["desktop_launch_started", "startup_phase_summary", `startup_${outcome}`]);
+    assert.equal(launchId, analytics.launchId);
+    assert.ok(delivered.every(entry => entry.properties.launch_id === launchId));
+    assert.deepEqual(delivered[1].properties, {
+      launch_id: launchId, app_version: "1.0.0", outcome, stalled: true,
+      failed_phase: outcome === "failed" ? "engine.v2.serve" : null, "phase_ms.engine.v2.serve": 16_000,
+    });
+  });
+}
+
+test("only an eligible main frame can activate or clear the native analytics queue", (t) => {
+  const f = fixture(t);
+  const config = { ...f.config, host: "https://us.i.posthog.com" };
+  assert.equal(analyticsIpc(f.launch({ allowed: false })).sync("configure", config), false);
+  const ipc = analyticsIpc(f.launch());
+  const subframe = { ...ipc.frame, senderFrame: {} };
+  assert.equal(ipc.sync("configure", config, subframe), false);
+  assert.equal(ipc.sync("configure", f.config), false);
+  assert.equal(existsSync(f.file), false);
+  assert.equal(ipc.sync("configure", config), true);
+  assert.equal(ipc.sync("configure", null, subframe), false);
+  assert.equal(ipc.enqueue("startup_ready", subframe), false);
+  assert.equal(existsSync(f.file), true);
+  assert.equal(ipc.sync("configure", null), false);
+  assert.equal(ipc.enqueue("startup_ready"), false);
+  assert.equal(existsSync(f.file), false);
+});
 
 test("removes only confirmed batch entries, without removing concurrent enqueues", async (t) => {
   const f = fixture(t);

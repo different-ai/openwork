@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startupSummaryPhases } from "./startup-log.mjs";
@@ -287,4 +287,40 @@ export async function postAnalyticsBatch(fetcher, { host, key }, batch, signal) 
   }
   const { status } = await response.json();
   return status === "Ok" || status === 1;
+}
+
+export function registerDesktopAnalyticsIpc({ ipcMain, desktopAnalytics, getMainWindow }) {
+  const fromAnalyticsFrame = (event) => {
+    const mainWindow = getMainWindow();
+    return Boolean(mainWindow && event.sender === mainWindow.webContents && event.senderFrame === event.sender.mainFrame);
+  };
+  ipcMain.on("openwork:analytics:launch-id", (event) => {
+    event.returnValue = fromAnalyticsFrame(event) ? desktopAnalytics?.launchId ?? null : null;
+  });
+  const configure = (config) => {
+    const analyticsDestination = config?.host === "https://us.i.posthog.com"
+      && typeof config.key === "string" && /^phc_[A-Za-z0-9]{1,124}$/.test(config.key) && typeof config.distinctId === "string"
+      ? { host: config.host, key: config.key, distinctId: config.distinctId } : null;
+    const fingerprint = analyticsDestination
+      ? createHash("sha256").update(`${analyticsDestination.host}\n${analyticsDestination.key}`).digest("hex") : "";
+    return desktopAnalytics?.configure(analyticsDestination, fingerprint) === true;
+  };
+  ipcMain.on("openwork:analytics:configure", (event, config) => {
+    // Electron sends the first assignment immediately. Reply once, after consent is checked.
+    let enabled = false;
+    try {
+      enabled = fromAnalyticsFrame(event) && configure(config);
+    } catch {
+      // A failed configuration must still release the synchronous renderer call.
+    }
+    event.returnValue = enabled;
+  });
+  ipcMain.handle("openwork:analytics:enqueue", (event, name, properties) => fromAnalyticsFrame(event)
+    && desktopAnalytics?.enqueue(name, properties) === true);
+  ipcMain.on("openwork:analytics:flush", (event) => {
+    if (fromAnalyticsFrame(event)) void desktopAnalytics?.flush();
+  });
+  ipcMain.on("openwork:analytics:ready", (event) => {
+    if (fromAnalyticsFrame(event)) desktopAnalytics?.advance("app_ready");
+  });
 }
