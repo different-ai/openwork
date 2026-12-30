@@ -11,11 +11,12 @@ import { OpenWorkAnthropicToolSchema } from "../../../../apps/server/src/opencod
 import { MAX_SCHEMA_SIZE_BOUND, providerSchemaProblems } from "../../../../apps/server/src/opencode-plugins/provider-safe-tool-schema.js"
 import { createAgentMcpServer } from "../src/mcp/agent-server.js"
 import { registerAppBuilderTools } from "../src/mcp/app-builder-tools.js"
+import { registerAgentSkillTools } from "../src/mcp/skill-created-app.js"
 import { DEN_MCP_READ_SCOPE, DEN_MCP_WRITE_SCOPE } from "../src/mcp/scopes.js"
 import { classifyCloudAgentTool } from "../src/remote-sessions/cloud-agent-policy.js"
 import { createCloudAgentTools } from "../src/remote-sessions/cloud-agent-tools.js"
 
-const toolNames = ["create_app", "execute_capability", "prepare_app", "read_app", "search_capabilities", "update_app"]
+const toolNames = ["create_app", "create_skill", "execute_capability", "prepare_app", "read_app", "search_capabilities", "update_app", "update_skill"]
 
 function registerCapabilityInputs(server: ReturnType<typeof createAgentMcpServer>, unexpected: () => never) {
   const file = ts.createSourceFile("agent.ts", readFileSync(new URL("../src/mcp/agent.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true)
@@ -52,7 +53,7 @@ function registerCapabilityInputs(server: ReturnType<typeof createAgentMcpServer
   }
 }
 
-test("Den's six manifest tools satisfy Desktop provider and Claude input rules", async t => {
+test("Den's manifest tools satisfy Desktop provider and Claude input rules", async t => {
   const capture = t.mock.method(globalThis, "fetch", async (_input: RequestInfo | URL, _init?: RequestInit) => new Response())
   await OpenWorkAnthropicToolSchema()
   t.after(() => capture.mock.restore())
@@ -63,6 +64,7 @@ test("Den's six manifest tools satisfy Desktop provider and Claude input rules",
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
     const unexpected = () => assert.fail("Listing tools must not execute a tool")
     registerCapabilityInputs(server, unexpected)
+    registerAgentSkillTools({ server, create: unexpected, update: unexpected })
     registerAppBuilderTools({
       server, storage, scopes: new Set([DEN_MCP_READ_SCOPE, DEN_MCP_WRITE_SCOPE]),
       service: { prepare: unexpected, create: unexpected, update: unexpected, read: unexpected },

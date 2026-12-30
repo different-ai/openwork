@@ -44,6 +44,14 @@ async function fixture({ mode = "auto", storage = storageFixture(), payload = ma
       assert.equal(init.method, "GET")
       return Response.json(payload)
     }
+    if (url.endsWith("/skills")) {
+      assert.equal(init.method, "POST")
+      const { action, query } = JSON.parse(init.body)
+      assert.equal(action, "list")
+      if (query === "cob_hidden") return Response.json({ skills: [] })
+      assert.equal(query, "cob_fixture")
+      return Response.json({ skills: [{ name: "weekly-summary", description: "Weekly notes", capability: "plugin:fixture:cob_fixture" }] })
+    }
     assert.ok(url.endsWith("/agent/call"))
     assert.equal(init.method, "POST")
     assert.equal(init.headers["content-type"], "application/json")
@@ -179,6 +187,41 @@ test("write approvals show every declared capability or refuse if the detail can
     "Update an artifact: fixture_app\nIt keeps its current tools.",
   ])
   assert.equal(calls.length, 3)
+})
+
+test("skill writes identify the target and file changes, ask once per save and never run in Plan", async () => {
+  const inputSchema = { type: "object", required: ["skillMarkdown"], properties: {
+    pluginName: { type: "string" }, skillId: { type: "string" }, skillMarkdown: { type: "string" },
+    files: { type: "array", items: { type: "object", properties: { path: { type: "string" }, text: { type: "string" } } } },
+  } }
+  const payload = manifest(["create_skill", "update_skill"].map(name => entry(name, "write", { title: name, inputSchema, approval: "always" })))
+  const skillMarkdown = "---\nname: weekly-summary\ndescription: Weekly notes\n---\n\nRead the notes."
+  const files = [{ path: "notes.md", text: "Private supporting text" }]
+  const create = { pluginName: "Weekly\nsummary", skillMarkdown, files }
+  const update = { skillId: "cob_fixture", skillMarkdown }
+  for (const mode of ["auto", "ask"]) {
+    const { registry, approvals, calls } = await fixture({ mode, payload })
+    assert.deepEqual(registry.list(context("plan")), [])
+    await assert.rejects(registry.run("update_skill", update, context("plan")), /Plan is read-only/)
+    await assert.rejects(registry.run("update_skill", { ...update, skillId: "cob_hidden" }, context("build")), /skill you can access/)
+    await registry.run("create_skill", create, context("build", "create"))
+    await registry.run("update_skill", update, context("build", "keep"))
+    await registry.run("update_skill", { ...update, files }, context("build", "replace"))
+    await registry.run("update_skill", { ...update, files: [] }, context("build", "clear"))
+    assert.equal(calls.length, 4)
+    assert.deepEqual(calls.map(call => call.approval), Array(4).fill(approvalReceipt))
+    assert.deepEqual(calls[0].arguments, create)
+    const details = approvals.map(request => request.metadata.description)
+    assert.equal(details.length, 4)
+    assert.match(details[0], /Create a private skill.*Weekly\\u000asummary.*\n.*1 supporting file/)
+    assert.match(details[1], /weekly-summary.*\n.*everyone with access.*\n.*[Kk]eep/)
+    assert.match(details[2], /[Rr]eplace all supporting files/)
+    assert.match(details[3], /[Rr]emove all supporting files/)
+    for (const detail of details) assert.doesNotMatch(detail, /cob_fixture|Private supporting text|Read the notes/)
+  }
+  const denied = await fixture({ payload, approve: () => { throw new Error("Denied") } })
+  await assert.rejects(denied.registry.run("create_skill", create, context("build")), /Denied/)
+  assert.deepEqual(denied.calls, [])
 })
 
 test("native results carry only allowed app-launch metadata, including on receipt replay", async () => {

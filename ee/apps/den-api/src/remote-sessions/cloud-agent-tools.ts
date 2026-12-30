@@ -89,6 +89,8 @@ const staleArtifact = { status: 200, body: { isError: true, text: JSON.stringify
 const descriptionOverrides = new Map([
   ["search_capabilities", "Find existing artifacts and saved Workflows only. Find connected-account tools with cloud_connector_search."],
   ["execute_capability", "Open an existing artifact by the exact name returned by search_capabilities, with an optional launch input object."],
+  ["create_skill", "Save one private Library skill in a new plugin in Build, after one-time approval. Use complete SKILL.md with name and description frontmatter, instructions and optional supporting files. Keep the whole request under 256 KiB. Returns the skill ID for future edits. Never retry a denied or unconfirmed save."],
+  ["update_skill", "Publish a new version immediately for everyone with access. Requires editor access, Build and one-time approval. Find the skill with cloud_skill_list and read it with cloud_skill_get. Use the cob_… suffix of the exact plugin capability as skillId. Supply the complete replacement SKILL.md. Omit files to keep them, provide the complete list to replace them, or [] to remove all. Keep the whole request under 256 KiB. Never retry a denied or unconfirmed save."],
 ])
 
 type Effect = "read" | "write"
