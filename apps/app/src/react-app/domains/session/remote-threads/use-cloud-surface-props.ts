@@ -188,7 +188,7 @@ export function useCloudSurfaceProps({ entry, scope, navigation, workspaceId, se
     try {
       preparation.step = "draft"
       const submitted = cloudComposerState(draft)
-      const paths = workspaceMentions(submitted, recentFiles)
+      const paths = workspaceMentions(submitted, recentFiles).filter(path => !path.startsWith("/shared/"))
       let prepared = submitted
       if (paths.length) {
         if (!workspaceFiles) throw new Error("Attach these files from your device before sending to Cloud.")

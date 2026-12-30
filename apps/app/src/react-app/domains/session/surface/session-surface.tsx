@@ -16,7 +16,8 @@ import { isTaskToolPart, taskChildSessionId } from "@/lib/build-in-tools";
 import { Collapsible, CollapsibleTrigger, CollapsibleContent } from "@/components/ui/collapsible";
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import type { DynamicToolUIPart, UIMessage } from "ai";
-import { cloudAttachmentNames } from "../chat/cloud-file-mentions";
+import type { ArtifactFileService } from "../artifacts/artifact-file-service";
+import { cloudAttachmentNames, searchCloudFiles } from "../chat/cloud-file-mentions";
 import { isCloudEngineScope } from "@/react-app/kernel/cloud-engine";
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { SessionStatus } from "@opencode-ai/sdk/v2/client";
@@ -344,6 +345,7 @@ export type SessionSurfaceProps = {
   onSelectAgent: (agent: string | null) => void;
   listCommands: () => Promise<import("@/app/types").SlashCommandOption[]>;
   recentFiles: string[];
+  computerFiles?: ArtifactFileService | null;
   searchFiles: (query: string) => Promise<string[]>;
   todos?: TodoItem[];
   activePermission?: PendingPermission | null;
@@ -1352,9 +1354,13 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   const chatFiles = useMemo(() => isCloudEngineScope(props.workspaceId)
     ? cloudAttachmentNames(props.sessionId, baseRenderedMessages) : null, [props.workspaceId, props.sessionId, baseRenderedMessages]);
   const searchChatFiles = useCallback(async (query: string) => {
-    const needle = query.trim().toLowerCase();
-    return needle ? (chatFiles ?? []).filter(name => name.toLowerCase().includes(needle)).slice(0, 50) : [];
-  }, [chatFiles]);
+    const list = props.computerFiles?.listWorkspaceFiles;
+    const revision = props.computerFiles?.revision;
+    return searchCloudFiles(query, chatFiles ?? [], list && revision ? async () => (await queryClient.fetchQuery({
+      queryKey: ["workspace-file-tree", props.workspaceId, revision], queryFn: () => list(props.workspaceId),
+      retry: false, staleTime: 30_000, gcTime: 30_000,
+    })).items : undefined);
+  }, [chatFiles, queryClient, props.computerFiles, props.workspaceId]);
   const openTargets = useMemo(() => deriveOpenTargets(renderedMessages), [renderedMessages]);
   const openTargetsFingerprint = useMemo(
     () => openTargets.map((target) => `${target.kind}:${target.value}:${target.confidence}`).join("|"),
@@ -3722,6 +3728,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         listImportedPlugins={listImportedPlugins}
         importedPlugins={toolImportedPlugins}
         onOpenSettingsSection={props.onOpenSettingsSection}
+        computerFileSearch={Boolean(props.computerFiles?.listWorkspaceFiles)}
         recentFiles={chatFiles ?? props.recentFiles}
         searchFiles={chatFiles ? searchChatFiles : props.searchFiles}
         onInsertMention={handleInsertMention}

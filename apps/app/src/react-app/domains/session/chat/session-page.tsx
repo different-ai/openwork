@@ -851,7 +851,7 @@ export function SessionPage(pageProps: SessionPageProps) {
     const sessionId = sourceSessionId ?? panelSessionId ?? undefined;
     if (fileService && !namedApp && target.kind === "file") {
       const preview = target.preview === "external" ? "code" : target.preview;
-      presentFilePreview({ ...target, preview }, sessionId ?? null);
+      presentFilePreview({ ...target, preview, computerRevision: target.computerRevision ?? fileService.revision ?? undefined }, sessionId ?? null);
       return;
     }
     void openSessionFile({ ...runtime, desktop: isElectronRuntime(), officeVisualReview }, target, options, sessionId,
@@ -1680,7 +1680,7 @@ export function SessionPage(pageProps: SessionPageProps) {
       workspaceRoot={props.selectedWorkspaceRoot}
       runPages={runPages}
       fileService={fileService}
-      fileActionController={fileActionController}
+      fileActionController={fileService ? undefined : fileActionController}
       onClose={closeRightPane}
       compactChrome={compactChrome}
       titlebar={flatPanes}
@@ -2330,6 +2330,7 @@ export function SessionPage(pageProps: SessionPageProps) {
                           ) : null}
                           <SessionSurface
                             {...props.surface!}
+                            computerFiles={fileService}
                             client={props.openworkServerClient}
                             sandboxBackend={props.selectedWorkspaceDisplay.sandboxBackend}
                             environmentClient={props.environmentClient}

@@ -79,6 +79,11 @@ export async function draftToParts(
   const mentionFile = (path: string) => {
     if (inline) {
       parts.push({ type: "text", text: `@${path}` });
+      if (path.startsWith("/shared/")) {
+        parts.push({ type: "text", synthetic: true,
+          text: `The user refers to ${JSON.stringify(path)} on the selected computer. Use this exact path in its shared folder.` });
+        return;
+      }
       parts.push({
         type: "text", synthetic: true,
         text: `The user refers to an earlier attachment named ${JSON.stringify(path)} in this chat. Use the chat copy. If it is unavailable or ambiguous, ask them to attach it again. Do not open a same-named file on the computer.`,

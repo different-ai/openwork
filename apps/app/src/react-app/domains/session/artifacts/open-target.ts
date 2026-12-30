@@ -31,6 +31,7 @@ export type OpenTarget = {
   pathHints?: string[];
   resolvedPath?: string;
   fileScope?: "workspace" | "conversation";
+  computerRevision?: string;
   size?: number;
   updatedAt?: number;
 };
@@ -63,6 +64,7 @@ export function sameOpenTargets(left: OpenTarget[], right: OpenTarget[]): boolea
       && target.verification === other.verification
       && target.resolvedPath === other.resolvedPath
       && target.fileScope === other.fileScope
+      && target.computerRevision === other.computerRevision
       && target.size === other.size
       && target.updatedAt === other.updatedAt;
   });
@@ -142,8 +144,17 @@ export function classifyOpenTarget(value: string, kind: OpenTargetKind): OpenTar
 
 export function openTargetFromWorkspaceFile(
   path: string,
-  metadata: { size?: number; updatedAt?: number } = {},
+  metadata: { size?: number; updatedAt?: number; computerRevision?: string } = {},
 ): OpenTarget | null {
+  if (metadata.computerRevision) {
+    const preview = classifyOpenTarget(path, "file");
+    return {
+      id: JSON.stringify(["computer", metadata.computerRevision, path]), kind: "file",
+      value: path, name: path.split("/").at(-1) ?? path, fileScope: "workspace",
+      preview: preview === "external" ? "code" : preview, confidence: 100, reason: "workspace tree",
+      exists: true, verification: "verified-present", ...metadata,
+    };
+  }
   const target = targetFromFile(path, 100, "workspace tree");
   return target ? { ...target, exists: true, verification: "verified-present", ...metadata } : null;
 }

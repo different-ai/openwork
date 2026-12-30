@@ -57,12 +57,14 @@ type TreeMenu = {
 
 export function WorkspaceFileTree({ client, workspaceId, workspaceName, selectedPath, onOpenFile, fileMenu, className }: WorkspaceFileTreeProps) {
   const query = useQuery({
-    queryKey: fileMenu
+    queryKey: client.revision ? ["workspace-file-tree", workspaceId, client.revision] as const : fileMenu
       ? ["workspace-file-tree", workspaceId, fileMenu.controller.runtime.runtimeKey] as const
       : ["workspace-file-tree", workspaceId] as const,
     queryFn: () => client.listWorkspaceFiles(workspaceId),
+    ...(client.retry === undefined ? {} : { retry: client.retry }),
     staleTime: 30_000,
     refetchOnWindowFocus: false,
+    ...(client.revision ? { gcTime: 0, refetchOnReconnect: false } : {}),
   });
   const entries = query.data?.items ?? NO_ENTRIES;
   const entriesByPath = useMemo(() => new Map(entries.map((entry) => [entry.path, entry])), [entries]);

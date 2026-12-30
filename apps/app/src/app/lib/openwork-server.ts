@@ -590,7 +590,7 @@ export type OpenworkCloudPluginsResult = {
   plugins: Record<string, CloudImportedPlugin>;
 };
 
-function arrayBufferToBase64(data: ArrayBuffer): string {
+export function arrayBufferToBase64(data: ArrayBuffer): string {
   const bytes = new Uint8Array(data);
   let binary = "";
   const chunkSize = 0x8000;

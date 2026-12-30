@@ -99,6 +99,10 @@ export function ArtifactPanel({ sessionId, tab, client, workspaceId, workspaceRo
     return null;
   }
 
+  if (target.computerRevision && target.computerRevision !== client.revision) {
+    return <p role="alert" className="p-3 text-xs text-dls-secondary">The selected computer changed. Reopen the file from its working folder.</p>;
+  }
+
   return (
     <ArtifactPanelView
       key={fileActionController ? JSON.stringify([fileActionController.runtime.runtimeKey, workspaceId, sessionId, target.id, target.fileScope, target.value]) : undefined}
@@ -106,7 +110,7 @@ export function ArtifactPanel({ sessionId, tab, client, workspaceId, workspaceRo
       client={client}
       workspaceId={workspaceId}
       workspaceRoot={workspaceRoot}
-      readOnly={readOnly}
+      readOnly={readOnly || (client.editable && target.fileScope === "conversation")}
       runPages={runPages}
       tabNamesFile={tabNamesFile}
       fileActionController={fileActionController}
@@ -163,7 +167,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
   const workspaceName = workspaceRoot.split(/[/\\]/).filter(Boolean).pop() ?? "Workspace";
 
   const openWorkspaceFile = (entry: { path: string; size: number; mtimeMs: number }) => {
-    const nextTarget = openTargetFromWorkspaceFile(entry.path, { size: entry.size, updatedAt: entry.mtimeMs });
+    const nextTarget = openTargetFromWorkspaceFile(entry.path, { size: entry.size, updatedAt: entry.mtimeMs, computerRevision: client.revision ?? undefined });
     if (!nextTarget) return;
     usePanelTabStore.getState().openTab(sessionId, {
       id: nextTarget.id,
@@ -193,7 +197,7 @@ function ArtifactPanelView({ sessionId, client, workspaceId, workspaceRoot, targ
 
       const result = await client.downloadWorkspaceFile(workspaceId, target.value, { sessionId, fileScope });
 
-      return { kind: "binary", data: result.data, contentType: result.contentType, updatedAt: target.updatedAt ?? null };
+      return { kind: "binary", data: result.data, contentType: result.contentType, updatedAt: "updatedAt" in result && typeof result.updatedAt === "number" ? result.updatedAt : target.updatedAt ?? null };
     },
     ...(client.retry === undefined ? {} : { retry: client.retry }),
     refetchOnReconnect: false,

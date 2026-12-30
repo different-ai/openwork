@@ -5,6 +5,7 @@ import { insideSharedFolder, ownerWholeVmScope } from "@openwork/computers"
 import type { SandboxHandle, SandboxProvider } from "@openwork/sandbox"
 import { createSandboxToolHost, SandboxToolError } from "@openwork/sandbox/tool-host"
 import type { ComputerToolCall } from "@openwork/types/den/computers"
+import type { CloudWorkerAccess } from "../workers/worker-access.js"
 import type { CloudActor } from "../remote-sessions/cloud-actor.js"
 import {
   MANAGED_FILE_OPEN_LIMIT, MANAGED_FOLDER, ManagedSandboxFailure, missingSandboxFile,
@@ -19,7 +20,7 @@ export type ChatSandbox = {
   label: string
   online: boolean
   startsWhenNeeded?: boolean
-  acquire(signal: AbortSignal): Promise<{ provider: SandboxProvider; handle: SandboxHandle }>
+  acquire(signal: AbortSignal): Promise<{ provider: SandboxProvider; handle: SandboxHandle; workspace?: CloudWorkerAccess }>
 }
 export type ExtensionMachine = Omit<ChatSandbox, "acquire"> & {
   acquire(signal: AbortSignal): Promise<{
@@ -60,6 +61,12 @@ export function sandboxDirectory(...sources: SandboxDirectory[]) {
     }
   }
   return {
+    async workspace(actor: CloudActor, id: string, signal: AbortSignal) {
+      const connection = await acquire(actor, id, signal)
+      if (!("workspace" in connection) || !connection.workspace) throw unavailable()
+      const { url, clientToken, hostToken } = connection.workspace
+      return { url, clientToken, hostToken, root: connection.root }
+    },
     async entries(actor: CloudActor) { return (await list(actor)).map(({ entry }) => entry) },
     async execute(actor: CloudActor, id: string, call: ComputerToolCall, signal: AbortSignal): Promise<SandboxExecutionResult> {
       const connection = await acquire(actor, id, signal)
@@ -122,6 +129,7 @@ async function ownedRuntime(actor: CloudActor, selectedId?: string): Promise<Cha
     online: worker.status === "healthy" || worker.status === "stopped" || worker.status === "provisioning",
     startsWhenNeeded: worker.status === "stopped",
     async acquire(signal) {
+      let workspace: CloudWorkerAccess
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(90_000)])
       for (;;) {
         deadline.throwIfAborted()
@@ -131,7 +139,11 @@ async function ownedRuntime(actor: CloudActor, selectedId?: string): Promise<Cha
           loadWorker: async () => current,
           existingInstance: { sandbox: record.sandbox, storage: record.storage },
         })
-        if (access.status === "ready") break
+        if (access.status === "ready") {
+          if (access.workerId !== worker.id) throw unavailable()
+          workspace = access
+          break
+        }
         if (access.status !== "waking" && access.status !== "provisioning") throw unavailable()
         await delay(1500, undefined, { signal: deadline })
       }
@@ -140,7 +152,7 @@ async function ownedRuntime(actor: CloudActor, selectedId?: string): Promise<Cha
       if (!provider || !latest || !isDeepStrictEqual(latest.sandbox, record.sandbox) || !isDeepStrictEqual(latest.storage, record.storage)) throw unavailable()
       const handle = await provider.get(latest.sandbox)
       if (!handle || !isDeepStrictEqual(handle.ref, record.sandbox)) throw unavailable()
-      return { provider, handle }
+      return { provider, handle, workspace }
     },
   }]
 }

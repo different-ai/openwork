@@ -16,7 +16,7 @@ afterAll(async () => {
 })
 const { createRoot } = await import("react-dom/client")
 const { DenApiError } = await import("../src/app/lib/den")
-const { CloudChatComputerMenu, useCloudChatBinding } = await import("../src/react-app/domains/session/remote-threads/cloud-chat-computer-picker")
+const { CloudChatComputerMenu, useCloudChatBinding, cloudWorkspaceRevision } = await import("../src/react-app/domains/session/remote-threads/cloud-chat-computer-picker")
 const emptyBinding = { computerId: null, revision: null, label: null, folder: null }
 const laptop = { id: "laptop", label: "Laptop", folder: "/shared", online: true }
 const studio = { id: "studio", label: "Studio", folder: "/shared", online: false }
@@ -24,6 +24,23 @@ const studio = { id: "studio", label: "Studio", folder: "/shared", online: false
 const sandbox: CloudChatComputers["computers"][number] = { id: "managed", label: "Cloud sandbox", folder: "/shared", online: true, kind: "cloud_sandbox" }
 
 const personal = { ...sandbox, id: `sandbox_${"a".repeat(64)}`, label: "Cloud (Daytona)" }
+
+test("only a current Web workspace with file access enables the selected revision", () => {
+  const selection = { computerId: personal.id, revision: "selected", label: "Web", folder: "/shared" }
+  const allowed = { ...personal, workspaceFiles: true }
+  expect(cloudWorkspaceRevision(selection, "selected", [{ ...allowed, startsWhenNeeded: true }])).toBe("selected")
+  for (const computer of [
+    personal, { ...allowed, workspaceFiles: false }, { ...allowed, online: false },
+    { ...allowed, folder: "/other" }, { ...allowed, id: "sandbox_" + "b".repeat(64) },
+  ]) expect(cloudWorkspaceRevision(selection, "selected", [computer])).toBeNull()
+  expect(cloudWorkspaceRevision(selection, "selected", undefined)).toBeNull()
+  expect(cloudWorkspaceRevision(selection, "old", [allowed])).toBeNull()
+  expect(cloudWorkspaceRevision(selection, undefined, [allowed])).toBeNull()
+  expect(cloudWorkspaceRevision({ ...selection, folder: "/other" }, "selected", [allowed])).toBeNull()
+  for (const id of ["managed", "rdv_device", personal.id + "_ext", personal.id + "_rdv_device"]) {
+    expect(cloudWorkspaceRevision({ ...selection, computerId: id }, "selected", [{ ...allowed, id }])).toBeNull()
+  }
+})
 
 async function mount({ inventoryUnavailable = false, managed = false, daytona = false } = {}) {
   const host = document.body.appendChild(document.createElement("div"))

@@ -38,7 +38,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { ArtifactIcon } from "../artifacts/artifact-icon";
 import { AppArtifact } from "../../apps/app-artifact";
 import { ArtifactPanel } from "../artifacts/artifact-panel";
-import type { ArtifactFileService } from "../artifacts/artifact-file-service";
+import { listsFiles, type ArtifactFileService } from "../artifacts/artifact-file-service";
 import { RemoteThreadPanel } from "../remote-threads/remote-thread-panel";
 import {
   type BrowserPanelTab,
@@ -690,6 +690,7 @@ export function SidePanel({
   onOpenFile,
   onOpenBrowser,
 }: SidePanelProps) {
+  const treeClient = fileService ? (listsFiles(fileService) ? fileService : null) : client;
   const { tabs } = useSessionPanelState(sessionId);
   const activeTab = useActivePanelTab(sessionId);
   const isBrowserAvailable = Boolean(getElectronBrowser());
@@ -949,17 +950,17 @@ export function SidePanel({
                 files={files}
                 onOpenFile={onOpenFile}
                 fileActionController={fileActionController}
-                workspaceTree={compactChrome && client && workspaceId && onOpenFile ? (
+                workspaceTree={compactChrome && treeClient && workspaceId && onOpenFile ? (
                   <React.Suspense fallback={<div className="h-80 rounded-xl border border-border bg-background" />}>
                     <WorkspaceFileTree
-                      client={client}
+                      client={treeClient}
                       workspaceId={workspaceId}
                       workspaceName={workspaceRoot.split(/[/\\]/).filter(Boolean).pop() ?? "Workspace"}
                       selectedPath=""
-                      fileMenu={fileActionController ? { controller: fileActionController, surface: "working-folder-tree" } : undefined}
+                      fileMenu={!fileService && fileActionController ? { controller: fileActionController, surface: "working-folder-tree" } : undefined}
                       className="h-80 w-full overflow-hidden rounded-xl border border-border bg-background"
                       onOpenFile={(entry) => {
-                        const target = openTargetFromWorkspaceFile(entry.path, { size: entry.size, updatedAt: entry.mtimeMs });
+                        const target = openTargetFromWorkspaceFile(entry.path, { size: entry.size, updatedAt: entry.mtimeMs, computerRevision: fileService?.revision ?? undefined });
                         if (target) onOpenFile({ ...target, fileScope: "workspace" });
                       }}
                     />
@@ -1000,7 +1001,8 @@ export function SidePanel({
                   sessionId={sessionId}
                   tab={activeTab}
                   client={fileService ?? client}
-                  readOnly={Boolean(fileService)}
+                  key={fileService?.revision}
+                  readOnly={Boolean(fileService && !fileService.editable)}
                   workspaceId={workspaceId}
                   workspaceRoot={workspaceRoot}
                   runPages={runPages}

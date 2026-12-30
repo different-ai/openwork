@@ -9,6 +9,8 @@ import {
   boundRemoteSessionsResponseSchema,
   cloudChatBindingSchema,
   cloudChatSharedFileSchema,
+  chatWorkspaceFileResponseSchema,
+  type ChatWorkspaceFileRequest,
   cloudChatComposerSchema,
   cloudChatComputersSchema,
   cloudChatListSchema,
@@ -4478,6 +4480,13 @@ export function createDenClient(options: {
         method: "GET", token, organizationId: orgId, signal, cache: "no-store",
       });
       return cloudChatBindingSchema.parse(payload);
+    },
+
+    async cloudWorkspaceFile(orgId: string, sessionId: string, input: ChatWorkspaceFileRequest, signal?: AbortSignal) {
+      const payload = await requestJson<unknown>(baseUrls, `/v1/cloud/chats/${encodeURIComponent(sessionId)}/computer/workspace`, {
+        method: "POST", token, organizationId: orgId, body: input, signal, redirect: "error", timeoutMs: CLOUD_CHAT_FILE_TRANSFER_TIMEOUT_MS,
+      });
+      return chatWorkspaceFileResponseSchema.parse(payload);
     },
 
     async readCloudChatFile(orgId: string, sessionId: string, input: { path: string; revision: string }, signal?: AbortSignal) {
