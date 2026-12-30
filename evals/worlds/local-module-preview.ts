@@ -9,16 +9,18 @@ import { isRecord } from "./library.ts";
 
 export const localModulePreview = (seed: Seed) => previewWorkspace(seed);
 
-export async function previewWorkspace(seed: Seed, speech?: { binding: string; correctors: string; wav: true | string }, views?: string, env?: Record<string, string>) {
+export async function previewWorkspace(seed: Seed, speech?: { binding: string; correctors: string; wav: true | string }, views?: string, env?: Record<string, string>,
+  files?: { workspace: string; reads: string[] }) {
   const token = crypto.randomUUID();
   const host = crypto.randomUUID();
-  const workspacePath = seed.tmpPath("local-preview");
+  const workspacePath = files?.workspace ?? seed.tmpPath("local-preview");
   const app = await seed.appWeb({
     name: "local-module-preview", workspacePath, engine: "v2", headless: true, mouse: true,
     fakeMicrophone: speech?.wav,
     env: { ...env, ...(views ? { OPENWORK_MODULE_VIEWS: views } : {}), ...(speech ? { OPENWORK_LOCAL_TRANSCRIBERS: speech.binding, OPENWORK_TRANSCRIPT_CORRECTORS: speech.correctors } : {}), OPENWORK_TOKEN: token, VITE_OPENWORK_MODULES_DEV: "1", OPENWORK_HOST_TOKEN: host, VITE_OPENWORK_HOST_TOKEN: host },
     mocks: { agent: seed.mock({ isolatedProcessEnv: true, agentWorkloads: [{
-      promptMarker: "Review these notes", latestUserTurn: true, finalReply: "The notes are ready for review.", steps: [],
+      promptMarker: "Review these notes", latestUserTurn: true, finalReply: "The notes are ready for review.",
+      steps: files?.reads.map(path => ({ tool: "read", arguments: { path, filePath: path } })) ?? [],
     }] }) },
   });
   const workspace = await seed.workspace(app, workspacePath);

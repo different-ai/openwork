@@ -1,9 +1,9 @@
-import { defaultsFor, type ClientApp, type Decisions } from "@openwork/ui/modules";
+import { defaultsFor, quietSlot, type ClientApp, type Decisions } from "@openwork/ui/modules";
 import { z } from "zod";
 
 const id = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);
 const digest = z.string().min(1);
-const owner = z.string().regex(/^[a-z][a-z0-9-]{0,63}\/[a-z][a-z0-9-]{0,63}$/);
+const owner = z.union([z.literal("data:quiet/reads"), z.string().regex(/^[a-z][a-z0-9-]{0,63}\/[a-z][a-z0-9-]{0,63}$/)]);
 const target = /^[a-zA-Z][a-zA-Z0-9]*(\.[a-zA-Z][a-zA-Z0-9]*)+$/;
 const toggle = z.strictObject({ digest, value: z.boolean() });
 const choice = z.union([z.literal("openwork"), z.null(), z.strictObject({ owner, digest })]);
@@ -78,9 +78,10 @@ export function readPreferences(raw: string, scope: string): z.infer<typeof pref
   } catch { return empty; }
 }
 
-export function appPreferences(app: ClientApp, prior?: Overrides) {
+export function appPreferences(app: ClientApp, prior?: Overrides, local = false) {
   const saved: Overrides = prior?.version === app.version ? prior : { version: app.version, enabled: {}, choose: {} };
   const sources = new Map(app.sources.map(source => [source.id, source.digest]));
+  if (local) sources.set(quietSlot.id, quietSlot.digest);
   const defaults = defaultsFor(app);
   const disabled = new Set(defaults.disabled);
   for (const [key, entry] of Object.entries(saved.enabled)) {

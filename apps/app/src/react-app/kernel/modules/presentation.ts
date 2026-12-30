@@ -1,4 +1,4 @@
-import type { PartHost, PublicNode } from "@openwork/ui/modules";
+import { defaultToolResults, type PartHost, type PublicNode } from "@openwork/ui/modules";
 import type { ComposerPolicy } from "./composer-policy";
 
 export type PresentedNode = Omit<PublicNode, "children"> & {
@@ -44,8 +44,10 @@ export function inspectPresentation(root: PublicNode, host?: PartHost, policy?: 
     const measured = observations.length === instances && instances > 0 && observations.every(item => item.visibility === "hidden");
     const visible = !hidden && ((element && present(element)) || observations.some(item => item.visibility === "visible"));
     const visibility = visible ? "visible" : element || measured || !mounted || hidden ? "hidden" : "unknown";
+    const props = node.id === "tools.group" && node.owners.results === "openwork"
+      ? { ...node.props, results: defaultToolResults } : node.props;
     return {
-      ...node, children, configured: node.visible, instances, mounted, visibility,
+      ...node, props, children, configured: node.visible, instances, mounted, visibility,
       visible: visibility === "visible",
       ...(observations.length > 0 && { observations, truncated: observations.length < instances }),
       ...(observations.length === 1 && observations[0].disabled !== undefined && { disabled: observations[0].disabled }),
