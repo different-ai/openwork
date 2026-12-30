@@ -22,7 +22,6 @@ export function cloudProjectClient(baseUrl: string, scope: string, principal: st
     if (cloudEngineFetchFor(baseUrl) !== send) throw new Error("The Cloud account changed.");
     return value;
   }
-  // A move must reach the worker before a later move or removal.
   let pending = Promise.resolve();
   function update(workspaceId: string, body: object) {
     const result = pending.then(() => request<Snapshot>(workspaceId, "", body));
