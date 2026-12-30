@@ -243,7 +243,10 @@ async function workspaceFiles(context: OrganizationContext | undefined, sessionI
       if ("refused" in latest || latest.data.computerId !== computerId || latest.data.revision !== input.revision || latest.data.folder !== folder) throw changed()
     }
     await check()
-    const result = await webComputerFiles({ target, check, signal }, input)
+    const attachment = (messageId: string, index: number) => chatCellRequest(
+      { organizationId: actor.organizationId, userId: actor.userId },
+      `/files/${sessionId}/${messageId}/${index}`, { signal })
+    const result = await webComputerFiles({ target, check, signal, attachment }, input)
     return json(result, 200)
   } catch (error) {
     if (signal.aborted) return clientClosed()

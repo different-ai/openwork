@@ -1,6 +1,6 @@
 import { afterAll, afterEach, expect, jest, mock, spyOn, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { defaultScheduler, notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act } from "react"
 import type { CloudChatTurn } from "@openwork/types/den/remote-sessions"
 import { createRoot } from "react-dom/client"
@@ -9,6 +9,8 @@ import { DenAuthContext, publishVerifiedDenIdentity } from "../src/react-app/ker
 import { readRemoteThread, sendRemoteFollowUp } from "../src/react-app/domains/session/remote-threads/remote-thread-actions"
 import { RemoteFollowUpComposer } from "../src/react-app/domains/session/remote-threads/remote-follow-up-composer"
 import { useCloudChatComputerSelection } from "../src/react-app/domains/session/remote-threads/cloud-chat-computer-picker"
+import { CloudCopyDestination, CloudFileChip, cloudCopyTarget } from "../src/react-app/domains/session/remote-threads/cloud-file-chip"
+import { useSelectedComputerFiles } from "../src/react-app/domains/session/remote-threads/cloud-file-service"
 import { CloudRunHistoryList, cloudRunHistoryKey } from "../src/react-app/domains/session/remote-threads/cloud-run-history"
 import { useRemoteThreadStore, type RemoteThreadEntry } from "../src/react-app/domains/session/remote-threads/remote-thread-store"
 import { useRemoteThreadConversation } from "../src/react-app/domains/session/remote-threads/use-remote-thread-conversation"
@@ -157,6 +159,63 @@ test("Cloud conversation wakes on reconnect, probes idle status without rereadin
     await act(async () => root.unmount())
     query.clear()
     host.remove()
+  }
+})
+
+test("Workbot computer access controls folder search, editing and attachment copy together", async () => {
+  const client = transport({ cloudChats: true, computers: true })
+  const computer = { id: "sandbox_" + "b".repeat(64), label: "Web", kind: "cloud_sandbox" as const, online: true, startsWhenNeeded: true, folder: "/shared" }
+  spyOn(client, "getCloudChatBinding").mockResolvedValue({ computerId: computer.id, folder: computer.folder, label: computer.label, revision: "selected" })
+  const directory = spyOn(client, "listCloudChatComputers").mockResolvedValue({ computers: [computer] })
+  const workspace = spyOn(client, "cloudWorkspaceFile").mockRejectedValue(new Error("Unexpected computer wake"))
+  const query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const host = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(host)
+  publishVerifiedDenIdentity(identity)
+  const file = { type: "file" as const, filename: "plan.png", mediaType: "image/png", url: `openwork-cloud-file:${sessionId}/msg_plan/0` }
+  function Attachment() {
+    const selection = useCloudChatComputerSelection(sessionId, identity.organizationId)
+    const files = useSelectedComputerFiles(selection)
+    return <CloudCopyDestination.Provider value={cloudCopyTarget(selection)}>
+      <span data-edit={!!files?.editable} data-search={!!files?.listWorkspaceFiles} />
+      <CloudFileChip part={file} />
+    </CloudCopyDestination.Provider>
+  }
+  const check = (allowed: boolean) => {
+    const copy = () => host.querySelector('button[aria-label^="Copy to computer"]')
+    expect(directory).toHaveBeenCalled()
+    expect(!!copy()).toBe(allowed)
+    expect(host.querySelector(`[data-edit="${allowed}"][data-search="${allowed}"]`)).not.toBeNull()
+    expect(host.querySelector('[aria-label="Download plan.png"]')).not.toBeNull()
+    expect(host.querySelector('[aria-label="Preview plan.png"]')).not.toBeNull()
+  }
+  const refresh = () => act(async () => { await query.refetchQueries({ queryKey: ["den", "cloud-chat-computers"] }) })
+  try {
+    notifyManager.setScheduler(queueMicrotask)
+    await act(async () => root.render(<QueryClientProvider client={query}>
+      <DenAuthContext.Provider value={{ verifiedIdentity: identity, user: null, status: "signed_in", isSignedIn: true, error: null, refresh: async () => {} }}>
+        <Attachment />
+      </DenAuthContext.Provider>
+    </QueryClientProvider>))
+    check(false)
+    directory.mockResolvedValue({ computers: [{ ...computer, workspaceFiles: true }] })
+    await refresh()
+    check(true)
+    directory.mockResolvedValue({ computers: [computer] })
+    await refresh()
+    check(false)
+    directory.mockResolvedValue({ computers: [{ ...computer, workspaceFiles: true }] })
+    await refresh()
+    check(true)
+    directory.mockRejectedValue(new Error("Directory unavailable"))
+    await refresh()
+    check(false)
+    expect(workspace).not.toHaveBeenCalled()
+  } finally {
+    notifyManager.setScheduler(defaultScheduler)
+    await act(async () => root.unmount())
+    host.remove()
+    query.clear()
   }
 })
 

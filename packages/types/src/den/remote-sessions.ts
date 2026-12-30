@@ -287,6 +287,8 @@ const workspaceBytes = z.string().max(16 * 1024 * 1024)
 const workspaceRequest = { revision: cloudChatBindingRevisionSchema }
 export const chatWorkspaceFileRequestSchema = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("list"), ...workspaceRequest }),
+  z.strictObject({ action: z.literal("copy"), ...workspaceRequest, messageId: cloudChatMessageIdSchema,
+    index: z.number().int().min(0).max(CLOUD_CHAT_MAX_FILES - 1) }),
   z.strictObject({ action: z.literal("read"), ...workspaceRequest, path: workspacePath }),
   z.strictObject({ action: z.literal("save"), ...workspaceRequest, path: workspacePath, baseUpdatedAt: z.number().nonnegative(),
     dataBase64: z.string().max(6_666_668).base64() }),
@@ -302,6 +304,7 @@ export const chatWorkspaceSavedSchema = z.object({
 })
 export const chatWorkspaceFileResponseSchema = z.discriminatedUnion("action", [
   chatWorkspaceCatalogSchema.extend({ action: z.literal("list") }),
+  z.object({ action: z.literal("copy"), path: workspacePath, bytes: z.number().int().nonnegative() }),
   z.object({ action: z.literal("read"), path: workspacePath, updatedAt: z.number(), dataBase64: workspaceBytes }),
   chatWorkspaceSavedSchema.extend({ action: z.literal("save") }),
 ])

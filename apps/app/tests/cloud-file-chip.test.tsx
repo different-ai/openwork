@@ -5,7 +5,7 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 
 import { readDenSettings, writeDenSettings } from "../src/app/lib/den"
-import { CloudFileChip } from "../src/react-app/domains/session/remote-threads/cloud-file-chip"
+import { CloudCopyDestination, CloudFileChip, type CloudCopyTarget } from "../src/react-app/domains/session/remote-threads/cloud-file-chip"
 import { DenAuthContext, publishVerifiedDenIdentity, type VerifiedDenIdentity } from "../src/react-app/kernel/den-auth-context"
 
 const ownsDom = !GlobalRegistrator.isRegistered
@@ -35,7 +35,7 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister()
 })
 
-async function render(part: FileUIPart, verifiedIdentity: VerifiedDenIdentity | null) {
+async function render(part: FileUIPart, verifiedIdentity: VerifiedDenIdentity | null, destination: CloudCopyTarget | null = null) {
   const baseUrl = "https://den.example.test"
   writeDenSettings({ baseUrl, apiBaseUrl: baseUrl, authToken: "fixture-session", activeOrgId: identity.organizationId }, { persistBootstrap: false })
   publishVerifiedDenIdentity(verifiedIdentity)
@@ -45,7 +45,7 @@ async function render(part: FileUIPart, verifiedIdentity: VerifiedDenIdentity | 
   mounted = { host, root }
   await act(async () => root.render(
     <DenAuthContext.Provider value={{ status: "signed_in", isSignedIn: true, user: null, verifiedIdentity, error: null, refresh: async () => {} }}>
-      <CloudFileChip part={part} />
+      <CloudCopyDestination.Provider value={destination}><CloudFileChip part={part} /></CloudCopyDestination.Provider>
     </DenAuthContext.Provider>,
   ))
   const button = host.querySelector<HTMLButtonElement>("button[data-cloud-file-chip]")
@@ -167,4 +167,26 @@ test.each(["account", "credential"])("discards file bytes after a %s switch duri
   })
   expect(createUrl).not.toHaveBeenCalled()
   expect(button.getAttribute("aria-busy")).toBeNull()
+})
+
+const destination = { sessionId: "ses_fixture", org: identity.organizationId, label: "Studio", revision: "rev_a" }
+
+test("copy only sends an attachment reference and displays the shared path after a deliberate click", async () => {
+  const path = "/shared/.opencode/openwork/inbox/chat-fixture/diagram.png"
+  const fetchFile = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ action: "copy", path, bytes: 20 }))
+  const { host } = await render(image, identity, destination)
+  const copy = host.querySelector<HTMLButtonElement>('button[aria-label^="Copy to computer"]')
+  expect(copy?.title).toContain("Studio")
+  expect(fetchFile).not.toHaveBeenCalled()
+  await act(async () => copy?.click())
+  expect(fetchFile).toHaveBeenCalledTimes(1)
+  const [url, init] = fetchFile.mock.calls[0] ?? []
+  expect(String(url)).toEndWith("/v1/cloud/chats/ses_fixture/computer/workspace")
+  expect(JSON.parse(String(init?.body))).toEqual({ action: "copy", messageId: "msg_fixture", index: 0, revision: "rev_a" })
+  expect(host.querySelector('[role="status"] code')?.textContent).toBe(path)
+})
+
+test("an attachment rendered in another chat has no computer copy action", async () => {
+  const { host } = await render(image, identity, { ...destination, sessionId: "ses_different" })
+  expect(host.querySelector('button[aria-label^="Copy to computer"]')).toBeNull()
 })
