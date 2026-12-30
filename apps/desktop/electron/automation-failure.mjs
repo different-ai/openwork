@@ -32,6 +32,9 @@ function requestFailureDetail(error, target) {
  */
 export function automationTurnFailureDetail(error) {
   const name = error?.name
+  if (name === "ContextOverflowError") return "context_overflow"
+  if (name === "MessageOutputLengthError") return "output_limit"
+  if (name === "StructuredOutputError") return "invalid_output"
   if (name === "ProviderAuthError") return "provider_credentials"
   if (name === "ProviderModelNotFoundError") return "model_unavailable"
   if (name === "MessageAbortedError" || name === "AbortError") return "interrupted"
