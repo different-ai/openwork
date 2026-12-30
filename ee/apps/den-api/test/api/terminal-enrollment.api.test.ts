@@ -2,13 +2,51 @@ import assert from "node:assert/strict"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { after, test } from "node:test"
 import { eq } from "@openwork-ee/den-db/drizzle"
-import { AuthVerificationTable, RemoteDeviceTable } from "@openwork-ee/den-db/schema"
+import { AuthVerificationTable, AutomationRunnerTable, RemoteDeviceTable } from "@openwork-ee/den-db/schema"
 import { normalizeDenTypeId } from "@openwork-ee/utils/typeid"
 import { bootDen, field, text } from "./harness.js"
 
 const den = await bootDen({ env: { DEN_DEPLOYMENT: "cloud" } })
 after(() => den.close())
 const { db } = await import("../../src/db.js")
+const { automationRepository } = await import("../../src/automations/repository.js")
+
+test("a long-offline host reconnects as the same device after runner cleanup, but cannot undo disconnection", async () => {
+  const { owner, orgId } = await den.createOrg(await den.signUp("Offline Owner"), "Offline Lab")
+  const member = den.as(owner, orgId)
+  for (const flag of ["computerTerminals", "cloudChats"] as const) await den.setFeature(orgId, flag, true)
+  await member("PATCH", "/v1/org/computer-rules", { runCode: true, nativeTerminals: true })
+  const path = "/v1/computer-terminals"
+  const proof = randomBytes(32).toString("hex")
+  const challenge = createHash("sha256").update(proof).digest("hex")
+  const refresh = (activate = false) => den.request(null, "POST", `${path}/refresh`, {
+    headers: { authorization: `Enrollment ${proof}`, "x-openwork-activate": activate ? "yes" : "no" },
+  })
+  assert.equal((await member("POST", `${path}/approve`, {
+    challenge, label: "Offline", platform: "linux", sources: ["cloud"], temporary: false, sandbox: true,
+  })).status, 200)
+  const id = text(field((await refresh(true)).body, "computerId"), "computer ID")
+  const d = RemoteDeviceTable
+  const [device] = await db.select().from(d).where(eq(d.id, normalizeDenTypeId("remoteDevice", id)))
+  assert.ok(device)
+  const day = 86_400_000
+  await db.update(AutomationRunnerTable).set({ last_seen_at: new Date(Date.now() - 35 * day) })
+    .where(eq(AutomationRunnerTable.id, device.externalId))
+  const removed = await automationRepository.pruneRunnerState({ runnersSeenBefore: Date.now() - 30 * day, notificationsBefore: 0, limit: 10 })
+  assert.equal(removed.runners, 1)
+  const restored = await Promise.all([refresh(), refresh()])
+  assert.deepEqual(restored.map(result => field(result.body, "computerId")), [id, id])
+  assert.equal((await db.select().from(d).where(eq(d.externalId, device.externalId))).length, 1)
+  assert.equal((await member("PATCH", `/v1/remote-devices/${id}`, { label: "Renamed" })).status, 200)
+  const list = async () => field((await member("GET", `${path}/registrations`)).body, "computers")
+  const hosts = await list()
+  assert.ok(Array.isArray(hosts))
+  assert.deepEqual(hosts.map(host => field(host, "label")), ["Renamed"])
+  assert.equal((await member("POST", `/v1/remote-devices/${id}/disconnect`)).status, 200)
+  assert.equal((await refresh()).status, 401)
+  assert.deepEqual(await list(), [])
+  assert.equal((await db.select().from(AutomationRunnerTable).where(eq(AutomationRunnerTable.id, device.externalId))).length, 0)
+})
 
 test("headless approval is owner-scoped, survives restart, includes future desktops and can be revoked", async () => {
   const { owner, orgId } = await den.createOrg(await den.signUp("Computer Owner"), "Computer Lab")

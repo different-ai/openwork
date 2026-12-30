@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
-import { and, eq, gt, isNull, sql } from "@openwork-ee/den-db/drizzle"
+import { and, eq, gt, inArray, isNull, sql } from "@openwork-ee/den-db/drizzle"
 import { AuthUserTable, AuthVerificationTable as tickets, AutomationRunnerTable as runners, ComputerDisconnectionTable, ComputerGrantTable, RemoteDeviceTable as devices } from "@openwork-ee/den-db/schema"
 import { createDenTypeId, typeId, type DenTypeId } from "@openwork-ee/utils/typeid"
 import { COMPUTER_SHELL_RUNNER_CAPABILITY, REMOTE_SESSION_ONLY_RUNNER_CAPABILITY } from "@openwork/types/automations"
@@ -106,10 +106,20 @@ export async function approveHost(owner: Owner, input: z.infer<typeof approvalSc
 
 export async function registrations(owner: Owner) {
   const rows = await db.$primary.select({ value: tickets.value }).from(tickets).where(and(eq(tickets.identifier, identifier(owner)), active()))
-  return rows.map(row => registration.parse(JSON.parse(row.value))).flatMap(g =>
-    g.deviceId && g.userId === owner.userId ? [{
-      id: g.deviceId, label: g.label, sandbox: g.sandbox, temporary: g.temporary, sources: g.sources, except: g.except, revision: g.revision,
-    }] : [])
+  const hosts = new Map(rows.flatMap(row => {
+    const grant = registration.parse(JSON.parse(row.value))
+    return grant.deviceId && grant.userId === owner.userId ? [[grant.deviceId, grant] as const] : []
+  }))
+  if (!hosts.size) return []
+  const current = await db.$primary.select({ id: devices.id, label: devices.label }).from(devices)
+    .leftJoin(ComputerDisconnectionTable, deviceDisconnectionJoin).where(and(
+      eq(devices.organizationId, owner.organizationId), eq(devices.ownerMemberId, owner.memberId),
+      inArray(devices.id, [...hosts.keys()]), isNull(devices.removedAt), isNull(ComputerDisconnectionTable.id),
+    ))
+  return current.flatMap(({ id, label }) => {
+    const g = hosts.get(id)
+    return g ? [{ id, label, sandbox: g.sandbox, temporary: g.temporary, sources: g.sources, except: g.except, revision: g.revision }] : []
+  })
 }
 
 export async function changeHost(owner: Owner, input: z.infer<typeof changeSchema>) {
@@ -146,6 +156,11 @@ export async function changeHost(owner: Owner, input: z.infer<typeof changeSchem
 
 export const proofPattern = /^Enrollment ([a-f0-9]{64})$/
 
+function hostDevice(grant: Registration, runnerId: string, id: DeviceId) {
+  return and(eq(devices.id, id), eq(devices.organizationId, grant.organizationId), eq(devices.ownerMemberId, grant.memberId),
+    eq(devices.externalId, runnerId), eq(devices.kind, "desktop"), eq(devices.provider, "openwork_desktop"), isNull(devices.removedAt))
+}
+
 export async function verifiedHost(proof: string) {
   const id = ticketId(createHash("sha256").update(proof).digest("hex"))
   const [row] = await db.$primary.select().from(tickets).where(and(eq(tickets.id, id), active())).limit(1)
@@ -156,11 +171,37 @@ export async function verifiedHost(proof: string) {
   const flags = await getOrganizationFeatures(grant.organizationId, { userId: grant.userId })
   if (!flags.computers || !flags.computerTerminals) return null
   const runner = { ...actorSchema.parse(grant), runnerId: automationRunnerRowId(scope(grant)), enrollment: { id: row.id, value: row.value } }
-  if (grant.deviceId && (await runnerComputer(runner))?.id !== grant.deviceId) return null
+  if (grant.deviceId) {
+    const [device] = await db.$primary.select({ label: devices.label }).from(devices).where(hostDevice(grant, runner.runnerId, grant.deviceId))
+    if (!device) return null
+    grant.label = device.label
+  }
   return { grant, runner, row, flags }
 }
 
 export type VerifiedHost = NonNullable<Awaited<ReturnType<typeof verifiedHost>>>
+
+function hostRunner(grant: Registration, id: string, now: Date): typeof runners.$inferInsert {
+  return {
+    id, organization_id: grant.organizationId, owner_member_id: grant.memberId, install_id: grant.installId,
+    concurrency: 1, protocol_version: 1, supported_execution_targets: ["desktop"],
+    capabilities: [REMOTE_SESSION_ONLY_RUNNER_CAPABILITY, COMPUTER_SHELL_RUNNER_CAPABILITY],
+    app_version: "headless", platform: grant.platform, last_seen_at: now, created_at: now, updated_at: now,
+  }
+}
+
+async function restorePrunedRunner({ grant, runner, row }: VerifiedHost, deviceId: DeviceId) {
+  return db.transaction(async tx => {
+    const [current] = await tx.select().from(tickets).where(and(eq(tickets.id, row.id), active())).for("update")
+    if (current?.value !== row.value) return false
+    const [device] = await tx.select({ id: devices.id }).from(devices)
+      .where(hostDevice(grant, runner.runnerId, deviceId)).for("update")
+    if (!device || await findDisconnection(grant.organizationId, grant.memberId, grant.installId, tx)) return false
+    await tx.insert(runners).values(hostRunner(grant, runner.runnerId, new Date()))
+      .onDuplicateKeyUpdate({ set: { id: sql`${runners.id}` } })
+    return true
+  })
+}
 
 async function activateHost({ grant, runner, row }: VerifiedHost) {
   const deviceId = createDenTypeId("remoteDevice")
@@ -169,13 +210,8 @@ async function activateHost({ grant, runner, row }: VerifiedHost) {
     const [current] = await tx.select().from(tickets).where(and(eq(tickets.id, row.id), active())).for("update")
     if (current?.value !== row.value) return false
     const now = new Date()
-    const { organizationId, memberId, platform, label, installId } = grant
-    await tx.insert(runners).values({
-      id: runner.runnerId, organization_id: organizationId, owner_member_id: memberId, install_id: installId,
-      concurrency: 1, protocol_version: 1, supported_execution_targets: ["desktop"],
-      capabilities: [REMOTE_SESSION_ONLY_RUNNER_CAPABILITY, COMPUTER_SHELL_RUNNER_CAPABILITY],
-      app_version: "headless", platform, last_seen_at: now, created_at: now, updated_at: now,
-    })
+    const { organizationId, memberId, platform, label } = grant
+    await tx.insert(runners).values(hostRunner(grant, runner.runnerId, now))
     await tx.insert(devices).values({
       id: deviceId, organizationId, ownerMemberId: memberId, kind: "desktop", provider: "openwork_desktop",
       source: "desktop_app", externalId: runner.runnerId, platform, label, appVersion: "headless", state: "ready", lastSeenAt: now,
@@ -209,7 +245,8 @@ export async function refreshHost(host: VerifiedHost, activate: boolean) {
   if (permission.native.length && (!await nativeChatAllowed(grant) || !await terminalAllowed(grant.organizationId))) return null
   if (permission.sandbox.length && (!await sandboxAllowed(host) || !await organizationAllowsComputerWork(grant.organizationId))) return null
   if (!grant.deviceId && !await activateHost(host)) return null
-  const device = await runnerComputer(runner)
+  let device = await runnerComputer(runner)
+  if (!device && grant.deviceId && !grant.temporary && await restorePrunedRunner(host, grant.deviceId)) device = await runnerComputer(runner)
   if (!device || device.id !== grant.deviceId) return null
   const grants = permission.sandbox.map(id => {
     const folders = [id === CLOUD_CHAT_SOURCE_ID ? "/shared" : "/workspace"]
