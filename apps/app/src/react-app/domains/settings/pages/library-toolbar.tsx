@@ -4,9 +4,29 @@ import { ArrowLeft, ChevronDown, Compass, FileText, Link2, Package, Plug, Plus, 
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { t } from "@/i18n";
+import { libraryCategory, PublicPart } from "@openwork/ui/modules";
 import { extensionFilterLabel, libraryInventoryFilters, type ExtensionInventoryFilter } from "../extension-taxonomy";
 import type { LibraryAddKind } from "../library";
 import { SettingsListSearchInput } from "../settings-list";
+
+export function LibraryCategories(props: {
+  filter: ExtensionInventoryFilter;
+  models: boolean;
+  onFilter: (filter: ExtensionInventoryFilter) => void;
+  guided?: boolean;
+}) {
+  return (
+    <PublicPart path="library.toolbar.categories" value={{ category: props.filter, models: props.models }}>
+      {libraryInventoryFilters({ models: props.models }).map(category => (
+        <PublicPart key={category} path="library.toolbar.categories.item" value={{
+          category, label: extensionFilterLabel(category), selected: props.filter === category, guided: Boolean(props.guided), invoke: () => props.onFilter(category),
+        }}>
+          {libraryCategory}
+        </PublicPart>
+      ))}
+    </PublicPart>
+  );
+}
 
 export function LibraryToolbar(props: {
   filter: ExtensionInventoryFilter;
@@ -49,62 +69,85 @@ export function LibraryToolbar(props: {
   const choose = (kind: LibraryAddKind) => kind === "connection" ? props.onBrowse() : props.onAdd(kind);
   const browseOnly = props.restricted && action === "connection";
   const primaryAction = options.find(item => item.kind === action) ?? options[0];
+  const disabled = Boolean(props.disabledReason);
   return (
-    <div className="@container mb-6" data-library-toolbar>
-      <div className="flex flex-wrap items-center gap-2.5">
-        {props.browsing && <Button size="sm" variant="ghost" className="-ml-2 px-2 text-dls-secondary" onClick={back}>
-          <ArrowLeft strokeWidth={1.5} />{t("extensions.back_to_library")}
-        </Button>}
-        <div className="min-w-0 basis-full @xl:flex-1">
-          <SettingsListSearchInput key={props.browsing ? "catalog" : "library"} autoFocus={props.browsing} type="search" containerClassName="h-8 rounded-lg border-transparent bg-dls-hover shadow-none hover:bg-dls-hover focus-within:border-border focus-within:bg-background"
-            placeholder={label} aria-label={label} value={props.query} onChange={event => props.onSearch(event.currentTarget.value)}
-            onKeyDown={event => {
-              if (props.browsing && event.key === "Escape" && !props.query && !event.nativeEvent.isComposing) back();
-            }} />
+    <PublicPart path="library.toolbar" value={{ category: props.filter, browsing: props.browsing, guided: true }}>
+      <div className="@container mb-6" data-library-toolbar>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {props.browsing && (
+            <PublicPart path="library.toolbar.back" value={{ label: t("extensions.back_to_library"), Icon: ArrowLeft }}>
+              {({ label, Icon }) => (
+                <Button size="sm" variant="ghost" className="-ml-2 px-2 text-dls-secondary" onClick={back}>
+                  <Icon strokeWidth={1.5} />{label}
+                </Button>
+              )}
+            </PublicPart>
+          )}
+          <div className="min-w-0 basis-full @xl:flex-1">
+            <PublicPart path="library.toolbar.search" value={{ placeholder: label, browsing: props.browsing, searching: Boolean(props.query.trim()) }}>
+              {({ placeholder }) => (
+                <SettingsListSearchInput key={props.browsing ? "catalog" : "library"} autoFocus={props.browsing} type="search" containerClassName="h-8 rounded-lg border-transparent bg-dls-hover shadow-none hover:bg-dls-hover focus-within:border-border focus-within:bg-background"
+                  placeholder={placeholder} aria-label={placeholder} value={props.query} onChange={event => props.onSearch(event.currentTarget.value)}
+                  onKeyDown={event => {
+                    if (props.browsing && event.key === "Escape" && !props.query && !event.nativeEvent.isComposing) back();
+                  }} />
+              )}
+            </PublicPart>
+          </div>
+          {!props.browsing && (
+            <div role="group" aria-label={t("extensions.filters_label")} className="order-last flex max-w-full flex-wrap items-center rounded-lg bg-dls-hover p-0.5 @3xl:order-none">
+              <LibraryCategories guided filter={props.filter} models={props.models} onFilter={props.onFilter} />
+            </div>
+          )}
+          {props.warning}
+          {props.browsing ? !props.restricted && (
+            <PublicPart path="library.toolbar.add" value={{ kind: "mcp", label: t("extensions.add_custom_connector"), Icon: Link2, disabled, browseOnly: false }}>
+              {({ label, Icon }) => (
+                <Button variant="outline" size="sm" className="rounded-lg" disabled={disabled} title={props.disabledReason} onClick={() => choose("mcp")}>
+                  <Icon strokeWidth={1.5} />{label}
+                </Button>
+              )}
+            </PublicPart>
+          ) : (
+            <div className="ml-auto inline-flex shrink-0 items-stretch" role="group" aria-label={t("extensions.library_actions")}>
+              <PublicPart path="library.toolbar.add" value={{ kind: action, label: primaryAction.label, Icon: browseOnly ? Compass : Plus, disabled: action !== "connection" && disabled, browseOnly }}>
+                {({ label, Icon, disabled }) => (
+                  <Button ref={focusTrigger} size="sm" className="rounded-l-lg rounded-r-none border-0 pr-2.5 text-[13px]" disabled={disabled}
+                    title={action === "connection" ? undefined : props.disabledReason} onClick={() => choose(action)}>
+                    <Icon strokeWidth={1.5} />{label}
+                  </Button>
+                )}
+              </PublicPart>
+              <DropdownMenu>
+                <PublicPart path="library.toolbar.more" value={{ label: t("extensions.more_library_actions"), Icon: ChevronDown, restricted: props.restricted }}>
+                  {({ label, Icon }) => (
+                    <DropdownMenuTrigger render={<Button size="icon-sm" className="w-7 rounded-l-none rounded-r-lg border-0 border-l border-background/25" aria-label={label} />}>
+                      <Icon strokeWidth={1.5} className="size-3.5" />
+                    </DropdownMenuTrigger>
+                  )}
+                </PublicPart>
+                <DropdownMenuContent align="end" className="min-w-52">
+                  {options.filter(item => item.kind !== action && !(item.kind === "mcp" && props.restricted)).map(item => (
+                    <DropdownMenuItem key={item.kind} disabled={item.kind !== "connection" && Boolean(props.disabledReason)} onClick={() => choose(item.kind)}>
+                      <item.icon strokeWidth={1.5} />{item.label}
+                    </DropdownMenuItem>
+                  ))}
+                  {props.onRefresh && <><DropdownMenuSeparator /><DropdownMenuItem disabled={props.busy} onClick={props.onRefresh}><RefreshCw strokeWidth={1.5} />{t("common.refresh")}</DropdownMenuItem></>}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          )}
         </div>
-        {!props.browsing && (
-          <div role="group" aria-label={t("extensions.filters_label")} className="order-last flex max-w-full flex-wrap items-center rounded-lg bg-dls-hover p-0.5 @3xl:order-none">
-            {libraryInventoryFilters({ models: props.models }).map(filter => (
-              <button key={filter} type="button" aria-pressed={props.filter === filter}
-                onClick={() => props.onFilter(filter)}
-                className="h-7 rounded-md px-2.5 text-xs text-muted-foreground transition-colors duration-150 ease-out hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-pressed:bg-background aria-pressed:font-medium aria-pressed:text-foreground aria-pressed:shadow-sm motion-reduce:transition-none">
-                {extensionFilterLabel(filter)}
-              </button>
-            ))}
-          </div>
-        )}
-        {props.warning}
-        {props.browsing ? !props.restricted && (
-          <Button variant="outline" size="sm" className="rounded-lg" disabled={Boolean(props.disabledReason)} title={props.disabledReason} onClick={() => choose("mcp")}>
-            <Link2 strokeWidth={1.5} />{t("extensions.add_custom_connector")}
-          </Button>
-        ) : (
-          <div className="ml-auto inline-flex shrink-0 items-stretch" role="group" aria-label={t("extensions.library_actions")}>
-            <Button ref={focusTrigger} size="sm" className="rounded-l-lg rounded-r-none border-0 pr-2.5 text-[13px]" disabled={action !== "connection" && Boolean(props.disabledReason)}
-              title={action === "connection" ? undefined : props.disabledReason} onClick={() => choose(action)}>
-              {browseOnly ? <Compass strokeWidth={1.5} /> : <Plus strokeWidth={1.5} />}{primaryAction.label}
-            </Button>
-            <DropdownMenu>
-              <DropdownMenuTrigger render={<Button size="icon-sm" className="w-7 rounded-l-none rounded-r-lg border-0 border-l border-background/25" aria-label={t("extensions.more_library_actions")} />}>
-                <ChevronDown strokeWidth={1.5} className="size-3.5" />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-52">
-                {options.filter(item => item.kind !== action && !(item.kind === "mcp" && props.restricted)).map(item => (
-                  <DropdownMenuItem key={item.kind} disabled={item.kind !== "connection" && Boolean(props.disabledReason)} onClick={() => choose(item.kind)}>
-                    <item.icon strokeWidth={1.5} />{item.label}
-                  </DropdownMenuItem>
-                ))}
-                {props.onRefresh && <><DropdownMenuSeparator /><DropdownMenuItem disabled={props.busy} onClick={props.onRefresh}><RefreshCw strokeWidth={1.5} />{t("common.refresh")}</DropdownMenuItem></>}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
+        {!props.browsing && (props.needsSignIn > 0 || props.onlyNeedsSignIn) && (
+          <PublicPart path="library.toolbar.needsSignIn" value={{ label: t("extensions.filter_needs_sign_in"), count: props.needsSignIn, selected: props.onlyNeedsSignIn, invoke: props.toggleSignIn }}>
+            {({ label, count, selected, invoke }) => (
+              <Button size="xs" variant={selected ? "secondary" : "ghost"} className="mt-2 gap-1.5" aria-pressed={selected} onClick={invoke} data-testid="library-needs-sign-in-filter">
+                <span className="size-1.5 rounded-full bg-amber-9" aria-hidden="true" />{label} {count}
+              </Button>
+            )}
+          </PublicPart>
         )}
       </div>
-      {!props.browsing && (props.needsSignIn > 0 || props.onlyNeedsSignIn) && (
-        <Button size="xs" variant={props.onlyNeedsSignIn ? "secondary" : "ghost"} className="mt-2 gap-1.5" aria-pressed={props.onlyNeedsSignIn} onClick={props.toggleSignIn} data-testid="library-needs-sign-in-filter">
-          <span className="size-1.5 rounded-full bg-amber-9" aria-hidden="true" />{t("extensions.filter_needs_sign_in")} {props.needsSignIn}
-        </Button>
-      )}
-    </div>
+    </PublicPart>
   );
 }

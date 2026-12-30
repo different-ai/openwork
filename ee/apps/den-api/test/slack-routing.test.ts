@@ -33,6 +33,7 @@ test("a draft or missing tool cannot be offered as successful delivery", () => {
   assert.match(slackDeliveryHint("slack_send_as_bot", []), /check.*connection/i)
   assert.doesNotMatch(slackDeliveryHint("slack_send_as_bot", []), /available to send/)
   assert.match(slackDeliveryHint("slack_send_message", []), /receipt/)
+  assert.match(slackDeliveryHint("slack_send_message", []), /Automations.*tables.*single post/)
   assert.equal(slackDeliveryHint("calendar", []), "")
 })
 

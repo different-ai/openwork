@@ -9,6 +9,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem,
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { toast } from "@/components/ui/sonner"
+import { PublicPart, useLayoutProtection } from "@openwork/ui/modules"
 import {
   automationAudienceDraft,
   automationShareLabel,
@@ -28,49 +29,60 @@ export function AutomationShareButton(props: {
   const audienceContext = useAutomationSharingContextQuery(props.context, true)
   const owner = audienceContext.data?.directory.currentMemberId === props.automation.ownerMemberId
   const sharingQuery = useAutomationSharingQuery(props.context, props.automation.id, owner)
+  useLayoutProtection(owner && (open || busy))
   if (!owner) return null
   const { client, organizationId } = props.context
   const data = audienceContext.data
   return (
     <>
-      <Button variant="outline" onClick={() => setOpen(true)} data-automation-share>
-        <Share2 />{automationShareLabel(sharingQuery.data)}
-      </Button>
+      <PublicPart path="automations.detail.sharing" value={{ open, Icon: Share2 }}>
+        {({ Icon }) => <Button variant="outline" onClick={() => setOpen(true)} data-automation-share>
+          <Icon />{automationShareLabel(sharingQuery.data)}
+        </Button>}
+      </PublicPart>
       <Dialog open={open} onOpenChange={(next) => { if (!busy) setOpen(next) }}>
         <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
-          <DialogHeader><DialogTitle>Share {props.automation.name}</DialogTitle></DialogHeader>
-          <p className="text-sm text-muted-foreground">They can add their own copy. It runs with their connections and models, not yours. They never see your runs.</p>
-          {sharingQuery.isError || audienceContext.isError ? (
-            <div className="space-y-3">
-              <p role="alert" className="text-sm">Sharing could not be loaded. Check your connection and try again.</p>
-              <Button variant="outline" onClick={() => void Promise.all([sharingQuery.refetch(), audienceContext.refetch()])}>Try again</Button>
-            </div>
-          ) : !sharingQuery.data || !data ? (
-            <div role="status" aria-label="Checking sharing" className="space-y-3">
-              <Skeleton className="h-12 w-full" /><Skeleton className="h-12 w-full" /><Skeleton className="h-9 w-40" />
-            </div>
-          ) : open ? (
-            <AutomationSharingForm
-              key={`${organizationId}:${props.automation.id}`}
-              initial={sharingQuery.data}
-              directory={data.directory}
-              canShareOrgWide={data.canShareOrgWide}
-              busy={busy}
-              onCancel={() => setOpen(false)}
-              onSave={async (input) => {
-                if (!client || !organizationId) return
-                setBusy(true)
-                try {
-                  const saved = await client.updateAutomationSharing(organizationId, props.automation.id, input)
-                  await props.refresh()
-                  toast.success(automationSharingSuccess(saved, data.directory))
-                  setOpen(false)
-                } finally {
-                  setBusy(false)
-                }
-              }}
-            />
-          ) : null}
+          <PublicPart path="automations.detail.sharing.dialog" value={{ busy }}>
+            <DialogHeader><DialogTitle>Share {props.automation.name}</DialogTitle></DialogHeader>
+            <p className="text-sm text-muted-foreground">They can add their own copy. It runs with their connections and models, not yours. They never see your runs.</p>
+            {sharingQuery.isError || audienceContext.isError ? (
+              <PublicPart path="automations.detail.sharing.error" value={{}}>
+                <div className="space-y-3">
+                  <p role="alert" className="text-sm">Sharing could not be loaded. Check your connection and try again.</p>
+                  <PublicPart path="automations.detail.sharing.retry" value={{ label: "Try again" }}>
+                    {({ label }) => <Button variant="outline" onClick={() => void Promise.all([sharingQuery.refetch(), audienceContext.refetch()])}>{label}</Button>}
+                  </PublicPart>
+                </div>
+              </PublicPart>
+            ) : !sharingQuery.data || !data ? (
+              <PublicPart path="automations.detail.sharing.loading" value={{ label: "Checking sharing" }}>
+                {({ label }) => <div role="status" aria-label={label} className="space-y-3">
+                  <Skeleton className="h-12 w-full" /><Skeleton className="h-12 w-full" /><Skeleton className="h-9 w-40" />
+                </div>}
+              </PublicPart>
+            ) : open ? (
+              <AutomationSharingForm
+                key={`${organizationId}:${props.automation.id}`}
+                initial={sharingQuery.data}
+                directory={data.directory}
+                canShareOrgWide={data.canShareOrgWide}
+                busy={busy}
+                onCancel={() => setOpen(false)}
+                onSave={async (input) => {
+                  if (!client || !organizationId) return
+                  setBusy(true)
+                  try {
+                    const saved = await client.updateAutomationSharing(organizationId, props.automation.id, input)
+                    await props.refresh()
+                    toast.success(automationSharingSuccess(saved, data.directory))
+                    setOpen(false)
+                  } finally {
+                    setBusy(false)
+                  }
+                }}
+              />
+            ) : null}
+          </PublicPart>
         </DialogContent>
       </Dialog>
     </>

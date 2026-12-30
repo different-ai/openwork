@@ -1,0 +1,15 @@
+#lobby{background:#f6f1e8;color:#17392b;min-height:100svh}
+#lobby main{max-width:920px;padding:6vh max(24px,6vw);margin:auto;display:flex;min-height:100svh;flex-direction:column;justify-content:space-between;gap:24px}
+#brand{display:flex;gap:12px;align-items:center;font-weight:660;font-size:24px;letter-spacing:-.05em}
+#lobby h1{font-family:Georgia,serif;font-size:clamp(44px,8vw,76px);line-height:1.06;letter-spacing:-.055em;font-weight:400;text-wrap:balance}
+#lobby p{font-size:clamp(17px,2.6vw,22px);line-height:1.5;max-width:540px;margin:22px 0}
+#lobby button{font-size:18px;border:0;background:#e2e8de;padding:14px 23px;border-radius:50px}
+#lobby #ask,#lobby #send{background:#17392b;color:white}
+#lobby #ask{display:flex;align-items:center;justify-content:space-between;gap:52px;padding:16px 26px;min-width:220px;margin:36px 0;font-size:25px}
+#lobby footer{padding-top:18px;border-top:1px solid #17392b44;letter-spacing:.06em;text-transform:uppercase;font-size:13px}
+canvas{display:block;width:100%;background:#fff;border-radius:13px;touch-action:none;margin:20px 0;border:1px solid var(--border)}
+#receipt p{margin:16px 0}
+#queue button{width:100%;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:19px 12px;text-align:left;border:0;border-bottom:1px solid var(--border)}
+#queue button[aria-current=true]{background:var(--tint)}
+#queue strong,#queue small{display:block}
+#queue small{margin-top:7px}

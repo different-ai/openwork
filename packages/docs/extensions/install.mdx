@@ -1,0 +1,214 @@
+---
+title: "Install an extension for your organization"
+sidebarTitle: "Install on Desktop and Web"
+description: "Review a versioned React bundle, connect an optional backend and roll it out to signed-in members."
+---
+
+<Warning>
+  **Alpha.** The `openworkModules` feature is off by default on Cloud and self-hosted Den. Native React runs with the privileges of the signed-in page. Approve code you would trust in the application itself. Read [Security](/extensions/security) first.
+</Warning>
+
+A trusted administrator installs one approved release in Den. Assigned members restart Desktop or refresh Web. The host supplies React and the public OpenWork UI SDK. Members need no checkout, local preview server or extension process.
+
+Both clients need a build with the organization loader and the same supported UI ABI. Use a regular host build without a fixed `OPENWORK_UI_RELEASE`. Self-hosted operators also deploy the matching Den API and database migrations. Access requires an active member session and the effective feature grant. Installation and withdrawal require a recent sign-in by an organization owner or administrator with `agent_permissions.manage`.
+
+## Try a UI-only installation
+
+Start with the [checkout prerequisites](/extensions/overview#set-up-the-examples). Create an empty directory named `team-home` with these two files.
+
+<CodeGroup>
+```json openwork.json
+{
+  "id": "team-home",
+  "name": "Team home",
+  "version": "1.0.0",
+  "client": "client.tsx",
+  "permissions": [],
+  "requiredPermissions": []
+}
+```
+
+```tsx client.tsx
+import { useState } from "react"
+import type { ClientExports, PageProps } from "@openwork/ui/modules"
+
+function Home({ Button, close }: PageProps) {
+  const [count, setCount] = useState(0)
+  return <section style={{ padding: 32 }}>
+    <Button label="Count" onClick={() => setCount(n => n + 1)}>Count {count}</Button>
+    <Button label="Back to chat" onClick={close}>Back to chat</Button>
+  </section>
+}
+
+export const sidebar = {
+  top: { label: "Team home", href: "@home", icon: "notebook" }
+} satisfies ClientExports["sidebar"]
+export const content = {
+  "@home": { label: "Team home", render: Home }
+} satisfies ClientExports["content"]
+```
+</CodeGroup>
+
+Keep feature groups in local JS, JSX, TS or TSX files. The compiler allows static imports of those files, React, its JSX runtime, React DOM, `@openwork/ui/modules`, the generated `openwork:backend` client and the [shared workspace hooks](/extensions/workspaces) with `workspace.read`. Typecheck your source separately. ABI 1 uses one self-contained ES module of at most 768 KiB for members. An optional separate [guest entry](/extensions/workspaces#invite-someone-to-one-app) runs in a sandboxed frame. The guest build accepts React, local source and type-only imports. Check the separate guest checksum and both code entries. Each is limited to 768 KiB. The complete JSON release must fit in 1 MiB.
+
+Build in the checkout. Use the following commands from the repository root in one shell.
+
+```sh
+cli=packages/cli/bin/openwork.mjs
+out="$(mktemp -d)"
+node "$cli" extensions build ./team-home --out "$out/release.json"
+node "$cli" extensions review "$out/release.json" --json
+node -p 'require(process.argv[1]).client.code' "$out/release.json"
+```
+
+Read the generated code as well as the source, permissions, ID and version. The **release digest** covers the entire release including the optional backend. The client hash only covers JavaScript. A digest verifies content, so authenticate the publisher separately.
+
+### Start with one tester
+
+Sign in with your [CLI profile](/cloud/cli). Choose a test organization from `org list`. Enter its immutable ID and the release digest you reviewed. Pick a member from the directory. The dry run shows the version, requested permissions and resolved audience. Check the membership ID before installing.
+
+```sh
+node "$cli" auth whoami
+node "$cli" org list
+printf 'Organization ID > '
+read -r org
+printf 'Reviewed release digest > '
+read -r approved
+node "$cli" members list --org "$org"
+printf 'Test membership ID > '
+read -r tester
+node "$cli" extensions install "$out/release.json" --org "$org" --approve "$approved" --members "$tester" --dry-run
+node "$cli" extensions install "$out/release.json" --org "$org" --approve "$approved" --members "$tester"
+node "$cli" extensions audience team-home --org "$org"
+```
+
+As the tester, restart Desktop or refresh Web, open **Team home** and press **Count**. Check that **Back to chat** returns to your conversation. An administrator outside the pilot can manage it. An excluded teammate should see only the usual controls.
+
+### Change who can use it
+
+Use a comma-separated list of membership IDs, exact names or email addresses. A name must identify one active member. Assignment never invites anyone, enables the alpha or grants member permissions.
+
+```sh
+printf 'Another test member > '
+read -r colleague
+node "$cli" extensions audience team-home --org "$org" --add "$colleague" --dry-run
+node "$cli" extensions audience team-home --org "$org" --add "$colleague"
+node "$cli" extensions audience team-home --org "$org" --remove "$colleague"
+```
+
+- Use `--members` to replace a selection. Use `--none` to pause the entire pilot while keeping the release installed.
+- Use `--everyone` only for a deliberate organization-wide assignment. This includes future members. Switch back to `--members` to narrow it again.
+- The same choices apply to the first installation. An empty selection always means nobody. Changing the audience leaves the release revision and other testers' pages intact.
+- Den checks access on each call and before returning the result. An open client removes stale pages on revalidation. Work already performed by a service cannot be undone by withdrawing access.
+
+### Check a missing page
+
+Run `node "$cli" extensions why team-home --org "$org"` in the affected member’s CLI session. This checks that person's access without revealing other assignments.
+
+| What you see | What to check |
+| --- | --- |
+| No assignment | Verify the account, organization and extension ID with an administrator. |
+| Feature unavailable or permission missing | Check the member’s effective alpha grant and required privileges. |
+| Release available but no link | Restart Desktop or refresh Web. Check the client version and any display conditions. A backend-only release has no page. |
+| Release or backend unavailable | Ask the operator to verify the approved bytes, binding and service. Restore them and reload. |
+
+A temporary error during a call leaves an already loaded page open. The host never replays a write. Verify whether the change took effect before starting another request. To recover from faulty native code, add `?openwork-ui=native` to the Web URL or before the Desktop URL hash.
+
+## Install from a customer-controlled location
+
+Store the release file on your own infrastructure. The operator CLI can review a local source directory in a checkout, a local release file or directory containing `release.json`, a public HTTPS file, or a Git file pinned to a 40-character commit. The packaged CLI uses prebuilt releases. For example, replace the placeholders below and choose one source.
+
+```sh
+source_url='https://releases.example.org/team-home/1.0.0/release.json'
+# Or use git+https://github.com/OWNER/REPOSITORY.git#COMMIT:path/to/release.json
+node "$cli" extensions review "$source_url" --out "$out/candidate.json"
+```
+
+Review and install the saved file with its digest. Git resolution uses GitHub raw files or a GitLab-compatible `/-/raw/` endpoint. The CLI checks resolved public addresses, pins the connection, uses HTTPS and sends no OpenWork credentials. It rejects redirects, embedded credentials, query strings and compressed responses. For private hosts, use your usual authenticated checkout or download, then review a local file.
+
+Den stores the approved content in the organization's database. Startup never executes a source URL. A source outage blocks new downloads only. An unavailable bound service prevents a mixed release from activating.
+
+## Connect an independently hosted backend
+
+The [Daily brief example](https://github.com/different-ai/openwork/tree/dev/examples/modules/installed) pairs a React page with a read-only service. Select **Daily brief** to see the signed-in member's example assignments.
+
+![Daily brief in a Web session showing three sample assignments and Back to chat](/images/extensions/daily-brief.png)
+
+The source directory contains the following files.
+
+| File | Purpose |
+| --- | --- |
+| `openwork.json` | Version, optional client entry, requested resource permissions and required Den permissions. |
+| `backend.json` | Operator binding name and a public [portable descriptor](https://github.com/different-ai/openwork/blob/dev/packages/module-host/backend/CONTRACT.md). |
+| `client.tsx` | An ordinary React page and sidebar link. |
+| `service.mjs` | An example HTTP service deployed separately by the operator. |
+
+Generate editor types into a new file when you change the descriptor. The example already includes these declarations.
+
+```sh
+node "$cli" extensions client ./examples/modules/installed --out "$out/backend.d.ts"
+node "$cli" extensions build ./examples/modules/installed --out "$out/brief.json" --json
+```
+
+In a client, call an approved function by name. React components can use `user.can(readBrief)` in a conditional sidebar contribution. The broker independently checks permission on every call.
+
+```tsx
+import { readBrief } from "openwork:backend"
+
+export async function assignments(signal: AbortSignal) {
+  const brief = await readBrief({}, { signal })
+  return brief.assignments
+}
+```
+
+### Configure Den
+
+On each API replica, set `DEN_EXTENSION_BINDINGS_FILE` to an absolute path to an operator-only JSON file. Mount it read-only and keep it out of the extension project. Ask the operator to configure this binding on a managed installation. Use the **backend descriptor digest** from the build output in the file.
+
+```json
+[
+  {
+    "organizationId": "REPLACE_WITH_ORGANIZATION_ID",
+    "extensionId": "daily-brief",
+    "binding": "briefs",
+    "origin": "https://briefs.example.org",
+    "token": "REPLACE_WITH_SERVICE_CREDENTIAL",
+    "descriptorDigest": "REPLACE_WITH_BACKEND_DESCRIPTOR_DIGEST",
+    "functions": ["readBrief"],
+    "reads": ["readBrief"],
+    "permissions": ["storage.read"],
+    "requiredPermissions": []
+  }
+]
+```
+
+The operator selects an exact HTTPS origin, with no path or redirects. For development on the same host, literal loopback HTTP is supported. The browser receives the public descriptor. Only Den uses the credential. Keep a separate credential per trust boundary.
+
+- `functions` selects the exports members can call. An empty `requiredPermissions` list allows every enabled member. Any Den permission the operator requires must also appear in the release.
+- `permissions` must match the union of the descriptor's resource permissions. The remote service implements those resources and must enforce the verified organization, member, installation and record scope. The descriptor alone cannot provide storage, inference, limits or isolation.
+- Certify only side-effect-free operations as `reads`. Other calls reserve a request ID before dispatch. If a call times out after dispatch, reconcile its outcome at the service before deciding whether to start another request. Retrying the same ID cannot repeat an uncertain change. Withdrawal and reinstallation preserve reservations.
+
+Den checks `GET /v1/describe` at installation, when it serves a mixed release and before dispatch. On `POST /v1/invoke`, the service must verify its bearer credential, request and actor. Den correlates the request ID, validates the input and output and rechecks access before returning data. See the [local service walkthrough](https://github.com/different-ai/openwork/blob/dev/examples/modules/installed/README.md).
+
+For a backend-only installation, omit `client`. Authorized members can discover actions at `GET /v1/org/extensions` and call `POST /v1/org/extensions/{id}/{revision}/{digest}/call` with `action`, `input` and `request`. Use the signed-in member session and the `x-openwork-org-id` header. Installation never grants chat access automatically. The connected preview's tool grants are separate.
+
+## Upgrade or withdraw
+
+Change the version, build a new release, inspect it and approve its new release digest. Repeat `extensions install` without audience flags to retain the existing assignments. Reinstalling the identical digest leaves the revision unchanged. Clients pin the initial versions for that session. They periodically check their grants and withdraw stale contributions. A new version loads after refresh or restart. A disabled flag, missing permissions, an invalid digest or a failed service check leaves the native UI available.
+
+The CLI reads the release and audience revisions together before each upgrade or rollback. If another administrator changes either one before the update is saved, Den rejects the update. Run `extensions install` again with `--dry-run` and review the latest audience before retrying. For a direct API update, pass the installation’s `revision` and `audienceRevision` from `GET /v1/org/extensions/source` as `expectedRevision` and `expectedAudienceRevision`. Omit `expectedAudienceRevision` on first install and removal.
+
+<Accordion title="What should a member see after access is withdrawn?">
+  The extension link disappears from the sidebar. Members can still start a chat and use native controls.
+
+  ![The native Web session without the Daily brief link after the feature is disabled](/images/extensions/native-session.png)
+</Accordion>
+
+To roll back, reinstall a previously reviewed file with its digest and matching operator configuration. This keeps the current audience and issues a fresh revision when the digest changes. To withdraw, check the current installation first.
+
+```sh
+node "$cli" extensions list --org "$org"
+node "$cli" extensions remove team-home --org "$org" --approve "$approved"
+```
+
+Removal requires the currently installed digest. If the installation changed, review the current release again. Den stores up to 32 active installations per organization. This alpha excludes hot swapping, marketplace distribution and managed provisioning of extension workers.

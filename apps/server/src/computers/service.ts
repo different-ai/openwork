@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { computerActionForToolCall, formatLastSeen, matchComputers, offlineMessage } from "@openwork/computers";
 import { LOCAL_SANDBOX_ID, LOCAL_SANDBOX_PROVIDER, THIS_COMPUTER_ID, type PickerUnavailableCode } from "@openwork/types/computer-picker";
 import { COMPUTER_STATE_LABELS, computerSandboxScopeSchema, computerToolCallSchema, isExecutableVmProvider, type Computer, type ComputerToolCall, type ListedComputer } from "@openwork/types/den/computers";
@@ -21,6 +21,7 @@ import {
 } from "./native-chat.js";
 import { computerPermissionRequests, nativeChatSandboxConflict, nativeShellPermissionRequest, type ComputerPermissions } from "./permissions.js";
 import { routedComputerTool } from "./tool-names.js";
+import { nativeDecision } from "./native-policy.js";
 import { nativeAccess } from "./native-access.js";
 import { nativeJobs } from "./native-jobs.js";
 
@@ -96,8 +97,10 @@ export function createComputerService(config: ServerConfig, den: ComputerDen, ex
     }
     return { deviceId, nativeGrantId, revision };
   }
-  type Ticket = Pick<ComputerPermissions, "autoRevision" | "accessVersion">;
-  async function executeNative(directory: string, rootId: string, binding: ComputerBinding, approvalId: string, name: string, input: unknown, signal: AbortSignal, ticket?: Ticket, job?: Awaited<ReturnType<typeof jobTarget>>) {
+  type Ticket = Pick<ComputerPermissions, "autoRevision" | "accessVersion" | "approvalNonce">;
+  type NativeJob = Awaited<ReturnType<typeof jobTarget>>;
+  const requiresFullAccessForAuto = (job?: NativeJob | null) => !!(job?.background || job?.file || job?.session);
+  async function executeNative(directory: string, rootId: string, binding: ComputerBinding, approvalId: string, name: string, input: unknown, signal: AbortSignal, ticket?: Ticket, job?: NativeJob) {
     const { deviceId, nativeGrantId, revision } = nativeScope(binding);
     const call = prepareNativeShell(config.readOnly, name, input);
     if (nativeChatApprovalId(revision, call) !== approvalId) throw new Error(computerBindingChanged);
@@ -106,6 +109,7 @@ export function createComputerService(config: ServerConfig, den: ComputerDen, ex
     signal.throwIfAborted();
     const currentTarget = targets.find(target => target.id === deviceId && target.grantId === nativeGrantId && nativeShellLabel(target.label) === binding.label);
     if (!currentTarget || ((job?.extended || call.timeoutMs > 120_000) && !currentTarget.extended)) throw new Error(nativeShellUnavailable);
+    if (binding.platform && currentTarget.platform !== binding.platform) throw new Error(computerBindingChanged);
     if (!await allowNativeShell(directory)) throw new Error(nativeChatSandboxConflict);
     if (!job) {
       const current = await bindings.get(directory, rootId);
@@ -116,7 +120,7 @@ export function createComputerService(config: ServerConfig, den: ComputerDen, ex
     if (!den.runNative) throw new Error(nativeShellUnavailable);
     const access = nativeAccess(directory, rootId, binding.id, nativeGrantId);
     if (ticket?.accessVersion && ticket.accessVersion !== access.describe().accessVersion) throw new Error(computerBindingChanged);
-    if (ticket?.autoRevision && ticket.autoRevision !== access.auto(binding.platform, call)) throw new Error(computerBindingChanged);
+    if (ticket?.autoRevision && ticket.autoRevision !== access.auto(binding.platform, call, requiresFullAccessForAuto(job))) throw new Error(computerBindingChanged);
     if (job?.session) {
       const state = access.describe();
       if (state.accessVersion !== ticket?.accessVersion || (ticket.autoRevision && state.accessMode !== "full")) throw new Error(computerBindingChanged);
@@ -124,10 +128,12 @@ export function createComputerService(config: ServerConfig, den: ComputerDen, ex
     }
     if (job?.fileTask) call.fileTask = job.fileTask;
     if (job?.background && job.unlimited && currentTarget.extended) call.timeoutMs = 2_147_483_647;
+    if (ticket?.approvalNonce && !ticket.autoRevision && !requiresFullAccessForAuto(job)) {
+      access.activate(ticket.approvalNonce, ticket.accessVersion);
+    }
     const runNative = den.runNative;
     const run = async (runSignal: AbortSignal) => {
       const result = await runNative(deviceId, nativeGrantId, call, runSignal);
-      if (!job?.background && !job?.file && !job?.session && !ticket?.autoRevision && ticket?.accessVersion && result.exitCode === 0) access.remember(call, ticket.accessVersion);
       await touch(binding.id);
       return result;
     };
@@ -271,7 +277,7 @@ export function createComputerService(config: ServerConfig, den: ComputerDen, ex
     if (!await allowNativeShell(directory)) throw new Error(nativeChatSandboxConflict);
     const label = nativeShellLabel(target.label);
     const mode = nativeAccess(directory, rootId, computer, target.grantId).describe();
-    const description = { ask: "Ask every time", reads: "Allow basic checks", auto: "Auto", full: "Full access" }[mode.accessMode];
+    const description = { ask: "Ask", auto: "Auto", full: "Full access" }[mode.accessMode];
     return change("switch_computer", label, `${JSON.stringify(label)} (…${target.id.slice(-6)}) · ${description}`, mode.accessVersion, async signal => {
       signal.throwIfAborted();
       return (await bind(directory, rootId, {
@@ -375,7 +381,7 @@ export function createComputerService(config: ServerConfig, den: ComputerDen, ex
         const call = prepareNativeShell(config.readOnly, name, input);
         return {
           bindingId: nativeChatApprovalId(revision, call), label: binding.label, native: true,
-          requests: [nativeShellPermissionRequest(call)],
+          requests: [nativeShellPermissionRequest(call, binding.platform)],
         };
       }
       const tool = routedComputerTool(name);
@@ -396,7 +402,12 @@ export function createComputerService(config: ServerConfig, den: ComputerDen, ex
         approval.accessVersion = access.describe().accessVersion;
         const call = prepareNativeShell(config.readOnly, "shell", job?.args ?? input);
         if (job?.file) approval.fileCommand = call.command;
-        if ((!job?.background && !job?.fileTask && !job?.session) || access.describe().accessMode === "full") approval.autoRevision = access.auto(binding.platform, call);
+        const extended = requiresFullAccessForAuto(job);
+        approval.autoRevision = access.auto(binding.platform, call, extended);
+        if (!extended && !approval.autoRevision && access.describe().accessMode === "ask") {
+          approval.approvalNonce = randomUUID();
+          if (nativeDecision("auto", binding.platform, call) === "allow") approval.nativeInspection = true;
+        }
       }
       return approval;
     },

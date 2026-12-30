@@ -58,5 +58,6 @@ export const openworkMcpResultsV2PluginPath = () => openworkPluginPath("openwork
 export const openworkMcpReadinessV2PluginPath = () => openworkPluginPath("openwork-mcp-readiness-v2");
 export const openworkVisibleReasoningV2PluginPath = () => openworkPluginPath("openwork-visible-reasoning-v2");
 export const openworkAutoRouteV2PluginPath = () => openworkPluginPath("openwork-auto-route-v2");
+export const openworkPersistentV2PluginPath = () => openworkPluginPath("openwork-persistent-v2");
 export const openworkAgentPermissionsV2PluginPath = () => openworkPluginPath("openwork-agent-permissions-v2");
 export const openworkSandboxV2PluginPath = () => openworkPluginPath("openwork-sandbox-v2");

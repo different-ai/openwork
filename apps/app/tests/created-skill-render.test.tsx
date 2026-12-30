@@ -268,22 +268,20 @@ test("an inactive sharing provider does not mount organization-role queries", as
   expect(queryClient.getQueryCache().findAll({ queryKey: ["apps-organization-role"] })).toHaveLength(0)
 })
 
-test("flag resolution, kill and active changes preserve the mounted chat and its local state", async () => {
+test("identity verification, revocation and active changes preserve the mounted chat and its local state", async () => {
   queryClient.clear()
-  const orgFeatures = await import("../src/react-app/domains/cloud/use-org-feature")
   const apps = await import("../src/react-app/domains/apps/use-apps")
-  let featureEnabled = false
+  let verified = false
   let mounts = 0
   let permissionReads = 0
   const client = Object.assign(createDenClient({ baseUrl: "https://den.example", token: "fixture-token" }), {
     listMeLibraryItems: async (): Promise<DenLibraryItem[]> => { permissionReads++; return [] },
   })
-  const feature = spyOn(orgFeatures, "useOrgFeature").mockImplementation(() => featureEnabled)
-  const identity = spyOn(apps, "useAppsIdentity").mockReturnValue({
-    identityVerified: true, principalId: "fixture-user", client,
+  const identity = spyOn(apps, "useAppsIdentity").mockImplementation(() => ({
+    identityVerified: verified, principalId: "fixture-user", client,
     orgId: "org_fixture", orgName: "Fixture",
     scope: ["https://den.example", "fixture-user", "org_fixture", "https://den.example"],
-  })
+  }))
   function ChatFixture() {
     const [expanded, setExpanded] = useState(() => { mounts++; return false })
     return createElement("button", { onClick: () => setExpanded(!expanded) }, expanded ? "Expanded" : "Collapsed")
@@ -308,14 +306,17 @@ test("flag resolution, kill and active changes preserve the mounted chat and its
     await act(async () => button?.click())
     expect(button?.textContent).toBe("Expanded")
     for (const state of [
-      { feature: true, active: true },
-      { feature: false, active: true },
-      { feature: true, active: true },
-      { feature: true, active: false },
-      { feature: true, active: true },
+      { verified: true, active: false },
+      { verified: true, active: true },
+      { verified: false, active: true },
+      { verified: true, active: true },
+      { verified: true, active: false },
+      { verified: true, active: true },
     ]) {
-      featureEnabled = state.feature
+      verified = state.verified
+      const before = permissionReads
       await rerender(state.active)
+      if (!verified || !state.active) expect(permissionReads).toBe(before)
       expect(container.querySelector("button")).toBe(button)
       expect(button?.textContent).toBe("Expanded")
       expect(mounts).toBe(1)
@@ -325,7 +326,6 @@ test("flag resolution, kill and active changes preserve the mounted chat and its
     await act(async () => root.unmount())
     container.remove()
     mounted = null
-    feature.mockRestore()
     identity.mockRestore()
   }
 })

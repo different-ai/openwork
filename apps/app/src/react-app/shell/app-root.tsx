@@ -40,6 +40,7 @@ import { AutomationFailureNotifier } from "@/react-app/domains/automations/autom
 import { NotifyDesktopWatcher } from "./notify-desktop-watcher";
 import { useDesktopFontZoomBehavior } from "./font-zoom";
 import { LoadingOverlay } from "./loading-overlay";
+import { FirstLaunchIntro } from "./first-launch-intro";
 import { useVisualViewportInset } from "../../hooks/use-visual-viewport-inset";
 import { DevProfiler, DevProfilerOverlay } from "./dev-profiler";
 import { ReactRenderWatchdogOverlay } from "./react-render-watchdog-overlay";
@@ -60,6 +61,11 @@ import { DesktopUpdaterProvider, useDesktopUpdater } from "../domains/settings/s
 import { OrganizationSurface, organizationRuntime } from "./organization-settings-route";
 import { organizationPath } from "../infra/organization-navigation";
 import { SettingsRoute } from "./settings-route";
+import { ModuleProvider } from "@/react-app/kernel/modules/runtime";
+import { TextComposerSlot } from "@/react-app/kernel/text-composer-slot";
+import { TextComposer } from "@/react-app/domains/session/surface/composer/text-composer";
+import { useOrgFeatureState } from "@/react-app/domains/cloud/use-org-feature";
+import { modulePreview } from "./control/module-commands";
 import { ViewHistoryProvider } from "./view-history";
 import { AppProviders, type AppRuntime } from "./providers";
 import { WelcomeRoute } from "./welcome-route";
@@ -503,6 +509,13 @@ function DesktopStartRoute() {
   return <Navigate to="/session" replace state={startup ? { desktopStartup: true } : undefined} />;
 }
 
+function WorkspaceModules({ children }: { children: ReactNode }) {
+  const { enabled, resolved } = useOrgFeatureState("openworkModules");
+  return <ModuleProvider enabled={resolved && enabled} preview={modulePreview}>
+    <TextComposerSlot.Provider value={TextComposer}>{children}</TextComposerSlot.Provider>
+  </ModuleProvider>;
+}
+
 function WorkspaceAppRoot() {
   const egressAllowed = useOutboundEgressAllowed();
   useMemberActivitySync(egressAllowed);
@@ -536,6 +549,7 @@ function WorkspaceAppRoot() {
               <OpenWorkWebAccessGate>
                 <OrganizationSurface>
                 <CloudWorkspaceStatusProvider>
+                  <WorkspaceModules>
                   <Routes>
               <Route
                 path="/signin"
@@ -614,6 +628,7 @@ function WorkspaceAppRoot() {
                   </DevProfiler>
                 }
               />
+              <Route path="/workspace/:workspaceId/modules/*" element={<DevProfiler id="SessionRoute"><SessionRoute /></DevProfiler>} />
               <Route
                 path="/workspace/:workspaceId/extensions/*"
                 element={
@@ -649,7 +664,9 @@ function WorkspaceAppRoot() {
               <Route path="/" element={<DesktopStartRoute />} />
               <Route path="*" element={<Navigate to="/session" replace />} />
                   </Routes>
+                  </WorkspaceModules>
                   <LoadingOverlay />
+                  <FirstLaunchIntro />
                   <CloudWorkspaceOverlay />
                   <EngineSwitchOverlay />
                   <MemberApiKeyDialog />

@@ -1,6 +1,7 @@
 /** @jsxImportSource react */
 import { useState, type ReactNode } from "react";
 import { ArrowRight, Loader2 } from "lucide-react";
+import { libraryEntry, PublicPart, type PartProps } from "@openwork/ui/modules";
 import { Button } from "@/components/ui/button";
 
 import type { EnablementResult } from "../../app/extensions";
@@ -79,21 +80,39 @@ export function ExtensionCard(props: ExtensionCardProps) {
   const readiness: ReadinessState = allMet ? "ready" : someMet ? "partial" : "none";
   const resolvedIconSrc = resolveExtensionIconUrl({ iconSrc, iconSlug, serviceUrl: url }) ?? null;
   const summary = disabledReason ?? description;
+  const status: PartProps<"library.inventory.entry">["status"] = hidden ? "hidden" : disabledReason ? "blocked"
+    : props.statusChip?.tone ?? (readiness === "ready" ? "ready" : "setup");
+  const details = { kind: taxonomy, disabled: disabled || connecting, connecting };
+  const slots = {
+    details: (
+      <PublicPart path="library.inventory.entry.details" value={details}>
+        <button type="button" disabled={details.disabled} onClick={onClick} data-library-row={name} title={summary || undefined} className="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <ExtensionIcon name={name} iconSrc={resolvedIconSrc} icon={props.icon} connecting={connecting} />
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="truncate text-[13px] font-medium text-foreground">{name}</span>
+            <span data-library-description className="truncate text-xs text-muted-foreground">{summary || extensionTaxonomyLabel(taxonomy)}</span>
+          </span>
+        </button>
+      </PublicPart>
+    ),
+    badge: (
+      <PublicPart path="library.inventory.entry.badge" value={{ kind: taxonomy, status }}>
+        <span data-library-status className="w-14 shrink-0 whitespace-nowrap text-right text-xs text-muted-foreground">{hidden ? "Hidden" : disabledReason ? "Blocked" : props.statusChip?.label ?? (readiness === "ready" ? "Ready" : "Set up")}</span>
+      </PublicPart>
+    ),
+    actions: (
+      <PublicPart path="library.inventory.entry.actions" value={{ kind: taxonomy, status, connecting }}>
+        <span data-library-action className="flex min-w-[72px] shrink-0 items-center justify-end gap-1">
+          {!disabledReason && !connecting && nextActionLabel ? <Button variant="outline" size="icon-sm" aria-label={nextActionLabel} onClick={() => (onNextAction ? onNextAction() : onClick?.())}><ArrowRight data-icon="inline-start" /></Button> : null}
+          {props.trailing}
+        </span>
+      </PublicPart>
+    ),
+  };
 
   return (
-    <div className="group flex h-[52px] w-full items-center gap-3" data-library-integrated-row>
-      <button type="button" disabled={disabled || connecting} onClick={onClick} data-library-row={name} title={summary || undefined} className="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
-        <ExtensionIcon name={name} iconSrc={resolvedIconSrc} icon={props.icon} connecting={connecting} />
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="truncate text-[13px] font-medium text-foreground">{name}</span>
-          <span data-library-description className="truncate text-xs text-muted-foreground">{summary || extensionTaxonomyLabel(taxonomy)}</span>
-        </span>
-      </button>
-      <span data-library-status className="w-14 shrink-0 whitespace-nowrap text-right text-xs text-muted-foreground">{hidden ? "Hidden" : disabledReason ? "Blocked" : props.statusChip?.label ?? (readiness === "ready" ? "Ready" : "Set up")}</span>
-      <span data-library-action className="flex min-w-[72px] shrink-0 items-center justify-end gap-1">
-        {!disabledReason && !connecting && nextActionLabel ? <Button variant="outline" size="icon-sm" aria-label={nextActionLabel} onClick={() => (onNextAction ? onNextAction() : onClick?.())}><ArrowRight data-icon="inline-start" /></Button> : null}
-        {props.trailing}
-      </span>
-    </div>
+    <PublicPart path="library.inventory.entry" required={["badge", "actions"]} value={{ ...details, status, slots }}>
+      {libraryEntry}
+    </PublicPart>
   );
 }

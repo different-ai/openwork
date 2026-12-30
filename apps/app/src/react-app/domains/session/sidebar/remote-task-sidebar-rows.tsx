@@ -2,6 +2,7 @@ import { useParams } from "react-router";
 
 import { SidebarMenuSubButton, SidebarMenuSubItem } from "@/components/ui/sidebar";
 import { remoteSessionRouteId } from "@/lib/remote-session-route";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { cn } from "@/lib/utils";
 import { rememberRemoteHelperOrigin } from "../remote-threads/remote-helper-navigation";
 import { useRemoteHelperScope } from "../remote-threads/use-remote-helper-scope";
@@ -52,26 +53,35 @@ export function RemoteTaskSidebarRows({ sessionId, sessionTitle, depth = 0, onOp
   return parseRemoteTaskRows(key).map((row) => {
     const routeId = remoteSessionRouteId(row.threadKey);
     const selected = routeSessionId === routeId;
+    const open = () => {
+      const entry = useRemoteThreadStore.getState().threads[row.threadKey];
+      const owner = entry ? Object.values(entry.owners).find((candidate) => candidate.sessionId === sessionId) : undefined;
+      if (entry && owner) rememberRemoteHelperOrigin({ start: entry.start, owner, parentTitle: sessionTitle }, scope);
+      onOpen(routeId);
+    };
     return (
       <SidebarMenuSubItem key={row.threadKey} className="relative flex items-center" data-sidebar-remote-task={row.threadKey}>
-        <SidebarMenuSubButton
-          render={<button type="button" />}
-          isActive={selected}
-          aria-label={`${row.title}, ${row.word}`}
-          className="relative h-8 w-full gap-2 rounded-md pe-2.5 text-start text-[13px] text-sidebar-foreground/70 group-hover/menu-sub-item:bg-black/[0.05] data-active:bg-black/[0.07] data-active:text-sidebar-foreground dark:group-hover/menu-sub-item:bg-white/[0.09] dark:data-active:bg-white/[0.12]"
-          style={{ paddingInlineStart: sidebarRowPaddingInlineStart(depth) + LABEL_LANE_OFFSET_PX }}
-          onClick={() => {
-            const entry = useRemoteThreadStore.getState().threads[row.threadKey];
-            const owner = entry ? Object.values(entry.owners).find((candidate) => candidate.sessionId === sessionId) : undefined;
-            if (entry && owner) rememberRemoteHelperOrigin({ start: entry.start, owner, parentTitle: sessionTitle }, scope);
-            onOpen(routeId);
-          }}
-        >
-          <span className="min-w-0 flex-1 truncate" data-sidebar-remote-task-title="">{row.title}</span>
-          <span className={cn("shrink-0 text-[11px]", row.waiting ? "font-medium text-amber-11" : "text-muted-foreground")} data-sidebar-remote-task-word="">
-            {row.word}
-          </span>
-        </SidebarMenuSubButton>
+        <PublicPart path="sidebar.chats.remote" value={{ selected, waiting: row.waiting, invoke: open }}>
+          {({ invoke }) => (
+            <SidebarMenuSubButton
+              render={<button type="button" />}
+              isActive={selected}
+              aria-label={`${row.title}, ${row.word}`}
+              className="relative h-8 w-full gap-2 rounded-md pe-2.5 text-start text-[13px] text-sidebar-foreground/70 group-hover/menu-sub-item:bg-black/[0.05] data-active:bg-black/[0.07] data-active:text-sidebar-foreground dark:group-hover/menu-sub-item:bg-white/[0.09] dark:data-active:bg-white/[0.12]"
+              style={{ paddingInlineStart: sidebarRowPaddingInlineStart(depth) + LABEL_LANE_OFFSET_PX }}
+              onClick={invoke}
+            >
+              <PublicPart path="sidebar.chats.remote.name" value={{ selected, waiting: row.waiting }}>
+                <span className="min-w-0 flex-1 truncate" data-sidebar-remote-task-title="">{row.title}</span>
+              </PublicPart>
+              <span className={cn("shrink-0 text-[11px]", row.waiting ? "font-medium text-amber-11" : "text-muted-foreground")} data-sidebar-remote-task-word="">
+                <PublicPart path="sidebar.chats.remote.status" value={{ waiting: row.waiting }}>
+                  {row.word}
+                </PublicPart>
+              </span>
+            </SidebarMenuSubButton>
+          )}
+        </PublicPart>
       </SidebarMenuSubItem>
     );
   });

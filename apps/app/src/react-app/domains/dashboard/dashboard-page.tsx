@@ -6,6 +6,7 @@ import { readDenSettings } from "@/app/lib/den";
 import { denSettingsChangedEvent } from "@/app/lib/den-session-events";
 import { McpAppWarmSandbox } from "@/components/chat/mcp-app-warm-sandbox";
 import { Skeleton } from "@/components/ui/skeleton";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { CloudSignInEmptyState } from "@/react-app/domains/cloud/cloud-sign-in-banner";
 import { t } from "../../../i18n";
 import { useDenAuth } from "@/react-app/domains/cloud/den-auth-provider";
@@ -45,10 +46,12 @@ export function DashboardPage({ fallbackEndpoints, onCreateApp, headerActionsTar
     || (Boolean(personal.client && personal.orgId) && personal.query.isPending && !personal.query.isFetched)) {
     return (
       <div className="mx-auto w-full max-w-5xl px-6 py-8 sm:px-8" data-dashboard-page>
-        <div className="space-y-2 pt-3" role="status" aria-label="Loading artifacts">
-          <Skeleton className="h-8 w-1/3" />
-          <Skeleton className="h-40 w-full" />
-        </div>
+        <PublicPart path="catalog.loading" value={{}} active={active}>
+          <div className="space-y-2 pt-3" role="status" aria-label="Loading artifacts">
+            <Skeleton className="h-8 w-1/3" />
+            <Skeleton className="h-40 w-full" />
+          </div>
+        </PublicPart>
       </div>
     );
   }
@@ -67,12 +70,14 @@ export function DashboardPage({ fallbackEndpoints, onCreateApp, headerActionsTar
 function DashboardSignedOut({ onSignIn }: { onSignIn?: () => void }) {
   return (
     <div className="h-full w-full" data-dashboard-page data-dashboard-signed-out>
-      <CloudSignInEmptyState
-        testId="dashboard-sign-in"
-        icon={<Blocks />}
-        title={t("dashboard.signed_out_title")}
-        onSignIn={onSignIn}
-      />
+      <PublicPart path="catalog.signedOut" value={{ Icon: Blocks, title: t("dashboard.signed_out_title") }}>
+        {({ Icon, title }) => <CloudSignInEmptyState
+          testId="dashboard-sign-in"
+          icon={<Icon />}
+          title={title}
+          onSignIn={onSignIn}
+        />}
+      </PublicPart>
     </div>
   );
 }

@@ -339,9 +339,9 @@ export default {
         async permissions(location, name, input, signal) {
           return z.object({ approval: computerPermissionsSchema.nullable() }).parse(await request({ operation: "computer-permissions", ...location, directory: location.directory ?? directory, name, input }, signal)).approval;
         },
-        async execute(location, { bindingId, label, autoRevision, accessVersion }, name, input, signal) {
+        async execute(location, { bindingId, label, autoRevision, accessVersion, approvalNonce }, name, input, signal) {
           const lostReply = () => computerOutcomeUnknown(label, signal.aborted);
-          const response = await request({ operation: "computer-execute", ...location, directory: location.directory ?? directory, bindingId, autoRevision, accessVersion, name, input }, signal, lostReply);
+          const response = await request({ operation: "computer-execute", ...location, directory: location.directory ?? directory, bindingId, autoRevision, accessVersion, approvalNonce, name, input }, signal, lostReply);
           const parsed = z.object({ result: resultSchema }).safeParse(response);
           if (!parsed.success) throw new Error(lostReply());
           return parsed.data.result;

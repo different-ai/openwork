@@ -1,0 +1,7 @@
+{
+  "id": "dictation",
+  "name": "Team dictation",
+  "version": "1.0.0",
+  "server": "transcription.ts",
+  "permissions": ["gateway.voice@1"]
+}

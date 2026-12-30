@@ -1,0 +1,16 @@
+{
+  "organizationId": "local",
+  "apps": [
+    {
+      "id": "office", "name": "Office", "version": "1.4.0",
+      "modules": ["office", "daybook", "controls", "owned"],
+      "defaults": { "disabled": ["controls/brief", "controls/waveform", "controls/notebook", "owned/voice"] }
+    },
+    {
+      "id": "field", "name": "Field Sales", "version": "2.1.0",
+      "modules": ["field", "daybook", "controls"],
+      "defaults": { "disabled": ["controls/notebook", "controls/brief"] }
+    }
+  ],
+  "services": ["provider"]
+}

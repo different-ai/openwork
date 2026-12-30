@@ -70,6 +70,29 @@ test("only one concurrent admission wins; persisted receipt preserves the origin
   assert.ok(!Object.hasOwn(run, "hash"))
 })
 
+test("Persistent receipts pin the variant across replay and distinguish accepted work from unclaimed queue items", async () => {
+  const { store, open } = fixture()
+  const variant = "ow_persist_" + "1".repeat(24)
+  const turn = { ...input, modelId: "gwm_fixture", modelVariant: variant, delivery: "steer" }
+  assert.equal(await store.activePersistent(sessionId), false)
+  await assert.rejects(store.admit({ ...turn, modelId: undefined }), { status: 400 })
+  await assert.rejects(store.admit({ ...turn, modelVariant: "persistent" }), { status: 400 })
+  const payload = { text: prompt, model: { id: turn.modelId, variant } }
+  const admitted = await store.admit({ ...turn, pendingPayload: payload, queueOnly: true })
+  assert.deepEqual(admitted.receipt, { messageId, queued: true, position: 1 })
+  assert.deepEqual((await open().admit(turn)).receipt, admitted.receipt)
+  assert.equal((await open().queue(sessionId))[0].pending.delivery, "queue")
+  for (const modelVariant of [undefined, "ow_persist_" + "2".repeat(24)]) {
+    await assert.rejects(open().admit({ ...turn, modelVariant }), { code: "cloud_run_message_conflict" })
+  }
+  assert.equal(await open().activePersistent(sessionId), false)
+  assert.ok(await open().beginDispatch(sessionId, messageId))
+  assert.equal(await open().activePersistent(sessionId), true)
+  assert.equal(await open().beginDispatch(sessionId, messageId), false)
+  await open().transition(sessionId, messageId, "cancelled")
+  assert.equal(await open().activePersistent(sessionId), false)
+})
+
 test("text-only receipts keep their legacy digest", async () => {
   const { store, open, records } = fixture()
   const { run } = await store.admit(input)

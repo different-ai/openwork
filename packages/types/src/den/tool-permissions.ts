@@ -90,7 +90,7 @@ export const toolApprovalSchema = z.object({
   id: idSchema,
   context: z.object({
     kind: toolApprovalContextKindSchema,
-    id: idSchema.nullable().describe("The agent or Automation; null for a chat."),
+    id: idSchema.nullable().describe("The agent, Automation or scoped module request; null for an ordinary chat."),
     label: z.string().max(160).nullable().describe("The agent's or Automation's name when the call was refused."),
   }),
   runId: idSchema.nullable(),

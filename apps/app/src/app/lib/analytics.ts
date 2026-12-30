@@ -30,6 +30,7 @@ type QueuedEvent = {
 
 const legacyQueue: QueuedEvent[] = [];
 let consentEpoch = 0;
+let failedTurns = new WeakMap<object, string>();
 let initialized = false;
 let launch: ReturnType<typeof recordAnalyticsLaunch> | undefined;
 let sessionId: string | undefined;
@@ -77,6 +78,7 @@ export function syncAnalyticsPreference(enabled = isAnalyticsEnabled()) {
   const send = enabled && Boolean(POSTHOG_KEY) && telemetryAllowedForInstall();
   if (!send) {
     consentEpoch += 1;
+    failedTurns = new WeakMap();
     legacyQueue.length = 0;
     if (!enabled || !telemetryAllowedForInstall()) clearFirstTaskFunnel();
   }
@@ -365,6 +367,16 @@ export function captureOnboardingOutput(turnId: string, firstOutput: boolean, fi
     captureAnalyticsEvent("onboarding_first_text_received", properties);
     if (attempt?.blocked && attempt.acceptedTurn === turnId) captureAnalyticsEvent("first_submit_reply_recovered", properties);
   }
+}
+
+export function rememberFailedTurn(source: object, turnId: string) {
+  if (isAnalyticsEnabled()) failedTurns.set(source, turnId);
+}
+
+export function captureTaskRetry(source: object, turnId: string, kind: "draft" | "resume") {
+  const previous = failedTurns.get(source);
+  if (!previous || previous === turnId || !isAnalyticsEnabled()) return;
+  captureTaskTurnEvent("task_turn_retry", { turn_id: turnId, previous_turn_id: previous, retry_kind: kind });
 }
 
 export function captureTaskTurnEvent(event: string, properties: AnalyticsProperties) {

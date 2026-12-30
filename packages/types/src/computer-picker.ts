@@ -22,12 +22,13 @@ export const PICKER_SANDBOX_MODES = ["tools", "only"] as const
 export type PickerSandboxMode = (typeof PICKER_SANDBOX_MODES)[number]
 
 const timestampSchema = z.iso.datetime({ offset: true })
-export const nativeApprovalSchema = z.enum(["ask", "reads", "auto", "full"])
+export const nativeApprovalSchema = z.enum(["ask", "auto", "full"])
 export type NativeApproval = z.infer<typeof nativeApprovalSchema>
 export const nativeAccessSchema = z.strictObject({
   mode: nativeApprovalSchema,
   duration: z.enum(["15m", "hour", "chat", "persistent"]),
   version: z.string().min(1).max(128),
+  afterApproval: z.uuid().optional(),
 })
 export type NativeAccess = z.infer<typeof nativeAccessSchema>
 
@@ -37,7 +38,7 @@ export const pickerComputerSchema = z.object({
   name: z.string(),
   kind: z.enum(PICKER_COMPUTER_KINDS),
   native: z.literal(true).optional(),
-  accessMode: nativeApprovalSchema.optional(),
+  accessMode: z.preprocess(mode => mode === "reads" ? "ask" : mode, nativeApprovalSchema.optional()),
   accessVersion: z.string().optional(),
   accessPersistent: z.boolean().optional(),
   accessExpires: z.number().optional(),

@@ -31,6 +31,7 @@ COPY packages/connect-link/package.json /app/packages/connect-link/package.json
 COPY packages/headless-threads/package.json /app/packages/headless-threads/package.json
 COPY packages/remote-sessions/package.json /app/packages/remote-sessions/package.json
 COPY packages/mcp-apps/package.json /app/packages/mcp-apps/package.json
+COPY packages/module-host/package.json /app/packages/module-host/package.json
 # apps/desktop/package.json is copied below for version metadata, and it depends
 # on @openwork/paths and @openwork/browser-tabs, so those packages must exist
 # for workspace resolution.
@@ -77,6 +78,7 @@ COPY packages/connect-link /app/packages/connect-link
 COPY packages/headless-threads /app/packages/headless-threads
 COPY packages/remote-sessions /app/packages/remote-sessions
 COPY packages/mcp-apps /app/packages/mcp-apps
+COPY packages/module-host /app/packages/module-host
 COPY packages/paths /app/packages/paths
 COPY packages/browser-tabs /app/packages/browser-tabs
 COPY packages/computer-use /app/packages/computer-use

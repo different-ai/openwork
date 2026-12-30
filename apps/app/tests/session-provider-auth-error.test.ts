@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { presentOpencodeSessionError, sessionErrorAction } from "../src/react-app/domains/session/sync/session-error"
+import { isProviderCredentialRejection, presentOpencodeSessionError, sessionErrorAction, taskRunErrorAnalytics } from "../src/react-app/domains/session/sync/session-error"
 
 const requestId = "req_01j-gateway-auth"
 const gatewayModel = {
@@ -83,6 +83,56 @@ describe("personal provider recovery", () => {
     expect(presentation.title).toBe(title)
     expect(presentation.gatewayAuthorization).toBeUndefined()
     expect(presentation.recoveryPrompt).toBeTruthy()
+  })
+
+  test.each([
+    ["invalid_api_key", "Your API key wasn’t accepted"],
+    ["api_key_expired", "Your API key has expired"],
+  ])("a 403 with explicit %s evidence offers key replacement across transports", async (code, title) => {
+    const { mapV2SessionError } = await import("../src/app/lib/opencode-v2-adapter")
+    const responseBody = JSON.stringify({ error: { code, message: "private provider detail" } })
+    for (const error of [
+      { name: "APIError", data: { statusCode: 403, responseBody } },
+      { status: 403, code },
+      new Error(`Provider request failed with HTTP 403: ${responseBody}`),
+      mapV2SessionError({ status: 403, data: { message: "Forbidden", code } }),
+      mapV2SessionError({ status: 403, error: { code }, message: "Forbidden" }),
+    ]) {
+      const presentation = presentOpencodeSessionError(error)
+      expect(isProviderCredentialRejection(error)).toBe(true)
+      expect(presentation.kind).toBe("provider-credentials")
+      expect(presentation.title).toBe(title)
+      expect(sessionErrorAction(presentation)).toMatchObject({ target: "connection", request: { section: "providers" } })
+      const analytics = taskRunErrorAnalytics(error, presentation)
+      expect(analytics).toMatchObject({ reason: "provider_credentials", error_code: code, http_status: 403 })
+      expect(JSON.stringify(analytics)).not.toContain("private provider detail")
+    }
+  })
+
+  test("a native 401 keeps only recognized key codes", async () => {
+    const { mapV2SessionError } = await import("../src/app/lib/opencode-v2-adapter")
+    const mapped = mapV2SessionError({ status: 401, code: "EXPIRED_API_KEY", message: "Unauthorized" })
+    expect(presentOpencodeSessionError(mapped).title).toBe("Your API key has expired")
+    const unrelated = mapV2SessionError({ status: 403, message: "Forbidden", code: "private-provider-code" })
+    expect(JSON.stringify(unrelated)).not.toContain("private-provider-code")
+    expect(isProviderCredentialRejection(unrelated)).toBe(false)
+  })
+
+  test("a plain 403 or an explicit permission denial keeps Change model", () => {
+    for (const data of [{}, { responseBody: '{"error":{"status":"PERMISSION_DENIED"}}' },
+      { message: "An invalid API key might cause this" }, { responseBody: "invalid JSON: invalid_api_key" }]) {
+      const error = { name: "APIError", data: { statusCode: 403, ...data } }
+      const presentation = presentOpencodeSessionError(error)
+      expect(isProviderCredentialRejection(error)).toBe(false)
+      expect(presentation.kind).toBe("provider-access-denied")
+      expect(sessionErrorAction(presentation)?.target).toBe("model")
+    }
+  })
+
+  test("a gateway permission error wins over key wording", () => {
+    const error = gatewayFailure("provider_permission_denied", "Invalid API key")
+    expect(presentOpencodeSessionError(error).kind).toBe("gateway-provider-permission-denied")
+    expect(isProviderCredentialRejection(error)).toBe(false)
   })
 
   test("a failed OAuth refresh without an HTTP envelope offers reconnection", () => {

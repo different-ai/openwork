@@ -25,6 +25,20 @@ import {
 const base: FeatureContext = { deployment: "cloud", locks: {}, rollouts: {}, overrides: {} }
 const featureDocs = (feature: FeatureDefinition) => feature.docs
 
+test("OpenWork modules require opt-in and honor member revocation and the kill switch on both deployments", () => {
+  for (const deployment of ["cloud", "self_hosted"] as const) {
+    const context = { ...base, deployment }
+    const enabled = { ...context, overrides: { openworkModules: true } }
+    const member = { ...context, memberOverrides: { openworkModules: true } }
+    assert.equal(resolveFeatures(context).openworkModules, false)
+    assert.equal(resolveFeatures(enabled).openworkModules, true)
+    assert.equal(resolveFeatures(member).openworkModules, true)
+    assert.equal(resolveFeatures({ ...enabled, memberOverrides: { openworkModules: false } }).openworkModules, false)
+    assert.equal(resolveFeatures({ ...member, locks: { openworkModules: false } }).openworkModules, false)
+    assert.equal(resolveFeatures({ ...member, rollouts: { openworkModules: { enabled: true, killed: true } } }).openworkModules, false)
+  }
+})
+
 test("without stored state, every feature follows its deployment availability and registry default", () => {
   for (const deployment of ["cloud", "self_hosted"] as const) {
     for (const key of FEATURE_KEYS) {

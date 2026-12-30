@@ -1564,7 +1564,35 @@ const agentConnectionToolsSchema = z.object({
 }).strict()
 export type AgentConnectionToolsSnapshot = z.infer<typeof agentConnectionToolsSchema>
 
+const localModuleReads = new Map<string, { sealed: string; timer: NodeJS.Timeout }>()
+
 export const cache = {
+  moduleReads: {
+    async take(key: string) {
+      if (activeRedisClient) {
+        const value = await activeRedisClient.eval?.(
+          "local v = redis.call('get', KEYS[1]); redis.call('del', KEYS[1]); return v", 1, `module-reads:v1:${key}`,
+        )
+        return typeof value === "string" ? value : null
+      }
+      const entry = localModuleReads.get(key)
+      if (!entry) return null
+      clearTimeout(entry.timer)
+      localModuleReads.delete(key)
+      return entry.sealed
+    },
+    async save(key: string, sealed: string, ttl: number) {
+      if (activeRedisClient) {
+        await activeRedisClient.set(`module-reads:v1:${key}`, sealed, "EX", ttl)
+        return
+      }
+      const existing = localModuleReads.get(key)
+      if (existing) clearTimeout(existing.timer)
+      if (!existing && localModuleReads.size >= 32) throw new Error("Too many paused module runs")
+      const timer = setTimeout(() => localModuleReads.delete(key), ttl * 1000).unref()
+      localModuleReads.set(key, { sealed, timer })
+    },
+  },
   agentConnectionTools: {
     async load(key: string): Promise<AgentConnectionToolsSnapshot | null> {
       const redis = readyRedisForRead()

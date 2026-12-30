@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Guest reader</title><link rel="stylesheet" href="/style.css"><script type="module" src="/view.mjs"></script>
+</head>
+<body class="guest">
+  <header><strong>OpenWork</strong><span>Guest reader</span><button id="exit" hidden>Sign out</button></header>
+  <main>
+    <form id="login" hidden><label>Guest key<input type="password" name="key" autocomplete="off" required></label><button>Sign in</button></form>
+    <div id="app" hidden>
+      <small id="account"></small>
+      <h1>Shared with you</h1>
+      <form id="find"><label>Item ID<input name="item" required autocomplete="off" maxlength="36"></label><button class="primary">Open note</button></form>
+      <article hidden>
+        <small id="version"></small><h2></h2><p id="text"></p>
+        <footer><span id="until"></span><button id="close">Close note</button></footer>
+      </article>
+    </div>
+    <p role="alert" hidden></p>
+  </main>
+</body>
+</html>

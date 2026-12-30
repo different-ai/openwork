@@ -96,6 +96,50 @@ test("native affordances are available directly and through Code Mode", async ()
   } finally { await native.stop(); await bridge.close(); }
 });
 
+test("native module commands are discovered and sent to the renderer without opening other command ids", async () => {
+  const id = "module.writing-desk.insert-outline.composer._r_1_";
+  const unregistered = "module.writing-desk.missing.composer._r_1_";
+  const malformed = "module.writing-desk.insert-outline.extra";
+  const executor = { kind: "openwork" };
+  const moduleAction = { id, kind: "command", executor, confirmation: "always", availability: { enabled: true } };
+  const received: unknown[] = [];
+  let confirmed = false;
+  const bridge = await createV2ContextBridge(async (path, init) => {
+    if (path === "/experimental/connect/skills") return { skills: [] };
+    assert.equal(path, "/experimental/ui-control/request");
+    const body = JSON.parse(String(init?.body));
+    if (body.kind === "context") return { ok: true, context: { revision: 9, availableAffordances: [
+      moduleAction, { id: malformed, kind: "command", executor }, { id: "composer.set_text", kind: "command", executor },
+      { id: "module.other.run", kind: "command", executor: { kind: "tool", tool: "remote" } },
+    ] } };
+    assert.equal(body.kind, "command");
+    received.push(body.input);
+    if (body.input.id !== id) return { ok: false, id: body.input.id, code: "unavailable", error: "Unknown command" };
+    if (!confirmed) return { ok: false, id, code: "failed", error: "User cancelled action." };
+    return { ok: true, id, result: body.input.args.text, effects: { data: "write", ui: "none", external: false } };
+  });
+  const native = await register(bridge);
+  try {
+    const context = await invoke(native.tools.get("openwork_context"), { topic: "app" });
+    const moduleCommands = context.context.availableAffordances.filter((entry: { id: string }) => entry.id.startsWith("module."));
+    assert.deepEqual(moduleCommands, [moduleAction]);
+    const execute = native.tools.get("openwork_execute");
+    const args = { text: "Outline" };
+    assert.equal((await invoke(execute, { id, args })).error, "User cancelled action.");
+    confirmed = true;
+    assert.equal((await invoke(execute, { id, args })).result, args.text);
+    assert.equal((await invoke(execute, { id: unregistered })).code, "unavailable");
+    for (const rejected of [malformed, "composer.set_text"]) {
+      await assert.rejects(invoke(execute, { id: rejected }), /not available here/);
+    }
+    assert.deepEqual(received, [
+      { id, args, origin: { sessionId: "ses_caller" } },
+      { id, args, origin: { sessionId: "ses_caller" } },
+      { id: unregistered, origin: { sessionId: "ses_caller" } },
+    ]);
+  } finally { await native.stop(); await bridge.close(); }
+});
+
 test("Code Mode queries and commands preserve exceptions, host validation, confirmation and receipts", async () => {
   const state = groupHost();
   const bridge = await createV2ContextBridge(state.request);

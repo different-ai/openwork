@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { CloudProviderSync, type CloudProviderDenSession } from "../src/cloud-provider-sync.js";
 import { EnvService } from "../src/env-file.js";
@@ -40,6 +41,26 @@ test("live owner strips the entire Gateway config row while retaining local/lega
   assert.ok(serialized.includes('"ipr_test":{"whitelist":["model"],"blacklist":["blocked"]}'));
   assert.ok(!serialized.includes("den-test-secret"));
   assert.ok(!serialized.includes("OPENWORK_PROVIDER_SESSION_TOKEN"));
+});
+
+test("only explicit tool opt-outs on compatible models install a request filter", () => {
+  const models = [
+    { id: "chat", name: "Chat", config: { tool_call: false } },
+    { id: "enabled", name: "Enabled", config: { tool_call: true } },
+    { id: "unknown", name: "Unknown" },
+  ];
+  const rendered = renderOpencodeV2Config({
+    providers: [
+      { id: "local", name: "Local", apiKey: UNSET_API_KEY, models },
+      { id: "other", name: "Other", apiKey: UNSET_API_KEY, package: "@opencode/ai/providers/anthropic", models },
+    ],
+    skills: [],
+    providerFiltersPluginDirectory: "/plugins/filters",
+  });
+  assert.deepEqual(rendered.plugins, [{
+    package: pathToFileURL("/plugins/filters").href,
+    options: { providers: {}, modelsWithoutTools: [{ providerID: "local", id: "chat" }] },
+  }]);
 });
 
 test("a provider is bound to the key OpenWork gives it; built-in providers and providers without a key are not", () => {

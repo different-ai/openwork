@@ -1,0 +1,26 @@
+{
+  "id": "artifact-list",
+  "name": "Artifact List",
+  "version": "0.5.0",
+  "permissions": ["artifacts.style"],
+  "reason": "Show artifacts as a list by default and let members switch between list and grid without changing the artifacts.",
+  "surfaces": {
+    "artifacts": {
+      "layout": "list"
+    }
+  },
+  "actions": [
+    {
+      "id": "show-list",
+      "title": "List view",
+      "kind": "layout",
+      "layout": "list"
+    },
+    {
+      "id": "show-grid",
+      "title": "Grid view",
+      "kind": "layout",
+      "layout": "grid"
+    }
+  ]
+}

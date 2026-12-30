@@ -9,10 +9,10 @@ import { refreshGatewayUsageAfterCompletion } from "../../cloud/gateway-usage-re
 import { gatewayUsageQueryPrefix } from "../../cloud/gateway-usage-state";
 import { mergeReplyMetadata, replyModelFromInfo, replyStoppedFromInfo } from "./reply-model";
 import { contextMetadata, withCompactedContext } from "./context-use";
-import { providerCredentialScope, useProviderCredentialHealth } from "../../connections/provider-auth/credential-health";
+import { providerCredentialScope, recentProviderRejection, useProviderCredentialHealth } from "../../connections/provider-auth/credential-health";
 import { isProviderCredentialRejection } from "./session-error";
 import { closeSessionBrowserTabs } from "@/app/lib/desktop";
-import { observeFeatureTool } from "@/app/lib/analytics";
+import { observeFeatureTool, rememberFailedTurn } from "@/app/lib/analytics";
 import { trackTaskCompleted, trackTaskFailed } from "@/app/lib/den-telemetry";
 import { noteActivationRunCompleted } from "../../cloud/activation/use-activation";
 import { observeModelsTaskEvent } from "@/app/lib/models-task-analytics";
@@ -1459,9 +1459,12 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
         providerID: failedModel?.providerId, modelID: failedModel?.modelId,
       });
       if (credentialRun) {
+        const active = !credentialRun.failed && !credentialRun.completed;
         credentialRun.failed = true;
-        if (credentialRun.providerId && isProviderCredentialRejection(sessionError)) {
+        if (active && credentialRun.providerId && isProviderCredentialRejection(sessionError)) {
           useProviderCredentialHealth.getState().observe(workspaceId, credentialRun.providerId, "rejected", credentialRun.startedAt);
+        } else if (active && credentialRun.providerId && credentialRun.modelId && errorPresentation.kind === "provider-access-denied") {
+          useProviderCredentialHealth.getState().denyModel(workspaceId, credentialRun.providerId, credentialRun.modelId, credentialRun.startedAt);
         }
       }
       if (errorPresentation.gatewayUsage) void queryClient.invalidateQueries({ queryKey: gatewayUsageQueryPrefix });
@@ -1481,7 +1484,9 @@ function applyEvent(entry: SyncEntry, workspaceId: string, event: OpencodeEvent)
         queryClient.setQueryData(statusKey(workspaceId, sessionId), idleStatus);
         queryClient.setQueryData<UIMessage[]>(transcriptKey(workspaceId, sessionId), (current = []) => {
           const turnKey = latestAssistantMessageId(current) ?? sessionId;
-          return upsertMessage(current, createSessionErrorUIMessage(turnKey, errorPresentation));
+          const message = createSessionErrorUIMessage(turnKey, errorPresentation);
+          if (terminal?.outcome === "errored") rememberFailedTurn(message, terminal.turnId);
+          return upsertMessage(current, message);
         });
         void queryClient.invalidateQueries({
           queryKey: snapshotKey(workspaceId, sessionId),
@@ -1987,6 +1992,7 @@ function applySessionRunStatus(
   const observedAt = perfNow();
   if (live) {
     if (!v2 && !wasTrackedLive) taskTurns.running(taskTurnScope(entry.input.baseUrl, sessionId));
+    if (status.type === "retry") taskTurns.automaticRetry(taskTurnScope(entry.input.baseUrl, sessionId));
     trackLiveSession(entry, sessionId, status, options.source ?? "stream");
   } else {
     entry.liveSessionIds.delete(sessionId);
@@ -2012,7 +2018,7 @@ function applySessionRunStatus(
       if (!usageRun.completed) {
         usageRun.completed = true;
         if (usageRun.providerId && !usageRun.failed && (options.completed === true || usageRun.responseCompleted)) {
-          useProviderCredentialHealth.getState().observe(workspaceId, usageRun.providerId, "verified", usageRun.startedAt);
+          useProviderCredentialHealth.getState().observe(workspaceId, usageRun.providerId, "verified", usageRun.startedAt, Date.now(), usageRun.modelId);
         }
         if (usageRun.providerId === null || usageRun.providerId.startsWith("ipr_")) {
           refreshGatewayUsageAfterCompletion(usageRun.scope, usageRun.key);
@@ -2528,8 +2534,14 @@ async function refreshSessionTodos(workspaceId: string, sessionId: string) {
   await queryClient.invalidateQueries({ queryKey });
 }
 
+export function recentSessionRejection(workspaceId: string, baseUrl: string, model: { providerID: string; modelID: string }) {
+  const scope = useProviderCredentialHealth.getState().workspaceScopes[workspaceId];
+  if (scope && scope !== providerCredentialScope(baseUrl)) return;
+  return recentProviderRejection(workspaceId, model.providerID, model.modelID);
+}
+
 export function observeProviderCredentialMessages(workspaceId: string, messages: ReadonlyArray<{
-  info: { role: string; providerID?: string; time?: { created?: number; completed?: number }; finish?: string; error?: unknown };
+  info: { role: string; providerID?: string; modelID?: string; time?: { created?: number; completed?: number }; finish?: string; error?: unknown };
 }>) {
   for (const { info } of messages) {
     if (info.role !== "assistant" || !info.providerID || !info.time?.created) continue;
@@ -2537,7 +2549,7 @@ export function observeProviderCredentialMessages(workspaceId: string, messages:
     if (info.error && isProviderCredentialRejection(info.error)) {
       useProviderCredentialHealth.getState().observe(workspaceId, info.providerID, "rejected", info.time.created, observedAt);
     } else if (!info.error && info.time.completed && info.finish && !["error", "aborted"].includes(info.finish)) {
-      useProviderCredentialHealth.getState().observe(workspaceId, info.providerID, "verified", info.time.created, observedAt);
+      useProviderCredentialHealth.getState().observe(workspaceId, info.providerID, "verified", info.time.created, observedAt, info.modelID);
     }
   }
 }

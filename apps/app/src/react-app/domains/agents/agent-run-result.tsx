@@ -3,6 +3,7 @@ import type { AutomationRun } from "@openwork/types/automations";
 import type { PersonalAgentRole } from "@openwork/types/den/personal-agents";
 import { useSyncExternalStore } from "react";
 
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { AutomationRunCard, type AutomationRunIssueAction } from "@/react-app/design-system/automation-run-card";
 import { t } from "@/i18n";
 import { cn } from "@/lib/utils";
@@ -37,7 +38,9 @@ export function AgentScheduledRunSummary({ run, routineName }: { run: Omit<Autom
   const model = automationRunCardModel({ name: routineName, run: { ...run, error: null } });
   return (
     <div data-agent-run={run.id} data-agent-run-state={run.status} data-agent-run-summary data-agent-line className={AGENT_ROW_INSET}>
-      <AutomationRunCard model={model} />
+      <PublicPart path="agents.chat.run" value={{ summary: true, running: isActiveRun(run) }}>
+        <AutomationRunCard model={model} />
+      </PublicPart>
     </div>
   );
 }
@@ -105,9 +108,11 @@ export function AgentRunResult({ runtime, agentId, runId, routineName, active = 
 
   return (
     <div data-agent-run={runId} data-agent-run-state={running ? "working" : run.status} data-agent-line className={AGENT_ROW_INSET}>
-      <AutomationRunCard model={model} instructions={revision.instructions} issueAction={issueAction}>
-        {activity}
-      </AutomationRunCard>
+      <PublicPart path="agents.chat.run" value={{ summary: false, running }}>
+        <AutomationRunCard model={model} instructions={revision.instructions} issueAction={issueAction}>
+          {activity}
+        </AutomationRunCard>
+      </PublicPart>
     </div>
   );
 }

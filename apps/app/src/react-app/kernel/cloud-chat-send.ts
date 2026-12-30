@@ -7,6 +7,7 @@ import {
   type CloudChatTurn,
 } from "@openwork/types/den/remote-sessions"
 
+import { reservedEffort } from "@/app/lib/model-behavior"
 import { DenApiError } from "@/app/lib/den"
 import { PromptAdmissionUnknownError } from "@/app/lib/opencode"
 import { parseRecord } from "@/lib/capability-call"
@@ -79,9 +80,11 @@ export function cloudTurnAgent(agent: string | null | undefined): CloudChatTurn[
   return picked.data
 }
 
-export function cloudTurnModel(model: { providerID: string; modelID: string } | null | undefined): CloudChatTurn["model"] {
-  if (!model) return undefined
-  const picked = cloudChatTurnSchema.shape.model.safeParse({ providerId: model.providerID, modelId: model.modelID })
+export function cloudTurnModel(model: { providerID: string; modelID: string } | null | undefined, variant?: string): CloudChatTurn["model"] {
+  if (!model && !reservedEffort(variant)) return undefined
+  const picked = cloudChatTurnSchema.shape.model.safeParse({
+    providerId: model?.providerID, modelId: model?.modelID, ...(reservedEffort(variant) ? { variant } : {}),
+  })
   if (!picked.success) throw new Error("This model isn’t available in Cloud. Choose another model before sending.")
   return picked.data
 }

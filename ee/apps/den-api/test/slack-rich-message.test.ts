@@ -3,6 +3,7 @@ import { test } from "node:test"
 import { SlackApiError } from "../src/slack-assistant/protocol.js"
 import {
   composeSlackMessages,
+  formatSlackMemberTables,
   markdownToSlackParts,
   postSlackMessage,
   SLACK_LIMITS,
@@ -435,4 +436,23 @@ test("missing chart observations use a table and retain units instead of drawing
   assert.match(message.text, /Mon: 0/)
   assert.match(message.text, /Wed: 1.25/)
   assert.match(JSON.stringify(message.blocks), /ms/)
+})
+
+test("member scorecards preserve literal pipes, surrounding text and preformatted examples", () => {
+  const example = ["| Group | Count |", "| --- | ---: |", "| A \\| B | ≥10 |"].join("\n")
+  const intro = ["Keep this example", "```md", example, "```", "", "Daily totals"].join("\n")
+  const summary = formatSlackMemberTables(`${intro}\n${example}\nData through Friday.`)
+  assert.equal(summary, [intro, "```", "Group  Count", "A | B    ≥10", "```", "Data through Friday."].join("\n"))
+  assert.equal(formatSlackMemberTables(summary), summary)
+})
+
+test("member tables never discard extra values, close their own fence or exceed the message budget", () => {
+  const header = "| Product | Count |\n| --- | ---: |\n"
+  for (const message of [
+    "East | West",
+    header,
+    header + "| A | 10 | 8 |",
+    header + "| A | ``` |",
+    header + "| " + "x".repeat(100) + " | 5 |\n" + "| B | 1 |\n".repeat(60),
+  ]) assert.equal(formatSlackMemberTables(message), message)
 })

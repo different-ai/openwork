@@ -8,6 +8,7 @@ export type LocalProviderInstallInput = {
   modelName: string;
   setDefault: boolean;
   supportsVision: boolean;
+  supportsTools?: boolean;
   thinkingLevels?: string[];
 };
 
@@ -22,6 +23,7 @@ export const OLLAMA_PROVIDER_CONFIG = {
 
 export type OllamaModelCapabilities = {
   supportsVision: boolean;
+  supportsTools?: boolean;
   thinkingLevels: string[];
 };
 
@@ -40,6 +42,14 @@ export function parseOllamaVisionCapability(payload: unknown) {
   return capabilities.some((capability) => typeof capability === "string" && capability.toLowerCase() === "vision");
 }
 
+function parseOllamaToolCapability(payload: unknown) {
+  const capabilities = readProperty(payload, "capabilities");
+  if (!Array.isArray(capabilities) || !capabilities.every(value => typeof value === "string" && value.trim())) return undefined;
+  const names = capabilities.map(value => value.trim().toLowerCase());
+  if (names.includes("tools")) return true;
+  return names.includes("completion") ? false : undefined;
+}
+
 export function parseOllamaThinkingLevels(payload: unknown): string[] {
   const values = readProperty(readProperty(payload, "thinking"), "values");
   if (!Array.isArray(values)) return [];
@@ -52,8 +62,10 @@ export function parseOllamaThinkingLevels(payload: unknown): string[] {
 }
 
 export function parseOllamaModelCapabilities(payload: unknown): OllamaModelCapabilities {
+  const supportsTools = parseOllamaToolCapability(payload);
   return {
     supportsVision: parseOllamaVisionCapability(payload),
+    ...(supportsTools !== undefined ? { supportsTools } : {}),
     thinkingLevels: parseOllamaThinkingLevels(payload),
   };
 }
@@ -74,7 +86,7 @@ export async function fetchOllamaModelCapabilities(modelId: string, baseURL: str
   }
 }
 
-export type LocalProviderModelInput = Pick<LocalProviderInstallInput, "modelId" | "modelName" | "supportsVision" | "thinkingLevels">;
+export type LocalProviderModelInput = Pick<LocalProviderInstallInput, "modelId" | "modelName" | "supportsVision" | "supportsTools" | "thinkingLevels">;
 
 export type LocalProviderSyncInput = Pick<LocalProviderInstallInput, "providerId" | "name" | "baseURL"> & {
   models: LocalProviderModelInput[];
@@ -85,6 +97,7 @@ export function buildLocalProviderModelConfig(input: LocalProviderModelInput): P
   return {
     name: input.modelName.trim() || input.modelId,
     attachment: input.supportsVision,
+    ...(input.supportsTools !== undefined ? { tool_call: input.supportsTools } : {}),
     modalities: {
       input: input.supportsVision ? ["text", "image"] : ["text"],
       output: ["text"],

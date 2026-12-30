@@ -117,6 +117,8 @@ Versions released before this license was adopted remain under their original li
 
 [Read the OpenWork docs.](https://openworklabs.com/docs)
 
+[OpenWork extensions (ALPHA)](./packages/docs/extensions/overview.mdx) let developers review a typed React extension, bind server functions and opt selected reads into chat. The feature is experimental and off by default.
+
 ## Getting started (contributors)
 
 The fastest path from a fresh clone to a running dev build.

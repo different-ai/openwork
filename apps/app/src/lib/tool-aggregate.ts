@@ -40,7 +40,7 @@ export function getToolAggregateLifecycle(
     }
     return "unknown"
   }
-  return parts.some((part) => part.state === "output-error") ? "failed" : "completed"
+  return parts.some((part) => part.state === "output-error" || part.state === "output-denied") ? "failed" : "completed"
 }
 
 export function getToolFamily(part: AnyToolPart): ToolFamily | null {

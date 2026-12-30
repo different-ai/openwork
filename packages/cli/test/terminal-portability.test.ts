@@ -28,7 +28,7 @@ const terminalProgram = `
 `
 
 test("native PTY reads input, resizes, and exits when sharing stops", { timeout: 20_000 }, async (t) => {
-  // The source-only Quick check runs CLI tests before installing dependencies.
+  // The native runner job requires the PTY; source tests allow an optional install.
   if (process.env.OPENWORK_REQUIRE_NATIVE_PTY !== "1") {
     try {
       require.resolve("node-pty")

@@ -8,6 +8,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { toast } from "@/components/ui/sonner";
 import { currentLocale, t } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { useProviderListQuery } from "@/react-app/infra/provider-list-query";
 import { useSessionActivityStore } from "../../status/session-activity-store";
 import { autoCompacts, contextUse } from "../../sync/context-use";
@@ -68,27 +69,29 @@ export function ContextMeter(props: {
       : !auto ? t("session.context_manual")
         : use.percent === 100 ? t("session.context_full") : t("session.context_auto");
   return (
-    <Popover>
-      <PopoverTrigger openOnHover delay={200} data-testid="context-meter" aria-label={title}
-        render={<Button type="button" variant="ghost" className={cn("h-9 max-h-9 min-w-9 gap-1.5 rounded-full px-2 text-xs font-medium tabular-nums text-muted-foreground", almostFull && "text-amber-11 hover:text-amber-11 aria-expanded:text-amber-11")} />}>
-        <svg viewBox="0 0 16 16" className="size-4 -rotate-90" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-          <circle cx="8" cy="8" r="6" className="opacity-25" />
-          <circle cx="8" cy="8" r="6" strokeDasharray={`${RING * use.percent / 100} ${RING}`} />
-        </svg>
-        {compacting ? t("session.assistant_compacting") : almostFull ? t("session.context_left", { percent: 100 - use.percent }) : null}
-      </PopoverTrigger>
-      <PopoverContent side="top" align="end" sideOffset={8} aria-label={title} data-testid="context-meter-details" className="w-64 gap-2 rounded-2xl p-3 text-xs">
-        <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-          <span className="text-sm font-medium">{title}</span>
-          {tokens > 0 ? <span className="tabular-nums text-muted-foreground">{t("session.context_amount", { used: amount.format(tokens), room: amount.format(use.room) })}</span> : null}
-        </div>
-        <p className="text-muted-foreground">{state}</p>
-        {tokens > 0 ? (
-          <Button type="button" variant="outline" size="sm" className="self-start" disabled={props.busy || compacting} onClick={() => compact.mutate()}>
-            {compacting ? t("session.assistant_compacting") : t("session.compact_now")}
-          </Button>
-        ) : null}
-      </PopoverContent>
-    </Popover>
+    <PublicPart path="composer.context" value={{ percent: use.percent, compacting }}>
+      <Popover>
+        <PopoverTrigger openOnHover delay={200} data-testid="context-meter" aria-label={title}
+          render={<Button type="button" variant="ghost" className={cn("h-9 max-h-9 min-w-9 gap-1.5 rounded-full px-2 text-xs font-medium tabular-nums text-muted-foreground", almostFull && "text-amber-11 hover:text-amber-11 aria-expanded:text-amber-11")} />}>
+          <svg viewBox="0 0 16 16" className="size-4 -rotate-90" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+            <circle cx="8" cy="8" r="6" className="opacity-25" />
+            <circle cx="8" cy="8" r="6" strokeDasharray={`${RING * use.percent / 100} ${RING}`} />
+          </svg>
+          {compacting ? t("session.assistant_compacting") : almostFull ? t("session.context_left", { percent: 100 - use.percent }) : null}
+        </PopoverTrigger>
+        <PopoverContent side="top" align="end" sideOffset={8} aria-label={title} data-testid="context-meter-details" className="w-64 gap-2 rounded-2xl p-3 text-xs">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+            <span className="text-sm font-medium">{title}</span>
+            {tokens > 0 ? <span className="tabular-nums text-muted-foreground">{t("session.context_amount", { used: amount.format(tokens), room: amount.format(use.room) })}</span> : null}
+          </div>
+          <p className="text-muted-foreground">{state}</p>
+          {tokens > 0 ? (
+            <PublicPart path="composer.context.summarize" value={{ label: compacting ? t("session.assistant_compacting") : t("session.compact_now"), disabled: props.busy || compacting }}>
+              {({ label }) => <Button type="button" variant="outline" size="sm" className="self-start" disabled={props.busy || compacting} onClick={() => compact.mutate()}>{label}</Button>}
+            </PublicPart>
+          ) : null}
+        </PopoverContent>
+      </Popover>
+    </PublicPart>
   );
 }

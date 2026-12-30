@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { cloudEngineFetchFor, cloudEngineOperationsFor, isCloudEngineBaseUrl } from "../src/react-app/kernel/cloud-engine";
 import { PromptAdmissionUnknownError } from "../src/app/lib/opencode";
 import {
   createClientV2,
@@ -17,7 +18,7 @@ const agents = [{ id: "build", name: "Build", mode: "primary", hidden: false }];
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
-  setV2ExternalEngine(null);
+  setV2ExternalEngine({ matches: isCloudEngineBaseUrl, fetchFor: cloudEngineFetchFor, operationsFor: cloudEngineOperationsFor });
 });
 
 function nativeEngine() {
@@ -236,4 +237,115 @@ test("the Cloud client can interrupt and withdraw inbox messages in one call", a
   const client = createClientV2(cloudBase, undefined, {});
   expect((await client.interruptWithInbox("ses_native", ids)).data).toEqual({ withdrawnInboxIds: [ids[0]] });
   expect(calls).toEqual(["POST /v1/cloud/chats/engine/opencode2/api/session/ses_native/interrupt"]);
+});
+
+test("native V2 rechecks a route before binding a single Persistent prompt and never resends after revocation", async () => {
+  const native = nativeEngine();
+  const variant = "ow_persist_" + "a".repeat(24);
+  const pin = "research:1:" + "a".repeat(64);
+  let authorized = true;
+  let catalog = [{ id: variant, settings: { openworkPersistent: pin } }];
+  let revoke = false;
+  let enabled = true;
+  const choices = () => [{ id: model.modelID, providerID: model.providerID, enabled,
+    variants: [{ id: "high" }, ...catalog] }];
+  useGlobalFetch(async (input, init) => {
+    const request = new Request(input, init);
+    if (request.url.endsWith("/api/model")) return Response.json({ data: choices() });
+    if (revoke && request.url.endsWith("/model")) authorized = false;
+    return native.serve(request);
+  });
+  const client = createClientV2(localBase, "/workspace", {});
+  const turn = { ...model, pin, variant, current: () => authorized };
+  const message = { sessionID: "ses_native", messageID: "msg_persistent", model, agent: "build",
+    parts: [{ type: "text", text: "Review" }], variant, persistent: turn };
+  const current = await client.config.providers();
+  const { getModelBehaviorOptions } = await import("../src/app/lib/model-behavior");
+  const { persistentCapability } = await import("../src/app/lib/model-behavior");
+  const route = current.data?.providers[0]?.models[model.modelID];
+  if (!route) throw new Error("Missing native model contract");
+  expect(persistentCapability(route)).toEqual({ pin, variant });
+  expect(getModelBehaviorOptions(model.providerID, route).map(choice => choice.value)).toEqual([null, "high"]);
+  expect((await client.session.promptAsync(message)).error).toBeUndefined();
+  expect(native.bodies.get("POST /api/session/ses_native/model")).toEqual({ model: { ...createModel, variant } });
+  expect(native.bodies.get("POST /api/session/ses_native/prompt")).toMatchObject({
+    id: "msg_persistent", delivery: "queue", metadata: { openwork: {
+      persistentVariant: variant, persistentProviderID: model.providerID, persistentModelID: model.modelID,
+    } },
+  });
+  expect(native.rawBodies.join(" ")).not.toContain(pin);
+  expect((await client.session.promptAsync({ ...message, delivery: "steer" })).error).toMatchObject({ operation: "model.persistent" });
+  expect((await client.session.promptAsync({ ...message, persistent: undefined })).error).toMatchObject({ operation: "model.persistent" });
+  expect((await client.session.setModel({ sessionID: "ses_native", model, variant })).error).toMatchObject({ operation: "model.persistent" });
+  enabled = false;
+  expect((await client.session.promptAsync(message)).error).toMatchObject({ operation: "model.persistent" });
+  enabled = true;
+  const correct = catalog;
+  catalog = [...correct, ...correct];
+  expect((await client.session.promptAsync(message)).error).toMatchObject({ operation: "model.persistent" });
+  catalog = [{ id: variant, settings: { openworkPersistent: pin.replace(":1:", ":2:") } }];
+  expect((await client.session.promptAsync(message)).error).toMatchObject({ operation: "model.persistent" });
+  catalog = correct;
+  revoke = true;
+  expect((await client.session.promptAsync(message)).error).toMatchObject({ operation: "model.persistent" });
+  expect(native.requests.filter(path => path.endsWith("/prompt"))).toHaveLength(1);
+  expect((await client.session.promptAsync({ ...message, variant: "high", persistent: undefined })).error).toBeUndefined();
+  expect(native.bodies.get("POST /api/session/ses_native/model")).toEqual({ model: { ...createModel, variant: "high" } });
+  expect(JSON.stringify(native.bodies.get("POST /api/session/ses_native/prompt"))).not.toContain("persistentVariant");
+});
+
+test("a Desktop wake carries only queue identity and cannot send a prompt or change model", async () => {
+  const input = { sessionID: "ses_here", turnID: "msg_now", variant: "ow_persist_" + "a".repeat(24), messageID: "msg_" + "b".repeat(26) };
+  let attempts = 0;
+  useGlobalFetch(async (url, init) => {
+    const request = new Request(url, init);
+    attempts++;
+    expect(request.method).toBe("POST");
+    expect(request.url).toBe(localBase + "/api/rpc/openwork.persistent/wake");
+    expect(request.headers.get("authorization")).toBe("Bearer test");
+    expect(await request.json()).toEqual({ input });
+    if (attempts > 1) throw new TypeError("Unavailable");
+    return Response.json({ output: { woke: true } });
+  });
+  const local = createClientV2(localBase, "/workspace", { token: "test" });
+  const queued = { ...input, text: "keep this in the composer" };
+  expect(await local.wakePersistentRest(queued)).toBe(true);
+  expect(await local.wakePersistentRest(queued)).toBe(false);
+  expect(await local.wakePersistentRest({ ...input, variant: "high" })).toBe(false);
+  expect(await local.wakePersistentRest({ ...input, turnID: input.messageID })).toBe(false);
+  expect(await createClientV2(localBase, "/workspace", {}).wakePersistentRest(queued)).toBe(false);
+  expect(await createClientV2(localBase.replace("127.0.0.1", "other.example"), "/workspace", { token: "test" }).wakePersistentRest(queued)).toBe(false);
+  expect(attempts).toBe(2);
+});
+
+test("Desktop binds only the chosen behavior to a prompt and rechecks its pin before every send", async () => {
+  const native = nativeEngine();
+  const choice = { variant: "ow_behavior_" + "a".repeat(24), behaviorId: "review", label: "Review", pin: "team:1:" + "a".repeat(64) };
+  const other = { ...choice, variant: "ow_behavior_" + "b".repeat(24), behaviorId: "quick", label: "Quick" };
+  let catalog = [choice, other];
+  useGlobalFetch(async (input, init) => {
+    const request = new Request(input, init);
+    if (request.url.endsWith("/api/model")) return Response.json({ data: [{ id: model.modelID, providerID: model.providerID, enabled: true,
+      variants: [{ id: "high" }, ...catalog.map(item => ({ id: item.variant, settings: { openworkBehavior: item } }))] }] });
+    return native.serve(request);
+  });
+  const client = createClientV2(localBase, "/workspace", {});
+  const turn = { ...model, ...choice, current: () => true };
+  const message = { sessionID: "ses_native", messageID: "msg_review", model, agent: "build",
+    parts: [{ type: "text", text: "Review" }], variant: choice.variant, persistent: turn };
+  const current = await client.config.providers();
+  const route = current.data?.providers[0]?.models[model.modelID];
+  if (!route) throw new Error("Missing model");
+  const { behaviorCapabilities, getModelBehaviorOptions } = await import("../src/app/lib/model-behavior");
+  expect(behaviorCapabilities(route)).toEqual(catalog);
+  expect(getModelBehaviorOptions(model.providerID, route).map(option => option.value)).toEqual([null, "high"]);
+  expect((await client.session.promptAsync(message)).error).toBeUndefined();
+  expect(native.bodies.get("POST /api/session/ses_native/prompt")).toMatchObject({
+    metadata: { openwork: { persistentVariant: choice.variant } },
+  });
+  expect(native.rawBodies.join(" ")).not.toContain(choice.pin);
+  for (catalog of [[other], [choice, choice], [{ ...choice, pin: choice.pin.replace(":1:", ":2:") }]]) {
+    expect((await client.session.promptAsync(message)).error).toMatchObject({ operation: "model.persistent" });
+  }
+  expect(native.requests.filter(path => path.endsWith("/prompt"))).toHaveLength(1);
 });

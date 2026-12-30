@@ -1,0 +1,18 @@
+#rooms{display:grid;grid-template-columns:1.35fr 1fr;grid-template-rows:1fr .32fr .75fr;grid-template-areas:"lounge kitchen" "lounge studio" "hall studio";border:4px solid #4c5351;gap:4px;background:#4c5351;border-radius:11px;overflow:hidden;min-height:434px}
+#rooms button{text-align:left;border:0;border-radius:0;background:#e9edeb;display:flex;flex-direction:column;align-items:start;justify-content:center;padding:20px;gap:5px}
+#rooms button:hover{box-shadow:inset 0 0 0 3px #6d9186}
+#rooms button:focus-visible{outline-offset:-4px}
+#rooms button[aria-checked=true]{background:radial-gradient(ellipse at 19% 28%,#ffefac,#fae2bb)}
+#rooms strong{font-size:19px;letter-spacing:-.03em}
+#rooms small{font-size:13px;font-weight:450}
+#rooms .toggle{display:inline-flex;align-items:center;background:#475d64;color:#fff;border-radius:20px;padding:3px 10px;margin-top:7px;font-size:13px}
+#rooms [aria-checked=true] .toggle{background:#985310}
+.lounge{grid-area:lounge}.hall{grid-area:hall}.studio{grid-area:studio}.kitchen{grid-area:kitchen}
+aside{display:grid;gap:20px}
+form{display:flex;flex-wrap:wrap;gap:10px;align-items:end}
+form label{display:grid;gap:5px}
+form select{margin-left:0;padding:9px}
+#alarms .row,#history .row{gap:6px;padding:11px 0;border-top:1px solid var(--border);margin-top:10px;font-size:14px}
+#history p{margin-top:14px}
+#history time{font-variant-numeric:tabular-nums;color:var(--sub)}
+@media(max-width:530px){#rooms button{padding:10px}#rooms{min-height:360px}#rooms strong{font-size:16px}}

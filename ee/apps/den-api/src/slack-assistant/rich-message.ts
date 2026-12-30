@@ -715,6 +715,54 @@ function tableCells(line: string) {
     .map((cell) => cell.trim().replaceAll("\\|", "|"))
 }
 
+function tableEnd(lines: readonly string[], index: number) {
+  if (!TABLE_ROW.test(lines[index] ?? "") || !TABLE_SEPARATOR.test(lines[index + 1] ?? "")) return index
+  let end = index + 2
+  while (end < lines.length && TABLE_ROW.test(lines[end] ?? "")) end++
+  return end
+}
+
+export function formatSlackMemberTables(message: string): string {
+  const limit = 5_000
+  if (message.length > limit || !message.includes("|")) return message
+  const lines = message.split("\n")
+  const output: string[] = []
+  let fence = ""
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index]
+    const marker = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+    if (marker || fence) {
+      if (!fence && marker) fence = marker[1]
+      else if (marker?.[1].startsWith(fence) && !marker[2].trim()) fence = ""
+      output.push(line)
+      continue
+    }
+    const end = tableEnd(lines, index)
+    if (end <= index + 2) {
+      output.push(line)
+      continue
+    }
+    const source = lines.slice(index, end)
+    index = end - 1
+    const [header, marks, ...rows] = source.map(tableCells)
+    if (header.length < 2 || header.some((cell) => !cell) || [marks, ...rows].some((row) => row.length !== header.length)
+      || source.some((row) => row.includes("```"))) {
+      output.push(...source)
+      continue
+    }
+    const grid = [header, ...rows]
+    const widths = header.map((_, col) => Math.max(...grid.map((row) => [...row[col]].length)))
+    const formatted = grid.map((row) => row.map((cell, col) => {
+      const gap = widths[col] - [...cell].length
+      const left = !marks[col].endsWith(":") ? 0 : marks[col].startsWith(":") ? Math.floor(gap / 2) : gap
+      return " ".repeat(left) + cell + " ".repeat(gap - left)
+    }).join("  ").trimEnd())
+    output.push("```", ...formatted, "```")
+  }
+  const result = output.join("\n")
+  return result.length <= limit ? result : message
+}
+
 function markdownTable(lines: readonly string[]): Extract<SlackComponent, { type: "table" }> | null {
   const columns = tableCells(lines[0] ?? "")
   const marks = tableCells(lines[1] ?? "")
@@ -773,9 +821,8 @@ export function markdownToSlackParts(markdown: string, options: { directives?: b
       index = end
       continue
     }
-    if (TABLE_ROW.test(line) && TABLE_SEPARATOR.test(lines[index + 1] ?? "")) {
-      let end = index + 2
-      while (end < lines.length && TABLE_ROW.test(lines[end] ?? "")) end++
+    const end = tableEnd(lines, index)
+    if (end > index) {
       const table = markdownTable(lines.slice(index, end))
       if (table) {
         flush()
