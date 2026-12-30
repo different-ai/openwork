@@ -75,11 +75,12 @@ function addModuleRuntime(cliRoot: string, files: PackedEntry[]) {
   }
 }
 
-export function buildCliTarGz(cliRoot: string, nativeModules: { name: string; root: string }[] = []): Buffer {
+export function buildCliTarGz(cliRoot: string, nativeModules: { name: string; root: string }[] = [], extra: PackedEntry[] = []): Buffer {
   const files: PackedEntry[] = [];
   collectFiles(cliRoot, join(cliRoot, "bin"), files);
   collectFiles(cliRoot, join(cliRoot, "src"), files);
   addModuleRuntime(cliRoot, files);
+  files.push(...extra);
   for (const { name, root } of nativeModules) {
     const entries: PackedEntry[] = [];
     collectFiles(root, root, entries);

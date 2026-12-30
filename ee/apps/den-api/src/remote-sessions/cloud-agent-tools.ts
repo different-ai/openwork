@@ -65,6 +65,7 @@ const appLaunchMetaSchema = z.object({
 const rpcResultSchema = z.object({ jsonrpc: z.literal("2.0"), id: z.literal(1), result: z.unknown(), error: z.never().optional() })
 
 const artifactTools = new Set(["prepare_app", "create_app", "update_app", "read_app", "read_app_data", "write_app_data"])
+const driveTool = "use_personal_drive"
 const maxTools = 24
 const maxText = 48_000
 const launchUnavailable = Symbol("cloud artifact launch unavailable")
@@ -98,6 +99,7 @@ type Effect = "read" | "write"
 type Rpc = { method: "tools/list"; params: { cursor?: string } } | { method: "tools/call"; params: { name: string; arguments: Record<string, unknown> } }
 type Dispatch = (actor: CloudActor, rpc: Rpc, scopes: readonly DenMcpTokenScope[], artifactCapability?: string, signal?: AbortSignal) => Promise<unknown>
 type Dependencies = {
+  drive?: typeof import("../drives/cloud-chat.js").cloudDrive
   classify: (name: string) => CloudAgentToolPolicy
   appMcpServersEnabled: boolean
   dispatch: Dispatch
@@ -150,6 +152,7 @@ function searchResponse(result: ReturnType<typeof readMcpCall>, text: string) {
 
 export function createCloudAgentTools(deps: Dependencies) {
   function effectOf(name: string): Effect | null {
+    if (name === driveTool) return deps.drive ? "write" : null
     if (!deps.appMcpServersEnabled && artifactTools.has(name)) return null
     const policy = deps.classify(name)
     return policy.exposure === "shared" && (policy.effect === "read" || policy.effect === "write") ? policy.effect : null
@@ -165,7 +168,7 @@ export function createCloudAgentTools(deps: Dependencies) {
         const result = mcpListSchema.parse(await deps.dispatch(actor, { method: "tools/list", params: cursor ? { cursor } : {} }, [DEN_MCP_READ_SCOPE], undefined, signal))
         for (const item of result.tools) {
           const tool = mcpToolSchema.safeParse(item)
-          if (!tool.success) continue
+          if (!tool.success || tool.data.name === driveTool) continue
           const { name, title, description, inputSchema } = tool.data
           const effect = effectOf(name)
           if (!effect) continue
@@ -186,6 +189,13 @@ export function createCloudAgentTools(deps: Dependencies) {
           cursors.add(cursor)
         }
       } while (cursor)
+      if (deps.drive && await deps.drive.enabled(actor)) {
+        const inputSchema = providerSafeToolSchema(anthropicSafeToolSchema(deps.drive.inputSchema))
+        if (!providerSchemaProblems(inputSchema).length) found.set(driveTool, {
+          name: driveTool, title: "My Drive", effect: "write", approval: "always", inputSchema,
+          description: "Ask once per operation in Build to list a My Drive folder, create a folder, read a file or save a file up to 32 KiB. List first for the exact file id to download or replace. Use content for text or contentBase64 for binary. Never retry a denied or uncertain operation.",
+        })
+      }
       const tools = [...found.values()].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0).slice(0, maxTools)
       return { version: `sha256:${createHash("sha256").update(canonicalJson(tools)).digest("hex")}`, tools }
     },
@@ -201,6 +211,11 @@ export function createCloudAgentTools(deps: Dependencies) {
         const age = (deps.now?.() ?? Date.now()) - Date.parse(approval.data.approvedAt)
         if (!Number.isFinite(age) || age < -60_000 || age > 10 * 60_000) return needsApproval
         if (!input.idempotencyKey) return invalidAgentToolRequest
+        if (name === driveTool) {
+          if (!deps.drive || !await deps.memberIsCurrent(actor) || !await deps.drive.enabled(actor)) return toolNotAvailable
+          signal?.throwIfAborted()
+          return deps.drive.execute(actor, args, { requestId: approval.data.requestId, idempotencyKey: input.idempotencyKey })
+        }
       }
       if (name === "create_app" || name === "update_app") {
         if (args.public === true || args.site === true || Object.hasOwn(args, "publicName")) {
@@ -311,11 +326,12 @@ export function createCloudAgentMcpDispatcher(transport: Transport): Dispatch {
   }
 }
 
-export async function denCloudAgentTools(fetch: (request: Request) => Response | Promise<Response>) {
+export async function denCloudAgentTools(fetch: (request: Request) => Response | Promise<Response>, drivePrompts = false) {
   const [{ classifyCloudAgentTool }, { env }, { resolveCloudActor }, { mintHeadlessRunMcpToken, revokeHeadlessRunMcpToken }, { dispatchCloudAgentMcpRequest }, { withPrimaryReads }] = await Promise.all([
     import("./cloud-agent-policy.js"), import("../env.js"), import("./cloud-actor.js"), import("../mcp/headless-run-token-mint.js"), import("../mcp/agent.js"), import("../read-routing.js"),
   ])
   return createCloudAgentTools({
+    drive: drivePrompts ? (await import("../drives/cloud-chat.js")).cloudDrive : undefined,
     classify: classifyCloudAgentTool,
     appMcpServersEnabled: env.appMcpServersEnabled,
     memberIsCurrent: async actor => {

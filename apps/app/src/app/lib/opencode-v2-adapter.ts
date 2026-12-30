@@ -2,7 +2,7 @@ import { GATEWAY_QUOTA_ADAPTER, inferenceErrorTransportMetadata, PROVIDER_BUDGET
 import { CLOUD_CHAT_MAX_FILES, CLOUD_CHAT_MAX_PATH_LENGTH, cloudChatSessionIdSchema, cloudChatStoredFileInfoSchema, cloudChatStoredFileName, cloudRunSchema } from "@openwork/types/den/remote-sessions";
 import { z } from "zod";
 import { personalProviderFailure, type PersonalProviderTestInput, type PersonalProviderTestResult } from "@openwork/types/personal-provider-test";
-import { providerKeyErrorCode } from "./inference-access";
+import { providerFailureEvidence, providerKeyErrorCode } from "./inference-access";
 import { readGatewayUsageScope } from "./gateway-usage-scope";
 import { DenApiError, resolveDenBaseUrls } from "./den";
 import { createOpencodeClient } from "@opencode-ai/sdk/v2/client";
@@ -1470,14 +1470,13 @@ const budgetReceipts = new WeakMap<object, BudgetReceipt>();
 
 export function mapV2SessionError(value: unknown): UnknownError | ApiError {
   const data = readRecord(value, "data") ?? value;
-  const reportedStatus = readNumber(data, "statusCode") ?? readNumber(data, "status");
-  const statuses = [readNumber(value, "statusCode"), readNumber(value, "status"), readNumber(data, "status"),
-    readNumber(readRecord(value, "response"), "status"), readNumber(readRecord(data, "response"), "status")];
-  const statusCode = reportedStatus === 429 ? statuses.find((status) => status !== undefined && status !== 429) ?? reportedStatus : reportedStatus ?? statuses.find((status) => status !== undefined);
+  const { status: statusCode, statusSource, transportCode } = providerFailureEvidence(value, { native: true });
   const responseBody = readString(data, "responseBody") ?? readString(value, "responseBody")
     ?? readString(readRecord(data, "response"), "body") ?? readString(readRecord(value, "response"), "body");
-  if (statusCode !== undefined) {
+  if (statusCode !== null) {
     const metadata = inferenceErrorTransportMetadata(value);
+    if (statusSource !== "error") metadata.httpStatusSource = statusSource;
+    if (statusCode === 200 && transportCode) metadata.transportCode = transportCode;
     if (!responseBody && (statusCode === 401 || statusCode === 403)) {
       const code = providerKeyErrorCode(readString(data, "code") ?? readString(readRecord(data, "error"), "code")
         ?? readString(value, "code") ?? readString(readRecord(value, "error"), "code"));
@@ -1521,6 +1520,11 @@ export function mapV2SessionError(value: unknown): UnknownError | ApiError {
       }
     })) budgetReceipts.set(mapped, receipt);
     return mapped;
+  }
+  if (transportCode) {
+    const message = readString(data, "message") ?? readString(value, "message") ?? "Provider connection failed";
+    const failure = { message, code: transportCode };
+    return { name: "UnknownError", data: failure };
   }
   return { name: "UnknownError", data: { message: errorMessage(value) } };
 }

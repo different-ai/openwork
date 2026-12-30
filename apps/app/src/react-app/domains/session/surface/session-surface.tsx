@@ -31,7 +31,7 @@ import { Button } from "@/components/ui/button";
 
 import { blockFirstSubmit, captureTaskRetry, featureAnalytics, rememberFailedTurn } from "@/app/lib/analytics";
 import { firstSubmitErrorDetail, firstSubmitErrorReason } from "../sync/first-submit-error";
-import { taskTurns, taskTurnScope, trackTaskTurn, withTaskTurnInterruption, type TrackedTaskTurn } from "../sync/task-turn-analytics";
+import { startSendPreparation, taskTurns, taskTurnScope, trackTaskTurn, withTaskTurnInterruption, type SendPreparation, type TrackedTaskTurn } from "../sync/task-turn-analytics";
 import type { TaskTurnOrigin } from "@openwork/product-analytics";
 import { createSessionInterruptionClient, hasTerminalSessionReply, interruptSessionTurn, sessionHasPendingSubmission, sessionNeedsStop, sessionWorkHeld, submitAfterInterruption, submitImmediateSessionTurn, subscribeSessionInterruption } from "@/app/lib/opencode-interruption";
 import { createClient, createPromptMessageID, isPromptAdmissionUnknown, promptAdmissionFailure, unwrap } from "@/app/lib/opencode";
@@ -291,6 +291,7 @@ export type SessionSurfaceProps = {
   environmentClient?: OpenworkServerClient | null;
   workspaceId: string;
   workspaceRoot: string;
+  workspaceType?: string;
   sandboxBackend?: string | null;
   sessionId: string;
   draftScope: string | null;
@@ -323,7 +324,7 @@ export type SessionSurfaceProps = {
   readOnlyChildSessions?: boolean;
   preserveQueuedDraftsOnStop?: boolean;
   onRestoreSession?: () => Promise<void>;
-  onSendDraft: (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null, origin?: TaskTurnOrigin, onTurnStarted?: (turn: TrackedTaskTurn) => void, delivery?: DurablePrompt) => Promise<CloudMcpSubmissionResult>;
+  onSendDraft: (draft: ComposerDraft, sessionId: string, onPrepared?: (text?: string) => void, agent?: string | null, origin?: TaskTurnOrigin, onTurnStarted?: (turn: TrackedTaskTurn) => void, delivery?: DurablePrompt, preparation?: SendPreparation) => Promise<CloudMcpSubmissionResult>;
   readPromptBindingRevision?: () => string | null | undefined;
   cloudMcpSubmissionState: CloudMcpSubmissionGateState;
   onOpenConnect: () => void;
@@ -786,6 +787,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       afterMessageId: () => queryClient.getQueryData<UIMessage[]>(reactTranscriptKey(props.workspaceId, props.sessionId))?.at(-1)?.id ?? null,
       workspaceId: props.workspaceId,
       workspaceRoot: props.workspaceRoot,
+      workspaceType: props.workspaceType,
       opencodeBaseUrl: props.opencodeBaseUrl,
       openworkToken: props.openworkToken,
       client: props.client,
@@ -808,6 +810,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     props.sessionId,
     props.workspaceId,
     props.workspaceRoot,
+    props.workspaceType,
     localQueuedItems.length,
     rejectedOwner,
     localRejectedRuntime,
@@ -1680,6 +1683,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     onPrepared?: (text?: string) => void,
     options: { consumeQueuedItem?: boolean; agent?: string | null; dismissQuestions?: boolean; steer?: boolean; queue?: boolean; delivery?: DurablePrompt; retryFrom?: { source: object; kind: "draft" | "resume" }; captureRetry?: (error: SessionErrorCardError) => DirectSessionRetry | undefined; onUnknownCommand?: () => void } = {},
   ): Promise<CloudMcpSubmissionResult | AutoAccessBlock | { outcome: "unknown" }> => {
+    const preparation = startSendPreparation();
     const client = props.client;
     const agent = options.agent !== undefined ? options.agent : getSessionAgentSelection(props.sessionId, props.selectedAgent);
     const messageId = nextDraft.messageId ?? createPromptMessageID();
@@ -1713,8 +1717,11 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
     try {
       if (childReadOnly) return { outcome: "cancelled", reason: "context_changed" };
       if (archived || !archiveStateKnown) throw new Error("This session is read-only. Restore it before sending.");
+      preparation.step = "model";
       if (sessionModelPending) throw new Error("The conversation's model is still loading. Retry shortly.");
+      preparation.step = "command";
       nextDraft = await resolveChatCommand(props.opencodeBaseUrl, nextDraft, props.listCommands);
+      preparation.step = "model";
       if (nextDraft.persistent && (!currentPersistentTurn(nextDraft.persistent, sessionModel.selectedModel) ||
         nextDraft.command || nextDraft.mode !== "prompt" || options.steer || options.queue)) {
         throw new Error(persistentUnavailable);
@@ -1722,6 +1729,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       if (nextDraft.unknownCommand) options.onUnknownCommand?.();
       if (getQueuedSendGeneration(props.sessionId) !== generation) throw new Error("Send cancelled by Stop.");
       const identity = readDenSettings();
+      preparation.step = "access";
       const freeBlock = !client || nextDraft.mode === "shell" ? null : isAutoModel(sessionModel.selectedModel) && props.openWorkModelsSyncing
         ? { outcome: "blocked", reason: "auto-access", wall: { state: "sync" } } satisfies AutoAccessBlock
         : await preflightAutoSubmission({ model: sessionModel.selectedModel, client,
@@ -1742,15 +1750,17 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         dispatchQueuedDrain(props.sessionId, { type: "send_result", itemId, outcome: freeBlock.outcome, at: Date.now() });
         return freeBlock;
       }
+      preparation.step = "history";
       const sendMessages = await openingHistory.readSendHistory({ revealLatest: true });
       if (getQueuedSendGeneration(props.sessionId) !== generation) throw new Error("Send cancelled by Stop.");
       const submit = async () => {
         if (getQueuedSendGeneration(props.sessionId) !== generation) return { outcome: "cancelled" as const, reason: "context_changed" as const };
+        preparation.step = "workspace";
         return props.onSendDraft({ ...nextDraft, messageId }, props.sessionId, onPrepared, agent,
           origin, (tracked) => {
             turn = tracked;
             if (options.retryFrom) captureTaskRetry(options.retryFrom.source, tracked.turnId, options.retryFrom.kind);
-          }, delivery);
+          }, delivery, preparation);
       };
       const directory = props.workspaceRoot.trim() || undefined;
       const submitWithoutInterrupt = () => submitAfterInterruption(props.opencodeBaseUrl, props.sessionId, submit, messageId);
@@ -1759,6 +1769,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         : submitImmediateSessionTurn<CloudMcpSubmissionResult>(props.opencodeBaseUrl, interruptionClient, props.sessionId,
           sendMessages, submit, { directory, messageID: messageId });
       if (options.steer) replacement = taskTurns.intent(taskTurnScope(props.opencodeBaseUrl, props.sessionId), "superseded");
+      preparation.step = "interruption";
       const result = options.dismissQuestions
         ? await submitAfterDismissingSessionQuestions({ client: interruptionClient, workspaceId: props.workspaceId, sessionId: props.sessionId, directory }, () => {
           if (getQueuedSendGeneration(props.sessionId) !== generation) throw new Error("Send cancelled by Stop.");
@@ -1796,7 +1807,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       }
       return result;
     } catch (nextError) {
-      const disposition = client ? sandboxSendDisposition(isPromptAdmissionUnknown(nextError) ? promptAdmissionFailure(nextError) : nextError, sandboxPending || sandboxMode === "force") : null;
+      const disposition = client && !isPromptAdmissionUnknown(nextError) ? sandboxSendDisposition(nextError, sandboxPending || sandboxMode === "force") : null;
       if (disposition?.kind === "deferred" && getQueuedSendGeneration(props.sessionId) === generation) {
         if (origin === "composer") blockFirstSubmit("runtime", "send_failed");
         turn?.reject(nextError);
@@ -1857,9 +1868,12 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
         );
       }
       parsed.retry = options.captureRetry?.(parsed);
-      turn ??= trackTaskTurn({ baseUrl: props.opencodeBaseUrl, sessionId: props.sessionId, origin,
-        draft: { ...nextDraft, messageId }, model: sessionModel.selectedModel,
-        textLength: (nextDraft.resolvedText ?? nextDraft.text).trim().length });
+      if (!turn) {
+        turn = trackTaskTurn({ baseUrl: props.opencodeBaseUrl, sessionId: props.sessionId, origin,
+          draft: { ...nextDraft, messageId }, model: sessionModel.selectedModel, preparation,
+          workspaceType: props.workspaceType, textLength: (nextDraft.resolvedText ?? nextDraft.text).trim().length });
+        if (options.retryFrom) captureTaskRetry(options.retryFrom.source, turn.turnId, options.retryFrom.kind);
+      }
       if (parsed.retry) rememberFailedTurn(parsed.retry, turn.turnId);
       turn.reject(nextError, parsed.kind === "model-not-found" ? "model-unavailable" : parsed.presentation?.kind, sessionModel.selectedModel);
       setError(parsed);
@@ -1873,7 +1887,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       pendingSendsRef.current.delete(submissionId);
       setPendingSendSessions([...pendingSendsRef.current.values()]);
     }
-  }, [snapshot?.session.parentID, archived, archiveStateKnown, sessionModelPending, interruptionClient, openingHistory.readSendHistory, props.onSendDraft, props.opencodeBaseUrl, props.selectedAgent, props.sessionId, props.workspaceId, props.workspaceRoot, removeQueuedDraftFromStore, renderedMessages.length, sessionOwner, setError, props.client, props.openWorkModelsSyncing, sessionModel.selectedModel, rejectedOwner, localRejectedRuntime, baseRenderedMessages, deliveryTracker, observeDelivery, sandboxPending, sandboxMode, inboxClient, props.readPromptBindingRevision, queryClient, childReadOnly, props.listCommands]);
+  }, [snapshot?.session.parentID, archived, archiveStateKnown, sessionModelPending, interruptionClient, openingHistory.readSendHistory, props.onSendDraft, props.opencodeBaseUrl, props.selectedAgent, props.sessionId, props.workspaceId, props.workspaceRoot, props.workspaceType, removeQueuedDraftFromStore, renderedMessages.length, sessionOwner, setError, props.client, props.openWorkModelsSyncing, sessionModel.selectedModel, rejectedOwner, localRejectedRuntime, baseRenderedMessages, deliveryTracker, observeDelivery, sandboxPending, sandboxMode, inboxClient, props.readPromptBindingRevision, queryClient, childReadOnly, props.listCommands]);
 
   const clearComposer = useCallback(() => {
     clearPersistedDraft();

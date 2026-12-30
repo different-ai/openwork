@@ -4631,7 +4631,7 @@ export function createDenClient(options: {
       const payload = await readOrganizationPayload(baseUrls, token, { organizationId: orgId, representation: "settings" });
       const features = isRecord(payload) && isRecord(payload.features) ? payload.features : {};
       const flags = Object.fromEntries(Object.entries(features).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean"));
-      if (token && (flags.organizationSetting || flags.computerTerminals)) {
+      if (token && (flags.organizationSetting || flags.computerTerminals || flags.personalDrives)) {
         const context = parseOrganizationContext(payload, orgId, "settings");
         if (context) {
           organizationFeatureContexts.set(flags, {

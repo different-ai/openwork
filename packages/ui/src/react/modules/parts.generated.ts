@@ -17,47 +17,48 @@ import type { Parts as P13 } from "./parts/computers"
 import type { Parts as P14 } from "./parts/connection-status"
 import type { Parts as P15 } from "./parts/connections"
 import type { Parts as P16 } from "./parts/dashboard"
-import type { Parts as P17 } from "./parts/den-members"
-import type { Parts as P18 } from "./parts/den-model-editor"
-import type { Parts as P19 } from "./parts/den-organization"
-import type { Parts as P20 } from "./parts/den-providers"
-import type { Parts as P21 } from "./parts/den-usage"
-import type { Parts as P22 } from "./parts/devices"
-import type { Parts as P23 } from "./parts/editors"
-import type { Parts as P24 } from "./parts/environment"
-import type { Parts as P25 } from "./parts/file-menu"
-import type { Parts as P26 } from "./parts/frame"
-import type { Parts as P27 } from "./parts/gateway-usage"
-import type { Parts as P28 } from "./parts/intro"
-import type { Parts as P29 } from "./parts/library-actions"
-import type { Parts as P30 } from "./parts/library-edit"
-import type { Parts as P31 } from "./parts/library"
-import type { Parts as P32 } from "./parts/local-providers"
-import type { Parts as P33 } from "./parts/message-history"
-import type { Parts as P34 } from "./parts/models"
-import type { Parts as P35 } from "./parts/palette"
-import type { Parts as P36 } from "./parts/panel"
-import type { Parts as P37 } from "./parts/preferences"
-import type { Parts as P38 } from "./parts/projects"
-import type { Parts as P39 } from "./parts/providers"
-import type { Parts as P40 } from "./parts/session-navigation"
-import type { Parts as P41 } from "./parts/session-sidebar"
-import type { Parts as P42 } from "./parts/session"
-import type { Parts as P43 } from "./parts/settings-accounts"
-import type { Parts as P44 } from "./parts/settings-diagnostics"
-import type { Parts as P45 } from "./parts/settings-nav"
-import type { Parts as P46 } from "./parts/settings-project"
-import type { Parts as P47 } from "./parts/settings-support"
-import type { Parts as P48 } from "./parts/shortcuts"
-import type { Parts as P49 } from "./parts/sidebar-actions"
-import type { Parts as P50 } from "./parts/sidebar-lists"
-import type { Parts as P51 } from "./parts/sidebar"
-import type { Parts as P52 } from "./parts/switcher"
-import type { Parts as P53 } from "./parts/task-starters"
-import type { Parts as P54 } from "./parts/tools"
-import type { Parts as P55 } from "./parts/usage"
+import type { Parts as P17 } from "./parts/den-drive"
+import type { Parts as P18 } from "./parts/den-members"
+import type { Parts as P19 } from "./parts/den-model-editor"
+import type { Parts as P20 } from "./parts/den-organization"
+import type { Parts as P21 } from "./parts/den-providers"
+import type { Parts as P22 } from "./parts/den-usage"
+import type { Parts as P23 } from "./parts/devices"
+import type { Parts as P24 } from "./parts/editors"
+import type { Parts as P25 } from "./parts/environment"
+import type { Parts as P26 } from "./parts/file-menu"
+import type { Parts as P27 } from "./parts/frame"
+import type { Parts as P28 } from "./parts/gateway-usage"
+import type { Parts as P29 } from "./parts/intro"
+import type { Parts as P30 } from "./parts/library-actions"
+import type { Parts as P31 } from "./parts/library-edit"
+import type { Parts as P32 } from "./parts/library"
+import type { Parts as P33 } from "./parts/local-providers"
+import type { Parts as P34 } from "./parts/message-history"
+import type { Parts as P35 } from "./parts/models"
+import type { Parts as P36 } from "./parts/palette"
+import type { Parts as P37 } from "./parts/panel"
+import type { Parts as P38 } from "./parts/preferences"
+import type { Parts as P39 } from "./parts/projects"
+import type { Parts as P40 } from "./parts/providers"
+import type { Parts as P41 } from "./parts/session-navigation"
+import type { Parts as P42 } from "./parts/session-sidebar"
+import type { Parts as P43 } from "./parts/session"
+import type { Parts as P44 } from "./parts/settings-accounts"
+import type { Parts as P45 } from "./parts/settings-diagnostics"
+import type { Parts as P46 } from "./parts/settings-nav"
+import type { Parts as P47 } from "./parts/settings-project"
+import type { Parts as P48 } from "./parts/settings-support"
+import type { Parts as P49 } from "./parts/shortcuts"
+import type { Parts as P50 } from "./parts/sidebar-actions"
+import type { Parts as P51 } from "./parts/sidebar-lists"
+import type { Parts as P52 } from "./parts/sidebar"
+import type { Parts as P53 } from "./parts/switcher"
+import type { Parts as P54 } from "./parts/task-starters"
+import type { Parts as P55 } from "./parts/tools"
+import type { Parts as P56 } from "./parts/usage"
 
-export type Parts = P0 & P1 & P2 & P3 & P4 & P5 & P6 & P7 & P8 & P9 & P10 & P11 & P12 & P13 & P14 & P15 & P16 & P17 & P18 & P19 & P20 & P21 & P22 & P23 & P24 & P25 & P26 & P27 & P28 & P29 & P30 & P31 & P32 & P33 & P34 & P35 & P36 & P37 & P38 & P39 & P40 & P41 & P42 & P43 & P44 & P45 & P46 & P47 & P48 & P49 & P50 & P51 & P52 & P53 & P54 & P55
+export type Parts = P0 & P1 & P2 & P3 & P4 & P5 & P6 & P7 & P8 & P9 & P10 & P11 & P12 & P13 & P14 & P15 & P16 & P17 & P18 & P19 & P20 & P21 & P22 & P23 & P24 & P25 & P26 & P27 & P28 & P29 & P30 & P31 & P32 & P33 & P34 & P35 & P36 & P37 & P38 & P39 & P40 & P41 & P42 & P43 & P44 & P45 & P46 & P47 & P48 & P49 & P50 & P51 & P52 & P53 & P54 & P55 & P56
 export type UI = {
   activity?: {
     when?: PartCondition
@@ -1036,6 +1037,112 @@ export type UI = {
     body?: PartChange<Parts["dashboard.body"], true>
     docs?: PartChange<Parts["dashboard.docs"], false>
     download?: PartChange<Parts["dashboard.download"], true>
+    drive?: {
+      when?: PartCondition
+      artifact?: PartChange<Parts["dashboard.drive.artifact"], true> & {
+        breadcrumbs?: PartChange<Parts["dashboard.drive.artifact.breadcrumbs"], true> & {
+          home?: PartChange<Parts["dashboard.drive.artifact.breadcrumbs.home"], true>
+        }
+        error?: PartChange<Parts["dashboard.drive.artifact.error"], true>
+        heading?: PartChange<Parts["dashboard.drive.artifact.heading"], true>
+        loading?: PartChange<Parts["dashboard.drive.artifact.loading"], true>
+        open?: PartChange<Parts["dashboard.drive.artifact.open"], true>
+        preview?: PartChange<Parts["dashboard.drive.artifact.preview"], true>
+        refresh?: PartChange<Parts["dashboard.drive.artifact.refresh"], true>
+        storage?: PartChange<Parts["dashboard.drive.artifact.storage"], true> & {
+          app?: PartChange<Parts["dashboard.drive.artifact.storage.app"], true>
+          database?: PartChange<Parts["dashboard.drive.artifact.storage.database"], true>
+        }
+        sync?: PartChange<Parts["dashboard.drive.artifact.sync"], true>
+      }
+      breadcrumbs?: PartChange<Parts["dashboard.drive.breadcrumbs"], true> & {
+        folder?: PartChange<Parts["dashboard.drive.breadcrumbs.folder"], true>
+        home?: PartChange<Parts["dashboard.drive.breadcrumbs.home"], true>
+      }
+      browser?: PartChange<Parts["dashboard.drive.browser"], true> & {
+        loading?: PartChange<Parts["dashboard.drive.browser.loading"], true>
+      }
+      confirm?: PartChange<Parts["dashboard.drive.confirm"], true>
+      empty?: PartChange<Parts["dashboard.drive.empty"], false>
+      error?: PartChange<Parts["dashboard.drive.error"], true> & {
+        retry?: PartChange<Parts["dashboard.drive.error.retry"], true>
+      }
+      folder?: PartChange<Parts["dashboard.drive.folder"], true> & {
+        cancel?: PartChange<Parts["dashboard.drive.folder.cancel"], true>
+        create?: PartChange<Parts["dashboard.drive.folder.create"], true>
+        name?: PartChange<Parts["dashboard.drive.folder.name"], true>
+      }
+      heading?: PartChange<Parts["dashboard.drive.heading"], true>
+      list?: PartChange<Parts["dashboard.drive.list"], true> & {
+        row?: PartChange<Parts["dashboard.drive.list.row"], true> & {
+          details?: PartChange<Parts["dashboard.drive.list.row.details"], true>
+          download?: PartChange<Parts["dashboard.drive.list.row.download"], true>
+          launch?: PartChange<Parts["dashboard.drive.list.row.launch"], true>
+          open?: PartChange<Parts["dashboard.drive.list.row.open"], true>
+          remove?: PartChange<Parts["dashboard.drive.list.row.remove"], true>
+        }
+      }
+      loading?: PartChange<Parts["dashboard.drive.loading"], true>
+      more?: PartChange<Parts["dashboard.drive.more"], true>
+      newFolder?: PartChange<Parts["dashboard.drive.newFolder"], true>
+      progress?: PartChange<Parts["dashboard.drive.progress"], true>
+      refresh?: PartChange<Parts["dashboard.drive.refresh"], true>
+      requests?: PartChange<Parts["dashboard.drive.requests"], true> & {
+        expired?: PartChange<Parts["dashboard.drive.requests.expired"], true>
+        row?: PartChange<Parts["dashboard.drive.requests.row"], true> & {
+          allow?: PartChange<Parts["dashboard.drive.requests.row.allow"], true>
+          decline?: PartChange<Parts["dashboard.drive.requests.row.decline"], true>
+        }
+      }
+      saved?: PartChange<Parts["dashboard.drive.saved"], true> & {
+        add?: PartChange<Parts["dashboard.drive.saved.add"], true>
+        breadcrumbs?: PartChange<Parts["dashboard.drive.saved.breadcrumbs"], true> & {
+          home?: PartChange<Parts["dashboard.drive.saved.breadcrumbs.home"], true>
+        }
+        computers?: PartChange<Parts["dashboard.drive.saved.computers"], true>
+        confirm?: PartChange<Parts["dashboard.drive.saved.confirm"], true>
+        empty?: PartChange<Parts["dashboard.drive.saved.empty"], false>
+        error?: PartChange<Parts["dashboard.drive.saved.error"], true>
+        heading?: PartChange<Parts["dashboard.drive.saved.heading"], true>
+        list?: PartChange<Parts["dashboard.drive.saved.list"], true> & {
+          row?: PartChange<Parts["dashboard.drive.saved.list.row"], true> & {
+            download?: PartChange<Parts["dashboard.drive.saved.list.row.download"], true>
+            remove?: PartChange<Parts["dashboard.drive.saved.list.row.remove"], true>
+          }
+        }
+        loading?: PartChange<Parts["dashboard.drive.saved.loading"], true>
+        more?: PartChange<Parts["dashboard.drive.saved.more"], true>
+        refresh?: PartChange<Parts["dashboard.drive.saved.refresh"], true>
+        workbot?: PartChange<Parts["dashboard.drive.saved.workbot"], true>
+      }
+      search?: PartChange<Parts["dashboard.drive.search"], true>
+      success?: PartChange<Parts["dashboard.drive.success"], true>
+      unavailable?: PartChange<Parts["dashboard.drive.unavailable"], true>
+      upload?: PartChange<Parts["dashboard.drive.upload"], true> & {
+        input?: PartChange<Parts["dashboard.drive.upload.input"], true>
+      }
+      usage?: PartChange<Parts["dashboard.drive.usage"], true>
+      workspace?: PartChange<Parts["dashboard.drive.workspace"], true> & {
+        cancel?: PartChange<Parts["dashboard.drive.workspace.cancel"], true>
+        empty?: PartChange<Parts["dashboard.drive.workspace.empty"], true>
+        error?: PartChange<Parts["dashboard.drive.workspace.error"], true>
+        heading?: PartChange<Parts["dashboard.drive.workspace.heading"], true>
+        incomplete?: PartChange<Parts["dashboard.drive.workspace.incomplete"], true>
+        list?: PartChange<Parts["dashboard.drive.workspace.list"], true> & {
+          row?: PartChange<Parts["dashboard.drive.workspace.list.row"], true> & {
+            save?: PartChange<Parts["dashboard.drive.workspace.list.row.save"], true>
+          }
+        }
+        loading?: PartChange<Parts["dashboard.drive.workspace.loading"], true>
+        more?: PartChange<Parts["dashboard.drive.workspace.more"], true>
+        refresh?: PartChange<Parts["dashboard.drive.workspace.refresh"], true>
+        replace?: PartChange<Parts["dashboard.drive.workspace.replace"], true>
+        search?: PartChange<Parts["dashboard.drive.workspace.search"], true> & {
+          input?: PartChange<Parts["dashboard.drive.workspace.search.input"], true>
+          submit?: PartChange<Parts["dashboard.drive.workspace.search.submit"], true>
+        }
+      }
+    }
     feedback?: PartChange<Parts["dashboard.feedback"], false>
     gateway?: {
       when?: PartCondition
@@ -1205,6 +1312,31 @@ export type UI = {
         editor?: PartChange<Parts["dashboard.organization.domains.editor"], true>
         empty?: PartChange<Parts["dashboard.organization.domains.empty"], false>
         restriction?: PartChange<Parts["dashboard.organization.domains.restriction"], true>
+      }
+      drives?: PartChange<Parts["dashboard.organization.drives"], true> & {
+        connection?: PartChange<Parts["dashboard.organization.drives.connection"], true> & {
+          edit?: PartChange<Parts["dashboard.organization.drives.connection.edit"], true>
+        }
+        editor?: PartChange<Parts["dashboard.organization.drives.editor"], true> & {
+          accessKey?: PartChange<Parts["dashboard.organization.drives.editor.accessKey"], true>
+          bucket?: PartChange<Parts["dashboard.organization.drives.editor.bucket"], true>
+          directUploads?: PartChange<Parts["dashboard.organization.drives.editor.directUploads"], true>
+          discard?: PartChange<Parts["dashboard.organization.drives.editor.discard"], true>
+          enable?: PartChange<Parts["dashboard.organization.drives.editor.enable"], true>
+          endpoint?: PartChange<Parts["dashboard.organization.drives.editor.endpoint"], true>
+          pathStyle?: PartChange<Parts["dashboard.organization.drives.editor.pathStyle"], true>
+          prefix?: PartChange<Parts["dashboard.organization.drives.editor.prefix"], true>
+          quota?: PartChange<Parts["dashboard.organization.drives.editor.quota"], true>
+          region?: PartChange<Parts["dashboard.organization.drives.editor.region"], true>
+          save?: PartChange<Parts["dashboard.organization.drives.editor.save"], true>
+          secretKey?: PartChange<Parts["dashboard.organization.drives.editor.secretKey"], true>
+        }
+        error?: PartChange<Parts["dashboard.organization.drives.error"], true> & {
+          retry?: PartChange<Parts["dashboard.organization.drives.error.retry"], true>
+        }
+        loading?: PartChange<Parts["dashboard.organization.drives.loading"], true>
+        readOnly?: PartChange<Parts["dashboard.organization.drives.readOnly"], true>
+        success?: PartChange<Parts["dashboard.organization.drives.success"], true>
       }
       heading?: PartChange<Parts["dashboard.organization.heading"], true>
       identity?: PartChange<Parts["dashboard.organization.identity"], true> & {
@@ -2863,6 +2995,7 @@ export type UI = {
         attention?: PartChange<Parts["sidebar.navigation.automations.attention"], true>
       }
       dashboard?: PartChange<Parts["sidebar.navigation.dashboard"], false>
+      drive?: PartChange<Parts["sidebar.navigation.drive"], false>
       library?: PartChange<Parts["sidebar.navigation.library"], false>
     }
     pinned?: {
@@ -3696,6 +3829,110 @@ export const partDefinitions = {
   "dashboard.pageHeading": { fields: ["visible"], data: [], preserve: false },
   "dashboard.download": { fields: [], data: [], preserve: true },
   "dashboard.body": { fields: [], data: [], preserve: true },
+  "dashboard.organization.drives": { fields: ["title"], data: ["title"], preserve: true },
+  "dashboard.organization.drives.readOnly": { fields: [], data: [], preserve: true },
+  "dashboard.organization.drives.loading": { fields: [], data: [], preserve: true },
+  "dashboard.organization.drives.connection": { fields: [], data: [], preserve: true },
+  "dashboard.organization.drives.connection.edit": { fields: [], data: [], preserve: true },
+  "dashboard.organization.drives.editor": { fields: [], data: ["disabled"], preserve: true },
+  "dashboard.organization.drives.editor.endpoint": { fields: [], data: [], preserve: true },
+  "dashboard.organization.drives.editor.region": { fields: [], data: [], preserve: true },
+  "dashboard.organization.drives.editor.bucket": { fields: [], data: [], preserve: true },
+  "dashboard.organization.drives.editor.prefix": { fields: [], data: [], preserve: true },
+  "dashboard.organization.drives.editor.accessKey": { fields: [], data: [], preserve: true },
+  "dashboard.organization.drives.editor.secretKey": { fields: [], data: [], preserve: true },
+  "dashboard.organization.drives.editor.quota": { fields: [], data: [], preserve: true },
+  "dashboard.organization.drives.editor.directUploads": { fields: [], data: [], preserve: true },
+  "dashboard.organization.drives.editor.pathStyle": { fields: [], data: [], preserve: true },
+  "dashboard.organization.drives.editor.enable": { fields: [], data: [], preserve: true },
+  "dashboard.organization.drives.editor.discard": { fields: [], data: ["disabled"], preserve: true },
+  "dashboard.organization.drives.editor.save": { fields: [], data: ["disabled"], preserve: true },
+  "dashboard.organization.drives.success": { fields: [], data: [], preserve: true },
+  "dashboard.organization.drives.error": { fields: [], data: [], preserve: true },
+  "dashboard.organization.drives.error.retry": { fields: ["label"], data: ["label"], preserve: true },
+  "dashboard.drive.artifact.breadcrumbs": { fields: [], data: [], preserve: true },
+  "dashboard.drive.artifact.breadcrumbs.home": { fields: ["label"], data: ["label"], preserve: true },
+  "dashboard.drive.artifact.heading": { fields: [], data: [], preserve: true },
+  "dashboard.drive.artifact.refresh": { fields: ["label"], data: ["disabled","label"], preserve: true },
+  "dashboard.drive.artifact.open": { fields: ["label"], data: ["label"], preserve: true },
+  "dashboard.drive.artifact.error": { fields: [], data: [], preserve: true },
+  "dashboard.drive.artifact.loading": { fields: [], data: [], preserve: true },
+  "dashboard.drive.artifact.preview": { fields: ["title"], data: ["title"], preserve: true },
+  "dashboard.drive.artifact.sync": { fields: [], data: [], preserve: true },
+  "dashboard.drive.artifact.storage": { fields: ["title"], data: ["title"], preserve: true },
+  "dashboard.drive.artifact.storage.app": { fields: ["title"], data: ["title"], preserve: true },
+  "dashboard.drive.artifact.storage.database": { fields: ["title"], data: ["title"], preserve: true },
+  "dashboard.drive.workspace.heading": { fields: ["title"], data: ["title"], preserve: true },
+  "dashboard.drive.workspace.refresh": { fields: ["label"], data: ["disabled","label"], preserve: true },
+  "dashboard.drive.workspace.cancel": { fields: ["label"], data: ["disabled","label"], preserve: true },
+  "dashboard.drive.workspace.error": { fields: [], data: [], preserve: true },
+  "dashboard.drive.workspace.loading": { fields: [], data: [], preserve: true },
+  "dashboard.drive.workspace.incomplete": { fields: [], data: [], preserve: true },
+  "dashboard.drive.workspace.search": { fields: [], data: [], preserve: true },
+  "dashboard.drive.workspace.search.input": { fields: ["placeholder"], data: ["disabled","placeholder"], preserve: true },
+  "dashboard.drive.workspace.search.submit": { fields: ["label"], data: ["disabled","label"], preserve: true },
+  "dashboard.drive.workspace.empty": { fields: [], data: [], preserve: true },
+  "dashboard.drive.workspace.list": { fields: [], data: [], preserve: true },
+  "dashboard.drive.workspace.list.row": { fields: [], data: [], preserve: true },
+  "dashboard.drive.workspace.list.row.save": { fields: [], data: [], preserve: true },
+  "dashboard.drive.workspace.more": { fields: ["label"], data: ["disabled","label"], preserve: true },
+  "dashboard.drive.workspace.replace": { fields: [], data: [], preserve: true },
+  "dashboard.drive.loading": { fields: [], data: [], preserve: true },
+  "dashboard.drive.unavailable": { fields: [], data: [], preserve: true },
+  "dashboard.drive.artifact": { fields: [], data: [], preserve: true },
+  "dashboard.drive.saved": { fields: [], data: [], preserve: true },
+  "dashboard.drive.browser": { fields: [], data: [], preserve: true },
+  "dashboard.drive.heading": { fields: ["title"], data: ["title"], preserve: true },
+  "dashboard.drive.refresh": { fields: ["label"], data: ["disabled","label"], preserve: true },
+  "dashboard.drive.newFolder": { fields: ["label"], data: ["disabled","label"], preserve: true },
+  "dashboard.drive.upload": { fields: ["label"], data: ["disabled","label"], preserve: true },
+  "dashboard.drive.upload.input": { fields: [], data: [], preserve: true },
+  "dashboard.drive.requests.expired": { fields: [], data: [], preserve: true },
+  "dashboard.drive.requests": { fields: [], data: [], preserve: true },
+  "dashboard.drive.requests.row": { fields: [], data: [], preserve: true },
+  "dashboard.drive.requests.row.decline": { fields: [], data: [], preserve: true },
+  "dashboard.drive.requests.row.allow": { fields: [], data: [], preserve: true },
+  "dashboard.drive.breadcrumbs": { fields: [], data: [], preserve: true },
+  "dashboard.drive.breadcrumbs.home": { fields: ["label"], data: ["disabled","label"], preserve: true },
+  "dashboard.drive.breadcrumbs.folder": { fields: [], data: ["disabled"], preserve: true },
+  "dashboard.drive.search": { fields: ["placeholder"], data: ["placeholder"], preserve: true },
+  "dashboard.drive.folder": { fields: [], data: [], preserve: true },
+  "dashboard.drive.folder.name": { fields: ["placeholder"], data: ["disabled","placeholder"], preserve: true },
+  "dashboard.drive.folder.cancel": { fields: ["label"], data: ["disabled","label"], preserve: true },
+  "dashboard.drive.folder.create": { fields: ["label"], data: ["disabled","label"], preserve: true },
+  "dashboard.drive.error": { fields: [], data: [], preserve: true },
+  "dashboard.drive.error.retry": { fields: ["label"], data: ["label"], preserve: true },
+  "dashboard.drive.progress": { fields: [], data: [], preserve: true },
+  "dashboard.drive.success": { fields: [], data: [], preserve: true },
+  "dashboard.drive.browser.loading": { fields: [], data: [], preserve: true },
+  "dashboard.drive.empty": { fields: ["visible"], data: [], preserve: false },
+  "dashboard.drive.list": { fields: [], data: [], preserve: true },
+  "dashboard.drive.list.row": { fields: [], data: ["kind"], preserve: true },
+  "dashboard.drive.list.row.open": { fields: [], data: ["disabled"], preserve: true },
+  "dashboard.drive.list.row.launch": { fields: [], data: [], preserve: true },
+  "dashboard.drive.list.row.details": { fields: [], data: [], preserve: true },
+  "dashboard.drive.list.row.download": { fields: [], data: ["disabled"], preserve: true },
+  "dashboard.drive.list.row.remove": { fields: [], data: ["disabled"], preserve: true },
+  "dashboard.drive.more": { fields: ["label"], data: ["disabled","label"], preserve: true },
+  "dashboard.drive.usage": { fields: ["label"], data: ["label"], preserve: true },
+  "dashboard.drive.confirm": { fields: [], data: [], preserve: true },
+  "dashboard.drive.saved.breadcrumbs": { fields: [], data: [], preserve: true },
+  "dashboard.drive.saved.breadcrumbs.home": { fields: ["label"], data: ["label"], preserve: true },
+  "dashboard.drive.workspace": { fields: [], data: [], preserve: true },
+  "dashboard.drive.saved.heading": { fields: ["title"], data: ["title"], preserve: true },
+  "dashboard.drive.saved.refresh": { fields: ["label"], data: ["disabled","label"], preserve: true },
+  "dashboard.drive.saved.add": { fields: ["label"], data: ["label"], preserve: true },
+  "dashboard.drive.saved.workbot": { fields: ["label"], data: ["label"], preserve: true },
+  "dashboard.drive.saved.computers": { fields: ["label"], data: ["label"], preserve: true },
+  "dashboard.drive.saved.error": { fields: [], data: [], preserve: true },
+  "dashboard.drive.saved.loading": { fields: [], data: [], preserve: true },
+  "dashboard.drive.saved.empty": { fields: ["visible"], data: [], preserve: false },
+  "dashboard.drive.saved.list": { fields: [], data: [], preserve: true },
+  "dashboard.drive.saved.list.row": { fields: [], data: [], preserve: true },
+  "dashboard.drive.saved.list.row.download": { fields: [], data: ["disabled"], preserve: true },
+  "dashboard.drive.saved.list.row.remove": { fields: [], data: ["disabled"], preserve: true },
+  "dashboard.drive.saved.more": { fields: ["label"], data: ["disabled","label"], preserve: true },
+  "dashboard.drive.saved.confirm": { fields: [], data: [], preserve: true },
   "dashboard.members.loading": { fields: [], data: ["collection"], preserve: true },
   "dashboard.members.unavailable": { fields: [], data: ["collection"], preserve: true },
   "dashboard.members.heading": { fields: ["title"], data: ["collection","title"], preserve: true },
@@ -4533,6 +4770,7 @@ export const partDefinitions = {
   "sidebar.navigation.dashboard": { fields: ["action","icon","label","visible"], data: ["Icon","invoke","label","selected"], preserve: false },
   "sidebar.navigation.automations": { fields: ["action","icon","label","visible"], data: ["Icon","invoke","label","needsAttention","selected","standalone"], preserve: false },
   "sidebar.navigation.automations.attention": { fields: [], data: ["notice"], preserve: true },
+  "sidebar.navigation.drive": { fields: ["action","icon","label","visible"], data: ["Icon","invoke","label","selected","standalone"], preserve: false },
   "sidebar.navigation.library": { fields: ["action","icon","label","visible"], data: ["Icon","invoke","label","selected","standalone"], preserve: false },
   "sidebar.pinned.list": { fields: [], data: ["count"], preserve: true },
   "sidebar.archived.list": { fields: [], data: ["count"], preserve: true },

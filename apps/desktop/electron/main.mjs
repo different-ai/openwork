@@ -1,8 +1,8 @@
 import { processBlankSlateProfile, resolveBlankSlateLaunch } from "./blank-slate-profile.mjs";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { createResourceMonitor } from "./resource-monitor.mjs";
-import { createDesktopAnalytics, postAnalyticsBatch } from "./desktop-analytics.mjs";
+import { createDesktopAnalytics, postAnalyticsBatch, registerDesktopAnalyticsIpc } from "./desktop-analytics.mjs";
 import { createServer } from "node:http";
 import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import {
@@ -203,6 +203,22 @@ const audioHelper = path.join(app.isPackaged ? path.join(process.resourcesPath, 
   process.platform === "win32" ? "openwork-dictation.exe" : "openwork-dictation");
 const [macMajor, macMinor] = process.platform === "darwin" ? process.getSystemVersion().split(".").map(Number) : [0, 0];
 const canPickAppAudio = (macMajor > 15 || (macMajor === 15 && macMinor >= 2)) && existsSync(audioHelper);
+let cameraFrame = null;
+let cameraUntil = 0;
+ipcMain.handle("openwork:media:camera", async (event, enable) => {
+  const frame = event.senderFrame;
+  const url = frame && URL.parse(frame.url);
+  if (!frame || event.sender !== mainWindow?.webContents || frame !== event.sender.mainFrame
+    || !url || !desktopDocument || url.protocol !== desktopDocument.protocol || url.host !== desktopDocument.host
+    || (url.protocol === "file:" && url.pathname !== desktopDocument.pathname)) return false;
+  if (!enable) { cameraFrame = null; return true; }
+  if (!mainWindow.isFocused()) return false;
+  if (process.platform === "darwin" && !await systemPreferences.askForMediaAccess("camera")) return false;
+  if (event.sender.isDestroyed() || frame !== event.sender.mainFrame) return false;
+  cameraFrame = frame;
+  cameraUntil = Date.now() + 10000;
+  return true;
+});
 ipcMain.on("openwork:media:application-available", event => {
   event.returnValue = canPickAppAudio && event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame;
 });
@@ -3425,28 +3441,7 @@ ipcMain.on("openwork:window-fullscreen-sync", (event) => {
 ipcMain.on("openwork:window-in-view-sync", (event) => {
   event.returnValue = event.sender === mainWindow?.webContents ? mainWindowInView?.inView() ?? true : true;
 });
-const fromAnalyticsFrame = (event) => Boolean(mainWindow && event.sender === mainWindow.webContents && event.senderFrame === event.sender.mainFrame);
-ipcMain.on("openwork:analytics:launch-id", (event) => {
-  event.returnValue = fromAnalyticsFrame(event) ? desktopAnalytics?.launchId ?? null : null;
-});
-ipcMain.on("openwork:analytics:configure", (event, config) => {
-  event.returnValue = false;
-  if (!fromAnalyticsFrame(event)) return;
-  const analyticsDestination = analyticsAllowed && config?.host === "https://us.i.posthog.com"
-    && typeof config.key === "string" && /^phc_[A-Za-z0-9]{1,124}$/.test(config.key) && typeof config.distinctId === "string"
-    ? { host: config.host, key: config.key, distinctId: config.distinctId } : null;
-  const fingerprint = analyticsDestination
-    ? createHash("sha256").update(`${analyticsDestination.host}\n${analyticsDestination.key}`).digest("hex") : "";
-  event.returnValue = desktopAnalytics?.configure(analyticsDestination, fingerprint) === true;
-});
-ipcMain.handle("openwork:analytics:enqueue", (event, name, properties) => fromAnalyticsFrame(event)
-  && desktopAnalytics?.enqueue(name, properties) === true);
-ipcMain.on("openwork:analytics:flush", (event) => {
-  if (fromAnalyticsFrame(event)) void desktopAnalytics?.flush();
-});
-ipcMain.on("openwork:analytics:ready", (event) => {
-  if (fromAnalyticsFrame(event)) desktopAnalytics?.advance("app_ready");
-});
+registerDesktopAnalyticsIpc({ ipcMain, desktopAnalytics, getMainWindow: () => mainWindow });
 
 ipcMain.handle("openwork:desktop", handleDesktopInvoke);
 const desktopStreamFetch = createDesktopStreamFetch((url, init) => fetchFiniteDesktopHttp(url, init, electronNet.fetch));
@@ -3702,7 +3697,8 @@ or use: pnpm dev:worktree`);
     holdSpellcheckerUntilActivation(workspaceStore.readDesktopBootstrapConfigSync());
     const systemCaCertificates = await runtimeManager.systemCaCertificates();
     session.defaultSession.setCertificateVerifyProc(createSystemCaCertificateVerifyProc(systemCaCertificates));
-    installMediaPermissionHandlers(session, () => mainWindow);
+    installMediaPermissionHandlers(session, () => mainWindow, contents =>
+      Boolean(cameraFrame && contents?.mainFrame === cameraFrame && Date.now() < cameraUntil));
     await runPendingNukeCleanup({
       env: process.env,
       homedir: os.homedir(),

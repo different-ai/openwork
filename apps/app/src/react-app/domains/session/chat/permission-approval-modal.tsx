@@ -337,6 +337,7 @@ function cloudComputerApproval(permission: PendingPermission) {
 }
 
 const cloudToolActions = new Map([
+  ["use_personal_drive", "Allow this My Drive action"],
   ["create_app", "Create an artifact"],
   ["update_app", "Update an artifact"],
   ["create_skill", "Create a private skill"],

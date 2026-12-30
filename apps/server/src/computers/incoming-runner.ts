@@ -95,7 +95,7 @@ export async function runIncomingAssignment(assignment: ComputerCommandAssignmen
 
 export function createIncomingRunner(deps: {
   sandbox: IncomingSandbox & Pick<ReturnType<typeof createIncomingSandbox>, "stop">;
-  settings(credential: RunnerCredential): Promise<RunnerSettings>;
+  settings(credential: RunnerCredential, assignment?: ComputerCommandAssignment): Promise<RunnerSettings>;
   available(): Promise<boolean>;
   rejected(credential: RunnerCredential): void;
   featureOff(credential: RunnerCredential): void;
@@ -121,7 +121,7 @@ export function createIncomingRunner(deps: {
           try {
             const { assignment } = computerCommandClaimResponseSchema.parse(await request(`${path}/claim`, signal, { method: "POST" }));
             if (assignment.id !== item.id) throw new Error("Unexpected assignment");
-            const result = await runIncomingAssignment(assignment, await deps.settings(credential), deps.sandbox, signal);
+            const result = await runIncomingAssignment(assignment, await deps.settings(credential, assignment), deps.sandbox, signal);
             if (result.status === "file") {
               await request(`${path}/file`, signal, { method: "POST", body: result.bytes, timeoutMs: 90_000 });
             } else await request(`${path}/complete`, signal, { method: "POST", body: result });

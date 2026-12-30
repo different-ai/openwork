@@ -63,6 +63,7 @@ export type WorkbotDeps = {
   workspaceAssistant?: (organizationId: string) => Promise<boolean>
   guidedNavigation?: (organizationId: string) => Promise<boolean>
   teachingNavigation?: (organizationId: string) => Promise<boolean>
+  driveFolder?: string
   officeVisualReview?: boolean
   conversationMentions?: boolean
   connectors?: () => Promise<WorkbotConnectors>
@@ -421,6 +422,7 @@ async function settleSession(actor: WorkbotActor, timeZone: string, deps: Workbo
   }
   const common = {
     files: true,
+    ...(deps.driveFolder ? { driveFolder: deps.driveFolder } : {}),
     computer: WORKBOT_COMPUTER,
     desktop: desktopViews.length > 0,
     ...(desktopViews.length ? { desktopViews } : {}),

@@ -181,6 +181,7 @@ import { WorkspaceAvatarPicker } from "./workspace-avatar-picker";
 import { isSameWorkbenchSession, useWorkbenchStore, workbenchSessionKey, type WorkbenchSessionTab } from "../chat/workbench-store";
 import { shouldHideAttachedSideChat } from "./side-chat-status";
 import { hideParentSideChat, returnToParentEligibility, returnToParentMenuProps, sideChatStatus, type ParentSideChatIndex } from "./parent-side-chats";
+import { MyDriveDestination } from "./my-drive-destination";
 import { SidebarDestination } from "./sidebar-destination";
 import { SessionTitle } from "./session-title";
 import { VirtualFeedRows } from "./virtual-feed-rows";
@@ -941,6 +942,7 @@ function AppSidebarContent(props: AppSidebarProps) {
                 {({ selected, Icon, label, invoke }) => <SidebarDestination active={selected} icon={Icon} label={label} onSelect={invoke} />}
               </PublicPart>
             ) : null}
+            <MyDriveDestination />
             {props.onOpenAutomations ? (
               <PublicPart path="sidebar.navigation.automations" value={{
                 selected: props.automationsActive === true, standalone: false, Icon: Clock3, label: "Automations",

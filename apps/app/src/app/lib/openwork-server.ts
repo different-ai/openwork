@@ -619,6 +619,8 @@ export type OpenworkMcpItem = {
 };
 
 export type OpenworkMcpAppResource = {
+  access?: { dedicated: boolean; devices: ("camera" | "microphone")[] };
+  provider?: { id: string; name: string; connectionId?: string; viewKey?: string };
   hostConnectionActions?: true;
   launchId?: string;
   refresh?: { resourceDigest: string; expiresAt: number };

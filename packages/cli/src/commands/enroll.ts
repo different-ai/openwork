@@ -53,7 +53,7 @@ export async function pair(context: Context) {
   const result = await send(`${path}/pair`, authHeaders(session), { method: "POST", body: { label, sourceId } })
   const code = optionalText(result, "code")
   if (!code || !/^[a-f0-9]{32}$/.test(code)) throw new CliError("invalid_code", "Den returned an invalid pairing code.")
-  io.out(`On the other computer, run openwork computers enroll --base-url ${baseUrl}\nEnter this only in the hidden prompt, never in chat. If expired, run pair again.\nPrivate pairing code (one use, 5 minutes): ${code}`)
+  io.out(`On the other computer, run openwork computers enroll --pairing-code --base-url ${baseUrl}\nEnter this only in the hidden prompt, never in chat. If expired, run pair again.\nPrivate pairing code (one use, 5 minutes): ${code}`)
   const id = optionalText(result, "computerId")
   if (!id || !device.test(id)) return
   io.out(`Waiting for ${label} to connect. Ctrl+C stops this check.`)

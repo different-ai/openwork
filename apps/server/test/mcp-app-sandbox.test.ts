@@ -37,3 +37,16 @@ test("each App's policy stays in its own cached URL", () => {
   assert.match(open["Content-Security-Policy"], /connect-src 'none'/);
   assert.match(scoped["Content-Security-Policy"], /connect-src https:\/\/api\.example/);
 });
+
+test("a dedicated view stays inside its connector's origin with no ambient device access", async () => {
+  const { dedicatedViewResponse } = await import("../src/mcp-app-sandbox.js");
+  const view = dedicatedViewResponse("<!doctype html><p>Board</p>", JSON.parse(csp));
+  assert.match(view.headers.get("Content-Security-Policy") ?? "", /frame-src 'none'/);
+  assert.match(view.headers.get("Permissions-Policy") ?? "", /camera=\(\), microphone=\(\)/);
+  assert.equal(view.headers.get("Cache-Control"), "no-store");
+  assert.equal(view.headers.get("Referrer-Policy"), "no-referrer");
+  const html = await view.text();
+  assert.ok(html.startsWith("<!doctype html><script>"));
+  assert.ok(html.includes("openwork/interaction-ready"));
+  assert.ok(html.endsWith("<p>Board</p>"));
+});
