@@ -208,7 +208,7 @@ import { MessageListProvider, type DispatchAction } from "@/components/chat/mess
 import { createPortableReplyCopyAdapter } from "./message-copy-actions";
 import { TaskOutcomeFeedback } from "./task-outcome-feedback";
 import type { PersonalProviderTest } from "@openwork/types/personal-provider-test";
-import { PersonalProviderTestDialog } from "../../connections/provider-auth/personal-provider-test";
+import { PersonalProviderTestDialog } from "@/react-app/design-system/personal-provider-test";
 import { ProviderTestContext } from "@/components/chat/task-recovery";
 import { NoCreatedSkillSharing, type CreatedSkillSharingProviderProps } from "@/react-app/kernel/created-skill-sharing";
 import { AUTOMATION_SESSION_TITLE_PREFIX, useSessionExtensions } from "@/react-app/kernel/session-extensions";
@@ -3785,8 +3785,10 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   return (
     <DevProfiler id="SessionSurface">
     <ProviderTestContext.Provider value={canTest ? openTest : null}>
-    {canTest && testing === testScope && props.onTestProvider && <PersonalProviderTestDialog provider={testTarget.providerID}
-      model={testTarget.modelID} source="chat" check={props.onTestProvider} close={() => setTesting(null)} />}
+    {canTest && testing === testScope && props.onTestProvider && <PublicPart path="connections.provider.test.panel" value={{ source: "chat" }}>
+        <PersonalProviderTestDialog provider={testTarget.providerID}
+      model={testTarget.modelID} source="chat" check={props.onTestProvider} close={() => setTesting(null)} />
+      </PublicPart>}
     <MarkdownTableExpand>
     <div
       data-session-surface-id={props.sessionId}

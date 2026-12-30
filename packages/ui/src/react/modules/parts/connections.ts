@@ -13,6 +13,14 @@ export type Parts = {
   "connections.provider.picker.empty": { label: string; filtered: boolean }
   "connections.provider.picker.shortcuts": {}
   "connections.provider.detail.test": { busy: boolean; disabled: boolean }
+  "connections.provider.detail.keyField": { disabled: boolean }
+  "connections.provider.test.address": { disabled: boolean }
+  "connections.provider.test.model": { disabled: boolean }
+  "connections.provider.test.run": { label: string; disabled: boolean }
+  "connections.provider.test.cancel": { label: string }
+  "connections.provider.test.dialog": { source: "chat" | "settings" }
+  "connections.provider.test.panel": { source: "chat" | "settings" }
+  "connections.provider.test.key": {}
   "connections.provider.detail.methods": { label: string }
   /** @preserve */
   "connections.provider.detail.alternatives": { label: string }

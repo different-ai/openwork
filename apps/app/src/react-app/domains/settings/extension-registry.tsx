@@ -1,6 +1,6 @@
 /** @jsxImportSource react */
 import type { PersonalProviderTest } from "@openwork/types/personal-provider-test";
-import type { PersonalTestReceipt } from "../connections/provider-auth/personal-provider-test";
+import type { PersonalTestReceipt } from "@/react-app/design-system/personal-provider-test";
 import type { ReactNode } from "react";
 import type { McpDirectoryInfo } from "../../../app/constants";
 import { extensionContribution } from "../../../app/extensions";

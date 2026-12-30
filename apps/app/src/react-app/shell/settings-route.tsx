@@ -103,7 +103,7 @@ import { ORG_OPENWORK_MODELS_PROVIDER_ID, planOpenWorkModelsRow } from "@/react-
 import { useProviderAccounts } from "@/react-app/infra/provider-accounts";
 import { deviceProviders, useLocalProviderEngineStates } from "@/react-app/domains/connections/provider-auth/local-provider-engine-state";
 import { captureAnalyticsEvent } from "@/app/lib/analytics";
-import { personalTestSummary, type PersonalTestReceipt } from "@/react-app/domains/connections/provider-auth/personal-provider-test";
+import { personalTestSummary, type PersonalTestReceipt } from "@/react-app/design-system/personal-provider-test";
 import { LocalModelsBlocked, OllamaConfig } from "@/react-app/domains/settings/ollama-config";
 import "@/react-app/domains/settings/browser-extension-config";
 import { useSettingsExtensionController } from "@/react-app/domains/settings/settings-extension-controller";

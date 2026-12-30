@@ -42,7 +42,7 @@ import { openDesktopUrl } from "@/app/lib/desktop";
 import { accountMethod, type ProviderAccount } from "@/react-app/infra/provider-accounts";
 import type { PersonalProviderTest } from "@openwork/types/personal-provider-test";
 import { captureAnalyticsEvent } from "@/app/lib/analytics";
-import { PersonalProviderTestFields, personalTestSummary, type ProviderTestHandle } from "./personal-provider-test";
+import { PersonalProviderTestFields, personalTestSummary, type ProviderTestHandle } from "@/react-app/design-system/personal-provider-test";
 import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { isDesktopRuntime } from "@/app/utils";
 import { compareProviders } from "@/app/utils/providers";
@@ -1174,6 +1174,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                     </div>
                   ) : null}
                   {formFields}
+                  <PublicPart path="connections.provider.detail.keyField" value={{ disabled: actionDisabled }}>
                   <SecretTextInput
                     id="provider-auth-api-key"
                     label="API key"
@@ -1188,6 +1189,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                     onSubmit={() => void handleApiSubmit()}
                     disabled={actionDisabled}
                   />
+                  </PublicPart>
                   {props.onTestProvider && <PersonalProviderTestFields key={selectedEntry.id} provider={selectedEntry.id}
                     models={props.providers.find(item => item.id === selectedEntry.id)?.models}
                     endpoint={props.providers.find(item => item.id === selectedEntry.id)?.endpoint}

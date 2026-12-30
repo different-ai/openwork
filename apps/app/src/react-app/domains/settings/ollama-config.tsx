@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Download, Loader2, Lock, RefreshCw, XCircle } from "lucide-react";
 
-import { PersonalProviderTestFields, type ProviderTestHandle } from "../connections/provider-auth/personal-provider-test";
+import { PersonalProviderTestFields, type ProviderTestHandle } from "@/react-app/design-system/personal-provider-test";
 import { PublicPart, useLayoutProtection } from "@openwork/ui/modules";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";

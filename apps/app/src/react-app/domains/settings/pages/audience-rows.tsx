@@ -14,7 +14,7 @@ import { t } from "@/i18n";
 import type { AiSettingsViewProps, ConnectedProvider } from "./ai-view";
 import { accountMethod, ProviderAccessError } from "@/react-app/infra/provider-accounts";
 import { PublicPart } from "@/react-app/kernel/modules/public-part";
-import { PersonalProviderTestDialog } from "../../connections/provider-auth/personal-provider-test";
+import { PersonalProviderTestDialog } from "@/react-app/design-system/personal-provider-test";
 import { ProviderAccountsDialog } from "./provider-accounts-dialog";
 import { ProviderList, ProviderRow } from "./provider-rows";
 
@@ -182,8 +182,10 @@ export function PersonalProviders({
     </PublicPart> : null;
   return (
     <>
-      {testTarget && settings.testProvider && <PersonalProviderTestDialog provider={testTarget.id} models={testOptions?.models}
-        endpoint={testOptions?.endpoint} check={settings.testProvider} close={() => setTesting(null)} source="settings" />}
+      {testTarget && settings.testProvider && <PublicPart path="connections.provider.test.panel" value={{ source: "settings" }}>
+        <PersonalProviderTestDialog provider={testTarget.id} models={testOptions?.models}
+        endpoint={testOptions?.endpoint} check={settings.testProvider} close={() => setTesting(null)} source="settings" />
+      </PublicPart>}
       {managedProvider && (
         <ProviderAccountsDialog provider={managedProvider} settings={settings} onClose={() => setManaging(null)} />
       )}

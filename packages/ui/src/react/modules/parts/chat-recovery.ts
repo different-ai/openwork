@@ -5,6 +5,8 @@ type RecoveryState = "failed" | "paused" | "retrying"
 
 export type Parts = {
   "chat.recovery.provider": { canChange: boolean }
+  "chat.recovery.provider.test": { label: string }
+  "chat.recovery.provider.change": { label: string }
   "chat.message.timestamp.display": {
     role: "user" | "assistant" | "system"
     format: EditableField<"adaptive" | "time" | "full">

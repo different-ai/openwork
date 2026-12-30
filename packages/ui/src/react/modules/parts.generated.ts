@@ -711,7 +711,10 @@ export type UI = {
         copy?: PartChange<Parts["chat.recovery.details.copy"], true>
       }
       indicator?: PartChange<Parts["chat.recovery.indicator"], true>
-      provider?: PartChange<Parts["chat.recovery.provider"], false>
+      provider?: PartChange<Parts["chat.recovery.provider"], false> & {
+        change?: PartChange<Parts["chat.recovery.provider.change"], false>
+        test?: PartChange<Parts["chat.recovery.provider.test"], false>
+      }
       retry?: PartChange<Parts["chat.recovery.retry"], true>
     }
     reply?: {
@@ -985,6 +988,7 @@ export type UI = {
         alternatives?: PartChange<Parts["connections.provider.detail.alternatives"], true>
         apiKey?: PartChange<Parts["connections.provider.detail.apiKey"], true>
         environment?: PartChange<Parts["connections.provider.detail.environment"], true>
+        keyField?: PartChange<Parts["connections.provider.detail.keyField"], false>
         methods?: PartChange<Parts["connections.provider.detail.methods"], false>
         test?: PartChange<Parts["connections.provider.detail.test"], false>
       }
@@ -997,6 +1001,16 @@ export type UI = {
         loading?: PartChange<Parts["connections.provider.picker.loading"], false>
         search?: PartChange<Parts["connections.provider.picker.search"], true>
         shortcuts?: PartChange<Parts["connections.provider.picker.shortcuts"], false>
+      }
+      test?: {
+        when?: PartCondition
+        address?: PartChange<Parts["connections.provider.test.address"], false>
+        cancel?: PartChange<Parts["connections.provider.test.cancel"], false>
+        dialog?: PartChange<Parts["connections.provider.test.dialog"], false>
+        key?: PartChange<Parts["connections.provider.test.key"], false>
+        model?: PartChange<Parts["connections.provider.test.model"], false>
+        panel?: PartChange<Parts["connections.provider.test.panel"], false>
+        run?: PartChange<Parts["connections.provider.test.run"], false>
       }
     }
     signIn?: {
@@ -3395,6 +3409,8 @@ export const partDefinitions = {
   "catalog.dashboard.empty.add": { fields: ["icon","label"], data: ["Icon","label"], preserve: true },
   "catalog.dashboard.empty.readOnly": { fields: ["label","visible"], data: ["label"], preserve: false },
   "chat.recovery.provider": { fields: ["visible"], data: ["canChange"], preserve: false },
+  "chat.recovery.provider.test": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "chat.recovery.provider.change": { fields: ["label","visible"], data: ["label"], preserve: false },
   "chat.message.timestamp.display": { fields: ["format","visible"], data: ["format","role"], preserve: false, options: {"format":["adaptive","time","full"]} },
   "chat.message.error.access": { fields: [], data: ["canRetry","readOnly"], preserve: true },
   "chat.message.error.limit": { fields: [], data: ["canRetry","readOnly"], preserve: true },
@@ -3624,6 +3640,14 @@ export const partDefinitions = {
   "connections.provider.picker.empty": { fields: ["label","visible"], data: ["filtered","label"], preserve: false },
   "connections.provider.picker.shortcuts": { fields: ["visible"], data: [], preserve: false },
   "connections.provider.detail.test": { fields: ["visible"], data: ["busy","disabled"], preserve: false },
+  "connections.provider.detail.keyField": { fields: ["visible"], data: ["disabled"], preserve: false },
+  "connections.provider.test.address": { fields: ["visible"], data: ["disabled"], preserve: false },
+  "connections.provider.test.model": { fields: ["visible"], data: ["disabled"], preserve: false },
+  "connections.provider.test.run": { fields: ["label","visible"], data: ["disabled","label"], preserve: false },
+  "connections.provider.test.cancel": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "connections.provider.test.dialog": { fields: ["visible"], data: ["source"], preserve: false },
+  "connections.provider.test.panel": { fields: ["visible"], data: ["source"], preserve: false },
+  "connections.provider.test.key": { fields: ["visible"], data: [], preserve: false },
   "connections.provider.detail.methods": { fields: ["label","visible"], data: ["label"], preserve: false },
   "connections.provider.detail.alternatives": { fields: ["label"], data: ["label"], preserve: true },
   "connections.provider.detail.apiKey": { fields: [], data: ["replacing"], preserve: true },

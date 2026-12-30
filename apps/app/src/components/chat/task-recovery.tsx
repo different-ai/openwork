@@ -14,8 +14,12 @@ export function useProviderTest(kind: string) {
 
 export function ProviderRecoveryActions({ test, change }: { test: () => void; change?: () => void }) {
   return <PublicPart path="chat.recovery.provider" value={{ canChange: Boolean(change) }}>
-    <Button type="button" variant="ghost" size="xs" onClick={test}>Test connection</Button>
-    {change ? <Button type="button" variant="ghost" size="xs" onClick={change}>Change model</Button> : null}
+    <PublicPart path="chat.recovery.provider.test" value={{ label: "Test connection" }}>
+      {({ label }) => <Button type="button" variant="ghost" size="xs" onClick={test}>{label}</Button>}
+    </PublicPart>
+    {change ? <PublicPart path="chat.recovery.provider.change" value={{ label: "Change model" }}>
+      {({ label }) => <Button type="button" variant="ghost" size="xs" onClick={change}>{label}</Button>}
+    </PublicPart> : null}
   </PublicPart>;
 }
 

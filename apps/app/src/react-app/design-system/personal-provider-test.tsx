@@ -106,20 +106,25 @@ export function PersonalProviderTestFields(props: {
   return (
     <PublicPart path="connections.provider.detail.test" value={{ busy, disabled: Boolean(disabled) }}>
       <div ref={lifetime} className="space-y-2 text-xs">
-        {custom ? <Input aria-label="OpenAI-compatible API address" data-testid="personal-test-address"
+        {custom ? <PublicPart path="connections.provider.test.address" value={{ disabled: Boolean(props.disabled) }}>
+          <Input aria-label="OpenAI-compatible API address" data-testid="personal-test-address"
           placeholder={saved ? "Saved API address" : "https://example.com/v1"} value={address} disabled={props.disabled}
-          onChange={event => { reset(); setAddress(event.target.value); }} /> : null}
-        {props.model ? null : <>
+          onChange={event => { reset(); setAddress(event.target.value); }} />
+        </PublicPart> : null}
+        {props.model ? null : <PublicPart path="connections.provider.test.model" value={{ disabled: Boolean(props.disabled) }}>
           <Input aria-label="Model to test" data-testid="personal-test-model" list={id}
             placeholder="Model ID" value={selected} disabled={props.disabled}
             onChange={event => { reset(); setSelected(event.target.value); }} />
           <datalist id={id}>{props.models?.map(name => <option key={name} value={name} />)}</datalist>
-        </>}
+        </PublicPart>}
         <p className="break-all text-muted-foreground">{fixed && !custom ? fixed : "OpenAI-compatible API"}{props.model ? ` · ${model}` : null}</p>
         <p className="text-muted-foreground">{props.provider === "ollama" ? "Sends one short message to Ollama on this device." : "Sends one short message using your account."}</p>
         {unlisted ? <p>This ID isn’t in the available model list. You can still test it or save your key.</p> : null}
-        {busy ? <Button type="button" size="sm" variant="outline" onClick={() => { reset(); setResult({ outcome: "cancelled" }); }}>Cancel</Button>
-          : <Button type="button" size="sm" variant="outline" data-testid="personal-test-run" disabled={disabled} onClick={() => void run()}>Test connection</Button>}
+        {busy ? <PublicPart path="connections.provider.test.cancel" value={{ label: "Cancel" }}>
+          {({ label }) => <Button type="button" size="sm" variant="outline" onClick={() => { reset(); setResult({ outcome: "cancelled" }); }}>{label}</Button>}
+        </PublicPart> : <PublicPart path="connections.provider.test.run" value={{ label: "Test connection", disabled: Boolean(disabled) }}>
+          {({ label }) => <Button type="button" size="sm" variant="outline" data-testid="personal-test-run" disabled={disabled} onClick={() => void run()}>{label}</Button>}
+        </PublicPart>}
         <div role="status" aria-live="polite">
           {busy ? "Waiting for a reply…" : result ? copy[result.outcome] : null}
           {result?.unlisted && result.outcome !== "working" ? <p>This model wasn’t on the provider’s list. Check the model ID.</p> : null}
@@ -140,13 +145,17 @@ export function PersonalProviderTestDialog(props: {
 }) {
   const key = useRef<SecretFieldHandle>(null);
   const handle = useRef<ProviderTestHandle>(null);
-  return <Dialog open onOpenChange={open => { if (!open) props.close(); }}>
+  return <PublicPart path="connections.provider.test.dialog" value={{ source: props.source }}>
+    <Dialog open onOpenChange={open => { if (!open) props.close(); }}>
     <DialogContent>
       <DialogTitle>Test connection</DialogTitle>
       <DialogDescription>{props.provider} · No changes will be saved.</DialogDescription>
-      {props.provider !== "ollama" ? <SecretTextInput id="personal-test-key" label="API key for this test"
-        hint="If your saved key is unavailable, enter it here. It won’t replace a saved key." handleRef={key} onValueChange={() => handle.current?.reset()} /> : null}
+      {props.provider !== "ollama" ? <PublicPart path="connections.provider.test.key" value={{}}>
+        <SecretTextInput id="personal-test-key" label="API key for this test"
+        hint="If your saved key is unavailable, enter it here. It won’t replace a saved key." handleRef={key} onValueChange={() => handle.current?.reset()} />
+      </PublicPart> : null}
       <PersonalProviderTestFields {...props} handle={handle} readKey={() => key.current?.read() ?? ""} />
     </DialogContent>
-  </Dialog>;
+    </Dialog>
+  </PublicPart>;
 }

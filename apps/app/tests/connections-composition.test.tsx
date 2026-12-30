@@ -316,7 +316,7 @@ test("saving while a test is skipped never invokes a model", async () => {
 });
 
 test("cancelling a slow local test discards its late reply", async () => {
-  const { PersonalProviderTestFields } = await import("../src/react-app/domains/connections/provider-auth/personal-provider-test");
+  const { PersonalProviderTestFields } = await import("../src/react-app/design-system/personal-provider-test");
   const pending = Promise.withResolvers<{ outcome: "working" }>();
   const requests: AbortSignal[] = [];
   await show(<PersonalProviderTestFields provider="ollama" model="fixture" source="ollama"
@@ -365,7 +365,7 @@ test("the Ollama extension and standalone settings share the optional test", asy
 });
 
 test("save metrics cannot include custom URLs, model names or answers and never count an edited endpoint as verified", async () => {
-  const { personalTestSummary } = await import("../src/react-app/domains/connections/provider-auth/personal-provider-test");
+  const { personalTestSummary } = await import("../src/react-app/design-system/personal-provider-test");
   expect(personalTestSummary("https://custom.invalid/private", { model: "private", outcome: "working", standard: false })).toEqual({
     provider_group: "custom", test_result: "skipped", failure: null,
   });
