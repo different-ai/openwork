@@ -8,6 +8,11 @@ function refuse(status = 400, message = "Invalid project change.") {
 
 // Each member has a private chat cell. Assignments are independent of native
 // directory, Computer selection and delegated-session parentage.
+export function projectContext(storage, owner, session, headers) {
+  if (headers.get("x-openwork-chat-projects") !== "1") return undefined
+  return chatProjects(storage, owner).context(session)
+}
+
 export function chatProjects(storage, owner) {
   const run = (query, ...args) => storage.sql.exec(query, ...args)
   if (!initialized.has(storage)) {

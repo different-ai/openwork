@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { DatabaseSync } from "node:sqlite"
 import test from "node:test"
-import { chatProjects } from "./projects.mjs"
+import { chatProjects, projectContext } from "./projects.mjs"
 
 function storage() {
   const db = new DatabaseSync(":memory:")
@@ -68,4 +68,17 @@ test("invalid, missing or stale destinations never partially apply", () => {
     assert.throws(() => p.update(request))
   }
   assert.deepEqual(p.read(), before)
+})
+
+test("turning off Projects pauses instructions and preserves filing for reactivation", () => {
+  const db = storage()
+  const p = chatProjects(db, "org:one")
+  p.update(create)
+  p.update({ action: "assign", sessionId: chat.id, id })
+  p.update(save)
+  const before = p.read()
+  const enabled = new Headers({ "x-openwork-chat-projects": "1" })
+  assert.equal(projectContext(db, "org:one", chat, new Headers()), undefined)
+  assert.deepEqual(p.read(), before)
+  assert.equal(projectContext(db, "org:one", chat, enabled), p.context(chat))
 })

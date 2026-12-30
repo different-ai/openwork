@@ -1,4 +1,4 @@
-import { chatProjects, chatId } from "./projects.mjs"
+import { chatProjects, chatId, projectContext } from "./projects.mjs"
 import { WEB_HISTORY_REQUEST_BYTES, webHistoryRequestSchema } from "@openwork/types/den/web-history"
 import { transferHistory } from "./history.mjs"
 import { admitsOwner } from "./fleet/admission.mjs"
@@ -444,7 +444,7 @@ export class ChatCell {
     return publicNativeResponse(await cell.host.fetch(nativeRequest(`${path}/model`, "POST", "", { model })), cell.catalog !== undefined ? "session" : undefined)
   }
 
-  async #prompt(cell, sessionId, { id, text, expectedBindingRevision, files, agent, documentText, promptContext, modelId, modelVariant, delivery, showReasoning }, attachments) {
+  async #prompt(cell, sessionId, { id, text, expectedBindingRevision, files, agent, documentText, promptContext, modelId, modelVariant, delivery, showReasoning }, attachments, headers) {
     const { bindings, catalog, conversations, host, runs } = cell
     const path = `/api/session/${sessionId}`
     const session = await nativeData(host, path, "record", true)
@@ -516,7 +516,7 @@ export class ChatCell {
     }
     const payload = {
       text, agent: agent ?? (busy ? session.agent ?? "build" : undefined), model, persistentPin,
-      context: [chatProjects(this.ctx.storage, cell.owner).context(session), promptContext, documentText].filter(Boolean).join("\n\n"),
+      context: [projectContext(this.ctx.storage, cell.owner, session, headers), promptContext, documentText].filter(Boolean).join("\n\n"),
       inline: attachments.inline, manifest: attachments.manifest, showReasoning,
       visibleFiles: attachments.inline?.map(({ name }, index) => ({ name, mime: files[index].mime })) ?? [],
       originalBytes: attachments.originals?.reduce((sum, file) => sum + file.data.length, 0),
@@ -936,7 +936,7 @@ export class ChatCell {
           (body.agent !== undefined && body.agent !== "build" && body.agent !== "plan") ||
           (body.id === undefined && (body.files !== undefined || body.agent !== undefined))) throw invalidBody()
         const attachments = prepareNativeFiles(body.files, body.imagePreviews)
-        return await this.#chat.serialize(sessionId, () => this.#prompt(cell, sessionId, body, attachments))
+        return await this.#chat.serialize(sessionId, () => this.#prompt(cell, sessionId, body, attachments, request.headers))
       }
 
       let body
