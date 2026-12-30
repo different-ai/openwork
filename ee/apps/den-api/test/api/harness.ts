@@ -583,9 +583,9 @@ export async function bootDen(options: { env?: Record<string, string>; productio
     return text(field(issued.body, "token"), `MCP token for ${session.email} (${summary(issued)})`)
   }
 
-  async function callMcpTool(token: string, name: string, args: Record<string, unknown>): Promise<McpToolResult> {
+  async function callMcpTool(token: string, name: string, args: Record<string, unknown>, headers?: Record<string, string>): Promise<McpToolResult> {
     const response = await request(token, "POST", "/mcp/agent", {
-      headers: { accept: "application/json, text/event-stream" },
+      headers: { accept: "application/json, text/event-stream", ...headers },
       body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } },
     })
     const line = response.text.split("\n").find((entry) => entry.startsWith("data:"))

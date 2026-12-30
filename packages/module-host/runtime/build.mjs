@@ -51,12 +51,23 @@ function localFiles(read) {
   return { files, resolve }
 }
 
-function bundlePlugin({ files, resolve }, backend, shared) {
+function bundlePlugin({ files, resolve }, backend, shared, permissions = []) {
   return { name: "openwork-client", setup(engine) {
     engine.onResolve({ filter: /.*/ }, ref => {
       if (ref.kind === "entry-point") return resolve("", ref.path)
       if (ref.kind !== "import-statement") throw new Error("Use static imports.")
       if (ref.namespace === "backend" && ref.path === "openwork:generated") return { path: ref.path, namespace: "generated" }
+      if (ref.path === "openwork:channels") {
+        if (!permissions.some(key => key.startsWith("channel."))) throw new Error("Request a channel watch permission.")
+        return { path: ref.path, namespace: "host" }
+      }
+      if (ref.path.startsWith("openwork:service/")) {
+        const id = ref.path.slice("openwork:service/".length)
+        if (!permissions.some(key => key.split(".")[0] === "service" && key.split(".")[1] === id)) {
+          throw new Error("Request a named function from this service.")
+        }
+        return { path: ref.path, namespace: "service" }
+      }
       if (ref.path === "openwork:workspace" && !shared) throw new Error("Request workspace.read to import openwork:workspace.")
       if (peers.includes(ref.path) || ref.path === "openwork:workspace") return { path: ref.path, namespace: "host" }
       if (ref.path === "openwork:backend" && backend) return { path: ref.path, namespace: "backend" }
@@ -66,6 +77,13 @@ function bundlePlugin({ files, resolve }, backend, shared) {
     engine.onLoad({ filter: /.*/, namespace: "source" }, ref => files.get(ref.path))
     engine.onLoad({ filter: /.*/, namespace: "host" }, ref => ({
       contents: "module.exports = __openworkPeers[" + JSON.stringify(ref.path) + "]",
+    }))
+    engine.onLoad({ filter: /.*/, namespace: "service" }, ref => ({
+      contents: permissions.filter(key => key.startsWith("service." + ref.path.slice("openwork:service/".length) + "."))
+        .map(key => {
+          const name = key.split(".")[2]
+          return "export const " + name + " = __openworkPeers[" + JSON.stringify(ref.path) + "]." + name
+        }).join("\n"),
     }))
     engine.onLoad({ filter: /.*/, namespace: "generated" }, () => ({
       contents: generateClient(backend.descriptor), loader: "ts",
@@ -87,7 +105,7 @@ export async function compileClient(read, manifest, entry) {
   const bundle = await build({
     bundle: true, write: false, metafile: true, format: "esm", platform: "browser", target: "es2022",
     jsx: "automatic", keepNames: true, charset: "utf8", legalComments: "inline", logLevel: "silent",
-    tsconfigRaw: {}, entryPoints: [entry], plugins: [bundlePlugin(sources, checkBackend(manifest), manifest.workspacePermissions?.includes("workspace.read"))],
+    tsconfigRaw: {}, entryPoints: [entry], plugins: [bundlePlugin(sources, checkBackend(manifest), manifest.workspacePermissions?.includes("workspace.read"), manifest.servicePermissions)],
   })
   const [output] = Object.values(bundle.metafile.outputs)
   if (output.exports.includes("variants")) {

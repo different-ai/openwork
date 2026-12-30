@@ -51,6 +51,7 @@ function addModuleRuntime(cliRoot: string, files: PackedEntry[]) {
   }
   files.push(
     { rel: "src/extension-schema.ts", content: Buffer.from(extensions), mode: 0o644 },
+    { rel: "src/channel-api.ts", full: join(types, "src", "channel-api.ts"), mode: 0o644 },
     { rel: "src/workspace-api.ts", full: join(types, "src", "workspace-api.ts"), mode: 0o644 },
     { rel: "src/model-behavior-api.ts", full: join(types, "src", "model-behavior-api.ts"), mode: 0o644 },
     { rel: "src/model-behavior-schema.ts", full: join(types, "src", "model-behavior.ts"), mode: 0o644 },

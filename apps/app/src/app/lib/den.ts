@@ -160,6 +160,8 @@ import {
 import {
   desktopFetch,
   desktopFetchViaMain,
+  desktopStreamFetch,
+  hasDesktopStreamFetch,
   getDesktopBootstrapConfig as getDesktopBootstrapConfigFromShell,
   readDesktopDistributionInfo,
   readInitialDesktopBootstrapConfig,
@@ -3319,7 +3321,9 @@ export function createDenClient(options: {
       const response = await observeDenRequest(async onTimeout => {
         let timedOut = false;
         try {
-          return await fetchWithTimeout(resolveFetch(url), url, request, duration, () => {
+          const stream = method === "GET" && pathname.startsWith("/v1/org/extensions/") && pathname.endsWith("/frames")
+            && headers.get("accept") === "application/vnd.openwork.frames" && isDesktopRuntime() && hasDesktopStreamFetch();
+          return await fetchWithTimeout(stream ? desktopStreamFetch : resolveFetch(url), url, request, duration, () => {
             timedOut = true;
             onTimeout();
           });

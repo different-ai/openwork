@@ -7,6 +7,7 @@ import {
   fetchOllamaModelCapabilities,
   fetchOllamaSyncInput,
   parseOllamaThinkingLevels,
+  parseOllamaModelCapabilities,
 } from "../src/react-app/domains/settings/openai-image-extension.ts";
 
 const originalFetch = globalThis.fetch;
@@ -93,7 +94,7 @@ test("reads vision and thinking from one /api/show call", async () => {
   }, { preconnect: originalFetch.preconnect });
 
   expect(await fetchOllamaModelCapabilities("glm-5.3", "http://localhost:11434/v1"))
-    .toEqual({ supportsVision: true, thinkingLevels: ["low", "high", "max"] });
+    .toEqual({ supportsVision: true, supportsTools: false, thinkingLevels: ["low", "high", "max"] });
   expect(requests).toEqual([{ url: "http://localhost:11434/api/show", body: { model: "glm-5.3" } }]);
 });
 
@@ -145,4 +146,24 @@ test("sync reads every listed model, and gives up without touching anything when
     throw new TypeError("fetch failed");
   }, { preconnect: originalFetch.preconnect });
   expect(await fetchOllamaSyncInput("http://localhost:11434/v1")).toBeNull();
+});
+
+test("install and sync keep tool support separate for each Ollama model", () => {
+  const local = { providerId: "ollama", name: "Local", baseURL: "http://localhost:11434/v1" };
+  const chat = { modelId: "qwen-chat", modelName: "Chat", ...parseOllamaModelCapabilities({ capabilities: ["completion", "vision"] }) };
+  const coder = { modelId: "qwen-coder", modelName: "Coder", ...parseOllamaModelCapabilities({ capabilities: ["completion", "TOOLS"] }) };
+  const install = buildLocalProviderInstallPatch({ ...local, ...chat, setDefault: true });
+  expect(install.opencode.provider.ollama.models?.["qwen-chat"]?.tool_call).toBe(false);
+  const sync = buildLocalProviderSyncPatch({ ...local, models: [chat, coder] });
+  const models = sync.opencode.provider.ollama.models;
+  expect(models?.["qwen-chat"]?.tool_call).toBe(false);
+  expect(models?.["qwen-chat"]?.attachment).toBe(true);
+  expect(models?.["qwen-coder"]?.tool_call).toBe(true);
+});
+
+test("missing, partial or malformed capabilities leave tool support unspecified", () => {
+  for (const capabilities of [undefined, [], "completion", ["vision"], ["completion", null], ["completion", ""]]) {
+    const model = parseOllamaModelCapabilities({ capabilities });
+    expect(model.supportsTools).toBeUndefined();
+  }
 });
