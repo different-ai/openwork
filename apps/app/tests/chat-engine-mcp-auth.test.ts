@@ -9,7 +9,10 @@ const integrationID = "mcp_notes";
 const integration = "/api/integration/" + integrationID;
 const oauth = integration + "/connect/oauth";
 
-function fixture(outcome: "connected" | "failed" | "cancel" | "unavailable" | "pending" | "other" = "connected") {
+function fixture(
+  outcome: "connected" | "failed" | "cancel" | "unavailable" | "pending" | "other" = "connected",
+  oauthStartError?: string,
+) {
   const calls: string[] = [];
   const opened: string[] = [];
   const controller = new AbortController();
@@ -29,6 +32,11 @@ function fixture(outcome: "connected" | "failed" | "cancel" | "unavailable" | "p
     });
     if (path === oauth && request.method === "POST" && url.searchParams.get("location[directory]") === directory
         && (await request.json()).methodID === "browser") {
+      if (oauthStartError) {
+        return Response.json({
+          _tag: "InvalidRequestError", kind: "integration_authorization", message: oauthStartError,
+        }, { status: 400 });
+      }
       return data({ attemptID: "attempt", url: "https://example.org/sign-in", mode: "auto" });
     }
     if (path === oauth + "/attempt" && request.method === "GET") {
@@ -81,6 +89,24 @@ test("closing the browser flow cancels its native attempt", async () => {
 test("failed authorization never falls back to the connected legacy engine", async () => {
   const f = fixture("failed");
   try { await expect(f.signIn()).rejects.toThrow("Sign-in declined"); } finally { f.close(); }
+});
+
+test("a provider that refuses dynamic registration directs users to configure a client ID", async () => {
+  const f = fixture("unavailable", 'Dynamic Client Registration rejected (HTTP 400): {"error":"invalid_client_metadata","error_description":"Dynamic registration is not available for this client."}');
+  try {
+    const status = await f.signIn();
+    expect(status.status).toBe("needs_client_registration");
+    expect(status).toHaveProperty("error", expect.stringContaining("OAuth client ID"));
+    expect(f.opened).toEqual([]);
+  } finally { f.close(); }
+});
+
+test("other registration failures retain their original error", async () => {
+  const f = fixture("unavailable", 'Dynamic Client Registration rejected (HTTP 400): {"error":"invalid_redirect_uri"}');
+  try {
+    await expect(f.signIn()).rejects.toThrow("invalid_redirect_uri");
+    expect(f.opened).toEqual([]);
+  } finally { f.close(); }
 });
 
 test("successful authorization still requires a connected MCP", async () => {
