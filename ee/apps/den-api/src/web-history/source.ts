@@ -89,8 +89,6 @@ function read(db: DatabaseSync, row: Fields, v2: boolean, split: boolean, stoppe
   const revert = row.revert && !supplemental ? decode(row.revert) : undefined
   if (revert && (revert.partID || !messages.some(message => message.id === revert.messageID))) fail("unsupported_revert")
   const viewed = typeof row.time_viewed === "number" && typeof idle === "number" ? Math.min(idle, row.time_viewed) : undefined
-  // Native forks and delegated tasks inherit the source session's metadata.
-  // Only a root chat can carry its own side link across the move.
   const link = row.parent_id == null && row.fork_session_id == null && row.metadata
     ? readSessionLink(decode(row.metadata)[SESSION_LINK_METADATA_KEY]) : null
   const chat = webHistoryChatSchema.parse({
