@@ -227,10 +227,6 @@ test("real workerd imports v1 and v2 into private Cloud history and can continue
     return response.json()
   }
   const path = `/api/session/${root}`
-  assert.equal((await fetch(host.url + "/internal/history", { method: "POST", body: "{}" })).status, 401)
-  for (const route of ["/internal/history", "/api/experimental/session/import"]) {
-    assert.equal((await fetch(host.url + route, { headers: member, method: "POST", body: "{}" })).status, 404)
-  }
   const nativeSource = { ...headers, "x-openwork-chat-owner": "org_example:usr_native" }
   const local = { ...owner, userId: "usr_another" }
   const nativeId = "ses_71234abedab1c23d0aca124c38892984"
@@ -244,6 +240,10 @@ test("real workerd imports v1 and v2 into private Cloud history and can continue
   assert.equal(sourceFiles.length, 1)
   const empty = await transferWebHistory({ ...local, mode: "inspect", databases: sourceFiles })
   assert.equal(empty.sessions, 0)
+  assert.equal((await fetch(host.url + "/internal/history", { method: "POST", body: "{}" })).status, 401)
+  for (const route of ["/internal/history", "/api/experimental/session/import"]) {
+    assert.equal((await fetch(host.url + route, { headers: member, method: "POST", body: "{}" })).status, 404)
+  }
   const nativePost = async (route: string, body: unknown) => {
     const response = await fetch(host.url + route, { method: "POST", headers: nativeSource, body: JSON.stringify(body) })
     await response.body?.cancel()
