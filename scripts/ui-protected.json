@@ -1,5 +1,11 @@
 [
   {
+    "file": "ee/apps/den-web/app/(den)/_components/computer-approval.tsx",
+    "owner": "ComputerApproval",
+    "reviewer": "Dashboard platform",
+    "reason": "Only the signed-in host may show the pairing code, select the sources granted shell access and accept or cancel enrollment. An extension must not substitute permissions or approve a different machine."
+  },
+  {
     "file": "apps/app/src/react-app/shell/artifact-window.tsx",
     "owner": "OpenWindows",
     "control": "createPortal",

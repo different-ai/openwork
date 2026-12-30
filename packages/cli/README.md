@@ -295,6 +295,25 @@ pnpm --dir apps/server build
 node packages/cli/scripts/pack-target.mjs
 ```
 
+## Enroll a computer over SSH
+
+On the receiving computer, run `openwork computers enroll --name studio` in an
+interactive terminal. Open the link on a trusted computer, compare the code,
+choose the sources and confirm the account in the terminal. No source is
+selected by default. Desktop chats have the local user's shell permissions
+unless you choose `--sandbox`. Cloud chats always use a sandbox.
+
+```sh
+openwork computers enroll --name studio --allow Laptop --allow cloud
+openwork computers status
+```
+
+On macOS and Linux, use a regular account with sudo access to install a
+boot service. On Windows, use an administrator terminal to install the startup task. Use `--temporary` for a single
+foreground session without installing a service. Use `--allow all` alone
+for all your current and future desktops in this organization and Cloud chats.
+See [Computers](../docs/cloud/cli/computers.mdx#enroll) to change or revoke access.
+
 ## Pair a computer without signing in on it
 
 On a trusted computer, sign in and run `openwork computers pair`. Name the other
@@ -310,7 +329,7 @@ an exact desktop name or ID. If names repeat, the CLI prefers a single online
 match. If several still match, choose the ID from the list.
 
 On the PC, use the [standard CLI installer](../docs/cloud/cli.mdx#install) and run
-`openwork computers enroll` (for self-hosted Den, add `--base-url https://den.example.org`).
+`openwork computers enroll --pairing-code` (for self-hosted Den, add `--base-url https://den.example.org`).
 Enter the one-use code at the hidden prompt within five minutes. Check the owner and any
 chat source before confirming. Only use a code you requested, and keep it out of chat. On current servers,
 `pair` waits for the new computer ID and checks the requested chat grant. Ctrl+C

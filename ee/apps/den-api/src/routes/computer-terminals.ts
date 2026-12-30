@@ -10,6 +10,7 @@ import { describeRoute } from "hono-openapi"
 import type { ZodType, output } from "zod"
 import { addAuditRequestResource, attributeAuditRequest, auditServiceAttribution } from "../audit/request-capture.js"
 import { enrollment, pairSchema, enrollSchema } from "../computers/terminal-enrollment.js"
+import { approvalSchema, approveHost, changeHost, changeSchema, enrollableSources, proofPattern, refreshHost, registrations, resolveSources, verifiedHost, type VerifiedHost } from "../computers/headless.js"
 import { deviceDisconnectionJoin } from "../computer-disconnect.js"
 import { runnerComputer } from "../computers/store.js"
 import { nativeChatAllowed, terminalAllowed } from "../computers/terminal-policy.js"
@@ -33,7 +34,7 @@ type Actor = Pick<Runner, "organizationId" | "memberId" | "userId">
 type DeviceId = DenTypeId<"remoteDevice">
 type Machine = NonNullable<Awaited<ReturnType<typeof enrollment.lookup>>>
 type TerminalEnv = { Variables: AuthContextVariables & Partial<OrganizationContextVariables> & ComputerRunnerEnv["Variables"] & {
-  terminalActor: Actor; machine: Machine; machineSecret: string
+  terminalActor: Actor; machine: Machine; machineSecret: string; enrolled: VerifiedHost
 } }
 type TerminalActivity = "open" | "close" | "stop" | "chat_grant" | "chat_revoke" | "chat_run" | "chat_cancel"
 
@@ -192,6 +193,52 @@ export function registerComputerTerminalRoutes<T extends Env>(app: Hono<T>, over
     return { organizationId: organization.id, memberId: currentMember.id, userId: currentMember.userId }
   })
   const memberAuth = [requireSignIn, primaryReadsMiddleware, deps.resolveMember, memberAccess] as const
+  const ownerAuth = [requireSignIn, primaryReadsMiddleware, deps.resolveMember, createMiddleware<TerminalEnv>(async (c, next) => {
+    const context = c.get("organizationContext")
+    if (!context) return terminalFailure(403)
+    const { organization, currentMember } = context
+    c.set("terminalActor", { organizationId: organization.id, memberId: currentMember.id, userId: currentMember.userId })
+    await next()
+  })] as const
+  routes.get(`${path}/registrations`, describeTerminalRoute, ...ownerAuth, async c => {
+    const owner = c.get("terminalActor")
+    return c.json({ ...await enrollableSources(owner), computers: await registrations(owner), organizationId: owner.organizationId })
+  })
+  routes.post(`${path}/approve`, describeTerminalRoute, ...ownerAuth, limitBody, validateTerminalJson(approvalSchema), async c => {
+    const approved = await approveHost(c.get("terminalActor"), c.req.valid("json"))
+    return approved ? c.json({ approved }) : terminalFailure(403)
+  })
+  routes.post(`${path}/manage`, describeTerminalRoute, ...ownerAuth, limitBody, validateTerminalJson(changeSchema), async c => {
+    const input = c.req.valid("json")
+    if (!await changeHost(c.get("terminalActor"), input)) return terminalFailure(403)
+    addAuditRequestResource(c, { type: "remote_device", id: input.deviceId })
+    return c.json({ ok: true })
+  })
+  const enrolledAuth = createMiddleware<TerminalEnv>(async (c, next) => {
+    const proof = proofPattern.exec(c.req.header("authorization") ?? "")?.[1]
+    const host = proof && await verifiedHost(proof)
+    if (!host) return terminalFailure(401)
+    const { grant } = host
+    const audited = await attributeAuditRequest(c, {
+      organizationId: grant.organizationId,
+      ...auditServiceAttribution("terminal-host", grant.deviceId ?? grant.installId, { memberId: grant.memberId }),
+    })
+    if (!audited.ok) return audited.response
+    c.set("enrolled", host)
+    c.set("terminalActor", host.runner)
+    await next()
+  })
+  routes.post(`${path}/refresh`, describeTerminalRoute, primaryReadsMiddleware, enrolledAuth, async c => {
+    const host = c.get("enrolled")
+    const mode = c.req.header("x-openwork-activate")
+    const { deviceId, label, sources, except, sandbox } = host.grant
+    if (mode === "status") return c.json({ deviceId, label, sources, except, sandbox })
+    if (mode === "release" && deviceId) {
+      return await changeHost(host.runner, { action: "unenroll", deviceId }) ? c.json({ ok: true }) : terminalFailure(403)
+    }
+    const result = await refreshHost(host, mode === "yes")
+    return result ? c.json(result) : terminalFailure(403)
+  })
   const runnerAccess = requireAccess((c) => c.get("computerRunner"))
   const runnerAuth = [primaryReadsMiddleware, deps.authorizeRunner, runnerAccess] as const
   async function requireNativeChatAccess(runner: Actor) {
@@ -283,10 +330,15 @@ export function registerComputerTerminalRoutes<T extends Env>(app: Hono<T>, over
     if (!devices.some(({ id }) => id === source.id)) return terminalFailure(403)
     addAuditRequestResource(c, { type: "remote_device", id: source.id })
     const targets = devices.filter(({ id }) => id !== source.id)
-    const states = await Promise.all(targets.map(({ id }) => deps.store.read(relayKey(runner, id))))
+    const states = await Promise.all(targets.map(async ({ id }) => {
+      const key = relayKey(runner, id)
+      return await deps.store.read(key) ?? await deps.store.read(`${key}:${source.id}`)
+    }))
+    const enrolled = states.some(s => s?.chat?.enrollmentRevision) ? await registrations(runner) : []
     const now = Date.now()
     return c.json({ computers: targets.flatMap(({ id, label, platform }, index) => {
       const grant = liveChatGrant(states[index], now)
+      if (grant?.enrollmentRevision && !enrolled.some(d => d.id === id && d.revision === grant.enrollmentRevision)) return []
       return grant?.sourceId === source.id
         ? [{ id, label, platform: platform ?? "unknown", grantId: grant.grantId,
             ...(grant.extended && c.req.header("X-OpenWork-Native-Jobs") === "2" ? { extended: true } : {}) }]
@@ -303,7 +355,10 @@ export function registerComputerTerminalRoutes<T extends Env>(app: Hono<T>, over
       if (!source || !await ownsChatPair(runner, source.id, request.computerId)) return terminalFailure(403)
       addAuditRequestResource(c, { type: "remote_device", id: request.computerId, relationship: "target" })
       addAuditRequestResource(c, { type: "remote_device", id: source.id })
-      const { response, activity } = await deps.store.update(relayKey(runner, request.computerId), (state) => {
+      const key = relayKey(runner, request.computerId)
+      const channel = await deps.store.read(`${key}:${source.id}`)
+      if (channel && !(await registrations(runner)).some(d => d.id === request.computerId && d.revision === channel.chat?.enrollmentRevision)) return terminalFailure(403)
+      const { response, activity } = await deps.store.update(channel ? `${key}:${source.id}` : key, (state) => {
         const { state: updated, ...result } = chatExchange(state, source.id, request, Date.now())
         return { state: updated, response: result }
       })
@@ -325,11 +380,14 @@ export function registerComputerTerminalRoutes<T extends Env>(app: Hono<T>, over
         addAuditRequestResource(c, { type: "remote_device", id: request.chat.sourceId })
       }
       addAuditRequestResource(c, { type: "remote_device", id: device.id, relationship: "target" })
-      const { response, activity } = await deps.store.update(relayKey(runner, device.id), (state) => {
+      const key = relayKey(runner, device.id)
+      const { response, activity } = await deps.store.update(c.get("enrolled") && request.chat ? `${key}:${request.chat.sourceId}` : key, (state) => {
         const now = Date.now()
         const host = request.chat && c.req.header("X-OpenWork-Native-Jobs") === "2"
           ? { ...request, chat: { ...request.chat, extended: true as const } } : request
-        const next = hostExchange(state, host, now)
+        const revision = c.get("enrolled")?.grant.revision
+        const next = hostExchange(revision && state?.chat?.enrollmentRevision !== revision ? null : state, host, now)
+        if (revision && next.state?.chat) next.state.chat.enrollmentRevision = revision
         const previousGrant = liveChatGrant(state, now)?.grantId
         const currentGrant = liveChatGrant(next.state, now)?.grantId
         const activity: TerminalActivity | undefined = state && request.stop ? "stop"
@@ -346,6 +404,21 @@ export function registerComputerTerminalRoutes<T extends Env>(app: Hono<T>, over
   }
   routes.post(`${path}/host`, describeTerminalRoute, ...runnerAuth,
     limitBody, validateTerminalJson(terminalHostSchema), c => exchangeHost(c, c.req.valid("json")))
+  routes.post(`${path}/channel`, describeTerminalRoute, primaryReadsMiddleware, enrolledAuth, runnerAccessForHost(),
+    limitBody, validateTerminalJson(terminalHostSchema), c => {
+      const { grant } = c.get("enrolled")
+      const request = c.req.valid("json")
+      if (!request.chat || !grant.deviceId || !resolveSources(grant, [request.chat.sourceId], false).native.length) return terminalFailure(403)
+      return exchangeHost(c, request)
+    })
+  function runnerAccessForHost() {
+    return createMiddleware<TerminalEnv>(async (c, next) => {
+      const { runner } = c.get("enrolled")
+      if (!await deps.policy(runner.organizationId)) return terminalFailure(403)
+      c.set("computerRunner", runner)
+      await next()
+    })
+  }
   routes.post(`${path}/machine`, describeTerminalRoute, primaryReadsMiddleware, machineAuth("host"), machineAccess,
     limitBody, validateTerminalJson(terminalHostSchema), c => exchangeHost(c, c.req.valid("json"), c.get("machine")))
 

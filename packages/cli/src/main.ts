@@ -15,7 +15,8 @@ import * as secrets from "./commands/secrets.ts"
 import * as connectors from "./commands/connectors.ts"
 import * as invitations from "./commands/invitations.ts"
 import { join } from "./commands/join.ts"
-import { pair, enroll, rename } from "./commands/enroll.ts"
+import { pair, rename } from "./commands/enroll.ts"
+import { enrollComputer, manageComputer } from "./commands/headless.ts"
 import { target } from "./commands/target.ts"
 import * as limits from "./commands/limits.ts"
 import * as members from "./commands/members.ts"
@@ -153,14 +154,17 @@ const COMMANDS: Record<string, Record<string, Command>> = {
     list: { usage: "computers list", summary: "List the organization's computers", run: computers.list },
     pair: { usage: "computers pair [--name <label>] [--from <desktop-name-or-id>]", summary: "Connect a terminal and optionally enable commands from a chat", run: pair },
     rename: { usage: "computers rename <computer-name-or-id> --name <new-name>", summary: "Change a desktop’s name in OpenWork only", run: rename },
-    enroll: { usage: "computers enroll [--base-url <url>]", summary: "Host a terminal with a private pairing code instead of signing in", run: enroll },
+    enroll: { usage: "computers enroll [--name <label>] [--allow <computer|cloud|all>]... [--temporary] [--sandbox] [--base-url <url>] [--pairing-code]", summary: "Enroll this computer in the background. Choose sources in the browser or repeat --allow. Use --pairing-code for legacy terminal pairing", run: enrollComputer },
+    status: { usage: "computers status", summary: "Check this computer’s enrollment", run: context => manageComputer(context, "status") },
+    allow: { usage: "computers allow <computer> --from <computer|cloud|all>", summary: "Allow a source to use your enrolled computer", run: context => manageComputer(context, "allow") },
+    unenroll: { usage: "computers unenroll [computer]", summary: "End enrollment on this computer or a named computer you own", run: context => manageComputer(context, "unenroll") },
     target: { usage: "computers target <folder> --name <label> --from <computer-name-or-id> [--write]", summary: "Make this folder available to chats on your other computer in a sandbox", run: target },
     join: { usage: "computers join --name <label> [--from <computer-name-or-id>]", summary: "Share a terminal while this command runs; --from also lets chats on one of your desktops run native shell commands", run: join },
     terminal: { usage: "computers terminal <id>", summary: "Open a terminal on your own computer that is sharing", run: terminal },
     create: { usage: `computers create ${AUDIENCE_USAGE} [--size <small|medium|large>] | computers create --name <name> [--size <small|medium|large>] [--team <id-or-name>]`, summary: "Set up a cloud computer for everyone, teams or people who have none, or with --name create a shared computer that belongs to the organization", run: computers.create },
     sizes: { usage: "computers sizes", summary: "List the cloud computer sizes and which ones this deployment has set up", run: computers.sizes },
     grant: { usage: "computers grant <id-or-name> <email> | computers grant <id-or-name> --agent <id-or-name> | computers grant <id-or-name> --team <id-or-name>", summary: "Grant a shared computer to one member, one agent or one team", run: computers.grant },
-    revoke: { usage: "computers revoke <id-or-name> <email> [--force] | computers revoke <id-or-name> --agent <id-or-name> [--force] | computers revoke <id-or-name> --team <id-or-name> [--force]", summary: "End a member's, an agent's or a team's grant on a shared computer", run: computers.revoke },
+    revoke: { usage: "computers revoke <computer> --from <computer|cloud|all> | computers revoke <id-or-name> <email> [--force] | computers revoke <id-or-name> --agent <id-or-name> [--force] | computers revoke <id-or-name> --team <id-or-name> [--force]", summary: "Revoke a source or a shared computer grant", run: context => context.flags.from !== undefined ? manageComputer(context, "revoke") : computers.revoke(context) },
     grants: { usage: "computers grants [<id-or-name>]", summary: "List the shared computers, or who one is granted to", run: computers.grants },
     stop: { usage: "computers stop <id-or-name-or-owner> [--force]", summary: "Stop a running cloud computer; it starts again when it is needed", run: computers.stop },
     disconnect: { usage: "computers disconnect <id> [--force]", summary: "Disconnect a member's desktop and sign it out", run: computers.disconnect },
@@ -350,6 +354,9 @@ function parse(argv: string[]) {
       json: { type: "boolean" },
       force: { type: "boolean" },
       "dry-run": { type: "boolean" },
+      temporary: { type: "boolean" },
+      sandbox: { type: "boolean" },
+      "pairing-code": { type: "boolean" },
       "event-only": { type: "boolean" },
       help: { type: "boolean", short: "h" },
       version: { type: "boolean", short: "v" },
@@ -376,6 +383,7 @@ function parse(argv: string[]) {
       sync: { type: "boolean" },
       preview: { type: "boolean" },
       ...Object.fromEntries(TEXT_OPTIONS.map((option) => [option, { type: "string" } as const])),
+      allow: { type: "string" },
     } as const
     const booleanOnceOptions = { ...options, once: { type: "boolean" } } as const
     const resource = argv.includes("permission") || argv.includes("dev") ? parseArgs({
@@ -426,9 +434,9 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
     const args = standalone ? positionals.slice(1) : nested ? rest.slice(1) : rest
     if (!command) throw new CliError("usage", `Unknown command "${resource} ${verb}". Try: ${Object.keys(verbs).join(", ")}.`)
     refuseOptionsTheCommandDoesNotTake(command, Object.keys(values))
-    if (command.run === join || command.run === pair || command.run === enroll || command.run === rename
+    if (command.run === join || command.run === pair || command.run === enrollComputer || command.run === rename
       || resource === "dev" || resource === "inspect" || resource === "preview" || resource === "extensions") {
-      const optionNames = tokens.flatMap(token => token.kind === "option" ? [token.name] : [])
+      const optionNames = tokens.flatMap(token => token.kind === "option" && !(command.run === enrollComputer && token.name === "allow") ? [token.name] : [])
       if (new Set(optionNames).size !== optionNames.length) {
         throw new CliError("usage", `Use each option once. Usage: openwork ${command.usage}`)
       }
@@ -509,6 +517,10 @@ export async function main(argv: string[], io: Io = processIo()): Promise<number
       channel: textOption(values, "channel"),
       as: textOption(values, "as"),
       allow: textOption(values, "allow"),
+      computerSources: tokens.flatMap(token => token.kind === "option" && token.name === "allow" && typeof token.value === "string" ? [token.value] : []),
+      temporary: values.temporary === true,
+      sandbox: values.sandbox === true,
+      pairingCode: values["pairing-code"] === true,
       block: textOption(values, "block"),
       ask: textOption(values, "ask"),
       run: textOption(values, "run"),

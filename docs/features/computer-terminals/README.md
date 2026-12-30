@@ -4,6 +4,14 @@ Computer terminals let you open a native shell on one of your own OpenWork Compu
 
 **Both the interactive shell and approved chat commands run as the OS user who started sharing.** Commands can read or change files and use the network with that user's permissions. The starting directory is not an access boundary. Keep sharing under a regular user account and enter the access code only in the terminal viewer's private prompt.
 
+## Enroll a computer for chats
+
+Run `openwork computers enroll` in an interactive SSH session. Open the link on a trusted computer, check the code, select sources, then confirm the account in SSH. See [the CLI guide](../../../packages/docs/cloud/cli/computers.mdx#enroll) for startup, sandboxing and revocation.
+
+| No sources selected | One desktop and Cloud chats |
+| --- | --- |
+| ![Approval is disabled until you select a source](enrollment-empty.png) | ![Review desktop shell access and Cloud sandbox access](enrollment.png) |
+
 ## Enable on self-hosted Den
 
 1. Use a Den build and desktop app or CLI that include Computer terminals. Both devices need to reach the same Den API over HTTPS. Use loopback HTTP only for local development. No inbound connection to the target is needed.
@@ -28,7 +36,7 @@ Den relays the stream over HTTPS and can see its contents. The access code is se
 ## Start, attach and stop
 
 - **Desktop target:** Sign in on the target and open **Settings → Devices**. Start sharing in **Computer terminals** and confirm on that computer. The app shows the access code. Leave the app running; use the stop-sharing control to revoke the code and end the terminal. Signing out, switching accounts or quitting the host app also ends sharing.
-- **CLI target:** Use the [standard installer](../../../packages/docs/cloud/cli.mdx#install) on Linux, macOS or Windows (x64 or arm64). Run `openwork computers enroll` with a code from a trusted computer, or sign in to your self-hosted instance and run `join` in an interactive terminal. Confirm the prompt and keep the command running in the foreground. `Ctrl+C` stops sharing.
+- **CLI target:** Use the [standard installer](../../../packages/docs/cloud/cli.mdx#install) on Linux, macOS or Windows (x64 or arm64). Run `openwork computers enroll --pairing-code` with a code from a trusted computer, or sign in to your self-hosted instance and run `join` in an interactive terminal. Confirm the prompt and keep the command running in the foreground. `Ctrl+C` stops sharing. For persistent chat access, use [browser enrollment](../../../packages/docs/cloud/cli/computers.mdx#enroll).
 
   ```sh
   openwork auth login --profile self-hosted --base-url https://openwork.example.com
