@@ -14,6 +14,7 @@ import { t } from "@/i18n";
 import type { AiSettingsViewProps, ConnectedProvider } from "./ai-view";
 import { accountMethod, ProviderAccessError } from "@/react-app/infra/provider-accounts";
 import { PublicPart } from "@/react-app/kernel/modules/public-part";
+import { PersonalProviderTestDialog } from "../../connections/provider-auth/personal-provider-test";
 import { ProviderAccountsDialog } from "./provider-accounts-dialog";
 import { ProviderList, ProviderRow } from "./provider-rows";
 
@@ -85,6 +86,7 @@ export function PersonalProviders({
   settings,
   local,
   rejected,
+  verified,
   onRemove,
 }: {
   children?: ReactNode;
@@ -92,8 +94,12 @@ export function PersonalProviders({
   settings: AiSettingsViewProps;
   local: ConnectedProvider[];
   rejected: (id: string) => boolean;
+  verified: (id: string) => boolean;
 }) {
   const workspace = settings.runtimeWorkspaceId ?? null;
+  const [testing, setTesting] = useState<string | null>(null);
+  const testTarget = local.find(provider => provider.id === testing);
+  const testOptions = settings.testCatalog?.find(item => item.id === testing);
   const [managing, setManaging] = useState<{ workspace: string | null; providerId: string } | null>(null);
   const managedProvider = managing?.workspace === workspace && settings.onChangeAccount && settings.onAddAccount
     ? local.find(provider => provider.id === managing.providerId && provider.accounts?.length
@@ -121,6 +127,9 @@ export function PersonalProviders({
       return !active && provider.source === "env" ? (
         <PublicPart path="settings.providers.device.environment" value={{}}>Update the environment key and restart</PublicPart>
       ) : "Key not accepted";
+    if (settings.testProvider && (active?.method === "key" || provider.source !== "env")) {
+      return verified(provider.id) ? "Working" : "Saved, not tested";
+    }
     if (active?.method === "key") return "API key saved on this device";
     if (provider.source === "env") return t("settings.managed_by_env");
     if (provider.source === "api") return "API key saved on this device";
@@ -130,10 +139,14 @@ export function PersonalProviders({
     const share = settings.shareRows?.get(provider.id)?.state === "shareable" && settings.onShareProvider;
     const managed = settings.localProviderStates?.get(provider.id) === "managed_by_organization";
     const canRemove = isClaude || (!managed && settings.canDisconnectProvider(provider));
-    if (!share && !canRemove) return null;
+    const canTest = !managed && !isClaude && settings.testProvider && provider.accounts?.[0]?.method !== "oauth";
+    if (!share && !canRemove && !canTest) return null;
     const menuDisabled = busy || (isClaude ? Boolean(settings.claudeAgent?.busy) : !ready);
     return (
       <ProviderActions personal label={provider.name} disabled={menuDisabled}>
+        {canTest ? <PublicPart path="settings.providers.device.test" value={{ disabled: menuDisabled }}>
+          <DropdownMenuItem disabled={menuDisabled} onClick={() => setTesting(provider.id)}>Test connection</DropdownMenuItem>
+        </PublicPart> : null}
         {!managed && !!provider.accounts?.length && settings.onChangeAccount && settings.onAddAccount && (
           <PublicPart path="settings.providers.device.accounts.open" value={{ label: "Manage accounts", disabled: menuDisabled }}>
             {({ label }) => <DropdownMenuItem disabled={menuDisabled} onClick={() => setManaging({ workspace, providerId: provider.id })}>{label}</DropdownMenuItem>}
@@ -169,6 +182,8 @@ export function PersonalProviders({
     </PublicPart> : null;
   return (
     <>
+      {testTarget && settings.testProvider && <PersonalProviderTestDialog provider={testTarget.id} models={testOptions?.models}
+        endpoint={testOptions?.endpoint} check={settings.testProvider} close={() => setTesting(null)} source="settings" />}
       {managedProvider && (
         <ProviderAccountsDialog provider={managedProvider} settings={settings} onClose={() => setManaging(null)} />
       )}

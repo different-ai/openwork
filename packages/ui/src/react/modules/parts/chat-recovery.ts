@@ -4,6 +4,7 @@ import type { EditableField } from "../part-contract"
 type RecoveryState = "failed" | "paused" | "retrying"
 
 export type Parts = {
+  "chat.recovery.provider": { canChange: boolean }
   "chat.message.timestamp.display": {
     role: "user" | "assistant" | "system"
     format: EditableField<"adaptive" | "time" | "full">

@@ -4,6 +4,14 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./personal-provider-test": {
+      "types": {
+        "openwork-build": "./dist/types/src/personal-provider-test.d.ts",
+        "default": "./src/personal-provider-test.ts"
+      },
+      "development": "./src/personal-provider-test.ts",
+      "default": "./src/personal-provider-test.ts"
+    },
     "./connector-brand": {
       "types": {
         "openwork-build": "./dist/types/src/connector-brand.d.ts",

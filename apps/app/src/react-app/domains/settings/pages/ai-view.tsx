@@ -7,7 +7,8 @@ import type { DesktopFreePreferences } from "@/app/lib/openwork-server";
 import { t } from "@/i18n";
 import { gatewayConnectProviderKey, type GatewayConnectProvider, isCloudManagedProviderKey, type LiveGatewayProvider } from "../../connections/provider-auth/cloud-provider-config";
 import { isKeylessZenProvider } from "../../connections/provider-auth/provider-policy";
-import type { ProviderLoadState } from "../../connections/provider-auth/store";
+import type { PersonalProviderTest } from "@openwork/types/personal-provider-test";
+import type { ProviderAuthProvider, ProviderLoadState } from "../../connections/provider-auth/store";
 import { credentialHealthKey, useProviderCredentialHealth, type ProviderCredentialHealth } from "../../connections/provider-auth/credential-health";
 import type { LocalProviderEngineState } from "../../connections/provider-auth/local-provider-engine-state";
 import { AUTO_PROVIDER_ID } from "@/react-app/domains/models/model-catalog";
@@ -31,6 +32,8 @@ export type ConnectedProvider = {
 
 export type AiSettingsViewProps = {
   audience?: boolean;
+  testProvider?: PersonalProviderTest;
+  testCatalog?: ProviderAuthProvider[];
   onLocalModels?: () => void;
   claudeAgent?: ClaudeAgentSetupState;
   onOpenClaudeAgent?: () => void | Promise<void>;
@@ -306,7 +309,7 @@ export function AiSettingsView(props: AiSettingsViewProps) {
         <div role="status" aria-label={t("settings.loading_providers")} className="grid gap-2">{[0, 1].map((key) => <div key={key} className="h-16 animate-pulse rounded-2xl bg-muted" />)}</div>
       </PublicPart> : null}
 
-      {props.audience ? <PersonalProviders onRemove={setRemoving} settings={props} local={local} rejected={needsCredentialRecovery}>{props.onSetAutoEnabled ? autoRow : null}</PersonalProviders>
+      {props.audience ? <PersonalProviders onRemove={setRemoving} settings={props} local={local} verified={id => providerHealth(id) === "verified"} rejected={needsCredentialRecovery}>{props.onSetAutoEnabled ? autoRow : null}</PersonalProviders>
         : claudeConnected || showAuto || local.length || disabled.length ? <ProviderList scope="device">
         {claudeConnected ? <ProviderRow
           testId="local-provider-claude-agent"

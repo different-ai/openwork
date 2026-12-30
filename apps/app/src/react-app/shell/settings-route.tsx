@@ -906,6 +906,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
   const openworkServerSnapshot = useOpenworkServerStoreSnapshot(openworkServerStore);
   const connectionsSnapshot = useConnectionsStoreSnapshot(connectionsStore);
   const providerAuthSnapshot = useProviderAuthStoreSnapshot(providerAuthStore);
+  const personalTest = providerAudience && providerAuthStore.personalTestClient() ? providerAuthStore.testPersonalProvider : undefined;
   const cloudSession = useCloudSession();
   const libraryAdd = onboardingImprovement && cloudSession.isSignedIn && cloudSession.hasActiveOrg
     && (requestedAdd === "connection" || requestedAdd === "skill") ? requestedAdd : undefined;
@@ -2542,6 +2543,8 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
           <AiSettingsView
             key={JSON.stringify([chatEngine.baseUrl, runtimeWorkspaceId])}
             audience={providerAudience}
+            testProvider={personalTest}
+            testCatalog={providerAuthSnapshot.providerAuthProviders}
             onLocalModels={() => navigateSettingsPath("ollama")}
             shareRows={deviceShare.rows}
             onShareProvider={deviceShare.open}
@@ -2669,6 +2672,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         }
         return (
           <OllamaConfig
+            onTestProvider={personalTest}
             busy={localProviderBusy}
             status={localProviderStatus}
             error={localProviderError}
@@ -3149,11 +3153,12 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
         onCheckClaudeAgentInstalled={providerAuthStore.checkClaudeAgentInstalled}
         onSelect={providerAuthStore.startProviderAuth}
         replacing={replacement?.label}
-        onSubmitApiKey={(id, key, answers) => {
+        onTestProvider={personalTest}
+        onSubmitApiKey={(id, key, answers, testedModel, saveRefusedKey) => {
           if (replacement && (replacement.provider !== id || replacement.workspace !== runtimeWorkspaceId || replacement.baseUrl !== chatEngine.baseUrl)) {
             throw new Error("The workspace or provider changed. Choose the key again.");
           }
-          return providerAuthStore.submitProviderApiKey(id, key, answers, replacement?.id);
+          return providerAuthStore.submitProviderApiKey(id, key, answers, replacement?.id, testedModel, saveRefusedKey);
         }}
         onSubmitOAuth={providerAuthStore.completeProviderAuthOAuth}
         onRefreshProviders={providerAuthStore.refreshProviders}

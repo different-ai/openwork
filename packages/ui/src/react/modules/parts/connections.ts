@@ -12,6 +12,7 @@ export type Parts = {
   "connections.provider.picker.available": { label: string }
   "connections.provider.picker.empty": { label: string; filtered: boolean }
   "connections.provider.picker.shortcuts": {}
+  "connections.provider.detail.test": { busy: boolean; disabled: boolean }
   "connections.provider.detail.methods": { label: string }
   /** @preserve */
   "connections.provider.detail.alternatives": { label: string }

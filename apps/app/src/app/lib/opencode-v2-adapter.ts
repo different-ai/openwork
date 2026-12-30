@@ -74,6 +74,7 @@ export const FOLLOW_UP_SETTLED_EVENT = "session.follow_up.settled";
 
 type RequestOptions = {
   signal?: AbortSignal;
+  saveRefusedKey?: boolean;
   throwOnError?: boolean;
 };
 
@@ -2771,10 +2772,12 @@ export function createClientV2(
     body?: Record<string, unknown>,
     signal?: AbortSignal,
     handledStatuses: readonly number[] = [],
+    saveRefusedKey = false,
   ): Promise<TransportResult> => {
     const headers = new Headers();
     if (!cloudEngine && auth.token) headers.set("Authorization", `Bearer ${auth.token}`);
     if (body) headers.set("Content-Type", "application/json");
+    if (saveRefusedKey) headers.set("x-openwork-save-refused-key", "yes");
     const transportRequest = new Request(`${baseUrl}${path}`, {
       method,
       headers,
@@ -3950,7 +3953,7 @@ export function createClientV2(
   const attemptPath = (ref: IntegrationAttempt) => integrationPath(ref) + "/connect/oauth/" + encodeURIComponent(ref.attemptID);
   const locationQuery = directory ? "?" + new URLSearchParams({ "location[directory]": directory }) : "";
   const integrationRequest = (method: string, path: string, body?: Record<string, unknown>, options?: RequestOptions) =>
-    request(method, path + locationQuery, body, options?.signal);
+    request(method, path + locationQuery, body, options?.signal, [], options?.saveRefusedKey);
 
   const mutation = async (pending: Promise<TransportResult>): Promise<FieldsResult<void>> => {
     const result = await pending;

@@ -207,6 +207,9 @@ import { ActivityLayoutContext, MessageList } from "@/components/chat/message-li
 import { MessageListProvider, type DispatchAction } from "@/components/chat/message-list-provider";
 import { createPortableReplyCopyAdapter } from "./message-copy-actions";
 import { TaskOutcomeFeedback } from "./task-outcome-feedback";
+import type { PersonalProviderTest } from "@openwork/types/personal-provider-test";
+import { PersonalProviderTestDialog } from "../../connections/provider-auth/personal-provider-test";
+import { ProviderTestContext } from "@/components/chat/task-recovery";
 import { NoCreatedSkillSharing, type CreatedSkillSharingProviderProps } from "@/react-app/kernel/created-skill-sharing";
 import { AUTOMATION_SESSION_TITLE_PREFIX, useSessionExtensions } from "@/react-app/kernel/session-extensions";
 import { personalAgentProposalsInParts } from "@/components/tools/openwork-automation-proposal";
@@ -352,6 +355,7 @@ export type SessionSurfaceProps = {
   safeStringify?: (value: unknown) => string;
   onChangeModel?: (model: { providerID: string; modelID: string }) => void;
   providerConnectedCount?: number;
+  onTestProvider?: PersonalProviderTest;
   onConnectFailedModel?: (authorization: GatewayModelAuthorization) => void;
   onOpenSettingsSection?: ((section: ComposerSettingsSection) => void) | undefined;
   onOpenLibraryDetail?: ((detailId: string) => void) | undefined;
@@ -3361,6 +3365,12 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
   }), [props.sessionId, renderedMessages, hasFullHistory, openingHistory.pages.ready, openingHistory.pages.hasNewer]);
   useControlAction(props.isControlTarget ? sessionReadTranscriptControlAction : null);
 
+  const [testing, setTesting] = useState<string | null>(null);
+  const testTarget = sessionModel.selectedModel;
+  const testScope = JSON.stringify([sessionOwner, testTarget.providerID, testTarget.modelID]);
+  const openTest = useCallback(() => setTesting(testScope), [testScope]);
+  const canTest = recoveryWritable && props.onTestProvider && !gatewaySelected && !isAutoModel(testTarget)
+    && !/^(?:ipr_|lpr_|openwork(?:-|$)|claude-agent$)/i.test(testTarget.providerID);
   const directErrorCard = error && !hideDirectGatewayError ? <SessionErrorCard
     developerMode={props.developerMode}
     error={error}
@@ -3774,6 +3784,9 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
 
   return (
     <DevProfiler id="SessionSurface">
+    <ProviderTestContext.Provider value={canTest ? openTest : null}>
+    {canTest && testing === testScope && props.onTestProvider && <PersonalProviderTestDialog provider={testTarget.providerID}
+      model={testTarget.modelID} source="chat" check={props.onTestProvider} close={() => setTesting(null)} />}
     <MarkdownTableExpand>
     <div
       data-session-surface-id={props.sessionId}
@@ -3822,6 +3835,7 @@ function WorkspaceSessionSurface(props: SessionSurfaceProps) {
       /> : null}
     </div>
     </MarkdownTableExpand>
+    </ProviderTestContext.Provider>
     </DevProfiler>
   );
 }

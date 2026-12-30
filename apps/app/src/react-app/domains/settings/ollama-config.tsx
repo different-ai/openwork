@@ -3,6 +3,8 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Download, Loader2, Lock, RefreshCw, XCircle } from "lucide-react";
 
+import type { PersonalProviderTest } from "@openwork/types/personal-provider-test";
+import { PersonalProviderTestFields } from "../connections/provider-auth/personal-provider-test";
 import { PublicPart, useLayoutProtection } from "@openwork/ui/modules";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -239,6 +241,7 @@ export function LocalModelsBlocked({ organizationName }: { organizationName?: st
 }
 
 export type OllamaConfigProps = {
+  onTestProvider?: PersonalProviderTest;
   busy: boolean;
   status: string | null;
   error: string | null;
@@ -430,6 +433,8 @@ export function OllamaConfig(props: OllamaConfigProps) {
                     <ModelListItem key={model.name} model={model} selected={selectedModel === model.name} />
                   ))}
                 </ModelList>
+                {props.onTestProvider && selectedModel ? <PersonalProviderTestFields key={selectedModel}
+                  provider="ollama" model={selectedModel} check={props.onTestProvider} source="ollama" /> : null}
               </FieldSet>
             </PublicPart>
             {progress ? (

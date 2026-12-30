@@ -41,7 +41,7 @@ type CredentialHealthState = {
   workspaceScopes: Record<string, string>;
   bindWorkspace: (workspaceId: string, scope: string) => void;
   configure: (workspaceId: string, providerId: string, version: string) => void;
-  changed: (workspaceId: string, providerId: string) => void;
+  changed: (workspaceId: string, providerId: string, status?: "verified" | "rejected") => void;
   observe: (workspaceId: string, providerId: string, status: "verified" | "rejected", startedAt: number, observedAt?: number, modelId?: string | null) => void;
 };
 
@@ -73,7 +73,7 @@ export const useProviderCredentialHealth = create<CredentialHealthState>()(persi
     if (previous !== undefined && previous !== version) useProviderCredentialHealth.getState().changed(workspaceId, providerId);
     set((state) => ({ configurations: { ...state.configurations, [key]: version } }));
   },
-  changed: (workspaceId, providerId) => set((state) => {
+  changed: (workspaceId, providerId, status) => set((state) => {
     const modelDenials = { ...state.modelDenials };
     const entries = { ...state.entries };
     const revisions = { ...state.revisions };
@@ -84,6 +84,7 @@ export const useProviderCredentialHealth = create<CredentialHealthState>()(persi
       delete entries[key];
       delete modelDenials[key];
       revisions[key] = Date.now();
+      if (status && id === workspaceId) entries[key] = { status, revision: revisions[key], observedAt: revisions[key] };
     }
     return { modelDenials, entries, revisions };
   }),

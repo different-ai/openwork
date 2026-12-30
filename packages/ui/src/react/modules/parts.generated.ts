@@ -711,6 +711,7 @@ export type UI = {
         copy?: PartChange<Parts["chat.recovery.details.copy"], true>
       }
       indicator?: PartChange<Parts["chat.recovery.indicator"], true>
+      provider?: PartChange<Parts["chat.recovery.provider"], false>
       retry?: PartChange<Parts["chat.recovery.retry"], true>
     }
     reply?: {
@@ -985,6 +986,7 @@ export type UI = {
         apiKey?: PartChange<Parts["connections.provider.detail.apiKey"], true>
         environment?: PartChange<Parts["connections.provider.detail.environment"], true>
         methods?: PartChange<Parts["connections.provider.detail.methods"], false>
+        test?: PartChange<Parts["connections.provider.detail.test"], false>
       }
       heading?: PartChange<Parts["connections.provider.heading"], true>
       picker?: {
@@ -2465,6 +2467,7 @@ export type UI = {
         recover?: PartChange<Parts["settings.providers.device.recover"], true>
         replace?: PartChange<Parts["settings.providers.device.replace"], true>
         share?: PartChange<Parts["settings.providers.device.share"], true>
+        test?: PartChange<Parts["settings.providers.device.test"], false>
       }
       gateway?: {
         when?: PartCondition
@@ -3391,6 +3394,7 @@ export const partDefinitions = {
   "catalog.dashboard.empty": { fields: ["label","visible"], data: ["label"], preserve: false },
   "catalog.dashboard.empty.add": { fields: ["icon","label"], data: ["Icon","label"], preserve: true },
   "catalog.dashboard.empty.readOnly": { fields: ["label","visible"], data: ["label"], preserve: false },
+  "chat.recovery.provider": { fields: ["visible"], data: ["canChange"], preserve: false },
   "chat.message.timestamp.display": { fields: ["format","visible"], data: ["format","role"], preserve: false, options: {"format":["adaptive","time","full"]} },
   "chat.message.error.access": { fields: [], data: ["canRetry","readOnly"], preserve: true },
   "chat.message.error.limit": { fields: [], data: ["canRetry","readOnly"], preserve: true },
@@ -3562,6 +3566,7 @@ export const partDefinitions = {
   "computers.panel.popout": { fields: ["icon"], data: ["Icon","detached"], preserve: true },
   "computers.panel.fullscreen": { fields: ["icon"], data: ["Icon","expanded"], preserve: true },
   "computers.panel.minimize": { fields: ["icon"], data: ["Icon","minimized"], preserve: true },
+  "settings.providers.device.test": { fields: ["visible"], data: ["disabled"], preserve: false },
   "settings.providers.description": { fields: [], data: ["sharing","signedIn"], preserve: true },
   "settings.providers.policy": { fields: [], data: [], preserve: true },
   "settings.providers.loadError": { fields: [], data: ["stale"], preserve: true },
@@ -3618,6 +3623,7 @@ export const partDefinitions = {
   "connections.provider.picker.available": { fields: ["label"], data: ["label"], preserve: true },
   "connections.provider.picker.empty": { fields: ["label","visible"], data: ["filtered","label"], preserve: false },
   "connections.provider.picker.shortcuts": { fields: ["visible"], data: [], preserve: false },
+  "connections.provider.detail.test": { fields: ["visible"], data: ["busy","disabled"], preserve: false },
   "connections.provider.detail.methods": { fields: ["label","visible"], data: ["label"], preserve: false },
   "connections.provider.detail.alternatives": { fields: ["label"], data: ["label"], preserve: true },
   "connections.provider.detail.apiKey": { fields: [], data: ["replacing"], preserve: true },

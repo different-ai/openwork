@@ -40,6 +40,9 @@ import { toast } from "@/components/ui/sonner";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { openDesktopUrl } from "@/app/lib/desktop";
 import { accountMethod, type ProviderAccount } from "@/react-app/infra/provider-accounts";
+import type { PersonalProviderTest } from "@openwork/types/personal-provider-test";
+import { captureAnalyticsEvent } from "@/app/lib/analytics";
+import { PersonalProviderTestFields, type ProviderTestHandle } from "./personal-provider-test";
 import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { isDesktopRuntime } from "@/app/utils";
 import { compareProviders } from "@/app/utils/providers";
@@ -112,7 +115,8 @@ export type ProviderAuthModalProps = {
   gatewayProviderIds?: ReadonlySet<string>;
   authMethods: Record<string, ProviderAuthMethod[]>;
   onSelect: (providerId: string, methodIndex?: number, answer?: ProviderAnswers) => Promise<ProviderOAuthStartResult>;
-  onSubmitApiKey: (providerId: string, apiKey: string, answer?: ProviderAnswers) => Promise<string | void>;
+  onTestProvider?: PersonalProviderTest;
+  onSubmitApiKey: (providerId: string, apiKey: string, answer?: ProviderAnswers, testedModel?: string, saveRefusedKey?: boolean) => Promise<string | void>;
   onSubmitOAuth: (
     providerId: string,
     methodIndex: number,
@@ -147,6 +151,8 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
     activeAttempt.current = null;
   };
   const apiKeyField = useRef<SecretFieldHandle>(null);
+  const [refusedKey, setRefusedKey] = useState<string | null>(null);
+  const testHandle = useRef<ProviderTestHandle>(null);
   const [hasApiKey, setHasApiKey] = useState(false);
   const [oauthCodeInput, setOauthCodeInput] = useState("");
   const [oauthSession, setOauthSession] = useState<ProviderOAuthSession | null>(null);
@@ -334,6 +340,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
   const actionDisabled = props.loading || props.submitting;
 
   const resetState = () => {
+    setRefusedKey(null);
     if (oauthCodeCopiedResetRef.current !== null && typeof window !== "undefined") {
       window.clearTimeout(oauthCodeCopiedResetRef.current);
       oauthCodeCopiedResetRef.current = null;
@@ -672,7 +679,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
   const handleApiSubmit = async () => {
     if (!selectedEntry || actionDisabled || !form.ready) return;
 
-    const trimmed = (apiKeyField.current?.take() ?? "").trim();
+    const trimmed = (props.onTestProvider ? apiKeyField.current?.read() : apiKeyField.current?.take())?.trim() ?? "";
     if (!trimmed) {
       setLocalError("API key is required.");
       return;
@@ -680,14 +687,30 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
 
     setLocalError(null);
     try {
-      await props.onSubmitApiKey(selectedEntry.id, trimmed, selectedMethod?.form ? form.answer : undefined);
+      const test = testHandle.current?.finish();
+      const confirmed = refusedKey === selectedEntry.id;
+      const working = !confirmed && test?.outcome === "working" && test.standard;
+      await props.onSubmitApiKey(selectedEntry.id, trimmed, selectedMethod?.form ? form.answer : undefined, working ? test.model : undefined, confirmed);
+      apiKeyField.current?.clear();
+      if (test) captureAnalyticsEvent("personal_provider_saved", {
+        test_result: test.outcome === "working" ? "passed" : test.outcome === "skipped" ? "skipped" : test.outcome === "cancelled" ? "cancelled" : "failed",
+        failure: ["working", "skipped", "cancelled"].includes(test.outcome) ? null : test.outcome,
+      });
       void reportActivationEvent("own_provider");
-      toast.success(props.replacing !== undefined ? "Key replaced" : `${selectedEntry.name} connected`, {
+      const receipt = confirmed ? "Saved with a refused key"
+        : working ? "Working"
+        : test?.outcome === "skipped" ? "Saved, not tested"
+        : props.replacing !== undefined ? "Key replaced"
+        : test ? "Key saved" : `${selectedEntry.name} connected`;
+      toast.success(receipt, {
         description: props.renderPicker ? "API key saved on this device." : "API key saved locally by OpenCode.",
       });
       props.onClose();
       props.onConnected?.(selectedEntry.id);
     } catch (error) {
+      if (props.onTestProvider && error instanceof Error && "code" in error && error.code === "provider_key_rejected") {
+        setRefusedKey(selectedEntry.id);
+      }
       const message = error instanceof Error ? error.message : "Failed to save API key";
       setLocalError(message);
     }
@@ -1160,12 +1183,19 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                     placeholder={isOpencodeZenProvider(selectedEntry.id) ? "ock_..." : "sk-..."}
                     handleRef={apiKeyField}
                     onValueChange={(next) => {
+                      testHandle.current?.reset();
+                      setRefusedKey(null);
                       setHasApiKey(next);
                       if (next && localError) setLocalError(null);
                     }}
                     onSubmit={() => void handleApiSubmit()}
                     disabled={actionDisabled}
                   />
+                  {props.onTestProvider && <PersonalProviderTestFields key={selectedEntry.id} provider={selectedEntry.id}
+                    models={props.providers.find(item => item.id === selectedEntry.id)?.models}
+                    endpoint={props.providers.find(item => item.id === selectedEntry.id)?.endpoint}
+                    handle={testHandle} readKey={() => apiKeyField.current?.read() ?? ""} source="setup"
+                    disabled={actionDisabled || !hasApiKey} check={props.onTestProvider} />}
                   {selectedEntry.env.length > 0 ? (
                     <PublicPart path="connections.provider.detail.environment" value={{}}>
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-gray-9">
@@ -1370,7 +1400,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
                     Saving…
                   </>
                 ) : (
-                  props.replacing !== undefined ? "Replace key" : "Save key"
+                  refusedKey === selectedEntry.id ? "Save anyway" : props.replacing !== undefined ? "Replace key" : "Save key"
                 )}
               </Button>
             ) : null}
