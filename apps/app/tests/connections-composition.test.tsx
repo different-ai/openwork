@@ -350,3 +350,26 @@ test("a refused key requires separate confirmation and editing cancels that conf
   await click("Save anyway");
   expect(decisions).toEqual([false, false, true]);
 });
+
+test("the Ollama extension and standalone settings share the optional test", async () => {
+  const { isValidElement } = await import("react");
+  await import("../src/react-app/domains/settings/ollama-config");
+  const { getExtensionConfigSlot } = await import("../src/react-app/domains/settings/extension-registry");
+  const check = mock(async () => ({ outcome: "working" as const }));
+  const panel = getExtensionConfigSlot({ name: "ollama", description: "Local models", oauth: false }, {
+    localProvider: { busy: false, status: null, error: null, onInstall: () => undefined, onSync: () => undefined, onTestProvider: check },
+  });
+  if (!isValidElement<{ onTestProvider?: unknown }>(panel)) throw new Error("Missing local model panel");
+  expect(panel.props.onTestProvider).toBe(check);
+  expect(check).not.toHaveBeenCalled();
+});
+
+test("save metrics cannot include custom URLs, model names or answers and never count an edited endpoint as verified", async () => {
+  const { personalTestSummary } = await import("../src/react-app/domains/connections/provider-auth/personal-provider-test");
+  expect(personalTestSummary("https://custom.invalid/private", { model: "private", outcome: "working", standard: false })).toEqual({
+    provider_group: "custom", test_result: "skipped", failure: null,
+  });
+  expect(personalTestSummary("ollama", { model: "private", outcome: "credit", standard: true })).toEqual({
+    provider_group: "ollama", test_result: "failed", failure: "credit",
+  });
+});

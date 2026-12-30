@@ -28,6 +28,17 @@ export type ProviderTestHandle = {
   finish: () => { outcome: Outcome | "skipped"; model: string; standard: boolean };
 };
 
+export type PersonalTestReceipt = ReturnType<ProviderTestHandle["finish"]>;
+
+export function personalTestSummary(provider: string, test: PersonalTestReceipt) {
+  const outcome = test.standard ? test.outcome : "skipped";
+  return {
+    provider_group: personalProviderEndpoints.has(provider) ? provider : "custom",
+    test_result: outcome === "working" ? "passed" : outcome === "skipped" || outcome === "cancelled" ? outcome : "failed",
+    failure: ["working", "skipped", "cancelled"].includes(outcome) ? null : outcome,
+  };
+}
+
 export function PersonalProviderTestFields(props: {
   provider: string;
   models?: string[];
@@ -86,6 +97,7 @@ export function PersonalProviderTestFields(props: {
     setBusy(false);
     setResult(response);
     captureAnalyticsEvent("personal_provider_test", {
+      provider_group: fixed ? props.provider : "custom",
       source: props.source, result: response.outcome === "working" ? "passed" : "failed",
       failure: response.outcome === "working" ? null : response.outcome,
     });

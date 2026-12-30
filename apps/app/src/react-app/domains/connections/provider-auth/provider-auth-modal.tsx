@@ -42,7 +42,7 @@ import { openDesktopUrl } from "@/app/lib/desktop";
 import { accountMethod, type ProviderAccount } from "@/react-app/infra/provider-accounts";
 import type { PersonalProviderTest } from "@openwork/types/personal-provider-test";
 import { captureAnalyticsEvent } from "@/app/lib/analytics";
-import { PersonalProviderTestFields, type ProviderTestHandle } from "./personal-provider-test";
+import { PersonalProviderTestFields, personalTestSummary, type ProviderTestHandle } from "./personal-provider-test";
 import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { isDesktopRuntime } from "@/app/utils";
 import { compareProviders } from "@/app/utils/providers";
@@ -692,10 +692,7 @@ export default function ProviderAuthModal(props: ProviderAuthModalProps) {
       const working = !confirmed && test?.outcome === "working" && test.standard;
       await props.onSubmitApiKey(selectedEntry.id, trimmed, selectedMethod?.form ? form.answer : undefined, working ? test.model : undefined, confirmed);
       apiKeyField.current?.clear();
-      if (test) captureAnalyticsEvent("personal_provider_saved", {
-        test_result: test.outcome === "working" ? "passed" : test.outcome === "skipped" ? "skipped" : test.outcome === "cancelled" ? "cancelled" : "failed",
-        failure: ["working", "skipped", "cancelled"].includes(test.outcome) ? null : test.outcome,
-      });
+      if (test) captureAnalyticsEvent("personal_provider_saved", personalTestSummary(selectedEntry.id, test));
       void reportActivationEvent("own_provider");
       const receipt = confirmed ? "Saved with a refused key"
         : working ? "Working"

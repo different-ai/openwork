@@ -102,6 +102,8 @@ import { AiSettingsView } from "@/react-app/domains/settings/pages/ai-view";
 import { ORG_OPENWORK_MODELS_PROVIDER_ID, planOpenWorkModelsRow } from "@/react-app/domains/settings/pages/openwork-models-row";
 import { useProviderAccounts } from "@/react-app/infra/provider-accounts";
 import { deviceProviders, useLocalProviderEngineStates } from "@/react-app/domains/connections/provider-auth/local-provider-engine-state";
+import { captureAnalyticsEvent } from "@/app/lib/analytics";
+import { personalTestSummary, type PersonalTestReceipt } from "@/react-app/domains/connections/provider-auth/personal-provider-test";
 import { LocalModelsBlocked, OllamaConfig } from "@/react-app/domains/settings/ollama-config";
 import "@/react-app/domains/settings/browser-extension-config";
 import { useSettingsExtensionController } from "@/react-app/domains/settings/settings-extension-controller";
@@ -1472,7 +1474,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     const workspaceId = runtimeWorkspaceId?.trim() ?? "";
     if (!client || !workspaceId) {
       setLocalProviderError("OpenWork server is not connected for this workspace.");
-      return;
+      return false;
     }
 
     setLocalProviderBusy(true);
@@ -1495,23 +1497,26 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
       } catch {
       }
       setLocalProviderStatus(done.status);
+      return true;
     } catch (error) {
       setLocalProviderError(describeRouteError(error));
+      return false;
     } finally {
       setLocalProviderBusy(false);
     }
   }, [local, openworkClient, reloadCoordinator, runtimeWorkspaceId, selectedWorkspaceEndpoint]);
 
-  const installLocalProvider = useCallback(async (input: LocalProviderInstallInput) => {
+  const installLocalProvider = useCallback(async (input: LocalProviderInstallInput, test?: PersonalTestReceipt) => {
     const modelId = input.modelId.trim();
     if (!modelId) {
       setLocalProviderError("Model ID is required.");
       return;
     }
-    await applyLocalProviderPatch(buildLocalProviderInstallPatch({ ...input, modelId }), {
+    const saved = await applyLocalProviderPatch(buildLocalProviderInstallPatch({ ...input, modelId }), {
       status: `Added ${input.name} with ${modelId}.`,
       ...(input.setDefault ? { defaultModel: { providerID: input.providerId, modelID: modelId } } : {}),
     });
+    if (saved && test && test.model === modelId) captureAnalyticsEvent("personal_provider_saved", personalTestSummary(input.providerId, test));
   }, [applyLocalProviderPatch]);
 
   const syncLocalProvider = useCallback(async (input: LocalProviderSyncInput) => {
@@ -2157,6 +2162,7 @@ function SettingsRouteContent(props: SettingsSurfaceProps = {}) {
     enablementContext,
     restartLocalServer: restartExtensionLocalServer,
     localProvider: {
+      onTestProvider: personalTest,
       busy: localProviderBusy,
       status: localProviderStatus,
       error: localProviderError,

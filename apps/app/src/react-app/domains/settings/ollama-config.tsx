@@ -1,10 +1,9 @@
 /** @jsxImportSource react */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Download, Loader2, Lock, RefreshCw, XCircle } from "lucide-react";
 
-import type { PersonalProviderTest } from "@openwork/types/personal-provider-test";
-import { PersonalProviderTestFields } from "../connections/provider-auth/personal-provider-test";
+import { PersonalProviderTestFields, type ProviderTestHandle } from "../connections/provider-auth/personal-provider-test";
 import { PublicPart, useLayoutProtection } from "@openwork/ui/modules";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -52,13 +51,12 @@ import {
   fetchOllamaModelCapabilities,
   fetchOllamaSyncInput,
   OLLAMA_PROVIDER_CONFIG,
-  type LocalProviderInstallInput,
-  type LocalProviderSyncInput,
 } from "./openai-image-extension";
 import { registerExtensionConfig, type ExtensionConfigContext } from "./extension-registry";
 
 const ollamaConfigFactory = (ctx: ExtensionConfigContext) => (
   <OllamaConfig
+    onTestProvider={ctx.localProvider.onTestProvider}
     busy={ctx.localProvider.busy}
     status={ctx.localProvider.status}
     error={ctx.localProvider.error}
@@ -240,16 +238,10 @@ export function LocalModelsBlocked({ organizationName }: { organizationName?: st
   );
 }
 
-export type OllamaConfigProps = {
-  onTestProvider?: PersonalProviderTest;
-  busy: boolean;
-  status: string | null;
-  error: string | null;
-  onInstall: (input: LocalProviderInstallInput) => void | Promise<void>;
-  onSync: (input: LocalProviderSyncInput) => void | Promise<void>;
-};
+export type OllamaConfigProps = ExtensionConfigContext["localProvider"];
 
 export function OllamaConfig(props: OllamaConfigProps) {
+  const testHandle = useRef<ProviderTestHandle>(null);
   const [selectedModel, setSelectedModel] = useState("");
   const [customModel, setCustomModel] = useState(OLLAMA_PROVIDER_CONFIG.defaultModelId);
   const [pullDialogOpen, setPullDialogOpen] = useState(false);
@@ -292,6 +284,7 @@ export function OllamaConfig(props: OllamaConfigProps) {
       return; 
     }
 
+    const test = testHandle.current?.finish();
     setLastAction("install");
     void (async () => {
       setCheckingCapabilities(true);
@@ -305,7 +298,7 @@ export function OllamaConfig(props: OllamaConfigProps) {
           modelName: activeModelId,
           setDefault,
           ...capabilities,
-        });
+        }, test);
       } finally {
         setCheckingCapabilities(false);
       }
@@ -434,7 +427,7 @@ export function OllamaConfig(props: OllamaConfigProps) {
                   ))}
                 </ModelList>
                 {props.onTestProvider && selectedModel ? <PersonalProviderTestFields key={selectedModel}
-                  provider="ollama" model={selectedModel} check={props.onTestProvider} source="ollama" /> : null}
+                  handle={testHandle} disabled={working || isPulling} provider="ollama" model={selectedModel} check={props.onTestProvider} source="ollama" /> : null}
               </FieldSet>
             </PublicPart>
             {progress ? (

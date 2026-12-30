@@ -1,4 +1,6 @@
 /** @jsxImportSource react */
+import type { PersonalProviderTest } from "@openwork/types/personal-provider-test";
+import type { PersonalTestReceipt } from "../connections/provider-auth/personal-provider-test";
 import type { ReactNode } from "react";
 import type { McpDirectoryInfo } from "../../../app/constants";
 import { extensionContribution } from "../../../app/extensions";
@@ -13,7 +15,8 @@ export type ExtensionConfigContext = {
     busy: boolean;
     status: string | null;
     error: string | null;
-    onInstall: (input: LocalProviderInstallInput) => void | Promise<void>;
+    onTestProvider?: PersonalProviderTest;
+    onInstall: (input: LocalProviderInstallInput, test?: PersonalTestReceipt) => void | Promise<void>;
     onSync: (input: LocalProviderSyncInput) => void | Promise<void>;
   };
 };
