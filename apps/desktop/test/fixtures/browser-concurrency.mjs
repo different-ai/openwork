@@ -413,6 +413,37 @@ async function run() {
   await ui('closeSession("beta")');
   assert.deepEqual((await ui("state()")).tabs, []);
 
+  // Returning from the agent's phone layout must leave the filled document intact.
+  for (const sessionId of ["handoff", "endTurn"]) {
+    await ui(`selectSession("${sessionId}")`);
+    await ui(`show("${sessionId}")`);
+    const { tabId } = await task(sessionId, "open", { url });
+    await task(sessionId, "navigate", { tabId, url: url + "draft", pageSize: "phone" });
+    const form = host.contentView.children[0].webContents;
+    const observation = await task(sessionId, "observe", { tabId });
+    const ref = observation.elements.find(item => item.role === "textbox").ref;
+    await task(sessionId, "act", {
+      observationId: observation.observationId,
+      actions: [{ type: "fill", ref, text: "Ready for review" }],
+    });
+    const readDraft = () => form.executeJavaScript("({ timeOrigin: performance.timeOrigin, value: document.querySelector('input')?.value })");
+    const draft = await readDraft();
+    assert.equal(draft.value, "Ready for review");
+    assert.equal((await ui("state()")).tabs[0].agentViewport.key, "phone");
+
+    let navigated = false;
+    form.once("did-start-navigation", () => { navigated = true; });
+    if (sessionId === "handoff") assert.equal((await task(sessionId, "handoff", { tabId })).status, "paused");
+    else assert.equal(await ui(`endTurn("${sessionId}")`), true);
+    const returned = await ui("state()");
+    assert.equal(returned.tabs[0].agentViewport, null, sessionId);
+    assert.equal(returned.nativeViews[0].visible, true, sessionId);
+    assert.equal(returned.nativeViews[0].bounds.width, 540, sessionId);
+    assert.deepEqual(await readDraft(), draft, sessionId);
+    assert.equal(navigated, false, sessionId);
+    await ui(`closeSession("${sessionId}")`);
+  }
+
   // Each conversation visits a sequence of distinct pages on the same site.
   await Promise.all(["left", "right"].map(async (sessionId) => {
     const first = await task(sessionId, "open", { url });
