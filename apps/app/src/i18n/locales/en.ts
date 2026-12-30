@@ -3639,4 +3639,9 @@ export default {
   "tool_approvals.automation_fallback": "this Automation",
   "tool_approvals.tool_fallback": "a tool",
   "tool_approvals.connection_fallback": "a connected app",
+  "intro.work": "OpenWork is where you work",
+  "intro.chat": "OpenWork is where you chat",
+  "intro.play": "OpenWork is where you play",
+  "intro.share": "OpenWork is where you share",
+  "intro.skip": "Skip",
 } as const;
