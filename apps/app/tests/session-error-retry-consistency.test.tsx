@@ -438,3 +438,19 @@ test("a verified managed Gateway denial requires transport evidence in V1 and V2
   expect(classifyManagedBudget(mapV2SessionError(native)).kind).toBe("rate-limited");
   expect(classifyManagedBudget({ ...providerBudgetError, data: { ...providerBudgetError.data, metadata: {} } }).kind).toBe("rate-limited");
 });
+
+test("personal key, billing and model failures offer a test and a model switch without resending", async () => {
+  const { ProviderTestContext } = await import("../src/components/chat/task-recovery");
+  let opened = 0;
+  for (const code of [401, 402, 403]) {
+    const display = presentOpencodeSessionError(apiError(code, "Provider refused"));
+    const container = await render(<ProviderTestContext.Provider value={() => { opened++; }}>
+      {transcript([createSessionErrorUIMessage("turn", display)], { onResume: () => { throw new Error("Unexpected retry"); } })}
+    </ProviderTestContext.Provider>);
+    expect(container.textContent).toContain("Test connection");
+    expect(container.textContent).toContain("Change model");
+    expect(container.querySelector(selector)).toBeNull();
+    await act(async () => [...container.querySelectorAll("button")].find(button => button.textContent === "Test connection")?.click());
+  }
+  expect(opened).toBe(3);
+});

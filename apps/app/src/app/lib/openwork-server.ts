@@ -8,6 +8,7 @@ import {
   type SessionComputerSelectResponse,
   type SessionComputerState,
 } from "@openwork/types/computer-picker";
+import { personalProviderTestResult, type PersonalProviderTestInput } from "@openwork/types/personal-provider-test";
 import { computerSharingStateSchema, type ComputerSharingUpdate } from "@openwork/types/computer-sharing";
 import type { ConnectionActionIntent } from "@openwork/types/connection-action-app";
 import type { Message, Part, Session, Todo } from "@opencode-ai/sdk/v2/client";
@@ -1801,6 +1802,12 @@ export function createOpenworkServerClient(options: { baseUrl: string; token?: s
       requestJson<GatewayDesktopOauthStartResponse>(baseUrl, `/cloud-provider-sync/providers/${encodeURIComponent(providerId)}/oauth/start`, {
         hostToken, signal, method: "POST", body: { orgId, ...(credentialSetId !== undefined ? { credentialSetId } : {}) } satisfies GatewayDesktopOauthStartRequest, timeoutMs: timeouts.config,
       }),
+    testPersonalProvider: async (body: PersonalProviderTestInput, signal: AbortSignal) => {
+      if (!hostToken || !isLoopbackOpenworkServerUrl(baseUrl)) throw new Error("Use the local desktop app to test a provider.");
+      return personalProviderTestResult.parse(await requestJson<unknown>(baseUrl, "/device-providers/test", {
+        hostToken, method: "POST", body, signal, redirect: "error", timeoutMs: 125_000,
+      }));
+    },
     shareDeviceProvider: async (providerId: string, orgId: string, token?: string): Promise<{ inferenceProviderId: string; name: string }> => {
       const payload = await requestJson<unknown>(baseUrl, `/cloud-provider-sync/device-providers/${encodeURIComponent(providerId)}/share`, {
         hostToken, method: "POST", body: { orgId, ...(token ? { token } : {}) }, timeoutMs: timeouts.cloudMcpReconcile,
