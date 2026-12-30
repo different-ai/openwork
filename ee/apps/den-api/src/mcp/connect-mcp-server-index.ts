@@ -22,6 +22,10 @@ export function supportsConnectMcpAppHost(value: string | undefined): boolean {
   return hasClientCapability(value, CONNECT_MCP_APP_HOST_CAPABILITY)
 }
 
+export function supportsNativeMcpAppResults(value: string | undefined): boolean {
+  return hasClientCapability(value, "native-mcp-app-v1")
+}
+
 export function supportsConnectNativeSkills(value: string | undefined): boolean {
   return hasClientCapability(value, CONNECT_NATIVE_SKILLS_CAPABILITY)
 }

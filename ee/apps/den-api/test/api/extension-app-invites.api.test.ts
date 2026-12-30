@@ -1,0 +1,209 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { and, eq } from "@openwork-ee/den-db/drizzle"
+import { AuthUserTable, ExtensionWorkspaceGuestTable as guests, MemberTable, TeamTable, TeamMemberTable, ExtensionInstallationsTable } from "@openwork-ee/den-db/schema"
+import { createDenTypeId, normalizeDenTypeId } from "@openwork-ee/utils/typeid"
+import { extensionDigest, extensionRelease, sha256 } from "@openwork/types/extensions"
+import { workspaceEndpoint, guestOpen, guestRead, workspaceOperation, workspaceResult } from "@openwork/types/extension-workspace"
+import { bootDen, summary, type Member } from "./harness.js"
+import { gatewayFixtureEnv, stubPublicModelCatalog } from "./gateway-fixture.js"
+
+test("an invited app and team can change only their own resources, without organization-wide access", async t => {
+  t.after(stubPublicModelCatalog())
+  const den = await bootDen({ env: { ...gatewayFixtureEnv, DEN_DEPLOYMENT: "cloud" } })
+  t.after(() => den.close())
+  const { owner, orgId } = await den.createOrg(await den.signUp("Meeting host"), "Studio")
+  const editor = await den.newMember(owner, orgId, "Note taker")
+  const viewer = await den.newMember(owner, orgId, "Observer")
+  const excluded = await den.newMember(owner, orgId, "Excluded")
+  const guest = await den.signUp("Visitor")
+  const wrong = await den.signUp("Stranger")
+  const foreign = await den.createOrg(await den.signUp("Other host"), "Other")
+  const { db } = await import("../../src/db.js")
+  async function verify(userId: string, emailVerified: boolean) {
+    await db.update(AuthUserTable).set({ emailVerified }).where(eq(AuthUserTable.id, normalizeDenTypeId("user", userId)))
+  }
+  const root = "/v1/org/extensions"
+  const code = "export default () => ({features:{}})"
+  const page = "document.title = 'Guest page'"
+  const release = extensionRelease.parse({
+    name: "Meetings", id: "meetings", format: 1, version: "1.0.0", permissions: [], requiredPermissions: [],
+    workspacePermissions: ["workspace.read", "workspace.write", "workspace.presence", "workspace.share", "workspace.guests", "workspace.app", "workspace.agent"],
+    client: { abi: 1, code, sha256: await sha256(code), guest: { abi: 1, code: page, sha256: await sha256(page) } },
+  })
+  const approvedDigest = await extensionDigest(release)
+  const audience = { mode: "members", members: [owner.memberId, editor.memberId, viewer.memberId] }
+  const install = { organizationId: orgId, expectedRevision: 0, id: release.id, release, approvedDigest, audience }
+  const admin = den.as(owner, orgId)
+  assert.equal((await den.setFeature(orgId, "openworkModules", true)).status, 200)
+  const installed = await admin("PUT", root, install)
+  assert.equal(installed.status, 200, summary(installed))
+  const url = root + "/meetings/1/" + approvedDigest
+  const endpoint = (input: object) => workspaceEndpoint(workspaceOperation.parse(input))
+  const call = (member: Member, operation: object, org = orgId) =>
+    den.as(member, org)("POST", url + endpoint(operation), { memberId: member.memberId, operation })
+  async function ok(member: Member, operation: object) {
+    const answer = await call(member, operation)
+    assert.equal(answer.status, 200, summary(answer))
+    return workspaceResult.parse(answer.body)
+  }
+  const workspaceId = crypto.randomUUID()
+  const sync = { op: "sync", workspaceId, present: true }
+  async function open(member: Member) {
+    const snapshot = await ok(member, sync)
+    assert.ok(snapshot.kind === "sync" && snapshot.snapshot)
+    return snapshot.snapshot
+  }
+  const amend = async (operation: object) => ok(owner, { ...operation, workspaceId, revision: (await open(owner)).revision })
+  await ok(owner, { op: "create", name: "Review", workspaceId })
+  const otherId = crypto.randomUUID()
+  await ok(owner, { op: "create", name: "Secret", workspaceId: otherId })
+  const parent = ["projects", "launch"]
+  const files = ["data", ...parent, "documents"]
+  const doc = { op: "put", workspaceId, id: crypto.randomUUID(), collection: "documents", parent, expected: 0, data: { text: "Brief" } }
+  const privateDoc = { ...doc, id: crypto.randomUUID(), data: { text: "Confidential" } }
+  const outside = { ...doc, id: crypto.randomUUID(), parent: ["projects", "internal"], data: { text: "Unavailable" } }
+  for (const item of [doc, privateDoc, outside]) await ok(owner, item)
+  const only = [{ path: [...files, doc.id], access: ["read", "update"] }]
+  const partial = [{ path: ["data", ...parent], access: "editor" }, { path: [...files, privateDoc.id], access: "none" }]
+  const limited = { op: "grant", email: editor.email, resources: partial }
+  await amend(limited)
+  const member = await open(editor)
+  assert.equal(member.role, "limited")
+  assert.deepEqual(member.rows.map(row => row.id), [doc.id])
+  assert.deepEqual([member.members, member.guests, member.turns], [[], [], []])
+  assert.equal((await call(editor, { ...sync, workspaceId: otherId })).status, 403)
+  assert.equal((await call(editor, { ...doc, expected: member.rows[0].revision, parent: ["projects", "internal"] })).status, 403)
+  assert.equal((await call(editor, { ...privateDoc, expected: 3 })).status, 403)
+  assert.equal((await call(editor, { ...outside, id: crypto.randomUUID() })).status, 403)
+  assert.equal((await call(editor, { op: "models", workspaceId })).status, 403)
+  await ok(editor, { ...doc, expected: member.rows[0].revision, data: { text: "First pass" } })
+
+  const teamId = createDenTypeId("team")
+  const otherTeam = createDenTypeId("team")
+  const membershipId = createDenTypeId("teamMember")
+  await db.insert(TeamTable).values([
+    { id: teamId, organizationId: normalizeDenTypeId("organization", orgId), name: "Design" },
+    { id: otherTeam, organizationId: normalizeDenTypeId("organization", foreign.orgId), name: "Other" },
+  ])
+  const add = () => db.insert(TeamMemberTable).values({
+    id: membershipId, teamId, orgMembershipId: normalizeDenTypeId("member", viewer.memberId),
+  })
+  await add()
+  const group = { op: "team", teamId, resources: [...only, { path: ["people"], access: "viewer" }] }
+  assert.equal((await call(owner, { ...group, teamId: otherTeam, workspaceId, revision: (await open(owner)).revision })).status, 403)
+  await amend(group)
+  assert.equal((await open(viewer)).rows.length, 1)
+  const heartbeat = await ok(viewer, { ...sync, present: true })
+  assert.ok(heartbeat.kind === "sync" && heartbeat.online.includes(viewer.memberId))
+  const listing = await ok(viewer, { op: "list" })
+  assert.ok(listing.kind === "index" && listing.spaces.length === 1)
+  await db.delete(TeamMemberTable).where(eq(TeamMemberTable.id, membershipId))
+  assert.equal((await call(viewer, sync)).status, 403)
+  assert.deepEqual(await ok(viewer, { op: "list" }), { kind: "index", spaces: [] })
+  assert.ok(!(await open(owner)).members.some(row => row.memberId === viewer.memberId))
+  await add()
+  await amend({ op: "revoke", memberId: viewer.memberId })
+  assert.equal((await call(viewer, sync)).status, 403)
+  assert.deepEqual(await ok(viewer, { op: "list" }), { kind: "index", spaces: [] })
+  await amend({ op: "share", email: viewer.email, role: "viewer" })
+  assert.equal((await open(viewer)).rows.length, 3)
+  await amend({ ...group, resources: null })
+
+  const invite = { op: "inviteApp", email: guest.email, resources: only, expiresIn: "30d" }
+  assert.equal((await call(editor, { ...invite, workspaceId, revision: (await open(owner)).revision })).status, 403)
+  assert.equal((await call(owner, { ...invite, email: excluded.email, workspaceId, revision: (await open(owner)).revision })).status, 400)
+  for (const resources of [[], [...only, ...only], [{ path: [], access: "editor" }],
+    [{ path: ["agent"], access: "participant" }], [{ path: files, access: ["delete"] }]]) {
+    assert.equal(workspaceOperation.safeParse({ ...invite, resources, workspaceId, revision: 1 }).success, false)
+  }
+  await amend(invite)
+  const link = (await open(owner)).guests[0]
+  assert.ok(link && link.url.endsWith("/shared-app?id=" + link.id))
+  assert.ok(Date.parse(link.expiresAt) > Date.now() + 29 * 86400_000)
+  let id = link.id
+  const access = (path: string, body?: object, token = guest.token) =>
+    den.request(token, "POST", "/v1/me/extension-shares/" + id + "/" + path, { body })
+  const read = async () => {
+    const response = await access("read")
+    assert.equal(response.status, 200, summary(response))
+    const state = guestRead.parse(response.body)
+    assert.ok(state.page)
+    return state.page
+  }
+  await verify(guest.userId, false)
+  assert.equal((await access("app")).status, 403)
+  await verify(guest.userId, true)
+  await verify(wrong.userId, true)
+  assert.equal((await access("app", undefined, wrong.token)).status, 403)
+  const program = await access("app")
+  assert.equal(program.status, 200, summary(program))
+  assert.equal(guestOpen.parse(program.body).program.code, page)
+  assert.ok(!program.text.includes(code) && !program.text.includes(owner.email))
+  assert.equal((await access("view")).status, 403)
+  assert.notEqual((await den.as(guest, orgId)("GET", root)).status, 200)
+  const membership = async () => db.select({ id: MemberTable.id }).from(MemberTable).where(and(
+    eq(MemberTable.organizationId, normalizeDenTypeId("organization", orgId)),
+    eq(MemberTable.userId, normalizeDenTypeId("user", guest.userId))))
+  assert.deepEqual(await membership(), [])
+  const visible = await read()
+  assert.equal(visible.rows.length, 1)
+  assert.deepEqual(visible.rows[0].data, { text: "First pass" })
+  assert.equal(visible.rows[0].canDelete, false)
+  assert.equal(visible.rows[0].canUpdate, true)
+  assert.ok(!JSON.stringify(visible).includes(editor.memberId))
+  const edit = { op: "update", id: doc.id, expected: visible.rows[0].revision, data: { text: "Second pass" } }
+  const create = { op: "create", path: files, data: { text: "Another file" } }
+  assert.equal((await access("change", { ...edit, id: privateDoc.id })).status, 403)
+  assert.equal((await access("change", { ...edit, id: outside.id })).status, 403)
+  assert.equal((await access("change", { ...edit, workspaceId: otherId })).status, 400)
+  assert.equal((await access("change", { ...edit, op: "send" })).status, 400)
+  assert.equal((await access("change", { op: "delete", expected: edit.expected, id: edit.id })).status, 403)
+  assert.equal((await access("change", edit, wrong.token)).status, 403)
+  assert.equal((await access("change", create)).status, 403)
+  const race = await Promise.all([access("change", edit), access("change", edit)])
+  assert.deepEqual(race.map(item => item.status).sort(), [200, 409])
+  const changed = (await open(owner)).rows[0]
+  assert.equal(changed.origin, "guest")
+  assert.ok(changed.by.startsWith("guest_") && !changed.by.includes(link.id))
+  assert.deepEqual(changed.data, edit.data)
+  await amend({ op: "guestAccess", id, resources: [{ path: files, access: "viewer" }] })
+  assert.equal((await read()).rows.length, 2)
+  assert.equal((await access("change", { ...edit, expected: changed.revision })).status, 403)
+  await amend({ op: "guestAccess", id, resources: partial })
+  assert.equal((await access("change", create)).status, 200)
+  const added = (await read()).rows.find(row => row.data.text === "Another file")
+  assert.ok(added)
+  assert.equal((await access("change", { op: "delete", id: added.id, expected: added.revision })).status, 200)
+  assert.equal((await call(owner, { ...doc, id: added.id })).status, 409)
+  await den.setFeature(orgId, "openworkModules", false)
+  for (const path of ["app", "read", "change"]) assert.equal((await access(path, path === "change" ? edit : undefined)).status, 403)
+  await den.setFeature(orgId, "openworkModules", true)
+  const watch = access("read?after=" + guestRead.parse((await access("read")).body).cursor)
+  await amend({ op: "withdraw", id })
+  assert.equal((await watch).status, 403)
+  await amend(invite)
+  const next = (await open(owner)).guests[0]
+  assert.notEqual(next.id, id)
+  assert.equal((await access("app")).status, 403)
+  id = next.id
+  await db.update(guests).set({ expiresAt: new Date(0x6000000000) }).where(eq(guests.id, id))
+  assert.equal((await access("app")).status, 403)
+  await amend(invite)
+  id = (await open(owner)).guests[0].id
+  const audiencePath = root + "/meetings/audience"
+  const select = (expectedAudienceRevision: number, members: string[]) => admin("PUT", audiencePath, {
+    organizationId: orgId, approvedDigest, expectedRevision: 1, expectedAudienceRevision, audience: { mode: "members", members },
+  })
+  assert.equal((await select(1, [editor.memberId])).status, 200)
+  assert.equal((await access("app")).status, 403)
+  assert.equal((await select(2, audience.members)).status, 200)
+  assert.equal((await access("app")).status, 200)
+  await db.update(ExtensionInstallationsTable).set({ client: { ...release.client, guest: { ...release.client?.guest, code: "wrong" } } })
+    .where(and(eq(ExtensionInstallationsTable.organizationId, normalizeDenTypeId("organization", orgId)),
+      eq(ExtensionInstallationsTable.extensionId, release.id)))
+  for (const path of ["app", "read", "change"]) {
+    assert.equal((await access(path, path === "change" ? edit : undefined)).status, 403)
+  }
+  assert.deepEqual(await membership(), [])
+})

@@ -29,6 +29,25 @@ function fixture(callbacks?: TurnCallbacks) {
 
 const model = { providerId: "direct", modelId: "test-model" };
 
+test("automatic retries belong to the active turn once and never create another send", () => {
+  const { tracker, events } = fixture();
+  const first = tracker.start("scope", "prompt", "composer", model, {});
+  tracker.accept(first);
+  tracker.automaticRetry("unrelated");
+  tracker.running("scope", model, "prompt");
+  tracker.automaticRetry("scope");
+  tracker.automaticRetry("scope");
+  const result = tracker.fail("scope", () => ({ reason: "rate_limited" }), { messageId: "prompt", aborted: false });
+  assert.equal(result?.turnId, first);
+  tracker.automaticRetry("scope");
+  const next = tracker.start("scope", "new", "composer", model, {});
+  assert.notEqual(next, first);
+  assert.deepEqual(events.filter(e => e.event === "task_turn_retry"), [
+    { event: "task_turn_retry", properties: { turn_id: first, retry_kind: "automatic" } },
+  ]);
+  assert.equal(events.filter(e => e.event === "task_message_sent").length, 2);
+});
+
 test("output callbacks distinguish first visible output from first text across parallel scopes", () => {
   const output: Parameters<NonNullable<TurnCallbacks["onOutput"]>>[] = [];
   const completed: Parameters<NonNullable<TurnCallbacks["onCompleted"]>>[] = [];
@@ -66,6 +85,53 @@ test("output callbacks distinguish first visible output from first text across p
   tracker.complete(left, finalReply);
   assert.deepEqual(completed, [[right, [reply], second], [left, [reply, finalReply], first]]);
   assert.doesNotMatch(JSON.stringify(events), /raw-/);
+});
+
+test("a slow tool-first turn separates dispatch, acceptance, assistant activity and confirmed text", () => {
+  const f = fixture();
+  const id = f.tracker.start("session", "prompt", "composer", model, {});
+  f.time = 120;
+  f.tracker.dispatch(id);
+  f.time = 200;
+  f.tracker.accept(id);
+  f.time = 350;
+  f.tracker.assistant("session", "reply", "prompt");
+  f.time = 10300;
+  f.tracker.tool("session", "reply", "call");
+  f.tracker.output("session", "reply", false);
+  f.time = 10800;
+  f.tracker.tool("session", "reply", "call");
+  f.tracker.toolResult("session", "reply", { id: "call", tool: "read", failed: false, errorCode: null });
+  f.tracker.assistant("session", "next", "prompt");
+  f.time = 11200;
+  f.tracker.output("session", "next", true, false);
+  f.time = 11300;
+  f.tracker.output("session", "next", true);
+  f.time = 11600;
+  f.tracker.output("session", "next", true);
+  assert.doesNotMatch(JSON.stringify([...f.values]), /time_to_|firstTool|firstText|dispatch/);
+  f.tracker.complete("session", "next");
+  assert.partialDeepStrictEqual(f.events.at(-1), { event: "task_run_completed", properties: {
+    time_to_dispatch_ms: 20, time_to_acceptance_ms: 100, time_to_first_assistant_ms: 250,
+    time_to_first_output_ms: 10200, time_to_first_visible_part_ms: 10200, time_to_first_tool_ms: 10200,
+    time_to_first_tool_result_ms: 10700, time_to_first_text_ms: 11200, tool_call_count: 1,
+  } });
+});
+
+test("an untyped delta and completion alone do not manufacture milestones", () => {
+  const f = fixture();
+  const id = f.tracker.start("session", "prompt", "composer", model, {});
+  f.tracker.running("session", model, "prompt");
+  f.tracker.assistant("session", "reply");
+  f.time = 250;
+  f.tracker.output("session", "reply", true, false);
+  f.time = 500;
+  f.tracker.completeTurn(id);
+  assert.partialDeepStrictEqual(f.events.at(-1)?.properties, {
+    time_to_dispatch_ms: null, time_to_acceptance_ms: null, time_to_first_assistant_ms: 0,
+    time_to_first_output_ms: 150, time_to_first_visible_part_ms: null, time_to_first_tool_ms: null,
+    time_to_first_tool_result_ms: null, time_to_first_text_ms: null,
+  });
 });
 
 test("completion callbacks exclude tool-only completions, errors with text, and stopped turns", () => {

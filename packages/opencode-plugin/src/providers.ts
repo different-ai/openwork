@@ -191,16 +191,6 @@ function stringList(value: unknown, fallback: readonly string[]): string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string") ? [...value] : [...fallback]
 }
 
-function reasoningEfforts(config: JsonRecord): string[] {
-  const options = Array.isArray(config.reasoning_options) ? config.reasoning_options : []
-  const values = options.flatMap((option) =>
-    isRecord(option) && option.type === "effort" && Array.isArray(option.values)
-      ? option.values.filter((value): value is string => typeof value === "string" && value !== "null")
-      : [],
-  )
-  return [...new Set(values)]
-}
-
 function manualClaude(upstreamModelId: string | null): boolean {
   const id = upstreamModelId ?? ""
   const familyFirst = /(?:claude-)?(opus|sonnet|haiku)-(\d+)(?:[.-](\d+))?/i.exec(id)
@@ -214,14 +204,27 @@ function manualClaude(upstreamModelId: string | null): boolean {
  * Reasoning variants for the effort values the catalog declares, spelled the
  * way OpenCode V2 spells them per protocol (packages/core/src/variant.ts).
  * Gateway model ids are opaque (`gwm_*`), so OpenCode cannot infer these from
- * the id; only the catalog's explicit `reasoning_options` produce variants.
+ * the id; only explicit catalog metadata and configured variants produce choices.
  */
 export function reasoningVariants(pkg: string, config: JsonRecord, upstreamModelId: string | null): ModelVariant[] {
-  if (config.reasoning === false) return []
-  const efforts = reasoningEfforts(config)
-  if (!efforts.length) return []
+  const capabilities = isRecord(config.capabilities) ? config.capabilities : {}
+  const reasoning = isRecord(capabilities.reasoning) ? capabilities.reasoning : {}
+  const v2 = typeof reasoning.supported === "boolean"
+  if ((v2 ? reasoning.supported : config.reasoning) === false) return []
+  const options = Array.isArray(config.reasoning_options) ? config.reasoning_options : []
+  const values = v2 ? reasoning.effort : options.find(option => isRecord(option) && option.type === "effort")?.values
+  const efforts = new Map<string, string>()
+  const explicit = pkg === "@opencode/ai/providers/openai" && isRecord(config.variants) ? config.variants : {}
+  const isEffort = (value: unknown): value is string => typeof value === "string" && /^(none|minimal|low|medium|high|xhigh|max)$/.test(value)
+  if (Array.isArray(values)) for (const value of values) {
+    if (isEffort(value) && !Object.hasOwn(explicit, value)) efforts.set(value, value)
+  }
+  for (const [id, settings] of Object.entries(explicit)) {
+    if (!isRecord(settings) || settings.disabled === true || !isEffort(settings.reasoningEffort)) continue
+    if (/^[a-z0-9_-]{1,40}$/.test(id) && !/^ow_(?:persist|behavior)_/.test(id)) efforts.set(id, settings.reasoningEffort)
+  }
   const spell = (settings: (effort: string) => Record<string, unknown>) =>
-    efforts.map((effort) => ({ id: effort, settings: settings(effort) }))
+    [...efforts].map(([id, effort]) => ({ id, settings: settings(effort) }))
   switch (pkg) {
     case "@opencode/ai/providers/openai":
     case "@opencode/ai/providers/azure/responses":

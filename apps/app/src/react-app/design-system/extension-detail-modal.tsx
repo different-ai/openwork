@@ -238,7 +238,7 @@ export function ExtensionDetailModal({
   const instructionBody = contentPreview ? stripSkillFrontmatter(contentPreview) : "";
 
   const taxonomyPills = (
-    <div className="flex flex-wrap items-center gap-1.5">
+    <span className="flex flex-wrap items-center gap-1.5">
       <span className="rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
         {extensionTaxonomyLabel(taxonomy)}
       </span>
@@ -262,7 +262,7 @@ export function ExtensionDetailModal({
           Beta
         </span>
       ) : null}
-    </div>
+    </span>
   );
 
   const header = (

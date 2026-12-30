@@ -10,6 +10,12 @@ import {
   CapabilityUsageRollupTable,
   ConnectorSyncEventTable,
   DesktopStartupReportTable,
+  ExtensionInstallationsTable,
+  ExtensionWorkspaceGuestTable,
+  ExtensionWorkspaceMemberTable,
+  ExtensionWorkspaceTeamTable,
+  ExtensionWorkspaceTable,
+  ExtensionWriteReservationsTable,
   FeatureUsageTable,
   GatewayRequestLogTable,
   GatewayUsageAuditTable,
@@ -124,6 +130,11 @@ export async function purgeOrganizationHistory(organizationId: OrganizationId): 
   await deleteInBatches((limit) => db.delete(ConnectorSyncEventTable).where(eq(ConnectorSyncEventTable.organizationId, organizationId)).limit(limit))
   await deleteInBatches((limit) => db.delete(ScimSyncEventTable).where(eq(ScimSyncEventTable.organizationId, organizationId)).limit(limit))
   await deleteInBatches((limit) => db.delete(DesktopStartupReportTable).where(eq(DesktopStartupReportTable.organizationId, organizationId)).limit(limit))
+  for (const table of [ExtensionWorkspaceGuestTable, ExtensionWorkspaceTeamTable, ExtensionWorkspaceMemberTable, ExtensionWorkspaceTable]) {
+    await unlessTableMissing(() => deleteInBatches((limit) => db.delete(table).where(eq(table.organizationId, organizationId)).limit(limit)))
+  }
+  await unlessTableMissing(() => deleteInBatches((limit) => db.delete(ExtensionInstallationsTable).where(eq(ExtensionInstallationsTable.organizationId, organizationId)).limit(limit)))
+  await unlessTableMissing(() => deleteInBatches((limit) => db.delete(ExtensionWriteReservationsTable).where(eq(ExtensionWriteReservationsTable.organizationId, organizationId)).limit(limit)))
   await unlessTableMissing(() => deleteInBatches((limit) => db.delete(ModelsAnalyticsEventTable).where(eq(ModelsAnalyticsEventTable.org_id, organizationId)).limit(limit)))
   await unlessTableMissing(() => deleteInBatches((limit) => db.delete(HeadlessSessionIndexTable).where(eq(HeadlessSessionIndexTable.organizationId, organizationId)).limit(limit)))
 }

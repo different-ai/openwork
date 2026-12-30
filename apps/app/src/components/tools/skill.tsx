@@ -1,7 +1,9 @@
 "use client"
 
+import { PublicPart } from "@openwork/ui/modules"
 import { Tool } from "@/components/ui/tool"
 import { skillDisplayName, type SkillToolPart } from "@/lib/build-in-tools"
+import { isToolPartInFlight } from "@/lib/tool-activity"
 
 interface SkillToolProps {
   part: SkillToolPart
@@ -15,5 +17,9 @@ function getSkillToolTitle(part: SkillToolPart): string | null {
 }
 
 export function SkillTool({ part }: SkillToolProps) {
-  return <Tool toolPart={part} title={getSkillToolTitle(part) ?? undefined} />
+  return (
+    <PublicPart path="tools.skill.result" value={{ failed: part.state === "output-error", running: isToolPartInFlight(part) }}>
+      <Tool toolPart={part} title={getSkillToolTitle(part) ?? undefined} />
+    </PublicPart>
+  )
 }

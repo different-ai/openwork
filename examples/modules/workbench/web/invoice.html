@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Invoice · OpenWork</title><link rel="stylesheet" href="/base.css"><link rel="stylesheet" href="/invoice.css">
+<script type="module" src="/invoice.mjs"></script></head>
+<body>
+<header><a class="brand" href="/apps">OpenWork</a><span class="crumb">Accounts</span><span class="status">Read only</span></header>
+<main class="wrap">
+  <div class="title"><div><span class="eyebrow" id="customer">Invoice</span><h1>Invoice breakdown</h1></div>
+    <button id="explain" disabled></button></div>
+  <p role="alert" hidden></p>
+  <div class="split">
+    <section class="panel">
+      <div class="row"><h2>Source document</h2><span id="revision" class="pill"></span></div>
+      <p class="subtle">Choose an amount to locate it. Uncheck a line to see the effect on the total.</p>
+      <div id="lines"></div>
+      <div class="row" id="source" role="status"></div>
+    </section>
+    <section class="panel">
+      <div class="row"><h2 id="kind">Total</h2><button id="restore" hidden>Restore all</button></div>
+      <div id="amount" aria-live="polite"></div>
+      <div id="breakdown"></div>
+      <p id="difference" class="subtle"></p>
+    </section>
+  </div>
+  <section class="panel" id="reports" hidden>
+    <div><h2>Receivables</h2><p class="subtle">Download a snapshot of outstanding invoices from the office.</p></div>
+    <label>As of <input type="date" value="2026-12-28"></label>
+    <button id="export">Create CSV</button>
+  </section>
+</main>
+</body>
+</html>

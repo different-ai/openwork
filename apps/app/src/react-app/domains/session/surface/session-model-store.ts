@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { create } from "zustand";
 
-import { getModelBehaviorSummary } from "@/app/lib/model-behavior";
+import { getModelBehaviorSummary, reservedEffort } from "@/app/lib/model-behavior";
 import type { ModelRef } from "@/app/types";
 
 type BehaviorOption = { value: string | null; label: string };
@@ -34,7 +34,7 @@ function readStoredSelections(): Record<string, SessionModelSelection> {
       if (typeof providerID !== "string" || typeof modelID !== "string" || !providerID || !modelID) continue;
       entries[sessionId] = {
         model: { providerID, modelID },
-        variant: typeof variant === "string" ? variant : null,
+        variant: typeof variant === "string" && !reservedEffort(variant) ? variant : null,
       };
     }
     return entries;
@@ -77,19 +77,19 @@ export const useSessionModelStore = create<SessionModelStore>((set) => ({
       && previous.model.modelID === model.modelID;
     if (sameModel) return state;
     const { [sessionId]: _replaced, ...rest } = state.bySessionId;
-    const bySessionId = capSelections({ ...rest, [sessionId]: { model, variant } });
+    const bySessionId = capSelections({ ...rest, [sessionId]: { model, variant: reservedEffort(variant) ? null : variant } });
     writeStoredSelections(bySessionId);
     return { bySessionId };
   }),
   restoreModel: (sessionId, model, variant = null) => set((state) => {
     if (state.bySessionId[sessionId]) return state;
-    const bySessionId = capSelections({ ...state.bySessionId, [sessionId]: { model, variant } });
+    const bySessionId = capSelections({ ...state.bySessionId, [sessionId]: { model, variant: reservedEffort(variant) ? null : variant } });
     writeStoredSelections(bySessionId);
     return { bySessionId };
   }),
   setVariant: (sessionId, variant) => set((state) => {
     const previous = state.bySessionId[sessionId];
-    if (!previous || previous.variant === variant) return state;
+    if (!previous || previous.variant === variant || reservedEffort(variant)) return state;
     const bySessionId = { ...state.bySessionId, [sessionId]: { ...previous, variant } };
     writeStoredSelections(bySessionId);
     return { bySessionId };

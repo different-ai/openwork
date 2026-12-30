@@ -5,6 +5,7 @@ import type { ToolApproval, ToolApprovalDecision, ToolApprovalList } from "@open
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { ToolApprovalCard } from "@/react-app/design-system/tool-approval-card";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 
 import { approvalRestartOptions, approvalRows, approvalRunGroup, automationApprovalResultWords, automationApprovalTarget, approvalsForPlacement, approvalWords, recordRunApproval, type AutomationApprovalResult, type RunApprovalPlacement } from "./tool-approval-words";
 import { approvalsKey, useApprovalDecision, useToolApprovals, type ToolApprovalsScope } from "./tool-approvals-stack";
@@ -77,7 +78,9 @@ function RunApproval({ scope, approval, row, onDecided, onOpenRun }: {
         node.focus({ preventScroll: true });
       }}>
       <span className="wrap-anywhere">{words.line}</span>
-      {open && <Button size="xs" variant="link" className="h-auto p-0 text-sm" onClick={() => onOpenRun(open.runId)}>{open.label}</Button>}
+      {open && <PublicPart path="automations.detail.approval.openRun" value={{ label: open.label }}>
+        {({ label }) => <Button size="xs" variant="link" className="h-auto p-0 text-sm" onClick={() => onOpenRun(open.runId)}>{label}</Button>}
+      </PublicPart>}
     </div>}
   </div>;
 }

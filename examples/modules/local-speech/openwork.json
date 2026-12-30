@@ -1,0 +1,14 @@
+{
+  "id": "local-speech",
+  "name": "Local speech",
+  "version": "1.0.0",
+  "reason": "Transcribe only after you stop recording.",
+  "permissions": [
+    "speech.local"
+  ],
+  "actions": [],
+  "speech": {
+    "contract": "audio.transcribe@1",
+    "binding": "desk"
+  }
+}

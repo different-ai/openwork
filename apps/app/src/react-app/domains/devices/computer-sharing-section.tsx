@@ -6,6 +6,7 @@ import { CLOUD_CHAT_SOURCE_ID, type ComputerSourceRef } from "@openwork/types/de
 import type { RemoteDevice } from "@openwork/types/den/remote-devices"
 import { readDenSettings } from "@/app/lib/den"
 import { getVerifiedDenIdentity } from "@/react-app/kernel/den-auth-context"
+import { PublicPart } from "@/react-app/kernel/modules/public-part"
 import { pickDirectory } from "@/app/lib/desktop"
 import { OpenworkServerError } from "@/app/lib/openwork-server"
 import { formatRelativeTime } from "@/app/utils"
@@ -96,57 +97,81 @@ export function ComputerSharingSection({ scope, devices, organizationId, thisDev
   const errorText = folderError || (error instanceof OpenworkServerError && error.status === 400 ? error.message : "")
     || (error ? t("settings.devices.sharing_save_failed") : "")
   const inlineError = errorText ? <p role="alert" className="text-sm text-destructive">{errorText}</p> : null
-  return <><section ref={section} className="flex flex-col gap-4">
-    <h3 className="text-base font-medium text-foreground">{t("settings.devices.sharing_title")}</h3>
+  return <><PublicPart path="settings.devices.sharing" value={{}}><section ref={section} className="flex flex-col gap-4">
+    <PublicPart path="settings.devices.sharing.heading" value={{ label: t("settings.devices.sharing_title") }}>
+      {({ label }) => <h3 className="text-base font-medium text-foreground">{label}</h3>}
+    </PublicPart>
     {!desktop ? <LockedNote>{t("settings.devices.sharing_desktop_only")}</LockedNote> : null}
     {desktop && query.isPending ? <Skeleton aria-label={t("settings.devices.sharing_checking")} className="h-12 w-full" /> : null}
     {desktop && (query.isError || state === null) ? <div className={`${rowClass} text-sm text-muted-foreground`}>
       <span role="status">{state ? t("settings.devices.sharing_read_stale", { time: formatRelativeTime(query.dataUpdatedAt) }) : t("settings.devices.sharing_read_failed")}</span>
-      <Button size="sm" variant="outline" disabled={query.isFetching} onClick={() => void query.refetch()}>{t("settings.devices.try_again")}</Button>
+      <PublicPart path="settings.devices.sharing.retry" value={{ disabled: query.isFetching, label: t("settings.devices.try_again") }}>
+        {({ label }) => <Button size="sm" variant="outline" disabled={query.isFetching} onClick={() => void query.refetch()}>{label}</Button>}
+      </PublicPart>
     </div> : null}
     {state?.availability.state === "unavailable" ? <LockedNote>{state.availability.message}</LockedNote> : null}
     {available ? <div>
       <div className={`${rowClass} border-b border-border`}>
         <div className="min-w-0">
           <span className="text-sm font-medium">{t("settings.devices.sharing_toggle")}</span>
-          <p id={statusId} role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">{locked ? lockIcon : null}{note}</p>
+          <PublicPart path="settings.devices.sharing.status" value={{}}>
+            <p id={statusId} role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">{locked ? lockIcon : null}{note}</p>
+          </PublicPart>
         </div>
-        <Switch aria-label={t("settings.devices.sharing_toggle")} aria-describedby={statusId} checked={on} disabled={!editable} onCheckedChange={enabled => change(current => ({ ...current, enabled }))} />
+        <PublicPart path="settings.devices.sharing.toggle" value={{ disabled: !editable }}>
+          <Switch aria-label={t("settings.devices.sharing_toggle")} aria-describedby={statusId} checked={on} disabled={!editable} onCheckedChange={enabled => change(current => ({ ...current, enabled }))} />
+        </PublicPart>
       </div>
       {on ? <div className="flex flex-col gap-4 pt-4">
         <div className="grid gap-2">
-          <h4 className="text-sm font-medium">{t("settings.devices.sharing_folders")}</h4>
-          {folders.length ? <ul className="divide-y divide-border border-y border-border">
-            {folders.map(folder => <FolderRow key={folder.path} folder={folder} editable={editable} onChange={access => changeFolder(folder.path, access)} />)}
-          </ul> : <p className="text-sm text-muted-foreground">{cloudChatsEnabled ? "No folders shared. Cloud chats can use the sandbox without access to your files." : t("settings.devices.sharing_no_folders")}</p>}
+          <PublicPart path="settings.devices.sharing.folders.heading" value={{ label: t("settings.devices.sharing_folders") }}>
+            {({ label }) => <h4 className="text-sm font-medium">{label}</h4>}
+          </PublicPart>
+          {folders.length ? <PublicPart path="settings.devices.sharing.folders.list" value={{}}>
+            <ul className="divide-y divide-border border-y border-border">
+              {folders.map(folder => <FolderRow key={folder.path} folder={folder} editable={editable} onChange={access => changeFolder(folder.path, access)} />)}
+            </ul>
+          </PublicPart> : <p className="text-sm text-muted-foreground">{cloudChatsEnabled ? "No folders shared. Cloud chats can use the sandbox without access to your files." : t("settings.devices.sharing_no_folders")}</p>}
           {inlineError}
-          <Button className="w-fit" size="sm" variant="outline" disabled={!editable || picking} onClick={() => void addFolder()}><Plus aria-hidden className="size-4" strokeWidth={1.5} />{t("settings.devices.sharing_add_folder")}</Button>
+          <PublicPart path="settings.devices.sharing.folders.add" value={{ disabled: !editable || picking, Icon: Plus }}>
+            {({ Icon }) => <Button className="w-fit" size="sm" variant="outline" disabled={!editable || picking} onClick={() => void addFolder()}><Icon aria-hidden className="size-4" strokeWidth={1.5} />{t("settings.devices.sharing_add_folder")}</Button>}
+          </PublicPart>
         </div>
         <div className="grid gap-2">
-          <h4 className="text-sm font-medium">{t("settings.devices.sharing_sources")}</h4>
+          <PublicPart path="settings.devices.sharing.sources.heading" value={{ label: t("settings.devices.sharing_sources") }}>
+            {({ label }) => <h4 className="text-sm font-medium">{label}</h4>}
+          </PublicPart>
           {candidates?.length === 0 ? <p className="text-sm text-muted-foreground">{t("settings.devices.sharing_no_computers")}</p> : null}
           <ul className="divide-y divide-border border-y border-border">
             {candidates?.map(device => {
               const source: SharingSource = { kind: "computer", id: device.id }
-              return <SourceRow key={device.id} label={device.label} status={desktopStatus(device)} allowed={allowed.has(sourceKey(source))} revoked={revoked.has(sourceKey(source))} editable={editable} onChange={checked => chooseSource(source, checked)} />
+              return <PublicPart key={device.id} path="settings.devices.sharing.sources.row" value={{ source: "desktop" }}>
+                <SourceRow source="desktop" label={device.label} status={desktopStatus(device)} allowed={allowed.has(sourceKey(source))} revoked={revoked.has(sourceKey(source))} editable={editable} onChange={checked => chooseSource(source, checked)} />
+              </PublicPart>
             })}
-            <SourceRow label={t("settings.devices.sharing_workbot")} allowed={allowed.has("workbot")} revoked={revoked.has("workbot")} editable={editable} onChange={checked => chooseSource(workbot, checked)} />
-            {cloudChatsEnabled ? <SourceRow label="Cloud chats" status={!scopeKey
-              ? grant ? "The connected computer and signed-in account don’t match. Reconnect this device to the same organization."
-                : state?.sync === "pending" ? "Verifying this computer…" : "Couldn’t verify this computer. Reconnect it to your organization and try again."
-              : undefined}
-              allowed={Boolean(scopeKey) && allowed.has(cloudChatsKey)} revoked={revoked.has(cloudChatsKey)} editable={editable && Boolean(scopeKey)} onChange={checked => {
-              if (scopeKey) chooseSource(cloudChats, checked, scopeKey)
-            }} /> : null}
+            <PublicPart path="settings.devices.sharing.sources.row" value={{ source: "workbot" }}>
+              <SourceRow source="workbot" label={t("settings.devices.sharing_workbot")} allowed={allowed.has("workbot")} revoked={revoked.has("workbot")} editable={editable} onChange={checked => chooseSource(workbot, checked)} />
+            </PublicPart>
+            {cloudChatsEnabled ? <PublicPart path="settings.devices.sharing.sources.row" value={{ source: "cloud" }}>
+              <SourceRow source="cloud" label="Cloud chats" status={!scopeKey
+                ? grant ? "The connected computer and signed-in account don’t match. Reconnect this device to the same organization."
+                  : state?.sync === "pending" ? "Verifying this computer…" : "Couldn’t verify this computer. Reconnect it to your organization and try again."
+                : undefined}
+                allowed={Boolean(scopeKey) && allowed.has(cloudChatsKey)} revoked={revoked.has(cloudChatsKey)} editable={editable && Boolean(scopeKey)} onChange={checked => {
+                if (scopeKey) chooseSource(cloudChats, checked, scopeKey)
+              }} />
+            </PublicPart> : null}
             {candidates && settings?.sources.map(source => source.kind === "computer" && source.id !== CLOUD_CHAT_SOURCE_ID && !candidates.some(device => device.id === source.id) ? <li key={sourceKey(source)} className={rowClass}>
               <span className="text-sm text-muted-foreground">{t("settings.devices.sharing_removed_computer")}</span>
-              <Button size="sm" variant="ghost" disabled={!editable} onClick={() => chooseSource(source, false)}>{t("settings.devices.sharing_remove")}</Button>
+              <PublicPart path="settings.devices.sharing.sources.remove" value={{ disabled: !editable }}>
+                <Button size="sm" variant="ghost" disabled={!editable} onClick={() => chooseSource(source, false)}>{t("settings.devices.sharing_remove")}</Button>
+              </PublicPart>
             </li> : null)}
           </ul>
         </div>
       </div> : inlineError}
     </div> : null}
-  </section><ComputerTerminals scope={scope} organizationId={organizationId} /></>
+  </section></PublicPart><ComputerTerminals scope={scope} organizationId={organizationId} /></>
 }
 
 function FolderRow({ folder, editable, onChange }: { folder: SharingFolder; editable: boolean; onChange: (access: SharingFolder["access"] | null) => void }) {
@@ -156,28 +181,36 @@ function FolderRow({ folder, editable, onChange }: { folder: SharingFolder; edit
   ]
   return <li className={rowClass}>
     <div className="flex min-w-0 items-start gap-2">
-      <Folder aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} />
+      <PublicPart path="settings.devices.sharing.folders.symbol" value={{ Icon: Folder }}>
+        {({ Icon }) => <Icon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" strokeWidth={1.5} />}
+      </PublicPart>
       <div className="min-w-0">
         <div className="truncate text-sm font-medium">{name}</div>
         <div className="truncate text-right font-mono text-xs text-muted-foreground" dir="rtl" title={folder.path}><bdi dir="ltr">{folder.path}</bdi></div>
       </div>
     </div>
     <div className="flex shrink-0 items-center gap-1">
-      <Select items={options} value={folder.access} disabled={!editable} onValueChange={value => { if (value !== null) onChange(value) }}>
-        <SelectTrigger size="sm" aria-label={t("settings.devices.sharing_folder_access", { name })}><SelectValue /></SelectTrigger>
-        <SelectContent>{options.map(item => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}</SelectContent>
-      </Select>
-      <Button size="icon-sm" variant="ghost" className="text-muted-foreground" disabled={!editable} aria-label={t("settings.devices.sharing_stop_folder", { name })} onClick={() => onChange(null)}><X aria-hidden className="size-4" strokeWidth={1.5} /></Button>
+      <PublicPart path="settings.devices.sharing.folders.access" value={{ disabled: !editable }}>
+        <Select items={options} value={folder.access} disabled={!editable} onValueChange={value => { if (value !== null) onChange(value) }}>
+          <SelectTrigger size="sm" aria-label={t("settings.devices.sharing_folder_access", { name })}><SelectValue /></SelectTrigger>
+          <SelectContent>{options.map(item => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}</SelectContent>
+        </Select>
+      </PublicPart>
+      <PublicPart path="settings.devices.sharing.folders.stop" value={{ disabled: !editable }}>
+        <Button size="icon-sm" variant="ghost" className="text-muted-foreground" disabled={!editable} aria-label={t("settings.devices.sharing_stop_folder", { name })} onClick={() => onChange(null)}><X aria-hidden className="size-4" strokeWidth={1.5} /></Button>
+      </PublicPart>
     </div>
   </li>
 }
 
 function LockedNote({ children }: { children: string }) {
-  return <p className="flex min-h-10 items-center gap-2 text-sm text-muted-foreground">{lockIcon}{children}</p>
+  return <PublicPart path="settings.devices.sharing.unavailable" value={{}}>
+    <p className="flex min-h-10 items-center gap-2 text-sm text-muted-foreground">{lockIcon}{children}</p>
+  </PublicPart>
 }
 
-function SourceRow({ label, status, editable, allowed, revoked, onChange }: {
-  label: string; status?: string; editable: boolean; allowed: boolean; revoked: boolean; onChange: (checked: boolean) => void;
+function SourceRow({ source, label, status, editable, allowed, revoked, onChange }: {
+  source: "desktop" | "workbot" | "cloud"; label: string; status?: string; editable: boolean; allowed: boolean; revoked: boolean; onChange: (checked: boolean) => void;
 }) {
   const id = useId()
   const locked = allowed && revoked
@@ -188,7 +221,9 @@ function SourceRow({ label, status, editable, allowed, revoked, onChange }: {
         {locked ? <><span className="flex items-center gap-1.5">{lockIcon}{t("settings.devices.sharing_revoked")}</span>{t("settings.devices.sharing_restore")}</> : status}
       </div> : null}
     </div>
-    <Switch aria-label={label} aria-describedby={locked || status ? id : undefined} checked={allowed && !locked} disabled={!editable || locked} onCheckedChange={onChange} />
+    <PublicPart path="settings.devices.sharing.sources.toggle" value={{ source, disabled: !editable || locked }}>
+      <Switch aria-label={label} aria-describedby={locked || status ? id : undefined} checked={allowed && !locked} disabled={!editable || locked} onCheckedChange={onChange} />
+    </PublicPart>
   </li>
 }
 

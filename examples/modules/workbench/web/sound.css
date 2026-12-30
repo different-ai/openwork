@@ -1,0 +1,33 @@
+aside{display:grid;gap:20px}
+.panel p{margin:13px 0}
+.panel label{display:block;margin:14px 0}
+#title,textarea,audio,input[type=search]{display:block;width:100%;margin-top:6px;color:#162d30;font-size:15px;resize:vertical}
+input[type=search],audio{margin-top:12px}
+.transport{display:flex;align-items:center;flex-wrap:wrap;gap:9px}
+#record:not(:disabled),.rec:not(:disabled){background:#983d36;color:white;border-color:#983d36}
+.status.live{background:#ffdfd9;color:#912c24}
+#foot[aria-pressed=true]{background:var(--tint)}
+#saved-notes button{display:block;width:100%;padding:9px 0;border:0;border-radius:0;text-align:left;border-bottom:1px solid var(--border)}
+#time{font-size:17px;font-variant-numeric:tabular-nums}
+#tracks{display:grid;gap:15px;margin:20px 0}
+.track{display:grid;grid-template-columns:170px minmax(0,1fr) 156px;align-items:center;gap:18px}
+.track canvas{display:block;width:100%;height:110px;border-radius:10px;background:#eff6f4}
+.track:nth-child(2) canvas{background:#f0f2fa}
+.track h2{margin-bottom:10px}
+.track input{accent-color:var(--accent);width:100%}
+.track label{display:grid;gap:7px}
+#transport{display:flex;gap:12px;flex-wrap:wrap}
+#transport label{margin-left:auto;align-self:center}
+@media(max-width:750px){.track{grid-template-columns:1fr 1fr;gap:15px}.track canvas{grid-column:1/-1;grid-row:1}#transport label{margin-left:0}}
+#project{margin-top:24px;grid-template-columns:1fr 1fr}
+#file,#address{display:block;width:100%;margin-top:6px}
+#reference,#comparison,#reader-output{overflow-wrap:anywhere}
+#reader-output pre{white-space:pre-wrap;max-height:300px;overflow:auto;font-size:13px;background:#f4f7f9;padding:12px;border-radius:10px}
+#changes{border-top:1px solid var(--border)}
+.track{grid-template-columns:150px minmax(0,1fr) 180px}
+.track select{padding:4px}
+.track .pitch,.track .fx{display:flex;align-items:center;gap:6px;margin:0}
+.track .fx{margin-top:9px}
+.track .fx input{width:auto}
+.track canvas{height:143px}
+@media(max-width:790px){#project{grid-template-columns:minmax(0,1fr)}.track{grid-template-columns:1fr minmax(150px,1fr);gap:10px}.track .pitch{flex-wrap:wrap}.track select{margin-left:0}}

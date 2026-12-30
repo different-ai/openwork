@@ -1,0 +1,62 @@
+{
+  "binding": "chromium",
+  "provides": {
+    "functions": [
+      "describeTab"
+    ],
+    "channels": [
+      {
+        "id": "viewport",
+        "control": true
+      }
+    ],
+    "machines": [
+      {
+        "id": "tab",
+        "label": "Review browser",
+        "tools": [
+          "read"
+        ]
+      }
+    ]
+  },
+  "descriptor": {
+    "protocol": "openwork.backend.v1",
+    "id": "browser-lab",
+    "revision": "1",
+    "functions": [
+      {
+        "name": "describeTab",
+        "description": "Read the signed-in member's current page title, address and allowed site.",
+        "tool": false,
+        "permissions": [],
+        "input": {
+          "type": "object",
+          "properties": {},
+          "required": [],
+          "additionalProperties": false
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "site": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "title",
+            "url",
+            "site"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,283 @@
+import { z } from "zod"
+import { behaviorLabelKey, modelBehaviorPlan } from "@openwork/types/model-behavior"
+export * from "@openwork/types/model-behavior"
+export type { Channel, OpenChannel } from "./channel-api.js"
+import { permissionKeySchema } from "@openwork/types/den/permissions"
+
+export const MAX_EXTENSION_BYTES = 1_048_576
+export const MAX_EXTENSION_CODE_BYTES = 786_432
+export const MAX_EXTENSIONS = 32
+export const EXTENSION_ABI = 1
+
+const slug = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/)
+const label = z.string().min(1).max(90).regex(/^[^\p{Cc}\p{Cf}]+$/u).refine(s => s === s.trim())
+const version = z.string().max(80).regex(/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?$/)
+const digest = z.string().regex(/^[a-f0-9]{64}$/)
+const identifier = z.string().min(1).max(128)
+const action = z.string().max(112).regex(/^rpc-[a-z][a-z0-9-]*\.[a-z][a-z0-9-]*@1$/)
+const member = { organizationId: identifier, userId: identifier, memberId: identifier }
+const bindingPermission = z.enum(["identity.read", "storage.read", "storage.write", "blobs.read", "blobs.write", "models.generate"])
+const distinct = (values: readonly string[]) => new Set(values).size === values.length
+
+function validJson(value: unknown) {
+  let remaining = 100_000
+  function check(input: unknown, depth: number): boolean {
+    if (--remaining < 0 || depth > 64) return false
+    if (input === null || typeof input === "boolean") return true
+    if (typeof input === "string") return !/[\ud800-\udfff]/u.test(input)
+    if (typeof input === "number") return Number.isFinite(input)
+    if (!input || typeof input !== "object") return false
+    if (Array.isArray(input)) return input.length <= remaining && input.every(item => check(item, depth + 1))
+    if (Object.getPrototypeOf(input) !== Object.prototype && Object.getPrototypeOf(input) !== null) return false
+    return Object.entries(input).every(([key, item]) =>
+      !Object.hasOwn(Object.prototype, key) && key !== "prototype" && key !== "toJSON" &&
+      check(item, depth + 1))
+  }
+  return check(value, 0)
+}
+
+const jsonObject = z.preprocess(value => validJson(value) ? value : null, z.record(z.string(), z.unknown()))
+
+export const extensionVariant = z.strictObject({
+  id: z.literal("persistent"),
+  behavior: z.literal("openai.responses.persistent"),
+  model: z.literal("gpt-6.3-astra"),
+  deadline: z.literal("24h"),
+})
+export type ModelVariant = z.infer<typeof extensionVariant>
+
+export const modelRoute = z.strictObject({
+  gatewayProviderId: z.string().regex(/^ipr_[0-7][0-9a-hjkmnp-tv-z]{25}$/),
+  modelGroupId: z.string().regex(/^gmg_[0-7][0-9a-hjkmnp-tv-z]{25}$/),
+  credentialSetId: z.string().regex(/^gcs_[0-7][0-9a-hjkmnp-tv-z]{25}$/),
+  modelId: z.literal("gpt-6.3-astra"),
+  endpoint: z.literal("https://api.openai.com/v1/responses"),
+})
+const behaviorPermissions = z.array(z.enum(["models.request.modify", "sessions.schedule"])).min(1).max(2).refine(distinct)
+const plans = z.array(modelBehaviorPlan).min(1).max(8).refine(items => distinct(items.map(item => item.id))
+  && distinct(items.map(item => behaviorLabelKey(item.label))))
+
+const workspacePermissions = z.array(z.enum([
+  "workspace.read", "workspace.write", "workspace.share", "workspace.guests", "workspace.app", "workspace.presence", "workspace.agent",
+])).min(1).max(7).refine(distinct).refine(keys =>
+  keys.includes("workspace.read") && (!keys.includes("workspace.app") || keys.includes("workspace.guests")) && (!keys.includes("workspace.guests") || keys.includes("workspace.share")))
+
+export const extensionOffers = z.strictObject({
+  functions: z.array(z.string().regex(/^[a-z][a-zA-Z0-9]{0,63}$/)).min(1).max(128).refine(distinct).optional(),
+  channels: z.array(z.strictObject({ id: slug, control: z.boolean() })).min(1).max(16)
+    .refine(items => distinct(items.map(item => item.id))).optional(),
+  machines: z.array(z.strictObject({
+    id: slug, label: label.max(60),
+    tools: z.array(z.enum(["read", "write", "edit", "glob", "grep", "shell"])).min(1).max(6).refine(distinct),
+  })).min(1).max(8).refine(items => distinct(items.map(item => item.id))).optional(),
+}).refine(value => Boolean(value.functions || value.channels || value.machines))
+
+export const servicePermission = z.string().max(150).regex(
+  /^(?:service\.[a-z][a-z0-9-]{0,63}\.[a-z][a-zA-Z0-9]{0,63}|channel\.[a-z][a-z0-9-]{0,63}\.[a-z][a-z0-9-]{0,63}\.(?:watch|control))$/,
+)
+const servicePermissions = z.array(servicePermission).min(1).max(128).refine(distinct).refine(keys =>
+  keys.every(key => !key.startsWith("channel.") || !key.endsWith(".control") || keys.includes(key.slice(0, -7) + "watch")))
+
+export const extensionManifest = z.strictObject({
+  format: z.literal(1),
+  id: slug,
+  name: label,
+  version,
+  permissions: z.array(bindingPermission).max(6).refine(distinct),
+  requiredPermissions: z.array(permissionKeySchema).max(64).refine(distinct),
+  variants: z.array(extensionVariant).length(1).optional(),
+  behaviors: plans.optional(),
+  behaviorPermissions: behaviorPermissions.optional(),
+  workspacePermissions: workspacePermissions.optional(),
+  servicePermissions: servicePermissions.optional(),
+  modelRoute: modelRoute.optional(),
+  backend: z.strictObject({
+    binding: slug,
+    descriptor: jsonObject,
+    provides: extensionOffers.optional(),
+  }).optional(),
+})
+
+export const guestProgram = z.strictObject({
+  abi: z.literal(1), sha256: digest, code: z.string().min(1).max(MAX_EXTENSION_CODE_BYTES).regex(/^[^\ud800-\udfff\u0000]+$/u),
+})
+export const extensionRelease = extensionManifest.extend({
+  client: z.strictObject({
+    abi: z.literal(EXTENSION_ABI),
+    guest: guestProgram.optional(),
+    sha256: digest,
+    code: z.string().min(1).max(MAX_EXTENSION_CODE_BYTES).regex(/^[^\ud800-\udfff]+$/u),
+  }).optional(),
+}).refine(value => {
+  if (!!value.client?.guest !== !!value.workspacePermissions?.includes("workspace.app")) return false
+  if (value.workspacePermissions && !value.client) return false
+  if (value.servicePermissions && (!value.client || value.servicePermissions.some(key => key.split(".")[1] === value.id))) return false
+  const published = value.backend?.provides?.functions
+  if (published && !published.every(name => {
+    const exports = value.backend?.descriptor.functions
+    return Array.isArray(exports) && exports.some(fn => fn?.name === name)
+  })) return false
+  if (value.modelRoute && !value.variants) return false
+  if (!value.behaviors && value.behaviorPermissions) return false
+  if (!value.variants && !value.behaviors) return Boolean(value.client || value.backend)
+  if (value.client || value.backend || value.permissions.length || value.requiredPermissions.length) return false
+  if (!value.behaviors) return true
+  const scheduled = value.behaviors.some(item => item.persistent)
+  return scheduled === !!value.variants && (!scheduled || value.behaviors.length === 1)
+    && !!value.behaviorPermissions?.includes("models.request.modify")
+    && scheduled === value.behaviorPermissions.includes("sessions.schedule")
+}, "Use a standalone behavior with the exact request and scheduling permissions, or include a client or backend.")
+  .refine(value => value.backend ? value.backend.descriptor.id === value.id : value.permissions.length === 0,
+    "Check the service identity and requested permissions.")
+
+export const extensionPin = z.strictObject({
+  id: slug, name: label, version, revision: z.int().positive(), digest,
+  client: z.boolean(),
+  actions: z.array(action).max(128).refine(distinct),
+})
+
+export const extensionCatalog = z.strictObject({
+  ...member,
+  installations: z.array(extensionPin).max(MAX_EXTENSIONS).refine(items => distinct(items.map(item => item.id))),
+})
+
+export const modelBehaviorCatalog = z.strictObject({
+  ...member,
+  behaviors: z.array(z.strictObject({
+    pin: z.string().regex(/^[a-z][a-z0-9-]{0,63}:[1-9][0-9]{0,9}:[a-f0-9]{64}$/),
+    variant: z.string().regex(/^ow_behavior_[a-f0-9]{24}$/),
+    plan: modelBehaviorPlan.refine(plan => !plan.persistent),
+    gateways: z.array(z.strictObject({
+      providerID: z.string().regex(/^ipr_[0-9a-z]{26}$/),
+      modelID: z.string().max(240).regex(/^gwm_[a-zA-Z0-9_-]+$/),
+    })).max(512),
+  })).max(32).optional(),
+  persistent: z.strictObject({
+    gatewayOnly: z.literal(true).optional(),
+    scheduled: modelBehaviorPlan.refine(plan => !!plan.persistent).optional(),
+    pin: z.string().regex(/^[a-z][a-z0-9-]{0,63}:[1-9][0-9]{0,9}:[a-f0-9]{64}$/),
+    variant: z.string().regex(/^ow_persist_[a-f0-9]{24}$/),
+    gateways: z.array(z.strictObject({
+      providerID: z.string().regex(/^ipr_[0-9a-z]{26}$/),
+      modelID: z.string().max(240).regex(/^gwm_[a-zA-Z0-9_-]+$/),
+    })).max(512),
+  }).optional(),
+})
+
+export const extensionAudience = z.discriminatedUnion("mode", [
+  z.strictObject({ mode: z.literal("everyone") }),
+  z.strictObject({
+    mode: z.literal("members"),
+    members: z.array(z.string().regex(/^om_[0-7][0-9a-hjkmnp-tv-z]{25}$/)).max(10_000).refine(distinct),
+  }),
+])
+
+export function extensionAssigned(raw: unknown, memberId: string) {
+  const parsed = extensionAudience.safeParse(raw)
+  return parsed.success && (parsed.data.mode === "everyone" || parsed.data.members.includes(memberId))
+}
+
+export const extensionSourcePin = extensionPin.extend({
+  workspacePermissions: extensionManifest.shape.workspacePermissions,
+  servicePermissions: extensionManifest.shape.servicePermissions,
+  provides: extensionOffers.optional(),
+  permissions: extensionManifest.shape.permissions, requiredPermissions: extensionManifest.shape.requiredPermissions,
+  audience: extensionAudience,
+  audienceRevision: z.int().positive(),
+})
+export const extensionSourceCatalog = extensionCatalog.extend({
+  installations: z.array(extensionSourcePin).max(MAX_EXTENSIONS).refine(items => distinct(items.map(item => item.id))),
+})
+export const extensionAudienceChange = z.strictObject({
+  organizationId: identifier, approvedDigest: digest,
+  expectedRevision: z.int().positive(), expectedAudienceRevision: z.int().positive(),
+  audience: extensionAudience,
+})
+export const extensionStatus = z.strictObject({
+  id: slug,
+  status: z.enum(["available", "not_assigned", "permission_required", "service_unavailable", "invalid_release"]),
+  version: version.optional(), client: z.boolean().optional(), backend: z.boolean().optional(),
+})
+
+export type ExtensionAudience = z.infer<typeof extensionAudience>
+export type ExtensionAudienceChange = z.infer<typeof extensionAudienceChange>
+export type ExtensionSourcePin = z.infer<typeof extensionSourcePin>
+export type ExtensionSourceCatalog = z.infer<typeof extensionSourceCatalog>
+export type ExtensionStatus = z.infer<typeof extensionStatus>
+
+export const extensionSnapshot = z.strictObject({ ...member, pin: extensionPin, release: extensionRelease })
+export const extensionInvocation = z.strictObject({
+  action, input: jsonObject, request: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,95}$/),
+})
+const endpoint = {
+  provider: extensionPin.pick({ id: true, revision: true, digest: true }),
+  memberId: identifier,
+}
+export const serviceInvocation = z.strictObject({
+  ...endpoint, name: z.string().regex(/^[a-z][a-zA-Z0-9]{0,63}$/), ...extensionInvocation.omit({ action: true }).shape,
+})
+export const CHANNEL_FRAME_TYPE = "application/vnd.openwork.frames"
+export const CHANNEL_FRAME_LIMIT = 1_048_576
+export const channelRequest = z.strictObject({
+  ...endpoint, channel: slug, mode: z.enum(["watch", "control"]),
+  operation: z.discriminatedUnion("op", [
+    z.strictObject({ op: z.literal("open") }),
+    z.strictObject({ op: z.literal("next"), id: z.uuidv4() }),
+    z.strictObject({ op: z.literal("send"), id: z.uuidv4(), sequence: z.int().positive(), input: jsonObject }),
+    z.strictObject({ op: z.literal("close"), id: z.uuidv4() }),
+  ]),
+})
+export type ServiceInvocation = z.infer<typeof serviceInvocation>
+export type ChannelRequest = z.infer<typeof channelRequest>
+
+export const extensionChange = z.strictObject({
+  organizationId: identifier, id: slug, expectedRevision: z.int().nonnegative(),
+  expectedAudienceRevision: z.int().positive().optional(),
+  approvedDigest: digest, release: extensionRelease.nullable(), audience: extensionAudience.optional(),
+}).refine(change => change.release ? change.release.id === change.id : change.expectedRevision > 0,
+  "Supply the matching release and revision.")
+  .refine(change => change.expectedRevision === 0 ? !!change.audience : !change.audience,
+    "Specify an audience for a new installation. Edit an existing audience separately.")
+  .refine(change => (change.release !== null && change.expectedRevision > 0) === (change.expectedAudienceRevision !== undefined),
+    "Supply the current audience revision when updating an installed release.")
+
+export type ExtensionManifest = z.infer<typeof extensionManifest>
+export type ExtensionRelease = z.infer<typeof extensionRelease>
+export type ExtensionPin = z.infer<typeof extensionPin>
+export type ExtensionCatalog = z.infer<typeof extensionCatalog>
+export type ExtensionSnapshot = z.infer<typeof extensionSnapshot>
+export type ExtensionInvocation = z.infer<typeof extensionInvocation>
+export type ExtensionChange = z.infer<typeof extensionChange>
+
+const encoder = new TextEncoder()
+
+export async function sha256(text: string) {
+  const hash = await globalThis.crypto.subtle.digest("SHA-256", encoder.encode(text))
+  return Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2, "0")).join("")
+}
+
+export function extensionDigest(release: ExtensionRelease) {
+  return sha256(JSON.stringify(release, (_, value: unknown) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
+      : value))
+}
+
+export async function verifyExtensionRelease(raw: unknown, expectedDigest?: string) {
+  const release = extensionRelease.parse(raw)
+  if (encoder.encode(JSON.stringify(release)).byteLength > MAX_EXTENSION_BYTES) {
+    throw new Error("The extension release exceeds 1 MiB.")
+  }
+  if (release.client && (encoder.encode(release.client.code).byteLength > MAX_EXTENSION_CODE_BYTES ||
+      await sha256(release.client.code) !== release.client.sha256)) {
+    throw new Error("The extension bundle differs from the reviewed bytes.")
+  }
+  const guest = release.client?.guest
+  if (guest && (encoder.encode(guest.code).byteLength > MAX_EXTENSION_CODE_BYTES || await sha256(guest.code) !== guest.sha256)) {
+    throw new Error("The guest entry differs from the reviewed bytes.")
+  }
+  if (expectedDigest !== undefined && await extensionDigest(release) !== expectedDigest) {
+    throw new Error("The extension release differs from the approved digest.")
+  }
+  return release
+}

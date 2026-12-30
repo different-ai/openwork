@@ -74,7 +74,7 @@ async function internal(method: "GET" | "POST", path: string, body?: unknown, ow
 const approval = (approvedAt = new Date().toISOString()) => ({ requestId: `per_${randomUUID()}`, approvedAt })
 const tool = (name: string, args: Record<string, unknown> = {}, agent: "build" | "plan" = "build") => ({
   name, arguments: args, agent,
-  ...(["create_app", "update_app"].includes(name) ? { approval: approval(), idempotencyKey: randomBytes(32).toString("hex") } : {}),
+  ...(["create_app", "update_app", "create_skill", "update_skill"].includes(name) ? { approval: approval(), idempotencyKey: randomBytes(32).toString("hex") } : {}),
 })
 const call = (name: string, args: Record<string, unknown>, ownerKey = memberKey) => internal("POST", callPath, tool(name, args), ownerKey)
 
@@ -130,7 +130,7 @@ function expectError(result: Call, status: number, code: string, label: string) 
   assert.equal(field(ok(result, status, label), "error"), code, label)
 }
 
-test("manifest lists exactly the six shared tools with correct effects and a stable version", async () => {
+test("manifest lists the shared tools with correct effects and a stable version", async () => {
   const first = ok(await internal("GET", manifestPath))
   const second = ok(await internal("GET", manifestPath))
   const version = text(field(first, "version"), "manifest version")
@@ -145,12 +145,56 @@ test("manifest lists exactly the six shared tools with correct effects and a sta
     text(entry.title, `${name} title`)
     text(entry.description, `${name} description`)
     assert.ok(isRecord(entry.inputSchema), `${name} inputSchema is not a JSON Schema object`)
-    if (entry.approval !== undefined) {
-      assert.equal(entry.effect, "write", `${name} announces approval but is not a write`)
-      assert.equal(entry.approval, "always", `${name} approval`)
-    }
+    assert.equal(entry.approval, entry.effect === "write" ? "always" : undefined, `${name} approval`)
     return `${name}:${entry.effect}`
-  }).sort(), ["create_app:write", "execute_capability:read", "prepare_app:read", "read_app:read", "search_capabilities:read", "update_app:write"])
+  }).sort(), ["create_app:write", "create_skill:write", "execute_capability:read", "prepare_app:read", "read_app:read", "search_capabilities:read", "update_app:write", "update_skill:write"])
+})
+
+test("Cloud saves a private skill, reads it back and publishes edits only for its editor", async () => {
+  const path = "/v1/internal/cloud-chats/skills"
+  const viewer = await den.newMember(owner, orgId, "Fixture Viewer", "member")
+  ok(await asAdmin("POST", `/v1/members/${viewer.memberId}/openwork-web`, { enabled: true }))
+  const viewerKey = `${orgId}:${viewer.userId}`
+  const pluginName = "Weekly summary"
+  const skillMarkdown = "---\nname: weekly-summary\ndescription: Prepare the weekly summary.\n---\n\nSummarize the week."
+  const files = [{ path: "templates/outline.md", text: "Decisions and follow-ups" }]
+  const input = { pluginName, skillMarkdown, files }
+  const created = output(await call("create_skill", input), "create_skill")
+  assert.ok(isRecord(created))
+  const pluginId = text(created.pluginId, "created plugin")
+  const skillId = text(created.skillId, "created skill")
+  const matches = ok(await internal("POST", path, { action: "list", query: "weekly-summary" }))
+  const capability = `plugin:${pluginId}:${skillId}`
+  const listed = list(field(matches, "skills")).find(skill => skill.capability === capability)
+  assert.ok(listed)
+  const lookup = { action: "list", query: skillId }
+  assert.deepEqual(ok(await internal("POST", path, lookup)), { skills: [{ ...listed, title: created.name }] })
+  assert.deepEqual(ok(await internal("POST", path, lookup, viewerKey)), { skills: [] })
+  const read = { action: "get", name: capability }
+  assert.equal((await internal("POST", path, read, viewerKey)).status, 404)
+  ok(await asMember("POST", `/v1/plugins/${pluginId}/access`, { orgMembershipId: viewer.memberId, role: "viewer" }), 201)
+  const original = ok(await internal("POST", path, read, viewerKey))
+  assert.match(text(field(original, "content"), "original"), /Summarize the week/)
+  const edit = { skillId, skillMarkdown: `${skillMarkdown}\nAdd milestones.` }
+  for (const [name, args] of [["create_skill", input], ["update_skill", edit]] as const) {
+    expectError(await internal("POST", callPath, tool(name, args, "plan")), 403, "plan_read_only", name)
+    expectError(await internal("POST", callPath, { ...tool(name, args), approval: undefined }), 403, "needs_approval", name)
+  }
+  for (const key of [viewerKey, foreignKey]) {
+    assert.equal(field(ok(await call("update_skill", edit, key)), "isError"), true, "unauthorized edit")
+  }
+  assert.deepEqual(ok(await internal("POST", path, read)), original)
+  const published = output(await call("update_skill", edit), "update_skill")
+  assert.ok(isRecord(published))
+  assert.equal(published.mode, "updated")
+  assert.equal(published.skillId, skillId)
+  assert.equal(published.pluginId, pluginId)
+  const edited = ok(await internal("POST", path, read, viewerKey))
+  assert.match(text(field(edited, "content"), "edited"), /Add milestones/)
+  const file = { ...read, file: files[0]!.path }
+  assert.equal(field(ok(await internal("POST", path, file)), "content"), files[0]!.text)
+  success(await call("update_skill", { ...edit, files: [] }), "remove supporting files")
+  assert.equal((await internal("POST", path, file)).status, 404)
 })
 
 test("an artifact can be prepared, created, read, updated, discovered and launched through the bridge", async () => {
@@ -251,7 +295,7 @@ test("unsupported calls, publication, malformed requests and invalid actors are 
   const beforeForeign = await countArtifacts(foreign.orgId)
   try {
     for (const [label, payload, status, error] of [
-      ["create_skill", tool("create_skill"), 403, "tool_not_available"],
+      ["excluded tool", tool("execute_capability_script"), 403, "tool_not_available"],
       ["unknown tool", tool("made_up_tool"), 403, "tool_not_available"],
       ["external execution", tool("execute_capability", { name: "mcp:fixture:list_entries" }), 403, "tool_not_available"],
       ["invalid arguments", { ...tool("create_app", candidate), arguments: [] }, 400, "invalid_agent_tool_request"],

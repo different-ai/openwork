@@ -1,31 +1,57 @@
 import { CircleAlert, Mic, MicOff, Square, X } from "lucide-react";
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore, type ReactNode, type Ref } from "react";
+import { Microphone, type ActionButtonProps } from "@openwork/ui/modules";
+import { glyph, SourceBoundary, useSourceUI } from "@/react-app/kernel/modules/composition";
 import { DictationWaveform, type useNativeDictation } from "@openwork/ui/react";
 import { Button } from "@/components/ui/button";
 import { Progress as ProgressPrimitive } from "@base-ui/react/progress";
 import { ProgressIndicator, ProgressTrack, ProgressValue } from "@/components/ui/progress";
 
-export function NativeDictationControl({ dictation, disabled, text }: {
+function DictationButton({ buttonRef, onClick, disabled, busy, compact, label, title, children }: ActionButtonProps) {
+  return <Button ref={buttonRef} type="button" data-native-dictation data-public-ui="composer.button.voice" variant={compact ? "ghost" : "secondary"}
+    size={compact ? "icon" : "sm"} aria-label={label} title={title} disabled={disabled} aria-busy={busy || undefined}
+    className="rounded-md text-dls-secondary hover:bg-muted/50 hover:text-foreground aria-disabled:opacity-50 transition-[background-color,color,opacity,scale] duration-150 ease-out enabled:active:scale-95 motion-reduce:transition-none motion-reduce:enabled:active:scale-100 motion-reduce:scale-100"
+    onPointerDown={event => event.preventDefault()} onClick={onClick}>{children}</Button>;
+}
+
+function MicrophoneControl({ dictation, disabled, showLabel, buttonRef, status, title }: {
+  dictation: ReturnType<typeof useNativeDictation>; disabled?: boolean; showLabel?: boolean;
+  buttonRef?: Ref<HTMLButtonElement>; status?: ReactNode; title?: string;
+}) {
+  const ui = useSourceUI();
+  const active = dictation.state !== "idle";
+  const change = !active && !dictation.error ? ui?.resolved.microphone : undefined;
+  const Render = change?.render ?? Microphone;
+  const blocked = dictation.busy || (!active && (!!disabled || !dictation.available || !!ui?.resolved.report.state.recording));
+  const props = {
+    buttonRef, Button: DictationButton, title: title ?? dictation.title, showLabel: !!showLabel && !active && !dictation.error,
+    label: active ? "Stop dictation" : "Dictate message", busy: dictation.busy, disabled: blocked,
+    status: change?.icon || change?.render || (showLabel && !active && !dictation.error) ? undefined : status,
+    start: () => { if (!blocked) void dictation.toggle(); },
+  };
+  return <SourceBoundary key={ui?.instance} fallback={<Microphone {...props} Icon={Mic} />}>
+    <Render {...props} Icon={glyph(change?.icon)} label={change?.label ?? props.label} />
+  </SourceBoundary>;
+}
+
+export function NativeDictationControl({ dictation, disabled, text, showLabel }: {
   dictation: ReturnType<typeof useNativeDictation>;
   disabled?: boolean;
   text: string;
+  showLabel?: boolean;
 }) {
-  if (dictation.local) return <LocalDictationControl dictation={dictation} disabled={disabled} />;
+  if (dictation.local) return <LocalDictationControl dictation={dictation} disabled={disabled} showLabel={showLabel} />;
   const stopping = dictation.state === "listening";
   return <div className="flex items-center gap-1.5">
     {dictation.active ? <DictationWaveform text={text} className="h-6 w-16 shrink-0 text-dls-secondary [&_rect]:transition-transform [&_rect]:duration-150 [&_rect]:ease-out motion-reduce:[&_rect]:transition-none" /> : null}
-    <Button type="button" variant="ghost" size="icon" disabled={dictation.busy || (!stopping && disabled)}
-      aria-disabled={!dictation.available || undefined} aria-label={stopping ? "Stop dictation" : "Dictate message"}
-      title={dictation.title} aria-busy={dictation.busy || undefined} data-native-dictation
-      className="rounded-md text-dls-secondary hover:text-foreground aria-disabled:opacity-50"
-      onPointerDown={event => event.preventDefault()} onClick={() => { void dictation.toggle() }}>
-      {dictation.error ? <CircleAlert size={16} strokeWidth={1.5} /> : stopping ? <MicOff size={16} strokeWidth={1.5} /> : <Mic size={16} strokeWidth={1.5} />}
-    </Button>
+    <MicrophoneControl dictation={dictation} disabled={disabled} showLabel={showLabel}
+      status={dictation.error ? <CircleAlert size={16} strokeWidth={1.5} /> : stopping ? <MicOff size={16} strokeWidth={1.5} /> : null} />
     {dictation.error ? <span role="alert" className="sr-only">{dictation.error}</span> : null}
   </div>;
 }
 
-function LocalDictationControl({ dictation, disabled }: {
+function LocalDictationControl({ dictation, disabled, showLabel }: {
+  showLabel?: boolean;
   dictation: ReturnType<typeof useNativeDictation>;
   disabled?: boolean;
 }) {
@@ -86,16 +112,12 @@ function LocalDictationControl({ dictation, disabled }: {
         </div>
       </div>
     </div>
-    <Button ref={button} type="button" variant="ghost" size="icon" data-native-dictation
-      aria-label={recording ? "Stop dictation" : "Dictate message"} title={dictation.busy ? status : dictation.title}
-      disabled={dictation.busy || (!recording && disabled)} aria-busy={dictation.busy || undefined}
-      className={feedback} onPointerDown={event => event.preventDefault()} onClick={() => { void dictation.toggle() }}>
-      <span className="grid place-items-center" aria-hidden="true">
+    <MicrophoneControl dictation={dictation} disabled={disabled} showLabel={showLabel} buttonRef={button}
+      title={dictation.busy ? status : dictation.title} status={<span className="grid place-items-center" aria-hidden="true">
         <Mic size={16} strokeWidth={1.5} className={`${iconMotion} ${icon === "mic" ? "scale-100 opacity-100" : "scale-75 opacity-0"}`} />
         <Square size={16} strokeWidth={1.5} fill="currentColor" className={`${iconMotion} ${icon === "stop" ? "scale-100 opacity-100" : "scale-75 opacity-0"}`} />
         <CircleAlert size={16} strokeWidth={1.5} className={`${iconMotion} ${icon === "error" ? "scale-100 opacity-100" : "scale-75 opacity-0"}`} />
-      </span>
-    </Button>
+      </span>} />
     <span role="status" className="sr-only">{recording ? status : ""}</span>
     {dictation.error ? <span role="alert" className="sr-only">{dictation.error}</span> : null}
   </div>;

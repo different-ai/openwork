@@ -30,3 +30,10 @@ test("an open question does not change sending when the agent is idle or a messa
   expect(resolveComposerSubmit({ ...working, editing: true, answeringQuestion: true })).toBe("send");
   expect(resolveComposerSubmit({ ...working, hasContent: false, answeringQuestion: true })).toBeNull();
 });
+
+test("both shortcuts queue during persistent work instead of implying live steering", () => {
+  for (const modifier of [true, false]) {
+    expect(resolveComposerSubmit({ ...working, persistentActive: true, modifier, followUpDefault: "steer" })).toBe("queue");
+    expect(resolveComposerSubmit({ ...working, persistentActive: true, modifier, followUpDefault: "queue" })).toBe("queue");
+  }
+});

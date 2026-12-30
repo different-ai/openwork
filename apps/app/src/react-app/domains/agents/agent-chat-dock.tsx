@@ -1,6 +1,7 @@
 import type { PersonalAgentDetail, PersonalAgentRequest } from "@openwork/types/den/personal-agents";
 import { useContext, useRef, type ReactNode } from "react";
 
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { t } from "@/i18n";
 import { TextComposerSlot, type ComposerQuestion, type TextComposerConversationMentions, type TextComposerProps } from "@/react-app/kernel/text-composer-slot";
 
@@ -38,29 +39,33 @@ export function AgentChatDock({ images, sessionId, name, draft, focusRequest, on
   return (
     <div data-agent-chat-dock className="mx-auto w-full max-w-[800px] shrink-0 px-4 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1 max-lg:px-3 lg:px-8">
       {notice}
-      {TextComposer && <TextComposer
-        images={images}
-        scope={runtime ? agentChatKey(runtime, sessionId) : sessionId}
-        tools={runtime && chat?.agentId ? {
-          loading: catalog.isPending,
-          skills: catalog.data?.skills ?? [],
-          connections: catalog.data?.connections ?? [],
-          onManage: (section) => useAgentChatStore.getState().setPanel(agentChatKey(chat, sessionId), "settings", section),
-        } : undefined}
-        label={t("agents.placeholder_message", { name })}
-        draft={draft}
-        focusRequest={focusRequest}
-        onDraftChange={onDraftChange}
-        onSend={onSend}
-        disabled={disabled || tooLong}
-        sending={sending}
-        question={question}
-        sendLabel={t(sending ? "agents.chat_sending" : "agents.chat_send")}
-        onStop={onStop}
-        status={tooLong ? t("agents.chat_message_too_long") : undefined}
-        topAccessory={<AgentDockApproval sessionId={sessionId} onApprovalAllowed={onApprovalAllowed} />}
-        conversationMentions={conversationMentions}
-      />}
+      {TextComposer && <PublicPart path="agents.chat.composer" value={{ label: t(sending ? "agents.chat_sending" : "agents.chat_send"), disabled: disabled || tooLong, sending }}>
+        {({ label, disabled }) => (
+          <TextComposer
+            images={images}
+            scope={runtime ? agentChatKey(runtime, sessionId) : sessionId}
+            tools={runtime && chat?.agentId ? {
+              loading: catalog.isPending,
+              skills: catalog.data?.skills ?? [],
+              connections: catalog.data?.connections ?? [],
+              onManage: (section) => useAgentChatStore.getState().setPanel(agentChatKey(chat, sessionId), "settings", section),
+            } : undefined}
+            label={t("agents.placeholder_message", { name })}
+            draft={draft}
+            focusRequest={focusRequest}
+            onDraftChange={onDraftChange}
+            onSend={onSend}
+            disabled={disabled}
+            sending={sending}
+            question={question}
+            sendLabel={label}
+            onStop={onStop}
+            status={tooLong ? t("agents.chat_message_too_long") : undefined}
+            topAccessory={<AgentDockApproval sessionId={sessionId} onApprovalAllowed={onApprovalAllowed} />}
+            conversationMentions={conversationMentions}
+          />
+        )}
+      </PublicPart>}
     </div>
   );
 }

@@ -1,8 +1,10 @@
+import type { PersistentTurn } from "@/app/types";
 import { snapshotComposerSessionState, type ComposerSessionState } from "./composer-state-store";
 
 export type ComposerAutoSendPayload = {
   scopeKey: string;
   bindingRevision?: string;
+  persistent?: PersistentTurn;
   composer: ComposerSessionState;
 };
 

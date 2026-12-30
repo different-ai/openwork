@@ -1,5 +1,46 @@
 import { expect, test } from "vitest";
-import { agentPermissionRulesOf, agentPermissionDenial } from "../src/agent-permission-engine.js";
+import { agentPermissionDenial, agentPermissionEngineV2Decision, agentPermissionRulesOf } from "../src/agent-permission-engine.js";
+
+test("private source restrictions leave approved probes, scripts and wrappers to the shell policy", () => {
+  const rules = agentPermissionRulesOf({ agentPermissions: { rules: [
+    { action: "private_value_command", resource: "node *", effect: "deny", source: "Everyone" },
+    { action: "private_value_command", resource: "check *", effect: "deny", source: "Everyone" },
+  ] } });
+  for (const command of [
+    "node --version", "node -v", "node -e 'console.log(1)'", "node scripts/check.mjs",
+    'SCRIPT=scripts/check.mjs; node "$SCRIPT"', "./scripts/check status", 'WRAPPER=./scripts/check; "$WRAPPER" status',
+  ]) {
+    for (const effect of ["allow", "ask", "deny"] as const) {
+      expect(agentPermissionEngineV2Decision(rules, "shell", [command], effect)).toEqual({ effect });
+    }
+  }
+  expect(agentPermissionDenial(rules, "private_value_command", ["node scripts/check.mjs"])).toContain("Everyone");
+});
+
+test("a blocked wrapper stays blocked by path or variable without echoing its arguments", () => {
+  const rules = agentPermissionRulesOf({ agentPermissions: { rules: [
+    { action: "shell", resource: "restricted *", effect: "deny", source: "Support" },
+  ] } });
+  const value = "synthetic-private-input";
+  for (const command of ["./scripts/restricted", '"$WRAPPER"']) {
+    const resource = `${command} ${value}`;
+    const decision = agentPermissionEngineV2Decision(rules, "shell", [resource], "allow", `WRAPPER=./scripts/restricted; ${resource}`);
+    expect(decision.effect).toBe("deny");
+    expect(decision.message).toContain('"restricted *" is blocked for Support');
+    expect(decision.message).not.toContain(value);
+  }
+  expect(agentPermissionEngineV2Decision(rules, "shell", ['"$UNKNOWN" status'], "allow")).toEqual({ effect: "ask" });
+});
+
+test("an exact shell rule cannot repeat the input through the rule description", () => {
+  const command = "restricted synthetic-private-input";
+  const rules = agentPermissionRulesOf({ agentPermissions: { rules: [
+    { action: "shell", resource: command, effect: "deny", source: "Support" },
+  ] } });
+  const reason = agentPermissionDenial(rules, "shell", [command]);
+  expect(reason).toContain("Support");
+  expect(reason).not.toContain("synthetic-private-input");
+});
 
 test("ordinary commands depend only on managed action rules, never a local source list", () => {
   const rules = agentPermissionRulesOf({ agentPermissions: { rules: [

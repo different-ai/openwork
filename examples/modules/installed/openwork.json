@@ -1,0 +1,10 @@
+{
+  "id": "daily-brief",
+  "name": "Daily brief",
+  "version": "1.0.0",
+  "client": "client.tsx",
+  "permissions": [
+    "storage.read"
+  ],
+  "requiredPermissions": []
+}

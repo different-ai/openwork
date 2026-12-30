@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { z } from "zod";
+import type { AgentPermissionRule } from "../src/agent-permission-engine.js";
 import { createManagedOpencodeV2Server } from "../src/managed-opencode-v2.js";
 import { serve } from "../src/serve-node.js";
 import { computerBridgeFixture, computersFixture } from "./fixtures/computers.js";
@@ -28,13 +29,13 @@ const requestSchema = z.object({
 });
 type ModelToolCall = { id: string; name: string; input: unknown };
 
-async function startEngine(root: string, directory: string, bridge: { url: string; token: string }, nextTool: (body: z.infer<typeof requestSchema>) => ModelToolCall | undefined) {
+async function startEngine(root: string, directory: string, bridge: { url: string; token: string }, nextTool: (body: z.infer<typeof requestSchema>) => ModelToolCall | undefined, rules: AgentPermissionRule[] = []) {
   const plugins = join(root, "plugins");
   const home = join(root, "home");
   await mkdir(plugins);
   await mkdir(home);
   const previousPluginDir = process.env.OPENWORK_EXTENSIONS_PLUGIN_DIR;
-  for (const name of ["openwork-context-v2", "openwork-mcp-results-v2", "openwork-mcp-readiness-v2", "openwork-visible-reasoning-v2", "openwork-auto-route-v2", "openwork-sandbox-v2", "openwork-private-values-v2"]) {
+  for (const name of ["openwork-context-v2", "openwork-mcp-results-v2", "openwork-mcp-readiness-v2", "openwork-visible-reasoning-v2", "openwork-auto-route-v2", "openwork-provider-keys-v2", "openwork-agent-permissions-v2", "openwork-sandbox-v2", "openwork-private-values-v2"]) {
     const source = new URL(`../src/opencode-plugins/${name}.ts`, import.meta.url).href;
     await writeFile(join(plugins, `${name}.js`), `export { default } from ${JSON.stringify(source)};\n`);
   }
@@ -54,6 +55,7 @@ async function startEngine(root: string, directory: string, bridge: { url: strin
   try {
     const native = engine = await createManagedOpencodeV2Server({
       bin: binary, rootDir: join(root, "engine"), contextTools: { ...bridge, sandbox: bridge },
+      agentPermissions: async () => ({ rules, organizationMcp: {} }),
       env: { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_DATA_HOME: join(home, "data"), XDG_CACHE_HOME: join(home, "cache"), XDG_STATE_HOME: join(home, "state"), OPENCODE_DISABLE_MODELS_FETCH: "true" },
     });
     await native.injectProvider({ id: model.providerID, name: "Native regression fixture", package: "@opencode/ai/providers/openai-compatible", baseUrl: `http://127.0.0.1:${inference.port}/v1`, apiKey: "fixture-not-a-key", models: [{ id: model.id, name: model.id, config: { tool_call: true, limit: { context: 128_000, output: 4_096 } } }] });
@@ -196,7 +198,7 @@ test("a picker-bound Native shell asks for every command with its computer and w
       const waiting = await until(async () => (await pending()).find(item => item.source.id === id), async () => `no confirmation for ${id}: ${await messages()} ${native.stderr.slice(-1800)}`);
       assert.equal(waiting.action, "shell");
       assert.equal(waiting.sessionID, sessionID);
-      assert.deepEqual(waiting.resources, [command, `Working directory: ${JSON.stringify(workdir)}`]);
+      assert.deepEqual(waiting.resources, [command, command.trim(), `Working directory: ${JSON.stringify(workdir)}`]);
       assert.deepEqual(waiting.save, []);
       assert.equal(waiting.metadata?.computer, label);
       assert.equal(waiting.metadata?.command, command);
@@ -253,7 +255,9 @@ test("a local chat runs two approved checks in the native CLI, with independent 
   const runtime = createLocalSandboxRuntime(config, { settings: async () => ({ useSandbox: false, forceSandbox: false }) });
   const bridge = await createSandboxToolsBridge(config, runtime, service);
   const jobs = targets.map(t => ({ computer: `native:${t.id}`, command: "cat marker" }));
-  const plan = [{ routes: true }, { jobs }, { jobs: [jobs[1]] }, { jobs: [{ computer: jobs[0]!.computer, command: "touch forbidden" }] }];
+  const checks = [3, 4].map(n => ({ computer: jobs[1]!.computer, command: `echo "Test ${n} from $(hostname) at $(date '+%H:%M:%S %Z')"` }));
+  const plan = [{ routes: true }, { jobs }, ...checks.map(job => ({ jobs: [job] })),
+    { jobs: jobs.map(({ computer }) => ({ computer, command: 'echo "$(touch forbidden)"' })) }];
   let stop: (() => Promise<void>) | undefined;
   try {
     const { native, close } = await startEngine(root, directory, bridge, body => {
@@ -261,18 +265,18 @@ test("a local chat runs two approved checks in the native CLI, with independent 
       if (!input) return;
       assert.ok(body.tools?.some(tool => tool.function.name === "runs_on"));
       return { id: `route-${plan.length}`, name: "runs_on", input };
-    });
+    }, [{ action: "shell", resource: "touch *", effect: "deny", source: "Fixture organization" }]);
     stop = close;
     const session = await native.fetchJson("/api/session", { directory, method: "POST", body: {
       title: "Scoped checks", location: { directory }, model, permissions: [
-        { action: "shell", resource: "*", effect: "allow" }, { action: "shell", resource: "touch *", effect: "deny" },
+        { action: "shell", resource: "*", effect: "allow" },
       ],
     } });
     const sessionID = z.object({ data: z.object({ id: z.string() }) }).parse(session.json).data.id;
     const accessRule = nativeAccess(directory, sessionID, jobs[0]!.computer, targets[0]!.grantId);
     assert.ok(accessRule.set({ mode: "full", duration: "15m", version: accessRule.describe().accessVersion }));
     const auto = nativeAccess(directory, sessionID, jobs[1]!.computer, targets[1]!.grantId);
-    assert.ok(auto.set({ mode: "auto", duration: "15m", version: auto.describe().accessVersion }));
+    assert.equal(auto.describe().accessMode, "ask");
     const prompt = await native.fetchJson(`/api/session/${sessionID}/prompt`, { method: "POST", directory, body: { text: "Check both build directories. Keep this chat local." } });
     assert.equal(prompt.status, 200);
     const pending = async () => pendingSchema.parse((await native.fetchJson(`/api/session/${sessionID}/permission`, { directory })).json).data;
@@ -280,6 +284,9 @@ test("a local chat runs two approved checks in the native CLI, with independent 
     const waiting = await until(async () => (await pending())[0], async () => `No second-host approval: ${await messages()}`);
     assert.equal(waiting.metadata?.computer, nativeShellLabel(targets[1]!.label));
     assert.deepEqual(waiting.resources, ["cat marker"]);
+    const choice = z.object({ version: z.string(), nonce: z.uuid() }).parse(waiting.metadata?.nativeApproval);
+    assert.ok(auto.set({ mode: "auto", duration: "chat", version: choice.version, afterApproval: choice.nonce }));
+    assert.equal(auto.describe().accessMode, "ask");
     assert.deepEqual(waiting.save, []);
     await until(() => Promise.resolve(seen.length === 1), "First host never started while the second awaited consent");
     assert.deepEqual(seen, [targets[0]!.id]);
@@ -293,8 +300,10 @@ test("a local chat runs two approved checks in the native CLI, with independent 
       assert.ok(settled.includes(`${target.label} receipt`));
       await assert.rejects(access(join(root, target.id, "forbidden")), { code: "ENOENT" });
     }
-    assert.deepEqual(seen, [targets[0]!.id, targets[1]!.id, targets[1]!.id]);
-    assert.match(settled, /denied|rejected/i);
+    for (const n of [3, 4]) assert.match(settled, new RegExp(`Test ${n} from [^ ]+ at [0-9]{2}:[0-9]{2}:[0-9]{2}`));
+    assert.deepEqual(seen, [targets[0]!.id, targets[1]!.id, targets[1]!.id, targets[1]!.id]);
+    assert.equal(auto.describe().accessMode, "auto");
+    assert.equal(settled.match(/blocked for Fixture organization/g)?.length, 2);
     assert.equal(await service.binding(directory, sessionID), null);
 
     // Identical commands in one tool call must not share a permission decision, even with default rules.
@@ -312,7 +321,7 @@ test("a local chat runs two approved checks in the native CLI, with independent 
         assert.ok(list.length <= 1);
         return list.find(item => item.metadata?.computer === nativeShellLabel(target.label));
       }, `Missing independent prompt for ${target.label}`);
-      assert.equal(seen.length, 3);
+      assert.equal(seen.length, 4);
       const response = await native.fetchJson(`${api}/permission/${request.id}/reply`, {
         directory, method: "POST", body: { decision: i === 0 ? "reject" : "once" },
       });
@@ -324,7 +333,7 @@ test("a local chat runs two approved checks in the native CLI, with independent 
     }, "The approved host never returned its receipt");
     assert.match(mixed, /Test box receipt/);
     assert.doesNotMatch(mixed, /Build box receipt/);
-    assert.deepEqual(seen.slice(3), [targets[1]!.id]);
+    assert.deepEqual(seen.slice(4), [targets[1]!.id]);
     assert.equal(await service.binding(directory, other), null);
   } finally {
     await stop?.(); await bridge.close(); await runtime.close(); await rm(root, { recursive: true, force: true });

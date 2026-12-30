@@ -14,6 +14,7 @@ import { singleActionAsList } from "./browser-tool-args.js";
 import { cloudConnected, groupsUsedIn, scopeRequestTools, sessionGroups } from "./request-tool-scope.js";
 import modelToolResults, { type ToolResultsSession } from "@openwork/agent-rules/plugins/model-tool-results";
 import { nameOpenWork } from "./engine-base-prompt.js";
+import { projectInstructionsSection } from "./project-instructions.js";
 
 const browserResult = z.object({
   content: z.array(z.union([z.object({ type: z.literal("text"), text: z.string() }),
@@ -56,6 +57,7 @@ type Context = Omit<CloudSkillContext, "session"> & {
 const CLOUD_CHECK_MS = 5_000;
 const GUI_BINDING_TIMEOUT_MS = 5_000;
 const MEDIA_STATUS_TIMEOUT_MS = 500;
+const PROJECT_LOOKUP_TIMEOUT_MS = 5_000;
 
 async function refusalReason(response: { json(): Promise<unknown> }): Promise<string> {
   const body: unknown = await response.json().catch(() => null);
@@ -76,6 +78,16 @@ export default {
         return response.ok && z.object({ enabled: z.literal(true) }).safeParse(await response.json()).success;
       } catch { return false; }
     };
+    const projectInstructions = (sessionID: string) => projectInstructionsSection(sessionID,
+      async id => context.session?.get?.({ sessionID: id }),
+      async sessionIds => {
+        const response = await fetch(context.options.url, {
+          method: "POST", redirect: "error", signal: AbortSignal.timeout(PROJECT_LOOKUP_TIMEOUT_MS),
+          headers: { Authorization: `Bearer ${context.options.token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ name: "openwork_project_instructions", input: { sessionIds } }),
+        });
+        return response.ok ? response.json() : null;
+      });
     const driveCall = async (name: string, input: unknown, call: ToolCall, failure: string) => {
       const response = await fetch(context.options.url, {
         method: "POST", redirect: "error", signal: call.signal,
@@ -284,7 +296,10 @@ export default {
       nameOpenWork(event.system);
       const open = new Set([...groupsUsedIn(event.messages, scoped), ...opened.get(event.sessionID)]);
       const hasMedia = MEDIA_READ_TOOLS.some(name => Object.hasOwn(event.tools, name));
-      const [cloud, media] = await Promise.all([open.has("cloud") || cloudReady(), hasMedia && mediaEnabled()]);
+      const [cloud, media, instructions] = await Promise.all([
+        open.has("cloud") || cloudReady(), hasMedia && mediaEnabled(), projectInstructions(event.sessionID),
+      ]);
+      if (instructions && Array.isArray(event.system)) event.system.push({ type: "text", text: instructions });
       scopeRequestTools(event.tools, scoped, open, cloud);
       if (!media) for (const name of MEDIA_READ_TOOLS) delete event.tools[name];
     });

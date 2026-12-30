@@ -35,6 +35,7 @@ COPY packages/mcp-enterprise-client/ packages/mcp-enterprise-client/
 COPY packages/free-auto/ packages/free-auto/
 COPY packages/install-config/ packages/install-config/
 COPY packages/managed-deployments/ packages/managed-deployments/
+COPY packages/module-host/source/release.mjs packages/module-host/source/release.mjs
 COPY packages/paths/ packages/paths/
 COPY packages/product-analytics/ packages/product-analytics/
 COPY packages/sandbox/ packages/sandbox/

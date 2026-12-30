@@ -19,7 +19,9 @@ after(() => den.close())
 const { db } = await import("../../src/db.js")
 const { and, eq } = await import("@openwork-ee/den-db/drizzle")
 const { MemberTable, SlackAssistantEventTable, SlackAssistantIdentityTable } = await import("@openwork-ee/den-db/schema")
-const { normalizeDenTypeId } = await import("@openwork-ee/utils/typeid")
+const { automationRunScope } = await import("../../src/mcp/workbot-turn-limits.js")
+const { mintHeadlessRunMcpToken } = await import("../../src/mcp/headless-run-token-mint.js")
+const { createDenTypeId, normalizeDenTypeId } = await import("@openwork-ee/utils/typeid")
 const { getInstallation } = await import("../../src/slack-assistant/repository.js")
 const { slackClient } = await import("../../src/slack-assistant/protocol.js")
 const { processSlackEvent } = await import("../../src/slack-assistant/worker.js")
@@ -127,6 +129,51 @@ test("Cloud offers Slack components without setup and delivers a header, a real 
   assert.equal(field(raw.body, "error"), "invalid_capability_arguments", raw.raw)
   const twice = await send(REPORT)
   assert.equal(field(twice.body, "error"), "duplicate_message", twice.raw)
+})
+
+test("an Automation delivers both scorecard tables in one post as the member", async () => {
+  const installation = await installed()
+  const bot = slackClient(installation.botToken, fetch, `${workplace}/slack/teams/${installation.teamId}/api`)
+  const member = await slackUserOf(avery)
+  const channel = text(field(await bot("conversations.open", { users: member }), "channel", "id"), "channel")
+  const { token } = await mintHeadlessRunMcpToken({
+    organizationId: orgId, userId: avery.userId, scopes: [automationRunScope(createDenTypeId("automationRun"))],
+  })
+  const message = [
+    "Daily replies",
+    "| Metric | East | West |",
+    "| --- | ---: | ---: |",
+    "| Replies | — | ≥1 |",
+    "| People | ≥10 | 23 |",
+    "",
+    "Weekly reach",
+    "| Region | Trend | Change |",
+    "| --- | --- | ---: |",
+    "| East | ▇▇▇ | +31% |",
+    "| West | ▇ | -9% |",
+    "Coverage is partial.",
+  ].join("\n")
+  const sent = await den.callMcpTool(token, "execute_capability", {
+    name: `mcp:${connectionId}:slack_send_message`, body: { channel_id: channel, message },
+  })
+  assert.equal(sent.isError, false, sent.raw)
+  const history = await bot("conversations.history", { channel, oldest: "0" })
+  const posts = list(history.messages).filter((post) => String(post.text).includes("Daily replies"))
+  assert.equal(posts.length, 1)
+  assert.equal(posts[0]?.user, member)
+  const page = await averyBrowser.slackPage()
+  assert.match(page, /Daily replies<br><pre>Metric   East  West\nReplies     —    ≥1\nPeople    ≥10    23<\/pre>/)
+  assert.match(page, /Weekly reach<br><pre>Region  Trend  Change\nEast    ▇▇▇      \+31%\nWest    ▇         -9%<\/pre><br>Coverage is partial\./)
+  assert.doesNotMatch(page, /\| ---|\| Replies \|/)
+  assert.doesNotMatch(await rileyBrowser.slackPage(), /Daily replies/)
+
+  const example = "Copy this example\n| A | B |\n| --- | --- |\n| 1 | 2 |"
+  const manual = await den.callMcpTool(averyAgent, "execute_capability", {
+    name: `mcp:${connectionId}:slack_send_message`, body: { channel_id: channel, message: example },
+  })
+  assert.equal(manual.isError, false, manual.raw)
+  const latest = await bot("conversations.history", { channel, limit: 1 })
+  assert.equal(list(latest.messages)[0]?.text, example, "manual sends keep the original message")
 })
 
 test("a chart arrives drawn, and one past Slack's limits arrives as a table with every number", async () => {

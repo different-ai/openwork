@@ -109,6 +109,14 @@ test("desktop lifecycle IPC accepts only fixed phases/outcomes and projects away
   ]);
 });
 
+test("desktop schedules retain only known model output failures", () => {
+  const { analytics, events } = fixture();
+  for (const detail of ["context_overflow", "output_limit", "invalid_output", "private model output"]) {
+    recordDesktopAutomationLifecycle(analytics, { phase: "finished", outcome: "failed", failureCategory: "engine_model", failureStage: "run", failureDetail: detail });
+  }
+  expect(events.map(({ properties }) => properties.failure_detail)).toEqual(["context_overflow", "output_limit", "invalid_output", undefined]);
+});
+
 function part(tool: string, status = "completed", input: unknown = {}, output: unknown = "done") {
   return { id: tool, sessionID: "private-session", messageID: "private-message", tool, state: { status, input, output } };
 }

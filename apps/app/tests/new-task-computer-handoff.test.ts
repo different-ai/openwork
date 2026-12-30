@@ -164,3 +164,25 @@ test("a retry reapplies the original pending choice to the same session before m
   expect(publish).toHaveBeenCalledTimes(1);
   expect(usePendingComputerStore.getState().choices).toEqual({ [draftKey]: "travel" });
 });
+
+test("a Persistent first turn is consumed once by the intended new session and carries no workspace default", async () => {
+  const { setWorkspaceDefaultModel, readWorkspaceDefaultModel } = await import("@/react-app/kernel/model-config");
+  const { workspaceDefaultModelPayload } = await import("@/react-app/kernel/workspace-default-model-sync");
+  const persistent = {
+    providerID: "openwork", modelID: "astra", variant: "ow_persist_" + "f".repeat(24),
+    pin: "research:1:" + "d".repeat(64), current: () => true,
+  };
+  const submitted = { draft: "Hello", attachments: [], mentions: {}, pasteParts: [], revertMessageId: null };
+  const pending = beginPendingConversation({ scope, destination: { workspaceId: endpoint.workspaceId }, submitted, persistent }, draftKey);
+  const payload = pendingConversationAutoSendPayload(pending, endpoint, session.id);
+  markComposerAutoSend(session.id, payload);
+  expect(consumeComposerAutoSendPayload(session.id, "other")).toBeFalsy();
+  const send = consumeComposerAutoSendPayload(session.id, payload.scopeKey);
+  expect(send?.persistent).toEqual(persistent);
+  expect(send?.composer).not.toHaveProperty("persistent");
+  expect(consumeComposerAutoSendPayload(session.id, payload.scopeKey)).toBeFalsy();
+  const workspace = { profileId: "demo", runtime: "desktop", workspaceId: "research" };
+  expect(setWorkspaceDefaultModel(workspace, persistent, persistent.variant)).toBe(false);
+  expect(readWorkspaceDefaultModel(workspace)).toBeNull();
+  expect(workspaceDefaultModelPayload(persistent, persistent.variant)).toEqual({ providerID: "openwork", modelID: "astra" });
+});

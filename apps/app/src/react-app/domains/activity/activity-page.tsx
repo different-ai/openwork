@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { currentLocale, t } from "@/i18n";
 import type { ActivityResource } from "@/react-app/kernel/activity-types";
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import { useShellConfig } from "@/react-app/shell/shell-config";
 import { ActivityEmpty } from "./activity-empty";
 import { ActivityRow } from "./activity-row";
@@ -11,15 +12,40 @@ import { ActivityLoading, ActivityNoMatches, ActivityNothingShared, ActivityRefr
 import { useActivityFeed, type ActivityFeedItem } from "./use-activity-feed";
 
 type ActivityFilter = "all" | "skill" | "plugin" | "connection";
-const FILTERS: Array<{ value: ActivityFilter; label: string }> = [
-  { value: "all", label: "activity.filter_all" },
-  { value: "skill", label: "activity.filter_skills" },
-  { value: "plugin", label: "activity.filter_plugins" },
-  { value: "connection", label: "activity.filter_connections" },
-];
 
 function isFilter(value: unknown): value is ActivityFilter {
-  return FILTERS.some((filter) => filter.value === value);
+  return value === "all" || value === "skill" || value === "plugin" || value === "connection";
+}
+
+function ActivityFilters({ filter, onChange }: { filter: ActivityFilter; onChange: (value: ActivityFilter) => void }) {
+  return (
+    <PublicPart path="activity.filters" value={{ label: t("activity.filter"), selected: filter }}>
+      {({ label }) => (
+        <ToggleGroup value={[filter]} onValueChange={(values) => { if (isFilter(values[0])) onChange(values[0]); }} variant="segmented" spacing={0.5} size="xs" aria-label={label}>
+          <ToggleGroupItem value="all">
+            <PublicPart path="activity.filters.all" value={{ label: t("activity.filter_all"), selected: filter === "all" }}>
+              {({ label }) => label}
+            </PublicPart>
+          </ToggleGroupItem>
+          <ToggleGroupItem value="skill">
+            <PublicPart path="activity.filters.skills" value={{ label: t("activity.filter_skills"), selected: filter === "skill" }}>
+              {({ label }) => label}
+            </PublicPart>
+          </ToggleGroupItem>
+          <ToggleGroupItem value="plugin">
+            <PublicPart path="activity.filters.plugins" value={{ label: t("activity.filter_plugins"), selected: filter === "plugin" }}>
+              {({ label }) => label}
+            </PublicPart>
+          </ToggleGroupItem>
+          <ToggleGroupItem value="connection">
+            <PublicPart path="activity.filters.connections" value={{ label: t("activity.filter_connections"), selected: filter === "connection" }}>
+              {({ label }) => label}
+            </PublicPart>
+          </ToggleGroupItem>
+        </ToggleGroup>
+      )}
+    </PublicPart>
+  );
 }
 
 function dayLabel(timestamp: number, now: number) {
@@ -62,7 +88,9 @@ export function ActivityPage({ onTrySkill }: { onTrySkill?: (resource: ActivityR
       return (
         <div>{groups.map(([day, group]) => (
           <section key={day} aria-label={day} className="flex flex-col">
-            <h2 className="px-3 pb-1.5 pt-4 text-xs font-medium text-muted-foreground">{day}</h2>
+            <PublicPart path="activity.group.heading" value={{}}>
+              <h2 className="px-3 pb-1.5 pt-4 text-xs font-medium text-muted-foreground">{day}</h2>
+            </PublicPart>
             <div role="list">
               {group.map((item) => <ActivityRow key={item.id} item={item} now={now} onTrySkill={onTrySkill} />)}
             </div>
@@ -77,21 +105,23 @@ export function ActivityPage({ onTrySkill }: { onTrySkill?: (resource: ActivityR
   };
 
   return (
-    <section data-activity-page aria-label={t("activity.title")} className="h-full min-h-0 overflow-y-auto">
-      <div className="mx-auto flex w-full max-w-198 flex-col gap-5 px-4 pb-12 pt-12 lg:pt-32">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <h1 className="text-xl font-semibold tracking-tight">{t("activity.title")}</h1>
-          <div className="max-w-full overflow-x-auto">
-            <ToggleGroup value={[filter]} onValueChange={(values) => { if (isFilter(values[0])) setFilter(values[0]); }} variant="segmented" spacing={0.5} size="xs" aria-label={t("activity.filter")}>
-              {FILTERS.map((option) => <ToggleGroupItem key={option.value} value={option.value}>{t(option.label)}</ToggleGroupItem>)}
-            </ToggleGroup>
+    <PublicPart path="activity.page" value={{ label: t("activity.title"), filter }}>
+      {({ label }) => (
+        <section data-activity-page aria-label={label} className="h-full min-h-0 overflow-y-auto">
+          <div className="mx-auto flex w-full max-w-198 flex-col gap-5 px-4 pb-12 pt-12 lg:pt-32">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <h1 className="text-xl font-semibold tracking-tight">{label}</h1>
+              <div className="max-w-full overflow-x-auto">
+                <ActivityFilters filter={filter} onChange={setFilter} />
+              </div>
+            </div>
+            <div className="flex flex-col gap-1">
+              {refreshState === "error" ? <ActivityRefreshError verifiedAt={context.verifiedAt} now={now} /> : null}
+              {body()}
+            </div>
           </div>
-        </div>
-        <div className="flex flex-col gap-1">
-          {refreshState === "error" ? <ActivityRefreshError verifiedAt={context.verifiedAt} now={now} /> : null}
-          {body()}
-        </div>
-      </div>
-    </section>
+        </section>
+      )}
+    </PublicPart>
   );
 }

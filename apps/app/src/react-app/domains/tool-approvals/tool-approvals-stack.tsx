@@ -112,6 +112,7 @@ export function ChatApprovalDock({
 }) {
   const query = useToolApprovals(scope);
   const approvals = approvalsForSurface(query.data?.items ?? [], "chat");
+  const chatPending = approvals.filter(approval => !approval.context.id?.startsWith("module:")).length;
   const allowedInBatch = useRef(false);
   const handleAfterDecide = async (choice: ToolApprovalDecision, hasMorePending: boolean) => {
     if (choice === "allow_once") allowedInBatch.current = true;
@@ -131,8 +132,8 @@ export function ChatApprovalDock({
           key={approval.id}
           scope={scope}
           approval={approval}
-          hasMorePending={approvals.length > 1}
-          onAfterDecide={onAllowed ? handleAfterDecide : undefined}
+          hasMorePending={chatPending > 1}
+          onAfterDecide={onAllowed && !approval.context.id?.startsWith("module:") ? handleAfterDecide : undefined}
         />
       ))}
     </div>}

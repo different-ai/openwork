@@ -1835,6 +1835,34 @@
       "when": 1798488358518,
       "tag": "0262_gateway_aws_role_isolation",
       "breakpoints": true
+    },
+    {
+      "idx": 263,
+      "version": "5",
+      "when": 1798524359085,
+      "tag": "0263_organization_extensions",
+      "breakpoints": true
+    },
+    {
+      "idx": 264,
+      "version": "5",
+      "when": 1798535059348,
+      "tag": "0264_extension_installations",
+      "breakpoints": true
+    },
+    {
+      "idx": 265,
+      "version": "5",
+      "when": 1798576764989,
+      "tag": "0265_extension_workspaces",
+      "breakpoints": true
+    },
+    {
+      "idx": 266,
+      "version": "5",
+      "when": 1798580591807,
+      "tag": "0266_app_resource_grants",
+      "breakpoints": true
     }
   ]
 }

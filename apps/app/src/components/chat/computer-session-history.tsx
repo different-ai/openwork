@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react"
 import type { ComputerCrewMember } from "@openwork/types/desktop-ipc"
+import { PublicPart } from "@openwork/ui/modules"
 import { ComputerCrew } from "./computer-crew"
 import type { DynamicToolUIPart } from "ai"
 import { ChevronRight, CodeXml, ExternalLink, FileText, FolderOpen, MoreHorizontal, Paperclip, Pause, Play } from "lucide-react"
@@ -117,101 +118,161 @@ export function ComputerSessionHistory({ history, active, renderAction, live, fi
   }
 
   const running = active && (unfinished || Boolean(live))
+  const playbackDisabled = frames.length < 2
   return (
-    <Collapsible
-      data-computer-session-history=""
-      data-active-work={running ? "" : undefined}
-      role="group"
-      aria-label="Computer session history"
-      className="w-full min-w-0 overflow-hidden text-sm text-muted-foreground"
-      open={open}
-      onOpenChange={value => {
-        setOpen(value)
-        if (!value) setPlaying(false)
-      }}
-    >
-      <div className="flex min-w-0 items-center">
-        <CollapsibleTrigger className="flex min-h-7 min-w-0 cursor-pointer items-center gap-1.5 text-start text-sm hover:text-foreground" aria-label="View computer session history">
-          {running && <DotMatrixLoader label="Working" aria-hidden="true" className="size-3 text-muted-foreground" />}
-          <span className={cn("min-w-0 wrap-anywhere", running && "ow-text-shimmer")}>{title}{several ? <> in <span data-computer-session-apps="">{history.apps.join(", ")}</span></> : null}</span>
-          <ChevronRight aria-hidden="true" className={cn("size-3 shrink-0 transition-transform duration-150 ease-out motion-reduce:transition-none", open && "rotate-90")} />
-        </CollapsibleTrigger>
-        {latest && !open && <img src={latest.file.url} alt="" className="ms-3 h-7 w-11 shrink-0 rounded object-contain" loading="lazy" decoding="async" />}
-        {live ? <Button variant="ghost" size="sm" className="ms-2 shrink-0 text-foreground underline decoration-foreground/20 underline-offset-4" aria-pressed={live.watching} onClick={() => live.onWatch(!live.watching)}>
-          {live.watching ? "Hide live view" : "Watch live"}
-        </Button> : null}
-      </div>
-      {crew ? <ComputerCrew members={crew.members} onOpen={crew.onOpen} /> : null}
-      {handedBack.length > 0 ? <div data-computer-saved-files="" className="border-t border-border px-3 py-2">
-        <ul aria-label="Saved files" className="space-y-1">
-          {shownFiles.map(file => <li key={file.path} data-computer-saved-file="" className="flex min-w-0 items-center gap-2">
-            <FileText aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-            <span className="min-w-0 flex-1 truncate text-sm" title={file.path}>{file.name}</span>
-            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{formatFileSize(file.bytes)}</span>
-            {fileActions ? <DropdownMenu>
-              <DropdownMenuTrigger render={<Button variant="ghost" size="icon-xs" className="shrink-0 text-muted-foreground" aria-label={`Actions for ${file.name}`} />}>
-                <MoreHorizontal aria-hidden="true" />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="min-w-40">
-                <DropdownMenuItem onClick={() => fileActions.open(file.path)}><ExternalLink aria-hidden="true" />Open</DropdownMenuItem>
-                <DropdownMenuItem onClick={() => fileActions.reveal(file.path)}><FolderOpen aria-hidden="true" />{t(revealFileLabel(os))}</DropdownMenuItem>
-                <DropdownMenuItem onClick={() => fileActions.attach(file.path)}><Paperclip aria-hidden="true" />Attach to chat</DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu> : null}
-          </li>)}
-        </ul>
-        {handedBack.length > FILES_SHOWN ? <Button data-computer-saved-files-toggle="" variant="ghost" size="xs" className="mt-1 text-muted-foreground" aria-expanded={allFiles} onClick={() => setAllFiles(value => !value)}>
-          <ChevronRight aria-hidden="true" className={cn("transition-transform duration-150 ease-out motion-reduce:transition-none", allFiles && "rotate-90")} />
-          {allFiles ? "Show fewer" : `Show ${handedBack.length - FILES_SHOWN} more`}
-        </Button> : null}
-      </div> : null}
-      <CollapsibleContent className="h-(--collapsible-panel-height) overflow-hidden transition-[height,opacity] duration-200 ease-out data-starting-style:h-0 data-ending-style:h-0 data-starting-style:opacity-0 data-ending-style:opacity-0 motion-reduce:transition-none">
-        <div className="mt-2 space-y-3 border-s border-foreground/10 ps-4">
-          <div className="flex min-w-0 flex-wrap gap-x-3 text-sm">
-            <span data-computer-session-description="" className="wrap-anywhere">{unfinished && active ? history.latest : history.purpose ?? history.latest}</span>
-            <span>{parts.length} {parts.length === 1 ? "action" : "actions"}</span>
-            {history.durationMs !== null ? <span>{formatToolCallDuration(history.durationMs)}</span> : null}
-          </div>
-          <Collapsible>
-            {frame ? <>
-              {unavailable === frame.file.url ? <p className="py-6 text-sm text-muted-foreground" role="status">This view is unavailable. Choose another captured view.</p> : <div className="relative mx-auto w-fit max-w-full">
-                <Image
-                  key={frame.id}
-                  src={frame.file.url}
-                  alt={`Captured view ${index + 1}: ${several && frame.app ? `${frame.app}, ` : ""}${frame.label}`}
-                  previewMaxHeight={0}
-                  previewMaxWidth={0}
-                  className="block h-auto max-h-80 w-auto max-w-full rounded-md bg-muted/30"
-                  onLoad={event => setSize({ url: frame.file.url, width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })}
-                  onError={() => { setUnavailable(frame.file.url); setPlaying(false) }}
-                />
-                {size?.url === frame.file.url && size.width > 0 && size.height > 0 && frame.marks.length > 0
-                  ? <ActionMarks marks={frame.marks} width={size.width} height={size.height} /> : null}
-              </div>}
-              <div data-computer-view-step="" className="pt-2 text-xs">
-                <p className="font-medium text-foreground">{several && frame.app ? <span data-computer-view-app="" className="text-muted-foreground">{frame.app} · </span> : null}{frame.label}</p>
-                {frame.thinking ? <p className="mt-0.5 line-clamp-3 whitespace-pre-line text-muted-foreground">{frame.thinking}</p> : null}
-              </div>
-              <div className="group flex min-w-0 items-center gap-3 pt-2">
-                <Button variant="ghost" size="icon-sm" aria-label={playing ? "Pause captured views" : "Play captured views"} disabled={frames.length < 2} onClick={() => {
-                  if (playing) setPlaying(false)
-                  else { if (index === frames.length - 1) setSelectedId(frames[0]!.id); setPlaying(true) }
-                }}>{playing ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}</Button>
-                <input type="range" min={0} max={frames.length - 1} step={1} value={index} disabled={frames.length < 2} aria-label="Browse captured views" aria-valuetext={`${index + 1} of ${frames.length}: ${frame.label}`} className="min-w-0 flex-1 accent-foreground" onInput={event => select(Number(event.currentTarget.value))} />
-                <span className="shrink-0 text-xs tabular-nums text-muted-foreground" data-computer-view-count="">{index + 1} / {frames.length}</span>
-                <Button variant="ghost" size="xs" className="shrink-0 tabular-nums text-muted-foreground" aria-label={`Playback speed ${speed}×`} disabled={frames.length < 2}
-                  onClick={() => setSpeed(SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length]!)}>{speed}×</Button>
-                <CollapsibleTrigger render={<Button variant="ghost" size="icon-xs" className="text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100" />} aria-label="View computer actions"><CodeXml aria-hidden="true" /></CollapsibleTrigger>
-              </div>
-            </> : <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs text-muted-foreground">No captured views in this session.</p>
-              <CollapsibleTrigger render={<Button variant="ghost" size="sm" />} aria-label="View computer actions">View actions</CollapsibleTrigger>
-            </div>}
-            <CollapsibleContent><div className="space-y-2 pt-3">{parts.map(part => <div key={part.toolCallId}>{renderAction(part)}</div>)}</div></CollapsibleContent>
-          </Collapsible>
+    <PublicPart path="computers.history" value={{ expanded: open, running }}>
+      <Collapsible
+        data-computer-session-history=""
+        data-active-work={running ? "" : undefined}
+        role="group"
+        aria-label="Computer session history"
+        className="w-full min-w-0 overflow-hidden text-sm text-muted-foreground"
+        open={open}
+        onOpenChange={value => {
+          setOpen(value)
+          if (!value) setPlaying(false)
+        }}
+      >
+        <div className="flex min-w-0 items-center">
+          <PublicPart path="computers.history.disclosure" value={{ Icon: ChevronRight, expanded: open, running }}>
+            {({ Icon }) => <CollapsibleTrigger className="flex min-h-7 min-w-0 cursor-pointer items-center gap-1.5 text-start text-sm hover:text-foreground" aria-label="View computer session history">
+              {running && <DotMatrixLoader label="Working" aria-hidden="true" className="size-3 text-muted-foreground" />}
+              <span className={cn("min-w-0 wrap-anywhere", running && "ow-text-shimmer")}>{title}{several ? <> in <span data-computer-session-apps="">{history.apps.join(", ")}</span></> : null}</span>
+              <Icon aria-hidden="true" className={cn("size-3 shrink-0 transition-transform duration-150 ease-out motion-reduce:transition-none", open && "rotate-90")} />
+            </CollapsibleTrigger>}
+          </PublicPart>
+          {latest && !open && <PublicPart path="computers.history.preview" value={{}}>
+            <img src={latest.file.url} alt="" className="ms-3 h-7 w-11 shrink-0 rounded object-contain" loading="lazy" decoding="async" />
+          </PublicPart>}
+          {live ? <PublicPart path="computers.history.live" value={{ watching: live.watching }}>
+            <Button variant="ghost" size="sm" className="ms-2 shrink-0 text-foreground underline decoration-foreground/20 underline-offset-4" aria-pressed={live.watching} onClick={() => live.onWatch(!live.watching)}>
+              {live.watching ? "Hide live view" : "Watch live"}
+            </Button>
+          </PublicPart> : null}
         </div>
-      </CollapsibleContent>
-    </Collapsible>
+        {crew ? <ComputerCrew members={crew.members} onOpen={crew.onOpen} /> : null}
+        {handedBack.length > 0 ? <PublicPart path="computers.history.files" value={{ expanded: allFiles }}>
+          <div data-computer-saved-files="" className="border-t border-border px-3 py-2">
+            <ul aria-label="Saved files" className="space-y-1">
+              {shownFiles.map(file => <li key={file.path} data-computer-saved-file="" className="flex min-w-0 items-center gap-2">
+                <PublicPart path="computers.history.files.row" value={{ Icon: FileText, hasMenu: Boolean(fileActions) }}>
+                  {({ Icon }) => <>
+                    <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                    <span className="min-w-0 flex-1 truncate text-sm" title={file.path}>{file.name}</span>
+                    <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{formatFileSize(file.bytes)}</span>
+                  </>}
+                </PublicPart>
+                {fileActions ? <PublicPart path="computers.history.files.menu" value={{ Icon: MoreHorizontal }}>
+                  {({ Icon }) => <DropdownMenu>
+                    <DropdownMenuTrigger render={<Button variant="ghost" size="icon-xs" className="shrink-0 text-muted-foreground" aria-label={`Actions for ${file.name}`} />}>
+                      <Icon aria-hidden="true" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="min-w-40">
+                      <PublicPart path="computers.history.files.menu.open" value={{}}>
+                        <DropdownMenuItem onClick={() => fileActions.open(file.path)}><ExternalLink aria-hidden="true" />Open</DropdownMenuItem>
+                      </PublicPart>
+                      <PublicPart path="computers.history.files.menu.reveal" value={{}}>
+                        <DropdownMenuItem onClick={() => fileActions.reveal(file.path)}><FolderOpen aria-hidden="true" />{t(revealFileLabel(os))}</DropdownMenuItem>
+                      </PublicPart>
+                      <PublicPart path="computers.history.files.menu.attach" value={{}}>
+                        <DropdownMenuItem onClick={() => fileActions.attach(file.path)}><Paperclip aria-hidden="true" />Attach to chat</DropdownMenuItem>
+                      </PublicPart>
+                    </DropdownMenuContent>
+                  </DropdownMenu>}
+                </PublicPart> : null}
+              </li>)}
+            </ul>
+            {handedBack.length > FILES_SHOWN ? <PublicPart path="computers.history.files.toggle" value={{
+              label: allFiles ? "Show fewer" : `Show ${handedBack.length - FILES_SHOWN} more`, Icon: ChevronRight, expanded: allFiles,
+            }}>
+              {({ label, Icon }) => <Button data-computer-saved-files-toggle="" variant="ghost" size="xs" className="mt-1 text-muted-foreground" aria-expanded={allFiles} onClick={() => setAllFiles(value => !value)}>
+                <Icon aria-hidden="true" className={cn("transition-transform duration-150 ease-out motion-reduce:transition-none", allFiles && "rotate-90")} />
+                {label}
+              </Button>}
+            </PublicPart> : null}
+          </div>
+        </PublicPart> : null}
+        <CollapsibleContent className="h-(--collapsible-panel-height) overflow-hidden transition-[height,opacity] duration-200 ease-out data-starting-style:h-0 data-ending-style:h-0 data-starting-style:opacity-0 data-ending-style:opacity-0 motion-reduce:transition-none">
+          <div className="mt-2 space-y-3 border-s border-foreground/10 ps-4">
+            <PublicPart path="computers.history.summary" value={{ running }}>
+              <div className="flex min-w-0 flex-wrap gap-x-3 text-sm">
+                <span data-computer-session-description="" className="wrap-anywhere">{unfinished && active ? history.latest : history.purpose ?? history.latest}</span>
+                <PublicPart path="computers.history.summary.count" value={{ count: parts.length }}>
+                  {({ count }) => <span>{count} {count === 1 ? "action" : "actions"}</span>}
+                </PublicPart>
+                {history.durationMs !== null ? <PublicPart path="computers.history.summary.duration" value={{ label: formatToolCallDuration(history.durationMs) }}>
+                  {({ label }) => <span>{label}</span>}
+                </PublicPart> : null}
+              </div>
+            </PublicPart>
+            <Collapsible>
+              {frame ? <>
+                {unavailable === frame.file.url ? <PublicPart path="computers.history.frame.unavailable" value={{}}>
+                  <p className="py-6 text-sm text-muted-foreground" role="status">This view is unavailable. Choose another captured view.</p>
+                </PublicPart> : <PublicPart path="computers.history.frame" value={{}}>
+                  <div className="relative mx-auto w-fit max-w-full">
+                    <Image
+                      key={frame.id}
+                      src={frame.file.url}
+                      alt={`Captured view ${index + 1}: ${several && frame.app ? `${frame.app}, ` : ""}${frame.label}`}
+                      previewMaxHeight={0}
+                      previewMaxWidth={0}
+                      className="block h-auto max-h-80 w-auto max-w-full rounded-md bg-muted/30"
+                      onLoad={event => setSize({ url: frame.file.url, width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })}
+                      onError={() => { setUnavailable(frame.file.url); setPlaying(false) }}
+                    />
+                    {size?.url === frame.file.url && size.width > 0 && size.height > 0 && frame.marks.length > 0
+                      ? <ActionMarks marks={frame.marks} width={size.width} height={size.height} /> : null}
+                  </div>
+                </PublicPart>}
+                <PublicPart path="computers.history.frame.details" value={{}}>
+                  <div data-computer-view-step="" className="pt-2 text-xs">
+                    <p className="font-medium text-foreground">{several && frame.app ? <span data-computer-view-app="" className="text-muted-foreground">{frame.app} · </span> : null}{frame.label}</p>
+                    {frame.thinking ? <p className="mt-0.5 line-clamp-3 whitespace-pre-line text-muted-foreground">{frame.thinking}</p> : null}
+                  </div>
+                </PublicPart>
+                <div className="group flex min-w-0 items-center gap-3 pt-2">
+                  <PublicPart path="computers.history.playback.play" value={{ playing, disabled: playbackDisabled }}>
+                    <Button variant="ghost" size="icon-sm" aria-label={playing ? "Pause captured views" : "Play captured views"} disabled={playbackDisabled} onClick={() => {
+                      if (playing) setPlaying(false)
+                      else if (frames[0]) {
+                        if (index === frames.length - 1) setSelectedId(frames[0].id)
+                        setPlaying(true)
+                      }
+                    }}>{playing ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}</Button>
+                  </PublicPart>
+                  <PublicPart path="computers.history.playback.scrubber" value={{ disabled: playbackDisabled }}>
+                    <input type="range" min={0} max={frames.length - 1} step={1} value={index} disabled={playbackDisabled} aria-label="Browse captured views" aria-valuetext={`${index + 1} of ${frames.length}: ${frame.label}`} className="min-w-0 flex-1 accent-foreground" onInput={event => select(Number(event.currentTarget.value))} />
+                  </PublicPart>
+                  <PublicPart path="computers.history.playback.position" value={{ position: index + 1, count: frames.length }}>
+                    {({ position, count }) => <span className="shrink-0 text-xs tabular-nums text-muted-foreground" data-computer-view-count="">{position} / {count}</span>}
+                  </PublicPart>
+                  <PublicPart path="computers.history.playback.speed" value={{ speed, disabled: playbackDisabled }}>
+                    <Button variant="ghost" size="xs" className="shrink-0 tabular-nums text-muted-foreground" aria-label={`Playback speed ${speed}×`} disabled={playbackDisabled}
+                      onClick={() => setSpeed(SPEEDS[SPEEDS.indexOf(speed) + 1] ?? SPEEDS[0])}>{speed}×</Button>
+                  </PublicPart>
+                  <PublicPart path="computers.history.actions.open" value={{ Icon: CodeXml }}>
+                    {({ Icon }) => <CollapsibleTrigger render={<Button variant="ghost" size="icon-xs" className="text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100" />} aria-label="View computer actions"><Icon aria-hidden="true" /></CollapsibleTrigger>}
+                  </PublicPart>
+                </div>
+              </> : <div className="flex flex-wrap items-center justify-between gap-2">
+                <PublicPart path="computers.history.frame.empty" value={{ label: "No captured views in this session." }}>
+                  {({ label }) => <p className="text-xs text-muted-foreground">{label}</p>}
+                </PublicPart>
+                <PublicPart path="computers.history.actions.show" value={{ label: "View actions" }}>
+                  {({ label }) => <CollapsibleTrigger render={<Button variant="ghost" size="sm" />} aria-label={label === "View actions" ? "View computer actions" : label}>{label}</CollapsibleTrigger>}
+                </PublicPart>
+              </div>}
+              <CollapsibleContent>
+                <PublicPart path="computers.history.actions.list" value={{}}>
+                  <div className="space-y-2 pt-3">{parts.map(part => <div key={part.toolCallId}>{renderAction(part)}</div>)}</div>
+                </PublicPart>
+              </CollapsibleContent>
+            </Collapsible>
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
+    </PublicPart>
   )
 }
 

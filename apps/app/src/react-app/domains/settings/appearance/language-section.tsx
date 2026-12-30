@@ -1,4 +1,5 @@
 /** @jsxImportSource react */
+import { PublicPart } from "@/react-app/kernel/modules/public-part";
 import {
   Select,
   SelectContent,
@@ -21,37 +22,45 @@ interface LanguageSectionProps extends Pick<AppearanceViewProps, "busy" | "langu
 
 export function LanguageSection(props: LanguageSectionProps) {
   return (
-    <LayoutSectionItem>
-      <LayoutSectionItemHeader>
-        <LayoutSectionItemTitle>{t("settings.language")}</LayoutSectionItemTitle>
-        <LayoutSectionItemDescription>{t("settings.language.description")}</LayoutSectionItemDescription>
+    <PublicPart path="settings.appearance.language" value={{ label: t("settings.language"), disabled: props.busy }}>
+      {({ label }) => (
+        <LayoutSectionItem>
+          <LayoutSectionItemHeader>
+            <LayoutSectionItemTitle>{label}</LayoutSectionItemTitle>
+            <PublicPart path="settings.appearance.language.description" value={{ label: t("settings.language.description") }}>
+              {({ label }) => (
+                <LayoutSectionItemDescription>{label}</LayoutSectionItemDescription>
+              )}
+            </PublicPart>
 
-        <LayoutSectionItemHeaderActions>
-          <div className="w-64 max-w-full">
-            <Select
-              value={props.language}
-              items={LANGUAGE_OPTIONS}
-              onValueChange={(value) => {
-                if (value) props.setLanguage(value);
-              }}
-              disabled={props.busy}
-            >
-              <SelectTrigger className="w-full" aria-label={t("settings.language")}>
-                <SelectValue placeholder={t("settings.language")} />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  {LANGUAGE_OPTIONS.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.nativeName}
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-          </div>
-        </LayoutSectionItemHeaderActions>
-      </LayoutSectionItemHeader>
-    </LayoutSectionItem>
+            <LayoutSectionItemHeaderActions>
+              <div className="w-64 max-w-full">
+                <Select
+                  value={props.language}
+                  items={LANGUAGE_OPTIONS}
+                  onValueChange={(value) => {
+                    if (value) props.setLanguage(value);
+                  }}
+                  disabled={props.busy}
+                >
+                  <SelectTrigger className="w-full" aria-label={label}>
+                    <SelectValue placeholder={label} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {LANGUAGE_OPTIONS.map((option) => (
+                        <SelectItem key={option.value} value={option.value}>
+                          {option.nativeName}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </div>
+            </LayoutSectionItemHeaderActions>
+          </LayoutSectionItemHeader>
+        </LayoutSectionItem>
+      )}
+    </PublicPart>
   );
 }

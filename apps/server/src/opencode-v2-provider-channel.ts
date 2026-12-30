@@ -35,6 +35,14 @@ module.exports = Object.freeze({
       redirect: "error", signal,
     });
   },
+  modelBehaviors: async (fetcher, endpoint, signal) => {
+    const value = await credential;
+    if (!value || endpoint !== value.endpoint) return null;
+    return fetcher(new URL(value.endpoint).origin + "/model-behaviors", {
+      headers: { accept: "application/json", authorization: "Bearer " + value.token },
+      method: "GET", redirect: "error", signal,
+    });
+  },
   fetchSession: async (fetcher, endpoint, signal) => {
     const value = await credential;
     if (!value || endpoint !== value.endpoint) return null;

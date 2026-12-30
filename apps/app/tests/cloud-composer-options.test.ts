@@ -182,3 +182,39 @@ describe("Cloud model choices", () => {
     });
   }
 });
+
+test("only a matching Responses route can carry the explicitly chosen persistent model behavior", async () => {
+  const { cloudTurnEffort, persistentOption } = await import("../src/app/lib/model-behavior");
+  const grant = { pin: "research:1:" + "e".repeat(64), variant: "ow_persist_" + "a".repeat(24) };
+  const model = { providerId: "openwork", modelId: "gwm_approved" } as const;
+  const route = { id: model.modelId, name: "Astra", persistent: grant };
+  const options = cloudModelOptions({ modelId: model.modelId, agents: ["build"],
+    models: [{ ...route, protocol: "openai-responses" }, { ...route, id: "gwm_other", protocol: "openai" }],
+  });
+  const turn = persistentOption(options[0], { ...grant, current: () => true });
+  if (!turn) throw new Error("Expected an approved model");
+  expect(options[1].persistent).toBeUndefined();
+  expect(cloudTurnEffort(model, turn, options)).toEqual({ ...model, variant: grant.variant });
+  expect(() => cloudTurnEffort(model, turn, [])).toThrow("Choose another effort");
+  expect(() => cloudTurnEffort({ ...model, modelId: "gwm_other" }, turn, options)).toThrow("Choose another effort");
+  expect(() => cloudTurnEffort(model, { ...turn, current: () => false }, options)).toThrow("Choose another effort");
+});
+
+test("one-turn behavior IDs are bound to one Responses route and never become saved preferences", async () => {
+  const { cloudTurnEffort, persistentOption, turnEffort } = await import("../src/app/lib/model-behavior");
+  const choice = { pin: "team:1:" + "f".repeat(64), variant: "ow_behavior_" + "d".repeat(24), behaviorId: "review", label: "Review" };
+  const model = { providerId: "openwork", modelId: "gwm_approved" } as const;
+  const grant = { ...choice, current: () => true };
+  const options = cloudModelOptions({ modelId: model.modelId, agents: ["build"], models: [
+    { id: model.modelId, name: "Standard", protocol: "openai-responses", behaviors: [choice] },
+    { id: "gwm_other", name: "Other", protocol: "openai", behaviors: [choice] },
+  ] });
+  const turn = persistentOption(options[0], grant);
+  if (!turn) throw new Error("Missing action");
+  expect(persistentOption(options[1], grant)).toBeUndefined();
+  expect(persistentOption({ ...options[0], behaviors: [choice, choice] }, grant)).toBeUndefined();
+  expect(persistentOption(options[0], { ...grant, behaviorId: "other" })).toBeUndefined();
+  expect(turnEffort(options[0], choice.variant)).toBeNull();
+  expect(cloudTurnEffort(model, turn, options)).toEqual({ ...model, variant: choice.variant });
+  expect(() => cloudTurnEffort(model, turn, [{ ...options[0], behaviors: [] }])).toThrow("Choose another effort");
+});

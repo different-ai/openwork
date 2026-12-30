@@ -1,0 +1,6 @@
+{
+  "target": "composer.button.voice",
+  "file": "Microphone.tsx",
+  "digest": "1c68a2eebb1436296997e8e388f563fc6c5104ea5071b4756977ab72e35fb9bc",
+  "source": "import type { MicrophoneProps } from \"@openwork/ui/modules\"\n\nexport function Microphone({ Button, Icon, label, title, disabled, busy, status, showLabel, start, buttonRef }: MicrophoneProps) {\n  return (\n    <Button buttonRef={buttonRef} label={label} title={title} onClick={start} disabled={disabled} busy={busy} compact={!showLabel}>\n      {status ?? <Icon size={16} strokeWidth={1.5} />}\n      {showLabel && \"Dictate\"}\n    </Button>\n  )\n}\n"
+}

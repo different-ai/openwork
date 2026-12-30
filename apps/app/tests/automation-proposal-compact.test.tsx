@@ -147,7 +147,11 @@ async function mount(sessionId: string, readOnly = false) {
 }
 
 function findButton(container: ParentNode, text: string) {
-  return [...container.querySelectorAll("button")].find(button => button.textContent?.trim() === text)
+  return [...container.querySelectorAll("button")].find((button) => {
+    const labelledBy = button.getAttribute("aria-labelledby")
+    const label = labelledBy ? document.getElementById(labelledBy) : button
+    return label?.textContent?.trim() === text
+  })
 }
 
 function button(container: ParentNode, text: string) {
@@ -168,8 +172,8 @@ async function waitFor(expectation: () => void) {
   expectation()
 }
 
-async function openReview(host: HTMLElement) {
-  await act(async () => { button(host, "Review schedule").click() })
+async function openReview(host: HTMLElement, reviewLabel = "Review and turn on") {
+  await act(async () => { button(host, reviewLabel).click() })
   const dialog = document.querySelector("[role=dialog]")
   if (!dialog) throw new Error("Missing review dialog")
   return dialog
@@ -230,23 +234,24 @@ test("a remount restores a scheduled proposal only for the same organization and
 
   const restored = await mount(sessionId)
   expect(findButton(restored.host, "Scheduled message")).toBeDefined()
-  expect(findButton(restored.host, "Review schedule")).toBeUndefined()
+  expect(findButton(restored.host, "Review and turn on")).toBeUndefined()
   await waitFor(() => expect(restored.host.textContent).toContain(" · Cloud"))
   expect(createAutomation).toHaveBeenCalledTimes(1)
 
   const differentSession = await mount("session-other")
-  expect(findButton(differentSession.host, "Review schedule")).toBeDefined()
+  expect(findButton(differentSession.host, "Review and turn on")).toBeDefined()
   await differentSession.dispose()
   organizationId = "org_other_schedule_card"
   await restored.render()
-  expect(findButton(restored.host, "Review schedule")).toBeDefined()
+  expect(findButton(restored.host, "Review and turn on")).toBeDefined()
   expect(findButton(restored.host, "Scheduled message")).toBeUndefined()
 })
 
 test("a read-only transcript can review a draft but cannot turn it on", async () => {
   const { host } = await mount("session-read-only", true)
   expect(host.textContent).toContain("Can't turn on yet")
-  const dialog = await openReview(host)
+  expect(findButton(host, "Review and turn on")).toBeUndefined()
+  const dialog = await openReview(host, "Review schedule")
   expect(dialog.textContent).toContain("Read-only")
   const approve = button(dialog, "Create and turn on")
   expect(approve.disabled).toBe(true)
