@@ -77,7 +77,7 @@ function messagesV2(db: DatabaseSync, session: string, split: boolean, stoppedAt
   return { messages, interrupted }
 }
 
-function read(db: DatabaseSync, row: Fields, v2: boolean, split: boolean, stoppedAtMs?: number) {
+function read(db: DatabaseSync, row: Fields, v2: boolean, split: boolean, stoppedAtMs?: number, supplemental = false) {
   if (typeof row.id !== "string") fail("invalid_record")
   if (row.time_suspended || row.time_compacting) fail("busy")
   const { messages, interrupted } = v2 ? messagesV2(db, row.id, split, stoppedAtMs) : legacyMessages(db, row.id, stoppedAtMs)
@@ -85,7 +85,7 @@ function read(db: DatabaseSync, row: Fields, v2: boolean, split: boolean, stoppe
   if (typeof row.time_busy === "number" && (typeof idle !== "number" || row.time_busy > idle)) fail("busy")
   const attachments = materialize(db, messages)
   const usage = v2 ? undefined : legacyUsage(messages)
-  const revert = row.revert ? decode(row.revert) : undefined
+  const revert = row.revert && !supplemental ? decode(row.revert) : undefined
   if (revert && (revert.partID || !messages.some(message => message.id === revert.messageID))) fail("unsupported_revert")
   const viewed = typeof row.time_viewed === "number" && typeof idle === "number" ? Math.min(idle, row.time_viewed) : undefined
   const chat = webHistoryChatSchema.parse({
@@ -107,7 +107,7 @@ function read(db: DatabaseSync, row: Fields, v2: boolean, split: boolean, stoppe
     },
     messages,
   })
-  return { chat, attachments }
+  return { chat, attachments, v2, supplemental }
 }
 
 export type ReadChat = () => ReturnType<typeof read>
@@ -128,8 +128,8 @@ export function* sourceChats(db: DatabaseSync, stoppedAtMs?: number): Generator<
   db.exec("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; BEGIN")
   if (db.prepare("PRAGMA quick_check(1)").get()?.quick_check !== "ok") fail("corrupt_database")
   const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row => row.name))
-  const v2 = tables.has("session_v2") || (tables.has("session_message") && tables.has("session") && !tables.has("message"))
-  const v1 = tables.has("session") && (!v2 || tables.has("session_v2"))
+  const v2 = tables.has("session_v2") || (tables.has("session_message") && tables.has("session"))
+  const v1 = tables.has("session") && (!v2 || tables.has("message") || tables.has("part"))
   if (!v2 && !v1) fail("unsupported_database")
   if (tables.has("session_inbox") && db.prepare("SELECT 1 FROM session_inbox LIMIT 1").get()) fail("busy")
   const migration = tables.has("kv") && db.prepare("SELECT value FROM kv WHERE key='migration.v1-v2'").get()
@@ -146,6 +146,11 @@ export function* sourceChats(db: DatabaseSync, stoppedAtMs?: number): Generator<
     const table = tables.has("session_v2") ? "session_v2" : "session"
     if (db.prepare(`SELECT 1 FROM session_message m LEFT JOIN ${table} s ON s.id=m.session_id WHERE s.id IS NULL LIMIT 1`).get()
       || (tables.has("session_part") && db.prepare("SELECT 1 FROM session_part p LEFT JOIN session_message m ON m.id=p.message_id AND m.session_id=p.session_id WHERE m.id IS NULL LIMIT 1").get())) fail("orphan_message")
-    for (const row of sessions(db, table)) yield () => read(db, row, true, tables.has("session_part"), stoppedAtMs)
+    const sharedTable = v1 && !migration && table === "session"
+    const hasMessages = sharedTable && db.prepare("SELECT 1 FROM session_message WHERE session_id=? LIMIT 1")
+    for (const row of sessions(db, table)) {
+      if (hasMessages && !hasMessages.get(row.id)) continue
+      yield () => read(db, row, true, tables.has("session_part"), stoppedAtMs, sharedTable)
+    }
   }
 }

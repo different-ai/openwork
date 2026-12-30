@@ -6,6 +6,7 @@ import {
 import { chatCellHistoryRequest } from "../remote-sessions/chat-cell.js"
 import { fail, WebHistoryError } from "./error.js"
 import { sourceChats, type ReadChat } from "./source.js"
+import { reconcile } from "./reconcile.js"
 
 export { WebHistoryError }
 
@@ -16,6 +17,7 @@ export type WebHistoryTransfer = {
   mode: "inspect" | "copy" | "verify"
   expectedDigest?: string
   stoppedAtMs?: number
+  divergentHistory?: "preserve"
 }
 export type WebHistoryReceipt = {
   sessions: number
@@ -24,6 +26,8 @@ export type WebHistoryReceipt = {
   digest: string
   imported: number
   verified: number
+  reconciled?: number
+  legacyBranches?: number
 }
 
 type Entry = { sessionId: string; parent?: string; digest: string; read: ReadChat }
@@ -82,29 +86,28 @@ export async function transferWebHistory(input: WebHistoryTransfer): Promise<Web
     const owner = `${input.organizationId}:${input.userId}`
     const entries = new Map<string, Entry>()
     const messageIds = new Set<string>()
+    const readers: ReadChat[] = []
     let messages = 0
     let attachments = 0
     for (const path of new Set(input.databases)) {
       const db = new DatabaseSync(path, { readOnly: true, allowExtension: false, enableDoubleQuotedStringLiterals: false })
       databases.push(db)
-      for (const read of sourceChats(db, input.stoppedAtMs)) {
-        const { chat, attachments: count } = read()
-        const digest = await webHistoryDigest(owner, chat)
-        const existing = entries.get(chat.id)
-        if (existing) {
-          if (existing.digest !== digest) fail("source_conflict")
-          continue
-        }
-        for (const message of chat.messages) {
-          if (messageIds.has(message.id)) fail("message_conflict")
-          messageIds.add(message.id)
-        }
-        const request = { mode: "copy", sessionId: chat.id, digest, chat }
-        if (Buffer.byteLength(JSON.stringify(request)) > WEB_HISTORY_REQUEST_BYTES) fail("session_too_large")
-        entries.set(chat.id, { sessionId: chat.id, parent: chat.parentID, digest, read })
-        messages += chat.messages.length
-        attachments += count
+      for (const read of sourceChats(db, input.stoppedAtMs)) readers.push(read)
+    }
+    const { selected, reconciled, legacyBranches } = reconcile(readers, owner, input.divergentHistory === "preserve")
+    for (const read of selected) {
+      const { chat, attachments: count } = read()
+      if (entries.has(chat.id)) fail("source_conflict")
+      const digest = await webHistoryDigest(owner, chat)
+      for (const message of chat.messages) {
+        if (messageIds.has(message.id)) fail("message_conflict")
+        messageIds.add(message.id)
       }
+      const request = { mode: "copy", sessionId: chat.id, digest, chat }
+      if (Buffer.byteLength(JSON.stringify(request)) > WEB_HISTORY_REQUEST_BYTES) fail("session_too_large")
+      entries.set(chat.id, { sessionId: chat.id, parent: chat.parentID, digest, read })
+      messages += chat.messages.length
+      attachments += count
     }
     const chats = ordered(entries)
     const digest = createHash("sha256").update(JSON.stringify([owner, chats.map(e => [e.sessionId, e.digest])])).digest("hex")
@@ -117,7 +120,11 @@ export async function transferWebHistory(input: WebHistoryTransfer): Promise<Web
         verified++
       }
     }
-    return { sessions: chats.length, messages, attachments, digest, imported, verified }
+    return {
+      sessions: chats.length, messages, attachments, digest, imported, verified,
+      ...(reconciled ? { reconciled } : {}),
+      ...(legacyBranches ? { legacyBranches } : {}),
+    }
   } catch (error) {
     if (error instanceof WebHistoryError) throw error
     fail("invalid_source")

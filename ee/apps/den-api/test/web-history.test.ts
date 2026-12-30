@@ -487,3 +487,138 @@ test("a previously aborted reply cannot clear an active session claim on an unst
   })
   await assert.rejects(transferWebHistory({ ...owner, mode: "inspect", databases: [current] }), { code: "web_history_busy" })
 })
+
+function upgraded(db: DatabaseSync) {
+  v2(db)
+  db.prepare("INSERT INTO session_v2 VALUES (?,NULL,?,1000,2500,NULL)").run(root, sensitive)
+  const add = db.prepare("INSERT INTO session_message VALUES (?,?,?,?,?)")
+  add.run("msg_oldPrompt", root, "user", 1, JSON.stringify({
+    time: { created: 1100 }, text: "Read this",
+    files: [{ name: "note.txt", uri: "media:" + hash, mime: "text/plain", source: { type: "inline" } }],
+  }))
+  add.run("msg_oldResponse", root, "assistant", 2, JSON.stringify({
+    time: { created: 1400, completed: 2051 }, agent: "build", model: { ...model, variant: "default" },
+    finish: "stop", content: [{ type: "text", text: "I read this." }],
+  }))
+  add.run("msg_notice", root, "system", 3, JSON.stringify({ time: { created: 2100 }, text: "The available tools have changed." }))
+  add.run("msg_follow", root, "user", 4, JSON.stringify({ time: { created: 2400 }, text: "Keep going." }))
+}
+
+test("use the native projection only when it covers each legacy message and file in order", async t => {
+  const legacy = fixture(t, v1)
+  const current = fixture(t, upgraded)
+  const inspect = { ...owner, mode: "inspect" } as const
+  const only = await transferWebHistory({ ...inspect, databases: [current] })
+  const both = await transferWebHistory({ ...inspect, databases: [legacy, current] })
+  assert.deepEqual(both, { ...only, reconciled: 1 })
+  assert.equal(both.messages, 6)
+  for (const statement of [
+    "DELETE FROM session_message WHERE id='msg_oldResponse'",
+    "UPDATE session_message SET data=json_set(data,'$.content[0].text','different') WHERE id='msg_oldResponse'",
+    "UPDATE session_message SET data=json_set(data,'$.files[0].name','other.txt') WHERE id='msg_oldPrompt'",
+    "UPDATE session_message SET seq=10 WHERE id='msg_oldPrompt'",
+  ]) {
+    const changed = fixture(t, db => { upgraded(db); db.exec(statement) })
+    await assert.rejects(transferWebHistory({ ...inspect, databases: [legacy, changed] }), { code: "web_history_source_conflict" })
+  }
+})
+
+test("explicitly preserved divergent legacy branches remain distinct, linked, stable and private", async t => {
+  const legacy = fixture(t, db => {
+    v1(db)
+    db.exec(`
+      ALTER TABLE session ADD COLUMN revert TEXT;
+      UPDATE session SET revert='{"messageID":"msg_oldPrompt"}';
+      INSERT INTO session VALUES ('ses_child','ses_oldChat','Earlier child',3000,4000,NULL,NULL);
+      INSERT INTO message VALUES ('msg_newPrompt','ses_child',3100,3100,'{"role":"user"}');
+      INSERT INTO part VALUES ('prt_child','msg_newPrompt','ses_child','{"type":"text","text":"Earlier child text"}');
+    `)
+  })
+  const current = fixture(t, upgraded)
+  const options = { ...owner, divergentHistory: "preserve" } as const
+  const databases = [legacy, current]
+  const inspect = await transferWebHistory({ ...options, databases, mode: "inspect" })
+  assert.equal(inspect.sessions, 4)
+  assert.equal(inspect.messages, 9)
+  assert.equal(inspect.legacyBranches, 2)
+  assert.deepEqual(await transferWebHistory({ ...options, databases: [current, legacy, current], mode: "inspect" }), inspect)
+  configure(t)
+  const sent = []
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const { digest, chat } = JSON.parse(init.body)
+    sent.push(chat)
+    return Response.json({ digest, imported: true })
+  })
+  await transferWebHistory({ ...options, databases, mode: "copy", expectedDigest: inspect.digest })
+  const earlier = sent.find(chat => chat.title.endsWith(sensitive) && chat.id !== root)
+  const earlierChild = sent.find(chat => chat.parentID === earlier.id)
+  assert.ok(earlier.title.startsWith("Earlier Web copy"))
+  assert.equal(earlier.revert.messageID, earlier.messages[0].id)
+  assert.notEqual(earlier.messages[0].id, "msg_oldPrompt")
+  assert.equal(earlierChild.messages[0].text, "Earlier child text")
+  assert.ok(sent.indexOf(earlier) < sent.indexOf(earlierChild))
+  assert.equal(new Set(sent.flatMap(chat => chat.messages.map(message => message.id))).size, 9)
+  assert.equal(sent.find(chat => chat.id === root).messages[0].id, "msg_oldPrompt")
+  assert.ok(!JSON.stringify(inspect).includes(sensitive))
+  const differentLegacy = fixture(t, v1)
+  await assert.rejects(transferWebHistory({ ...options, databases: [legacy, differentLegacy], mode: "inspect" }), { code: "web_history_source_conflict" })
+})
+
+test("a transitional session table retains current messages even when v1 tables are also present", async t => {
+  const path = fixture(t, db => {
+    v1(db)
+    db.exec(`
+      CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, data TEXT);
+      INSERT INTO session VALUES ('ses_other',NULL,'Current only',3000,4000,NULL);
+      INSERT INTO session_message VALUES ('msg_current','ses_other','user',0,'{"time":{"created":3300},"text":"Keep the current message."}');
+    `)
+  })
+  const receipt = await transferWebHistory({ ...owner, mode: "inspect", databases: [path] })
+  assert.equal(receipt.sessions, 2)
+  assert.equal(receipt.messages, 3)
+})
+
+test("supplemental switches from a shared legacy session table survive native reconciliation exactly once", async t => {
+  const legacy = fixture(t, db => {
+    v1(db)
+    db.exec(`
+      CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, data TEXT);
+      INSERT INTO session_message VALUES ('msg_agent','ses_oldChat','agent-switched',0,'{"time":{"created":1200},"agent":"plan"}');
+      INSERT INTO session_message VALUES ('msg_model','ses_oldChat','model-switched',1,'{"time":{"created":1300},"model":{"id":"example","providerID":"local"}}');
+    `)
+  })
+  const current = fixture(t, upgraded)
+  const databases = [legacy, current]
+  configure(t)
+  const sent = []
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const { digest, chat } = JSON.parse(init.body)
+    sent.push(chat)
+    return Response.json({ digest, imported: true })
+  })
+  const receipt = await transferWebHistory({ ...owner, mode: "copy", databases })
+  assert.equal(receipt.messages, 8)
+  assert.equal(receipt.reconciled, 1)
+  assert.deepEqual(sent[0].messages.map(message => message.id), ["msg_oldPrompt", "msg_agent", "msg_model", "msg_oldResponse", "msg_notice", "msg_follow"])
+})
+
+test("unsafe original filenames remain in private metadata and the attachment has a safe download name", async t => {
+  configure(t)
+  const filename = "/old/computer/quarter:4.txt"
+  const source = fixture(t, db => {
+    v1(db)
+    db.prepare("UPDATE part SET data=json_set(data,'$.filename',?) WHERE id='prt_2'").run(filename)
+  })
+  const sent = []
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const { digest, chat } = JSON.parse(init.body)
+    sent.push(chat)
+    return Response.json({ digest, imported: true })
+  })
+  const receipt = await transferWebHistory({ ...owner, mode: "copy", databases: [source] })
+  const message = sent[0].messages[0]
+  assert.equal(message.metadata.openworkHistoryFileNames[0], filename)
+  assert.match(message.files[0].name, /^[a-zA-Z0-9_-]+\.txt$/)
+  assert.equal(message.files[0].data, bytes.toString("base64"))
+  assert.ok(!JSON.stringify(receipt).includes(filename))
+})
