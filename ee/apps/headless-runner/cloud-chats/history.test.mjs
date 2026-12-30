@@ -26,10 +26,11 @@ function fixture() {
           return { one: () => ({ total: sessions.get(params[0]).messages.length }) }
         }
         if (statement.startsWith("UPDATE session_v2")) {
-          const [updated, id, original] = params
+          const [updated, revert, id, original] = params
           const info = sessions.get(id).info
           assert.equal(info.time.updated, original)
           info.time.updated = updated
+          if (revert) info.revert = JSON.parse(revert)
           return { rowsWritten: 1 }
         }
         throw new Error("Unexpected statement")
@@ -47,6 +48,7 @@ function fixture() {
         assert.equal(info.permissions, undefined)
         assert.equal(info.model, undefined)
         info.time.updated = 12345
+        delete info.revert
         sessions.set(info.id, { info, messages })
         return Response.json({ data: info })
       }
@@ -100,4 +102,37 @@ test("reject mismatched owners and never overwrite existing or retired conversat
   await conversations.retire(sessionId)
   assert.equal((await send(copy)).status, 409)
   assert.equal(sessions.size, 0)
+})
+
+test("retries resume a partial native import, verify saved original chunks and never repair changed data", async () => {
+  const { kv, sessions, send, conversations } = fixture()
+  const large = Buffer.alloc(560_000, 42).toString("base64")
+  const files = [{ name: "first.bin", mime: "application/octet-stream", data: large, source: { type: "inline" } }]
+  const original = { ...chat, messages: [{ ...chat.messages[0], files }] }
+  const hash = await webHistoryDigest(owner, original)
+  const payload = { ...copy, chat: original, digest: hash }
+  const ensure = conversations.ensure
+  conversations.ensure = async () => { throw new Error("Temporary directory failure") }
+  await assert.rejects(send(structuredClone(payload)), /Temporary directory failure/)
+  assert.equal(sessions.size, 1)
+  assert.equal(await conversations.find(sessionId), null)
+  assert.equal((await send({ ...verify, digest: hash })).status, 409)
+  conversations.ensure = ensure
+  assert.deepEqual(await (await send(structuredClone(payload))).json(), { digest: hash, imported: false })
+  const originalKey = [...kv.keys()].find(k => k.startsWith("cloud-file:"))
+  assert.ok(originalKey)
+  const chunk = kv.get(originalKey)
+  kv.set(originalKey, "X" + chunk.slice(1))
+  assert.equal((await send({ ...verify, digest: hash })).status, 409)
+  assert.equal((await send(structuredClone(payload))).status, 409)
+  assert.notEqual(kv.get(originalKey), chunk)
+})
+
+test("does not turn a staged revert back into visible messages", async () => {
+  const { send, sessions } = fixture()
+  const source = { ...chat, revert: { messageID: "msg_original" } }
+  const hash = await webHistoryDigest(owner, source)
+  const result = await send({ ...copy, digest: hash, chat: source })
+  assert.equal(result.status, 200)
+  assert.deepEqual(sessions.get(sessionId).info.revert, source.revert)
 })

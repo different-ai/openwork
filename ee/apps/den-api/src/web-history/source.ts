@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite"
 import { cloudChatSessionIdSchema } from "@openwork/types/den/remote-sessions"
 import { webHistoryChatSchema } from "@openwork/types/den/web-history"
 import { decode, fail, object } from "./error.js"
-import { legacyMessages } from "./legacy.js"
+import { legacyMessages, legacyUsage } from "./legacy.js"
 import { materialize } from "./media.js"
 
 type Fields = Record<string, unknown>
@@ -50,6 +50,7 @@ function messagesV2(db: DatabaseSync, session: string, split: boolean) {
     const data = decode(row.data)
     if (row.type === "assistant") {
       if (object(data.time).completed === undefined) fail("busy")
+      if (data.content === undefined && parts.has(row.id)) data.content = []
       if (!Array.isArray(data.content)) fail("invalid_record")
       data.content = [...parts.get(row.id) ?? [], ...data.content].map(upgradePart)
       parts.delete(row.id)
@@ -77,22 +78,46 @@ function read(db: DatabaseSync, row: Fields, v2: boolean, split: boolean) {
     || (typeof row.time_busy === "number" && (typeof row.time_idle !== "number" || row.time_busy > row.time_idle))) fail("busy")
   const messages = v2 ? messagesV2(db, row.id, split) : legacyMessages(db, row.id)
   const attachments = materialize(db, messages)
+  const usage = v2 ? undefined : legacyUsage(messages)
+  const revert = row.revert ? decode(row.revert) : undefined
+  if (revert && (revert.partID || !messages.some(message => message.id === revert.messageID))) fail("unsupported_revert")
+  const idle = row.time_idle ?? undefined
+  const viewed = typeof row.time_viewed === "number" && typeof idle === "number" ? Math.min(idle, row.time_viewed) : undefined
   const chat = webHistoryChatSchema.parse({
     id: sessionId(row.id),
     parentID: row.parent_id == null ? undefined : sessionId(row.parent_id),
     title: row.title ?? undefined,
-    cost: row.cost ?? 0,
+    cost: row.cost ?? usage?.cost ?? 0,
     tokens: {
-      input: row.tokens_input ?? 0, output: row.tokens_output ?? 0, reasoning: row.tokens_reasoning ?? 0,
-      cache: { read: row.tokens_cache_read ?? 0, write: row.tokens_cache_write ?? 0 },
+      input: row.tokens_input ?? usage?.input ?? 0,
+      output: row.tokens_output ?? usage?.output ?? 0,
+      reasoning: row.tokens_reasoning ?? usage?.reasoning ?? 0,
+      cache: { read: row.tokens_cache_read ?? usage?.read ?? 0, write: row.tokens_cache_write ?? usage?.write ?? 0 },
     },
-    time: { created: row.time_created, updated: row.time_updated, archived: row.time_archived ?? undefined, idle: row.time_idle ?? undefined },
+    outcome: idle === undefined ? undefined : row.idle_outcome ?? undefined,
+    revert: revert ? { messageID: revert.messageID } : undefined,
+    time: {
+      created: row.time_created, updated: row.time_updated, archived: row.time_archived ?? undefined,
+      busy: row.time_busy ?? undefined, idle, viewed,
+    },
     messages,
   })
   return { chat, attachments }
 }
 
 export type ReadChat = () => ReturnType<typeof read>
+
+function sessions(db: DatabaseSync, table: "session" | "session_v2") {
+  const columns = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map(row => row.name))
+  const required = ["id", "title", "parent_id", "time_created", "time_updated"]
+  if (!required.every(name => columns.has(name))) fail("unsupported_database")
+  const allowed = [
+    ...required, "cost", "tokens_input", "tokens_output", "tokens_reasoning", "tokens_cache_read", "tokens_cache_write",
+    "time_archived", "time_idle", "time_viewed", "time_busy", "time_suspended", "time_compacting", "idle_outcome", "revert",
+  ]
+  const fields = allowed.filter(name => columns.has(name))
+  return db.prepare(`SELECT ${fields.join(",")} FROM ${table}`).iterate()
+}
 
 export function* sourceChats(db: DatabaseSync): Generator<ReadChat> {
   db.exec("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; BEGIN")
@@ -109,13 +134,13 @@ export function* sourceChats(db: DatabaseSync): Generator<ReadChat> {
     if (!tables.has("message") || !tables.has("part")) fail("unsupported_database")
     if (db.prepare("SELECT 1 FROM message m LEFT JOIN session s ON s.id=m.session_id WHERE s.id IS NULL LIMIT 1").get()
       || db.prepare("SELECT 1 FROM part p LEFT JOIN message m ON m.id=p.message_id AND m.session_id=p.session_id WHERE m.id IS NULL LIMIT 1").get()) fail("orphan_message")
-    for (const row of db.prepare("SELECT * FROM session").iterate()) yield () => read(db, row, false, false)
+    for (const row of sessions(db, "session")) yield () => read(db, row, false, false)
   }
   if (v2) {
     if (!tables.has("session_message")) fail("unsupported_database")
     const table = tables.has("session_v2") ? "session_v2" : "session"
     if (db.prepare(`SELECT 1 FROM session_message m LEFT JOIN ${table} s ON s.id=m.session_id WHERE s.id IS NULL LIMIT 1`).get()
       || (tables.has("session_part") && db.prepare("SELECT 1 FROM session_part p LEFT JOIN session_message m ON m.id=p.message_id AND m.session_id=p.session_id WHERE m.id IS NULL LIMIT 1").get())) fail("orphan_message")
-    for (const row of db.prepare(`SELECT * FROM ${table}`).iterate()) yield () => read(db, row, true, tables.has("session_part"))
+    for (const row of sessions(db, table)) yield () => read(db, row, true, tables.has("session_part"))
   }
 }

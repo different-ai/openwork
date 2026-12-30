@@ -3,17 +3,39 @@ import { cloudChatSessionIdSchema } from "@openwork/types/den/remote-sessions"
 
 export const WEB_HISTORY_REQUEST_BYTES = 30 * 1024 * 1024
 const millis = z.number().int().nonnegative()
-const historyMessage = z.looseObject({
-  id: z.string().regex(/^msg_[a-zA-Z0-9_-]{1,236}$/),
-  type: z.enum(["agent-switched", "model-switched", "location-switched", "user", "synthetic", "system",
-    "skill", "shell", "assistant", "compaction", "idle"]),
-  time: z.looseObject({ created: millis, completed: millis.optional() }),
+const messageId = z.string().regex(/^msg_[a-zA-Z0-9_-]{1,236}$/)
+const time = z.looseObject({ created: millis, completed: millis.optional() })
+const base = { id: messageId, time }
+const model = z.looseObject({ id: z.string(), providerID: z.string() })
+const textBlock = z.looseObject({ type: z.enum(["text", "reasoning"]), text: z.string() })
+const toolBlock = z.looseObject({
+  type: z.literal("tool"), id: z.string(), name: z.string(), time,
+  state: z.looseObject({ status: z.enum(["completed", "error"]), input: z.record(z.string(), z.unknown()) }),
 })
+const outcome = z.enum(["succeeded", "failed", "interrupted"])
+const historyMessage = z.discriminatedUnion("type", [
+  z.looseObject({ ...base, type: z.literal("agent-switched"), agent: z.string() }),
+  z.looseObject({ ...base, type: z.literal("model-switched"), model }),
+  z.looseObject({ ...base, type: z.literal("location-switched"), location: z.looseObject({ directory: z.string() }) }),
+  z.looseObject({ ...base, type: z.enum(["user", "synthetic", "system", "skill"]), text: z.string() }),
+  z.looseObject({ ...base, type: z.literal("shell"), command: z.string(), status: z.enum(["exited", "timeout", "killed"]) }),
+  z.looseObject({
+    id: messageId, type: z.literal("assistant"), agent: z.string(), model, time: time.extend({ completed: millis }),
+    content: z.array(z.discriminatedUnion("type", [textBlock, toolBlock])),
+  }),
+  z.looseObject({ ...base, type: z.literal("compaction"), status: z.enum(["completed", "failed"]), reason: z.enum(["auto", "manual"]) }),
+  z.looseObject({ ...base, type: z.literal("idle"), outcome }),
+])
 export const webHistoryChatSchema = z.strictObject({
   id: cloudChatSessionIdSchema,
   parentID: cloudChatSessionIdSchema.optional(),
   title: z.string().optional(),
-  time: z.strictObject({ created: millis, updated: millis, archived: millis.optional(), idle: millis.optional() }),
+  revert: z.strictObject({ messageID: messageId }).optional(),
+  outcome: outcome.optional(),
+  time: z.strictObject({
+    created: millis, updated: millis, archived: millis.optional(),
+    busy: millis.optional(), idle: millis.optional(), viewed: millis.optional(),
+  }),
   cost: z.number(),
   tokens: z.strictObject({
     input: z.number(), output: z.number(), reasoning: z.number(),

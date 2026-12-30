@@ -36,6 +36,10 @@ function assistantPart(part: Fields) {
     return { ...tool, state: { ...result, status: "error", error: { type: "tool.execution", message: text(state.error) } } }
   }
   if (state.status !== "completed") fail("busy")
+  if (time.compacted !== undefined) {
+    const content = [{ type: "text", text: "[Old tool result content cleared]" }]
+    return { ...tool, state: { status: "completed", input: result.input, content } }
+  }
   const content: Fields[] = [{ type: "text", text: text(state.output) }]
   for (const raw of Array.isArray(state.attachments) ? state.attachments : []) {
     const file = attachment(object(raw))
@@ -117,6 +121,9 @@ export function legacyMessages(db: DatabaseSync, session: string) {
       if (summary) {
         if (data.error || blocks.some(part => !["text", "step-start", "step-finish"].includes(text(part.type)))) fail("unsupported_part")
         summary.summary = blocks.filter(p => p.type === "text").map(p => text(p.text)).join("\n\n")
+        summary.model = reply.model
+        summary.cost = reply.cost
+        summary.tokens = reply.tokens
         compactions.delete(text(data.parentID))
       } else {
         messages.push({ ...reply, id, time: { created, completed: object(data.time).completed } })
@@ -126,4 +133,20 @@ export function legacyMessages(db: DatabaseSync, session: string) {
   if (parts.size) fail("orphan_part")
   if (compactions.size) fail("busy")
   return messages
+}
+
+export function legacyUsage(messages: Fields[]) {
+  const totals = { cost: 0, input: 0, output: 0, reasoning: 0, read: 0, write: 0 }
+  for (const message of messages) {
+    if (message.type !== "assistant" && message.type !== "compaction") continue
+    const tokens = object(message.tokens ?? {})
+    const cache = object(tokens.cache ?? {})
+    totals.cost += Number(message.cost ?? 0)
+    totals.input += Number(tokens.input ?? 0)
+    totals.output += Number(tokens.output ?? 0)
+    totals.reasoning += Number(tokens.reasoning ?? 0)
+    totals.read += Number(cache.read ?? 0)
+    totals.write += Number(cache.write ?? 0)
+  }
+  return totals
 }

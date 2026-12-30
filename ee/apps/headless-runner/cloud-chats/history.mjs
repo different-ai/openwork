@@ -50,8 +50,7 @@ async function storeFiles(storage, id, messages) {
 async function readBack(host, storage, sessionId) {
   const data = await native(host, `experimental/session/${sessionId}/export`)
   if (data?.info?.id !== sessionId || data.info.location?.directory !== "/" || !Array.isArray(data.messages)) return null
-  const { id, parentID, title, cost, tokens, time } = data.info
-  const { created, updated, idle, archived } = time
+  const { id, parentID, title, cost, tokens, time, outcome, revert } = data.info
   // Native exports include only settled messages. A continued or currently
   // running transcript must never verify as an untouched migration.
   const count = storage.sql.exec("SELECT COUNT(*) AS total FROM session_message WHERE session_id = ?", id).one()
@@ -70,7 +69,7 @@ async function readBack(host, storage, sessionId) {
     if (!Object.keys(message.metadata).length) delete message.metadata
   }
   return webHistoryChatSchema.parse({
-    id, parentID, title, cost, tokens, time: { created, updated, idle, archived }, messages: data.messages,
+    id, parentID, title, cost, tokens, time, outcome, revert, messages: data.messages,
   })
 }
 
@@ -99,14 +98,16 @@ export async function transferHistory({ owner, host, conversations }, storage, {
   let stored = await readBack(host, storage, sessionId)
   if (!stored) return conflict()
   if (mode === "copy" && !marker?.complete) {
-    // The engine timestamps imports at the moment of insertion. Restore
-    // chronology only after all other fields and bytes match the checkpoint.
+    // Native import resets chronology and drops staged reverts. Restore
+    // them only on an exact transcript match, keeping computer snapshots out.
     const importedAt = stored.time.updated
+    const missingRevert = !stored.revert && chat.revert
+    if (missingRevert) stored.revert = chat.revert
     stored.time.updated = chat.time.updated
     if (await webHistoryDigest(owner, stored) !== digest) return conflict()
-    if (importedAt !== chat.time.updated) {
-      const change = storage.sql.exec("UPDATE session_v2 SET time_updated = ? WHERE id = ? AND time_updated = ?",
-        chat.time.updated, sessionId, importedAt)
+    if (importedAt !== chat.time.updated || missingRevert) {
+      const change = storage.sql.exec("UPDATE session_v2 SET time_updated = ?, revert = ? WHERE id = ? AND time_updated = ?",
+        chat.time.updated, chat.revert ? JSON.stringify(chat.revert) : null, sessionId, importedAt)
       if (change.rowsWritten !== 1) return conflict()
       stored = await readBack(host, storage, sessionId)
     }

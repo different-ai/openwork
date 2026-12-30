@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
@@ -171,6 +171,14 @@ test("empty histories require a valid, readable snapshot and no unresolved refer
   })
   const receipt = await transferWebHistory({ ...owner, mode: "inspect", databases: [empty] })
   assert.equal(receipt.sessions, 0)
+  const current = fixture(t, db => {
+    v2(db)
+    db.exec("DELETE FROM session_part; DELETE FROM session_message; DELETE FROM session_v2")
+  })
+  const prepared = { ...owner, databases: [current], expectedDigest: receipt.digest }
+  t.mock.method(globalThis, "fetch", () => assert.fail("empty snapshots must not contact the cell"))
+  assert.deepEqual(await transferWebHistory({ ...prepared, mode: "copy" }), receipt)
+  assert.deepEqual(await transferWebHistory({ ...prepared, mode: "verify" }), receipt)
   const orphan = fixture(t, db => { v1(db); db.exec("DELETE FROM message") })
   const unresolved = fixture(t, db => { v1(db); db.exec("UPDATE part SET data=json_set(data,'$.url','file:///missing') WHERE id='prt_2'") })
   const cycle = fixture(t, db => { v1(db); db.exec("UPDATE session SET parent_id=id") })
@@ -217,10 +225,44 @@ test("real workerd imports v1 and v2 into private Cloud history and can continue
   for (const route of ["/internal/history", "/api/experimental/session/import"]) {
     assert.equal((await fetch(host.url + route, { headers: member, method: "POST", body: "{}" })).status, 404)
   }
+  const nativeSource = { ...headers, "x-openwork-chat-owner": "org_example:usr_native" }
+  const local = { ...owner, userId: "usr_another" }
+  const nativeId = "ses_71234abedab1c23d0aca124c38892984"
+  const disk = join(dir, "chat-host", "disk")
+  const snapshots = () => readdirSync(disk, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile() && entry.name.endsWith(".sqlite"))
+    .map(entry => join(entry.parentPath, entry.name))
+  assert.deepEqual((await get("/api/session", nativeSource)).data, [])
+  await host.restart()
+  const sourceFiles = snapshots()
+  assert.equal(sourceFiles.length, 1)
+  const empty = await transferWebHistory({ ...local, mode: "inspect", databases: sourceFiles })
+  assert.equal(empty.sessions, 0)
+  const nativePost = async (route: string, body: unknown) => {
+    const response = await fetch(host.url + route, { method: "POST", headers: nativeSource, body: JSON.stringify(body) })
+    await response.body?.cancel()
+    assert.equal(response.status, 200, route)
+  }
+  await nativePost("/api/session", { id: nativeId, title: "Written by the current engine" })
+  await nativePost(`/api/session/${nativeId}/prompt`, { id: "msg_native", text: "Remember this message." })
+  const settled = Date.now() + 15_000
+  while (!(await get(`/runs/${nativeId}`, nativeSource)).runs.some(run => run.messageId === "msg_native" && run.status === "completed")) {
+    if (Date.now() >= settled) assert.fail("Native response did not settle.")
+    await delay(75, undefined, { signal: t.signal })
+  }
+  await host.restart()
+  const nativeRequest = { ...local, databases: sourceFiles }
+  const generated = await transferWebHistory({ ...nativeRequest, mode: "copy" })
+  assert.equal(generated.sessions, 1)
+  assert.equal(generated.imported, 1)
+  assert.ok(generated.messages >= 2)
+  const copied = await get(`/api/session/${nativeId}/message?order=asc`, { ...member, "x-openwork-chat-owner": "org_example:usr_another" })
+  assert.ok(copied.data.some(message => message.id === "msg_native" && message.text === "Remember this message."))
   const request = { ...input, expectedDigest: inspect.digest }
   const receipt = await transferWebHistory({ ...request, mode: "copy" })
   assert.deepEqual(receipt, { ...inspect, verified: 2, imported: 2 })
   await host.restart()
+  assert.deepEqual(await transferWebHistory({ ...nativeRequest, mode: "verify", expectedDigest: generated.digest }), { ...generated, imported: 0 })
   assert.deepEqual(await transferWebHistory({ ...request, mode: "verify" }), { ...inspect, verified: 2 })
   assert.deepEqual(await transferWebHistory({ ...request, mode: "copy" }), { ...inspect, verified: 2 })
   assert.equal((await get("/api/session")).data.length, 1)
@@ -259,4 +301,94 @@ test("real workerd imports v1 and v2 into private Cloud history and can continue
   assert.equal((await fetch(host.url + path, { headers: member, method: "DELETE" })).status, 204)
   await assert.rejects(transferWebHistory({ ...request, mode: "copy" }), { code: "web_history_destination_conflict" })
   assert.equal((await fetch(host.url + path, { headers: member })).status, 404)
+})
+
+test("inspect binds archived, viewed, outcome and staged revert boundaries, without carrying the computer's settings", async t => {
+  const database = fixture(t, db => {
+    v2(db)
+    db.exec(`
+      UPDATE session_v2 SET parent_id = NULL, time_archived = 5000;
+      ALTER TABLE session_v2 ADD COLUMN time_idle INTEGER DEFAULT 3600;
+      ALTER TABLE session_v2 ADD COLUMN time_viewed INTEGER DEFAULT 3600;
+      ALTER TABLE session_v2 ADD COLUMN time_busy INTEGER DEFAULT 3100;
+      ALTER TABLE session_v2 ADD COLUMN idle_outcome TEXT DEFAULT 'succeeded';
+      ALTER TABLE session_v2 ADD COLUMN revert TEXT DEFAULT '{"messageID":"msg_newPrompt","snapshot":"private-worktree"}';
+      ALTER TABLE session_v2 ADD COLUMN directory TEXT DEFAULT '/old/computer';
+    `)
+  })
+  configure(t)
+  let received
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const { digest, chat } = JSON.parse(init.body)
+    received = chat
+    return Response.json({ digest, imported: true })
+  })
+  await transferWebHistory({ ...owner, databases: [database], mode: "copy" })
+  assert.deepEqual(received.time, { created: 3000, busy: 3100, idle: 3600, viewed: 3600, updated: 4000, archived: 5000 })
+  assert.equal(received.outcome, "succeeded")
+  assert.deepEqual(received.revert, { messageID: "msg_newPrompt" })
+  assert.equal(received.directory, undefined)
+  assert.equal(received.location, undefined)
+})
+
+test("an isolated snapshot includes committed records in a WAL and leaves its database and WAL unchanged", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "ow-history-wal-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const live = join(dir, "live.db")
+  const snapshot = join(dir, "snapshot.db")
+  const db = new DatabaseSync(live)
+  try {
+    db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0")
+    v1(db)
+    for (const suffix of ["", "-wal", "-shm"]) copyFileSync(live + suffix, snapshot + suffix)
+  } finally {
+    db.close()
+  }
+  const files = [snapshot, snapshot + "-wal"]
+  const before = files.map(file => readFileSync(file))
+  const inspected = await transferWebHistory({ ...owner, mode: "inspect", databases: [snapshot] })
+  assert.equal(inspected.messages, 2)
+  assert.deepEqual(inspected, await transferWebHistory({ ...owner, mode: "inspect", databases: [live] }))
+  assert.deepEqual(files.map(file => readFileSync(file)), before)
+})
+
+test("legacy tool replies keep completed output, cleared content stays cleared and usage totals survive", async t => {
+  configure(t)
+  const database = fixture(t, db => {
+    v1(db)
+    const usage = { input: 11, output: 7, reasoning: 2, cache: { read: 3, write: 4 } }
+    db.prepare("UPDATE message SET data=json_set(data,'$.tokens',json(?),'$.cost',0.5) WHERE id='msg_oldResponse'").run(JSON.stringify(usage))
+    for (const [index, output] of ["Completed", "Previously cleared output"].entries()) {
+      const part = { type: "tool", tool: "read", callID: "call_" + index, state: {
+        status: "completed", input: {}, output, time: { start: 1500, end: 1800, compacted: index ? 2000 : undefined },
+      } }
+      db.prepare("INSERT INTO part VALUES (?,?,?,?)").run("prt_tool" + index, "msg_oldResponse", root, JSON.stringify(part))
+    }
+  })
+  const sent = []
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    const { digest, chat } = JSON.parse(init.body)
+    sent.push(chat)
+    return Response.json({ digest, imported: true })
+  })
+  await transferWebHistory({ ...owner, databases: [database], mode: "copy" })
+  const [{ cost, tokens, messages }] = sent
+  assert.equal(cost, 0.5)
+  assert.deepEqual(tokens, { input: 11, output: 7, reasoning: 2, cache: { read: 3, write: 4 } })
+  assert.equal(messages[1].content[1].state.content[0].text, "Completed")
+  assert.ok(!JSON.stringify(sent).includes("Previously cleared output"))
+})
+
+test("reject malformed current user messages, assistant blocks and absent reply bodies before writing", async t => {
+  let requests = 0
+  t.mock.method(globalThis, "fetch", () => { requests++; throw new Error("unexpected request") })
+  for (const query of [
+    "UPDATE session_message SET data=json_remove(data,'$.text') WHERE type='user'",
+    "UPDATE session_part SET data=json_remove(data,'$.text') WHERE type='text'",
+    "UPDATE session_message SET data=json_remove(data,'$.model') WHERE type='assistant'",
+  ]) {
+    const databases = [fixture(t, v1), fixture(t, db => { v2(db); db.exec(query) })]
+    await assert.rejects(transferWebHistory({ ...owner, mode: "copy", databases }), { code: "web_history_invalid_source" })
+  }
+  assert.equal(requests, 0)
 })
