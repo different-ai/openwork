@@ -164,6 +164,7 @@ const CSP_KEYS: ReadonlyArray<keyof OpenworkMcpAppResource["csp"]> = ["connectDo
 
 export function sameMcpAppDocument(saved: OpenworkMcpAppResource, live: OpenworkMcpAppResource) {
   return saved.serverName === live.serverName && saved.toolName === live.toolName && saved.resourceUri === live.resourceUri
+    && sameMcpAppValue(saved.access, live.access)
     && saved.html === live.html && saved.prefersBorder === live.prefersBorder
     && CSP_KEYS.every(key => JSON.stringify(saved.csp[key]) === JSON.stringify(live.csp[key]))
 }
@@ -532,7 +533,7 @@ export function McpAppSandboxView({ origin, app, resolveLiveActions, goesLiveInP
       sandbox.url = proxy.href
     }
     const provider = app.provider
-    if (storageKey && app.access?.dedicated && provider?.viewKey && /^[a-f0-9]{32}$/.test(provider.id)
+    if (hostWindow === window && storageKey && app.access?.dedicated && provider?.viewKey && /^[a-f0-9]{32}$/.test(provider.id)
       && /^[-a-f0-9]{36}$/.test(provider.viewKey) && proxy.protocol === "http:"
       && ["127.0.0.1", "localhost", "[::1]"].includes(proxy.hostname) && sandbox.expectedOrigin !== "null") {
       proxy.searchParams.set("view", provider.id)

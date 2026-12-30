@@ -200,6 +200,20 @@ describe("MCP App launch sessions", () => {
       expect(request(new URL("/health", url))?.status).toBe(404);
       expect(request(new URL(url.href.replace(first!.provider!.id, "another")))?.status).toBe(404);
       expect(await request(url)?.text()).toContain("<p>Complete</p>");
+      const { serve } = await import("../src/serve-node.js");
+      const server = await serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+        return serveMcpView(config, req, new URL(req.url)) ?? new Response("api");
+      } });
+      try {
+        const { get } = await import("node:http");
+        const load = (path: string) => new Promise<number | undefined>((resolve, reject) => {
+          get({ host: "127.0.0.1", port: server.port, path, headers: {
+            Host: `${url.hostname}:${server.port}`, "sec-fetch-dest": "iframe",
+          } }, res => { res.resume(); resolve(res.statusCode); }).on("error", reject);
+        });
+        expect(await load(url.pathname)).toBe(200);
+        expect(await load("/health")).toBe(404);
+      } finally { await server.stop(); }
       releaseMcpAppLaunch(config, "ws_launch_session", first!.launchId!);
       expect(request(url)?.status).toBe(404);
       releaseMcpAppLaunch(config, "ws_launch_session", next!.launchId!);

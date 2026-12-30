@@ -476,5 +476,11 @@
     "owner": "AppDevices",
     "reviewer": "Apps",
     "reason": "A connected app cannot replace the trusted consent dialog, active capture indicator or stop button."
+  },
+  {
+    "file": "apps/app/src/react-app/shell/providers.tsx",
+    "owner": "AppPermissionProvider",
+    "reviewer": "Apps",
+    "reason": "Supplies verified device policy and trusted consent controls for the current account. The provider has no user actions of its own."
   }
 ]

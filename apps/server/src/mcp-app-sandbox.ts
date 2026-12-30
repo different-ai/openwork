@@ -105,7 +105,6 @@ const INTERACTION_BOOTSTRAP = String.raw`
       sendReady({ method: "openwork/interaction-ready" }, "*", [channel.port2]);
       return;
     }
-    // Transfer a separate port for capture. No application script gets the proof port.
     const media = new MessageChannel();
     const devicePort = media.port1;
     const pending = new Map();

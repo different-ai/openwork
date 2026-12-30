@@ -22,7 +22,10 @@ export function setPreferences(key: string, next: Preferences) {
   try {
     if (Object.keys(next).length) localStorage.setItem(key, JSON.stringify(next))
     else localStorage.removeItem(key)
-  } catch { return false }
+  } catch {
+    window.dispatchEvent(new CustomEvent(change, { detail: key }))
+    return false
+  }
   window.dispatchEvent(new CustomEvent(change, { detail: key }))
   return true
 }
@@ -39,12 +42,12 @@ export function observePreferences(key: string, changed: () => void) {
   }
 }
 
-// Keep physical tracks in the host. A view gets only a stream of frames for
-// the selected devices and can't prevent revocation by cloning its tracks.
+declare global {
+  interface Window { MediaStreamTrackProcessor?: Processor }
+}
+
 type Processor = new (input: { track: MediaStreamTrack }) => { readable: ReadableStream<AudioData | VideoFrame> }
 
-// WebCodecs frames cannot cross agent clusters directly. Let the consumer
-// pull one frame at a time and release native buffers even on cancellation.
 function frameBytes(processor: InstanceType<Processor>) {
   const reader = processor.readable.getReader()
   return new ReadableStream({
@@ -97,7 +100,8 @@ export function connectMedia(port: MessagePort, devices: Device[], key: string, 
     tracks.forEach(release)
     update()
   }
-  const unsubscribe = observePreferences(key, reset)
+  let saving = false
+  const unsubscribe = observePreferences(key, () => { if (!saving) reset() })
   function close() {
     if (closed) return
     reset()
@@ -127,7 +131,7 @@ export function connectMedia(port: MessagePort, devices: Device[], key: string, 
     }
     const ask = requested.filter(d => saved[d] !== "allow")
     asking = true
-    let generation = epoch
+    const generation = epoch
     try {
       if (ask.length) {
         const choice = await new Promise<Choice>(resolve => {
@@ -139,15 +143,17 @@ export function connectMedia(port: MessagePort, devices: Device[], key: string, 
         update()
         if (choice === "allow" || choice === "block") {
           for (const d of ask) saved[d] = choice
-          if (!setPreferences(key, saved)) {
+          saving = true
+          const persisted = setPreferences(key, saved)
+          saving = false
+          if (!persisted) {
             update({ error: "Couldn’t save device access. Try allowing once." })
             return deny(id)
           }
-          generation = epoch
         }
         if (choice === "deny" || choice === "block") return deny(id)
       }
-      const Processor = (window as Window & { MediaStreamTrackProcessor?: Processor }).MediaStreamTrackProcessor
+      const Processor = window.MediaStreamTrackProcessor
       if (!Processor || !navigator.mediaDevices?.getUserMedia) throw new Error("Capture unavailable")
       const video = requested.includes("camera")
       const camera = video ? window.__OPENWORK_ELECTRON__?.requestCamera : undefined

@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState } from "react"
+import { useCallback, useContext, useState, useSyncExternalStore } from "react"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { observePreferences, preferences, setPreferences, type Preference } from "@/react-app/kernel/mcp-app-media"
@@ -14,13 +14,12 @@ export function ConnectionDeviceSettings({ connectionId }: { connectionId: strin
 }
 
 export function DeviceSettings({ storageKey, devices }: { storageKey: string; devices: Device[] }) {
-  const [saved, setSaved] = useState(() => preferences(storageKey))
   const [error, setError] = useState(false)
-  useEffect(() => {
-    const sync = () => setSaved(preferences(storageKey))
-    sync()
-    return observePreferences(storageKey, sync)
-  }, [storageKey])
+  const subscribe = useCallback((notify: () => void) => observePreferences(storageKey, notify), [storageKey])
+  const saved = {
+    microphone: useSyncExternalStore(subscribe, () => preferences(storageKey).microphone ?? "ask"),
+    camera: useSyncExternalStore(subscribe, () => preferences(storageKey).camera ?? "ask"),
+  }
   const choose = (device: Device, value: Preference) => setError(!setPreferences(storageKey, { ...preferences(storageKey), [device]: value }))
   return (
     <details className="text-xs text-muted-foreground">
@@ -29,7 +28,7 @@ export function DeviceSettings({ storageKey, devices }: { storageKey: string; de
         <fieldset key={device} className="mt-2 flex flex-wrap gap-1">
           <legend className="mb-1 capitalize">{device}</legend>
           {choices.map(([value, label]) => {
-            const selected = (saved[device] ?? "ask") === value
+            const selected = saved[device] === value
             return <Button type="button" size="xs" key={value} variant={selected ? "secondary" : "ghost"}
               aria-pressed={selected} onClick={() => choose(device, value)}>{label}</Button>
           })}
@@ -41,7 +40,6 @@ export function DeviceSettings({ storageKey, devices }: { storageKey: string; de
   )
 }
 
-// Approval and revocation remain native host controls, outside the provider frame.
 export function AppDevices({ name, state, storageKey, devices }: {
   name: string; state: MediaView | null; storageKey: string; devices: Device[]
 }) {
@@ -50,7 +48,7 @@ export function AppDevices({ name, state, storageKey, devices }: {
       <DialogContent>
         <DialogTitle className="pe-9 break-words">Allow <bdi>{name}</bdi> to use your {state.prompt.join(" and ")}?</DialogTitle>
         <DialogDescription>This app can receive live {state.prompt.map(d => d === "camera" ? "video" : "audio").join(" and ")} until you stop sharing or close the view.</DialogDescription>
-        <div className="flex flex-wrap gap-2">
+        <div className="grid grid-cols-2 gap-2">
           <Button variant="outline" onClick={() => state.answer("deny")}>Don’t allow</Button>
           <Button onClick={() => state.answer("once")}>Allow once</Button>
           <Button variant="outline" onClick={() => state.answer("allow")}>Always allow</Button>

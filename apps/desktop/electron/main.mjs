@@ -203,8 +203,6 @@ const audioHelper = path.join(app.isPackaged ? path.join(process.resourcesPath, 
   process.platform === "win32" ? "openwork-dictation.exe" : "openwork-dictation");
 const [macMajor, macMinor] = process.platform === "darwin" ? process.getSystemVersion().split(".").map(Number) : [0, 0];
 const canPickAppAudio = (macMajor > 15 || (macMajor === 15 && macMinor >= 2)) && existsSync(audioHelper);
-// Only the trusted shell can open a short camera request window. The app
-// iframe never gets Chromium camera permission, even during that window.
 let cameraFrame = null;
 let cameraUntil = 0;
 ipcMain.handle("openwork:media:camera", async (event, enable) => {

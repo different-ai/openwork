@@ -144,12 +144,13 @@ export function releaseMcpAppLaunch(serverConfig: ServerConfig, workspaceId: str
   return released;
 }
 
-// The view URL is separate from the launch credential. A sandbox host never serves API routes.
 export function serveMcpView(config: ServerConfig, request: Request, url: URL): Response | null {
-  if (!url.hostname.endsWith(".localhost") || !url.hostname.startsWith("mcp-")) return null;
+  const authority = (request.headers.get("host") ?? url.host).toLowerCase();
+  if (!/^mcp-[^.]+\.localhost\.?(?::[0-9]+)?$/.test(authority)) return null;
   if (request.method === "GET" && request.headers.get("sec-fetch-dest") === "iframe") {
     for (const { view } of liveLaunches(config).values()) {
-      if (view && url.hostname === `mcp-${view.id}.localhost` && url.pathname === `/view/${view.key}`) {
+      if (view && authority === `mcp-${view.id}.localhost${url.port ? ":" + url.port : ""}`
+        && url.pathname === `/view/${view.key}`) {
         return dedicatedViewResponse(view.html, view.csp, view.capture);
       }
     }
@@ -316,7 +317,6 @@ function resourcePresentationMeta(value: unknown): Pick<McpAppResource, "csp" | 
   const ui = isRecord(meta.ui) ? meta.ui : {};
   const csp = isRecord(ui.csp) ? ui.csp : {};
   const permissions = isRecord(ui.permissions) ? ui.permissions : {};
-  // A provider may request stability, but never chooses the origin or grants a device.
   const dedicated = typeof ui.domain === "string" && ui.domain.length <= 253
     && /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(ui.domain);
   const devices = (["microphone", "camera"] as const).filter(key => isRecord(permissions[key]));
