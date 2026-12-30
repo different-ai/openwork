@@ -40,7 +40,6 @@ export type ProvisionInput = {
 }
 
 export type WakeInput = ProvisionInput & {
-  /** A tool targeting an existing computer cannot replace it or switch volumes. */
   existingInstance?: Pick<RuntimeInstanceRecord, "sandbox" | "storage">
 }
 
