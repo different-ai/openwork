@@ -5,9 +5,9 @@ description: "List the artifacts your organization has, deploy one from a source
 keywords: ["CLI", "openwork artifacts", "artifacts", "deploy artifact", "share artifact", "Workflow"]
 ---
 
-<Warning>
-**Alpha.** These commands are in alpha and are available to customers on request. They are off until OpenWork turns them on for your organization. Expect commands, flags and output to change or be removed without notice. To try them, ask your OpenWork contact.
-</Warning>
+<Note>
+These commands are available to every organization on OpenWork Cloud. On self-hosted OpenWork, `deploy` is off until it is turned on for your organization.
+</Note>
 
 The `openwork artifacts` commands work with the artifacts your organization already has: the dashboards, trackers and forms that open beside a chat. Run the CLI and sign in as described in the [CLI overview](/cloud/cli).
 
@@ -18,7 +18,7 @@ openwork artifacts grant "Request tracker" --teams Support
 openwork artifacts call "Request tracker" --input ./input.json
 ```
 
-`deploy` is the part that has to be turned on for your organization. Until it is, it stops with `feature_disabled` and changes nothing. The other commands use what OpenWork already offers and follow the access you have in the app.
+On self-hosted OpenWork, `deploy` stops with `feature_disabled` and changes nothing until it is turned on. The other commands use what OpenWork already offers and follow the access you have in the app.
 
 ---
 
