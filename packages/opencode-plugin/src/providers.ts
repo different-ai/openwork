@@ -207,7 +207,6 @@ function manualClaude(upstreamModelId: string | null): boolean {
  * the id; only explicit catalog metadata and configured variants produce choices.
  */
 export function reasoningVariants(pkg: string, config: JsonRecord, upstreamModelId: string | null): ModelVariant[] {
-  // This plugin also loads directly from a sparse Git checkout, without workspace packages.
   const capabilities = isRecord(config.capabilities) ? config.capabilities : {}
   const reasoning = isRecord(capabilities.reasoning) ? capabilities.reasoning : {}
   const v2 = typeof reasoning.supported === "boolean"

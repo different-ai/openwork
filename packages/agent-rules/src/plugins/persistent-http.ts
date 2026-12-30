@@ -24,7 +24,6 @@ export async function checkOrdinary(request: Request) {
       reserved(await request.clone().json().catch(() => null))) throw denied();
 }
 
-// Responses can keep the original effort for prompt caching and change it in-band.
 function resolvedEffort(body: Item) {
   let effort = record(body.reasoning) ? body.reasoning.effort : undefined;
   if (Array.isArray(body.input)) for (const item of body.input) {

@@ -119,8 +119,6 @@ export function addVariants(editor: Editor, options: PersistentOptions) {
     editor.update(providerID, modelID, item => {
       item.variants = item.variants.filter(entry => entry.id !== variant);
       const effort = route.plan?.effort;
-      // OpenCode resolves settings over provider defaults. Match by setting, since
-      // native IDs can be aliases, and never inherit a variant's headers or body.
       if (effort && !item.variants.some(entry => !entry.disabled &&
         !/^(?:ow_(?:persist|behavior)_|__openwork_fast_v1\/)/.test(entry.id) &&
         entry.settings?.reasoningEffort === effort)) return;

@@ -1,4 +1,3 @@
-// Shared by Den and managed provider imports for opaque Gateway model IDs.
 export const reasoningEfforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 type Effort = typeof reasoningEfforts[number];
 type Config = Record<string, unknown>;
